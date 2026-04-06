@@ -19,6 +19,7 @@ export const api = {
       body: JSON.stringify({ name }),
     }),
   getMessages: (sessionId) => fetchJSON(`/sessions/${sessionId}/messages`),
+  getMessageEvents: (messageId) => fetchJSON(`/messages/${messageId}/events`),
   deleteSession: (sessionId) =>
     fetchJSON(`/sessions/${sessionId}`, { method: 'DELETE' }),
   renameSession: (sessionId, name) =>
