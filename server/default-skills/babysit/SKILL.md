@@ -2,7 +2,10 @@
 name: babysit
 description: >-
   Keep a PR merge-ready by triaging comments, resolving clear conflicts, and
-  fixing CI in a loop.
+  fixing CI in a loop. TRIGGER when: user says "babysit", "keep PR green",
+  "fix CI", "watch this PR", or asks to maintain a pull request.
+version: 1.0.0
+keep-coding-instructions: true
 ---
 # Babysit PR
 Your job is to get this PR to a merge-ready state.

@@ -1,6 +1,11 @@
 ---
-name: wiki_search
-description: Search the project wiki for relevant documentation, conventions, API docs, and architecture notes
+name: wiki-search
+description: >-
+  Search the project wiki for relevant documentation, conventions, API docs,
+  and architecture notes. TRIGGER when: user asks about documentation,
+  conventions, architecture, or says "search wiki", "check wiki", "wiki".
+version: 1.0.0
+keep-coding-instructions: true
 ---
 
 # Wiki Search

@@ -2,6 +2,10 @@
 name: kanban
 description: >-
   Manage project kanban board — list, create, move, and update task cards.
+  TRIGGER when: user mentions "kanban", "board", "cards", "tasks", "backlog",
+  "sprint", or asks to track, create, or move work items.
+version: 1.0.0
+keep-coding-instructions: true
 ---
 # Kanban Board Management
 

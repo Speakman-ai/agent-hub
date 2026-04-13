@@ -2,7 +2,10 @@
 name: agent-hub
 description: >-
   Core knowledge about Agent Hub — the platform you're running on. Covers API access, kanban boards, wiki, sessions, heartbeats, and how to interact with the system.
+  TRIGGER when: running inside Agent Hub, or user mentions kanban, wiki, sessions, heartbeats, agent hub API.
 category: platform
+version: 1.0.0
+keep-coding-instructions: true
 ---
 
 # Agent Hub — Platform Guide
