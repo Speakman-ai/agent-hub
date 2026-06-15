@@ -3,7 +3,7 @@
 import { captureScreen } from 'react-native-view-shot';
 
 export const BUG_REPORT_ENDPOINT =
-  'https://agenthub.dev.acmetracker.example/api/bug-reports';
+  'https://agenthub.acmetracker.example/api/bug-reports';
 export const BUG_REPORT_PROJECT_ID = 'agent-hub';
 
 /**
