@@ -18,9 +18,9 @@ describe('validateTokenForRepo', () => {
 
   it('returns true on a 200 response', async () => {
     const fetcher = vi.fn(async () => ({ ok: true, status: 200 }));
-    expect(await validateTokenForRepo('token', 'acme', 'acmetracker', fetcher)).toBe(true);
+    expect(await validateTokenForRepo('token', 'acme', 'webapp', fetcher)).toBe(true);
     expect(fetcher).toHaveBeenCalledWith(
-      'https://api.github.com/repos/acme/acmetracker',
+      'https://api.github.com/repos/acme/webapp',
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({
@@ -64,7 +64,7 @@ describe('resolveGithubSpawnToken', () => {
       role: 'developer',
       userGhToken: 'gho_user_pat',
       repoOwner: 'acme',
-      repoName: 'acmetracker',
+      repoName: 'webapp',
       validateFetcher: async () => ({ ok: true, status: 200 }),
     });
     expect(token).toBe('gho_user_pat');
@@ -87,7 +87,7 @@ describe('resolveGithubSpawnToken', () => {
       role: 'developer',
       userGhToken: null,
       repoOwner: 'acme',
-      repoName: 'acmetracker',
+      repoName: 'webapp',
       validateFetcher: async () => ({ ok: true, status: 200 }),
     });
     expect(token).toBeNull();
@@ -98,7 +98,7 @@ describe('resolveGithubSpawnToken', () => {
       role: 'developer',
       userGhToken: 'gho_dead_token',
       repoOwner: 'acme',
-      repoName: 'acmetracker',
+      repoName: 'webapp',
       validateFetcher: async () => ({ ok: false, status: 403 }),
     });
     expect(token).toBeNull();
@@ -113,7 +113,7 @@ describe('resolveGithubSpawnToken', () => {
       role: 'reviewer',
       userGhToken: 'gho_user_pat',
       repoOwner: 'acme',
-      repoName: 'acmetracker',
+      repoName: 'webapp',
       validateFetcher: async () => ({ ok: true, status: 200 }),
     });
     expect(token).toBeNull();
@@ -124,7 +124,7 @@ describe('resolveGithubSpawnToken', () => {
       role: 'developer',
       userGhToken: 'gho_user_pat',
       repoOwner: 'acme',
-      repoName: 'acmetracker',
+      repoName: 'webapp',
       autonomousOrigin: true,
       validateFetcher: async () => ({ ok: true, status: 200 }),
     });

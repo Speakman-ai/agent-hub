@@ -60,8 +60,8 @@ describe('buildFrameAncestorsCsp', () => {
   });
 
   it('includes the parent origin (scheme + host) when configured', () => {
-    expect(buildFrameAncestorsCsp('https://agenthub.dev.acmetracker.example')).toBe(
-      `frame-ancestors 'self' https://agenthub.dev.acmetracker.example`,
+    expect(buildFrameAncestorsCsp('https://agenthub.dev.example.com')).toBe(
+      `frame-ancestors 'self' https://agenthub.dev.example.com`,
     );
   });
 
