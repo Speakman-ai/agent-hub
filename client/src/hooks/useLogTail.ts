@@ -18,7 +18,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getWsUrl } from '../utils/connection';
-import { mergeTailRecords, type LogRecord } from '../utils/logStream';
+import { mergeTailRecords, resolveTailCursor, type LogRecord } from '../utils/logStream';
 
 export type LogTailStatus = 'connecting' | 'open' | 'reconnecting' | 'closed';
 
@@ -174,7 +174,11 @@ export function useLogTail(
       const type = msg.type;
       if (type === 'logs_tail_backfill' || type === 'logs_tail') {
         const recs = Array.isArray(msg.records) ? (msg.records as LogRecord[]) : [];
-        const nextCursor = typeof msg.cursor === 'number' ? msg.cursor : cursorRef.current;
+        // Backfill frames advance by the server's `nextCursor` continue-token
+        // (falling back to `cursor` on the final page / live frames), so a
+        // reconnect never resubscribes from a stale page cursor and replays the
+        // same backfill window. `applyIncoming` keeps the advance monotonic.
+        const nextCursor = resolveTailCursor(msg, cursorRef.current);
         applyIncoming(recs, nextCursor);
         if (typeof msg.dropped === 'number' && msg.dropped > 0) {
           setDropped((d) => d + (msg.dropped as number));

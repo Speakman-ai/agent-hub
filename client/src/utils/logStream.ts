@@ -200,6 +200,35 @@ export function parseAttributes(json: string | null | undefined): Array<{
 }
 
 /**
+ * Resolve the durable resubscribe cursor after a live-tail frame.
+ *
+ * The two frame types the server sends do NOT carry the same cursor semantics
+ * (server `websocket.ts`):
+ *   - `logs_tail_backfill` carries BOTH `cursor` (the last id of this page, or
+ *     the requested cursor when the page is empty) AND `nextCursor` — the
+ *     durable continue-token to query from next, `null` on the final page.
+ *   - `logs_tail` (live) carries only `cursor` (the last id in the frame).
+ *
+ * On reconnect the hook must resubscribe from a cursor that reflects the newest
+ * record it has durably accepted. Preferring `nextCursor` when present makes
+ * backfill paging follow the server's own continue-token instead of assuming
+ * `cursor` is that token; the fallback to `cursor` covers the final backfill
+ * page (`nextCursor === null` but records remain) and every live frame. When
+ * neither is a number (a bare keepalive) the current cursor is retained.
+ *
+ * The caller still applies a monotonic guard, so a stale/empty frame can never
+ * rewind the cursor below `current`.
+ */
+export function resolveTailCursor(
+  frame: { cursor?: unknown; nextCursor?: unknown },
+  current: number,
+): number {
+  if (typeof frame.nextCursor === 'number') return frame.nextCursor;
+  if (typeof frame.cursor === 'number') return frame.cursor;
+  return current;
+}
+
+/**
  * Pull a human stack trace out of an attributes blob. OpenTelemetry uses the
  * `exception.stacktrace` attribute; we also accept a couple of common aliases.
  * Returns the raw multi-line string for whitespace-preserving text rendering.
