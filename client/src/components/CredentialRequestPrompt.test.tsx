@@ -61,4 +61,135 @@ describe('CredentialRequestPrompt', () => {
     expect(message).not.toContain('employee@example.com');
     expect(message).not.toContain('survey-secret-password');
   });
+
+  it('forwards the persist target, shows the save-for-future copy, and confirms persistence', async () => {
+    (api.submitSessionCredentialRequest as any).mockResolvedValue({
+      status: 'submitted',
+      persisted: {
+        skillId: 'acme-tracker',
+        stored: ['ACMETRACKER_API_DATA_USERNAME', 'ACMETRACKER_API_DATA_PASSWORD'],
+        skipped: [],
+      },
+    });
+    const persistRequest = {
+      ...request,
+      persist: {
+        skillId: 'acme-tracker',
+        map: {
+          username: 'ACMETRACKER_API_DATA_USERNAME',
+          password: 'ACMETRACKER_API_DATA_PASSWORD',
+        },
+      },
+    };
+    const onSubmit = vi.fn();
+    render(
+      <CredentialRequestPrompt
+        sessionId="session-1"
+        request={persistRequest}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    // Honest copy at collection time: saved for future sessions, not "discarded".
+    expect(screen.getByText(/saved to your Acme Tracker skill credentials/i)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'ryan' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+
+    await waitFor(() => {
+      expect(api.submitSessionCredentialRequest).toHaveBeenCalledWith(
+        'session-1',
+        'acme-tracker-login',
+        expect.objectContaining({
+          persist: {
+            skillId: 'acme-tracker',
+            map: {
+              username: 'ACMETRACKER_API_DATA_USERNAME',
+              password: 'ACMETRACKER_API_DATA_PASSWORD',
+            },
+          },
+        }),
+      );
+    });
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toContain('reused in future sessions');
+  });
+
+  it('surfaces a persist failure instead of silently falling back to the ephemeral message', async () => {
+    (api.submitSessionCredentialRequest as any).mockResolvedValue({
+      status: 'submitted',
+      persisted: {
+        skillId: 'acme-tracker',
+        stored: [],
+        skipped: [],
+        error: 'skill "acme-tracker" declares no credentials in SKILL.md frontmatter',
+      },
+    });
+    const persistRequest = {
+      ...request,
+      persist: {
+        skillId: 'acme-tracker',
+        map: { username: 'ACMETRACKER_API_DATA_USERNAME' },
+      },
+    };
+    const onSubmit = vi.fn();
+    render(
+      <CredentialRequestPrompt
+        sessionId="session-1"
+        request={persistRequest}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'ryan' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const message = onSubmit.mock.calls[0][0];
+    expect(message).toContain('could NOT be saved');
+    expect(message).toContain('declares no credentials');
+    expect(message).not.toContain('reused in future sessions');
+  });
+
+  it('discloses a partial save instead of confirming full persistence', async () => {
+    (api.submitSessionCredentialRequest as any).mockResolvedValue({
+      status: 'submitted',
+      persisted: {
+        skillId: 'acme-tracker',
+        stored: ['ACMETRACKER_API_DATA_USERNAME'],
+        skipped: [{ keyName: 'ACMETRACKER_API_DATA_PASSWORD', reason: 'not-declared-by-skill' }],
+      },
+    });
+    const persistRequest = {
+      ...request,
+      persist: {
+        skillId: 'acme-tracker',
+        map: {
+          username: 'ACMETRACKER_API_DATA_USERNAME',
+          password: 'ACMETRACKER_API_DATA_PASSWORD',
+        },
+      },
+    };
+    const onSubmit = vi.fn();
+    render(
+      <CredentialRequestPrompt
+        sessionId="session-1"
+        request={persistRequest}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'ryan' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const message = onSubmit.mock.calls[0][0];
+    expect(message).toContain('partially saved');
+    expect(message).toContain('ACMETRACKER_API_DATA_PASSWORD');
+    expect(message).not.toContain('reused in future sessions');
+  });
 });
