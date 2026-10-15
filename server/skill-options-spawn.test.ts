@@ -5,9 +5,7 @@ import type { ParsedOptions } from './skill-options-declaration.js';
 // Mock the runtime skill list + schema resolver + selection store so we can
 // drive exactly which options resolve and what the user selected.
 vi.mock('./agent-skills-list.js', () => ({
-  listEnabledSkills: vi.fn(() => [
-    { id: 'acme-tracker', name: 'acme-tracker', description: '' },
-  ]),
+  listEnabledSkills: vi.fn(() => [{ id: 'acme-tracker', name: 'acme-tracker', description: '' }]),
 }));
 vi.mock('./skill-options-resolve.js', () => ({
   readOptionsSchemaForSkill: vi.fn(),
@@ -71,9 +69,7 @@ describe('mergeSkillOptionSpawnEnv', () => {
   });
 
   it('falls back to the default when the stored selection is not a legal choice', () => {
-    vi.mocked(getUserSkillOptionValues).mockReturnValue(
-      new Map([['ACME_TRACKER_ENV', 'staging']]),
-    );
+    vi.mocked(getUserSkillOptionValues).mockReturnValue(new Map([['ACME_TRACKER_ENV', 'staging']]));
     const env: NodeJS.ProcessEnv = {};
     mergeSkillOptionSpawnEnv(env, { ownerId: 'u1', agentId: 'a1', project: makeProject(AGENT) });
     expect(env.ACME_TRACKER_ENV).toBe('dev');

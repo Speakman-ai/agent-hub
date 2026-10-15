@@ -37,13 +37,13 @@ describe('project-default-skills-store', () => {
     addProjectDefaultSkill('proj-a', 'acme-tracker');
     addProjectDefaultSkill('proj-a', 'agent-hub-kanban');
     addProjectDefaultSkill('proj-b', 'other-skill');
-    expect(listProjectDefaultSkillIds('proj-a')).toEqual(['agent-hub-kanban', 'acme-tracker']);
+    expect(listProjectDefaultSkillIds('proj-a')).toEqual(['acme-tracker', 'agent-hub-kanban']);
     expect(listProjectDefaultSkillIds('proj-b')).toEqual(['other-skill']);
   });
 
   it('is idempotent on duplicate add (ON CONFLICT DO NOTHING)', () => {
     addProjectDefaultSkill('proj-a', 'acme-tracker');
-    expect(listProjectDefaultSkillIds('proj-a')).toEqual(['agent-hub-kanban', 'acme-tracker']);
+    expect(listProjectDefaultSkillIds('proj-a')).toEqual(['acme-tracker', 'agent-hub-kanban']);
   });
 
   it('removes a skill and reports ok, false when absent', () => {
