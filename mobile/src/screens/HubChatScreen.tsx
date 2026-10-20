@@ -158,8 +158,18 @@ export default function HubChatScreen({
     [setChannelId],
   );
 
+  // A channel request is the channel plus the open counter, so a push for the
+  // same channel opens it again. The assistant request marks the request it
+  // arrived with as handled: a channel the Hub retained from an earlier visit
+  // must not close the assistant the user just asked for.
+  const channelRequest = initialChannelId ? `${initialChannelId}\u0000${openRequest ?? 0}` : null;
+  const channelRequestRef = useRef(channelRequest);
+  channelRequestRef.current = channelRequest;
+  const handledChannelRequestRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (initialAssistant) {
+      handledChannelRequestRef.current = channelRequestRef.current;
       setSide('hub');
       setAssistantOpen(true);
       setChannelId(null);
@@ -167,12 +177,12 @@ export default function HubChatScreen({
   }, [initialAssistant, setChannelId]);
 
   useEffect(() => {
-    if (initialChannelId) {
-      setSide('hub');
-      setAssistantOpen(false);
-      setChannelIdState(initialChannelId);
-    }
-  }, [initialChannelId, openRequest, setChannelIdState]);
+    if (!initialChannelId || handledChannelRequestRef.current === channelRequest) return;
+    handledChannelRequestRef.current = channelRequest;
+    setSide('hub');
+    setAssistantOpen(false);
+    setChannelIdState(initialChannelId);
+  }, [initialChannelId, channelRequest, setChannelIdState]);
 
   const openRef = useCallback(
     (ref: HubChatResolvedRef) => {

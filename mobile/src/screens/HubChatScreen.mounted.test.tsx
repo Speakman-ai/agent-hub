@@ -142,6 +142,44 @@ describe('HubChatScreen channel view (mounted)', () => {
     hubChatStore.setViewing(null);
   });
 
+  it('opens a requested assistant over a channel retained from an earlier visit', async () => {
+    api.hubChat.messages.mockResolvedValue({ messages: range(1, 50), hasMore: false });
+    // Mirrors HubScreen: it keeps the last open channel and passes it back on remount.
+    let setRequest!: (next: { channelId: string | null; openRequest: number }) => void;
+    const changes: Array<string | null> = [];
+    function Host() {
+      const [request, setState] = React.useState<{
+        channelId: string | null;
+        openRequest: number;
+      }>({ channelId: 'c1', openRequest: 0 });
+      setRequest = setState;
+      return React.createElement(HubChatScreen, {
+        initialAssistant: true,
+        initialChannelId: request.channelId,
+        openRequest: request.openRequest,
+        onChannelChange: (id: string | null) => {
+          changes.push(id);
+          setState((prev) => ({ ...prev, channelId: id }));
+        },
+      });
+    }
+    await act(async () => {
+      mounted = TestRenderer.create(React.createElement(Host));
+    });
+    await flush();
+    expect(mounted.root.findAllByProps({ testID: 'hub-chat-assistant-back' })).toHaveLength(1);
+    expect(mounted.root.findAllByType('FlatList')).toHaveLength(0);
+    expect(changes).toEqual([null]);
+
+    // A later explicit channel request still opens the channel.
+    await act(async () => {
+      setRequest({ channelId: 'c1', openRequest: 1 });
+    });
+    await flush();
+    expect(mounted.root.findAllByProps({ testID: 'hub-chat-assistant-back' })).toHaveLength(0);
+    expect(shownSeqs(mounted)).toHaveLength(50);
+  });
+
   it('repairs a gap from a live message that arrives before the first page', async () => {
     const all = range(1, 53);
     const firstPage = deferred<any>();
