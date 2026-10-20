@@ -68,6 +68,9 @@ const OrganizationDispatchView = registerComponent(
     actingUserId: z.string(),
     projectId: z.string(),
     agentId: z.string(),
+    agentName: z.string().nullable().openapi({
+      description: 'Current name of the target agent; null once it no longer exists.',
+    }),
     idempotencyKey: z.string(),
     name: z.string(),
     sessionId: z.string().nullable(),
@@ -353,7 +356,7 @@ export default function createOrganizationDispatchRoutes(): Router {
     });
     const page = rows.slice(0, limit);
     res.json({
-      dispatches: page.filter(access.read).map(toDispatchView),
+      dispatches: page.filter(access.read).map((row) => toDispatchView(row, { authorized: true })),
       offset,
       nextOffset: rows.length > limit ? offset + limit : null,
     });
@@ -372,7 +375,7 @@ export default function createOrganizationDispatchRoutes(): Router {
       res.status(404).json({ error: 'Dispatch not found' });
       return;
     }
-    res.json(toDispatchView(row));
+    res.json(toDispatchView(row, { authorized: true }));
   });
 
   return router;

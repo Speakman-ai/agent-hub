@@ -30,6 +30,7 @@ import {
 } from './background-agent-session.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
 import { computeSessionState } from './session-state.js';
+import { redact } from './organization-context.js';
 import { isInternalSystemProject } from '../shared/utils/hub.js';
 import { formatHubChatRefToken } from '../shared/utils/hubChatRefTokens.js';
 import type { Agent, Project } from './types.js';
@@ -103,6 +104,8 @@ export interface OrganizationDispatchView {
   actingUserId: string;
   projectId: string;
   agentId: string;
+  /** Current name of the target agent, or null once it no longer exists in that project. */
+  agentName: string | null;
   idempotencyKey: string;
   name: string;
   sessionId: string | null;
@@ -163,7 +166,26 @@ function update(id: string, fields: Partial<OrganizationDispatchRow>): void {
     .run(...entries.map(([, v]) => v ?? null), id);
 }
 
-export function toDispatchView(row: OrganizationDispatchRow): OrganizationDispatchView {
+// Only for rows the caller is authorized to read: a name looked up for a refused request would
+// disclose agents in projects the caller cannot access.
+function targetAgentName(row: OrganizationDispatchRow): string | null {
+  try {
+    const project = findProjectForServer(row.server_id, row.target_project_id);
+    const name = project?.agents.find((a) => a.id === row.target_agent_id)?.name;
+    return name ? redact(name).slice(0, 200) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `authorized` is set only by paths that passed an access check for this row's target (a
+ * reader filter or an accepted capability check). Everything else gets no target metadata.
+ */
+export function toDispatchView(
+  row: OrganizationDispatchRow,
+  { authorized = false }: { authorized?: boolean } = {},
+): OrganizationDispatchView {
   // A reserved id is not a session until the start settles.
   const sessionId =
     row.status === 'accepted' || row.status === 'failed' ? row.target_session_id : null;
@@ -187,6 +209,7 @@ export function toDispatchView(row: OrganizationDispatchRow): OrganizationDispat
     actingUserId: row.acting_user_id,
     projectId: row.target_project_id,
     agentId: row.target_agent_id,
+    agentName: authorized ? targetAgentName(row) : null,
     idempotencyKey: row.idempotency_key,
     name: row.session_name,
     sessionId,
@@ -507,7 +530,7 @@ export function requestOrganizationDispatch(
     return {
       httpStatus: httpStatusFor(existing, true),
       replayed: true,
-      view: toDispatchView(existing),
+      view: toDispatchView(existing, { authorized: true }),
     };
   }
 
@@ -575,10 +598,14 @@ export function requestOrganizationDispatch(
     });
     ensureOrganizationDispatchQueue();
     row = getRow(row.id)!;
-    return { httpStatus: 202, replayed: false, view: toDispatchView(row) };
+    return { httpStatus: 202, replayed: false, view: toDispatchView(row, { authorized: true }) };
   }
   row = execute(row, check.project);
-  return { httpStatus: httpStatusFor(row, false), replayed: false, view: toDispatchView(row) };
+  return {
+    httpStatus: httpStatusFor(row, false),
+    replayed: false,
+    view: toDispatchView(row, { authorized: true }),
+  };
 }
 
 /**

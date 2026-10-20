@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrganizationAgent, OrganizationAgentApi } from './organization-agents';
 import {
   createOrganizationPortfolioApi,
@@ -6,6 +6,10 @@ import {
   dispatchSourceAgents,
   dispatchTargetProjects,
   OrganizationPortfolioController,
+  DISPATCH_EMPTY_PAGE_WALK,
+  dispatchTargetAgents,
+  resetOrganizationDispatchMemoryForTests,
+  resolveDispatchSource,
   type OrganizationDispatch,
   type OrganizationPortfolioApi,
   type PortfolioOverview,
@@ -72,6 +76,13 @@ const deferred = <T>() => {
   return { promise, resolve, reject };
 };
 
+// 60 agents: more than the overview's nested list and more than one roster page.
+const roster = Array.from({ length: 60 }, (_, i) => ({
+  id: `agent-${i}`,
+  name: `Agent ${i}`,
+  role: null,
+}));
+
 function setup(scope = { value: 'server-1' }) {
   const api = {
     overview: vi.fn(async (_id: string, _offset?: number) => ({
@@ -82,8 +93,15 @@ function setup(scope = { value: 'server-1' }) {
       nextOffset: null as number | null,
       projects: [project('a'), project('b')],
     })),
-    dispatches: vi.fn(async () => ({ dispatches: [] as OrganizationDispatch[], nextOffset: null })),
+    dispatches: vi.fn(async (_id: string, _offset?: number) => ({
+      dispatches: [] as OrganizationDispatch[],
+      nextOffset: null as number | null,
+    })),
     dispatch: vi.fn(async () => view()),
+    projectAgents: vi.fn(async (_id: string, _projectId: string, offset = 0) => ({
+      items: roster.slice(offset, offset + 50),
+      nextOffset: roster.length > offset + 50 ? offset + 50 : (null as number | null),
+    })),
   } satisfies OrganizationPortfolioApi;
   const agentsApi = {
     list: vi.fn(async () => ({ agents: [agent('assistant', { isAssistant: true })] })),
@@ -112,6 +130,8 @@ function setup(scope = { value: 'server-1' }) {
   const controller = new OrganizationPortfolioController(api, agentsApi, () => scope.value, 'org');
   return { api, agentsApi, controller, scope };
 }
+beforeEach(() => resetOrganizationDispatchMemoryForTests());
+
 const httpError = (status: number, text = 'Organization not found') =>
   Object.assign(new Error(text), { status });
 
@@ -157,6 +177,17 @@ describe('dispatch choices', () => {
       [],
     );
     expect(dispatchTargetProjects(projects, null)).toEqual([]);
+  });
+});
+
+describe('dispatch source', () => {
+  it('defaults to the first source only when none was chosen', () => {
+    const sources = [agent('one'), agent('two')];
+    expect(resolveDispatchSource(sources, '')).toEqual({ source: sources[0], missing: false });
+    expect(resolveDispatchSource(sources, 'two')).toEqual({ source: sources[1], missing: false });
+    // The chosen agent left the roster: no silent switch to another one.
+    expect(resolveDispatchSource(sources, 'gone')).toEqual({ source: null, missing: true });
+    expect(resolveDispatchSource([], '')).toEqual({ source: null, missing: false });
   });
 });
 
@@ -479,6 +510,149 @@ describe('OrganizationPortfolioController', () => {
     ][];
     expect(calls[1][1]).toBe(calls[0][1]);
     expect(calls[1][2].idempotencyKey).toBe(calls[0][2].idempotencyKey);
+  });
+
+  it('keeps the chat and key for a retry from a remounted view after a lost response', async () => {
+    const { api, agentsApi, controller, scope } = setup();
+    await controller.load();
+    api.dispatch.mockRejectedValueOnce(new TypeError('Network request failed'));
+    const input = { projectId: 'a', agentId: 'a-dev', prompt: 'Fix it' };
+    controller.setDraft({ sourceId: 'assistant', ...input });
+    await controller.dispatch('assistant', input);
+    // A refresh unmounts the view; the next mount builds a fresh controller.
+    controller.cancel();
+    agentsApi.chats.mockResolvedValue({ sessions: [] });
+    const remounted = new OrganizationPortfolioController(api, agentsApi, () => scope.value, 'org');
+    expect(remounted.state.draft).toMatchObject({ sourceId: 'assistant', ...input });
+    await remounted.load();
+    await remounted.dispatch('assistant', input);
+    const calls = api.dispatch.mock.calls as unknown as [
+      string,
+      string,
+      { idempotencyKey: string },
+    ][];
+    expect(calls.map((c) => c[1])).toEqual(['chat-1', 'chat-1']);
+    expect(calls[1][2].idempotencyKey).toBe(calls[0][2].idempotencyKey);
+    expect(agentsApi.startChat).not.toHaveBeenCalled();
+  });
+
+  it('never shares pending dispatch identity across Servers or organizations', async () => {
+    const { api, agentsApi, controller } = setup();
+    await controller.load();
+    api.dispatch.mockRejectedValueOnce(new TypeError('Network request failed'));
+    const input = { projectId: 'a', agentId: 'a-dev', prompt: 'Fix it' };
+    controller.setDraft({ sourceId: 'assistant', ...input });
+    await controller.dispatch('assistant', input);
+    for (const [server, org] of [
+      ['server-2', 'org'],
+      ['server-1', 'other-org'],
+    ]) {
+      const other = new OrganizationPortfolioController(api, agentsApi, () => server, org);
+      expect(other.state.draft.prompt).toBe('');
+      await other.load();
+      await other.dispatch('assistant', input);
+    }
+    const keys = (
+      api.dispatch.mock.calls as unknown as [string, string, { idempotencyKey: string }][]
+    ).map((c) => c[2].idempotencyKey);
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  it('loads the full target roster in pages for a truncated project', async () => {
+    const { api, controller } = setup();
+    await controller.load();
+    const truncated = {
+      ...project('a'),
+      agents: roster.slice(0, 20),
+      agentCount: 60,
+      agentsTruncated: true,
+    };
+    // Before the roster loads, the picker offers the capped overview list.
+    expect(dispatchTargetAgents(truncated, controller.state.targets)).toHaveLength(20);
+    await controller.loadTargets('a');
+    expect(api.projectAgents).toHaveBeenLastCalledWith('org', 'a', 0);
+    expect(dispatchTargetAgents(truncated, controller.state.targets)).toHaveLength(50);
+    expect(controller.state.targets.nextOffset).toBe(50);
+    await controller.loadTargets('a', true);
+    const all = dispatchTargetAgents(truncated, controller.state.targets);
+    expect(all.map((a) => a.id)).toEqual(roster.map((a) => a.id));
+    expect(controller.state.targets.nextOffset).toBeNull();
+    // A complete overview list is used as is, never the roster of another project.
+    expect(dispatchTargetAgents(project('b'), controller.state.targets)).toEqual(
+      project('b').agents,
+    );
+  });
+
+  it('applies only the newest roster request, and none after a Server switch', async () => {
+    const { api, controller, scope } = setup();
+    await controller.load();
+    const first = deferred<{ items: typeof roster; nextOffset: number | null }>();
+    api.projectAgents.mockImplementationOnce(() => first.promise);
+    const stale = controller.loadTargets('a');
+    await controller.loadTargets('b');
+    first.resolve({ items: [roster[59]], nextOffset: null });
+    await stale;
+    expect(controller.state.targets.projectId).toBe('b');
+    expect(controller.state.targets.agents[0].id).toBe('agent-0');
+
+    const late = deferred<{ items: typeof roster; nextOffset: number | null }>();
+    api.projectAgents.mockImplementationOnce(() => late.promise);
+    const pending = controller.loadTargets('a');
+    scope.value = 'server-2';
+    late.resolve({ items: [roster[59]], nextOffset: null });
+    await pending;
+    expect(controller.state.targets.projectId).toBe('a');
+    expect(controller.state.targets.agents).toEqual([]);
+  });
+
+  /** A server whose pages are filtered after slicing: `visible(offset)` is what survives. */
+  function pagedDispatches(total: number, visible: (offset: number) => boolean) {
+    return async (_id: string, offset = 0) => {
+      const rows = Array.from({ length: Math.min(50, Math.max(total - offset, 0)) }, (_, i) =>
+        view({ requestId: `r${offset + i}`, name: `task ${offset + i}` }),
+      );
+      return {
+        dispatches: visible(offset) ? rows : [],
+        nextOffset: total > offset + 50 ? offset + 50 : null,
+      };
+    };
+  }
+
+  it('keeps the dispatch continuation and loads older requests, keeping them on refresh', async () => {
+    const { api, controller } = setup();
+    api.dispatches.mockImplementation(pagedDispatches(120, () => true));
+    await controller.load();
+    expect(controller.state.dispatches).toHaveLength(50);
+    expect(controller.state.dispatchesNextOffset).toBe(50);
+    await controller.loadOlderDispatches();
+    expect(controller.state.dispatches).toHaveLength(100);
+    expect(controller.state.dispatchesNextOffset).toBe(100);
+    await controller.refresh();
+    expect(controller.state.dispatches).toHaveLength(100);
+    await controller.loadOlderDispatches();
+    expect(controller.state.dispatches.map((d) => d.requestId).at(-1)).toBe('r119');
+    expect(controller.state.dispatchesNextOffset).toBeNull();
+  });
+
+  it('walks past pages filtered empty by access to reach visible requests', async () => {
+    const { api, controller } = setup();
+    // Pages at 0, 50 and 100 hold only requests for projects the caller lost.
+    api.dispatches.mockImplementation(pagedDispatches(400, (offset) => offset >= 150));
+    await controller.load();
+    expect(controller.state.dispatches[0].requestId).toBe('r150');
+    expect(controller.state.dispatchesNextOffset).toBe(200);
+    // The walked range stays covered on refresh.
+    await controller.refresh();
+    expect(controller.state.dispatches[0].requestId).toBe('r150');
+  });
+
+  it('bounds the empty-page walk and leaves the rest to Load older requests', async () => {
+    const { api, controller } = setup();
+    api.dispatches.mockImplementation(pagedDispatches(5000, () => false));
+    await controller.load();
+    expect(controller.state.dispatches).toEqual([]);
+    expect(api.dispatches).toHaveBeenCalledTimes(DISPATCH_EMPTY_PAGE_WALK + 1);
+    expect(controller.state.dispatchesNextOffset).toBe((DISPATCH_EMPTY_PAGE_WALK + 1) * 50);
   });
 
   it('moves to another chat only when the server says the chat is gone', async () => {

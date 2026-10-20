@@ -3,6 +3,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetOrganizationDispatchMemoryForTests } from '@shared/utils/organization-portfolio';
 
 const fixture = vi.hoisted(() => ({
   scope: 'server-a',
@@ -13,7 +14,20 @@ const fixture = vi.hoisted(() => ({
   // When set, every overview read waits here until the test releases it.
   slow: null as null | Array<() => void>,
   hold: null as null | Promise<void>,
+  extraAgents: [] as any[],
+  // Beta has this many agents; the overview lists at most 20 of them.
+  betaAgents: 1,
+  rosterFailures: 0,
+  // A second dispatch page; the first page is filtered empty when olderOnly is set.
+  older: [] as any[],
+  olderOnly: false,
 }));
+const crew = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({
+    id: i === 0 ? 'beta-dev' : `beta-${i}`,
+    name: i === 0 ? 'Beta Dev' : `Beta ${i}`,
+    role: null,
+  }));
 const project = (id: string, name: string) => ({
   id,
   name,
@@ -69,15 +83,37 @@ vi.mock('../utils/api', () => ({
           retrievedAt: null,
           offset: 0,
           nextOffset: null,
-          projects: [project('alpha', 'Alpha'), project('beta', 'Beta')].filter(
-            (p) => !fixture.hidden.includes(p.id),
-          ),
+          projects: [
+            project('alpha', 'Alpha'),
+            {
+              ...project('beta', 'Beta'),
+              agents: crew(Math.min(fixture.betaAgents, 20)),
+              agentCount: fixture.betaAgents,
+              agentsTruncated: fixture.betaAgents > 20,
+            },
+          ].filter((p) => !fixture.hidden.includes(p.id)),
         };
       },
-      dispatches: async () => ({
-        dispatches: fixture.dispatches.filter((d) => !fixture.hidden.includes(d.projectId)),
-        nextOffset: null,
-      }),
+      projectAgents: async (_org: string, projectId: string, offset = 0) => {
+        if (fixture.rosterFailures > 0) {
+          fixture.rosterFailures--;
+          throw new TypeError('Network request failed');
+        }
+        const all = projectId === 'beta' ? crew(fixture.betaAgents) : [];
+        return {
+          items: all.slice(offset, offset + 50),
+          nextOffset: all.length > offset + 50 ? offset + 50 : null,
+        };
+      },
+      dispatches: async (_org: string, offset = 0) => {
+        if (offset > 0) return { dispatches: fixture.older, nextOffset: null };
+        return {
+          dispatches: fixture.olderOnly
+            ? []
+            : fixture.dispatches.filter((d) => !fixture.hidden.includes(d.projectId)),
+          nextOffset: fixture.older.length ? 50 : null,
+        };
+      },
       dispatch: async (_org: string, sessionId: string, body: any) => {
         fixture.calls.push({ sessionId, body });
         if (fixture.hold) await fixture.hold;
@@ -100,6 +136,7 @@ vi.mock('../utils/api', () => ({
             effectiveProjectIds: ['alpha', 'beta'],
             organizationScope: { enabled: true, projects: 'all-linked', tools: ['dispatch'] },
           },
+          ...fixture.extraAgents,
         ],
       }),
       chats: async () => ({
@@ -169,10 +206,16 @@ async function type(value: string) {
 }
 
 beforeEach(() => {
+  resetOrganizationDispatchMemoryForTests();
   Object.assign(fixture, { scope: 'server-a', dispatches: [], calls: [], overviewStatus: 0 });
   fixture.hold = null;
   fixture.hidden = [];
   fixture.slow = null;
+  fixture.extraAgents = [];
+  fixture.betaAgents = 1;
+  fixture.rosterFailures = 0;
+  fixture.older = [];
+  fixture.olderOnly = false;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -228,6 +271,99 @@ describe('OrganizationPortfolioSection', () => {
     expect(item.textContent).toContain('Completed');
     await press('Open target session');
     expect(onOpenSession).toHaveBeenCalledWith('beta-dev', 'target-1');
+  });
+
+  it('asks for a new source instead of switching when the chosen one leaves the roster', async () => {
+    fixture.extraAgents = [
+      {
+        id: 'ops',
+        name: 'Ops',
+        engine: 'claude-code',
+        effectiveProjectIds: ['alpha', 'beta'],
+        organizationScope: { enabled: true, projects: 'all-linked', tools: ['dispatch'] },
+      },
+    ];
+    flushSync(() => root.render(<Section organization={organization} scope={scope} />));
+    await flush();
+    await press('From Ops');
+    await press('Project Beta');
+    await press('Agent Beta Dev');
+    await type('Ship it');
+    fixture.extraAgents = [];
+    await press('Refresh portfolio');
+    expect(container.textContent).toContain('no longer available to dispatch');
+    const dispatch = container.querySelector('button[aria-label="Dispatch"]') as HTMLButtonElement;
+    dispatch.click();
+    await flush();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('offers every agent of a project whose overview list is capped', async () => {
+    fixture.betaAgents = 25;
+    flushSync(() => root.render(<Section organization={organization} scope={scope} />));
+    await flush();
+    await press('Project Beta');
+    await press('Agent Beta 24');
+    await type('Ship it');
+    await press('Dispatch');
+    expect(fixture.calls[0].body).toMatchObject({ projectId: 'beta', agentId: 'beta-24' });
+  });
+
+  const hasAgent = (name: string) =>
+    !!container.querySelector(`button[aria-label="Agent ${name}"]`);
+
+  it('pages a large roster with Load more agents', async () => {
+    fixture.betaAgents = 60;
+    flushSync(() => root.render(<Section organization={organization} scope={scope} />));
+    await flush();
+    await press('Project Beta');
+    expect(hasAgent('Beta 49')).toBe(true);
+    expect(hasAgent('Beta 59')).toBe(false);
+    await press('Load more agents');
+    expect(hasAgent('Beta 59')).toBe(true);
+    expect(container.querySelector('button[aria-label="Load more agents"]')).toBeNull();
+  });
+
+  it('retries a failed roster request', async () => {
+    fixture.betaAgents = 25;
+    fixture.rosterFailures = 1;
+    flushSync(() => root.render(<Section organization={organization} scope={scope} />));
+    await flush();
+    await press('Project Beta');
+    expect(container.textContent).toContain('Network request failed');
+    expect(hasAgent('Beta 24')).toBe(false);
+    await press('Retry loading agents');
+    expect(hasAgent('Beta 24')).toBe(true);
+  });
+
+  it('loads older dispatch requests and names agents beyond the capped overview list', async () => {
+    fixture.dispatches = [view({ projectId: 'beta', agentId: 'beta-dev', name: 'Recent' })];
+    fixture.older = [
+      view({
+        requestId: 'r-old',
+        projectId: 'beta',
+        agentId: 'beta-40',
+        agentName: 'Beta 40',
+        name: 'Old task',
+      }),
+    ];
+    flushSync(() => root.render(<Section organization={organization} scope={scope} />));
+    await flush();
+    expect(container.textContent).not.toContain('Old task');
+    await press('Load older requests');
+    const item = container.querySelector('[aria-label="Dispatch Old task"]')!;
+    expect(item.textContent).toContain('Beta · Beta 40');
+    expect(container.querySelector('button[aria-label="Load older requests"]')).toBeNull();
+  });
+
+  it('shows older requests when the first page is filtered empty', async () => {
+    fixture.olderOnly = true;
+    fixture.older = [
+      view({ requestId: 'r-old', projectId: 'beta', agentId: 'beta-dev', name: 'Old task' }),
+    ];
+    flushSync(() => root.render(<Section organization={organization} scope={scope} />));
+    await flush();
+    expect(container.querySelector('[aria-label="Dispatch Old task"]')).toBeTruthy();
   });
 
   it('keeps the form locked and clears the task after a reload during a dispatch', async () => {

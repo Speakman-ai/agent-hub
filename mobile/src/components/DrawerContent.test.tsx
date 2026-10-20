@@ -72,6 +72,8 @@ vi.mock('react-native', () => ({
   View: nativeHost('View'),
 }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: nativeHost('SafeAreaView') }));
+// ProjectIcon renders lucide-react-native, which does not load under vitest.
+vi.mock('./ProjectIcon', () => ({ default: nativeHost('ProjectIcon') }));
 vi.mock('../context/AppContext', () => ({ useApp: () => testState.app }));
 vi.mock('../utils/api', () => ({ api: testState.api }));
 vi.mock('../utils/config', () => ({ getApiBaseUrl: () => '', getWsUrl: () => '' }));

@@ -286,6 +286,29 @@ describe('organization dispatch facade', () => {
     expect(rows().map((r) => r.status)).toEqual(Array(cases.length).fill('rejected'));
   });
 
+  it('never names the target agent of a refused request', async () => {
+    // 'private' is linked but owned by someone else; 'unrelated' is not linked at all.
+    const refused: Array<[string, Record<string, unknown>]> = [
+      ['leak-private', { projectId: 'private', agentId: 'hidden' }],
+      ['leak-unlinked', { projectId: 'unrelated', agentId: 'free' }],
+    ];
+    for (const [key, extra] of refused) {
+      const viaAgent = await post(mint(), task(key, extra)).expect(404);
+      expect(viaAgent.body.dispatch.agentName).toBeNull();
+      const viaMember = await request(makeApp())
+        .post(`/api/organizations/${organizationId}/sessions/org-session/dispatches`)
+        .set('x-test-user', 'person')
+        .send(task(`${key}-member`, extra))
+        .expect(404);
+      expect(viaMember.body.dispatch.agentName).toBeNull();
+      // A retry of the same key re-evaluates in place and stays silent too.
+      const retry = await post(mint(), task(key, extra)).expect(404);
+      expect(retry.body.dispatch.agentName).toBeNull();
+      for (const body of [viaAgent.body, viaMember.body, retry.body])
+        expect(JSON.stringify(body)).not.toMatch(/Hidden|"Free"/);
+    }
+  });
+
   it('rejects disabled dispatch tools and out-of-scope targets the user can otherwise access', async () => {
     const scope = workspace.agents[0].organizationScope!;
     scope.tools = ['projects:read'];
@@ -592,6 +615,7 @@ describe('dispatch from the signed-in member', () => {
       actingUserId: 'person',
       projectId: 'linked',
       agentId: 'target',
+      agentName: 'Dev',
     });
     // A double tap or network retry sends the same key: same request, no second session.
     const retry = await memberPost('person', task('ui-1')).expect(200);
@@ -609,6 +633,7 @@ describe('dispatch from the signed-in member', () => {
     expect(list.body.dispatches.map((d: { requestId: string }) => d.requestId)).toEqual([
       first.body.requestId,
     ]);
+    expect(list.body.dispatches[0].agentName).toBe('Dev');
   });
 
   it('is not blocked by a lapsed agent CLI credential', async () => {

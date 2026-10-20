@@ -31,6 +31,38 @@ export interface PortfolioProject {
   wiki: { pages: number; updatedAt: string | null };
   sessions: { own: number; updatedAt: string | null };
 }
+export type PortfolioAgent = PortfolioProject['agents'][number];
+/** The full target-agent roster of one project, paged from the project agents resource. The
+ * overview caps `project.agents`, so dispatch must not pick from it when it is truncated. */
+export interface DispatchTargets {
+  projectId: string | null;
+  agents: PortfolioAgent[];
+  nextOffset: number | null;
+  loading: boolean;
+  error: string;
+}
+const emptyTargets: DispatchTargets = {
+  projectId: null,
+  agents: [],
+  nextOffset: null,
+  loading: false,
+  error: '',
+};
+/** Target agents to offer for `project`: the overview list when it is complete, otherwise the
+ * paged roster once it has loaded for this project (the capped list until then). */
+export function dispatchTargetAgents(
+  project: PortfolioProject | null | undefined,
+  targets: DispatchTargets,
+): PortfolioAgent[] {
+  if (!project) return [];
+  if (!project.agentsTruncated) return project.agents;
+  return targets.projectId === project.id && targets.agents.length
+    ? targets.agents
+    : project.agents;
+}
+/** Page size for the project agents resource (the server maximum). */
+export const PROJECT_AGENTS_PAGE_SIZE = 50;
+
 export interface PortfolioOverview {
   serverId: string;
   organizationId: string;
@@ -58,6 +90,8 @@ export interface OrganizationDispatch {
   initiatingSessionId: string;
   projectId: string;
   agentId: string;
+  /** Current target agent name from the server; null once the agent is gone. */
+  agentName?: string | null;
   name: string;
   sessionId: string | null;
   ref: string | null;
@@ -75,6 +109,14 @@ export interface DispatchInput {
 
 /** Overview page size requested by the API client. */
 export const PORTFOLIO_PAGE_SIZE = 20;
+/** Dispatch list page size (the server maximum). */
+export const DISPATCH_PAGE_SIZE = 50;
+/**
+ * The server pages dispatch rows before filtering them by current access, so a page can come
+ * back empty with more rows after it. When a fetch reveals nothing new, walk at most this many
+ * further pages before handing the continuation back to the user.
+ */
+export const DISPATCH_EMPTY_PAGE_WALK = 10;
 
 type Request = (path: string, options?: { method?: string; body?: string }) => Promise<any>;
 export function createOrganizationPortfolioApi(request: Request) {
@@ -82,10 +124,19 @@ export function createOrganizationPortfolioApi(request: Request) {
   return {
     overview: (id: string, offset = 0): Promise<PortfolioOverview> =>
       request(`${base(id)}/context?offset=${offset}&limit=${PORTFOLIO_PAGE_SIZE}`),
+    projectAgents: (
+      id: string,
+      projectId: string,
+      offset = 0,
+    ): Promise<{ items: PortfolioAgent[]; nextOffset: number | null }> =>
+      request(
+        `${base(id)}/context/projects/${encodeURIComponent(projectId)}/agents?offset=${offset}&limit=${PROJECT_AGENTS_PAGE_SIZE}`,
+      ),
     dispatches: (
       id: string,
+      offset = 0,
     ): Promise<{ dispatches: OrganizationDispatch[]; nextOffset: number | null }> =>
-      request(`${base(id)}/dispatches?limit=50`),
+      request(`${base(id)}/dispatches?limit=${DISPATCH_PAGE_SIZE}&offset=${offset}`),
     dispatch: (
       id: string,
       sessionId: string,
@@ -144,7 +195,22 @@ export function dispatchTargetProjects(
   return allowed ? projects.filter((p) => allowed.includes(p.id)) : projects;
 }
 
-/** The dispatch form's fields. Held by the controller so a reload or remount keeps them. */
+/**
+ * The source agent the form dispatches from. The first source is a default only while the user
+ * has chosen none: once a choice exists and that agent leaves the roster (removed, disabled, lost
+ * the dispatch tool), there is no source until the user picks one. Falling back silently would
+ * change the request's identity, and with it the idempotency key, under an unchanged form.
+ */
+export function resolveDispatchSource(
+  sources: OrganizationAgent[],
+  sourceId: string,
+): { source: OrganizationAgent | null; missing: boolean } {
+  if (!sourceId) return { source: sources[0] ?? null, missing: false };
+  const source = sources.find((a) => a.id === sourceId) ?? null;
+  return { source, missing: !source };
+}
+
+/** The dispatch form's fields. Held outside any one controller so a remount keeps them. */
 export interface DispatchDraft {
   sourceId: string;
   projectId: string;
@@ -161,6 +227,9 @@ export interface OrganizationPortfolioState {
   agents: OrganizationAgent[];
   chats: OrganizationChat[];
   dispatches: OrganizationDispatch[];
+  /** Continuation for older dispatch requests; null once every page has been read. */
+  dispatchesNextOffset: number | null;
+  targets: DispatchTargets;
   busy: boolean;
   ready: boolean;
   error: string;
@@ -179,6 +248,8 @@ const emptyServer = (organizationId: string | null): ServerState => ({
   agents: [],
   chats: [],
   dispatches: [],
+  dispatchesNextOffset: null,
+  targets: emptyTargets,
   busy: false,
   ready: false,
   error: '',
@@ -190,6 +261,30 @@ const empty = (organizationId: string | null = null): OrganizationPortfolioState
   draft: emptyDraft,
 });
 const staleState = empty();
+
+type PendingDispatch = { intent: string; key: string; chatId: string | null };
+/** Dispatch identity that must outlive any one view: the pending request (initiating chat and
+ * idempotency key) and the draft. Views remount on refreshes and organization-change events,
+ * and each remount builds a new controller; keeping this per controller would mint a new key
+ * for a retry of a request whose response was lost, letting the same task start twice. Keyed by
+ * Server scope (connection + account) and organization, so nothing crosses either boundary. */
+interface DispatchMemory {
+  pending: PendingDispatch | null;
+  draft: DispatchDraft;
+}
+const dispatchMemory = new Map<string, DispatchMemory>();
+function dispatchMemoryFor(scope: string, organizationId: string): DispatchMemory {
+  const key = JSON.stringify([scope, organizationId]);
+  let memory = dispatchMemory.get(key);
+  if (!memory) {
+    memory = { pending: null, draft: emptyDraft };
+    dispatchMemory.set(key, memory);
+  }
+  return memory;
+}
+export function resetOrganizationDispatchMemoryForTests(): void {
+  dispatchMemory.clear();
+}
 
 function newKey(): string {
   const random =
@@ -208,7 +303,13 @@ function message(error: unknown, fallback: string) {
 
 type Snapshot = Pick<
   OrganizationPortfolioState,
-  'projects' | 'nextOffset' | 'retrievedAt' | 'dispatches' | 'agents' | 'chats'
+  | 'projects'
+  | 'nextOffset'
+  | 'retrievedAt'
+  | 'dispatches'
+  | 'dispatchesNextOffset'
+  | 'agents'
+  | 'chats'
 >;
 
 /**
@@ -234,7 +335,13 @@ export class OrganizationPortfolioController {
   private generation = 0;
   private lifetime = 0;
   private listeners = new Set<() => void>();
-  private pending: { intent: string; key: string; chatId: string | null } | null = null;
+  private memory: DispatchMemory;
+  private get pending() {
+    return this.memory.pending;
+  }
+  private set pending(value: PendingDispatch | null) {
+    this.memory.pending = value;
+  }
   // The one dispatch attempt in flight. Only that attempt may release it.
   private attempt: object | null = null;
   // Reads started and not yet settled (applied, dropped or failed).
@@ -248,7 +355,8 @@ export class OrganizationPortfolioController {
     readonly organizationId: string,
     private scope = getScope(),
   ) {
-    this.state = empty(organizationId);
+    this.memory = dispatchMemoryFor(scope, organizationId);
+    this.state = { ...empty(organizationId), draft: this.memory.draft };
   }
   snapshot = () => (this.getScope() === this.scope ? this.state : staleState);
   subscribe = (listener: () => void) => {
@@ -277,6 +385,7 @@ export class OrganizationPortfolioController {
   /** Access lost: drop everything the caller can no longer read. */
   private revoked(error: unknown) {
     this.accepted.clear();
+    this.dispatchReach = DISPATCH_PAGE_SIZE;
     this.publish({
       ...emptyServer(this.organizationId),
       ready: true,
@@ -284,7 +393,7 @@ export class OrganizationPortfolioController {
     });
   }
   /** Every overview page needed to show at least `count` projects, plus the other lists. */
-  private async fetchSnapshot(count: number): Promise<Snapshot> {
+  private async fetchSnapshot(count: number): Promise<Snapshot & { dispatchReach: number }> {
     const pages = async () => {
       let page = await this.api.overview(this.organizationId);
       const projects = [...page.projects];
@@ -296,16 +405,56 @@ export class OrganizationPortfolioController {
     };
     const [overview, dispatches, agents, chats] = await Promise.all([
       pages(),
-      this.api.dispatches(this.organizationId),
+      this.fetchDispatches(),
       this.agentsApi.list(this.organizationId),
       this.agentsApi.chats(this.organizationId),
     ]);
     return {
       ...overview,
       dispatches: dispatches.dispatches,
+      dispatchesNextOffset: dispatches.nextOffset,
+      dispatchReach: dispatches.reach,
       agents: agents.agents,
       chats: chats.sessions,
     };
+  }
+  /** Rows of the dispatch list the user has expanded to, as a server offset. */
+  private dispatchReach = DISPATCH_PAGE_SIZE;
+  /**
+   * Every dispatch page up to the expanded reach, re-read as part of each snapshot like the
+   * overview pages. If the newly expanded range shows nothing (pages filtered empty by access),
+   * keep walking a bounded number of pages so the user is never left on an empty list with a
+   * continuation, and keep that walked range in the reach so refreshes still cover it.
+   */
+  private async fetchDispatches() {
+    const reach = this.dispatchReach;
+    const expandedFrom = reach - DISPATCH_PAGE_SIZE;
+    const dispatches: OrganizationDispatch[] = [];
+    let offset = 0;
+    let nextOffset: number | null = null;
+    let revealed = 0;
+    let walked = 0;
+    for (;;) {
+      const page = await this.api.dispatches(this.organizationId, offset);
+      for (const d of page.dispatches ?? []) {
+        if (dispatches.some((seen) => seen.requestId === d.requestId)) continue;
+        dispatches.push(d);
+        if (offset >= expandedFrom) revealed++;
+      }
+      nextOffset = page.nextOffset ?? null;
+      if (nextOffset === null || nextOffset <= offset) {
+        nextOffset = null;
+        break;
+      }
+      if (nextOffset < reach) {
+        offset = nextOffset;
+        continue;
+      }
+      if (revealed > 0 || walked >= DISPATCH_EMPTY_PAGE_WALK) break;
+      walked++;
+      offset = nextOffset;
+    }
+    return { dispatches, nextOffset, reach: Math.max(reach, offset + DISPATCH_PAGE_SIZE) };
   }
   /** The single writer of server data. `reset` hides current data while it loads; a read that
    * starts while another is loading inherits that, since the older one can no longer settle it. */
@@ -316,8 +465,9 @@ export class OrganizationPortfolioController {
     reset = reset || this.state.busy || !this.state.ready;
     if (reset) this.publish({ ...emptyServer(this.organizationId), busy: true });
     try {
-      const snapshot = await this.fetchSnapshot(count);
+      const { dispatchReach, ...snapshot } = await this.fetchSnapshot(count);
       if (!current()) return;
+      this.dispatchReach = dispatchReach;
       // Every applied snapshot was requested after any acceptance it supersedes.
       this.accepted.clear();
       this.publish({ ...snapshot, busy: false, ready: true, error: '' });
@@ -358,6 +508,13 @@ export class OrganizationPortfolioController {
       return Promise.resolve();
     return this.read(this.state.projects.length + PORTFOLIO_PAGE_SIZE, false);
   }
+  /** Older dispatch requests: widen the reach by a page and read a whole new snapshot. */
+  loadOlderDispatches() {
+    const next = this.state.dispatchesNextOffset;
+    if (!this.state.ready || this.state.busy || next === null) return Promise.resolve();
+    this.dispatchReach = Math.max(this.dispatchReach, next + DISPATCH_PAGE_SIZE);
+    return this.read(Math.max(this.state.projects.length, PORTFOLIO_PAGE_SIZE), false);
+  }
   /** Follow-up read after a dispatch: always runs, inheriting a pending load if there is one. */
   private reread() {
     return this.read(Math.max(this.state.projects.length, PORTFOLIO_PAGE_SIZE), false);
@@ -376,9 +533,66 @@ export class OrganizationPortfolioController {
     if (this.pending?.intent !== intent) this.pending = { intent, key: newKey(), chatId: null };
     return this.pending;
   }
-  /** Edit the dispatch form. Lives here so a reload (which remounts the form) keeps it. */
+  private targetsGeneration = 0;
+  /**
+   * Load the full target roster for `projectId` (first page), or its next page with `more`.
+   * Only the newest request applies, and only while the view and Server scope still hold, so a
+   * late page for a project the user left never reaches the picker. A reload that resets server
+   * data clears it, like any other server-derived list.
+   */
+  async loadTargets(projectId: string, more = false) {
+    const alive = this.alive();
+    const current = this.state.targets;
+    if (more && (current.projectId !== projectId || current.nextOffset === null)) return;
+    const generation = ++this.targetsGeneration;
+    const fresh = () => alive() && generation === this.targetsGeneration;
+    const offset = more ? current.nextOffset! : 0;
+    this.publish({
+      targets: more
+        ? { ...current, loading: true, error: '' }
+        : { ...emptyTargets, projectId, loading: true },
+    });
+    try {
+      const page = await this.api.projectAgents(this.organizationId, projectId, offset);
+      if (!fresh()) return;
+      const agents = (Array.isArray(page.items) ? page.items : []).map((a) => ({
+        id: a.id,
+        name: a.name,
+        role: a.role ?? null,
+      }));
+      const base = more ? this.state.targets.agents : [];
+      this.publish({
+        targets: {
+          projectId,
+          agents: [...base, ...agents.filter((a) => !base.some((b) => b.id === a.id))],
+          nextOffset: page.nextOffset ?? null,
+          loading: false,
+          error: '',
+        },
+      });
+    } catch (error) {
+      if (!fresh()) return;
+      if (statusOf(error) === 404 || statusOf(error) === 403) {
+        this.publish({ targets: { ...emptyTargets, projectId } });
+        return;
+      }
+      this.publish({
+        targets: {
+          ...this.state.targets,
+          projectId,
+          loading: false,
+          error: message(error, 'Could not load this project’s agents. Retry.'),
+        },
+      });
+    }
+  }
+  /** Edit the dispatch form. Stored with the pending request, so a remount keeps it. */
   setDraft(patch: Partial<DispatchDraft>) {
-    this.publish({ draft: { ...this.state.draft, ...patch } });
+    this.writeDraft({ ...this.memory.draft, ...patch });
+  }
+  private writeDraft(draft: DispatchDraft) {
+    this.memory.draft = draft;
+    this.publish({ draft });
   }
   /**
    * Dispatch from the caller's most recent chat with `sourceAgentId`, starting one if none
@@ -414,7 +628,7 @@ export class OrganizationPortfolioController {
       });
       if (!alive()) return null;
       if (this.pending === op) this.pending = null;
-      const draft = this.state.draft;
+      const draft = this.memory.draft;
       const sameTask =
         draft.prompt.trim() === prompt &&
         draft.projectId === input.projectId &&
@@ -426,7 +640,7 @@ export class OrganizationPortfolioController {
       // snapshot lands, the accepted id (not its data) keeps polling fast.
       this.accepted.add(view.requestId);
       void this.reread();
-      if (sameTask) this.publish({ draft: { ...draft, prompt: '' } });
+      if (sameTask) this.writeDraft({ ...draft, prompt: '' });
       return view;
     } catch (error) {
       if (!alive()) return null;

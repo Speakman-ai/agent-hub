@@ -6,7 +6,9 @@ import {
   dispatchDetail,
   dispatchDisplayState,
   dispatchSourceAgents,
+  dispatchTargetAgents,
   dispatchTargetProjects,
+  resolveDispatchSource,
   type DispatchDisplayState,
   type OrganizationDispatch,
   type PortfolioProject,
@@ -112,7 +114,13 @@ export default function OrganizationPortfolioSection({
           )}
           <DispatchForm state={state} controller={controller} />
           <Text style={styles.subheading}>Dispatched work</Text>
-          {!state.dispatches.length && <Text style={styles.help}>Nothing dispatched yet.</Text>}
+          {!state.dispatches.length && (
+            <Text style={styles.help}>
+              {state.dispatchesNextOffset === null
+                ? 'Nothing dispatched yet.'
+                : 'No recent requests you can view.'}
+            </Text>
+          )}
           {state.dispatches.map((d) => (
             <DispatchItem
               key={d.requestId}
@@ -131,6 +139,15 @@ export default function OrganizationPortfolioSection({
               }
             />
           ))}
+          {state.dispatchesNextOffset !== null && (
+            <Button
+              label="Load older requests"
+              disabled={state.busy}
+              onPress={() => void controller.loadOlderDispatches()}
+            >
+              Load older requests
+            </Button>
+          )}
         </>
       )}
     </View>
@@ -169,17 +186,28 @@ function ProjectCard({
 type PortfolioHook = ReturnType<typeof useOrganizationPortfolio>;
 function DispatchForm({ state, controller }: PortfolioHook) {
   const sources = dispatchSourceAgents(state.agents);
-  // The draft lives in the controller, so a reload (which remounts this form) keeps it and an
-  // accepted dispatch clears the task the user sees.
+  // The draft outlives this form (a reload remounts it), and an accepted dispatch clears the
+  // task the user sees.
   const { sourceId, projectId, agentId, prompt } = state.draft;
   const setSourceId = (value: string) => controller.setDraft({ sourceId: value });
   const setProjectId = (value: string) => controller.setDraft({ projectId: value });
   const setAgentId = (value: string) => controller.setDraft({ agentId: value });
   const setPrompt = (value: string) => controller.setDraft({ prompt: value });
-  const source = sources.find((a) => a.id === sourceId) ?? sources[0] ?? null;
+  const { source, missing: sourceMissing } = resolveDispatchSource(sources, sourceId);
   const projects = dispatchTargetProjects(state.projects, source);
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const targets = project?.agents ?? [];
+  const targets = dispatchTargetAgents(project, state.targets);
+  // The overview caps each project's agent list: fetch the full roster for a truncated one.
+  const loadedFor = state.targets.projectId;
+  const rosterProjectId = project?.agentsTruncated && loadedFor !== project.id ? project.id : null;
+  useEffect(() => {
+    if (rosterProjectId) void controller.loadTargets(rosterProjectId);
+  }, [rosterProjectId, controller]);
+  const moreTargets =
+    project &&
+    project.agentsTruncated &&
+    loadedFor === project.id &&
+    state.targets.nextOffset !== null;
   const ready = Boolean(
     source && project && targets.some((a) => a.id === agentId) && prompt.trim(),
   );
@@ -210,8 +238,14 @@ function DispatchForm({ state, controller }: PortfolioHook) {
           </Button>
         ))}
       </View>
+      {sourceMissing && (
+        <Text style={styles.error} accessibilityRole="alert">
+          The organization agent you chose is no longer available to dispatch. Choose another to
+          continue.
+        </Text>
+      )}
       <Text style={styles.help}>Project</Text>
-      {!projects.length && (
+      {source && !projects.length && (
         <Text style={styles.help}>{source?.name} has no linked projects in scope.</Text>
       )}
       <View style={styles.row}>
@@ -244,6 +278,29 @@ function DispatchForm({ state, controller }: PortfolioHook) {
               </Button>
             ))}
           </View>
+          {loadedFor === project.id && state.targets.loading && (
+            <Text style={styles.help}>Loading {project.name} agents…</Text>
+          )}
+          {loadedFor === project.id && !!state.targets.error && (
+            <>
+              <Text style={styles.error}>{state.targets.error}</Text>
+              <Button
+                label="Retry loading agents"
+                onPress={() => void controller.loadTargets(project.id)}
+              >
+                Retry
+              </Button>
+            </>
+          )}
+          {moreTargets && (
+            <Button
+              label="Load more agents"
+              disabled={state.targets.loading}
+              onPress={() => void controller.loadTargets(project.id, true)}
+            >
+              Load more agents
+            </Button>
+          )}
         </>
       )}
       <TextInput
@@ -295,7 +352,7 @@ function DispatchItem({
       <Text style={[styles.badge, { color: tone[state] }]}>{DISPATCH_STATE_LABELS[state]}</Text>
       <Text style={styles.subheading}>{d.name}</Text>
       <Text style={styles.help}>
-        {project?.name ?? d.projectId} · {agent?.name ?? d.agentId}
+        {project?.name ?? d.projectId} · {d.agentName ?? agent?.name ?? d.agentId}
       </Text>
       {!!detail && <Text style={styles.text}>{detail}</Text>}
       {!!d.ref && (

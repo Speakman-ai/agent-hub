@@ -1,10 +1,11 @@
 /** Private, attributable memory. Shared workspace MEMORY.md is never injected into org turns.
- * Records are keyed by Server, organization, user, agent and project link generation, so
- * unlink, access loss or scope narrowing suppresses them even if access later returns. */
+ * Records are keyed by Server, organization, user, agent and project link generation, and are
+ * pruned from storage on every access mutation, so unlink, access loss or scope narrowing
+ * removes them even if access later returns. */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
-import { getProjectDataDir } from './project-model.js';
+import { findProjectForServer, getProjectDataDir } from './project-model.js';
 import { getActiveOrgId } from './orgs.js';
 import { getDb } from './db.js';
 import { listBusinessOrganizationProjectLinks } from './business-organizations-store.js';
@@ -14,6 +15,7 @@ import {
   resolveOrganizationSessionAuthority,
 } from './organization-capabilities.js';
 import { organizationSessionIdentity } from './organization-session-identity.js';
+import { registerOrganizationAccessRevalidator } from './organization-spawn-policy.js';
 import { redact } from './organization-context.js';
 
 export interface OrganizationMemory {
@@ -145,6 +147,42 @@ export function pruneOrganizationMemory(sessionId: string, serverId = getActiveO
   if (kept.length !== records.length) save(filename, kept);
 }
 
+/** Re-check every stored organization session's memory against current authority. Validity
+ * is computed from current state, so a revocation must prune at the moment it happens: once
+ * access returns, nothing distinguishes a stale record. Live contexts and grants are not a
+ * reliable trigger (a restart or capability expiry clears them), so this walks the persisted
+ * session identities. One session per (owner, agent) suffices: authority depends on no other
+ * session field. */
+export function pruneAllOrganizationMemory(): void {
+  const serverId = getActiveOrgId();
+  const rows = getDb()
+    .prepare(
+      `SELECT MIN(w.session_id) AS sessionId, w.workspace_id AS workspaceId
+         FROM organization_workflow_sessions w
+         JOIN sessions s ON s.id = w.session_id
+        WHERE w.server_id = ? AND s.owner_user_id IS NOT NULL
+        GROUP BY w.workspace_id, w.agent_id, s.owner_user_id`,
+    )
+    .all(serverId) as { sessionId: string; workspaceId: string }[];
+  for (const { sessionId, workspaceId } of rows) {
+    // A workspace absent from the registry (mid-reload) is not evidence of access loss.
+    if (!findProjectForServer(serverId, workspaceId)) continue;
+    try {
+      pruneOrganizationMemory(sessionId, serverId);
+    } catch {
+      /* One unreadable file must not leave the others unpruned. */
+    }
+  }
+}
+
 onOrganizationContextInvalidated((sessionId, serverId) =>
   pruneOrganizationMemory(sessionId, serverId),
 );
+// Every authority mutation (project ACLs, memberships, links, agent configuration) notifies here.
+registerOrganizationAccessRevalidator(() => {
+  try {
+    pruneAllOrganizationMemory();
+  } catch {
+    /* The session database may not be open yet during startup. */
+  }
+});

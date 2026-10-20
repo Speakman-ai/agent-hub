@@ -14,7 +14,9 @@ import {
   attachBusinessOrganizationProject,
   createBusinessOrganization,
   detachBusinessOrganizationProject,
+  setBusinessOrganizationMember,
 } from './business-organizations-store.js';
+import { addProjectMember, removeProjectMember } from './project-members-store.js';
 import {
   issueOrganizationCapability,
   prepareOrganizationTurn,
@@ -27,6 +29,7 @@ import {
   organizationContextCacheKeys,
   sanitizeContextOutput,
   SCAN_CHAR_BUDGET,
+  admissibleCost,
 } from './organization-context.js';
 import createOrganizationContextRoutes from './routes/organization-context.js';
 import createCapabilityRoutes from './routes/organization-capabilities.js';
@@ -539,6 +542,61 @@ describe('private memory', () => {
       ? (JSON.parse(readFileSync(memoryFile(), 'utf8')) as Array<{ agentId: string }>)
       : [];
     expect(stored.filter((m) => m.agentId === 'assistant')).toEqual([]);
+  });
+
+  function storedFor(userId: string, agentId: string) {
+    const owner = createHash('sha256').update(userId).digest('hex');
+    const file = path.join(getProjectDataDir('org-workspace'), 'users', owner, 'memory.json');
+    if (!existsSync(file)) return [];
+    return (JSON.parse(readFileSync(file, 'utf8')) as Array<{ agentId: string }>).filter(
+      (m) => m.agentId === agentId,
+    );
+  }
+
+  it('stays gone when project visibility is revoked and restored with no live context', () => {
+    prepareOrganizationTurn('assistant-session', true, workspace);
+    appendOrganizationMemory('assistant-session', {
+      projectId: 'alpha',
+      sourceRecord: 'card:1',
+      content: 'Alpha is late',
+    });
+    // A restart drops every tracked context and grant.
+    resetOrganizationCapabilitiesForTests();
+    const privateAlpha = project('alpha', {
+      visibility: 'private',
+      ownerUserId: 'someone-else',
+    } as Partial<Project>);
+    setProjects([workspace, privateAlpha, project('beta'), project('gamma')]);
+    expect(storedFor('person', 'assistant')).toEqual([]);
+    setProjects([workspace, project('alpha'), project('beta'), project('gamma')]);
+    prepareOrganizationTurn('assistant-session', true, workspace);
+    expect(readOrganizationMemory('assistant-session')).toEqual([]);
+  });
+
+  it('stays gone when project membership is removed and re-added after capability expiry', () => {
+    // A project id unique to this test, so no other local Server makes the member grant ambiguous.
+    const restricted = 'membership-memory-source';
+    setProjects([workspace, project('alpha'), project('beta'), project(restricted)]);
+    attachBusinessOrganizationProject('default', organizationId, restricted);
+    setBusinessOrganizationMember('default', organizationId, 'other-user', 'Member');
+    addProjectMember(restricted, 'other-user', 'person');
+    session('member-session', 'assistant', 'other-user');
+    prepareOrganizationTurn('member-session', true, workspace);
+    appendOrganizationMemory('member-session', {
+      projectId: restricted,
+      sourceRecord: 'card:1',
+      content: 'Restricted is late',
+    });
+    expect(readOrganizationMemory('member-session').map((m) => m.content)).toEqual([
+      'Restricted is late',
+    ]);
+    // Expired capabilities and contexts are no longer tracked.
+    resetOrganizationCapabilitiesForTests();
+    removeProjectMember(restricted, 'other-user');
+    expect(storedFor('other-user', 'assistant')).toEqual([]);
+    addProjectMember(restricted, 'other-user', 'person');
+    prepareOrganizationTurn('member-session', true, workspace);
+    expect(readOrganizationMemory('member-session')).toEqual([]);
   });
 });
 
@@ -1348,6 +1406,29 @@ describe('bounded search work', () => {
       const { body, chars } = await firstPage(
         `/api/organizations/${organizationId}/context/projects/alpha/cards?q=nomatch`,
       );
+      expect(body.partial).toBe(true);
+      expect(chars).toBeLessThanOrEqual(SCAN_CHAR_BUDGET);
+    });
+
+    it('treats an unpriced row as costing the whole budget', () => {
+      expect(admissibleCost(1234)).toBe(1234);
+      expect(admissibleCost(0)).toBe(0);
+      for (const bad of [null, undefined, Number.NaN, -1, Number.POSITIVE_INFINITY, '10'])
+        expect(admissibleCost(bad)).toBe(SCAN_CHAR_BUDGET);
+    });
+
+    it('prices card descriptions when every metadata field is NULL', async () => {
+      addBoard('alpha');
+      const insert = getDb().prepare(
+        "INSERT INTO kanban_cards (id, column_id, board_id, title, description, labels, assignee, pr_url) VALUES (?, 'alpha-todo', 'alpha-board', 't', ?, NULL, NULL, NULL)",
+      );
+      getDb().transaction(() => {
+        for (let i = 0; i < ROWS; i++) insert.run(`n${i}`, BIG);
+      })();
+      const { body, chars } = await firstPage(
+        `/api/organizations/${organizationId}/context/projects/alpha/cards?q=nomatch`,
+      );
+      // NULL metadata must add zero, not erase the row's cost: 250 x 15 KB stays over budget.
       expect(body.partial).toBe(true);
       expect(chars).toBeLessThanOrEqual(SCAN_CHAR_BUDGET);
     });

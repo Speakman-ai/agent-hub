@@ -5,7 +5,9 @@ import {
   dispatchDetail,
   dispatchDisplayState,
   dispatchSourceAgents,
+  dispatchTargetAgents,
   dispatchTargetProjects,
+  resolveDispatchSource,
   type DispatchDisplayState,
   type OrganizationDispatch,
   type PortfolioProject,
@@ -98,6 +100,9 @@ export default function OrganizationPortfolioPanel({
             <DispatchList
               dispatches={state.dispatches}
               projects={state.projects}
+              hasOlder={state.dispatchesNextOffset !== null}
+              loading={state.busy}
+              onLoadOlder={() => void controller.loadOlderDispatches()}
               onOpenSession={onOpenSession}
               onOpenChat={(d) =>
                 onOpenChat?.({
@@ -152,17 +157,28 @@ function ProjectCard({
 type PortfolioHook = ReturnType<typeof useOrganizationPortfolio>;
 function DispatchForm({ state, controller }: PortfolioHook) {
   const sources = dispatchSourceAgents(state.agents);
-  // The draft lives in the controller, so a reload (which remounts this form) keeps it and an
-  // accepted dispatch clears the task the user sees.
+  // The draft outlives this form (a reload remounts it), and an accepted dispatch clears the
+  // task the user sees.
   const { sourceId, projectId, agentId, prompt } = state.draft;
   const setSourceId = (value: string) => controller.setDraft({ sourceId: value });
   const setProjectId = (value: string) => controller.setDraft({ projectId: value });
   const setAgentId = (value: string) => controller.setDraft({ agentId: value });
   const setPrompt = (value: string) => controller.setDraft({ prompt: value });
-  const source = sources.find((a) => a.id === sourceId) ?? sources[0] ?? null;
+  const { source, missing: sourceMissing } = resolveDispatchSource(sources, sourceId);
   const projects = dispatchTargetProjects(state.projects, source);
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const targets = project?.agents ?? [];
+  const targets = dispatchTargetAgents(project, state.targets);
+  // The overview caps each project's agent list: fetch the full roster for a truncated one.
+  const loadedFor = state.targets.projectId;
+  const rosterProjectId = project?.agentsTruncated && loadedFor !== project.id ? project.id : null;
+  useEffect(() => {
+    if (rosterProjectId) void controller.loadTargets(rosterProjectId);
+  }, [rosterProjectId, controller]);
+  const moreTargets =
+    project &&
+    project.agentsTruncated &&
+    loadedFor === project.id &&
+    state.targets.nextOffset !== null;
   const ready = Boolean(
     source && project && targets.some((a) => a.id === agentId) && prompt.trim(),
   );
@@ -197,6 +213,11 @@ function DispatchForm({ state, controller }: PortfolioHook) {
             setAgentId('');
           }}
         >
+          {sourceMissing && (
+            <option value="" disabled>
+              Choose an organization agent
+            </option>
+          )}
           {sources.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
@@ -234,6 +255,41 @@ function DispatchForm({ state, controller }: PortfolioHook) {
           ))}
         </select>
       </div>
+      {/* Roster controls for the Target agent picker. Native <select> children can only be
+          options, so these live beside it. */}
+      {project && loadedFor === project.id && state.targets.loading && (
+        <p role="status" className="text-sm text-gray-400">
+          Loading {project.name} agents…
+        </p>
+      )}
+      {project && loadedFor === project.id && state.targets.error && (
+        <p role="alert" className="text-sm text-red-300">
+          {state.targets.error}{' '}
+          <button
+            type="button"
+            className="underline"
+            onClick={() => void controller.loadTargets(project.id)}
+          >
+            Retry
+          </button>
+        </p>
+      )}
+      {moreTargets && (
+        <button
+          type="button"
+          className={button}
+          disabled={state.targets.loading}
+          onClick={() => void controller.loadTargets(project.id, true)}
+        >
+          Load more agents
+        </button>
+      )}
+      {sourceMissing && (
+        <p role="alert" className="text-sm text-yellow-200">
+          The organization agent you chose is no longer available to dispatch. Choose another to
+          continue.
+        </p>
+      )}
       {source && !projects.length && (
         <p className="text-sm text-gray-400">{source.name} has no linked projects in scope.</p>
       )}
@@ -261,18 +317,28 @@ function DispatchForm({ state, controller }: PortfolioHook) {
 function DispatchList({
   dispatches,
   projects,
+  hasOlder,
+  loading,
+  onLoadOlder,
   onOpenSession,
   onOpenChat,
 }: {
   dispatches: OrganizationDispatch[];
   projects: PortfolioProject[];
+  hasOlder: boolean;
+  loading: boolean;
+  onLoadOlder: () => void;
   onOpenSession?: (agentId: string, sessionId: string) => void;
   onOpenChat: (dispatch: OrganizationDispatch) => void;
 }) {
   return (
     <div className="space-y-2">
       <h5 className="font-medium">Dispatched work</h5>
-      {!dispatches.length && <p className="text-sm text-gray-400">Nothing dispatched yet.</p>}
+      {!dispatches.length && (
+        <p className="text-sm text-gray-400">
+          {hasOlder ? 'No recent requests you can view.' : 'Nothing dispatched yet.'}
+        </p>
+      )}
       <ul className="space-y-2">
         {dispatches.map((d) => {
           const state = dispatchDisplayState(d);
@@ -291,7 +357,7 @@ function DispatchList({
                 </span>
                 <span className="font-medium">{d.name}</span>
                 <span className="text-sm text-gray-400">
-                  {project?.name ?? d.projectId} · {agent?.name ?? d.agentId}
+                  {project?.name ?? d.projectId} · {d.agentName ?? agent?.name ?? d.agentId}
                 </span>
               </div>
               {detail && <p className="text-sm text-gray-300">{detail}</p>}
@@ -314,6 +380,11 @@ function DispatchList({
           );
         })}
       </ul>
+      {hasOlder && (
+        <button type="button" className={button} disabled={loading} onClick={onLoadOlder}>
+          Load older requests
+        </button>
+      )}
     </div>
   );
 }

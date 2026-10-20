@@ -88,6 +88,7 @@ import {
   toCollapsedMap,
 } from '@shared/utils/sidebarProjectCollapse';
 import { api } from '../utils/api';
+import { useRequestScope } from '../utils/requestScope';
 import { rosterAgents, type OrganizationAgent } from '@shared/utils/organization-agents';
 import { hubPaneFromLegacyView, parseHubPane, type HubWorkspacePane } from '@shared/utils/hub';
 import type { OrganizationChatTarget } from './OrganizationAgentsPanel';
@@ -328,14 +329,16 @@ export default function Sidebar({
   const [orgAgentsById, setOrgAgentsById] = useState<Record<string, OrganizationAgent[]>>({});
   const [storedOrgId, setStoredOrgId] = useState<string | null>(readSelectedOrganization);
   const selectedOrgId = selectedOrganizationId !== undefined ? selectedOrganizationId : storedOrgId;
+  const beginRequest = useRequestScope();
   useEffect(() => {
-    let cancelled = false;
     const load = async () => {
+      const ticket = beginRequest('organizations');
+      const cancelled = () => !ticket.isCurrent();
       try {
         const result = await api.organizations.list();
         const organizations = Array.isArray(result?.organizations) ? result.organizations : [];
         if (organizations.length === 0) {
-          if (!cancelled) setOrgLinks(null);
+          if (!cancelled()) setOrgLinks(null);
           return;
         }
         const links: Record<string, { id: string }[]> = {};
@@ -356,7 +359,7 @@ export default function Sidebar({
             }
           }),
         );
-        if (!cancelled) {
+        if (!cancelled()) {
           setOrgLinks({
             organizations: organizations.map((org) => ({ id: org.id, name: org.name })),
             links,
@@ -364,16 +367,15 @@ export default function Sidebar({
           setOrgAgentsById(agentsById);
         }
       } catch {
-        if (!cancelled) setOrgLinks(null);
+        if (!cancelled()) setOrgLinks(null);
       }
     };
     void load();
     window.addEventListener('organizations_changed', load);
     return () => {
-      cancelled = true;
       window.removeEventListener('organizations_changed', load);
     };
-  }, []);
+  }, [beginRequest]);
   const orgSections = useMemo((): SidebarOrgSection[] | null => {
     if (!orgLinks) return null;
     return groupProjectsByOrganization(
@@ -383,20 +385,20 @@ export default function Sidebar({
     );
   }, [projects, orgLinks]);
   const activeOrgSection = activeOrganizationSection(orgSections, selectedOrgId);
-  const sidebarEntries = useMemo(() => {
+  type SidebarEntry =
+    | { kind: 'project'; project: any; index: number; sectionId: string | null }
+    | { kind: 'org-settings'; id: string };
+  const sidebarEntries = useMemo((): SidebarEntry[] => {
     if (!activeOrgSection) {
       return projects.map((project: any, index: number) => ({
         kind: 'project' as const,
         project,
         index,
-        sectionId: null as string | null,
+        sectionId: null,
       }));
     }
-    const byId = new Map(projects.map((project: any) => [project.id, project]));
-    const entries: Array<
-      | { kind: 'project'; project: any; index: number; sectionId: string }
-      | { kind: 'org-settings'; id: string }
-    > = [];
+    const byId = new Map<string, any>(projects.map((project: any) => [project.id, project]));
+    const entries: SidebarEntry[] = [];
     let index = 0;
     for (const id of activeOrgSection.projectIds) {
       const project = byId.get(id);
@@ -431,7 +433,11 @@ export default function Sidebar({
     }
     const organizationId = activeOrgSection.id;
     const organizationName = activeOrgSection.name;
+    // A late response must not open or start a chat after the user left this
+    // Sidebar, switched Server or account, or clicked another agent.
+    const ticket = beginRequest('open-organization-chat');
     const open = (sessionId: string, session?: OrganizationChatTarget['session']) => {
+      if (!ticket.isCurrent()) return;
       onOpenOrganizationChat({
         organizationId,
         organizationName,
@@ -443,6 +449,7 @@ export default function Sidebar({
     };
     try {
       const history = await api.organizationAgents.chats(organizationId);
+      if (!ticket.isCurrent()) return;
       const sessions = Array.isArray(history?.sessions) ? history.sessions : [];
       const latest = sessions
         .filter((session) => session?.agentId === agent.id && session.agentAvailable !== false)
@@ -454,6 +461,7 @@ export default function Sidebar({
     } catch {
       // No history — start a chat below.
     }
+    if (!ticket.isCurrent()) return;
     try {
       const started = await api.organizationAgents.startChat(organizationId, agent.id);
       const sessionId = started?.session?.id;
@@ -544,17 +552,20 @@ export default function Sidebar({
   useEffect(() => {
     if (electronSuppressHealthFetch) return;
     const base = getServerBase();
+    const ticket = beginRequest('server-health');
     fetch(`${base}/api/health`)
       .then((r: any) => r.json())
       .then((data: any) => {
+        if (!ticket.isCurrent()) return;
         setServerVersion(data.version || null);
         setServerGitHash(data.gitHash || null);
       })
       .catch(() => {
+        if (!ticket.isCurrent()) return;
         setServerVersion(null);
         setServerGitHash(null);
       });
-  }, [electronSuppressHealthFetch]);
+  }, [electronSuppressHealthFetch, beginRequest]);
 
   const footerServerVersion = electronSuppressHealthFetch
     ? (electronHealthSnapshot?.version ?? null)
@@ -2236,6 +2247,20 @@ export default function Sidebar({
         >
           <Building2 size={16} className="shrink-0" />
           <span>Organizations</span>
+        </button>
+        {/* Server-wide support overview; per-project Support links stay in each project menu. */}
+        <button
+          type="button"
+          data-testid="sidebar-support-overview"
+          onClick={() => openHubPane('support')}
+          className={`w-full text-left px-3 py-2 rounded-lg flex items-center gap-2 text-sm transition-colors ${
+            activeHubPane === 'support'
+              ? 'bg-gray-800 text-white'
+              : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'
+          }`}
+        >
+          <LifeBuoy size={16} className="shrink-0" />
+          <span>Support</span>
         </button>
         <button
           onClick={() => onNavigate('settings')}

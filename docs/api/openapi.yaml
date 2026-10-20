@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Agent Hub REST API
-  version: 2.31.204
+  version: 2.31.206
   description: |-
     REST API for **Agent Hub** — a full-stack platform for managing AI
     agent sessions, kanban boards, per-project wikis, heartbeats, and
@@ -13162,6 +13162,10 @@ components:
           type: string
         agentId:
           type: string
+        agentName:
+          type: string
+          nullable: true
+          description: Current name of the target agent; null once it no longer exists.
         idempotencyKey:
           type: string
         name:
@@ -13203,6 +13207,7 @@ components:
         - actingUserId
         - projectId
         - agentId
+        - agentName
         - idempotencyKey
         - name
         - sessionId

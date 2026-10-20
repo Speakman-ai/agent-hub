@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import Sidebar from './Sidebar';
 import { api } from '../utils/api';
+import { saveConnectionConfig } from '../utils/connection';
+import { HUB_WORKSPACE_PANES, type HubWorkspacePane } from '@shared/utils/hub';
 
 // OrgSwitcher hits the server on mount; stub it so we can render Sidebar standalone.
 (vi as any).mock('./OrgSwitcher.jsx', () => ({
@@ -162,6 +164,33 @@ describe('Sidebar — Hub nav (global home)', () => {
         .compareDocumentPosition(screen.getByRole('button', { name: /^Organizations$/ })) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it('reaches every Hub pane from the sidebar', () => {
+    // Keyed by pane so adding a pane without a sidebar destination fails typecheck.
+    const destinations: Record<HubWorkspacePane, string> = {
+      today: 'sidebar-home-dashboard',
+      chat: 'sidebar-chat',
+      todos: 'sidebar-home-todos',
+      reminders: 'sidebar-home-reminders',
+      calendar: 'sidebar-home-calendar',
+      mail: 'sidebar-home-mail',
+      org: 'sidebar-home-server',
+      support: 'sidebar-support-overview',
+    };
+    const onNavigate = vi.fn();
+    const onOpenChat = vi.fn();
+    render(<Sidebar {...buildProps({ onNavigate, onOpenChat })} />);
+    for (const pane of HUB_WORKSPACE_PANES) {
+      fireEvent.click(screen.getByTestId(destinations[pane]));
+      if (pane === 'chat') expect(onOpenChat).toHaveBeenCalled();
+      else expect(onNavigate).toHaveBeenLastCalledWith('hub', pane);
+    }
+  });
+
+  it('highlights the support overview when it is open', () => {
+    render(<Sidebar {...buildProps({ currentView: 'hub', hubPane: 'support' })} />);
+    expect(screen.getByTestId('sidebar-support-overview')).toHaveClass('bg-gray-800');
   });
 
   it('navigates to the dashboard', () => {
@@ -2060,5 +2089,55 @@ describe('Sidebar organization sections', () => {
       ),
     );
     expect(startChat).not.toHaveBeenCalled();
+  });
+
+  function pendingOrganizationHistory() {
+    vi.spyOn(api.organizations, 'linked').mockResolvedValue({
+      projects: [{ id: PROJECT_ID, name: 'Test Project' }],
+    });
+    vi.spyOn(api.organizationAgents, 'list').mockResolvedValue({
+      agents: [
+        {
+          id: 'oa-1',
+          name: 'Dispatch',
+          engine: 'claude-code',
+          organizationScope: { enabled: true, projects: 'all-linked', tools: ['projects:read'] },
+        },
+      ],
+    });
+    const startChat = vi
+      .spyOn(api.organizationAgents, 'startChat')
+      .mockResolvedValue({ session: { id: 'fresh' } } as any);
+    let resolveHistory: (value: any) => void = () => {};
+    vi.spyOn(api.organizationAgents, 'chats').mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      }) as any,
+    );
+    return { startChat, resolveHistory: (v: any) => resolveHistory(v) };
+  }
+
+  it('does not open or start an organization chat after the Sidebar unmounts', async () => {
+    const { startChat, resolveHistory } = pendingOrganizationHistory();
+    const onOpenOrganizationChat = vi.fn();
+    const { unmount } = render(<Sidebar {...buildProps({ onOpenOrganizationChat })} />);
+    fireEvent.click(await screen.findByTestId('sidebar-org-agent-oa-1'));
+    unmount();
+    resolveHistory({ sessions: [] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(startChat).not.toHaveBeenCalled();
+    expect(onOpenOrganizationChat).not.toHaveBeenCalled();
+  });
+
+  it('does not open or start an organization chat after the connection changes', async () => {
+    const { startChat, resolveHistory } = pendingOrganizationHistory();
+    const onOpenOrganizationChat = vi.fn();
+    render(<Sidebar {...buildProps({ onOpenOrganizationChat })} />);
+    fireEvent.click(await screen.findByTestId('sidebar-org-agent-oa-1'));
+    saveConnectionConfig({ mode: 'remote', remoteUrl: 'https://other.example.com' });
+    resolveHistory({ sessions: [] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(startChat).not.toHaveBeenCalled();
+    expect(onOpenOrganizationChat).not.toHaveBeenCalled();
   });
 });

@@ -1235,11 +1235,12 @@ function boundedScan<R>(
       if (s.buffer.length && (!next || compareKeys(s.buffer[0], next.buffer[0]) < 0)) next = s;
     if (!next) return { hits, resumeAfter: null, partial: false };
     const key = next.buffer[0];
-    if (rows > 0 && (rows >= SCAN_ROW_BUDGET || chars + key.cost > SCAN_CHAR_BUDGET))
+    const cost = admissibleCost(key.cost);
+    if (rows > 0 && (rows >= SCAN_ROW_BUDGET || chars + cost > SCAN_CHAR_BUDGET))
       return { hits, resumeAfter: lastExamined, partial: true };
     next.buffer.shift();
     rows++;
-    chars += key.cost;
+    chars += cost;
     const row = next.source.load(key);
     if (row !== undefined && next.source.accept(row)) {
       // One accepted row beyond the page proves there is more: resume after the last returned.
@@ -1248,6 +1249,12 @@ function boundedScan<R>(
     }
     lastExamined = key;
   }
+}
+
+/** A missing or malformed price (NULL from SQL, NaN) must never read as free: in JavaScript
+ * arithmetic it would let the row bypass the character budget. Treat it as the whole budget. */
+export function admissibleCost(cost: unknown): number {
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : SCAN_CHAR_BUDGET;
 }
 
 export class InvalidContextCursor extends Error {}
