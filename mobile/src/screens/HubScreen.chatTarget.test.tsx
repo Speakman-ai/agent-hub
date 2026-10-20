@@ -63,14 +63,19 @@ const { hubChatStore } = await import('../utils/hubChatInstance');
 process.env.NODE_ENV = originalNodeEnv;
 
 const channel = { id: 'c1' } as HubChatChannel;
-const tab = (r: any, id: string) =>
+const showPane = (r: any, navigation: any, pane: string) =>
   act(async () => {
-    r.root.find((n: any) => n.props?.testID === `hub-tab-${id}`).props.onPress();
+    r.update(
+      React.createElement(HubScreen, {
+        navigation,
+        route: { params: { pane } },
+      }),
+    );
   });
 const shownChat = (r: any) => JSON.stringify(r.toJSON()).match(/chat:([^"]+)/)?.[1] ?? null;
 
-describe('HubScreen tab row', () => {
-  it('keeps the pane tabs at chip height instead of stretching down the screen', async () => {
+describe('HubScreen panes', () => {
+  it('does not render a tab strip', async () => {
     let r: any;
     await act(async () => {
       r = TestRenderer.create(
@@ -80,9 +85,9 @@ describe('HubScreen tab row', () => {
         }),
       );
     });
-    const bar = r.root.find((n: any) => n.props?.testID === 'hub-tabs');
-    expect(bar.props.style).toMatchObject({ flexGrow: 0, flexShrink: 0 });
-    expect(bar.props.contentContainerStyle).toMatchObject({ alignItems: 'center' });
+    expect(r.root.findAll((n: any) => n.props?.testID === 'hub-tabs')).toHaveLength(0);
+    expect(r.root.findAll((n: any) => n.props?.testID === 'hub-tab-assistant')).toHaveLength(0);
+    expect(r.root.findAll((n: any) => n.props?.testID === 'hub-tab-support')).toHaveLength(0);
   });
 });
 
@@ -98,12 +103,12 @@ describe('HubScreen retained chat channel', () => {
       );
     });
     expect(shownChat(r)).toBe('c1');
-    await tab(r, 'today'); // Chat unmounts
+    await showPane(r, navigation, 'today'); // Chat unmounts
     api.hubChat.channels.mockResolvedValue({ channels: [], viewerUserId: 'u2' });
     await act(async () => {
       await hubChatStore.reset(true, 'u2');
     });
-    await tab(r, 'chat');
+    await showPane(r, navigation, 'chat');
     expect(shownChat(r)).toBe('none');
     act(() => r.unmount());
   });
