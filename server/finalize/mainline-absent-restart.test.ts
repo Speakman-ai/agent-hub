@@ -99,6 +99,8 @@ function wire(): void {
         },
       },
       getKanbanEpic: { get: () => undefined },
+      countQueuedMessages: { get: () => ({ n: 0 }) },
+      getActiveTask: { get: () => undefined },
     },
     findAgent: () => ({ project: { id: 'p1' } }),
     activeProcesses,

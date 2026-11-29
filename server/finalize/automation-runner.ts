@@ -13,6 +13,7 @@ import type {
   PullRequestRow,
   RouteDeps,
   SessionRow,
+  ActiveTaskRow,
 } from '../types.js';
 import { resolveShouldAutoMerge } from '../auto-merge.js';
 import { buildNativePrUrl } from '../native-pr/url.js';
@@ -44,6 +45,7 @@ import { flakeGateBlocksAutoPush, parseFlakeGate } from './flake-recovery.js';
 import { sessionBlocksFinalize } from '../project-mode-guards.js';
 import { isAutopilotModeActive } from '../session-mode.js';
 import { FINALIZE_TERMINAL_STATUSES as TERMINAL_STATUS_LIST } from './terminal-statuses.js';
+import { isSessionChatBusy } from '../session-chat-busy.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -205,6 +207,27 @@ function sessionTurnErrorBlocksAutomation(
   return true;
 }
 
+/**
+ * True (and logs why) when the user has more chat pending for this session: a
+ * queued or interrupt-now message, or a turn already running. Finalize locks
+ * the worktree and `drainQueue` refuses to run while it is locked, so starting
+ * a run here would park the user's message behind rebase, review and checks.
+ * The next clean turn end re-evaluates auto-start.
+ */
+function sessionPendingChatBlocksAutomation(sessionId: string): boolean {
+  if (!routeDeps) return true;
+  const queued = routeDeps.stmts.countQueuedMessages.get(sessionId) as { n?: number } | undefined;
+  const queuedCount = queued?.n ?? 0;
+  const task = routeDeps.stmts.getActiveTask.get(sessionId) as ActiveTaskRow | undefined;
+  const busy = isSessionChatBusy(sessionId, routeDeps.activeProcesses ?? new Map(), task);
+  if (queuedCount === 0 && !busy) return false;
+  console.warn(
+    `[finalize-automation] Skipping auto-start session=${sessionId}: chat pending ` +
+      `(queued=${queuedCount}, turnRunning=${busy}). Waiting for the next turn end.`,
+  );
+  return true;
+}
+
 function sessionPostFinalizePushBlocksAutomation(
   sessionId: string,
   action: 'auto-start' | 'auto-push',
@@ -252,6 +275,7 @@ async function loadSessionContext(sessionId: string): Promise<{
 export async function maybeAutoStartFinalizeForSession(sessionId: string): Promise<void> {
   if (!routeDeps) return;
   if (sessionPostFinalizePushBlocksAutomation(sessionId, 'auto-start')) return;
+  if (sessionPendingChatBlocksAutomation(sessionId)) return;
   const ctx = await loadSessionContext(sessionId);
   if (!ctx) return;
   if (sessionBlocksFinalize(ctx.project, ctx.session)) return;
@@ -308,6 +332,9 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   // getSessionCommittableChanges above requires unpushed commits. Same-HEAD
   // kickoff still reuses the finished run (agent_block idempotency).
   if (latest?.status === 'pushed' && !sessionAllowsRepeatFinalizePush(ctx.session)) return;
+
+  // The worktree probe above awaits git; a message sent meanwhile must win.
+  if (sessionPendingChatBlocksAutomation(sessionId)) return;
 
   const started = await startFinalizeRunBackground(routeDeps, {
     project: ctx.project,
