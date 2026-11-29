@@ -16,7 +16,12 @@ import { buildDailySummaryCaller } from '../daily-summary-schedule.js';
 import { listUsersWithProactiveEnabled } from '../user-preferences-store.js';
 import { SESSION_NEEDS_INPUT_EVENT } from '../session-needs-input.js';
 import type { ProactiveArea } from '../../shared/utils/serverAgentProactive.js';
-import type { ProactiveFact } from './facts.js';
+import {
+  CI_RUN_TRIGGERS,
+  ciRunResponsibleUser,
+  type CiRunRow,
+  type ProactiveFact,
+} from './facts.js';
 import { proactivePrefsForUser, runProactiveCheck, type ProactiveDeps } from './check.js';
 
 /** What an event is about: whose it is and which facts it points at. */
@@ -43,6 +48,22 @@ function sessionOwner(sessionId: string): string | null {
       .prepare('SELECT owner_user_id FROM sessions WHERE id = ? AND deleted_at IS NULL')
       .get(sessionId) as { owner_user_id: string | null } | undefined;
     return row?.owner_user_id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function ciRunOwner(runId: string): string | null {
+  try {
+    const row = getDb()
+      .prepare(
+        'SELECT project_id, branch, head_sha, trigger_source FROM finalize_runs WHERE id = ?',
+      )
+      .get(runId) as
+      | Pick<CiRunRow, 'project_id' | 'branch' | 'head_sha' | 'trigger_source'>
+      | undefined;
+    if (!row || !(CI_RUN_TRIGGERS as readonly string[]).includes(row.trigger_source)) return null;
+    return ciRunResponsibleUser(row, findProject(row.project_id) ?? undefined);
   } catch {
     return null;
   }
@@ -87,6 +108,22 @@ export function mapBroadcastToProactiveTriggers(
         area: 'dev',
         key: `finalize:${sessionId}`,
         matches: (f) => f.kind === 'finalize_failed' && f.target.sessionId === sessionId,
+      });
+      break;
+    }
+    case 'finalize_run_phase_changed': {
+      // Push/PR CI reports its end through this event, not
+      // finalize_run_completed, and its log session has no owner.
+      const runId = str(data.run_id) ?? str(data.runId);
+      const status = str(data.status);
+      if (!runId || data.phase != null || !status || !FAILED_FINALIZE.has(status)) break;
+      const owner = ciRunOwner(runId);
+      if (!owner) break;
+      out.push({
+        userId: owner,
+        area: 'dev',
+        key: `ci:${runId}`,
+        matches: (f) => f.kind === 'ci_failed' && f.target.finalizeRunId === runId,
       });
       break;
     }

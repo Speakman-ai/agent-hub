@@ -69,6 +69,7 @@ export function fingerprintOf(
 /** Kinds whose subject lives in a project the user must still be able to view. */
 const PROJECT_SCOPED_KINDS = new Set<ProactiveOfferKind>([
   'finalize_failed',
+  'ci_failed',
   'session_needs_input',
   'session_stuck',
   'pr_review',
@@ -236,6 +237,137 @@ function finalizeFacts(deps: DevFactDeps): ProactiveFact[] {
     }))
     .filter(caps.keep)
     .slice(0, caps.perKind);
+}
+
+/** Push/PR CI runs: report-only, logged under an ownerless sentinel session. */
+export const CI_RUN_TRIGGERS = ['git_push', 'pr_push', 'merge_check'] as const;
+const MERGE_CHECK_BRANCH_PREFIX = 'merge-check/';
+const FAILED_RUN_STATUSES = ['failed', 'timed_out', 'infra_error'];
+
+export interface CiRunRow {
+  id: string;
+  project_id: string;
+  branch: string;
+  head_sha: string;
+  status: string;
+  failure_reason: string | null;
+  failed_step_name: string | null;
+  trigger_source: string;
+}
+
+/**
+ * Who a CI run is "yours" for. Its log session has no owner, so the run is
+ * credited to the author of the PR behind it: the PR whose merge produced the
+ * default-branch commit, or the open PR a PR-level / merge-check run tested
+ * (a closed or merged PR on a reused branch is someone else's history).
+ * Merges are usually done by automation, so `merged_by` is not a person.
+ * Without a matching PR the project owner gets it.
+ */
+export function ciRunResponsibleUser(
+  run: Pick<CiRunRow, 'project_id' | 'branch' | 'head_sha' | 'trigger_source'>,
+  project: Pick<Project, 'ownerUserId'> | undefined,
+): string | null {
+  const db = getDb();
+  let author: string | undefined;
+  if (run.trigger_source === 'git_push') {
+    author = (
+      db
+        .prepare(
+          `SELECT author FROM pull_requests WHERE project_id = ? AND merged_sha = ?
+           ORDER BY merged_at DESC LIMIT 1`,
+        )
+        .get(run.project_id, run.head_sha) as { author: string } | undefined
+    )?.author;
+  } else {
+    const head = run.branch.startsWith(MERGE_CHECK_BRANCH_PREFIX)
+      ? run.branch.slice(MERGE_CHECK_BRANCH_PREFIX.length)
+      : run.branch;
+    author = (
+      db
+        .prepare(
+          `SELECT author FROM pull_requests
+           WHERE project_id = ? AND head_branch = ? AND status = 'open'
+           ORDER BY updated_at DESC LIMIT 1`,
+        )
+        .get(run.project_id, head) as { author: string } | undefined
+    )?.author;
+  }
+  return author || project?.ownerUserId || null;
+}
+
+function ciRunFacts(deps: DevFactDeps): ProactiveFact[] {
+  const caps = factCaps(deps, { perKind: MAX_PER_KIND, scan: MAX_SESSIONS_SCANNED });
+  const visible = deps.getProjects().filter((p) => canViewProject(p, deps.caller));
+  if (visible.length === 0) return [];
+  const projects = new Map(visible.map((p) => [p.id, p]));
+  const projectMarks = visible.map(() => '?').join(',');
+  const triggerMarks = CI_RUN_TRIGGERS.map(() => '?').join(',');
+  const statusMarks = FAILED_RUN_STATUSES.map(() => '?').join(',');
+  // Latest run per (project, branch) only: a newer run on the branch, even
+  // one still in flight, means someone already pushed past this failure. A
+  // superseded (cancelled) run doesn't count as moving past it.
+  const rows = getDb()
+    .prepare(
+      `SELECT fr.id, fr.project_id, fr.branch, fr.head_sha, fr.status, fr.failure_reason,
+              fr.failed_step_name, fr.trigger_source
+       FROM finalize_runs fr
+       WHERE fr.trigger_source IN (${triggerMarks})
+         AND fr.status IN (${statusMarks})
+         AND fr.started_at >= ?
+         AND fr.project_id IN (${projectMarks})
+         AND NOT EXISTS (
+           SELECT 1 FROM finalize_runs newer
+           WHERE newer.project_id = fr.project_id AND newer.branch = fr.branch
+             AND newer.trigger_source IN (${triggerMarks})
+             AND newer.status != 'cancelled'
+             AND newer.started_at > fr.started_at
+         )
+       ORDER BY fr.started_at DESC
+       LIMIT ?`,
+    )
+    .all(
+      ...CI_RUN_TRIGGERS,
+      ...FAILED_RUN_STATUSES,
+      deps.now.getTime() - FINALIZE_LOOKBACK_MS,
+      ...visible.map((p) => p.id),
+      ...CI_RUN_TRIGGERS,
+      caps.scan,
+    ) as CiRunRow[];
+  const out: ProactiveFact[] = [];
+  for (const r of rows) {
+    if (ciRunResponsibleUser(r, projects.get(r.project_id)) !== deps.userId) continue;
+    const fact = ciRunFact(r, projects.get(r.project_id)?.name ?? r.project_id);
+    if (!caps.keep(fact)) continue;
+    out.push(fact);
+    if (out.length >= caps.perKind) break;
+  }
+  return out;
+}
+
+function ciRunFact(r: CiRunRow, projectName: string): ProactiveFact {
+  const where =
+    r.trigger_source === 'git_push'
+      ? `on ${r.branch} after your merge`
+      : r.trigger_source === 'merge_check'
+        ? `in the merge check for ${r.branch.slice(MERGE_CHECK_BRANCH_PREFIX.length)}`
+        : `on your PR branch ${r.branch}`;
+  return {
+    id: `ci_failed:${r.id}`,
+    kind: 'ci_failed',
+    fingerprint: fingerprintOf(r.status, r.failure_reason, r.failed_step_name, r.branch),
+    summary: `CI ${r.status.replace(/_/g, ' ')} ${oneLine(where, 120)} in ${oneLine(projectName, 60)} @ ${r.head_sha.slice(0, 8)}${
+      r.failed_step_name ? ` at step "${oneLine(r.failed_step_name, 60)}"` : ''
+    }${r.failure_reason ? ` (${r.failure_reason.replace(/_/g, ' ')})` : ''}`,
+    detail: {
+      finalizeRunId: r.id,
+      status: r.status,
+      trigger: r.trigger_source,
+      branch: r.branch,
+      headSha: r.head_sha,
+      project: projectName,
+    },
+    target: { projectId: r.project_id, finalizeRunId: r.id },
+  };
 }
 
 function sessionFacts(deps: DevFactDeps): ProactiveFact[] {
@@ -432,7 +564,7 @@ function datetimeAfter(a: string, bIso: string): boolean {
 /** Every dev-work fact for the user. Each source fails soft. */
 export function collectDevFacts(deps: DevFactDeps): ProactiveFact[] {
   const out: ProactiveFact[] = [];
-  for (const source of [finalizeFacts, sessionFacts, cardFacts, epicFacts]) {
+  for (const source of [finalizeFacts, ciRunFacts, sessionFacts, cardFacts, epicFacts]) {
     try {
       out.push(...source(deps));
     } catch (err) {
