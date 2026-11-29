@@ -28,7 +28,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 PACKAGES=(
   xvfb openbox xdotool scrot x11-utils x11vnc
-  fonts-dejavu-core fonts-liberation xdg-utils
+  fonts-dejavu-core fonts-liberation fonts-noto-cjk xdg-utils
 )
 
 # Ubuntu's `chromium` package is a snap shim, and snapd cannot run in a
@@ -107,6 +107,13 @@ for dir in /etc/chromium/policies/managed /etc/opt/chrome/policies/managed; do
   "PasswordLeakDetectionEnabled": false,
   "SyncDisabled": true,
   "BrowserSignin": 0
+}
+EOF
+  # The container runs Chromium with --no-sandbox on purpose (see FLAGS), so the
+  # "unsupported command-line flag" bar only costs ~60px of every screenshot.
+  cat > "$dir/agent-hub-flags.json" <<'EOF'
+{
+  "CommandLineFlagSecurityWarningsEnabled": false
 }
 EOF
 done

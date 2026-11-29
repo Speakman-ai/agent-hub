@@ -85,6 +85,24 @@ describe('install-desktop.sh', () => {
       BrowserSignin: 0,
     });
   });
+
+  it('installs CJK fonts so Chinese, Japanese and Korean text is not drawn as boxes', () => {
+    expect(read(installer)).toMatch(/PACKAGES=\([^)]*\bfonts-noto-cjk\b/);
+  });
+
+  it('hides the --no-sandbox warning bar for both browsers', () => {
+    const src = read(installer);
+    const m = src.match(/agent-hub-flags\.json" <<'EOF'\n([\s\S]*?)\nEOF/);
+    expect(m, 'flags policy heredoc').toBeTruthy();
+    expect(JSON.parse(m![1]!)).toEqual({ CommandLineFlagSecurityWarningsEnabled: false });
+    // Written inside the same loop as the password policy, so both dirs get it.
+    expect(src.indexOf('agent-hub-flags.json')).toBeGreaterThan(
+      src.indexOf('for dir in /etc/chromium'),
+    );
+    expect(src.indexOf('agent-hub-flags.json')).toBeLessThan(
+      src.indexOf('\ndone', src.indexOf('for dir in /etc/chromium')),
+    );
+  });
 });
 
 describe('desktop images share the installer', () => {
