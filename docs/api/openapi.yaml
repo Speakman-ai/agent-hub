@@ -13338,6 +13338,7 @@ components:
           type: string
           enum:
             - finalize_failed
+            - ci_failed
             - session_needs_input
             - session_stuck
             - pr_review
@@ -13519,6 +13520,7 @@ components:
           type: string
           enum:
             - finalize_failed
+            - ci_failed
             - session_needs_input
             - session_stuck
             - pr_review

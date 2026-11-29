@@ -21,6 +21,7 @@ export const PROACTIVE_AREA_LABELS: Record<ProactiveArea, string> = {
  */
 export const PROACTIVE_OFFER_KINDS = {
   finalize_failed: { area: 'dev', label: 'Failed Finalize runs' },
+  ci_failed: { area: 'dev', label: 'Failed CI on your PRs' },
   session_needs_input: { area: 'dev', label: 'Sessions waiting on you' },
   session_stuck: { area: 'dev', label: 'Stuck sessions' },
   pr_review: { area: 'dev', label: 'PRs awaiting your review' },
