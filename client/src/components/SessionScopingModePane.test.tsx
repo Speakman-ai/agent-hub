@@ -9,6 +9,7 @@ import { api } from '../utils/api';
     updatePhase: vi.fn().mockResolvedValue({}),
     runPhase: vi.fn().mockResolvedValue({}),
     stopPhase: vi.fn().mockResolvedValue({}),
+    pauseEpicForPlanning: vi.fn().mockResolvedValue({}),
     runAutonomous: vi.fn().mockResolvedValue({}),
     createCard: vi.fn(),
     updateCard: vi.fn(),
@@ -79,6 +80,26 @@ describe('SessionScopingModePane', () => {
     expect(api.updatePhase).toHaveBeenCalled();
     // The bug: side pane called the board-wide endpoint instead of the phase one.
     expect(api.runAutonomous).not.toHaveBeenCalled();
+  });
+
+  it('pauses an orchestrating epic for planning from the scoping panel', async () => {
+    const board = boardWith();
+    board.epics[0] = { ...board.epics[0], manager_state: 'orchestrating' } as any;
+    (api.getBoard as any).mockResolvedValue(board);
+
+    render(
+      <SessionScopingModePane
+        sessionId="s1"
+        projectId="p1"
+        orchestratedEpics
+        linkedEpicId="e1"
+        onLinkEpic={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId('epic-pause-planning' as any));
+
+    await waitFor(() => expect(api.pauseEpicForPlanning).toHaveBeenCalledWith('p1', 'e1'));
   });
 
   it('stops a running phase via stopPhase', async () => {
