@@ -50,6 +50,8 @@ function wireRouteDeps(session: SessionRow, run?: Partial<FinalizeRunRow>): void
   setFinalizeAutomationRouteDeps({
     stmts: {
       getSession: { get: () => session },
+      countQueuedMessages: { get: () => ({ n: 0 }) },
+      getActiveTask: { get: () => undefined },
       getLatestFinalizeRunForSession: { get: () => undefined },
       getPushedFinalizeRunForSession: { get: () => undefined },
       getFinalizeRun: {

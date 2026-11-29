@@ -68,6 +68,8 @@ function wireRouteDeps(session: SessionRow, pushedRun?: Partial<FinalizeRunRow>)
   setFinalizeAutomationRouteDeps({
     stmts: {
       getSession: { get: () => session },
+      countQueuedMessages: { get: () => ({ n: 0 }) },
+      getActiveTask: { get: () => undefined },
       getLatestFinalizeRunForSession: { get: () => undefined },
       getPushedFinalizeRunForSession: {
         get: () => (pushedRun ? ({ id: 'pushed', ...pushedRun } as FinalizeRunRow) : undefined),
@@ -138,6 +140,8 @@ describe('finalize automation — level drives end-of-turn auto-fire', () => {
     setFinalizeAutomationRouteDeps({
       stmts: {
         getSession: { get: () => session },
+        countQueuedMessages: { get: () => ({ n: 0 }) },
+        getActiveTask: { get: () => undefined },
         getLatestFinalizeRunForSession: { get: () => pushed },
         getPushedFinalizeRunForSession: { get: () => pushed },
         getFinalizeRun: { get: () => undefined },
@@ -156,6 +160,8 @@ describe('finalize automation — level drives end-of-turn auto-fire', () => {
     setFinalizeAutomationRouteDeps({
       stmts: {
         getSession: { get: () => session },
+        countQueuedMessages: { get: () => ({ n: 0 }) },
+        getActiveTask: { get: () => undefined },
         getLatestFinalizeRunForSession: {
           get: () => ({ id: 'run-1', status: 'pushed' }) as FinalizeRunRow,
         },
@@ -191,6 +197,8 @@ describe('finalize automation — level drives end-of-turn auto-fire', () => {
     setFinalizeAutomationRouteDeps({
       stmts: {
         getSession: { get: () => session },
+        countQueuedMessages: { get: () => ({ n: 0 }) },
+        getActiveTask: { get: () => undefined },
         getLatestFinalizeRunForSession: {
           get: () =>
             pushed ??
