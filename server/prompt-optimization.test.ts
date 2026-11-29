@@ -972,6 +972,26 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
     expect(prompt).not.toMatch(/gh pr create/i);
   });
 
+  it('swaps the build-bias sections for a scope-it rule in planning-only sessions', () => {
+    const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      isFirstMessage: true,
+      omitDevLifecycle: true,
+      planningOnly: true,
+    });
+    expect(prompt).not.toContain("Don't Ask, Just Build");
+    expect(prompt).not.toContain('Recite Your Plan Before Changing Code');
+    expect(prompt).not.toMatch(/Development Lifecycle/i);
+    expect(prompt).toContain("Planning Only — Scope It, Don't Build It");
+    expect(prompt).toMatch(/do not implement it/);
+
+    const build = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      isFirstMessage: true,
+    });
+    expect(build).toContain("Don't Ask, Just Build");
+    expect(build).toContain('Recite Your Plan Before Changing Code');
+    expect(build).not.toContain('Planning Only');
+  });
+
   it('prefers an explicit branchPrBase override over the detected default branch', () => {
     const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
       isFirstMessage: true,

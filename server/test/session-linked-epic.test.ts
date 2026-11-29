@@ -85,3 +85,48 @@ describe('PUT /api/sessions/:sessionId/linked-epic', () => {
     expect((cleared.body as SessionBody).linked_epic_id ?? null).toBeNull();
   });
 });
+
+describe('POST /board/cards from a scoping session', () => {
+  interface CardBody {
+    id: string;
+    epic_id: string | null;
+    phase_id: string | null;
+  }
+
+  async function setup(mode: string) {
+    const project = await createProject();
+    const projectId = project.id as string;
+    const agent = await createAgent({ projectId });
+    const session = (await createSession({
+      agentId: agent.id as string,
+    })) as unknown as SessionBody;
+    await request.put(`/api/sessions/${session.id}/mode`).send({ mode }).expect(200);
+    const epicId = await createEpic(projectId, 'Scoped epic');
+    await request.put(`/api/sessions/${session.id}/linked-epic`).send({ epicId }).expect(200);
+    const board = await request.get(`/api/projects/${projectId}/board`).expect(200);
+    const columnId = (board.body as { columns: Array<{ id: string }> }).columns[0].id;
+    return { projectId, sessionId: session.id, epicId, columnId };
+  }
+
+  it('files a ticket without epicId under the linked epic and a phase', async () => {
+    const { projectId, sessionId, epicId, columnId } = await setup('scoping');
+    const res = await request
+      .post(`/api/projects/${projectId}/board/cards`)
+      .set('X-Agent-Hub-Session-Id', sessionId)
+      .send({ title: 'Scoped ticket', columnId, sessionId: null })
+      .expect(200);
+    const card = res.body as CardBody;
+    expect(card.epic_id).toBe(epicId);
+    expect(card.phase_id).toBeTruthy();
+  });
+
+  it('leaves cards from a non-scoping session unattached', async () => {
+    const { projectId, sessionId, columnId } = await setup('chat');
+    const res = await request
+      .post(`/api/projects/${projectId}/board/cards`)
+      .set('X-Agent-Hub-Session-Id', sessionId)
+      .send({ title: 'Plain ticket', columnId, sessionId: null })
+      .expect(200);
+    expect((res.body as CardBody).epic_id ?? null).toBeNull();
+  });
+});

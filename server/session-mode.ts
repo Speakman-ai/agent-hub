@@ -330,20 +330,25 @@ export function sessionHasUsableWorktree(
  * epic, phases and tickets is the whole job of the mode.
  *
  * `blockCodeMutationTools` disables Claude's native Edit/Write tools while
- * keeping Bash for Hub wrappers: Hub-only sessions (consult, hub, qa) always, and scoping sessions
- * that run in the shared project checkout instead of their own worktree.
+ * keeping Bash for Hub wrappers: Hub-only sessions (consult, hub, qa) always,
+ * and scoping sessions unless they are a spike running in their own worktree.
+ * A scoping session that merely has a worktree (e.g. switched over from Build)
+ * is still planning-only; the prompt alone did not stop it from coding.
  *
  * `blockGitWrites` turns on the spawn `git` shim's write block, which covers
  * every engine (not just Claude's native tools) and Bash-driven commits.
  * Orchestrate gets it: the parent chat plans and starts worker sessions, and
- * any code change belongs in one of those workers.
+ * any code change belongs in one of those workers. Non-spike scoping gets it
+ * for the same reason.
  */
 export function resolveCliWorkspaceAccess(args: {
   session: { session_mode?: string | null; ask_mode?: number | null };
   workflowProject: boolean;
   hasWorktree: boolean;
+  /** Spike scoping session (see `isSpikeSession`): may edit code in its worktree. */
+  spikeSession?: boolean;
 }): { readOnly: boolean; blockCodeMutationTools: boolean; blockGitWrites: boolean } {
-  const { session, workflowProject, hasWorktree } = args;
+  const { session, workflowProject, hasWorktree, spikeSession = false } = args;
   const hubOnly =
     workflowProject ||
     isConsultModeActive(session) ||
@@ -351,10 +356,11 @@ export function resolveCliWorkspaceAccess(args: {
     isHubModeActive(session) ||
     isQaModeActive(session);
   const scoping = isScopingModeActive(session);
+  const scopingPlanOnly = scoping && !(spikeSession && hasWorktree);
   const legacyAsk = Number(session.ask_mode ?? 0) !== 0;
   return {
     readOnly: legacyAsk && !hubOnly && !scoping,
-    blockCodeMutationTools: hubOnly || (scoping && !hasWorktree),
-    blockGitWrites: isOrchestrateModeActive(session),
+    blockCodeMutationTools: hubOnly || scopingPlanOnly,
+    blockGitWrites: isOrchestrateModeActive(session) || scopingPlanOnly,
   };
 }

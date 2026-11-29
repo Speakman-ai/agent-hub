@@ -224,13 +224,32 @@ describe('session-mode helpers', () => {
       expect(access({ session_mode: 'scoping', ask_mode: 0 }).readOnly).toBe(false);
     });
 
-    it('keeps native edit tools off for scoping in the shared checkout only', () => {
-      expect(
-        access({ session_mode: 'scoping' }, { hasWorktree: false }).blockCodeMutationTools,
-      ).toBe(true);
-      expect(
-        access({ session_mode: 'scoping' }, { hasWorktree: true }).blockCodeMutationTools,
-      ).toBe(false);
+    it('blocks code edits and git writes for scoping even when it has a worktree', () => {
+      // A scoping session with a worktree (e.g. switched over from Build) used to
+      // keep Edit/Write and started implementing a feature it was asked to scope.
+      for (const hasWorktree of [false, true]) {
+        expect(access({ session_mode: 'scoping' }, { hasWorktree })).toEqual({
+          readOnly: false,
+          blockCodeMutationTools: true,
+          blockGitWrites: true,
+        });
+      }
+    });
+
+    it('lets a spike scoping session edit code in its own worktree only', () => {
+      const spike = (hasWorktree: boolean) =>
+        resolveCliWorkspaceAccess({
+          session: { session_mode: 'scoping' },
+          workflowProject: false,
+          hasWorktree,
+          spikeSession: true,
+        });
+      expect(spike(true)).toEqual({
+        readOnly: false,
+        blockCodeMutationTools: false,
+        blockGitWrites: false,
+      });
+      expect(spike(false).blockCodeMutationTools).toBe(true);
     });
 
     it('keeps legacy ask_mode chat rows read-only', () => {
