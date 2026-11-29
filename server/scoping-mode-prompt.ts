@@ -40,8 +40,16 @@ export function buildScopingModePreamble(args: {
     spikeCodeAllowed = false,
   } = args;
   const epicLine = linkedEpic
-    ? `You are scoping epic **${linkedEpic.name}** (\`${linkedEpic.id}\`).`
-    : 'No epic is linked yet — create or select an epic first, then organize phases under it.';
+    ? `You are scoping epic **${linkedEpic.name}** (\`${linkedEpic.id}\`). Tickets you create from this session join it automatically.`
+    : [
+        '**No epic is linked yet. Create it before anything else.** As soon as the user describes work to scope, without waiting to be asked:',
+        '',
+        '1. Create the epic (`epics.sh create \'{"name":"…","description":"…"}\'`) unless an existing epic on the board already covers this work, in which case link this session to it (`ah-api.sh PUT "/api/sessions/$AGENT_HUB_SESSION_ID/linked-epic" -d \'{"epicId":"…"}\'`). The epic you create links to this session automatically.',
+        '2. Create at least one phase under it.',
+        '3. Create the tickets with the epic and phase set, then record blockers between them.',
+        '',
+        'Never leave scoped tickets loose on the board without an epic.',
+      ].join('\n');
 
   const phaseSummary =
     phases.length > 0
@@ -66,6 +74,10 @@ export function buildScopingModePreamble(args: {
     'You are in **Scoping** mode for project **' +
       projectName +
       '**. Plan and structure work — nothing ships from this session.',
+    '',
+    spikeCodeAllowed
+      ? '**This is a spike:** you may edit and run code in this worktree to answer the open question. It never ships, so the output is a locked spec decision, not a commit.'
+      : '**Do not build anything.** When the user asks for a feature, fix, or change, scope it: do not edit, create, or delete repo files, and do not commit. Read the code you need to scope accurately, then turn the request into an epic, spec decisions, phases, and tickets with acceptance criteria. This holds for every request in this session, even ones phrased as "can we add X"; the user should never have to remind you which mode you are in. If they want it built now, offer an `agenthub:forward` card that starts a build session with the scoped tickets as context.',
     '',
     epicLine,
     '',

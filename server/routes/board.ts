@@ -290,6 +290,23 @@ function resolvePhaseForEpicLink(stmts: Stmts, boardId: string, epicId: string):
   return id;
 }
 
+/**
+ * The epic a scoping-mode caller session is linked to, when that epic lives on
+ * `boardId`. Null for any other session, a session with no linked epic, or an
+ * epic on another board.
+ */
+function scopingSessionEpicOnBoard(
+  stmts: Stmts,
+  callerSessionId: string | null,
+  boardId: string,
+): string | null {
+  if (!callerSessionId) return null;
+  const session = stmts.getSession.get(callerSessionId) as SessionRow | undefined;
+  if (!session || session.session_mode !== 'scoping' || !session.linked_epic_id) return null;
+  const epic = stmts.getKanbanEpic.get(session.linked_epic_id) as KanbanEpicRow | undefined;
+  return epic && epic.board_id === boardId ? epic.id : null;
+}
+
 function defaultPhaseAutonomousModelForAgent(
   cfg: RouteDeps['config'],
   agentLookup: AgentLookup | null,
@@ -1245,6 +1262,18 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
         // phase (scoping contract) — otherwise it's orphaned from the phase
         // flowchart and never dispatched. Auto-resolve the epic's phase.
         resolvedPhaseId = resolvePhaseForEpicLink(stmts, board.id, resolvedEpicId);
+      }
+    } else {
+      // A ticket filed from a scoping session belongs to the epic that session
+      // is scoping, even when the agent forgot to pass epicId.
+      const scopingEpicId = scopingSessionEpicOnBoard(
+        stmts,
+        resolveCardSessionId(req, undefined) ?? sessionId,
+        board.id,
+      );
+      if (scopingEpicId) {
+        resolvedEpicId = scopingEpicId;
+        resolvedPhaseId = resolvePhaseForEpicLink(stmts, board.id, scopingEpicId);
       }
     }
 

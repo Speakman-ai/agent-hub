@@ -28,6 +28,36 @@ describe('buildScopingModePreamble', () => {
     expect(out).toContain('Every implementation ticket should belong to a phase');
   });
 
+  it('forbids building in a plain scoping session, even one with a worktree', () => {
+    const out = buildScopingModePreamble(base);
+    expect(out).toContain('**Do not build anything.**');
+    expect(out).toMatch(/do not edit, create, or delete repo files/);
+    expect(out).toContain('agenthub:forward');
+  });
+
+  it('tells an unlinked scoping session to create the epic before any ticket', () => {
+    const out = buildScopingModePreamble(base);
+    expect(out).toContain('**No epic is linked yet. Create it before anything else.**');
+    expect(out).toContain('without waiting to be asked');
+    expect(out).toContain('epics.sh create');
+    expect(out).toContain('Never leave scoped tickets loose on the board without an epic.');
+  });
+
+  it('drops the create-epic steps once an epic is linked', () => {
+    const out = buildScopingModePreamble({
+      ...base,
+      linkedEpic: { id: 'epic-1', name: 'Connections' } as import('./types.js').KanbanEpicRow,
+    });
+    expect(out).not.toContain('No epic is linked yet');
+    expect(out).toContain('Tickets you create from this session join it automatically.');
+  });
+
+  it('lets a spike edit code instead of forbidding it', () => {
+    const out = buildScopingModePreamble({ ...base, spikeCodeAllowed: true });
+    expect(out).not.toContain('Do not build anything');
+    expect(out).toContain('**This is a spike:**');
+  });
+
   describe('linked spec item', () => {
     const linkedSpecItem = {
       id: 'spec-1',

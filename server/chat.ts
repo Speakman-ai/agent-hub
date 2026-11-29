@@ -518,6 +518,12 @@ interface BuildEnrichedPromptOptions {
    */
   omitDevLifecycle?: boolean;
   /**
+   * Planning-only session (Scoping that is not a spike): swaps the "Bias to
+   * Action, just build" and "Recite your plan before changing code" sections
+   * for a rule to turn requests into epics, phases and tickets.
+   */
+  planningOnly?: boolean;
+  /**
    * True when this session is already linked to a kanban card (via
    * `kanban_cards.session_id`). Suppresses the "create a kanban card"
    * instructions in the Development Lifecycle, Kanban Self-Reporting, and
@@ -1464,7 +1470,7 @@ You are in a git worktree. Never commit to main. Commit to the current feature b
         ? 'starting implementation'
         : 'creating a card or starting implementation';
     const biasToActionTitle = "Bias to Action — Don't Ask, Just Build";
-    prompt += `\n\n## ${biasToActionTitle}
+    const buildActionSection = `## ${biasToActionTitle}
 When a user describes a problem, feature, or change, **do not ask permission for ${biasToActionScope}.** The default answer is "yes" ~95% of the time, and the review process (PR review, card rejection, human merge gate) lets you act now and be corrected cheaply later. Skip prompts like "Should I implement this?", "Want me to open a PR?", "Should I add a test?", "Do you want me to create a card?".
 
 ${biasToActionSteps}
@@ -1474,20 +1480,22 @@ ${biasToActionSteps}
 - The action is destructive and irreversible (e.g. \`git push --force\` to main, deleting production data, rotating shared secrets).
 - The user has explicitly asked you to propose a plan before executing.
 
-Everything else: do the work. A rejected change costs a few minutes; a blocked agent costs the user's entire turn.
-
-## Research Questions — Answer on the Spot, Don't Card It
-When a user asks a research or investigation question (how something works, why it behaves a certain way, where a feature lives, what the current state of X is), just do the research and answer inline. Do **not** offer to open a ticket for the investigation itself. Cards are for work to ship, not questions to answer — if research surfaces a concrete bug or feature, *then* create a card for that follow-up work.
-
-## Recite Your Plan Before Changing Code
+Everything else: do the work. A rejected change costs a few minutes; a blocked agent costs the user's entire turn.`;
+    const planningActionSection = `## Planning Only — Scope It, Don't Build It
+This session is for planning. When the user describes a problem, feature, or change, **do not implement it**: do not edit, create, or delete repo files, and do not commit. Turn the request into kanban work instead, without waiting to be asked: create the epic first (unless one is already linked), then its spec decisions, phases, and tickets with acceptance criteria and blockers. Reading code to scope accurately is expected. Do not ask the user which mode the session is in; it is this one. If they want the work built now, offer an \`agenthub:forward\` card that starts a build session with the scoped tickets as context.`;
+    const reciteSection = `## Recite Your Plan Before Changing Code
 Once you have looked around and know what you are going to change, and before your first edit, write a short plan as a naked \`<agenthub:plan>\` block (never inside a code fence), then keep working in the same turn without waiting for a reply. Agent Hub pins it to the session timeline so a human following along can step in. A few lines or bullets: what you will change and where. Example:
 <agenthub:plan>
 - Add the retry wrapper in server/foo.ts
 - Cover it with server/foo.test.ts
 </agenthub:plan>
-Skip it for answers that change no code. If the plan changes materially, emit a new block.
+Skip it for answers that change no code. If the plan changes materially, emit a new block.`;
+    prompt += `\n\n${options.planningOnly ? planningActionSection : buildActionSection}
 
-## No Shell — Don't Tell the User to Run Commands
+## Research Questions — Answer on the Spot, Don't Card It
+When a user asks a research or investigation question (how something works, why it behaves a certain way, where a feature lives, what the current state of X is), just do the research and answer inline. Do **not** offer to open a ticket for the investigation itself. Cards are for work to ship, not questions to answer — if research surfaces a concrete bug or feature, *then* create a card for that follow-up work.
+
+${options.planningOnly ? '' : `${reciteSection}\n\n`}## No Shell — Don't Tell the User to Run Commands
 The user is talking to you through a web/chat UI and has **no shell access**. They cannot run \`npm\`, \`git\`, \`curl\`, or any other terminal command. Never respond with "run this in your terminal", a copy-pasteable command block presented as instructions, or "you can check by running…". You have a \`Bash\` tool — when work needs a command, **run it yourself** and report the actual output. The only acceptable shell snippets in chat are ones you've already executed (showing what *you* ran) or short illustrative examples inside a larger explanation, never something the user is expected to execute.`;
 
     prompt += `\n\n## Deliver Files as Artifacts — Don't Paste Them Into Chat
@@ -3520,11 +3528,21 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         session,
       });
 
+      // Scoping is planning-only unless the session is a spike: the build
+      // lifecycle and "just build" sections would otherwise outweigh the
+      // scoping preamble and the agent starts coding.
+      const scopingSpikeSession =
+        isScopingModeActive(session!) &&
+        Number(session!.use_worktree) === 1 &&
+        isSpikeSession(stmts as Stmts, session!);
+      const scopingPlanOnly = isScopingModeActive(session!) && !scopingSpikeSession;
       let enrichedPrompt = buildEnrichedPrompt(
         project as ProjectWithCommands,
         agent as AgentWithModel,
         {
           useWorktree: sessionUsesWorktree(session!),
+          omitDevLifecycle: scopingPlanOnly,
+          planningOnly: scopingPlanOnly,
           // Non-resuming engines (grok-cli, gemini-cli) start each spawn with a
           // blank system prompt, so treat every turn as a first message and
           // re-send the full enriched prompt. Resuming engines keep the
@@ -3648,8 +3666,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           projectId,
           // The worktree is created later in this turn, so judge by the row's
           // isolation flag rather than `worktree_path`.
-          spikeCodeAllowed:
-            Number(session!.use_worktree) === 1 && isSpikeSession(stmts as Stmts, session!),
+          spikeCodeAllowed: scopingSpikeSession,
         });
         enrichedPrompt = `${scopingPreamble}\n\n${enrichedPrompt}`;
       }
@@ -4552,6 +4569,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         session: session!,
         workflowProject: isWorkflowProject(project as Project),
         hasWorktree: cwdIsOwnWorktree,
+        spikeSession: scopingSpikeSession,
       });
       const readOnlyCliSession = cliAccess.readOnly;
       const committable = shouldPinLocalCommitReminder({

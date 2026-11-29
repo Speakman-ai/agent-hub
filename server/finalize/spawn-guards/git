@@ -3,7 +3,7 @@
 #   1. block branch creation / switching inside a session worktree
 #      (the one-session-one-branch invariant),
 #   2. block every repository or file write in sessions that must not change
-#      code (AGENT_HUB_BLOCK_GIT_WRITES=1, e.g. Orchestrate), and
+#      code (AGENT_HUB_BLOCK_GIT_WRITES=1, e.g. Orchestrate, Scoping), and
 #   3. block `git push` when Finalize disallows direct ship.
 # Transparent passthrough for every other invocation.
 #
@@ -705,9 +705,9 @@ if [ "$_block" = "1" ]; then
     cat >&2 <<NOWRITE
 error: git ${_shown} blocked: this session cannot change code.
 
-Orchestrate sessions plan work and start other sessions, so only read-only
-git runs here (status, log, diff, show, grep, blame and the like), with
-read-only options. To change code, start a build session with an
+Orchestrate and Scoping sessions plan work instead of building it, so only
+read-only git runs here (status, log, diff, show, grep, blame and the like),
+with read-only options. To change code, start a build session with an
 agenthub:forward card.
 NOWRITE
     exit 4
