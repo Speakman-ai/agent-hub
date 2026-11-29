@@ -54,6 +54,7 @@ export default function SessionScopingModePane({
   const [addingTicketPhaseId, setAddingTicketPhaseId] = useState<string | null>(null);
   const [specSavingId, setSpecSavingId] = useState<any>(null);
   const [phaseStoppingId, setPhaseStoppingId] = useState<string | null>(null);
+  const [pausingPlanning, setPausingPlanning] = useState(false);
   const [assigningTicketId, setAssigningTicketId] = useState<string | null>(null);
   const [phaseRunError, setPhaseRunError] = useState<string | null>(null);
   const [modelConfig, setModelConfig] = useState<any>(null);
@@ -247,6 +248,21 @@ export default function SessionScopingModePane({
     } catch (err: any) {
       console.error('Failed to run phase:', err);
       setPhaseRunError(err?.message || 'Failed to run phase');
+    }
+  };
+
+  const handlePausePlanning = async () => {
+    if (!projectId || !epic?.id || pausingPlanning) return;
+    setPhaseRunError(null);
+    setPausingPlanning(true);
+    try {
+      await api.pauseEpicForPlanning(projectId, epic.id);
+      await fetchBoard();
+    } catch (err: any) {
+      console.error('Failed to pause epic:', err);
+      setPhaseRunError(err?.message || 'Failed to pause epic');
+    } finally {
+      setPausingPlanning(false);
     }
   };
 
@@ -444,6 +460,8 @@ export default function SessionScopingModePane({
             onUpdateSpecItem={handleUpdateSpecItem}
             onDecideForMe={handleDecideForMe}
             specSavingId={specSavingId}
+            onPausePlanning={handlePausePlanning}
+            pausingPlanning={pausingPlanning}
             showManageTab={false}
           />
         ) : (
