@@ -33,9 +33,9 @@ const REPO_ROOT = resolve(SKILL_ROOT, '..', '..', '..');
 // records them as "skipped" rather than failing the whole matrix.
 // ---------------------------------------------------------------------------
 const MODELS = {
-  haiku: 'claude-haiku-4-5',
-  sonnet: 'claude-sonnet-4-5',
-  opus: 'claude-opus-4-5',
+  haiku: 'claude-haiku-5-5',
+  sonnet: 'claude-sonnet-5-5',
+  opus: 'claude-opus-5-5',
 };
 
 // ---------------------------------------------------------------------------
@@ -149,7 +149,7 @@ async function callModel(model, systemPrompt, userQuery, apiKey) {
     },
     body: JSON.stringify({
       model,
-      max_tokens: 1024,
+      max_tokens: 16000,
       system: systemPrompt,
       messages: [{ role: 'user', content: userQuery }],
     }),

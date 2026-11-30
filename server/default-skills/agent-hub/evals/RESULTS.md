@@ -65,7 +65,7 @@ Should-not-fire matrix (anti-trigger — skill must stay out of the way):
 
 The structural side of the harness — eval JSON shape, runner executability,
 Bundled skill structure — is validated in CI by
-`server/test/agent-hub-skill-evals.test.ts`. Green CI means the evals are
+`server/test/agent-hub-skill.test.ts` (evals harness block). Green CI means the evals are
 ready to run; it does **not** mean the model responses pass.
 
 ## Why a separate log file
