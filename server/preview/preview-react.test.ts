@@ -150,7 +150,7 @@ function withCdp(page: ReturnType<typeof makeMockPage>) {
 describe('preview-react — op surface', () => {
   it('drive ops are exactly the ops that need Chromium', () => {
     const observeOps = PREVIEW_REACT_OPS.filter((op) => !PREVIEW_DRIVE_OPS.has(op));
-    expect(observeOps).toEqual(['start', 'state', 'logs']);
+    expect(observeOps).toEqual(['start', 'state', 'logs', 'verify_status']);
   });
 
   it('rejects unknown ops with hostExit 1', async () => {
@@ -158,6 +158,121 @@ describe('preview-react — op surface', () => {
     expect(r.hostExit).toBe(1);
     expect(r.hostDetail).toBe('bad_op');
     expect(r.markdown).toContain('Unsupported or missing op');
+  });
+});
+
+describe('preview-react — verify / verify_status', () => {
+  const gate = {
+    status: 'passed' as const,
+    skipReason: null,
+    message: 'Verified in the preview: Kanban board.',
+    headSha: 'abc',
+    features: [],
+    evidence: [],
+  };
+
+  function makeVerification() {
+    return {
+      record: vi.fn(async (input: { feature: string; result: 'pass' | 'fail' }) => ({
+        ok: true as const,
+        evidence: {
+          id: 'ev-1',
+          sessionId: SESSION_ID,
+          featureId: 'kanban-board',
+          featureName: 'Kanban board',
+          proof: ['card appears'],
+          result: input.result,
+          commitSha: 'abc',
+          fingerprint: 'fp',
+          note: null,
+          artifactId: 'art-1',
+          artifactUrl: null,
+          createdBy: null,
+          createdAt: '2026-11-30',
+        },
+        gate,
+      })),
+      status: vi.fn(async () => ({
+        ...gate,
+        status: 'skipped' as const,
+        skipReason: 'no_preview' as const,
+        message: 'Verification skipped: this project has no dev preview configured.',
+      })),
+    };
+  }
+
+  it('verify_status answers without a running preview', async () => {
+    const verification = makeVerification();
+    const r = await runPreviewReActStep(
+      SESSION_ID,
+      { op: 'verify_status' },
+      { runtime: makeRuntime({ row: null }), verification },
+    );
+    expect(r.hostExit).toBe(0);
+    expect(r.hostDetail).toBe('verify_status:skipped');
+    expect(r.markdown).toContain('no dev preview configured');
+  });
+
+  it('verify screenshots the preview and records the result with the image bytes', async () => {
+    const page = makeMockPage(`${ORIGIN}/board`);
+    registerPreviewBrowser(page);
+    const verification = makeVerification();
+    const r = await runPreviewReActStep(
+      SESSION_ID,
+      { op: 'verify', feature: 'kanban-board', result: 'pass', note: 'card shows' },
+      { runtime: makeRuntime(), verification },
+    );
+    expect(r.hostExit).toBe(0);
+    expect(r.hostDetail).toBe('verify:kanban-board:pass');
+    const call = verification.record.mock.calls[0][0] as unknown as {
+      feature: string;
+      result: string;
+      note: string;
+      screenshot: { body: Buffer };
+    };
+    expect(call.feature).toBe('kanban-board');
+    expect(call.note).toBe('card shows');
+    expect(call.screenshot.body.toString()).toBe('fake-jpeg-bytes');
+  });
+
+  it('a fail result tells the agent to fix before committing', async () => {
+    const page = makeMockPage(`${ORIGIN}/board`);
+    registerPreviewBrowser(page);
+    const r = await runPreviewReActStep(
+      SESSION_ID,
+      { op: 'verify', feature: 'kanban-board', result: 'fail' },
+      { runtime: makeRuntime(), verification: makeVerification() },
+    );
+    expect(r.hostExit).toBe(1);
+    expect(r.markdown).toContain('Fix the code before committing');
+  });
+
+  it('rejects verify without a pass/fail result', async () => {
+    const verification = makeVerification();
+    const r = await runPreviewReActStep(
+      SESSION_ID,
+      { op: 'verify', feature: 'kanban-board', result: 'maybe' },
+      { runtime: makeRuntime(), verification },
+    );
+    expect(r.hostDetail).toBe('bad_verify');
+    expect(verification.record).not.toHaveBeenCalled();
+  });
+
+  it('records nothing when the capture leaves the preview origin', async () => {
+    const page = makeMockPage(`${ORIGIN}/`);
+    registerPreviewBrowser(page);
+    page.screenshot.mockImplementation(async () => {
+      page.__setUrl('https://example.com/external');
+      return Buffer.from('foreign');
+    });
+    const verification = makeVerification();
+    const r = await runPreviewReActStep(
+      SESSION_ID,
+      { op: 'verify', feature: 'kanban-board', result: 'pass' },
+      { runtime: makeRuntime(), verification },
+    );
+    expect(r.hostExit).toBe(1);
+    expect(verification.record).not.toHaveBeenCalled();
   });
 });
 

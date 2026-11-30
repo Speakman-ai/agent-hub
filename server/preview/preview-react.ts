@@ -63,6 +63,12 @@ import {
   screenshotObservationLines,
 } from '../browser-screenshot-store.js';
 import { clipUtf8StringToMaxBytes } from '../utf8-clip.js';
+import {
+  formatVerificationGateMarkdown,
+  type RecordVerificationOutcome,
+  type VerificationGate,
+  type VerificationResult,
+} from '../verification-evidence.js';
 
 // Ops
 
@@ -81,6 +87,8 @@ export const PREVIEW_REACT_OPS = [
   'read_page',
   'extract',
   'close',
+  'verify',
+  'verify_status',
 ] as const;
 
 export type PreviewReActOp = (typeof PREVIEW_REACT_OPS)[number];
@@ -109,6 +117,7 @@ export const PREVIEW_DRIVE_OPS: ReadonlySet<string> = new Set([
   'read_page',
   'extract',
   'close',
+  'verify',
 ]);
 
 export const PREVIEW_LOGS_DEFAULT_TAIL = 200;
@@ -133,6 +142,26 @@ export interface PreviewReActActionInput {
   schema?: Record<string, unknown>;
   direction?: string;
   condition?: string;
+  /** verify — feature id, name or alias from the feature map. */
+  feature?: string;
+  /** verify — what the agent observed against the feature's proof. */
+  result?: string;
+  /** verify — short description of what the screenshot shows. */
+  note?: string;
+}
+
+/**
+ * Evidence recorder behind `verify` / `verify_status`. Wired in chat.ts to
+ * server/verification-evidence.ts; tests pass a fake.
+ */
+export interface PreviewVerificationDeps {
+  record(input: {
+    feature: string;
+    result: VerificationResult;
+    note?: string;
+    screenshot: { body: Buffer; contentType: string } | null;
+  }): Promise<RecordVerificationOutcome>;
+  status(): Promise<VerificationGate | null>;
 }
 
 /**
@@ -185,6 +214,8 @@ export interface PreviewReActDeps {
    * session so its Agent browser pane shows the run.
    */
   previewOwnerSessionId?: string;
+  /** Verification evidence store; when absent `verify` / `verify_status` report unavailable. */
+  verification?: PreviewVerificationDeps;
 }
 
 /**
@@ -273,6 +304,9 @@ async function releasePreviewDocumentGuard(browserSessionId: string): Promise<vo
 export function __resetPreviewDocumentGuardsForTests(): void {
   previewDocumentGuards.clear();
 }
+
+const VERIFICATION_UNAVAILABLE_MARKDOWN =
+  '## Preview tool\nVerification evidence is not available on this server, so `verify` / `verify_status` cannot run.';
 
 function outcome(
   markdown: string,
@@ -408,6 +442,52 @@ async function runPreviewReActStepInner(
   }
   const op = opRaw as PreviewReActOp;
   const ownerSessionId = deps.previewOwnerSessionId ?? chatSessionId;
+
+  // Gate status is host-side and must answer even with no preview running:
+  // that is how a project without a preview learns it can skip the step.
+  if (op === 'verify_status') {
+    if (!deps.verification) {
+      return outcome(
+        VERIFICATION_UNAVAILABLE_MARKDOWN,
+        2,
+        'verify_unwired',
+        'Verification unavailable',
+      );
+    }
+    const gate = await deps.verification.status();
+    if (!gate)
+      return outcome(
+        '## Verification status\nSession not found.',
+        1,
+        'no_session',
+        'Session not found',
+      );
+    return outcome(
+      formatVerificationGateMarkdown(gate),
+      0,
+      `verify_status:${gate.status}`,
+      gate.message,
+    );
+  }
+  if (op === 'verify') {
+    const result = (input.result ?? '').trim().toLowerCase();
+    if (!input.feature?.trim() || (result !== 'pass' && result !== 'fail')) {
+      return outcome(
+        '## Preview tool error\n`verify` requires `feature` (id, name or alias) and `result` ("pass" or "fail").',
+        1,
+        'bad_verify',
+        'Invalid verify action',
+      );
+    }
+    if (!deps.verification) {
+      return outcome(
+        VERIFICATION_UNAVAILABLE_MARKDOWN,
+        2,
+        'verify_unwired',
+        'Verification unavailable',
+      );
+    }
+  }
 
   if (!deps.runtime) {
     return outcome(
@@ -840,6 +920,62 @@ async function runPreviewReActStepInner(
         r.ok
           ? { screenshotWsUrl, screenshotCaptured: Boolean(imageBase64) }
           : { errorLine: r.error },
+      );
+    }
+    case 'verify': {
+      // Capture what the preview shows right now; that image is the evidence.
+      const r = await guardEscape(await browserScreenshot(host));
+      const mime = (r.data as { mime?: string } | undefined)?.mime ?? 'image/jpeg';
+      const screenshot =
+        r.ok && r.imageBase64
+          ? { body: Buffer.from(r.imageBase64, 'base64'), contentType: mime }
+          : null;
+      if (!screenshot) {
+        return outcome(
+          `## Preview: verify\nCould not capture the preview, so nothing was recorded: ${r.error ?? 'screenshot failed'}`,
+          1,
+          r.error ?? 'verify_screenshot_failed',
+          'Verification screenshot failed',
+          { errorLine: r.error },
+        );
+      }
+      const result = (input.result ?? '').trim().toLowerCase() as VerificationResult;
+      let rec: RecordVerificationOutcome;
+      try {
+        rec = await deps.verification!.record({
+          feature: input.feature!.trim(),
+          result,
+          note: input.note,
+          screenshot,
+        });
+      } catch (e) {
+        rec = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+      if (!rec.ok) {
+        return outcome(
+          `## Preview: verify\nEvidence not recorded: ${rec.error}`,
+          1,
+          'verify_failed',
+          'Verification not recorded',
+          { errorLine: rec.error },
+        );
+      }
+      const header =
+        result === 'fail'
+          ? `Recorded **fail** for ${rec.evidence.featureName}. Fix the code before committing, then re-run the steps and record \`verify\` again.`
+          : `Recorded **pass** for ${rec.evidence.featureName} (screenshot saved as verification evidence).`;
+      return outcome(
+        [
+          '## Preview: verify',
+          '',
+          header,
+          '',
+          formatVerificationGateMarkdown(rec.gate),
+          ...surfaceObservationLines('preview', currentPageUrl(host), origin),
+        ].join('\n'),
+        result === 'fail' ? 1 : 0,
+        `verify:${rec.evidence.featureId}:${result}`,
+        `Verification ${result}: ${rec.evidence.featureName}`,
       );
     }
     default: {

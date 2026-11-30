@@ -564,6 +564,28 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_artifacts_session
       ON artifacts(session_id, created_at DESC);
 
+    -- verification_evidence: a dev session's proof that a changed feature
+    -- works in the running preview. One row per recorded check; the screenshot
+    -- is an ordinary artifact (artifact_id). fingerprint hashes the feature's
+    -- changed files at capture, so a later edit makes the evidence stale while
+    -- committing the same tree does not. See server/verification-evidence.ts.
+    CREATE TABLE IF NOT EXISTS verification_evidence (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      artifact_id TEXT,
+      feature_id TEXT NOT NULL,
+      feature_name TEXT NOT NULL,
+      proof TEXT NOT NULL,
+      result TEXT NOT NULL CHECK (result IN ('pass', 'fail')),
+      commit_sha TEXT,
+      fingerprint TEXT,
+      note TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_verification_evidence_session
+      ON verification_evidence(session_id, created_at DESC);
+
     -- session_replays: metadata index for record-on-error rrweb session
     -- replays. The rrweb event array is gzipped and stored as a blob via the
     -- artifact store (S3 or a local dir; see server/artifacts/artifact-store.ts
@@ -4684,6 +4706,16 @@ function initDb(dataDir: string): void {
     getArtifact: db.prepare('SELECT * FROM artifacts WHERE id = ?'),
     deleteArtifact: db.prepare('DELETE FROM artifacts WHERE id = ?'),
     updateArtifactContentType: db.prepare('UPDATE artifacts SET content_type = ? WHERE id = ?'),
+    insertVerificationEvidence: db.prepare(
+      `INSERT INTO verification_evidence
+         (id, session_id, artifact_id, feature_id, feature_name, proof, result,
+          commit_sha, fingerprint, note, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    getVerificationEvidenceBySession: db.prepare(
+      `SELECT * FROM verification_evidence WHERE session_id = ?
+       ORDER BY created_at DESC, rowid DESC`,
+    ),
     // QA Validation. Status / approval / sign-off writers are called only by
     // qa-status.ts so plan transitions stay in one place.
     insertQaPlan: db.prepare(

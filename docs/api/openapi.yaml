@@ -20041,6 +20041,153 @@ components:
           type: string
       required:
         - error
+    VerificationEvidence:
+      type: object
+      properties:
+        id:
+          type: string
+        sessionId:
+          type: string
+        featureId:
+          type: string
+        featureName:
+          type: string
+        proof:
+          type: array
+          items:
+            type: string
+          description: Proof statements from the feature map.
+        result:
+          type: string
+          enum:
+            - pass
+            - fail
+        commitSha:
+          type: string
+          nullable: true
+          description: Worktree HEAD at capture.
+        fingerprint:
+          type: string
+          nullable: true
+          description: Hash of the feature’s changed files at capture; a mismatch means stale.
+        note:
+          type: string
+          nullable: true
+        artifactId:
+          type: string
+          nullable: true
+        artifactUrl:
+          type: string
+          nullable: true
+          description: Relative URL of the screenshot.
+        createdBy:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+      required:
+        - id
+        - sessionId
+        - featureId
+        - featureName
+        - proof
+        - result
+        - commitSha
+        - fingerprint
+        - note
+        - artifactId
+        - artifactUrl
+        - createdBy
+        - createdAt
+      description: One recorded check of a feature in the session preview.
+    FeatureVerification:
+      type: object
+      properties:
+        featureId:
+          type: string
+        featureName:
+          type: string
+        route:
+          type: string
+          nullable: true
+        steps:
+          type: array
+          items:
+            type: string
+        proof:
+          type: array
+          items:
+            type: string
+        changedPaths:
+          type: array
+          items:
+            type: string
+        fingerprint:
+          type: string
+        state:
+          type: string
+          enum:
+            - missing
+            - stale
+            - failed
+            - passed
+        latest:
+          allOf:
+            - $ref: "#/components/schemas/VerificationEvidence"
+            - nullable: true
+      required:
+        - featureId
+        - featureName
+        - route
+        - steps
+        - proof
+        - changedPaths
+        - fingerprint
+        - state
+        - latest
+    VerificationGate:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - skipped
+            - needs_verification
+            - failed
+            - passed
+        skipReason:
+          type: string
+          nullable: true
+          enum:
+            - no_worktree
+            - no_preview
+            - no_feature_map
+            - feature_map_invalid
+            - base_unresolved
+            - no_mapped_changes
+            - null
+        message:
+          type: string
+        headSha:
+          type: string
+          nullable: true
+        features:
+          type: array
+          items:
+            $ref: "#/components/schemas/FeatureVerification"
+        evidence:
+          type: array
+          items:
+            $ref: "#/components/schemas/VerificationEvidence"
+          description: All evidence, newest first.
+      required:
+        - status
+        - skipReason
+        - message
+        - headSha
+        - features
+        - evidence
+      description: Verification state of the features a session’s diff touches.
     VoiceSummaryResponse:
       type: object
       properties:
@@ -69025,6 +69172,38 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/UploadErrorResponse"
+  /api/sessions/{sessionId}/verification:
+    get:
+      tags:
+        - Sessions
+      summary: Verification evidence for a session’s changed features
+      description: Maps the session worktree’s changed files (against the merge base with origin/main, plus untracked files) to features in `.agent-hub/features.yaml` and reports, per feature, whether the dev agent recorded current preview evidence and whether it passed. Evidence is current when the feature’s changed files are unchanged since capture. Returns `skipped` with a reason when the project has no preview or feature map, or no changed file maps to a feature. Advisory only; it never blocks Finalize.
+      parameters:
+        - schema:
+            type: string
+            description: Session ID.
+          required: true
+          description: Session ID.
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Verification gate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationGate"
+        "404":
+          description: Session not found / not owned by caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/transcribe/summary:
     post:
       tags:

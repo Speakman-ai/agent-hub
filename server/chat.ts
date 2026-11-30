@@ -162,6 +162,15 @@ import { warmCursorAuthForSpawn } from './cursor-auth-warm.js';
 import { probeAllEngineAvailability, type SupportedEngine } from './engine-availability.js';
 import { sessionHasActiveUserPreview } from './preview/preview-worktree-sync.js';
 import { syncPreviewAfterWorktreeTurnIfDirty } from './code-change-tracker.js';
+import {
+  getSessionVerificationGate,
+  recordVerificationEvidence,
+  type RecordVerificationDeps,
+} from './verification-evidence.js';
+import {
+  noteVerificationGateAtTurnEnd,
+  pendingVerificationNotice,
+} from './verification-turn-note.js';
 import type { DevServerRuntime } from './preview/dev-server-runtime.js';
 import {
   detectSkillBlock as detectSkillInvokeBlock,
@@ -389,6 +398,7 @@ import { approvalGranted, runApprovalReActStep } from './approval-requests.js';
 import { createBrowserDomainGate } from './browser-domain-policy.js';
 import {
   runPreviewReActStep,
+  type PreviewVerificationDeps,
   resolvePreviewReactRuntime,
   PREVIEW_REACT_OP_SET,
 } from './preview/preview-react.js';
@@ -872,6 +882,10 @@ interface ReActAction {
   domain?: string;
   /** preview logs — tail line count. */
   tail?: number;
+  /** preview verify — feature id/name, pass|fail, and what the capture shows. */
+  feature?: string;
+  result?: string;
+  note?: string;
   /** terminal inject — single command line to run at an idle prompt. */
   command?: string;
   /** design render — the HTML/CSS/JS document to render (full page or fragment). */
@@ -1321,7 +1335,8 @@ The server moves the session's linked card to Done and appends an explanatory co
 
         if (isDevServerConfigured(project.prEnv?.devServer)) {
           prompt += `\n\n## Worktree preview
-Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start the managed preview yourself with ReAct \`{"tool":"preview","op":"start"}\` (optional \`route\` / \`reason\`), or ask the human to press **Start preview** (first boot can take several minutes). Stop remains human-only (**Stop preview**). Once starting/running, observe with \`"op":"state"\` / \`"op":"logs"\`, and verify UI with \`"op":"screenshot"\` plus \`navigate\`/\`click\`/\`type\`. Your file edits may hot-reload the running preview automatically.`;
+Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start the managed preview yourself with ReAct \`{"tool":"preview","op":"start"}\` (optional \`route\` / \`reason\`), or ask the human to press **Start preview** (first boot can take several minutes). Stop remains human-only (**Stop preview**). Once starting/running, observe with \`"op":"state"\` / \`"op":"logs"\`, and verify UI with \`"op":"screenshot"\` plus \`navigate\`/\`click\`/\`type\`. Your file edits may hot-reload the running preview automatically.
+**Verify before commit.** When your diff touches a feature in \`.agent-hub/features.yaml\`, \`{"tool":"preview","op":"verify_status"}\` lists those features with their steps and proof. Follow the steps in the preview, then record \`{"tool":"preview","op":"verify","feature":"<id>","result":"pass|fail","note":"what the page shows"}\`; it saves a screenshot as evidence. On fail, fix and verify again before committing.`;
         }
       }
     }
@@ -2118,8 +2133,18 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       if (op === 'wait' && !condition?.trim()) {
         return { error: 'malformed', detail: 'preview wait requires condition' };
       }
+      const feature = typeof a.feature === 'string' ? a.feature.trim() : undefined;
+      const result = typeof a.result === 'string' ? a.result.trim().toLowerCase() : undefined;
+      const note = typeof a.note === 'string' ? a.note.trim() : undefined;
+      if (op === 'verify' && (!feature || (result !== 'pass' && result !== 'fail'))) {
+        return {
+          error: 'malformed',
+          detail: 'preview verify requires feature and result ("pass" or "fail")',
+        };
+      }
       actions.push({
         tool: 'preview',
+        ...(op === 'verify' ? { feature, result, note: note || undefined } : {}),
         op,
         route,
         reason: reason || undefined,
@@ -2609,6 +2634,23 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       error: 'Organization access changed. Send a new message to rebuild context.',
     });
   });
+
+  const verificationDeps = (): RecordVerificationDeps => ({ stmts, broadcast, config, findAgent });
+
+  function previewVerificationDeps(sessionId: string, agentId: string): PreviewVerificationDeps {
+    return {
+      record: (input) =>
+        recordVerificationEvidence(verificationDeps(), {
+          sessionId,
+          feature: input.feature,
+          result: input.result,
+          note: input.note,
+          createdBy: agentId,
+          screenshot: input.screenshot,
+        }),
+      status: () => getSessionVerificationGate(verificationDeps(), sessionId),
+    };
+  }
 
   function saveErrorMessage(
     sessionId: string,
@@ -4483,6 +4525,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       );
       if (ephemeralBashNotice) {
         cliContent = `${ephemeralBashNotice}\n\n${cliContent}`;
+      }
+      const verificationNotice = pendingVerificationNotice(sessionId);
+      if (verificationNotice) {
+        cliContent = `${verificationNotice}\n\n${cliContent}`;
       }
 
       const needsHistoryBootstrap =
@@ -7113,8 +7159,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                         schema: action.schema,
                         direction: action.direction,
                         condition: action.condition,
+                        feature: action.feature,
+                        result: action.result,
+                        note: action.note,
                       },
                       {
+                        verification: previewVerificationDeps(sessionId, agent.id),
                         runtime: resolvePreviewReactRuntime(previewOwner ?? sessionId, [
                           getDevServerRuntime?.(),
                         ]),
@@ -7733,6 +7783,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // whole turn and the iframe would keep the old page.
         if (!flushScheduledPreviewRefresh(sessionId, previewSyncDeps)) {
           void syncPreviewAfterWorktreeTurnIfDirty(sessionId, effectiveCwd, previewSyncDeps);
+        }
+        if (effectiveCwd !== project.cwd) {
+          void noteVerificationGateAtTurnEnd(sessionId, {
+            ...verificationDeps(),
+            addMessage: stmts.addMessage,
+            getMessageById: stmts.getMessageById,
+          });
         }
 
         if (previewDetection.task && !previewAlreadyRunning) {
