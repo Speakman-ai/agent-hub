@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import AuthGate from './components/AuthGate';
 import ConnectFirstScreen from './components/ConnectFirstScreen';
+import LegalPage, { getLegalPageForPath } from './components/LegalPages';
 import { NoteRecordingProvider } from './components/NoteRecordingProvider';
 import { initSessionReplay } from './utils/sessionReplay';
 import './index.css';
@@ -14,7 +15,14 @@ import './index.css';
 initSessionReplay().catch(() => {});
 
 const rootEl = document.getElementById('root');
-if (rootEl) {
+const legalPage = getLegalPageForPath(window.location.pathname);
+if (rootEl && legalPage) {
+  ReactDOM.createRoot(rootEl).render(
+    <React.StrictMode>
+      <LegalPage kind={legalPage} />
+    </React.StrictMode>,
+  );
+} else if (rootEl) {
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
       <AuthGate>
