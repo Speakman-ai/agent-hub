@@ -423,6 +423,7 @@ export function buildSkillInjection(loaded: LoadedSkillBody): string {
   if (loaded.scriptListing.length === 0) {
     lines.push('(none)');
   } else {
+    lines.push(`Directory: \`${path.join(loaded.skillDir, 'scripts')}\``);
     for (const script of loaded.scriptListing) {
       lines.push(`- ${script}`);
     }

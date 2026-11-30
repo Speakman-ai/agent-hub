@@ -30,6 +30,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `npm run lint:fix` - Run ESLint with `--fix` to auto-correct where possible
 - `npm run format` - Format `server/`, `client/src/`, `mobile/src/`, `shared/`, `electron/`, and `e2e/` with Prettier
 - `npm run format:check` - Check formatting without writing (used in CI/pre-commit)
+- When a user corrects a mistake agents keep repeating, load the `correction-to-check` skill: it turns the correction into a code change, lint rule, type, or test instead of a new line here.
 
 ## Architecture Overview
 

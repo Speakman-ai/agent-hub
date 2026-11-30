@@ -1484,7 +1484,9 @@ ${biasToActionSteps}
 - The action is destructive and irreversible (e.g. \`git push --force\` to main, deleting production data, rotating shared secrets).
 - The user has explicitly asked you to propose a plan before executing.
 
-Everything else: do the work. A rejected change costs a few minutes; a blocked agent costs the user's entire turn.`;
+Everything else: do the work. A rejected change costs a few minutes; a blocked agent costs the user's entire turn.
+
+**Repeated mistakes:** when the user corrects a mistake agents keep making, load the \`correction-to-check\` skill and turn the correction into a check that fails (code change, lint rule, type, or test), not a new line in a rules file.`;
     const planningActionSection = `## Planning Only — Scope It, Don't Build It
 This session is for planning. When the user describes a problem, feature, or change, **do not implement it**: do not edit, create, or delete repo files, and do not commit. Turn the request into kanban work instead, without waiting to be asked: create the epic first (unless one is already linked), then its spec decisions, phases, and tickets with acceptance criteria and blockers. Reading code to scope accurately is expected. Do not ask the user which mode the session is in; it is this one. If they want the work built now, offer an \`agenthub:forward\` card that starts a build session with the scoped tickets as context.`;
     const reciteSection = `## Recite Your Plan Before Changing Code
