@@ -271,6 +271,7 @@ import createOrganizationContextRoutes from './routes/organization-context.js';
 import createDashboardRoutes from './routes/dashboard.js';
 import createUploadRoutes from './routes/uploads.js';
 import createArtifactRoutes from './routes/artifacts.js';
+import createVerificationEvidenceRoutes from './routes/verification-evidence.js';
 import createRoutineRoutes from './routes/routines.js';
 import createBackgroundShellRoutes from './routes/background-shells.js';
 import createSessionPollerRoutes from './routes/session-pollers.js';
@@ -2778,6 +2779,7 @@ app.use(createSessionSidebarRoutes(routeDeps));
 app.use(createSessionSpawnedRoutes(routeDeps));
 app.use(createSessionContextUsageRoutes(routeDeps));
 app.use(createArtifactRoutes(routeDeps));
+app.use(createVerificationEvidenceRoutes(routeDeps));
 app.use(createRoutineRoutes(routeDeps));
 app.use(
   createBackgroundShellRoutes({

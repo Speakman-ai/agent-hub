@@ -327,6 +327,24 @@ describe('ReAct block parse', () => {
     expect(parsed.actions).toEqual([{ tool: 'preview', op: 'screenshot' }]);
   });
 
+  it('parses preview verify and rejects it without a pass/fail result', () => {
+    const ok = parseReActBlock(
+      '{"actions":[{"tool":"preview","op":"verify","feature":"kanban-board","result":"PASS","note":"card shows"}]}',
+    );
+    if ('error' in ok) throw new Error(ok.detail);
+    expect(ok.actions[0]).toMatchObject({
+      tool: 'preview',
+      op: 'verify',
+      feature: 'kanban-board',
+      result: 'pass',
+      note: 'card shows',
+    });
+    const bad = parseReActBlock(
+      '{"actions":[{"tool":"preview","op":"verify","feature":"kanban-board"}]}',
+    );
+    expect('error' in bad).toBe(true);
+  });
+
   it('parses a google calendar read action', () => {
     const payload = JSON.stringify({
       actions: [

@@ -2198,6 +2198,9 @@ export interface Stmts {
   getArtifact: Stmt;
   updateArtifactContentType: Stmt;
   deleteArtifact: Stmt;
+  // Verification evidence (server/verification-evidence.ts)
+  insertVerificationEvidence: Stmt;
+  getVerificationEvidenceBySession: Stmt;
   // QA Validation
   insertQaPlan: Stmt<
     [
