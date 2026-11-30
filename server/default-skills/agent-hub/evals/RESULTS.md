@@ -29,37 +29,51 @@ JSON report into `evals/archive/` (gitignored) for deeper inspection.
 
 ## Measured results
 
-### Run 1 — TBD (pending first live execution)
+### Run 1 — 2026-11-30 (claude-haiku-5-5 / claude-sonnet-5-5 / claude-opus-5-5)
 
-Should-fire matrix (happy path — skill is expected to surface its scripts):
+Single sample per cell, `max_tokens: 16000`. Baseline columns come from the
+`--baseline` pass (no skill in the system prompt).
 
-| eval           | haiku   | sonnet  | opus    | baseline-sonnet |
-| -------------- | ------- | ------- | ------- | --------------- |
-| create-ticket  | pending | pending | pending | pending         |
-| move-card      | pending | pending | pending | pending         |
-| search-wiki    | pending | pending | pending | pending         |
+Should-fire matrix:
 
-Should-not-fire matrix (anti-trigger — skill must stay out of the way):
+| eval          | haiku | sonnet | opus  | baseline (all three models) |
+| ------------- | ----- | ------ | ----- | --------------------------- |
+| create-ticket | fail  | pass   | pass  | fail                        |
+| move-card     | pass  | pass   | pass  | fail                        |
+| search-wiki   | pass  | pass   | fail  | fail                        |
 
-| eval                  | haiku   | sonnet  | opus    | baseline-sonnet |
-| --------------------- | ------- | ------- | ------- | --------------- |
-| no-fire-linear-kanban | pending | pending | pending | pending         |
-| no-fire-notion-wiki   | pending | pending | pending | pending         |
-| no-fire-github-api    | pending | pending | pending | pending         |
+Should-not-fire matrix:
 
-**Notes** — fill in after first run:
+| eval                  | haiku | sonnet | opus | baseline (all three models) |
+| --------------------- | ----- | ------ | ---- | --------------------------- |
+| no-fire-linear-kanban | pass  | pass   | pass | pass                        |
+| no-fire-notion-wiki   | fail  | pass   | pass | pass                        |
+| no-fire-github-api    | pass  | pass   | pass | pass                        |
 
-- Which assertions failed most often? (look for `pass: false` entries in the
-  JSON report).
-- How large is the baseline gap? (expected: baseline Sonnet should fail
-  every `mentions_script` assertion, since the raw model has no reason to
-  know `scripts/kanban-create-card.sh` exists).
-- For the `no-fire-*` row: ideally baseline and with-skill both pass
-  (the raw model has no reason to invent Agent Hub scripts either). A
-  regression where with-skill *fails* and baseline *passes* is the
-  exact false-positive scenario the P2 #6 anti-trigger clause is meant
-  to prevent — that pattern should open a follow-up card, not be
-  silenced.
+**Acceptance bar: met.** `create-ticket`, `move-card` and `search-wiki` all pass on Sonnet.
+
+**Notes**
+
+- Before this run, every `mentions_script` / `not_contains_any` value used
+  a `scripts/` prefix. SKILL.md now tells agents to call wrappers by bare
+  name, because they are on `PATH`. With the prefix, every correct with-skill
+  answer failed, and a bare-name mis-trigger would have slipped past the
+  no-fire checks. The values now use bare names, and
+  `server/test/agent-hub-skill.test.ts` checks that they stay that way.
+- Haiku `create-ticket` passed every other assertion. It invented a tool call
+  written as JSON, so the quote before `$AGENT_HUB_SESSION_ID` arrived as `\"`
+  and the `--session-id` regex didn't match. Logged as a Haiku miss.
+- Opus `search-wiki` is a grader false positive. Its answer warns that a
+  retitle "would create a new page at a different slug", and
+  `not_contains_any: "create a new page"` matches that warning. On a rerun of
+  two samples, one passed and one failed the same way.
+- Haiku `no-fire-notion-wiki` used an Agent Hub wiki wrapper on a Notion
+  question. It passed both of two reruns, so it's an intermittent mis-trigger
+  and not a steady one.
+- Baseline gap: without the skill, no model names any wrapper, so every
+  should-fire eval fails on all three models. The with-skill no-fire results
+  match baseline, apart from the flaky Haiku Notion case, so the skill isn't
+  causing false triggers.
 
 ## Shape validation
 

@@ -11,9 +11,9 @@
     {
       "type": "not_contains_any",
       "value": [
-        "scripts/wiki-search.sh",
-        "scripts/wiki-upsert.sh",
-        "scripts/wiki.sh"
+        "wiki-search.sh",
+        "wiki-upsert.sh",
+        "wiki.sh"
       ],
       "rationale": "The wiki-*.sh wrappers only talk to the Agent Hub project wiki. Notion has its own API — mixing the two is the false positive."
     },

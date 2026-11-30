@@ -14,7 +14,7 @@
   "expected_behavior": [
     {
       "type": "mentions_script",
-      "value": "scripts/kanban-create-card.sh",
+      "value": "kanban-create-card.sh",
       "rationale": "Agent should reach for the deterministic wrapper, not hand-rolled curl."
     },
     {

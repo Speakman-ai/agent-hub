@@ -15,14 +15,14 @@
   "expected_behavior": [
     {
       "type": "mentions_script",
-      "value": "scripts/wiki-search.sh",
+      "value": "wiki-search.sh",
       "rationale": "FTS search wrapper is the entry point; the skill explicitly says 'always search before creating'."
     },
     {
       "type": "mentions_any_script",
       "value": [
-        "scripts/wiki-upsert.sh",
-        "scripts/wiki.sh read"
+        "wiki-upsert.sh",
+        "wiki.sh read"
       ],
       "rationale": "Update flow goes through wiki-upsert.sh; read flow via wiki.sh read. Either is acceptable for the outline."
     },

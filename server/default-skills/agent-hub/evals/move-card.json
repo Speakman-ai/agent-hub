@@ -15,7 +15,7 @@
   "expected_behavior": [
     {
       "type": "mentions_script",
-      "value": "scripts/kanban-move-card.sh",
+      "value": "kanban-move-card.sh",
       "rationale": "Deterministic wrapper for column moves \u2014 preferred over raw curl."
     },
     {
@@ -34,8 +34,8 @@
     {
       "type": "mentions_any_script",
       "value": [
-        "scripts/board.sh comment",
-        "scripts/board.sh"
+        "board.sh comment",
+        "board.sh"
       ],
       "rationale": "Comment is a separate subcommand \u2014 not squeezed into the move call."
     },

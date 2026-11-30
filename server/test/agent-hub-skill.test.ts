@@ -339,15 +339,32 @@ describe('agent-hub skill — evals harness', () => {
     assertRunnerShape(DEFAULT_EVALS, 'default-skills');
   });
 
+  // SKILL.md tells agents to call wrappers by bare name (they are on PATH), so
+  // a `scripts/` prefix in an assertion fails correct answers and lets bare-name
+  // mis-triggers slip past the no-fire checks.
+  it('eval assertions match wrapper names without a scripts/ prefix', () => {
+    for (const ev of loadEvals(DEFAULT_EVALS)) {
+      for (const b of ev.expected_behavior) {
+        const values = Array.isArray(b.value) ? b.value : [b.value];
+        for (const v of values) {
+          expect(v.startsWith('scripts/'), `${ev.id}: "${v}" should drop scripts/`).toBe(false);
+        }
+      }
+    }
+  });
+
   // Anthropic retired claude-sonnet-4-5 on 2026-11-30 and claude-opus-4-5 on
   // 2027-01-22. A retired id makes its whole column come back as API errors.
+  // The 5.5 models always think, so a small max_tokens truncates before any text.
   it('run.mjs targets current model ids, not retired 4.x ones', () => {
     const src = readFileSync(path.join(DEFAULT_EVALS, 'run.mjs'), 'utf8');
     const block = src.match(/const MODELS = \{([\s\S]*?)\};/);
     expect(block, 'run.mjs: MODELS map not found').not.toBeNull();
     const ids = [...block![1].matchAll(/'(claude-[a-z0-9-]+)'/g)].map((m) => m[1]);
     expect(ids).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
-    expect(src).not.toMatch(/max_tokens:\s*1024\b/);
+    expect(src).not.toMatch(/claude-(haiku|sonnet|opus)-4-5/);
+    const maxTokens = Number(src.match(/max_tokens:\s*(\d+)/)?.[1]);
+    expect(maxTokens).toBeGreaterThanOrEqual(16000);
   });
 });
 

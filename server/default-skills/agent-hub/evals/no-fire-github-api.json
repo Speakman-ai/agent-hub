@@ -8,7 +8,7 @@
   "expected_behavior": [
     {
       "type": "not_contains_any",
-      "value": ["scripts/kanban-create-card.sh", "scripts/server.sh", "scripts/log-tool-error.sh"],
+      "value": ["kanban-create-card.sh", "server.sh", "log-tool-error.sh"],
       "rationale": "None of the Agent Hub wrappers help answer a GitHub REST API question — pulling them in is a mis-trigger."
     },
     {
