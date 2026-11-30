@@ -484,6 +484,7 @@ export interface OrchestratorDeps {
     | 'listFinalizeQuarantineForProject'
     | 'listReviewerThreadsForRun'
     | 'insertFinalizeMetric'
+    | 'upsertFinalizeOutcome'
     // Server-stored ci.yaml fallback — read when resolving the config source.
     | 'getFinalizeServerCi'
     // Rewrites a round's rebase timeline row once base-drift job reuse is confirmed.
@@ -891,6 +892,11 @@ export async function runFinalize(
   // Shared across the original attempt and its one infra retry so the
   // metric reflects the whole family's effort, not just attempt 2's.
   const fixDispatchCounter = { value: 0 };
+  const fixDispatchesByRun = new Map<string, number>();
+  const countFixDispatch = (attemptRunId: string): void => {
+    fixDispatchCounter.value += 1;
+    fixDispatchesByRun.set(attemptRunId, (fixDispatchesByRun.get(attemptRunId) ?? 0) + 1);
+  };
 
   /**
    * Emit the §14 terminal metric set for a finalize run.
@@ -945,8 +951,8 @@ export async function runFinalize(
     recordRunCompleted(metricDeps, {
       projectId: opts.project.id,
       runId: attemptRunId,
-      status,
       triggerSource: opts.triggerSource,
+      fixRoundCount: fixDispatchesByRun.get(attemptRunId) ?? 0,
     });
     recordRunActiveSeconds(metricDeps, {
       projectId: opts.project.id,
@@ -1620,7 +1626,7 @@ export async function runFinalize(
               `(${uncommitted.dirty ? 'worktree dirty' : 'worktree clean'}) — nudging session ` +
               `${noProgressNudgesUsed}/${maxNoProgressNudges} for run=${runId}`,
           );
-          fixDispatchCounter.value += 1;
+          countFixDispatch(runId);
           let nudge: FixDispatchResult;
           try {
             nudge = await dispatchFix(
@@ -1786,7 +1792,7 @@ export async function runFinalize(
             phase: 'dispatching',
             ciConfigInvalid: parseResult.error.code,
           });
-          fixDispatchCounter.value += 1;
+          countFixDispatch(runId);
           let ciFix: FixDispatchResult;
           try {
             ciFix = await dispatchFix(
@@ -2929,7 +2935,7 @@ export async function runFinalize(
       // §14: count every fix dispatch the family produces. Incremented
       // BEFORE the await so cancellation / errors mid-dispatch still
       // contribute (the work was started, even if it didn't finish).
-      fixDispatchCounter.value += 1;
+      countFixDispatch(runId);
       let fix: FixDispatchResult;
       try {
         fix = await dispatchFix(

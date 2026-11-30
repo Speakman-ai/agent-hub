@@ -26,6 +26,7 @@ import { PR_ENVIRONMENT_SHARE_SCHEMA } from './preview/pr-environment-share.js';
 import { PR_ENVIRONMENT_COMMENTS_SCHEMA } from './preview/pr-environment-comment.js';
 import { BACKGROUND_SHELLS_SCHEMA } from './background-shells/background-shell-schema.js';
 import { FINALIZE_METRICS_SCHEMA } from './finalize/metrics-schema.js';
+import { migrateFinalizeOutcomes, UPSERT_FINALIZE_OUTCOME_SQL } from './finalize/outcomes.js';
 import { TEST_INVENTORY_SCHEMA_SQL } from './finalize/test-inventory-schema.js';
 import { FINALIZE_PARITY_SCHEMA } from './finalize/parity-store.js';
 import { FINALIZE_SERVER_CI_SCHEMA } from './finalize/ci-config-store.js';
@@ -1355,10 +1356,11 @@ function initDb(dataDir: string): void {
       ON finalize_run_steps(run_id, step_index);
   `);
 
-  // Finalize Code Changes adoption metrics — append-only event log.
+  // Finalize Code Changes adoption metrics and per-run outcome summaries.
   // See `server/finalize/metrics-schema.ts` for the column contract and
   // `server/finalize/metrics.ts` for the emitter / aggregation surface.
   db.exec(FINALIZE_METRICS_SCHEMA);
+  migrateFinalizeOutcomes(db);
   db.exec(TEST_INVENTORY_SCHEMA_SQL);
 
   // Finalize↔GitHub parity harness — one row per (project, commit) recording
@@ -8485,8 +8487,9 @@ function initDb(dataDir: string): void {
     ),
     deleteReviewerThreadsForRun: db.prepare('DELETE FROM reviewer_threads WHERE run_id = ?'),
 
-    // finalize_metrics — append-only adoption-metrics event log. See
+    // finalize_metrics — metric events and per-run outcome summaries. See
     // `server/finalize/metrics-schema.ts` and `server/finalize/metrics.ts`.
+    upsertFinalizeOutcome: db.prepare(UPSERT_FINALIZE_OUTCOME_SQL),
     insertFinalizeMetric: db.prepare(
       `INSERT INTO finalize_metrics (project_id, metric_name, labels, value, run_id, observed_at)
        VALUES (?, ?, ?, ?, ?, ?)`,

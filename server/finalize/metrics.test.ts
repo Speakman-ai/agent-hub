@@ -224,13 +224,45 @@ describe('typed emitter helpers', () => {
     });
   });
 
-  it('recordRunCompleted writes status + trigger_source', () => {
-    const { stmts, calls } = makeFakeStmts();
+  it('recordRunCompleted upserts the per-run summary', () => {
+    const stmts = { upsertFinalizeOutcome: { run: vi.fn() } } as unknown as Pick<
+      Stmts,
+      'upsertFinalizeOutcome'
+    >;
     recordRunCompleted(
       { stmts, now: () => 5 },
-      { projectId: 'p', runId: 'r1', status: 'pushed', triggerSource: 'ui_button' },
+      { projectId: 'p', runId: 'r1', triggerSource: 'ui_button', fixRoundCount: 0 },
     );
-    expect(calls[0].labels).toEqual({ status: 'pushed', trigger_source: 'ui_button' });
+    expect(stmts.upsertFinalizeOutcome.run).toHaveBeenCalledWith({
+      projectId: 'p',
+      runId: 'r1',
+      triggerSource: 'ui_button',
+      observedAt: 5,
+      fixRoundCount: 0,
+    });
+  });
+
+  it('keeps outcome persistence errors non-fatal and logs them', () => {
+    const stmts = {
+      upsertFinalizeOutcome: {
+        run: vi.fn(() => {
+          throw new Error('write failed');
+        }),
+      },
+    } as unknown as Pick<Stmts, 'upsertFinalizeOutcome'>;
+    const log = vi.fn();
+    expect(() =>
+      recordRunCompleted(
+        { stmts, log },
+        {
+          projectId: 'p',
+          runId: 'r',
+          triggerSource: 'ui_button',
+          fixRoundCount: 0,
+        },
+      ),
+    ).not.toThrow();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('outcome write failed for run=r'));
   });
 
   it('recordRunActiveSeconds passes the sample as the histogram value', () => {
