@@ -72,6 +72,10 @@ epic/card descriptions.
 
 1. `qa.sh plan get <planId>` to see what exists.
 2. Propose cases grounded in the acceptance criteria. One behavior per case.
+   When the project has a feature map (`.agent-hub/features.yaml`), start from
+   it: `{"tool":"features","op":"list"}` for names, then
+   `{"tool":"features","op":"lookup","query":"<name>"}` for a feature's route,
+   steps and proof. Its steps and proof make good case steps and expected text.
    - **Title**: what is being checked ("Signed-in user can rename a project").
    - **Steps**: numbered, concrete, reproducible by someone who never saw this chat.
    - **Expected**: something observable on screen, not "works correctly".

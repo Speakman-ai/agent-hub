@@ -803,3 +803,33 @@ describe('ReAct block parse — preview tool', () => {
     }
   });
 });
+
+describe('parseReActBlock features action', () => {
+  const parse = (actions: unknown[]) =>
+    parseReActBlock(`<agenthub:react>${JSON.stringify({ actions })}</agenthub:react>`);
+
+  it('accepts lookup by query, name or id and defaults the op to lookup', () => {
+    expect(parse([{ tool: 'features', op: 'lookup', query: ' kanban board ' }])).toEqual({
+      actions: [{ tool: 'features', op: 'lookup', query: 'kanban board' }],
+    });
+    expect(parse([{ tool: 'features', name: 'Wiki' }])).toEqual({
+      actions: [{ tool: 'features', op: 'lookup', query: 'Wiki' }],
+    });
+    expect(parse([{ tool: 'features', op: 'LOOKUP', id: 'qa-plans' }])).toEqual({
+      actions: [{ tool: 'features', op: 'lookup', query: 'qa-plans' }],
+    });
+  });
+
+  it('accepts list without a query', () => {
+    expect(parse([{ tool: 'features', op: 'list' }])).toEqual({
+      actions: [{ tool: 'features', op: 'list', query: undefined }],
+    });
+  });
+
+  it('rejects an unknown op and a lookup with no query', () => {
+    expect(parse([{ tool: 'features', op: 'dump' }])).toMatchObject({ error: 'malformed' });
+    expect(parse([{ tool: 'features', op: 'lookup', query: '  ' }])).toMatchObject({
+      error: 'malformed',
+    });
+  });
+});

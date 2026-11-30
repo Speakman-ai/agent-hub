@@ -6076,6 +6076,116 @@ components:
       additionalProperties:
         nullable: true
       description: A single escalation row.
+    FeatureMapError:
+      type: object
+      properties:
+        message:
+          type: string
+        line:
+          type: integer
+          nullable: true
+          description: 1-based line in the YAML file.
+        path:
+          type: string
+          nullable: true
+          description: Dotted key path, e.g. `features.3.steps`.
+      required:
+        - message
+        - line
+        - path
+      description: Why `.agent-hub/features.yaml` failed to parse or validate.
+    FeatureMapErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        line:
+          type: integer
+          nullable: true
+        path:
+          type: string
+          nullable: true
+      required:
+        - error
+      description: Error envelope for feature map routes.
+    FeatureEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Stable kebab-case id.
+        name:
+          type: string
+          description: Feature name from the user's point of view.
+        aliases:
+          type: array
+          items:
+            type: string
+        description:
+          type: string
+          nullable: true
+        route:
+          type: string
+          nullable: true
+          description: Route a user opens first.
+        steps:
+          type: array
+          items:
+            type: string
+          description: How a user reaches and uses it.
+        proof:
+          type: array
+          items:
+            type: string
+          description: Observable outcomes that prove it works.
+        paths:
+          type: array
+          items:
+            type: string
+          description: Repo path globs the feature owns.
+      required:
+        - id
+        - name
+        - aliases
+        - description
+        - route
+        - steps
+        - proof
+        - paths
+      description: One feature map entry.
+    FeatureMapResponse:
+      type: object
+      properties:
+        project_id:
+          type: string
+        path:
+          type: string
+          description: Repo-relative path of the map file.
+        exists:
+          type: boolean
+        content:
+          type: string
+          nullable: true
+          description: Raw YAML, null when absent.
+        features:
+          type: array
+          items:
+            $ref: "#/components/schemas/FeatureEntry"
+          description: Empty when the file is malformed.
+        error:
+          allOf:
+            - $ref: "#/components/schemas/FeatureMapError"
+            - nullable: true
+      required:
+        - project_id
+        - path
+        - exists
+        - content
+        - features
+        - error
+      description: The project's feature map.
     FinalizeCiConfigErrorResponse:
       type: object
       properties:
@@ -34151,6 +34261,214 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/EscalationsErrorResponse"
+  /api/projects/{projectId}/features:
+    get:
+      tags:
+        - Projects
+      summary: Get the project's feature map
+      description: Reads `.agent-hub/features.yaml` from the project checkout. A malformed file still returns 200 with `error` set and no features.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Feature map.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapResponse"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+        "409":
+          description: Project has no checkout directory.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+    put:
+      tags:
+        - Projects
+      summary: Replace the project's feature map
+      description: Admin+. Validates the YAML, then writes `.agent-hub/features.yaml` in the project checkout. The file is not committed.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content:
+                  type: string
+                  description: Full YAML text.
+              required:
+                - content
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  project_id:
+                    type: string
+                  features:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FeatureEntry"
+                required:
+                  - ok
+                  - project_id
+                  - features
+        "400":
+          description: Missing content or `feature_map_invalid` with line and path.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+        "403":
+          description: Caller lacks the Admin role.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+        "409":
+          description: Project has no checkout directory.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+        "500":
+          description: Write failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+  /api/projects/{projectId}/features/list:
+    get:
+      tags:
+        - Projects
+      summary: List feature ids and names
+      description: Cheap listing for tools that iterate the whole map.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Feature ids and names.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id:
+                    type: string
+                  features:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                      required:
+                        - id
+                        - name
+                  error:
+                    allOf:
+                      - $ref: "#/components/schemas/FeatureMapError"
+                      - nullable: true
+                required:
+                  - project_id
+                  - features
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+        "409":
+          description: Project has no checkout directory.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+  /api/projects/{projectId}/features/{featureId}:
+    get:
+      tags:
+        - Projects
+      summary: Get one feature map entry
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: featureId
+          in: path
+      responses:
+        "200":
+          description: The entry.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id:
+                    type: string
+                  feature:
+                    $ref: "#/components/schemas/FeatureEntry"
+                required:
+                  - project_id
+                  - feature
+        "404":
+          description: Project or feature not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+        "409":
+          description: Project has no checkout directory.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
+        "422":
+          description: The feature map file is malformed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureMapErrorResponse"
   /api/projects/{projectId}/finalize/ci-config:
     get:
       tags:

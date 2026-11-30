@@ -20,6 +20,7 @@ import type {
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
+import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
 import type { RoutineDraftWire } from '@shared/utils/routineFromRecording';
 import { getApiBaseUrl, getAuthHeaders } from './config';
 import { buildNotesListUrl, buildNoteUrl } from './notesUrl';
@@ -106,8 +107,10 @@ async function fetchJSON(url: any, options: any = {}) {
     const error = new Error(errorDetail(errBody, res.status)) as Error & {
       status?: number;
       code?: string;
+      body?: unknown;
     };
     error.status = res.status;
+    error.body = errBody;
     if (typeof errBody?.code === 'string') error.code = errBody.code;
     throw error;
   }
@@ -1051,6 +1054,17 @@ export const api = {
       `${qaPlanPath(projectId, planId)}/runs/${encodeURIComponent(runId)}/results/${encodeURIComponent(caseId)}/override`,
       { method: 'POST', body: JSON.stringify({ verdict }) },
     ),
+  getFeatureMap: (projectId: string): Promise<FeatureMapResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/features`),
+  /** Admin only. A 400 `feature_map_invalid` carries `line` / `path` on the thrown error's `body`. */
+  saveFeatureMap: (
+    projectId: string,
+    content: string,
+  ): Promise<{ ok: true; project_id: string; features: FeatureEntry[] }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/features`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    }),
   addQaCase: (projectId: string, planId: string, input: QaCaseDraft) =>
     fetchJSON(`${qaPlanPath(projectId, planId)}/cases`, {
       method: 'POST',
