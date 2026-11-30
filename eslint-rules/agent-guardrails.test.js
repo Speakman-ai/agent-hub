@@ -10,6 +10,8 @@ import {
   SHARED_TO_PACKAGE_MESSAGE,
   RESTRICTED_DISABLE_MESSAGE,
   BLANKET_DISABLE_MESSAGE,
+  REAL_CLI_IN_TEST_MESSAGE,
+  HARDCODED_CLI_PATH_MESSAGE,
 } from './agent-guardrails.js';
 import {
   createStrictGuardrailLinter,
@@ -108,6 +110,84 @@ describe('agent guardrails', () => {
       [1, 'agent-guardrails/no-guardrail-disable', BLANKET_DISABLE_MESSAGE],
       [3, 'agent-guardrails/no-zero-delay-timer', ZERO_DELAY_TIMER_MESSAGE],
     ]);
+  });
+
+  it('stops server tests from spawning a real agent CLI', async () => {
+    const rule = 'agent-guardrails/no-real-cli-in-tests';
+    const msg = (bin) => REAL_CLI_IN_TEST_MESSAGE.replace(/\{\{bin\}\}/g, bin);
+    const expected = [
+      [3, rule, msg('claude')],
+      [4, rule, msg('codex')],
+      [5, rule, msg('cursor-agent')],
+    ];
+    expect(await lint(repoLinter, 'real-cli-in-test.ts', 'server/foo.test.ts')).toEqual(expected);
+    expect(await lint(repoLinter, 'real-cli-in-test.ts', 'server/test/helpers.ts')).toEqual(
+      expected,
+    );
+  });
+
+  describe('no-real-cli-in-tests and mocks', () => {
+    const rule = 'agent-guardrails/no-real-cli-in-tests';
+    const msg = (bin) => REAL_CLI_IN_TEST_MESSAGE.replace(/\{\{bin\}\}/g, bin);
+
+    it('reports a direct CLI spawn under any mock style, passes assertions on the mock', async () => {
+      // Line 9: factory mock. Line 10: spy mock. Line 14: importOriginal
+      // passthrough via doMock. Lines 18-21 (code under test spawns, the test
+      // asserts) report nothing.
+      const expected = [
+        [9, rule, msg('claude')],
+        [10, rule, msg('codex')],
+        [14, rule, msg('gemini')],
+      ];
+      expect(await lint(repoLinter, 'mocked-cli-in-test.ts', 'server/foo.test.ts')).toEqual(
+        expected,
+      );
+      expect(
+        await lint(
+          createStrictGuardrailLinter(root),
+          'mocked-cli-in-test.ts',
+          'server/foo.test.ts',
+        ),
+      ).toEqual(expected);
+    });
+
+    it('resolves each call to the module it was loaded from', async () => {
+      // Line 8: local helper. Line 10: regex exec. Everything loaded from
+      // child_process or execa, by import, alias, namespace, require or
+      // dynamic import, is reported.
+      expect(await lint(repoLinter, 'spawn-bindings-in-test.ts', 'server/foo.test.ts')).toEqual([
+        [11, rule, msg('claude')],
+        [12, rule, msg('muse')],
+        [13, rule, msg('grok')],
+        [15, rule, msg('codex')],
+        [17, rule, msg('gemini')],
+        [19, rule, msg('claude')],
+      ]);
+    });
+  });
+
+  it('keeps agent CLI binary paths in server/config.ts', async () => {
+    const rule = 'agent-guardrails/no-hardcoded-cli-path';
+    const msg = (bin, value) =>
+      HARDCODED_CLI_PATH_MESSAGE.replace('{{bin}}', bin).replace('{{value}}', value);
+    expect(await lint(repoLinter, 'hardcoded-cli-path.ts', 'server/engines/example.ts')).toEqual([
+      [2, rule, msg('claude', '/usr/local/bin/claude')],
+      [3, rule, msg('grok', '~/.local/bin/grok')],
+      [4, rule, msg('gemini', 'gemini')],
+    ]);
+    expect(await lint(repoLinter, 'hardcoded-cli-path.ts', 'server/config.ts')).toEqual([]);
+    // Test files get the spawn rule instead, so the path literals pass there.
+    expect(
+      (await lint(repoLinter, 'hardcoded-cli-path.ts', 'server/example.test.ts')).map((m) => m[1]),
+    ).toEqual(['agent-guardrails/no-real-cli-in-tests']);
+  });
+
+  it('applies the new server rules in the strict pass too', async () => {
+    const strict = createStrictGuardrailLinter(root);
+    expect(await lint(strict, 'real-cli-in-test.ts', 'server/foo.test.ts')).toHaveLength(3);
+    expect(await lint(strict, 'hardcoded-cli-path.ts', 'server/engines/example.ts')).toHaveLength(
+      3,
+    );
   });
 
   describe('strict pass over the paths the normal lint got', () => {

@@ -6,11 +6,11 @@ import { ESLint } from 'eslint';
 import tseslint from 'typescript-eslint';
 import { fileURLToPath } from 'url';
 import path from 'path';
-import { agentGuardrails } from '../eslint-rules/agent-guardrails.js';
+import { agentGuardrails, GUARDRAIL_FILES } from '../eslint-rules/agent-guardrails.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export const GUARDRAIL_TARGETS = ['client/src', 'mobile/src', 'shared'];
+export const GUARDRAIL_TARGETS = ['client/src', 'mobile/src', 'shared', 'server'];
 
 export function createStrictGuardrailLinter(cwd = root) {
   return new ESLint({
@@ -20,9 +20,15 @@ export function createStrictGuardrailLinter(cwd = root) {
     warnIgnored: false,
     overrideConfigFile: true,
     overrideConfig: [
-      { ignores: ['**/node_modules/', '**/*.generated.ts'] },
       {
-        files: ['client/src/**/*.{ts,tsx}', 'mobile/src/**/*.{ts,tsx}', 'shared/**/*.ts'],
+        ignores: [
+          '**/node_modules/',
+          '**/*.generated.ts',
+          'server/provisioning/templates/*/files/',
+        ],
+      },
+      {
+        files: GUARDRAIL_FILES,
         languageOptions: {
           ecmaVersion: 'latest',
           sourceType: 'module',

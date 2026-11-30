@@ -1399,9 +1399,7 @@ Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start t
       !options.noGuardrails
     ) {
       prompt += `\n\n## Finalize Code Changes — No Direct Ship
-**You must not run \`git push\` or \`gh pr create\`**. Commit locally and stop. The operator or session automation ships through **Finalize Code Changes** and **Push to ${pushTargetLabel}**. This applies even without \`.agent-hub/ci.yaml\`. Configure checks in Finalize settings or commit a CI config; missing CI does not authorize direct shipping.
-
-Your job ends at a clean local commit on the feature branch after tests pass. Do not ask permission to push or open a PR.`;
+**You must not run \`git push\` or \`gh pr create\`** (the session refuses both, with or without \`.agent-hub/ci.yaml\`). Your job ends at a clean local commit; **Finalize Code Changes** and **Push to ${pushTargetLabel}** handle shipping. Do not ask permission to push or open a PR.`;
       if (promptWorktree && options.sessionWorktreePath) {
         const branchHint = options.sessionWorktreeBranch
           ? ` (\`${options.sessionWorktreeBranch}\`)`
@@ -1434,7 +1432,7 @@ Your job ends at a clean local commit on the feature branch after tests pass. Do
    Include \`session_id: "$AGENT_HUB_SESSION_ID"\` when creating the card — this links it to your session and **auto-renames the sidebar** to the card title.
    Move to "In Progress" when you begin.`;
       const lifecycleBranchStep = promptWorktree
-        ? `2. **Branch**: Stay on this session's current branch${options.sessionWorktreeBranch ? ` (\`${options.sessionWorktreeBranch}\`)` : ''}. Do not run \`git checkout -b\`, \`git switch -c\`, or otherwise create or switch branches — the platform already created this worktree's branch.`
+        ? `2. **Branch**: Stay on this session's current branch${options.sessionWorktreeBranch ? ` (\`${options.sessionWorktreeBranch}\`)` : ''}; the session refuses creating or switching branches.`
         : `2. **Branch**: \`git checkout ${lifecycleBaseBranch} && git pull && git checkout -b feature/<name>\``;
       const existingPrReadFailures = repoHostedOnHub
         ? '`ah-api.sh GET "/api/projects/$PROJECT_ID/pulls/<n>"` (this repo is hosted on Agent Hub — do not use `gh pr checks` for Hub PR status; `gh` is still fine for GitHub Actions logs)'
@@ -1449,7 +1447,7 @@ ${lifecycleStep1}
 ${lifecycleBranchStep}
 3. **Implement**: Follow existing patterns.${project.commands?.install ? ` Install: \`${project.commands.install}\`` : ''}
 4. **Test & Lint**: ${finalizeConfigured ? `Run **targeted** tests only while iterating. ${finalizeTargetedTestGuidance} **Do not run the full \`.agent-hub/ci.yaml\` suite in-session** — the human uses **Finalize Code Changes** for that; read pass/fail and step logs in the session strip.` : `${project.commands?.test ? `\`${project.commands.test}\`` : '`npm test`'}${project.commands?.lint ? ` / \`${project.commands.lint}\`` : ''} — fix before proceeding`}
-5. **Commit (Finalize ships)**: Rebase on latest \`origin/${lifecycleBaseBranch}\`, run the required tests/lint, and commit locally. **Stop there**. Do not push or open a PR. The operator or session automation uses **Finalize Code Changes** and **Push to ${pushTargetLabel}**. Never merge your own PR.
+5. **Commit (Finalize ships)**: Rebase on latest \`origin/${lifecycleBaseBranch}\`, run the required tests/lint, and commit locally. **Stop there**. Never merge your own PR.
 
 **Existing PRs**: ${existingPrCheckout}, read failures (${existingPrReadFailures}), fix, and commit locally. Finalize updates the existing PR. Do not open duplicate PRs. Do NOT merge.
 **Shortcuts**: Trivial fixes skip card creation. Found a bug? Create a "To Do" card.`;
@@ -1468,7 +1466,7 @@ You are in a git worktree. Never commit to main. Commit to the current feature b
     // blocks each restating "do not emit questions like…" and the
     // "ask first" exceptions — saved ~2 KB on the first message.
     const implementOnBranch = promptWorktree
-      ? "Implement on this session's current branch. Do not create or switch branches."
+      ? "Implement on this session's current branch."
       : 'Implement on a feature branch.';
     const commitStep = finalizeConfigured
       ? 'Rebase and commit locally. Run only tests you added or changed while fixing; existing tests run in Finalize.'
@@ -1480,12 +1478,12 @@ You are in a git worktree. Never commit to main. Commit to the current feature b
           ? `**Just do the work:**
 1. Move your **already-linked** kanban card to In Progress (do NOT create a new card).
 2. ${implementOnBranch}
-3. ${commitStep} **Do not push or open a PR** (the operator or session automation uses Finalize Code Changes).`
+3. ${commitStep} Finalize Code Changes ships it.`
           : `**Just do the work:**
 1. Create the kanban card (concise title + acceptance criteria + \`session_id\`).
 2. Move it to In Progress.
 3. ${implementOnBranch}
-4. ${commitStep} **Do not push or open a PR** (the operator or session automation uses Finalize Code Changes).`;
+4. ${commitStep} Finalize Code Changes ships it.`;
     const biasToActionScope =
       projectMode === 'workflow'
         ? 'starting implementation'

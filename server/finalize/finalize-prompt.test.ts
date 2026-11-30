@@ -129,7 +129,7 @@ describe('buildEnrichedPrompt — Finalize configured', () => {
         useWorktree: true,
         sessionHasLinkedCard,
       });
-      expect(prompt).toContain('Do not push or open a PR');
+      expect(prompt).toContain('must not run `git push` or `gh pr create`');
       expect(prompt).toContain("Bias to Action — Don't Ask, Just Build");
       expect(prompt).not.toMatch(
         /commit, push|pushing, and opening|and push to the same branch|ship it\./i,
@@ -145,5 +145,66 @@ describe('buildEnrichedPrompt — Finalize configured', () => {
     });
     expect(prompt).toContain('Everything else: do the work.');
     expect(prompt).not.toContain('Everything else: ship it.');
+  });
+});
+
+// Prose for rules the session git guard enforces (branch ops, direct push) was
+// cut to one line each. This pins the size of exactly the prompt text that
+// carried it, for a first-turn dev session on a Finalize-configured worktree
+// with a linked card, so it cannot grow back unnoticed. Only these pieces are
+// measured, not whole sections, so unrelated additions elsewhere in a section
+// do not trip it. Raise the budget only with a reason.
+// Measured with this configuration on the same base, with server/chat.ts
+// before and after the cut: these pieces 1,788 -> 1,296 bytes, the whole
+// prompt 35,164 -> 34,672 (492 bytes less).
+const GUARDED_PIECES_BEFORE_BYTES = 1788;
+const GUARDED_PIECES_BUDGET_BYTES = 1296;
+
+/** The prompt text that states rules the git guard now enforces. */
+function guardedPieces(prompt: string): Record<string, string> {
+  const section = (heading: string) => {
+    const start = prompt.indexOf(heading);
+    if (start === -1) return '';
+    const end = prompt.indexOf('\n\n## ', start + heading.length);
+    return prompt.slice(start, end === -1 ? undefined : end);
+  };
+  const line = (text: string, prefix: string) =>
+    text.split('\n').find((l) => l.startsWith(prefix)) ?? '';
+  const lifecycle = section('## Development Lifecycle — GitHub-Connected Project');
+  const bias = section("## Bias to Action — Don't Ask, Just Build");
+  const stepsStart = bias.indexOf('**Just do the work:**');
+  const stepsEnd = bias.indexOf('\n\n', stepsStart);
+  return {
+    noDirectShip: section('## Finalize Code Changes — No Direct Ship'),
+    branchStep: line(lifecycle, '2. **Branch**'),
+    commitStep: line(lifecycle, '5. **Commit'),
+    biasSteps:
+      stepsStart === -1 ? '' : bias.slice(stepsStart, stepsEnd === -1 ? undefined : stepsEnd),
+  };
+}
+
+describe('dev prompt size for rules the git guard enforces', () => {
+  afterEach(() => {
+    rmSync(tmpBase, { recursive: true, force: true });
+  });
+
+  it('keeps the git-guarded shipping and branch text within the trimmed size', () => {
+    const prompt = buildEnrichedPrompt(makeProject() as never, makeAgent() as never, {
+      isFirstMessage: true,
+      finalizeConfigured: true,
+      useWorktree: true,
+      sessionHasLinkedCard: true,
+      sessionWorktreePath: '/tmp/session-wt',
+      sessionWorktreeBranch: 'agent-hub/agent-hub-dev/session-abc',
+    });
+    const pieces = guardedPieces(prompt);
+    for (const [name, text] of Object.entries(pieces)) {
+      expect(text, name).not.toBe('');
+    }
+    const total = Object.values(pieces).reduce((n, t) => n + Buffer.byteLength(t), 0);
+    expect(total).toBeLessThanOrEqual(GUARDED_PIECES_BUDGET_BYTES);
+    expect(total).toBeLessThan(GUARDED_PIECES_BEFORE_BYTES);
+    expect(prompt).not.toContain('missing CI does not authorize');
+    expect(prompt).not.toContain('Do not run `git checkout -b`, `git switch -c`');
   });
 });

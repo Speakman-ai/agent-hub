@@ -246,6 +246,46 @@ describe('git spawn-guard shim — one-branch invariant', () => {
     },
   );
 
+  it.each([
+    ['commit', '--no-verify', '-m', 'msg'],
+    ['commit', '--no-veri', '-m', 'msg'],
+    ['commit', '-n', '-m', 'msg'],
+    ['commit', '-anm', 'msg'],
+    ['commit', '-qn'],
+    ['-c', 'core.hooksPath=/dev/null', 'commit', '-m', 'msg'],
+    ['-c', 'core.HooksPath=/tmp/none', 'commit', '-am', 'msg'],
+    ['--config-env', 'core.hooksPath=EMPTY', 'commit', '-m', 'msg'],
+  ])('blocks a commit that skips hooks: `git %s %s ...`', (...args) => {
+    const r = runShim(args);
+    expect(r.status).toBe(6);
+    expect(r.stderr).toMatch(/pre-commit hook/);
+    expect(r.stdout).not.toContain('PASSTHROUGH');
+  });
+
+  it.each([
+    ['commit', '-m', 'msg'],
+    ['commit', '-am', 'msg'],
+    ['commit', '-mno hooks needed'],
+    ['commit', '-m', '-n is a flag'],
+    ['commit', '--amend', '--no-edit'],
+    ['commit', '-F', 'notes.txt'],
+    ['commit', '--verify', '-m', 'msg'],
+    ['-c', 'user.name=x', 'commit', '-m', 'msg'],
+  ])('lets a normal commit through: `git %s %s ...`', (...args) => {
+    const r = runShim(args);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('PASSTHROUGH');
+  });
+
+  it('leaves --no-verify alone outside a protected session', () => {
+    const r = spawnSync('sh', [GUARD_GIT, 'commit', '--no-verify', '-m', 'msg'], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', AGENT_HUB_REAL_GIT: fakeGit },
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('PASSTHROUGH');
+  });
+
   it('honors the AGENT_HUB_ALLOW_BRANCH_OPS operator override', () => {
     const r = runShim(['checkout', '-b', 'feature/x'], { AGENT_HUB_ALLOW_BRANCH_OPS: '1' });
     expect(r.status).toBe(0);

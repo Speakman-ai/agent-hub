@@ -21,7 +21,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### TypeScript
 - `npm run typecheck` (repo root) — runs `tsc --noEmit` across server, shared, client, mobile, electron, and e2e
-- Per-package: `cd server && npm run typecheck`, `cd shared && npm run typecheck`, `cd client && npm run typecheck`, `cd mobile && npm run typecheck`, `npm run typecheck:electron`, `npm run typecheck:e2e` (electron/e2e have no `package.json`; their scripts run the root-resolved `tsc -p <dir>/tsconfig.json` — do **not** use bare `npx tsc`, which can trigger a registry install that hangs for the full pipeline timeout when the runner has restricted egress)
+- Per-package: `cd server && npm run typecheck`, `cd shared && npm run typecheck`, `cd client && npm run typecheck`, `cd mobile && npm run typecheck`, `npm run typecheck:electron`, `npm run typecheck:e2e` (never bare `npx tsc` in a script; `server/typecheck-scripts-hermetic.test.ts` fails it)
 - Requires each package's `node_modules` with devDependencies (use `npm run install:all` or `npm ci --include=dev` per package)
 - Server uses `tsx` for runtime (no build step); client/mobile use Vite/Metro bundlers
 
@@ -174,47 +174,7 @@ blocks you, append a one-line record with `log-tool-error.sh`.
 
 ## Git Workflow — One Session, One Branch
 
-**The platform already created your branch. Do not create another one.**
-
-Every Agent Hub session with a worktree is a dedicated clone checked out on
-exactly one deterministic branch — `agent-hub/<agentId>/session-<id>` —
-created once by the platform (`server/worktree.ts`) and never switched for
-the life of the session. The session record, the Finalize Code Changes
-flow, the `changes_ready` indicator, and the push/PR step all key off that
-single branch. **Switching or creating a branch inside the worktree breaks
-that invariant**: Finalize validates whatever branch is checked out but
-pushes the recorded session branch, so a second branch silently strands
-your commits where Finalize can never see them (it then re-runs the same
-checks forever / fails with `fix_no_progress`).
-
-### Standard Flow
-1. **You are already on the right branch.** Do not run `git checkout main`,
-   `git checkout -b ...`, `git switch -c ...`, or `git branch <new>`.
-2. **Build the environment** → `npm install` (or equivalent) if needed.
-3. **Implement** — all edits, builds, and tests happen on the current
-   session branch.
-4. **Rebase on latest** → `git fetch origin && git rebase origin/main`
-   (rebases the current branch; do not switch branches to do it).
-5. **Commit** to the current session branch.
-6. **Stop there.** Pushing, opening the PR, and merging are handled by the
-   platform's **Finalize Code Changes** flow / per-session automation — not
-   by you. See the "Agent Hub — Shipping" contract.
-
-### Rules
-- **Never create or switch branches** in a session worktree — commit to the
-  branch you are already on.
-- When the user says "commit", commit to the **current session branch**.
-- Never commit directly to `main`, and never `git push origin main`.
-- **Never merge your own PR** — only humans merge to main.
-- Formal PR review is owned by the project's Reviewer agent.
-
-### What NOT to Do
-- `git checkout -b feature/...` / `git switch -c ...` / `git branch <name>`
-  inside the worktree — this is the exact action that breaks Finalize.
-- `git checkout main` to "start fresh" — the session branch IS your branch.
-- `git push origin main` for feature work.
-- Editing files in the main repo and copying them around.
-- Merging PRs — leave that for the human.
+Commit to the session branch you are on, then stop: rebase on `origin/main`, commit, and let **Finalize Code Changes** push, open the PR and merge. The session git guard (`server/finalize/spawn-guards/git`) refuses branch creation and switching, `git push`, and `git commit --no-verify`, each with an error that says what to do. Never merge your own PR.
 
 ### This repo's git is hosted on Agent Hub, not GitHub
 
@@ -348,10 +308,7 @@ Server tests must never spawn the real `claude`, `cursor-agent`, `gemini`, or `c
 
 **Why:** A real `claude` invocation holds ~250 MB RSS, takes seconds-to-minutes to settle, and — crucially — gets reparented to init if its parent test process exits before it finishes. Earlier this happened: tests that forgot to mock `child_process` left ~20 orphaned `claude` processes accumulating on the prod box, which eventually swap-thrashed the host into 83% I/O wait. We don't want that to be possible.
 
-**How it's enforced:**
-- `server/test/setup.ts` (the global vitest `setupFiles`) points `CLAUDE_BIN` / `CURSOR_BIN` / `GEMINI_BIN` / `CODEX_BIN` at `server/test/fixtures/no-real-cli-in-tests.sh`, which exits non-zero with a loud pointer to this rule.
-- The same file monkey-patches `child_process.{spawn,spawnSync,execFile,execFileSync}` to throw immediately if any of the forbidden binary names is the command.
-- Either layer will surface the offending test loudly. Don't try to defeat the guard — fix the test.
+**How it's enforced:** the `agent-guardrails/no-real-cli-in-tests` lint rule fails a test that spawns one by name, and `server/test/setup.ts` stubs `CLAUDE_BIN` and friends and makes `child_process` throw on those names at runtime. Fix the test; don't defeat the guard.
 
 **How to mock instead:**
 - Tests that exercise a chat / heartbeat / room-chat path: mock the wrapper module, not `child_process`. Example: `vi.mock('./heartbeat.js', () => ({ runClaude: vi.fn().mockResolvedValue('mocked') }));`
@@ -385,36 +342,28 @@ Server tests must never make a real network call to a live deployment (prod, sta
 
 ## OpenAPI Schema Coverage — Every Route Needs a Zod Registration
 
-The published REST surface is auto-documented from Zod schemas registered at module load. The committed `docs/api/openapi.yaml` is the output of `npm run generate:openapi`, which imports every `server/routes/*.ts` and walks the singleton `OpenAPIRegistry`. Two checks keep this honest — both run on `push: main` in `.github/workflows/api-docs.yml` (post-merge informational, NOT a PR gate as of the CI baseline cleanup):
+Every `router.<verb>(...)` needs a `registry.registerPath(...)`, inline or in a sibling `server/routes/<name>.openapi.ts`, and the committed `docs/api/openapi.yaml` must match `npm run generate:openapi`. The Finalize `openapi` job runs `npm run check:openapi` (coverage ratchet against `scripts/openapi-coverage-baseline.json` plus freshness) and fails the run on a missing schema or a stale spec. Lowering a file's baseline allowance is welcome in any PR; the coverage script prints the patch. Wiki: `openapi-coverage-enforcement-zod-schema-lint`.
 
-1. **Coverage ratchet** — `scripts/check-openapi-coverage.ts` (`npm run check:openapi-coverage`).
-   Counts `router.<verb>(...)` handlers vs. `registry.registerPath(...)` calls per file (inline + `<name>.openapi.ts` companion). Per-file allowances live in `scripts/openapi-coverage-baseline.json`; any file exceeding its allowance fails the post-merge run. New files default to **0 allowed** — they must come with schemas.
-2. **Freshness gate** — `scripts/check-openapi-freshness.ts` (`npm run check:openapi-freshness`) regenerates the spec into a tmp file and diffs against the committed `docs/api/openapi.yaml`. The api-docs workflow also runs `git diff --exit-code` on the same path after `generate:openapi`. Any drift fails the post-merge build with instructions to run `npm run generate:openapi`.
+## Checks That Enforce Agent Rules
 
-Because these only fire on main, you can land a PR that breaks them. The convention is: regenerate locally and commit before pushing — run `npm run check:openapi` (alias for coverage + freshness) before opening the PR.
+These fail with a message that says what to do instead. Fix the code; a comment that disables a guardrail rule is itself an error.
+Every prompt and CLAUDE.md rule, classified by how it is enforced, is in `docs/agent-rule-enforcement.md`; add new enforceable rules there and to the mechanism it names.
 
-### Workflow when adding or changing a route
-
-1. Add the `router.<verb>(path, handler)` mount in `server/routes/<name>.ts`.
-2. Add `registry.registerPath({ method, path, ... })` either inline (small files) or in the sibling `server/routes/<name>.openapi.ts` companion (preferred for larger files — keeps the route file readable).
-3. Run `npm run generate:openapi` to refresh `docs/api/openapi.yaml`.
-4. Commit both the route change and the regenerated YAML.
-
-### Migrating a legacy route file
-
-If a file is still listed in `scripts/openapi-coverage-baseline.json` with `allowed_unregistered > 0`, lowering the number is welcome in any PR. Run `npm run check:openapi-coverage` — when a file dips below its baseline the script prints a `Suggested baseline patch:` block you can paste into the JSON.
-
-### When the lint check fires falsely
-
-`router.use(...)` mounts (middleware) do not match the handler regex (`get|post|put|delete|patch`), so adding middleware is unaffected. If you add a new HTTP verb (e.g., `options`) the matcher must be extended in `server/openapi-coverage.ts`.
-
-Wiki page with full context: `openapi-coverage-enforcement-zod-schema-lint`.
+| Rule | Check |
+| --- | --- |
+| client/mobile don't import server; shared imports none of them; no zero-delay `setTimeout` in components | ESLint `agent-guardrails/*` (`npm run lint`) |
+| Server tests don't spawn real CLIs; CLI binary paths come from `server/config.ts` | ESLint `agent-guardrails/no-real-cli-in-tests`, `no-hardcoded-cli-path` |
+| No ticket/PR/spec references in new comments; no em/en dashes in new client/mobile copy | `npm run check:added-lines` (added lines only, Finalize lint job) |
+| `.js` extensions on relative server imports | `tsc` with `nodenext` (`npm run typecheck`) |
+| No bare `npx tsc` in typecheck scripts | `server/typecheck-scripts-hermetic.test.ts` |
+| One branch per session, no direct push, no `--no-verify` | session git guard |
+| Route schemas and fresh `openapi.yaml` | Finalize `openapi` job |
 
 ## Development Notes
 
 - The server is **TypeScript** (strict mode) running via `tsx` — no build/dist step needed
 - Client, mobile, shared, electron, and e2e also use **strict TypeScript** (`tsc --noEmit` via `npm run typecheck`)
-- All server source files are `.ts`; imports use `.js` extensions per ESM convention (TypeScript resolves `.js` → `.ts`)
+- All server source files are `.ts`
 - Core types live in `server/types.ts` (DB row types, `Stmts`, `RouteDeps`, `Project`, `Agent`, stream events, etc.)
 - The server runs as an ES module (`"type": "module"`)
 - SQLite WAL mode enabled for concurrent access
