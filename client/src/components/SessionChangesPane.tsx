@@ -15,6 +15,7 @@ import {
   Rows3,
   GitBranch,
 } from 'lucide-react';
+import { SessionVerificationEvidence } from './finalize/VerificationEvidencePanel';
 import { getApiBase, getAuthHeaders } from '../utils/connection';
 
 const MIN_WIDTH = 360;
@@ -407,6 +408,13 @@ export default function SessionChangesPane({
             Failed to load changes: {error}
           </div>
         )}
+
+        {/* What the agent proved in the preview, read before the diff. */}
+        <SessionVerificationEvidence
+          sessionId={sessionId}
+          reloadToken={reloadToken}
+          className="shrink-0 max-h-[40%] overflow-y-auto"
+        />
 
         {!error && !loading && files.length === 0 && (
           <div

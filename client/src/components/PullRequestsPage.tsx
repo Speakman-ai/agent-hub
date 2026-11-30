@@ -25,6 +25,7 @@ import {
 import { Pencil, Check, X, Sparkles, SquareKanban, Layers } from 'lucide-react';
 import { api } from '../utils/api';
 import FileDiffView from './FileDiffView';
+import { PullVerificationEvidence } from './finalize/VerificationEvidencePanel';
 import ScheduleAutoMergeButton from './ScheduleAutoMergeButton';
 import PrEnvironmentShareLinks from './PrEnvironmentShareLinks';
 import CopyBranchButton from './CopyBranchButton';
@@ -1407,6 +1408,16 @@ function PrDetail({
           </span>
         </div>
       )}
+
+      {/* Evidence from the session behind this PR, shown before any diff. */}
+      {isNative ? (
+        <PullVerificationEvidence
+          projectId={projectId}
+          prNumber={pr.number}
+          reloadKey={pr.updated_at}
+          className="mb-4 rounded-lg border border-gray-800"
+        />
+      ) : null}
 
       <nav className="gh-underline-nav mb-4" aria-label="Pull request">
         {(

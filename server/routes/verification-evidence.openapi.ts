@@ -88,3 +88,58 @@ registerPath({
     },
   },
 });
+
+const PullParams = z.object({
+  projectId: z.string().openapi({ description: 'Project ID.' }),
+  number: z.string().openapi({ description: 'Pull request number.' }),
+});
+
+const ErrorBody = { 'application/json': { schema: z.object({ error: z.string() }) } };
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/pulls/{number}/verification',
+  tags: ['Pull Requests'],
+  summary: 'Verification evidence for the session behind a pull request',
+  description:
+    'Resolves an Agent Hub-hosted PR to the session whose worktree branch is its head branch, then returns that session’s verification gate (same shape as `GET /api/sessions/{sessionId}/verification`). Screenshot URLs point at the PR-scoped screenshot route, so anyone who can read the PR can view them. `sessionId` and `gate` are null when no single session in the project owns the head branch.',
+  request: { params: PullParams },
+  responses: {
+    200: {
+      description: 'Session and its verification gate, or nulls when the PR has no session.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            sessionId: z.string().nullable(),
+            gate: VerificationGateComponent.nullable(),
+          }),
+        },
+      },
+    },
+    400: { description: 'Invalid PR number.', content: ErrorBody },
+    404: { description: 'Project or pull request not found.', content: ErrorBody },
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/pulls/{number}/verification/artifacts/{artifactId}',
+  tags: ['Pull Requests'],
+  summary: 'Screenshot attached to a pull request’s verification evidence',
+  description:
+    'Serves the image bytes of a screenshot referenced by the PR session’s verification evidence. Any other artifact, or a non-raster file, returns 404.',
+  request: {
+    params: PullParams.extend({
+      artifactId: z.string().openapi({ description: 'Artifact ID from the evidence record.' }),
+    }),
+  },
+  responses: {
+    200: {
+      description: 'PNG, JPEG, WebP or GIF bytes.',
+      content: { 'image/png': { schema: z.string().openapi({ format: 'binary' }) } },
+    },
+    400: { description: 'Invalid PR number.', content: ErrorBody },
+    404: { description: 'Not a screenshot of this PR’s evidence.', content: ErrorBody },
+    503: { description: 'Artifact storage unavailable.', content: ErrorBody },
+  },
+});

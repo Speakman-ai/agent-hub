@@ -69504,6 +69504,136 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/pulls/{number}/verification:
+    get:
+      tags:
+        - Pull Requests
+      summary: Verification evidence for the session behind a pull request
+      description: Resolves an Agent Hub-hosted PR to the session whose worktree branch is its head branch, then returns that session’s verification gate (same shape as `GET /api/sessions/{sessionId}/verification`). Screenshot URLs point at the PR-scoped screenshot route, so anyone who can read the PR can view them. `sessionId` and `gate` are null when no single session in the project owns the head branch.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID.
+          required: true
+          description: Project ID.
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Pull request number.
+          required: true
+          description: Pull request number.
+          name: number
+          in: path
+      responses:
+        "200":
+          description: Session and its verification gate, or nulls when the PR has no session.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionId:
+                    type: string
+                    nullable: true
+                  gate:
+                    allOf:
+                      - $ref: "#/components/schemas/VerificationGate"
+                      - nullable: true
+                required:
+                  - sessionId
+                  - gate
+        "400":
+          description: Invalid PR number.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or pull request not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/pulls/{number}/verification/artifacts/{artifactId}:
+    get:
+      tags:
+        - Pull Requests
+      summary: Screenshot attached to a pull request’s verification evidence
+      description: Serves the image bytes of a screenshot referenced by the PR session’s verification evidence. Any other artifact, or a non-raster file, returns 404.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID.
+          required: true
+          description: Project ID.
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Pull request number.
+          required: true
+          description: Pull request number.
+          name: number
+          in: path
+        - schema:
+            type: string
+            description: Artifact ID from the evidence record.
+          required: true
+          description: Artifact ID from the evidence record.
+          name: artifactId
+          in: path
+      responses:
+        "200":
+          description: PNG, JPEG, WebP or GIF bytes.
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Invalid PR number.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Not a screenshot of this PR’s evidence.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "503":
+          description: Artifact storage unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/transcribe/summary:
     post:
       tags:

@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
+import { SessionVerificationEvidenceCard } from '../components/VerificationEvidenceCard';
 import {
   normalizeChangesSummary,
   describeDiff,
@@ -113,6 +114,8 @@ export default function SessionChangesScreen({ navigation, route }: any) {
   const [expanded, setExpanded] = useState<any>({});
   const [diffs, setDiffs] = useState<any>({});
   const [diffLoading, setDiffLoading] = useState<any>({});
+  // Bumped after each summary load so the evidence card refetches with it.
+  const [loadCount, setLoadCount] = useState(0);
   // Load generation — bumped on every summary (re)load so in-flight per-file
   // diff responses from before a refresh are discarded instead of written
   // into the freshly-cleared cache.
@@ -135,6 +138,7 @@ export default function SessionChangesScreen({ navigation, route }: any) {
         // The diffs may have moved — reset the per-file cache on every load.
         setDiffs({});
         setDiffLoading({});
+        setLoadCount((n: number) => n + 1);
       } catch (err: any) {
         setError(err?.message || String(err));
         setSummary(null);
@@ -239,6 +243,7 @@ export default function SessionChangesScreen({ navigation, route }: any) {
   };
   const listHeader = (
     <View>
+      <SessionVerificationEvidenceCard sessionId={sessionId} reloadKey={loadCount} />
       {finalizeCards}
       {summary?.branch ? (
         <View style={styles.branchBlock}>

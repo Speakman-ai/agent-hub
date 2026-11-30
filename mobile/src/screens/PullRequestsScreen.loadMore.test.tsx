@@ -31,6 +31,9 @@ vi.mock('../context/AppContext', () => ({ useApp: () => ({ projects: [] }) }));
 vi.mock('../context/SidebarContext', () => ({
   SidebarContext: React.createContext({ openSidebar: vi.fn() }),
 }));
+vi.mock('../components/VerificationEvidenceCard', () => ({
+  PullVerificationEvidenceCard: () => null,
+}));
 vi.mock('../utils/api', () => ({ api: { getProjectPulls: vi.fn() } }));
 vi.mock('../components/PrDiffView', () => ({ default: () => null }));
 vi.mock('../components/CopyBranchButton', () => ({ default: () => null }));

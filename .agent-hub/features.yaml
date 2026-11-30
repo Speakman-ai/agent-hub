@@ -64,10 +64,14 @@ features:
       - The button changes to "Stop Finalize" while it runs
       - The checks panel lists each phase and step with its status
       - The button reads "Finalized" when every check passes
+      - The Changes pane shows "Verification evidence" above the diff, with each changed feature's proof and result
     paths:
       - client/src/components/finalize/**
+      - client/src/components/SessionChangesPane.tsx
       - server/finalize/**
       - server/routes/finalize*.ts
+      - server/routes/verification-evidence*.ts
+      - shared/utils/verificationEvidenceView.ts
 
   - id: kanban-board
     name: Kanban board
@@ -267,6 +271,7 @@ features:
     proof:
       - The list loads and "New pull request" is available
       - A pull request shows "Files changed", "CI Checks" and a "Merge" action
+      - A pull request from a session shows "Verification evidence" above the tabs
     paths:
       - client/src/components/PullRequestsPage.tsx
       - server/routes/pulls-native.ts
