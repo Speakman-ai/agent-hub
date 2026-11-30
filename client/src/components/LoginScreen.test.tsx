@@ -42,6 +42,20 @@ afterEach(() => {
 });
 
 describe('LoginScreen', () => {
+  it('links to the public privacy policy and terms pages', async () => {
+    (getAuthStatus as any).mockResolvedValue({ authConfigured: true });
+    render(<LoginScreen onAuthenticated={vi.fn()} />);
+    await screen.findByRole('button', { name: /^Sign in$/i });
+    expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute(
+      'href',
+      '/privacy',
+    );
+    expect(screen.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute(
+      'href',
+      '/terms',
+    );
+  });
+
   it('shows the server picker only inside Electron', async () => {
     // Desktop remote mode renders the remote server's login page; without
     // the picker a user with no password for that org has no way back.

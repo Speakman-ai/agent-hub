@@ -4,6 +4,7 @@ import { login, setup, getAuthStatus, completeMfaLogin, forgotPassword } from '.
 import { getApiBase } from '../utils/connection';
 import { isElectron } from '../utils/isElectron';
 import BrandLogo from './BrandLogo';
+import { PRIVACY_PATH, TERMS_PATH } from './LegalPages';
 import LoginServerPicker from './LoginServerPicker';
 
 /**
@@ -344,6 +345,17 @@ export default function LoginScreen({ onAuthenticated }: any) {
             </button>
           </div>
         )}
+        <nav
+          aria-label="Legal"
+          className="mt-6 flex justify-center gap-4 border-t border-gray-700 pt-4 text-xs text-gray-500"
+        >
+          <a href={PRIVACY_PATH} className="hover:text-gray-300">
+            Privacy Policy
+          </a>
+          <a href={TERMS_PATH} className="hover:text-gray-300">
+            Terms of Service
+          </a>
+        </nav>
       </div>
     </div>
   );
