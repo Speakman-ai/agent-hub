@@ -532,9 +532,9 @@ export default function EpicView({
       epicSaveRevisionRef.current += 1;
       if (epicSaveTimerRef.current) clearTimeout(epicSaveTimerRef.current);
       if (immediate) {
-        // Let React finish the current event before reading the refs and
-        // enqueueing the write.
-        epicSaveTimerRef.current = setTimeout(flushEpicSave, 0);
+        // The form refs were written synchronously by the change handler, so
+        // the snapshot is already current.
+        flushEpicSave();
       } else {
         epicSaveTimerRef.current = setTimeout(flushEpicSave, 500);
       }

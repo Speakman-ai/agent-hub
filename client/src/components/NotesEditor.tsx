@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { normalizeNotesMarkdown } from '../utils/notesMarkdown';
@@ -404,6 +404,19 @@ function NotesEditorBody({
   // navigating past an unchanged note issues no redundant write.
   const dirtyRef = useRef(false);
   const textareaRef = useRef<any>(null);
+  // Caret to place once the next content change has committed. React writes a
+  // controlled textarea's new value on commit, which moves the caret to the end,
+  // so setting the selection in the event handler would be overwritten.
+  const pendingCaretRef = useRef<{ pos: number; focus: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const pending = pendingCaretRef.current;
+    if (!pending) return;
+    pendingCaretRef.current = null;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (pending.focus) ta.focus();
+    ta.selectionStart = ta.selectionEnd = pending.pos;
+  });
   const dropdownRef = useRef<any>(null);
   const columnsCacheRef = useRef<any>(null); // cached board columns for ticket creation
   // Attachment upload controller. All entry points (paste, drop, toolbar) feed a
@@ -807,13 +820,8 @@ function NotesEditorBody({
   // advance from it.
   const insertSnippetAt = (snippet: any, start: number, end: number) => {
     const { text, cursor } = insertAtSelection(editContentRef.current || '', snippet, start, end);
+    pendingCaretRef.current = { pos: cursor, focus: true };
     handleContentChange(text);
-    setTimeout(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.selectionStart = textareaRef.current.selectionEnd = cursor;
-      }
-    }, 0);
     return cursor;
   };
 
@@ -1210,11 +1218,8 @@ function NotesEditorBody({
       const end = textarea.selectionEnd;
       const value = textarea.value;
       const newValue = value.substring(0, start) + '  ' + value.substring(end);
+      pendingCaretRef.current = { pos: start + 2, focus: false };
       handleContentChange(newValue);
-      // Restore cursor position
-      setTimeout(() => {
-        textarea.selectionStart = textarea.selectionEnd = start + 2;
-      }, 0);
     }
   };
 

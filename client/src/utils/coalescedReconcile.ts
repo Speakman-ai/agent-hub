@@ -23,7 +23,7 @@ export interface RunCoalescedReconcileOptions<T> {
   maxPasses: number;
   /** Perform one reload pass. Must not throw — resolve to undefined on failure. */
   reloadOnce: () => Promise<T | undefined>;
-  /** Schedule another reconcile after this one settles (e.g. setTimeout(0)). */
+  /** Start another reconcile; called after this one has released its in-flight slot. */
   scheduleFollowUp: () => void;
 }
 

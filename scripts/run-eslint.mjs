@@ -31,4 +31,13 @@ if (result.error) {
   console.error(result.error);
   process.exit(1);
 }
-process.exit(result.status === null ? 1 : result.status);
+if (result.status !== 0) process.exit(result.status === null ? 1 : result.status);
+
+// Second pass: the agent guardrail rules with inline config ignored, over the
+// same paths, so no eslint-disable comment can hide a guardrail error.
+const guardrails = spawnSync(
+  process.execPath,
+  [path.join(root, 'scripts', 'check-agent-guardrails.mjs'), ...eslintArgs],
+  { stdio: 'inherit', cwd: root, windowsHide: true, env: process.env },
+);
+process.exit(guardrails.status === null ? 1 : guardrails.status);
