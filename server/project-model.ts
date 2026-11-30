@@ -1,3 +1,4 @@
+import { configureToolErrorProjectResolver } from './tool-errors-store.js';
 import { buildStarterContextFiles } from './project-context-starters.js';
 import { revalidateOrganizationAccess } from './organization-spawn-policy.js';
 import {
@@ -736,6 +737,8 @@ function ensureContextFiles(): void {
     }
   }
 }
+
+configureToolErrorProjectResolver((agentId) => findAgent(agentId)?.project.id ?? null);
 
 // Exports
 export {

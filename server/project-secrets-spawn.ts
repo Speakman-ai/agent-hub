@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 import { loadProjectEnvForSpawn } from './preview/preview-secrets-store.js';
 
 /**
@@ -54,8 +55,9 @@ export function mergeProjectSecretsSpawnEnv(
       session: opts.sessionId ?? null,
       tags: ['project-secrets', 'spawn'],
     });
-    console.error(
+    logToolError(
       `TOOL_ERROR | ${new Date().toISOString()} | project-secrets | spawn merge | error | ${summary} | ${meta}`,
+      { projectId: opts.projectId, sessionId: opts.sessionId },
     );
   }
 }

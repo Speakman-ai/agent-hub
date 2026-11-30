@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 /**
  * Helpers for passing oversized prompts to spawned CLI children without
  * tripping the Linux kernel's `MAX_ARG_STRLEN` cap (= `PAGE_SIZE * 32` =
@@ -407,7 +408,7 @@ export function logArgvCapTruncation(
     session: sessionId,
     tags: ['argv-cap', 'spawn', engine],
   });
-  console.error(
+  logToolError(
     `TOOL_ERROR | ${new Date().toISOString()} | spawn-prompt | argv-cap-trim | warn | ${summary} | ${meta}`,
   );
 }

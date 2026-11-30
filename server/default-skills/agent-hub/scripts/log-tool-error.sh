@@ -263,4 +263,16 @@ note_path="$memory_dir/${date_str}.md"
   printf '```\n%s\n```\n\n' "$line"
 } >> "$note_path"
 
+# The note remains the durable fallback if the server cannot persist the event.
+# Do not re-log a failure here: that would recurse through this same endpoint.
+# Keep v1 stdout unchanged; ah_api supplies session attribution via its header.
+payload="$(AH_TOOL_ERROR_LINE="$line" python3 <<'PYJSON'
+import json, os, uuid
+print(json.dumps({"id": str(uuid.uuid4()), "line": os.environ["AH_TOOL_ERROR_LINE"]}))
+PYJSON
+)"
+if ! ah_api POST "/api/projects/$PROJECT_ID/tool-errors" --connect-timeout 5 --max-time 10 -d "$payload" >/dev/null 2>&1; then
+  echo "warning: tool error persistence unavailable; daily note retained" >&2
+fi
+
 printf '%s\n' "$line"

@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 import type { Project } from './types.js';
 import { listEnabledSkills } from './agent-skills-list.js';
 import {
@@ -77,8 +78,9 @@ export function mergeSkillCredentialSpawnEnv(
       resolution: 'recovered',
       tags: ['skill-credentials', 'spawn'],
     });
-    console.error(
+    logToolError(
       `TOOL_ERROR | ${new Date().toISOString()} | skill-credentials | spawn merge | error | ${summary} | ${meta}`,
+      { projectId: project.id, agentId, sessionId: base.AGENT_HUB_SESSION_ID },
     );
   }
   // Umbrella parity: every spawn path that injects per-user skill credentials

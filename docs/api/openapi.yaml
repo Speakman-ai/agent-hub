@@ -68107,6 +68107,87 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SupportTicketOverviewErrorResponse"
+  /api/projects/{projectId}/tool-errors:
+    post:
+      tags:
+        - Memory
+      summary: Persist a tool error already written to a daily note
+      description: Idempotent by event id. Does not append a note or echo a console line. Session attribution comes from the v2 tail or X-Agent-Hub-Session-Id header.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: false
+          name: x-agent-hub-session-id
+          in: header
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                  description: Event id, reused when retrying the same submission.
+                line:
+                  type: string
+                  minLength: 1
+                  maxLength: 32768
+                  description: Canonical v1 or v2 TOOL_ERROR line.
+              required:
+                - id
+                - line
+      responses:
+        "200":
+          description: Recorded (or already recorded).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                required:
+                  - id
+        "400":
+          description: Invalid record or attribution.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "503":
+          description: Persistence unavailable; daily note remains intact.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/upload:
     post:
       tags:

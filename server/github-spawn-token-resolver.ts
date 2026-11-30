@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 /**
  * GitHub credential resolution for
  * spawned agent processes.
@@ -144,8 +145,10 @@ function emitTokenError(payload: TokenErrorPayload): void {
     };
     if (payload.owner) meta.owner = payload.owner;
     if (payload.repo) meta.repo = payload.repo;
-    console.warn(
+    logToolError(
       `TOOL_ERROR | ${new Date().toISOString()} | github-auth | ${payload.tag} | warn | ${summary} | ${JSON.stringify(meta)}`,
+      {},
+      'warn',
     );
   } catch {
     /* swallow — observability must not block a spawn */

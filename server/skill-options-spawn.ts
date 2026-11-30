@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 import type { Project } from './types.js';
 import { listEnabledSkills } from './agent-skills-list.js';
 import {
@@ -73,8 +74,9 @@ export function mergeSkillOptionSpawnEnv(
       resolution: 'recovered',
       tags: ['skill-options', 'spawn'],
     });
-    console.error(
+    logToolError(
       `TOOL_ERROR | ${new Date().toISOString()} | skill-options | spawn merge | error | ${summary} | ${meta}`,
+      { projectId: project.id, agentId, sessionId: base.AGENT_HUB_SESSION_ID },
     );
   }
 }
