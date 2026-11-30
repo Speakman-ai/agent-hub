@@ -32,6 +32,15 @@ function lookupHasActiveTask(stmts: Stmts, sessionId: string): boolean {
   }
 }
 
+/** Best-effort: does a worker started from this session have a live turn? */
+export function lookupHasRunningWorkers(stmts: Stmts, sessionId: string): boolean {
+  try {
+    return !!stmts.hasRunningSpawnedWorker?.get(sessionId);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Best-effort: has the session's work landed? The authoritative "done/merged"
  * signal in Agent Hub is the linked kanban card sitting in a **Done column** —
@@ -102,6 +111,7 @@ export function gatherSessionStateSignals(stmts: Stmts, sessionId: string): Sess
     needsInput: computeSessionNeedsInput(stmts, sessionId),
     finalizeStatus: lookupFinalizeStatusForSession(stmts, sessionId),
     hasActiveTask: lookupHasActiveTask(stmts, sessionId),
+    hasRunningWorkers: lookupHasRunningWorkers(stmts, sessionId),
     hasRunningBackgroundShell: lookupHasRunningBackgroundShell(sessionId),
     hasActivePoller: lookupActivePoller(sessionId).hasActivePoller,
     merged: lookupMergedForSession(stmts, sessionId),
@@ -139,7 +149,47 @@ export function recomputeSessionState(
   sessionId: string,
   opts: { agentId?: string | null; broadcast?: Broadcast } = {},
 ): SessionState {
-  const state = computeSessionState(stmts, sessionId);
+  const state = recomputeOne(stmts, sessionId, opts);
+  // A worker's turn starting or ending flips its Orchestrate parent (and any
+  // chat above that) between working and idle, so refresh the chain upward.
+  // `seen` stops the walk on a corrupt spawned_from cycle.
+  const seen = new Set([sessionId]);
+  let parentId = spawnedParentId(stmts, sessionId);
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = sessionRow(stmts, parentId);
+    if (!parent || parent.deleted_at) break;
+    recomputeOne(stmts, parentId, { agentId: parent.agent_id ?? null, broadcast: opts.broadcast });
+    parentId = parent.spawned_from_session_id ?? null;
+  }
+  return state;
+}
+
+type ParentLink = {
+  agent_id?: string | null;
+  deleted_at?: string | null;
+  spawned_from_session_id?: string | null;
+};
+
+function sessionRow(stmts: Stmts, sessionId: string): ParentLink | undefined {
+  try {
+    return stmts.getSession?.get(sessionId) as ParentLink | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function spawnedParentId(stmts: Stmts, sessionId: string): string | null {
+  return sessionRow(stmts, sessionId)?.spawned_from_session_id ?? null;
+}
+
+function recomputeOne(
+  stmts: Stmts,
+  sessionId: string,
+  opts: { agentId?: string | null; broadcast?: Broadcast },
+): SessionState {
+  const signals = gatherSessionStateSignals(stmts, sessionId);
+  const state = resolveSessionState(signals);
   try {
     stmts.updateSessionState?.run(state, sessionId);
   } catch {
@@ -155,6 +205,7 @@ export function recomputeSessionState(
         state,
         has_active_poller: poller.hasActivePoller,
         poller_next_run_at: poller.nextRunAt,
+        has_running_workers: signals.hasRunningWorkers === true,
       });
     } catch {
       // best-effort live update.

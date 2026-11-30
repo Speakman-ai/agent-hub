@@ -212,3 +212,15 @@ describe('deriveSessionState with a session poller', () => {
     );
   });
 });
+
+describe('deriveSessionState with running workers', () => {
+  it('shows working while a worker the session started has a live turn', () => {
+    expect(deriveSessionState({ id: 'p1', has_running_workers: true })).toBe('working');
+  });
+
+  it('drops back to waiting once the push clears the flag', () => {
+    expect(
+      deriveSessionState({ id: 'p1', has_running_workers: false, state: 'waiting_for_user_input' }),
+    ).toBe('waiting_for_user_input');
+  });
+});

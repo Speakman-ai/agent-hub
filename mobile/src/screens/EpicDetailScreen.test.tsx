@@ -114,6 +114,22 @@ describe('EpicDetailScreen — EpicSummary', () => {
     );
     expect(html).toBe('');
   });
+
+  it('shows a Working spinner only while a session in the epic runs', () => {
+    const summary = (running: boolean) =>
+      renderToStaticMarkup(
+        <EpicSummary
+          epic={{ id: 'e1', name: 'Checkout' }}
+          phases={[]}
+          tickets={[]}
+          columns={columns}
+          specItems={[]}
+          running={running}
+        />,
+      );
+    expect(summary(true)).toContain('Working');
+    expect(summary(false)).not.toContain('Working');
+  });
 });
 
 describe('EpicDetailScreen — SpecItemRow', () => {

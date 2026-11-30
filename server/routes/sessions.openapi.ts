@@ -202,6 +202,10 @@ export const SessionComponent = registerComponent(
         description:
           "ISO time of the soonest next poller check, or null. Clients append it to the 'Poller running' label.",
       }),
+      has_running_workers: z.boolean().optional().openapi({
+        description:
+          'Whether a worker session started from this one (Orchestrate chat or epic manager, any depth) has a live turn. Resolves `state` to `working`; also carried on the `session_state` WebSocket push.',
+      }),
       agents: z
         .array(
           z.object({

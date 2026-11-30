@@ -8,6 +8,7 @@ import {
 import { parseCardLabels } from '../../utils/kanbanLabels';
 import { usernameForUserId } from '../../utils/kanbanUserFilter';
 import { epicStateLabel } from '../../utils/epics';
+import EpicWorkingBadge from './EpicWorkingBadge';
 
 /** Manage epics list — card grid with phase pills and open-flow links. */
 export default function EpicManageListView({
@@ -92,6 +93,7 @@ export default function EpicManageListView({
                         style={{ backgroundColor: epic.color || '#6366f1' }}
                       />
                       <h4 className="text-sm font-semibold text-gray-100">{epic.name}</h4>
+                      <EpicWorkingBadge epic={epic} cards={cards} />
                       {isEmpty ? (
                         <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-medium text-gray-500">
                           Empty

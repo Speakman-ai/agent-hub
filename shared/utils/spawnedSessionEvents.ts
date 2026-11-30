@@ -3,6 +3,8 @@
  * sheet). Pure, so events that arrive while the initial GET is in flight can
  * be replayed on top of its snapshot instead of being overwritten by it.
  */
+import { sessionStatePatch } from './sessionState.js';
+
 export interface SpawnedRowBase {
   id: string;
   name: string;
@@ -56,10 +58,11 @@ export function applySpawnedSessionEvent<R extends SpawnedRowBase>(
   }
   if (data.type === 'session_state' && typeof data.sessionId === 'string') {
     if (!state.sessions.some((row) => row.id === data.sessionId)) return state;
+    const patch = sessionStatePatch(data) ?? { state: data.state };
     return {
       ...state,
       sessions: state.sessions.map((row) =>
-        row.id === data.sessionId ? { ...row, state: data.state } : row,
+        row.id === data.sessionId ? { ...row, ...patch } : row,
       ),
     };
   }

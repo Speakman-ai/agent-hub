@@ -493,3 +493,20 @@ describe('reseedFinalizeStatusFromSessions', () => {
     expect(reseedFinalizeStatusFromSessions(prev, null)).toBe(prev);
   });
 });
+
+describe('running workers', () => {
+  it('an Orchestrate parent with a live worker reads as working', () => {
+    expect(resolveSessionState({ hasRunningWorkers: true })).toBe('working');
+    expect(resolveSessionState({ hasRunningWorkers: true, merged: true })).toBe('working');
+    expect(resolveSessionState({ hasRunningWorkers: true, needsInput: 'question' })).toBe(
+      'needs_input',
+    );
+  });
+
+  it('copies has_running_workers from a session_state push', () => {
+    expect(sessionStatePatch({ state: 'working', has_running_workers: true })).toEqual({
+      state: 'working',
+      has_running_workers: true,
+    });
+  });
+});

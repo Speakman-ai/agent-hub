@@ -72,6 +72,7 @@ import SimpleOrchestrateToggle from './components/SimpleOrchestrateToggle';
 import SpawnedSessionsRail, { SPAWNED_SESSION_WS_EVENT } from './components/SpawnedSessionsRail';
 import EpicSessionBackLink from './components/EpicSessionBackLink';
 import { RunInTerminalProvider } from './components/RunInTerminalContext';
+import { ActiveTaskSessionsProvider } from './components/ActiveTaskSessionsContext';
 import { sendCommandToTerminal } from './utils/terminalCommandBus';
 import LinkDesignModal from './components/LinkDesignModal';
 import SessionPreviewStartButton from './components/SessionPreviewStartButton';
@@ -7824,60 +7825,62 @@ export default function App({ initialView }: any = {}) {
                   }}
                 />
               ) : currentView.startsWith('epics:') || currentView.startsWith('epic:') ? (
-                <EpicView
-                  projectId={
-                    currentView.startsWith('epics:')
-                      ? currentView.slice('epics:'.length)
-                      : currentView.split(':')[1]
-                  }
-                  epicId={currentView.startsWith('epic:') ? currentView.split(':')[2] : null}
-                  project={projects.find(
-                    (p: any) =>
-                      p.id ===
-                      (currentView.startsWith('epics:')
+                <ActiveTaskSessionsProvider value={activeTasks}>
+                  <EpicView
+                    projectId={
+                      currentView.startsWith('epics:')
                         ? currentView.slice('epics:'.length)
-                        : currentView.split(':')[1]),
-                  )}
-                  agents={agents}
-                  refreshKey={kanbanRefreshKey}
-                  onNavigateToSession={(agentId: any, sessionId: any) => {
-                    pendingSessionIdRef.current = sessionId;
-                    setActiveAgentId(agentId);
-                    setActiveSessionId(sessionId);
-                    setCurrentView('chat');
-                  }}
-                  onBackToBoard={() => {
-                    const projectId = currentView.startsWith('epics:')
-                      ? currentView.slice('epics:'.length)
-                      : currentView.split(':')[1];
-                    setCurrentView(`kanban:${projectId}`);
-                  }}
-                  onOpenEpicsList={() => {
-                    const projectId = currentView.startsWith('epics:')
-                      ? currentView.slice('epics:'.length)
-                      : currentView.split(':')[1];
-                    setCurrentView(`epics:${projectId}`);
-                  }}
-                  onOpenEpic={(epicId: any) => {
-                    const projectId = currentView.startsWith('epics:')
-                      ? currentView.slice('epics:'.length)
-                      : currentView.split(':')[1];
-                    setCurrentView(`epic:${projectId}:${epicId}`);
-                  }}
-                  onOpenQaPlan={(planId: string) => {
-                    const projectId = currentView.startsWith('epics:')
-                      ? currentView.slice('epics:'.length)
-                      : currentView.split(':')[1];
-                    setQaFocusPlanId(planId);
-                    setCurrentView(`qa:${projectId}`);
-                  }}
-                  onOpenPull={(prNumber: any) => {
-                    const projectId = currentView.startsWith('epics:')
-                      ? currentView.slice('epics:'.length)
-                      : currentView.split(':')[1];
-                    handleOpenPrDetail(projectId, prNumber);
-                  }}
-                />
+                        : currentView.split(':')[1]
+                    }
+                    epicId={currentView.startsWith('epic:') ? currentView.split(':')[2] : null}
+                    project={projects.find(
+                      (p: any) =>
+                        p.id ===
+                        (currentView.startsWith('epics:')
+                          ? currentView.slice('epics:'.length)
+                          : currentView.split(':')[1]),
+                    )}
+                    agents={agents}
+                    refreshKey={kanbanRefreshKey}
+                    onNavigateToSession={(agentId: any, sessionId: any) => {
+                      pendingSessionIdRef.current = sessionId;
+                      setActiveAgentId(agentId);
+                      setActiveSessionId(sessionId);
+                      setCurrentView('chat');
+                    }}
+                    onBackToBoard={() => {
+                      const projectId = currentView.startsWith('epics:')
+                        ? currentView.slice('epics:'.length)
+                        : currentView.split(':')[1];
+                      setCurrentView(`kanban:${projectId}`);
+                    }}
+                    onOpenEpicsList={() => {
+                      const projectId = currentView.startsWith('epics:')
+                        ? currentView.slice('epics:'.length)
+                        : currentView.split(':')[1];
+                      setCurrentView(`epics:${projectId}`);
+                    }}
+                    onOpenEpic={(epicId: any) => {
+                      const projectId = currentView.startsWith('epics:')
+                        ? currentView.slice('epics:'.length)
+                        : currentView.split(':')[1];
+                      setCurrentView(`epic:${projectId}:${epicId}`);
+                    }}
+                    onOpenQaPlan={(planId: string) => {
+                      const projectId = currentView.startsWith('epics:')
+                        ? currentView.slice('epics:'.length)
+                        : currentView.split(':')[1];
+                      setQaFocusPlanId(planId);
+                      setCurrentView(`qa:${projectId}`);
+                    }}
+                    onOpenPull={(prNumber: any) => {
+                      const projectId = currentView.startsWith('epics:')
+                        ? currentView.slice('epics:'.length)
+                        : currentView.split(':')[1];
+                      handleOpenPrDetail(projectId, prNumber);
+                    }}
+                  />
+                </ActiveTaskSessionsProvider>
               ) : workflowEditRoute ? (
                 <ProjectWorkflowBuilder
                   projectId={workflowEditRoute.projectId}
@@ -9632,24 +9635,26 @@ export default function App({ initialView }: any = {}) {
                       />
                     )}
                     {scopingModeActive && (
-                      <SessionScopingModePane
-                        sessionId={activeSessionId}
-                        session={activeSession}
-                        projectId={activeChatProject?.id}
-                        orchestratedEpics={activeChatProject?.orchestratedEpics === true}
-                        linkedEpicId={activeSession?.linked_epic_id ?? null}
-                        agent={chatAgent}
-                        sessionEngine={sessionEngine}
-                        sessionModel={sessionModel}
-                        onLinkEpic={handleLinkScopingEpic}
-                        onOpenEpic={(epicId: any) => {
-                          const projectId = activeChatProject?.id;
-                          if (projectId && epicId) {
-                            setCurrentView(`epic:${projectId}:${epicId}`);
-                          }
-                        }}
-                        reloadToken={kanbanRefreshKey}
-                      />
+                      <ActiveTaskSessionsProvider value={activeTasks}>
+                        <SessionScopingModePane
+                          sessionId={activeSessionId}
+                          session={activeSession}
+                          projectId={activeChatProject?.id}
+                          orchestratedEpics={activeChatProject?.orchestratedEpics === true}
+                          linkedEpicId={activeSession?.linked_epic_id ?? null}
+                          agent={chatAgent}
+                          sessionEngine={sessionEngine}
+                          sessionModel={sessionModel}
+                          onLinkEpic={handleLinkScopingEpic}
+                          onOpenEpic={(epicId: any) => {
+                            const projectId = activeChatProject?.id;
+                            if (projectId && epicId) {
+                              setCurrentView(`epic:${projectId}:${epicId}`);
+                            }
+                          }}
+                          reloadToken={kanbanRefreshKey}
+                        />
+                      </ActiveTaskSessionsProvider>
                     )}
                   </div>
                 </div>

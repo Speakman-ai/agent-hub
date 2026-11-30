@@ -60,4 +60,23 @@ describe('applySpawnedSessionEvent', () => {
     );
     expect(next.sessions[0]!.state).toBe('working');
   });
+
+  it('carries has_running_workers from a session_state push onto the row', () => {
+    const start = { sessions: [{ ...row('a'), has_running_workers: true }], archived: [] };
+    const next = applySpawnedSessionEvent(
+      start,
+      {
+        type: 'session_state',
+        sessionId: 'a',
+        state: 'waiting_for_user_input',
+        has_running_workers: false,
+      },
+      'p',
+      asRow,
+    );
+    expect(next.sessions[0]).toMatchObject({
+      state: 'waiting_for_user_input',
+      has_running_workers: false,
+    });
+  });
 });

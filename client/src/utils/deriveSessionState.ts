@@ -48,6 +48,7 @@ export function deriveSessionState(session: any, signals: any = {}) {
   const derived = resolveSessionState({
     finalizeStatus,
     hasActiveTask,
+    hasRunningWorkers: sessionHasRunningWorkers(session),
     hasRunningBackgroundShell,
     hasActivePoller: sessionHasActivePoller(session),
     merged,
@@ -91,4 +92,14 @@ export function sessionHasActivePoller(session: any): boolean {
   if (!session) return false;
   if (typeof session.has_active_poller === 'boolean') return session.has_active_poller;
   return session.state === 'polling';
+}
+
+/**
+ * Whether a worker this session started (Orchestrate chat, epic manager) has a
+ * live turn. Workers are hidden from the session list, so the client has no
+ * live map for them; the server keeps `has_running_workers` current on every
+ * payload and `session_state` push.
+ */
+export function sessionHasRunningWorkers(session: any): boolean {
+  return session?.has_running_workers === true;
 }

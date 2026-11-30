@@ -1,5 +1,6 @@
 import { MessagesSquare, PauseCircle } from 'lucide-react';
 import { countDoneTickets, columnNameById, specProgress } from '../../utils/epicScopeStats';
+import EpicWorkingBadge from './EpicWorkingBadge';
 
 /** Epic banner with ticket + spec progress — top of the epic page. */
 export default function EpicScopeHeader({
@@ -45,6 +46,7 @@ export default function EpicScopeHeader({
             >
               {epic.name}
             </h2>
+            <EpicWorkingBadge epic={epic} cards={tickets} />
           </div>
           {onOpenManager ? (
             <button
