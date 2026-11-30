@@ -646,7 +646,6 @@ describe('SpawnedSessionsRail', () => {
         activeSessionId="parent-1"
         projectId="proj"
         epicId="epic-1"
-        orchestrated
         onOpenSession={onOpenSession}
       />,
     );

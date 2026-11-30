@@ -37,9 +37,8 @@ describe('answerStartsEpic', () => {
     expect(canRunEpicFromSession({ session_mode: 'chat' })).toBe(false);
     expect(canRunEpicFromSession({ session_mode: 'scoping', spike_card_id: 'c' })).toBe(false);
     expect(canRunEpicFromSession({ session_mode: 'scoping', deleted_at: 'x' })).toBe(false);
-    expect(showEpicPlanningToggle({ session_mode: 'scoping' }, true)).toBe(true);
-    expect(showEpicPlanningToggle({ session_mode: 'scoping' }, false)).toBe(false);
-    expect(showEpicPlanningToggle({ session_mode: 'orchestrate' }, true)).toBe(false);
-    expect(showEpicPlanningToggle({ session_mode: 'chat' }, true)).toBe(false);
+    expect(showEpicPlanningToggle({ session_mode: 'scoping' })).toBe(true);
+    expect(showEpicPlanningToggle({ session_mode: 'orchestrate' })).toBe(false);
+    expect(showEpicPlanningToggle({ session_mode: 'chat' })).toBe(false);
   });
 });

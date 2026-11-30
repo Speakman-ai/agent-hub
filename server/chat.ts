@@ -214,7 +214,6 @@ import {
   buildOrchestrateModePreamble,
 } from './orchestrate-mode-prompt.js';
 import { EPIC_MANAGER_HOLD_LABEL, EPIC_MANAGER_MAX_WORKER_ATTEMPTS } from './epic-manager.js';
-import { orchestratedEpicsEnabled } from './project-orchestrated-epics.js';
 import { buildSessionForwardGuidance } from './session-forward-prompt.js';
 import { buildQaModePreamble } from './qa-mode-prompt.js';
 import { qaBorrowedPreviewStartRefusal, qaRunPreviewOwnerSessionId } from './qa-run-kickoff.js';
@@ -3755,12 +3754,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             loadedRoutedSkillIds.add(requiredId);
           }
         }
-        const managedEpic =
-          isEpicRunningSession(session!) && orchestratedEpicsEnabled(project as Project)
-            ? ((stmts as Stmts).getEpicByManagerSession?.get(sessionId) as
-                | KanbanEpicRow
-                | undefined)
-            : undefined;
+        const managedEpic = isEpicRunningSession(session!)
+          ? ((stmts as Stmts).getEpicByManagerSession?.get(sessionId) as KanbanEpicRow | undefined)
+          : undefined;
         const scopingPreamble = managedEpic
           ? `${buildEpicModeManagerLead()}${buildEpicManagerPreamble({
               project: project as Project,
@@ -3778,7 +3774,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               // The worktree is created later in this turn, so judge by the row's
               // isolation flag rather than `worktree_path`.
               spikeCodeAllowed: scopingSpikeSession,
-              canStartEpic: orchestratedEpicsEnabled(project as Project),
             });
         const failureNote = epicStartFailure
           ? `\n\n**The epic did not start:** ${epicStartFailure} Planning is still on. Tell the person why and what to fix.`
@@ -3875,11 +3870,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           project: project as Project,
           agentId: agent?.id ?? null,
         });
-        // Only projects with orchestrated epics give a linked session the
-        // manager rules; elsewhere it is an ordinary Orchestrate chat.
-        const managedEpic = orchestratedEpicsEnabled(project as Project)
-          ? ((stmts as Stmts).getEpicByManagerSession?.get(sessionId) as KanbanEpicRow | undefined)
-          : undefined;
+        const managedEpic = (stmts as Stmts).getEpicByManagerSession?.get(sessionId) as
+          | KanbanEpicRow
+          | undefined;
         if (managedEpic) {
           orchestratePreamble += `\n${buildEpicManagerPreamble({
             project: project as Project,

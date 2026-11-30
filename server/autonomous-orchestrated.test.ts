@@ -63,13 +63,13 @@ const {
   scheduleAutonomousEpic,
   scheduleAutonomousPhase,
   resetEpicManagerPresenceForTest,
-  noteOrchestratedEpicsChanged,
   autonomousProjects,
   autonomousCrons,
   autonomousEpicsByProject,
   lastDispatchedReviewId,
   lastBlockerSkipSignature,
   ensureOrchestratedEpicManager,
+  restoreAutonomousCrons,
 } = await import('./autonomous.js');
 const { OrchestrateLaunchStore } = await import('./orchestrate-launch-store.js');
 
@@ -176,7 +176,6 @@ interface MockStmts {
   // card → not counted), matching the common test case where active sessions
   // are interactive chat.
   getKanbanCardBySession: { get: Mock };
-  // Board → project, so the epic resolves the project's orchestratedEpics setting.
   getKanbanBoardById: { get: Mock };
 }
 
@@ -277,8 +276,6 @@ function makeProject(overrides: Partial<Project> = {}): Project {
     name: 'Test Project',
     cwd: '/tmp',
     ahw: '',
-    // Every test in this file runs the epic manager path.
-    orchestratedEpics: true,
     agents: [
       { id: 'dev-1', name: 'Dev One', role: 'sub', engine: 'claude-code' },
       { id: 'dev-2', name: 'Dev Two', role: 'sub', engine: 'claude-code' },
@@ -1068,192 +1065,46 @@ describe('phase completion reaches the manager with its phase', () => {
   });
 });
 
-describe('flipping orchestratedEpics on a running epic', () => {
-  /** A running epic whose project setting the test flips between ticks. */
-  function flippable(cards: KanbanCardRow[], orchestratedEpics: boolean) {
-    const { stmts, deps } = epicDeps(cards);
-    const project = makeProject({ orchestratedEpics });
-    deps.findProject.mockReturnValue(project);
+describe('boot restore of epics running without a manager', () => {
+  /** An epic and one of its phases left running by per-card dispatch: no manager linked. */
+  function upgraded(live: boolean) {
+    const open = makeCard({ id: 'open-1', title: 'Open card' });
+    const done = makeCard({ id: 'done-1', title: 'Done card', column_id: 'col-done' });
+    const phase = { id: 'phase-1', epic_id: ACTIVE_EPIC.id, autonomous_running: 1 };
+    const { stmts, deps } = epicDeps([done, open]);
     const extra = stmts as unknown as Record<string, unknown>;
-    extra.getKanbanBoard = { get: vi.fn(() => ({ id: 'board-1', project_id: 'proj-1' })) };
-    extra.getKanbanEpics = { all: vi.fn(() => [ACTIVE_EPIC]) };
-    const manager = recordingManager();
+    extra.getAutonomousPhases = { all: vi.fn(() => [phase]) };
+    extra.setPhaseAutonomousRunning = { run: vi.fn() };
+    stmts.getKanbanEpic.get.mockReturnValue(ACTIVE_EPIC);
+    deps.getProjects.mockReturnValue([makeProject()]);
+    const manager = recordingManager({ hasLiveManager: vi.fn(() => live) });
     initAutonomous({ ...deps, epicManager: manager } as never);
-    autonomousProjects.add('proj-1');
-    return { stmts, deps, project, manager };
+    return { stmts, deps, manager };
   }
 
-  it('on to off: the managers pause and the next tick starts workers per card', async () => {
-    const card = makeCard({ id: 'flip-1', title: 'Flip card' });
-    const { stmts, project, manager } = flippable([card], true);
+  it('pauses the epic and its running phases, and says how to resume', () => {
+    const { stmts, deps } = upgraded(false);
 
-    await runAutonomousLoop('proj-1');
-    expect(manager.offerReady).toHaveBeenCalledTimes(1);
+    restoreAutonomousCrons();
+
+    expect(stmts.updateKanbanEpic.run).toHaveBeenCalledTimes(1);
+    expect(stmts.updateKanbanEpic.run.mock.calls[0][3]).toBe(0);
+    expect(stmts.setPhaseAutonomousRunning!.run).toHaveBeenCalledWith(0, 'phase-1');
+    expect(stmts.createKanbanCardComment.run).toHaveBeenCalledTimes(1);
+    const [, cardId, , body] = stmts.createKanbanCardComment.run.mock.calls[0] as string[];
+    expect(cardId).toBe('open-1');
+    expect(body).toContain('Run phase');
+    expect(deps.broadcast).toHaveBeenCalledWith({ type: 'kanban_update', projectId: 'proj-1' });
     expect(stmts.createSession.run).not.toHaveBeenCalled();
-
-    project.orchestratedEpics = false;
-    manager.observeCards.mockClear();
-    noteOrchestratedEpicsChanged('proj-1');
-    await vi.waitFor(() => expect(stmts.createSession.run).toHaveBeenCalledTimes(1));
-
-    // Offers lapse and pending Auto starts are cancelled on the old manager.
-    expect(manager.pause).toHaveBeenCalledWith(ACTIVE_EPIC.id);
-    expect(manager.offerReady).toHaveBeenCalledTimes(1);
-    expect(manager.observeCards).not.toHaveBeenCalled();
-    expect(manager.noteWorkerStarted).not.toHaveBeenCalled();
-    expect(stmts.moveKanbanCard.run).toHaveBeenCalledWith('col-progress', 0, 'flip-1');
   });
 
-  it('off to on: the next tick offers ready cards instead of starting workers', async () => {
-    const first = makeCard({ id: 'off-1', title: 'Started per card' });
-    const second = makeCard({ id: 'on-1', title: 'Offered to the manager' });
-    const { stmts, deps, project, manager } = flippable([first], false);
+  it('leaves an epic with a live manager running', () => {
+    const { stmts } = upgraded(true);
 
-    await runAutonomousLoop('proj-1');
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-    expect(manager.offerReady).not.toHaveBeenCalled();
-    const prompt = (deps.handleChat.mock.calls[0][1] as { content: string }).content;
-    expect(prompt).toContain('assigned this task by the autonomous dispatch system');
+    restoreAutonomousCrons();
 
-    cardRegistry.set(second.id, second);
-    stmts.getEligibleAutonomousCards.all.mockReturnValue([second]);
-    stmts.getKanbanCardsByEpic.all.mockReturnValue([first, second]);
-    project.orchestratedEpics = true;
-    noteOrchestratedEpicsChanged('proj-1');
-    await vi.waitFor(() => expect(manager.offerReady).toHaveBeenCalledTimes(1));
-
-    // Turning it on pauses nothing; the manager just starts getting offers.
-    expect(manager.pause).not.toHaveBeenCalled();
-    const ready = (manager.offerReady.mock.calls[0][0] as { ready: ReadyCardOffer[] }).ready;
-    expect(ready.map((r) => r.card.id)).toEqual(['on-1']);
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-  });
-
-  it('with the setting off, the manager is never consulted for holds or retry caps', async () => {
-    const card = makeCard({ id: 'labelled', labels: 'hold' });
-    const { stmts, manager } = flippable([card], false);
-    manager.isHeld.mockReturnValue(true);
-    manager.isAtRetryCap.mockReturnValue(true);
-
-    await runAutonomousLoop('proj-1');
-
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-    expect(manager.isHeld).not.toHaveBeenCalled();
-    expect(manager.isAtRetryCap).not.toHaveBeenCalled();
-    expect(manager.hasLiveManager).not.toHaveBeenCalled();
-  });
-});
-
-describe('per-card dispatch re-reads the board between worker starts', () => {
-  /** Two ready cards; the first worker's start stays pending until released. */
-  function pendingFirstTurn() {
-    const first = makeCard({ id: 'first', title: 'First' });
-    const second = makeCard({ id: 'second', title: 'Second' });
-    const epic = { ...ACTIVE_EPIC, autonomous_max_concurrent: 2 } as KanbanEpicRow;
-    const { stmts, deps } = epicDeps([first, second], epic);
-    const project = makeProject({ orchestratedEpics: false });
-    deps.findProject.mockReturnValue(project);
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let entered!: () => void;
-    const started = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
-    deps.prepareSessionEnv = vi.fn(async () => {
-      entered();
-      await gate;
-    });
-    const manager = recordingManager();
-    initAutonomous({ ...deps, epicManager: manager } as never);
-    return { stmts, project, manager, release, started, second };
-  }
-
-  it('stops starting cards when orchestrated epics turn on mid-batch', async () => {
-    const { stmts, project, manager, release, started } = pendingFirstTurn();
-    const tick = runAutonomousLoop('proj-1');
-    await started;
-    project.orchestratedEpics = true;
-    release();
-    await tick;
-
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-    expect(stmts.moveKanbanCard.run).not.toHaveBeenCalledWith('col-progress', 0, 'second');
-    expect(manager.noteWorkerStarted).not.toHaveBeenCalled();
-  });
-
-  it('skips a queued card moved to another epic while the previous start was pending', async () => {
-    const { stmts, release, started, second } = pendingFirstTurn();
-    const tick = runAutonomousLoop('proj-1');
-    await started;
-    cardRegistry.set(second.id, { ...second, epic_id: 'another-epic' });
-    release();
-    await tick;
-
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-    expect(stmts.moveKanbanCard.run).not.toHaveBeenCalledWith('col-progress', 0, 'second');
-  });
-
-  it('skips a queued card moved to another phase while the previous start was pending', async () => {
-    const { stmts, release, started, second } = pendingFirstTurn();
-    const tick = runAutonomousLoop('proj-1');
-    await started;
-    cardRegistry.set(second.id, { ...second, phase_id: 'phase-elsewhere' });
-    release();
-    await tick;
-
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-    expect(stmts.moveKanbanCard.run).not.toHaveBeenCalledWith('col-progress', 0, 'second');
-  });
-
-  it('skips a queued card that gained an open blocker while the previous start was pending', async () => {
-    const { stmts, release, started, second } = pendingFirstTurn();
-    const tick = runAutonomousLoop('proj-1');
-    await started;
-    stmts.getBlockersForBoard.all.mockReturnValue([
-      {
-        card_id: second.id,
-        blocked_by_card_id: 'upstream',
-        blocker_id: 'upstream',
-        blocker_title: 'Upstream',
-        blocker_column_id: 'col-progress',
-        blocker_column_name: 'In Progress',
-        blocked_id: second.id,
-        blocked_title: second.title,
-        blocked_column_id: 'col-todo',
-        blocked_column_name: 'To Do',
-      },
-    ]);
-    release();
-    await tick;
-
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-    expect(stmts.moveKanbanCard.run).not.toHaveBeenCalledWith('col-progress', 0, 'second');
-  });
-
-  it('skips a queued build card once a spec decision reopens while the previous start was pending', async () => {
-    const { stmts, release, started } = pendingFirstTurn();
-    const tick = runAutonomousLoop('proj-1');
-    await started;
-    stmts.countOpenKanbanSpecItemsByEpic!.get.mockReturnValue({ n: 1 });
-    release();
-    await tick;
-
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-    expect(stmts.moveKanbanCard.run).not.toHaveBeenCalledWith('col-progress', 0, 'second');
-  });
-
-  it('starts a queued card from its current row, not the row the tick queued', async () => {
-    const { stmts, release, started, second } = pendingFirstTurn();
-    const tick = runAutonomousLoop('proj-1');
-    await started;
-    cardRegistry.set(second.id, { ...second, title: 'Second, renamed' });
-    release();
-    await tick;
-
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(2);
-    const stamped = stmts.updateKanbanCard.run.mock.calls.find((call) => call.at(-1) === 'second');
-    expect(stamped?.[0]).toBe('Second, renamed');
+    expect(stmts.updateKanbanEpic.run).not.toHaveBeenCalled();
+    expect(stmts.setPhaseAutonomousRunning!.run).not.toHaveBeenCalled();
+    expect(stmts.createKanbanCardComment.run).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,6 @@ const columns = [
 describe('orderEpicTodo', () => {
   it('walks organized phases in order, with blockers before the ticket they hold', () => {
     const ordered = orderEpicTodo({
-      orchestrated: true,
       phases: [
         { id: 'store', epic_id: 'epic', position: 0 },
         { id: 'cli', epic_id: 'epic', position: 1 },
@@ -51,7 +50,6 @@ describe('orderEpicTodo', () => {
 
   it('does not let a higher priority jump ahead of its blocker in the same phase', () => {
     const ordered = orderEpicTodo({
-      orchestrated: true,
       phases: [{ id: 'p', position: 0 }],
       cards: [
         {
@@ -78,7 +76,6 @@ describe('orderEpicTodo', () => {
 
   it('keeps waiting dependencies in work order after runnable work', () => {
     const ordered = orderEpicTodo({
-      orchestrated: true,
       phases: [
         { id: 'p', position: 0 },
         { id: 'next', position: 1 },
@@ -126,28 +123,6 @@ describe('orderEpicTodo', () => {
       'next-blocked',
     ]);
   });
-
-  it('sorts an unorganized epic by priority, then position', () => {
-    const ordered = orderEpicTodo({
-      orchestrated: false,
-      phases: [
-        { id: 'late', position: 1 },
-        { id: 'early', position: 0 },
-      ],
-      cards: [
-        { id: 'b', title: 'B', column_id: 'todo', phase_id: 'early', position: 0, priority: 'low' },
-        {
-          id: 'a',
-          title: 'A',
-          column_id: 'todo',
-          phase_id: 'late',
-          position: 5,
-          priority: 'urgent',
-        },
-      ],
-    });
-    expect(ordered.map((card) => card.id)).toEqual(['a', 'b']);
-  });
 });
 
 describe('epicPaneColumns', () => {
@@ -159,7 +134,6 @@ describe('epicPaneColumns', () => {
   ])('respects a %s blocker in %s (done: %s)', (column, blockerEpic, done) => {
     const result = epicPaneColumns({
       epicId: 'epic',
-      orchestrated: true,
       columns,
       phases: [{ id: 'phase', epic_id: 'epic', position: 0 }],
       cards: [
@@ -190,7 +164,6 @@ describe('epicPaneColumns', () => {
 
   it('keeps unresolved blockers even when their cards are absent from the snapshot', () => {
     const result = orderEpicTodo({
-      orchestrated: true,
       phases: [],
       cards: [
         {
@@ -209,7 +182,6 @@ describe('epicPaneColumns', () => {
   it('puts review with in progress, drops cancelled, and keeps done newest first', () => {
     const columnsForEpic = epicPaneColumns({
       epicId: 'epic',
-      orchestrated: true,
       columns,
       phases: [],
       cards: [

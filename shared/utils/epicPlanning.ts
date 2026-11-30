@@ -52,10 +52,9 @@ export function canRunEpicFromSession(
   return session.session_mode === 'scoping' || session.session_mode === 'orchestrate';
 }
 
-/** The Planning toggle belongs to Epic mode only, on projects that can run the epic. */
+/** The Planning toggle belongs to Epic mode only. */
 export function showEpicPlanningToggle(
   session: Parameters<typeof canRunEpicFromSession>[0],
-  orchestratedEpics: boolean,
 ): boolean {
-  return orchestratedEpics && canRunEpicFromSession(session) && session?.session_mode === 'scoping';
+  return canRunEpicFromSession(session) && session?.session_mode === 'scoping';
 }

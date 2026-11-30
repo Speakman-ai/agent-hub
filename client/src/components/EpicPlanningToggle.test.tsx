@@ -12,23 +12,9 @@ const session = {
 };
 
 describe('EpicPlanningToggle', () => {
-  it('shows the toggle on a project that runs orchestrated epics', () => {
-    render(
-      <EpicPlanningToggle session={session} projectId="p1" orchestratedEpics onError={() => {}} />,
-    );
+  it('shows the toggle in an Epic mode session', () => {
+    render(<EpicPlanningToggle session={session} projectId="p1" onError={() => {}} />);
     expect(screen.getByTestId('epic-planning-toggle').getAttribute('aria-checked')).toBe('true');
-  });
-
-  it('hides the toggle where the epic cannot be run from this chat', () => {
-    render(
-      <EpicPlanningToggle
-        session={session}
-        projectId="p1"
-        orchestratedEpics={false}
-        onError={() => {}}
-      />,
-    );
-    expect(screen.queryByTestId('epic-planning-toggle')).toBeNull();
   });
 
   it('hides the toggle after the chat leaves Epic mode', () => {
@@ -36,7 +22,6 @@ describe('EpicPlanningToggle', () => {
       <EpicPlanningToggle
         session={{ ...session, session_mode: 'chat' }}
         projectId="p1"
-        orchestratedEpics
         onError={() => {}}
       />,
     );

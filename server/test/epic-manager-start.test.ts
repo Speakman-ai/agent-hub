@@ -62,9 +62,8 @@ beforeEach(() => {
   startup.fail = false;
 });
 
-async function orchestratedProject(): Promise<{ projectId: string; agentId: string }> {
+async function projectWithDev(): Promise<{ projectId: string; agentId: string }> {
   const projectId = (await createProject()).id as string;
-  await request.patch(`/api/projects/${projectId}`).send({ orchestratedEpics: true }).expect(200);
   const agentId = (await createAgent({ projectId, role: 'dev' })).id as string;
   return { projectId, agentId };
 }
@@ -116,12 +115,6 @@ function expectStartedManager(epicId: string, agentId: string): string {
   return session.id;
 }
 
-async function plainProject(): Promise<{ projectId: string; agentId: string }> {
-  const projectId = (await createProject()).id as string;
-  const agentId = (await createAgent({ projectId, role: 'dev' })).id as string;
-  return { projectId, agentId };
-}
-
 /** An Epic mode session for the epic, with one phase to start. */
 async function scopedEpic(
   projectId: string,
@@ -168,7 +161,7 @@ const START_ANSWER = [
 
 describe('starting the epic manager', () => {
   it('turns planning off in the Epic mode session instead of opening another chat', async () => {
-    const { projectId } = await orchestratedProject();
+    const { projectId } = await projectWithDev();
     const epicId = await createEpic(projectId, 'Planning epic');
     const scoped = await request
       .post(`/api/projects/${projectId}/board/epics/${epicId}/scope`)
@@ -226,7 +219,7 @@ describe('starting the epic manager', () => {
   });
 
   it("refuses to change another user's Epic mode session", async () => {
-    const { projectId } = await orchestratedProject();
+    const { projectId } = await projectWithDev();
     const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Foreign session');
     const phaseBefore = phaseRow(phaseId);
     ownership.callerOwnsSession = false;
@@ -243,25 +236,8 @@ describe('starting the epic manager', () => {
     expect(kickoff).not.toHaveBeenCalled();
   });
 
-  it('refuses to start the epic when the project does not run orchestrated epics', async () => {
-    const { projectId } = await plainProject();
-    const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Plain epic');
-    const phaseBefore = phaseRow(phaseId);
-
-    const res = await request
-      .post(`/api/projects/${projectId}/board/epics/${epicId}/session-planning`)
-      .send({ sessionId, planning: false })
-      .expect(409);
-
-    expect((res.body as { code: string }).code).toBe('orchestrated_epics_off');
-    expect(sessionRow(sessionId)).toMatchObject({ session_mode: 'scoping', epic_planning: 1 });
-    expect(epicRow(epicId).manager_session_id).toBeNull();
-    expect(phaseRow(phaseId)).toEqual(phaseBefore);
-    expect(phaseBefore.autonomous_running).toBe(0);
-  });
-
   it('refuses to hand an epic with a live manager to another Epic mode session', async () => {
-    const { projectId, agentId } = await orchestratedProject();
+    const { projectId, agentId } = await projectWithDev();
     const epicId = await createEpic(projectId, 'Managed epic');
     // Nobody is planning yet, so turning the epic on opens an Orchestrate manager.
     await request
@@ -294,7 +270,7 @@ describe('starting the epic manager', () => {
   });
 
   it('turns planning back off in the session that already manages the epic', async () => {
-    const { projectId } = await orchestratedProject();
+    const { projectId } = await projectWithDev();
     const { epicId, sessionId } = await scopedEpic(projectId, 'Resume epic');
     const url = `/api/projects/${projectId}/board/epics/${epicId}/session-planning`;
     await request.post(url).send({ sessionId, planning: false }).expect(200);
@@ -316,7 +292,7 @@ describe('starting the epic manager', () => {
   });
 
   it('starts the epic from a "Start the epic" chat answer sent by any client', async () => {
-    const { projectId } = await orchestratedProject();
+    const { projectId } = await projectWithDev();
     const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Answered epic');
     const session = getStmts().getSession.get(sessionId) as import('../types.js').SessionRow;
     const deps = {
@@ -355,7 +331,7 @@ describe('starting the epic manager', () => {
   });
 
   it('keeps a running worker on the manager rail across planning off, on, off', async () => {
-    const { projectId, agentId } = await orchestratedProject();
+    const { projectId, agentId } = await projectWithDev();
     const { epicId, sessionId } = await scopedEpic(projectId, 'Worker epic');
     const url = `/api/projects/${projectId}/board/epics/${epicId}/session-planning`;
     await request.post(url).send({ sessionId, planning: false }).expect(200);
@@ -383,7 +359,7 @@ describe('starting the epic manager', () => {
   });
 
   it('detaches workers when an Orchestrate parent moves to scoping with no planning flag', async () => {
-    const { agentId } = await orchestratedProject();
+    const { agentId } = await projectWithDev();
     const parent = (await createSession({ agentId, name: 'Parent' })).id as string;
     const worker = (await createSession({ agentId, name: 'Worker' })).id as string;
     const db = getDb();
@@ -401,7 +377,7 @@ describe('starting the epic manager', () => {
   });
 
   it('refuses to start the epic from a chat that left Epic mode', async () => {
-    const { projectId } = await orchestratedProject();
+    const { projectId } = await projectWithDev();
     const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Left epic');
     // The mode picker changes session_mode and leaves epic_planning behind.
     getDb().prepare("UPDATE sessions SET session_mode = 'chat' WHERE id = ?").run(sessionId);
@@ -434,7 +410,7 @@ describe('starting the epic manager', () => {
   });
 
   it('leaves the session and phase unchanged when the phase start is refused', async () => {
-    const { projectId } = await orchestratedProject();
+    const { projectId } = await projectWithDev();
     const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Refused epic');
     getDb()
       .prepare('UPDATE kanban_phases SET autonomous = 0, autonomous_enabled_by = NULL WHERE id = ?')
@@ -462,7 +438,7 @@ describe('starting the epic manager', () => {
   });
 
   it("turning an epic on adopts the operator's own Epic mode chat", async () => {
-    const { projectId } = await orchestratedProject();
+    const { projectId } = await projectWithDev();
     const { epicId, sessionId } = await scopedEpic(projectId, 'Own planning chat');
 
     await request
@@ -476,7 +452,7 @@ describe('starting the epic manager', () => {
   });
 
   it("starting an epic or phase never adopts another member's Epic mode chat", async () => {
-    const { projectId, agentId } = await orchestratedProject();
+    const { projectId, agentId } = await projectWithDev();
     const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Shared epic');
     getDb()
       .prepare('UPDATE sessions SET owner_user_id = ? WHERE id = ?')
@@ -509,7 +485,7 @@ describe('starting the epic manager', () => {
   });
 
   it('turning an epic on creates one manager and reuses it on the next start', async () => {
-    const { projectId, agentId } = await orchestratedProject();
+    const { projectId, agentId } = await projectWithDev();
     const epicId = await createEpic(projectId, 'Enable Epic');
     const put = (autonomous: number) =>
       request
@@ -528,7 +504,7 @@ describe('starting the epic manager', () => {
   });
 
   it('running a phase creates one manager and reuses it on the next run', async () => {
-    const { projectId, agentId } = await orchestratedProject();
+    const { projectId, agentId } = await projectWithDev();
     const epicId = await createEpic(projectId, 'Phase Epic');
     const phaseRes = await request
       .post(`/api/projects/${projectId}/board/phases`)
@@ -550,8 +526,8 @@ describe('starting the epic manager', () => {
   });
 
   it('refuses to turn on an epic from another project through this project URL', async () => {
-    const own = await orchestratedProject();
-    const foreign = await orchestratedProject();
+    const own = await projectWithDev();
+    const foreign = await projectWithDev();
     const foreignEpic = await createEpic(foreign.projectId, 'Foreign Epic');
     const sessionsBefore = (
       getDb().prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }

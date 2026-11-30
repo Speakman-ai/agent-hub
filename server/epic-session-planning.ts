@@ -11,7 +11,6 @@ import { answerStartsEpic, canRunEpicFromSession } from '../shared/utils/epicPla
 import { getDb } from './db.js';
 import { getEpicManager } from './epic-manager.js';
 import { pauseEpicDispatch } from './epic-session-close.js';
-import { orchestratedEpicsEnabled } from './project-orchestrated-epics.js';
 import { enrichSessionForClient, type SessionWireRow } from './session-checkpoint-rewind.js';
 import { getOrCreateBoard } from './routes/board.js';
 import {
@@ -81,13 +80,6 @@ export async function setEpicSessionPlanning(
   if (!session || session.deleted_at) return fail(404, 'Session not found');
   if (deps.agentProjectId(session.agent_id) !== projectId) {
     return fail(400, 'Session is not on this project');
-  }
-  if (!orchestratedEpicsEnabled(project)) {
-    return fail(
-      409,
-      'Epic mode can only run an epic on a project with orchestrated epics turned on',
-      'orchestrated_epics_off',
-    );
   }
   if (session.linked_spec_item_id || session.spike_card_id) {
     return fail(400, 'A spike session cannot start the epic');
@@ -216,7 +208,6 @@ export async function startEpicFromAnswer(
     return null;
   }
   if (!sessionEpicPlanningOn(session)) return null;
-  if (!orchestratedEpicsEnabled(deps.findProject(projectId))) return null;
   if (!answerStartsEpic(content)) return null;
   if (!ownerUserId)
     return { started: false, error: 'The session has no owner to start the epic as.' };

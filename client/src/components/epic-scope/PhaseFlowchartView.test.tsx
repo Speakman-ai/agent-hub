@@ -203,30 +203,15 @@ describe('PhaseFlowchartView model selector', () => {
   });
 });
 
-describe('PhaseFlowchartView Run phase copy follows the project setting', () => {
+describe('PhaseFlowchartView Run phase copy', () => {
   const armed = { p1: { autonomous: 1 }, p2: {} };
 
-  it('describes per-ticket dispatch when orchestrated epics are off', () => {
+  it("describes the epic's manager thread", () => {
     render(
       <PhaseFlowchartView phases={phases} tickets={[]} columns={columns} phaseForms={armed} />,
     );
     const col = screen.getByTestId('phase-column-p1');
-    expect(col.textContent).toContain('Run phase dispatches implementation tickets');
-    expect(col.textContent).not.toContain('manager thread');
-  });
-
-  it("describes the epic's manager thread when orchestrated epics are on", () => {
-    render(
-      <PhaseFlowchartView
-        phases={phases}
-        tickets={[]}
-        columns={columns}
-        phaseForms={armed}
-        orchestratedEpics
-      />,
-    );
-    expect(screen.getByTestId('phase-column-p1').textContent).toContain(
-      "Run phase starts the epic's manager thread",
-    );
+    expect(col.textContent).toContain("Run phase starts the epic's manager thread");
+    expect(col.textContent).not.toContain('Run phase dispatches implementation tickets');
   });
 });

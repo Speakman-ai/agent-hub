@@ -29,7 +29,6 @@ import {
 import { pickAgentForCard, pickLead, pickMainDevAgent } from './routing.js';
 import { agentAcceptsAutonomousTickets } from './agent-autonomy.js';
 import { hasHoldLabel } from './epic-manager-events.js';
-import { orchestratedEpicsEnabled } from './project-orchestrated-epics.js';
 import { canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
 import type {
   Stmts,
@@ -607,21 +606,10 @@ export function attachEpicManager(manager: EpicManagerPort | null): void {
   getDeps().epicManager = manager ?? undefined;
 }
 
-/**
- * The epic manager, when the epic's project runs orchestrated epics. Every
- * manager hook in this module goes through here, so a project with the
- * setting off dispatches per card and never touches the manager's tables.
- */
 function epicManagerForEpic(
   epic: Pick<KanbanEpicRow, 'board_id'> | null | undefined,
 ): EpicManagerPort | undefined {
-  const d = getDeps();
-  if (!d.epicManager || !epic) return undefined;
-  const board = d.stmts.getKanbanBoardById?.get(epic.board_id) as
-    | { project_id?: string }
-    | undefined;
-  const project = board?.project_id ? d.findProject(board.project_id) : undefined;
-  return orchestratedEpicsEnabled(project) ? d.epicManager : undefined;
+  return epic ? getDeps().epicManager : undefined;
 }
 
 function epicManagerForEpicId(epicId: string): EpicManagerPort | undefined {
@@ -1011,10 +999,8 @@ async function runAutonomousLoopInner(
   const d = getDeps();
   const project = d.findProject(projectId);
   if (!project) return;
-  // The branch point between the two dispatch models: with the project's
-  // orchestrated epics on, ready cards go to the epic's manager thread;
-  // otherwise this tick starts a worker for each ready card itself.
-  const epicManager = orchestratedEpicsEnabled(project) ? d.epicManager : undefined;
+  // Ready cards go to the epic's manager thread, which starts the workers.
+  const epicManager = d.epicManager;
 
   const boardData = getOrCreateBoard(d.stmts, projectId);
   if (!boardData?.board) return;
@@ -1138,7 +1124,7 @@ async function runAutonomousLoopInner(
 
   // The server never creates an epic's manager. Without a live one there is
   // nobody to hand ready cards to, so the tick stops here.
-  if (epicManager && !epicHasManager(epicManager, epic, scopeLabel)) return;
+  if (!epicManager || !epicHasManager(epicManager, epic, scopeLabel)) return;
 
   const rawEligible = (
     phase
@@ -1366,28 +1352,6 @@ async function runAutonomousLoopInner(
     slotsByAgentId.set(agentId, (slotsByAgentId.get(agentId) ?? (delta < 0 ? 1 : 0)) + delta);
   };
 
-  if (!epicManager) {
-    await dispatchReadyCardsDirectly({
-      projectId,
-      project,
-      boardId: boardData.board.id,
-      epic,
-      phase: phase ?? null,
-      todoColId: findColumnByName(cols, 'To Do')?.id,
-      eligible,
-      slotsAvailable,
-      pickAgent: (card) =>
-        pickAgentForCard({
-          card,
-          assignableAgents: routingPool,
-          lead: lead ?? null,
-          ctx: { slotsByAgentId },
-        }) ?? null,
-      takeAgentSlot,
-    });
-    return;
-  }
-
   // Cards already offered to the manager hold a slot until the manager's
   // forward claims them (or the offer lapses), so the next tick does not
   // offer more work than the cap allows.
@@ -1464,119 +1428,6 @@ async function runAutonomousLoopInner(
   console.log(
     `[Autonomous] Offered ${ready.length} ready card(s) for ${scopeLabel} to the epic manager`,
   );
-}
-
-/**
- * Per-card dispatch, for projects without orchestrated epics: start a worker
- * for each ready card in priority order until the scope's free slots run out.
- * A card with no resolvable owner is skipped before it takes a slot, so it
- * cannot starve later cards under a small cap.
- */
-async function dispatchReadyCardsDirectly(args: {
-  projectId: string;
-  project: Project;
-  boardId: string;
-  epic: KanbanEpicRow;
-  /** The phase this tick dispatches, when it dispatches one. */
-  phase: KanbanPhaseRow | null;
-  todoColId: string | undefined;
-  eligible: KanbanCardRow[];
-  slotsAvailable: number;
-  pickAgent: (card: KanbanCardRow) => Agent | null;
-  takeAgentSlot: (agentId: string, delta: number) => void;
-}): Promise<void> {
-  const d = getDeps();
-  const { projectId, eligible, slotsAvailable } = args;
-  let assigned = 0;
-  for (const queued of eligible) {
-    if (assigned >= slotsAvailable) break;
-    // Each worker's first turn is awaited, so the board and the project can
-    // change between starts. Re-read before every claim.
-    if (orchestratedEpicsEnabled(d.findProject(projectId))) {
-      console.log(
-        `[Autonomous] Orchestrated epics turned on for "${projectId}"; the epic manager takes the remaining cards`,
-      );
-      break;
-    }
-    const epic =
-      (d.stmts.getKanbanEpic.get(args.epic.id) as KanbanEpicRow | undefined) ?? args.epic;
-    const card = d.stmts.getKanbanCard.get(queued.id) as KanbanCardRow | undefined;
-    const refusal = queuedCardStartRefusal(card, epic, args.todoColId, queued.phase_id ?? null);
-    if (!card || refusal) {
-      console.log(`[Autonomous] Skipping "${queued.title}" — ${refusal?.error ?? 'card is gone'}`);
-      continue;
-    }
-    const phase = args.phase
-      ? ((d.stmts.getKanbanPhase?.get(args.phase.id) as KanbanPhaseRow | undefined) ?? args.phase)
-      : null;
-    const dispatchEpic = scopedDispatchEpic(epic, phase);
-    const ownerUserId = resolveAutonomousOwnerUserId(card, dispatchEpic);
-    if (!ownerUserId) {
-      console.log(
-        `[Autonomous] Skipping "${card.title}" — no authenticated owner for credential resolution (run phase while logged in)`,
-      );
-      try {
-        d.stmts.createKanbanCardComment.run(
-          uuidv4(),
-          card.id,
-          'system',
-          `⚠️ **Autonomous dispatch skipped — no session owner**\n\nRun phase while logged in so your account credentials are used, or assign the spike manually from the card.`,
-        );
-        d.broadcast({ type: 'kanban_update', projectId });
-      } catch (_) {
-        /* best-effort */
-      }
-      continue;
-    }
-    const agent = args.pickAgent(card);
-    if (!agent) break;
-    args.takeAgentSlot(agent.id, -1);
-    const started = startWorkerForCard({
-      projectId,
-      project: args.project,
-      boardId: args.boardId,
-      cardId: card.id,
-      card,
-      epic,
-      agentId: agent.id,
-      ownerUserId,
-      queuedPhaseId: queued.phase_id ?? null,
-    });
-    if (started.status === 'refused') {
-      if (started.code === 'cap') break;
-      // A concurrent loop or a manual move took the card: hand the slot back
-      // and try the next card rather than starting a duplicate session.
-      args.takeAgentSlot(agent.id, 1);
-      console.log(`[Autonomous] Skipping "${card.title}" — ${started.error}`);
-      continue;
-    }
-    assigned++;
-    await started.turn;
-  }
-  if (assigned > 0) {
-    console.log(`[Autonomous] Dispatched ${assigned} card(s) for epic "${args.epic.name}"`);
-  }
-}
-
-/**
- * Readiness for a card the per-card tick queued, judged on its current row.
- * The same rules a manager's forward gets (`cardStartRefusal`: epic, To Do and
- * unassigned, phase order, blockers, open spec decisions), plus the queued
- * phase: a card moved to another phase would otherwise start under this
- * scope's cap, model and Auto Merge settings.
- */
-function queuedCardStartRefusal(
-  card: KanbanCardRow | undefined,
-  epic: KanbanEpicRow,
-  todoColId: string | undefined,
-  queuedPhaseId: string | null,
-): { code: SpawnEpicWorkerRefusal; error: string } | null {
-  const refusal = cardStartRefusal(card, epic, todoColId);
-  if (refusal) return refusal;
-  if ((card?.phase_id ?? null) !== queuedPhaseId) {
-    return { code: 'ineligible', error: `"${card?.title}" moved to another phase` };
-  }
-  return null;
 }
 
 /** The epic row carrying the phase's run settings when a phase is dispatched. */
@@ -1705,11 +1556,6 @@ function startWorkerForCard(
     boardId: string;
     card: KanbanCardRow;
     epic: KanbanEpicRow;
-    /**
-     * Per-card dispatch: the phase the tick queued the card under. The claim
-     * also refuses the card once it has moved to another phase.
-     */
-    queuedPhaseId?: string | null;
   },
 ): SpawnEpicWorkerResult {
   const d = getDeps();
@@ -1759,10 +1605,7 @@ function startWorkerForCard(
   let claimedRow: KanbanCardRow | undefined;
   const claimSlot = db.transaction((cardId: string): 'claimed' | 'cap' | 'refused' => {
     const fresh = d.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
-    refusal =
-      args.queuedPhaseId === undefined
-        ? cardStartRefusal(fresh, epic, todoColId)
-        : queuedCardStartRefusal(fresh, epic, todoColId, args.queuedPhaseId);
+    refusal = cardStartRefusal(fresh, epic, todoColId);
     if (refusal) return 'refused';
     claimedRow = fresh;
     const scopeCardsNow = (
@@ -1998,7 +1841,7 @@ async function startEpicWorkerTurn(args: {
   spikeAssign: boolean;
   linkedSpecItem: ReturnType<typeof getSpecItemForSpikeCard>;
   managerPrompt: string | null;
-  /** Started from the epic manager's forward card, not by the per-card tick. */
+  /** Started from the epic manager's forward card. */
   fromManager: boolean;
   rollbackCard: (err: unknown) => void;
 }): Promise<void> {
@@ -2132,34 +1975,6 @@ function pauseEpicManagerIfIdle(epicId: string): void {
   const phases = (d.stmts.getKanbanPhasesByEpic?.all(epicId) as KanbanPhaseRow[] | undefined) ?? [];
   if (phases.some((p) => p.autonomous_running)) return;
   d.epicManager.pause(epicId);
-}
-
-/**
- * The project's orchestrated-epics setting flipped. Turning it off pauses
- * every epic manager on the board (offers lapse, queued wakes and pending
- * Auto starts are dropped); either way the next tick runs now, so a running
- * epic carries on under the other dispatch model without a restart.
- */
-export function noteOrchestratedEpicsChanged(projectId: string): void {
-  const d = getDeps();
-  const project = d.findProject(projectId);
-  const board = d.stmts.getKanbanBoard.get(projectId) as { id: string } | undefined;
-  if (!board) return;
-  if (d.epicManager && !orchestratedEpicsEnabled(project)) {
-    for (const epic of d.stmts.getKanbanEpics.all(board.id) as KanbanEpicRow[]) {
-      try {
-        d.epicManager.pause(epic.id);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`[Autonomous] Could not pause the manager for epic ${epic.id}:`, msg);
-      }
-    }
-  }
-  if (!autonomousProjects.has(projectId)) return;
-  runAutonomousLoop(projectId).catch((err: unknown) => {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error(`[Autonomous] Dispatch error for "${projectId}":`, msg);
-  });
 }
 
 export function tryAutonomousDispatch(): void {
@@ -2300,8 +2115,8 @@ export async function runAutonomousLoopForPhase(projectId: string, phaseId: stri
  * Create the epic's Orchestrate manager when a person turns the epic or a
  * phase on and none is linked yet. Boot restore does not call this: a
  * restart must not open a new chat for an epic that was already running.
- * Returns the manager session id, or null when the project is not
- * orchestrated or it has no Dev agent to host the chat.
+ * Returns the manager session id, or null when the project has no Dev agent
+ * to host the chat.
  */
 export function ensureOrchestratedEpicManager(
   projectId: string,
@@ -2312,7 +2127,7 @@ export function ensureOrchestratedEpicManager(
   const d = getDeps();
   if (!d.epicManager || !ownerUserId) return null;
   const project = d.findProject(projectId);
-  if (!project || !orchestratedEpicsEnabled(project)) return null;
+  if (!project) return null;
   const epic = d.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
   if (!epic) return null;
   // The epic must sit on this project's board: the session is created on this
@@ -2510,6 +2325,69 @@ export function stopAutonomousPhase(projectId: string, phaseId: string): KanbanP
 
 // Startup Restoration
 
+/**
+ * Pause every running epic that has no live manager. Epics turned on before
+ * the manager thread was the only dispatch model have none, and the server
+ * never creates one, so left running they would sit idle with no sign why.
+ * Pausing shows them as stopped; Run phase (or turning the epic on) creates
+ * the manager and resumes. A note on the epic's first open card says so.
+ */
+function pauseManagerlessRunningEpics(projectId: string, boardId: string): string[] {
+  const d = getDeps();
+  const manager = d.epicManager;
+  if (!manager) return [];
+  const running = new Map<string, KanbanEpicRow>();
+  for (const epic of listAutonomousEpics(d.stmts, boardId)) running.set(epic.id, epic);
+  const runningPhases = (d.stmts.getAutonomousPhases?.all(boardId) as KanbanPhaseRow[]) ?? [];
+  for (const phase of runningPhases) {
+    if (running.has(phase.epic_id)) continue;
+    const epic = d.stmts.getKanbanEpic.get(phase.epic_id) as KanbanEpicRow | undefined;
+    if (epic) running.set(epic.id, epic);
+  }
+  const paused: string[] = [];
+  for (const epic of running.values()) {
+    if (manager.hasLiveManager(epic.id)) continue;
+    if (epic.autonomous) {
+      d.stmts.updateKanbanEpic.run(
+        epic.name,
+        epic.description,
+        epic.color,
+        0,
+        epic.autonomous_interval,
+        epic.autonomous_max_concurrent,
+        epic.autonomous_model ?? null,
+        epic.orchestration_budgets_json ?? null,
+        epic.pr_base_branch ?? null,
+        epic.labels ?? null,
+        epic.id,
+      );
+    }
+    for (const phase of runningPhases) {
+      if (phase.epic_id === epic.id) d.stmts.setPhaseAutonomousRunning.run(0, phase.id);
+    }
+    paused.push(epic.id);
+    console.log(`[Autonomous] Paused epic "${epic.name}": it was running without a manager thread`);
+    try {
+      const cols = d.stmts.getKanbanColumns.all(boardId) as KanbanColumnRow[];
+      const colName = Object.fromEntries(cols.map((c) => [c.id, c.name]));
+      const cards = d.stmts.getKanbanCardsByEpic.all(epic.id) as KanbanCardRow[];
+      const open = cards.find((c) => !isCardSettled(colName[c.column_id]));
+      if (open) {
+        d.stmts.createKanbanCardComment.run(
+          uuidv4(),
+          open.id,
+          'system',
+          `⏸️ **Epic "${epic.name}" paused**\n\nEpics now run through a manager thread, and this one was running without one. Press **Run phase** (or turn the epic on) to start its manager and resume. Workers already running keep going.`,
+        );
+      }
+    } catch (_) {
+      /* best-effort: the pause itself already happened */
+    }
+  }
+  if (paused.length > 0) d.broadcast({ type: 'kanban_update', projectId });
+  return paused;
+}
+
 export function restoreAutonomousCrons(): void {
   const d = getDeps();
   const projects = d.getProjects();
@@ -2517,6 +2395,7 @@ export function restoreAutonomousCrons(): void {
     try {
       const boardData = getOrCreateBoard(d.stmts, project.id);
       if (!boardData?.board) continue;
+      pauseManagerlessRunningEpics(project.id, boardData.board.id);
       // Restore a cron for EVERY autonomous epic on the board, not just the first.
       const epics = listAutonomousEpics(d.stmts, boardData.board.id);
       for (const epic of epics) {

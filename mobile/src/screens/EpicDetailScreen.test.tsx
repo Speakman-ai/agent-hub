@@ -363,7 +363,7 @@ describe('EpicDetailScreen — PhaseCard', () => {
 
 describe('EpicDetailScreen — PhaseCard manager hint', () => {
   const phase = { id: 'p1', name: 'Foundation', autonomous: 1 };
-  const card = (orchestratedEpics: boolean) =>
+  const card = () =>
     renderToStaticMarkup(
       <PhaseCard
         phase={phase}
@@ -381,12 +381,10 @@ describe('EpicDetailScreen — PhaseCard manager hint', () => {
         onStop={noop}
         onAddTicket={noop}
         onOpenCard={noop}
-        orchestratedEpics={orchestratedEpics}
       />,
     );
 
-  it('mentions the manager thread only when the project runs orchestrated epics', () => {
-    expect(card(true)).toContain('manager thread');
-    expect(card(false)).not.toContain('manager thread');
+  it('tells the person Run phase starts the manager thread', () => {
+    expect(card()).toContain('manager thread');
   });
 });

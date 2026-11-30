@@ -29,11 +29,6 @@ export function buildScopingModePreamble(args: {
   projectId?: string;
   /** Spike session with a worktree: code may be written and run, never shipped. */
   spikeCodeAllowed?: boolean;
-  /**
-   * The project runs orchestrated epics, so this session can manage the epic
-   * once planning is off. Elsewhere there is no manager to hand over to.
-   */
-  canStartEpic?: boolean;
 }): string {
   const {
     projectName,
@@ -43,7 +38,6 @@ export function buildScopingModePreamble(args: {
     linkedSpecItem,
     projectId,
     spikeCodeAllowed = false,
-    canStartEpic = false,
   } = args;
   const epicLine = linkedEpic
     ? `You are scoping epic **${linkedEpic.name}** (\`${linkedEpic.id}\`). Tickets you create from this session join it automatically.`
@@ -163,7 +157,7 @@ export function buildScopingModePreamble(args: {
     '',
   );
 
-  if (canStartEpic && !spikeCodeAllowed && !linkedSpecItem) {
+  if (!spikeCodeAllowed && !linkedSpecItem) {
     lines.push(
       '### When scoping is done',
       '',

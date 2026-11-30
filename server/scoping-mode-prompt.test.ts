@@ -32,7 +32,6 @@ describe('buildScopingModePreamble', () => {
     const out = buildScopingModePreamble({
       ...base,
       linkedEpic: { id: 'epic-1', name: 'Connections' } as import('./types.js').KanbanEpicRow,
-      canStartEpic: true,
     });
     expect(out).toContain('## Epic mode');
     expect(out).toContain('Planning is on');
@@ -43,10 +42,11 @@ describe('buildScopingModePreamble', () => {
     expect(out).toContain('do not open another session');
   });
 
-  it('does not offer to start the epic when the project cannot run it', () => {
+  it('does not offer to start the epic from a spike session', () => {
     const out = buildScopingModePreamble({
       ...base,
       linkedEpic: { id: 'epic-1', name: 'Connections' } as import('./types.js').KanbanEpicRow,
+      spikeCodeAllowed: true,
     });
     expect(out).not.toContain('"askId": "start-epic"');
     expect(out).not.toContain('### When scoping is done');

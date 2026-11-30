@@ -38,7 +38,6 @@ export default function SessionScopingModePane({
   sessionId,
   session = null,
   projectId,
-  orchestratedEpics = false,
   linkedEpicId,
   agent,
   sessionEngine,
@@ -410,7 +409,6 @@ export default function SessionScopingModePane({
         <EpicPlanningToggle
           session={session}
           projectId={projectId}
-          orchestratedEpics={orchestratedEpics}
           onSession={() => setPlanningError(null)}
           onError={setPlanningError}
         />
@@ -468,7 +466,6 @@ export default function SessionScopingModePane({
             onPhaseFormChange={handlePhaseFormChange}
             onSavePhase={handleSavePhase}
             autoSavePhaseSettings
-            orchestratedEpics={orchestratedEpics}
             phaseSavingId={phaseSavingId}
             onAddTicket={handleAddTicket}
             addingTicketPhaseId={addingTicketPhaseId}
