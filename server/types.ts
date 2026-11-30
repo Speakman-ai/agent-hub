@@ -2498,6 +2498,7 @@ export interface Stmts {
   releaseSessionDispatchKey: Stmt;
   pruneSessionDispatchKeys: Stmt;
   getSpawnedSessions: Stmt;
+  hasRunningSpawnedWorker?: Stmt;
   getArchivedSpawnedSessions: Stmt;
   clearSessionForkSource: Stmt;
   updateSessionAutopilotConfig: Stmt;

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import EpicScopeHeader from './EpicScopeHeader';
+import { ActiveTaskSessionsProvider } from '../ActiveTaskSessionsContext';
 
 const epic = { id: 'e1', name: 'Checkout', manager_session_id: 's1', manager_agent_id: 'lead' };
 
@@ -63,5 +64,37 @@ describe('EpicScopeHeader Planning pause', () => {
       expect(screen.queryByTestId('epic-pause-planning')).toBeNull();
       unmount();
     }
+  });
+});
+
+describe('EpicScopeHeader working spinner', () => {
+  const tickets = [{ id: 'c1', epic_id: 'e1', session_id: 'w1' }];
+
+  it('spins while a ticket session in the epic is running', () => {
+    render(
+      <ActiveTaskSessionsProvider value={{ w1: { messageId: 'm' } }}>
+        <EpicScopeHeader
+          epic={{ id: 'e1', name: 'Checkout' }}
+          phases={[]}
+          tickets={tickets}
+          columns={[]}
+        />
+      </ActiveTaskSessionsProvider>,
+    );
+    expect(screen.getByTestId('epic-working-e1')).toBeTruthy();
+  });
+
+  it('shows nothing when no session in the epic is running', () => {
+    render(
+      <ActiveTaskSessionsProvider value={{ other: {} }}>
+        <EpicScopeHeader
+          epic={{ id: 'e1', name: 'Checkout' }}
+          phases={[]}
+          tickets={tickets}
+          columns={[]}
+        />
+      </ActiveTaskSessionsProvider>,
+    );
+    expect(screen.queryByTestId('epic-working-e1')).toBeNull();
   });
 });

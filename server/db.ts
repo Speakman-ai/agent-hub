@@ -5956,6 +5956,24 @@ function initDb(dataDir: string): void {
                AND c.session_id IS NOT NULL
           )`,
     ),
+    // Any live worker under this session, following spawned_from links down
+    // (a worker can itself be an Orchestrate chat). The CTE carries only the
+    // id and uses UNION, so a revisited id adds no row and a corrupt cycle
+    // terminates without a depth cap.
+    hasRunningSpawnedWorker: db.prepare(
+      `WITH RECURSIVE tree(id) AS (
+         SELECT id FROM sessions
+          WHERE spawned_from_session_id = ? AND deleted_at IS NULL
+         UNION
+         SELECT s.id FROM sessions s
+           JOIN tree t ON s.spawned_from_session_id = t.id
+          WHERE s.deleted_at IS NULL
+       )
+       SELECT 1 AS running FROM tree
+         JOIN active_tasks a ON a.session_id = tree.id
+        WHERE a.status = 'running'
+        LIMIT 1`,
+    ),
     getSpawnedSessions: db.prepare(
       `SELECT * FROM sessions
        WHERE spawned_from_session_id = ?

@@ -151,6 +151,7 @@ describe('recomputeSessionState', () => {
         state: 'merged',
         has_active_poller: false,
         poller_next_run_at: null,
+        has_running_workers: false,
       },
     ]);
   });
@@ -220,6 +221,7 @@ describe('recomputeSessionState with a session poller', () => {
         agentId: 'agent-1',
         state: 'polling',
         has_active_poller: true,
+        has_running_workers: false,
         poller_next_run_at: '2026-11-27T14:30:00.000Z',
       },
     ]);

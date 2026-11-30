@@ -28,6 +28,11 @@ export interface SessionStateSignals {
   needsInput?: NeedsInputKind | null;
   finalizeStatus?: string | null;
   hasActiveTask?: boolean;
+  /**
+   * A worker this session started (`spawned_from_session_id`, at any depth) has
+   * a live turn. Orchestrate chats and epic managers read as working while it runs.
+   */
+  hasRunningWorkers?: boolean;
   /** A Hub-owned background shell is still running for the session. */
   hasRunningBackgroundShell?: boolean;
   /** The session has a running (not stopped, not past its end) session poller. */

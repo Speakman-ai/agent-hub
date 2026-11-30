@@ -141,6 +141,7 @@ describe('session-state DB integration', () => {
         state: 'waiting_for_user_input',
         has_active_poller: false,
         poller_next_run_at: null,
+        has_running_workers: false,
       },
     ]);
   });

@@ -78,7 +78,7 @@ export function resolveSessionState(signals: SessionStateSignals): SessionState 
   const pushStage = fromFinalize != null && PUSH_STAGE_STATES.includes(fromFinalize);
   const parked = fromFinalize != null && PARKED_STATES.includes(fromFinalize);
   if (fromFinalize && !pushStage && !parked) return fromFinalize;
-  if (signals?.hasActiveTask) return 'working';
+  if (signals?.hasActiveTask || signals?.hasRunningWorkers) return 'working';
   if (parked) return fromFinalize;
   // The turn ended but a background shell it started is still going; the
   // session wakes itself when it finishes, so the human is not the blocker.
@@ -387,6 +387,7 @@ export interface SessionStatePatch {
   state: string;
   has_active_poller?: boolean;
   poller_next_run_at?: string | null;
+  has_running_workers?: boolean;
 }
 
 /**
@@ -394,13 +395,21 @@ export interface SessionStatePatch {
  * when the event carries no state. Poller fields are copied only when present.
  */
 export function sessionStatePatch(
-  data: { state?: unknown; has_active_poller?: unknown; poller_next_run_at?: unknown } | null,
+  data: {
+    state?: unknown;
+    has_active_poller?: unknown;
+    poller_next_run_at?: unknown;
+    has_running_workers?: unknown;
+  } | null,
 ): SessionStatePatch | null {
   if (!data || typeof data.state !== 'string') return null;
   const patch: SessionStatePatch = { state: data.state };
   if (typeof data.has_active_poller === 'boolean') patch.has_active_poller = data.has_active_poller;
   if (typeof data.poller_next_run_at === 'string' || data.poller_next_run_at === null) {
     patch.poller_next_run_at = data.poller_next_run_at;
+  }
+  if (typeof data.has_running_workers === 'boolean') {
+    patch.has_running_workers = data.has_running_workers;
   }
   return patch;
 }

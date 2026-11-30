@@ -2998,6 +2998,9 @@ components:
           type: string
           nullable: true
           description: ISO time of the soonest next poller check, or null. Clients append it to the 'Poller running' label.
+        has_running_workers:
+          type: boolean
+          description: Whether a worker session started from this one (Orchestrate chat or epic manager, any depth) has a live turn. Resolves `state` to `working`; also carried on the `session_state` WebSocket push.
         agents:
           type: array
           items:
@@ -18114,6 +18117,8 @@ components:
         poller_next_run_at:
           type: string
           nullable: true
+        has_running_workers:
+          type: boolean
         last_turn_error:
           type: string
           nullable: true
@@ -18128,6 +18133,7 @@ components:
         - needs_input_at
         - has_active_poller
         - poller_next_run_at
+        - has_running_workers
         - last_turn_error
       description: A Hub session started from an Orchestrate parent.
     SpawnedArchivedSession:

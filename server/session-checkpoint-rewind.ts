@@ -70,6 +70,8 @@ export type SessionWireRow = SessionRow & {
   has_active_poller: boolean;
   /** Soonest next poller check (ISO), or null when none is scheduled. */
   poller_next_run_at: string | null;
+  /** A worker this session started has a live turn; resolves `state` to `working`. */
+  has_running_workers: boolean;
   /**
    * Whether this session can enter Design mode (`PUT /api/sessions/:id/mode`
    * with `design`). Computed from the SAME `sessionCanUseDesignMode` helper the
@@ -269,6 +271,7 @@ export function enrichSessionForClient(
     needs_input_at: signals ? needsInputAt : null,
     has_active_poller: poller?.hasActivePoller ?? false,
     poller_next_run_at: poller?.nextRunAt ?? null,
+    has_running_workers: signals?.hasRunningWorkers === true,
     can_design_mode: sessionCanUseDesignMode(row, resolvedProject),
     // Fail closed on an unknown project: VM mode is offered only when we can
     // positively confirm a non-workflow project. Workflow sessions (server-side

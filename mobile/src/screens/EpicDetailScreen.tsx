@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
 import { useApp } from '../context/AppContext';
+import { epicHasRunningSessions } from '@shared/utils/epicRunning';
 import { colors } from '../theme/colors';
 import { phaseFormToUpdateBody, autonomousModelOptions, epicStateLabel } from '../utils/epics';
 import {
@@ -66,6 +67,7 @@ export function EpicSummary({
   onOpenManager,
   onPausePlanning,
   pausingPlanning = false,
+  running = false,
 }: any) {
   if (!epic) return null;
   const colMap = columnNameById(columns);
@@ -83,6 +85,12 @@ export function EpicSummary({
         <Text style={styles.summaryName} numberOfLines={2}>
           {epic.name}
         </Text>
+        {running ? (
+          <View style={styles.workingBadge} testID="epic-working">
+            <ActivityIndicator size="small" color={colors.indigo400} />
+            <Text style={styles.workingBadgeText}>Working</Text>
+          </View>
+        ) : null}
         {auto.label ? (
           <View style={styles.autoBadge}>
             <Text style={styles.autoBadgeText}>{auto.label}</Text>
@@ -516,6 +524,7 @@ export default function EpicDetailScreen({ route, navigation }: any) {
     kanbanRefreshKey,
     kanbanRefreshProjectIds,
     acknowledgeKanbanRefresh,
+    activeTasks,
   } = useApp();
   // Read live so a settings change applies without reopening the epic.
   const orchestratedEpics =
@@ -818,6 +827,7 @@ export default function EpicDetailScreen({ route, navigation }: any) {
             epic={epic}
             phases={phases}
             tickets={tickets}
+            running={epicHasRunningSessions(epic, tickets, activeTasks)}
             columns={columns}
             specItems={specItems}
             pausingPlanning={pausingPlanning}
@@ -1047,6 +1057,16 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   autoBadgeText: { fontSize: 10, fontWeight: '700', color: colors.emerald400 },
+  workingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    backgroundColor: colors.indigo900_40,
+  },
+  workingBadgeText: { fontSize: 10, fontWeight: '700', color: colors.indigo400 },
   summaryDesc: { fontSize: 13, color: colors.gray400, marginTop: 6, lineHeight: 18 },
   statsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, marginTop: 12 },
   statCell: {},
