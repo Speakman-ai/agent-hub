@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  ListChecks,
   MessageSquare,
   Pencil,
   Play,
@@ -35,6 +36,8 @@ import { formatDateTime, parseDate } from '../utils/time';
 import Checkbox from './Checkbox';
 import { LinkChips, type LinkProps } from './QaLinkChips';
 import QaRunResults from './QaRunResults';
+import QaFeatureMapPicker from './QaFeatureMapPicker';
+import type { FeatureQaCaseDraft } from '@shared/utils/featureMap';
 
 type LatestVerdict = QaCaseWire['latestVerdict'];
 
@@ -476,38 +479,67 @@ const iconButton =
   'rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-200 disabled:opacity-30 disabled:hover:bg-transparent';
 
 function CaseTable({
+  projectId,
   cases,
   approved,
   lockReason,
   busy,
   onAdd,
+  onAddMany,
   onEdit,
   onDelete,
   onMove,
 }: {
+  projectId: string;
   cases: QaCaseWire[];
   approved: boolean;
   lockReason: string | null;
   busy: boolean;
   onAdd: (draft: CaseDraft) => Promise<boolean>;
+  /** Adds drafts in order; `added` counts those saved before any failure. */
+  onAddMany: (drafts: FeatureQaCaseDraft[]) => Promise<{ ok: boolean; added: number }>;
   onEdit: (c: QaCaseWire, edits: CaseFieldEdits) => Promise<CaseSaveResult>;
   onDelete: (c: QaCaseWire) => void;
   onMove: (index: number, delta: -1 | 1) => void;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [picking, setPicking] = useState(false);
   const editable = lockReason === null;
 
-  const addButton = editable && !adding && (
-    <button
-      type="button"
-      data-testid="qa-case-add"
-      onClick={() => setAdding(true)}
-      className="inline-flex w-fit items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
-    >
-      <Plus size={12} />
-      Add case
-    </button>
+  const addButton = editable && !adding && !picking && (
+    <div className="flex items-center gap-3">
+      <button
+        type="button"
+        data-testid="qa-case-add"
+        onClick={() => setAdding(true)}
+        className="inline-flex w-fit items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
+      >
+        <Plus size={12} />
+        Add case
+      </button>
+      <button
+        type="button"
+        data-testid="qa-case-add-from-feature-map"
+        onClick={() => setPicking(true)}
+        className="inline-flex w-fit items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
+      >
+        <ListChecks size={12} />
+        Add from feature map
+      </button>
+    </div>
+  );
+  const picker = editable && picking && (
+    <QaFeatureMapPicker
+      projectId={projectId}
+      busy={busy}
+      onConfirm={async (drafts) => {
+        const result = await onAddMany(drafts);
+        if (result.ok) setPicking(false);
+        return result.added;
+      }}
+      onCancel={() => setPicking(false)}
+    />
   );
   const addForm = adding && (
     <div className="rounded-lg border border-gray-800 p-3">
@@ -535,6 +567,7 @@ function CaseTable({
         </div>
         {addButton}
         {addForm}
+        {picker}
       </div>
     );
   }
@@ -661,6 +694,7 @@ function CaseTable({
       </div>
       {addButton}
       {addForm}
+      {picker}
     </div>
   );
 }
@@ -1411,6 +1445,7 @@ export default function QaPlanDetail({
               Cases <span className="text-gray-500">{detail.cases.length}</span>
             </h2>
             <CaseTable
+              projectId={projectId}
               cases={detail.cases}
               approved={plan.approved}
               lockReason={lockReason}
@@ -1422,6 +1457,19 @@ export default function QaPlanDetail({
                     )
                   : Promise.resolve(false)
               }
+              onAddMany={async (drafts) => {
+                if (drafts.length === 0 || !confirmApprovalLoss()) return { ok: false, added: 0 };
+                let added = 0;
+                const ok = await act(async () => {
+                  // Sequential so the cases land in the picker's order, and so a
+                  // failure leaves a known prefix saved that a retry must skip.
+                  for (const draft of drafts) {
+                    await api.addQaCase(projectId, planId, draft);
+                    added++;
+                  }
+                });
+                return { ok, added };
+              }}
               onEdit={async (c, edits) => {
                 const patch = planCaseSave(edits);
                 if (!patch) return 'saved';

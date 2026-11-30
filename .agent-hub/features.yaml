@@ -1,0 +1,408 @@
+# Feature map: what a user can do in Agent Hub, how they get there, and what
+# proves it works. Agents look entries up with the `features` ReAct action
+# ({"tool":"features","op":"lookup","query":"kanban board"}); QA plans can seed
+# cases from them. Keep entries accurate rather than exhaustive.
+#
+# Routes are what the preview tool navigates to. The web client routes on the
+# URL hash; `/projects/<id>/<view>` path links are rewritten to the hash form
+# for board, wiki, notes, pulls, deployments, support, replays and security.
+# Other views use the encoded hash (`/#/qa%3Aagent-hub`).
+#
+# Fields: id (stable, kebab-case), name, aliases, description, route,
+# steps (how a user reaches and uses it), proof (what they see when it works),
+# paths (repo globs the feature owns).
+version: 1
+features:
+  - id: chat-session
+    name: Chat session
+    aliases: [chat, session, new session, send message]
+    description: Talk to a project agent; the reply streams in live over the WebSocket.
+    route: /#/chat
+    steps:
+      - In the sidebar, under a project agent, click "+ New Session"
+      - Type a message in the composer and press Enter
+    proof:
+      - The message appears in the transcript right away
+      - The assistant reply streams in token by token without a page reload
+      - The session shows in the sidebar under the agent
+    paths:
+      - client/src/components/ChatMessage.tsx
+      - client/src/components/MessageInput.tsx
+      - server/chat.ts
+      - server/routes/sessions.ts
+      - server/websocket.ts
+      - server/stream-parser.ts
+
+  - id: finalize-code-changes
+    name: Finalize Code Changes
+    aliases: [finalize, ship, ci checks]
+    description: Rebase, in-hub review and ci.yaml checks for a session's committed work, then optional push and merge.
+    route: /#/chat
+    steps:
+      - Open a session whose worktree has a local commit
+      - Click "Finalize" in the session action bar
+    proof:
+      - The button changes to "Stop Finalize" while it runs
+      - The checks panel lists each phase and step with its status
+      - The button reads "Finalized" when every check passes
+    paths:
+      - client/src/components/finalize/**
+      - server/finalize/**
+      - server/routes/finalize*.ts
+
+  - id: kanban-board
+    name: Kanban board
+    aliases: [board, cards, kanban, tickets]
+    description: Per-project columns (To Do, In Progress, Review, Done) of work cards.
+    route: /projects/agent-hub/board
+    steps:
+      - In the sidebar open Planning, then Board
+      - Click "Add card", enter a title and save
+      - Drag the card to another column
+    proof:
+      - The new card appears in its column without a reload
+      - After the drag the card stays in the new column after a refresh
+    paths:
+      - client/src/components/KanbanBoard.tsx
+      - client/src/components/kanban/**
+      - server/routes/board.ts
+      - server/kanban-*.ts
+
+  - id: card-deep-link
+    name: Card deep link
+    aliases: [copy card link, open card by url]
+    description: A copied board link opens straight to one card.
+    route: /projects/agent-hub/board
+    steps:
+      - Open a card on the board and copy its link
+      - Paste the link (/projects/<id>/board?card=<cardId>) into a new tab
+    proof:
+      - The board loads with that card's detail modal open
+      - The address bar is rewritten to the hash form
+    paths:
+      - client/src/utils/navigation.ts
+
+  - id: epics
+    name: Epics
+    aliases: [features page, epic, autonomous epic]
+    description: Groups of cards with phases; an epic can run autonomously. Shown as "Features" in some UI copy.
+    route: /#/epics%3Aagent-hub
+    steps:
+      - In the sidebar open Planning, then Epics
+      - Click "Create epic", give it a title and save
+    proof:
+      - The epic shows in "All epics" and is found by "Search epics…"
+      - Opening it lists its phases and linked cards
+    paths:
+      - client/src/components/EpicView.tsx
+      - client/src/components/Epic*.tsx
+      - client/src/components/epic-scope/**
+      - server/epic-*.ts
+
+  - id: project-wiki
+    name: Project wiki
+    aliases: [wiki, docs, knowledge base]
+    description: Per-project pages with full-text search, written by people and agents.
+    route: /projects/agent-hub/wiki
+    steps:
+      - In the sidebar open AI, then Wiki
+      - Type a term into "Search pages..."
+    proof:
+      - The "Project Wiki" heading renders with the page list
+      - Search narrows the list to matching pages and opening one shows its markdown
+    paths:
+      - client/src/components/WikiBrowser.tsx
+      - client/src/components/WikiFiles.tsx
+      - server/wiki*.ts
+      - server/routes/wiki.ts
+
+  - id: qa-plans
+    name: QA plans
+    aliases: [qa, test plan, qa run]
+    description: Ordered test cases a human approves, the QA agent runs against a URL, and a human signs off.
+    route: /#/qa%3Aagent-hub
+    steps:
+      - In the sidebar open Planning, then QA
+      - Click "New QA plan" and describe what to test
+      - Open the plan, add cases (or "Add from feature map"), then approve and run it
+    proof:
+      - A new plan shows status "Not run"
+      - After a run each case has a verdict and a screenshot
+    paths:
+      - client/src/components/QaPage.tsx
+      - client/src/components/QaPlanDetail.tsx
+      - client/src/components/NewQaPlanDialog.tsx
+      - server/qa-*.ts
+      - server/routes/qa*.ts
+
+  - id: feature-map
+    name: Feature map
+    aliases: [features.yaml, feature list]
+    description: This file. Edited in project settings or committed in the repo.
+    route: /#/settings
+    steps:
+      - Open Settings at the bottom of the sidebar, then the project's settings
+      - Find the "Feature map" section, edit the YAML and click Save
+    proof:
+      - Parsed features list under the editor after saving
+      - A malformed file shows an error naming its line and key path, and nothing is written
+    paths:
+      - .agent-hub/features.yaml
+      - server/feature-map.ts
+      - server/routes/feature-map*.ts
+      - shared/utils/featureMap.ts
+      - client/src/components/FeatureMapSettingsSection.tsx
+      - client/src/components/QaFeatureMapPicker.tsx
+      - mobile/src/components/settings/FeatureMapSection.tsx
+      - mobile/src/components/FeatureMapPicker.tsx
+
+  - id: dev-preview
+    name: Dev preview
+    aliases: [preview, start preview, running app]
+    description: Boots the session worktree's app and shows it beside the chat.
+    route: /#/chat
+    steps:
+      - Open a session in a project with a dev server configured
+      - Click "Start preview"
+    proof:
+      - The button reads "Starting preview…" and then "Restart preview"
+      - The preview pane shows the running app
+    paths:
+      - client/src/components/SessionPreviewStartButton.tsx
+      - client/src/components/SessionPreviewPane.tsx
+      - client/src/components/DevServerSection.tsx
+      - server/preview/**
+      - server/routes/preview-instances.ts
+
+  - id: session-artifacts
+    name: Session artifacts
+    aliases: [artifacts, files, downloads]
+    description: Files an agent publishes from a session for the user to view or download.
+    route: /#/chat
+    steps:
+      - Open a session where the agent uploaded a file
+      - Open the "Session actions" menu and choose "Artifacts"
+    proof:
+      - The "Session artifacts" pane lists the file
+      - Opening it shows the viewer with a Download action and "Back to artifacts"
+    paths:
+      - client/src/components/SessionArtifactsPane.tsx
+      - client/src/components/SessionArtifactViewer.tsx
+      - server/routes/artifacts.ts
+      - server/artifacts/**
+
+  - id: session-terminal
+    name: Session terminal
+    aliases: [terminal, shell]
+    description: A shell in the session worktree that the human and agent share.
+    route: /#/chat
+    steps:
+      - Open a session, then "Session actions" and "Terminal"
+      - Type a command such as `ls` and press Enter
+    proof:
+      - The "Session terminal" pane shows a prompt
+      - Command output appears in the pane
+    paths:
+      - client/src/components/SessionTerminalPane.tsx
+      - server/terminal/**
+
+  - id: agent-browser
+    name: Agent browser
+    aliases: [browser pane, screencast]
+    description: Live view of the Chromium an agent drives; the human can click and type in it.
+    route: /#/chat
+    steps:
+      - Ask the agent in a session to open a web page
+      - Open "Session actions", then "Agent browser"
+    proof:
+      - The "Agent browser" pane streams the page the agent is on
+      - The badge shows web or preview for the surface being driven
+    paths:
+      - client/src/components/SessionBrowserPane.tsx
+      - server/browser*.ts
+
+  - id: session-pollers
+    name: Session pollers
+    aliases: [poller, recurring check, scheduled check]
+    description: A recurring check the agent proposes in chat and the user starts.
+    route: /#/chat
+    steps:
+      - Ask the agent to "check X every 30 minutes"
+      - On the "Set up a poller" card review Task and Interval, then click Start
+    proof:
+      - The card switches to "Every N … · next check …"
+      - A "Scheduled poller check-in" message arrives at the interval
+    paths:
+      - client/src/components/SessionPollerCard.tsx
+      - server/session-pollers/**
+      - server/routes/session-pollers.ts
+
+  - id: pull-requests
+    name: Pull requests
+    aliases: [pulls, prs, code review]
+    description: Pull requests on the repo hosted by Agent Hub, with diff, checks and merge.
+    route: /projects/agent-hub/pulls
+    steps:
+      - In the sidebar open Git, then Pulls
+      - Open a pull request from the list
+    proof:
+      - The list loads and "New pull request" is available
+      - A pull request shows "Files changed", "CI Checks" and a "Merge" action
+    paths:
+      - client/src/components/PullRequestsPage.tsx
+      - server/routes/pulls-native.ts
+      - server/native-pr/**
+
+  - id: deployments
+    name: Deployments
+    aliases: [deploy, releases, rollout]
+    description: Runs the environments declared in .agent-hub/deploy.yaml.
+    route: /projects/agent-hub/deployments
+    steps:
+      - In the sidebar open Git, then Deployments
+      - Choose an environment and a version from "Select a released version" and start a deploy
+    proof:
+      - The "Deployments" heading renders with the environment list
+      - A started deploy streams its step output in "Live Stream"
+    paths:
+      - client/src/components/DeploymentsPage.tsx
+      - server/routes/deployments.ts
+      - server/deploy/**
+
+  - id: project-agents
+    name: Project agents
+    aliases: [agents, agent config]
+    description: The agents in a project and their engine, model and prompt.
+    route: /#/project-agents%3Aagent-hub
+    steps:
+      - In the sidebar open AI, then Agents
+      - Open an agent and change its model, then save
+    proof:
+      - The agent list renders with each agent's role
+      - The saved model is still selected after a reload
+    paths:
+      - client/src/components/ProjectMenuPage.tsx
+      - server/routes/agents.ts
+
+  - id: background-agents
+    name: Background agents
+    aliases: [scheduled agents, custom agents]
+    description: Project agents that run on a schedule, such as wiki backfill.
+    route: /#/project-background-agents%3Aagent-hub
+    steps:
+      - In the sidebar open AI, then Background Agents
+      - Set a Frequency and "Cards per run" for an agent and enable it
+    proof:
+      - The "Background Agents" and "Custom agents" sections render
+      - The schedule change persists after a reload
+    paths:
+      - client/src/components/BackgroundAgentsSection.tsx
+      - server/routes/background-agents.ts
+      - server/background-agent-*.ts
+
+  - id: project-skills
+    name: Project skills
+    aliases: [skills, skill builder]
+    description: Skills available to a project's agents, and the guided skill builder.
+    route: /#/skills%3Aagent-hub
+    steps:
+      - In the sidebar open AI, then Skills
+      - Click "Build a skill" to start the guided builder
+    proof:
+      - The project's skills list, or "No skills found for this project"
+      - Clicking "Build a skill" opens a builder session
+    paths:
+      - client/src/components/SkillsPage.tsx
+      - server/routes/skills.ts
+      - server/skill-*.ts
+
+  - id: project-settings
+    name: Project settings
+    aliases: [project configuration, project config]
+    description: Per-project configuration such as git hosting, automation defaults and the feature map.
+    route: /#/project-settings%3Aagent-hub
+    steps:
+      - In the sidebar open the project's Settings group, then Project Configuration
+    proof:
+      - The "Project settings" tab renders the project's fields
+      - A saved change persists after a reload
+    paths:
+      - client/src/components/ProjectMenuPage.tsx
+      - server/routes/projects.ts
+
+  - id: app-settings
+    name: App settings
+    aliases: [settings, account, api keys, global skills]
+    description: User and instance settings outside any one project.
+    route: /#/settings
+    steps:
+      - Click Settings at the bottom of the sidebar
+      - Switch between tabs such as General, Account and Global Skills
+    proof:
+      - The tabs render and each shows its form
+      - A saved change persists after a reload
+    paths:
+      - client/src/components/SettingsPage.tsx
+      - server/routes/config.ts
+
+  - id: logs
+    name: Logs
+    aliases: [app logs, log issues]
+    description: Live application logs and grouped issues for a project.
+    route: /#/logs%3Aagent-hub
+    steps:
+      - In the sidebar open Support, then Logs
+    proof:
+      - The "Logs" heading renders with live logs and an issues view
+    paths:
+      - client/src/components/logs/**
+      - server/logs/**
+      - server/routes/log-*.ts
+
+  - id: notes
+    name: Notes
+    aliases: [project notes]
+    description: Free-form notes per project.
+    route: /projects/agent-hub/notes
+    steps:
+      - In the sidebar open Planning, then Notes
+      - Create a note, type a title in "Note title..." and some text
+    proof:
+      - The note appears in the list and "Search notes..." finds it
+      - The text is still there after a reload
+    paths:
+      - client/src/components/NotesEditor.tsx
+      - server/notes.ts
+      - server/routes/notes.ts
+
+  - id: dashboard
+    name: Dashboard
+    aliases: [home, hub, org dashboard]
+    description: Org-wide view of open PRs and active sessions.
+    route: /#/hub/org
+    steps:
+      - Click "Server" in the sidebar
+    proof:
+      - The "Open PRs" and "Active sessions" panels render
+      - Clicking "Refresh dashboard" reloads them
+    paths:
+      - client/src/components/HubPage.tsx
+      - client/src/components/DashboardView.tsx
+      - server/routes/dashboard.ts
+
+  - id: sign-in
+    name: Sign in
+    aliases: [login, auth]
+    description: Email and password sign-in for multi-user deployments.
+    route: /
+    steps:
+      - Open the app while signed out
+      - Enter Email and Password and click "Sign in"
+    proof:
+      - The sign-in form replaces the app when there is no valid session
+      - After signing in the sidebar and projects load
+    paths:
+      - client/src/components/AuthGate.tsx
+      - client/src/components/LoginScreen.tsx
+      - server/auth.ts
+      - server/routes/auth.ts

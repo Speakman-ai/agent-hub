@@ -50,6 +50,7 @@ import type {
 } from '@shared/utils/reminders';
 import type { QuotaHeadroomResponse } from '@shared/utils/quotaHeadroom';
 import type { SessionContextUsage } from '@shared/utils/contextUsage';
+import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
 
 interface CreateDeployTriggerBody {
   event: DeployTriggerEvent;
@@ -2018,6 +2019,14 @@ export const api = {
       body: JSON.stringify(data),
     }),
   getProjectSecrets: (projectId: any) => fetchJSON(`/projects/${projectId}/secrets`),
+  getFeatureMap: (projectId: string) =>
+    fetchJSON<FeatureMapResponse>(`/projects/${encodeURIComponent(projectId)}/features`),
+  /** On invalid YAML, rejects with status 400 and `body` = `{ error: 'feature_map_invalid', message, line, path }`. */
+  putFeatureMap: (projectId: string, content: string) =>
+    fetchJSON<{ ok: true; project_id: string; features: FeatureEntry[] }>(
+      `/projects/${encodeURIComponent(projectId)}/features`,
+      { method: 'PUT', body: JSON.stringify({ content }) },
+    ),
   putProjectSecrets: (projectId: any, secrets: any) =>
     fetchJSON(`/projects/${projectId}/secrets`, {
       method: 'PUT',

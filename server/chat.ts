@@ -306,6 +306,7 @@ import {
 import { applySessionGitGuards } from './finalize/spawn-ship-guards.js';
 import { buildNoGuardrailsPreamble, sessionRunsWithoutGuardrails } from './no-guardrails.js';
 import { worktreeHasFinalizeCi } from './finalize/worktree-has-ci.js';
+import { FEATURES_REACT_OPS, runFeaturesReactStep } from './feature-map.js';
 import { hostedBarePathForProject } from './git-host/repo-store.js';
 import { applyAgentHubGitSpawnCredentials } from './git-host/spawn-credentials.js';
 import {
@@ -845,7 +846,8 @@ type ReActTool =
   | 'google'
   | 'design'
   | 'approval'
-  | 'computer';
+  | 'computer'
+  | 'features';
 
 interface ReActAction {
   tool: ReActTool;
@@ -1245,6 +1247,7 @@ Supported tools:
 - \`wiki\` — hybrid project wiki retrieval (field: \`query\`).
 - \`skill\` — load a registered Agent Hub skill (field: \`name\`).
 - \`web\` — live web search via DuckDuckGo (field: \`query\`). Keyless; no server configuration required.
+- \`features\` — this project's feature map (\`.agent-hub/features.yaml\`): \`{"tool":"features","op":"lookup","query":"kanban board"}\` returns one feature's route, user steps and proof it works (fuzzy by name, alias or id); \`{"op":"list"}\` returns names only. Look up the feature you are changing instead of guessing how a user reaches it, and update the file when you add or change one.
 - \`approval\` — ask the human before an irreversible action: \`{"tool":"approval","op":"request","action":"send","target":"https://mail.example.com","details":"Reply to Ana confirming the Friday booking"}\`. **Required before you send, submit, delete, purchase or publish anything** (fields: \`action\` verb, \`target\` URL or thing affected, optional \`details\`, optional \`domain\`). The turn pauses until the human answers Allow once, Always allow or Deny (24h, then denied); the observation tells you which. Never act on a denied, timed-out or cancelled request, and never answer an approval yourself through the API.
 - \`design\` — render HTML/CSS/JS (a chart, graph, mockup, diagram, or small self-contained app) inline: \`{"tool":"design","op":"render","html":"<the document — full page or a body fragment>","title":"optional"}\`. The host renders it in a headless browser and streams the image straight into the chat, and saves it as a viewable artifact. **You always have this ability on every engine and every session** — when a user says "show me a chart of this" / "mock up a page" / "draw a diagram", emit a \`design\` render (a chart library from a public CDN works). No design mode required.
 ${browserToolLines}${previewToolLines}${computerToolLines}${terminalToolLines}
@@ -1261,7 +1264,7 @@ The host executes actions, appends a compact observation + loaded context, and m
     // `terminal` is not — it ships unconditionally because its availability is a
     // *runtime* fact (has the human opened a shell), which the host reports as a
     // `no_terminal` / `runtime_unwired` observation rather than a rejection.
-    const toolNames = ['`wiki`', '`skill`', '`web`', '`design`', '`approval`'];
+    const toolNames = ['`wiki`', '`skill`', '`web`', '`features`', '`design`', '`approval`'];
     if (browserToolsOn) toolNames.push('`browser`');
     if (previewEnabledForPrompt) toolNames.push('`preview`');
     if (computerToolOn) toolNames.push('`computer`');
@@ -2184,6 +2187,25 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       });
       continue;
     }
+    if (a.tool === 'features') {
+      const op = typeof a.op === 'string' ? a.op.trim().toLowerCase() : 'lookup';
+      if (!FEATURES_REACT_OPS.has(op)) {
+        return { error: 'malformed', detail: 'features action requires op "lookup" or "list"' };
+      }
+      const query = [a.query, a.name, a.id].find((v) => typeof v === 'string' && v.trim());
+      if (op === 'lookup' && typeof query !== 'string') {
+        return {
+          error: 'malformed',
+          detail: 'features lookup requires a non-empty query (feature name or id)',
+        };
+      }
+      actions.push({
+        tool: 'features',
+        op,
+        query: typeof query === 'string' ? query.trim() : undefined,
+      });
+      continue;
+    }
     if (a.tool === 'computer') {
       const parsedComputer = parseComputerReactAction(a);
       if (!parsedComputer.ok) return { error: 'malformed', detail: parsedComputer.detail };
@@ -2220,7 +2242,7 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
     return {
       error: 'malformed',
       detail:
-        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", or "computer"',
+        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", or "features"',
     };
   }
   return { actions };
@@ -7236,6 +7258,24 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 }
                 hostExit = d.hostExit;
                 hostDetail = d.hostDetail || opName;
+                continue;
+              }
+              if (action.tool === 'features') {
+                const featuresProject = projectId ? findProject(projectId) : null;
+                const featuresRoot =
+                  session?.worktree_path?.trim() || featuresProject?.cwd?.trim() || null;
+                const f = await runFeaturesReactStep(featuresRoot, {
+                  op: action.op ?? 'lookup',
+                  query: action.query,
+                });
+                assistantContextToAppend = assistantContextToAppend
+                  ? `${assistantContextToAppend}\n\n${f.markdown.trim()}`
+                  : f.markdown.trim();
+                reactObservations.push(
+                  `- features(${action.op ?? 'lookup'}) host step finished (exit ${f.hostExit}).`,
+                );
+                hostExit = f.hostExit;
+                hostDetail = f.hostDetail;
                 continue;
               }
               if (action.tool === 'terminal') {

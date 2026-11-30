@@ -19,6 +19,7 @@ const mutations = {
   updateQaPlan: vi.fn(),
   getDeployEnvironments: vi.fn(),
   getProjectBranches: vi.fn(),
+  getFeatureMap: vi.fn(),
 };
 vi.mock('../utils/api', () => ({
   api: {
@@ -38,6 +39,7 @@ vi.mock('../utils/api', () => ({
     updateQaPlan: (...a: unknown[]) => mutations.updateQaPlan(...a),
     getDeployEnvironments: (...a: unknown[]) => mutations.getDeployEnvironments(...a),
     getProjectBranches: (...a: unknown[]) => mutations.getProjectBranches(...a),
+    getFeatureMap: (...a: unknown[]) => mutations.getFeatureMap(...a),
   },
 }));
 
@@ -733,6 +735,136 @@ describe('QaPlanDetail authoring', () => {
       }),
     );
     confirm.mockRestore();
+  });
+
+  it('seeds the selected feature map entries as cases', async () => {
+    const feature = (id: string, name: string, route: string | null) => ({
+      id,
+      name,
+      aliases: [],
+      description: null,
+      route,
+      steps: [`Use ${name}`],
+      proof: [`${name} works`],
+      paths: [],
+    });
+    mutations.getFeatureMap.mockResolvedValue({
+      project_id: 'proj',
+      path: '.agent-hub/features.yaml',
+      exists: true,
+      content: '',
+      features: [
+        feature('board', 'Kanban board', '/board'),
+        feature('wiki', 'Wiki', null),
+        feature('qa', 'QA plans', '/qa'),
+      ],
+      error: null,
+    });
+    renderDetail(detail({ approved: false, cases: [] }));
+    fireEvent.click(await screen.findByTestId('qa-case-add-from-feature-map'));
+    const boardOption = await screen.findByTestId('qa-feature-map-option-board');
+    expect(boardOption).toHaveTextContent('/board');
+    expect(mutations.getFeatureMap).toHaveBeenCalledWith('proj');
+    expect(screen.getByTestId('qa-feature-map-confirm')).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Kanban board' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Wiki' }));
+    fireEvent.click(screen.getByTestId('qa-feature-map-confirm'));
+
+    await waitFor(() => expect(mutations.addQaCase).toHaveBeenCalledTimes(2));
+    expect(mutations.addQaCase).toHaveBeenNthCalledWith(1, 'proj', 'p1', {
+      title: 'Kanban board',
+      steps: '1. Open /board\n2. Use Kanban board',
+      expected: '- Kanban board works',
+    });
+    expect(mutations.addQaCase).toHaveBeenNthCalledWith(2, 'proj', 'p1', {
+      title: 'Wiki',
+      steps: '1. Use Wiki',
+      expected: '- Wiki works',
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId('qa-feature-map-picker')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('retries only the features not yet saved after a partial failure', async () => {
+    const feature = (id: string, name: string) => ({
+      id,
+      name,
+      aliases: [],
+      description: null,
+      route: null,
+      steps: [`Use ${name}`],
+      proof: [`${name} works`],
+      paths: [],
+    });
+    mutations.getFeatureMap.mockResolvedValue({
+      project_id: 'proj',
+      path: '.agent-hub/features.yaml',
+      exists: true,
+      content: '',
+      features: [feature('board', 'Kanban board'), feature('wiki', 'Wiki'), feature('qa', 'QA')],
+      error: null,
+    });
+    mutations.addQaCase
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('server down'))
+      .mockResolvedValue({});
+    renderDetail(detail({ approved: false, cases: [] }));
+    fireEvent.click(await screen.findByTestId('qa-case-add-from-feature-map'));
+    await screen.findByTestId('qa-feature-map-option-board');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Kanban board' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Wiki' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'QA' }));
+    fireEvent.click(screen.getByTestId('qa-feature-map-confirm'));
+
+    await waitFor(() => expect(mutations.addQaCase).toHaveBeenCalledTimes(2));
+    await screen.findByText('server down');
+    // The saved feature is deselected; the failed one and the untried one stay.
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: 'Kanban board' })).not.toBeChecked(),
+    );
+    expect(screen.getByRole('checkbox', { name: 'Wiki' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'QA' })).toBeChecked();
+
+    fireEvent.click(screen.getByTestId('qa-feature-map-confirm'));
+    await waitFor(() => expect(mutations.addQaCase).toHaveBeenCalledTimes(4));
+    const titles = mutations.addQaCase.mock.calls.map((c) => (c[2] as { title: string }).title);
+    expect(titles).toEqual(['Kanban board', 'Wiki', 'Wiki', 'QA']);
+    await waitFor(() =>
+      expect(screen.queryByTestId('qa-feature-map-picker')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('shows the feature map parse error when it has no features', async () => {
+    mutations.getFeatureMap.mockResolvedValue({
+      project_id: 'proj',
+      path: '.agent-hub/features.yaml',
+      exists: true,
+      content: 'features: [',
+      features: [],
+      error: { message: 'Unexpected end', line: 3, path: null },
+    });
+    renderDetail(detail({ approved: false, cases: [] }));
+    fireEvent.click(await screen.findByTestId('qa-case-add-from-feature-map'));
+    expect(await screen.findByTestId('qa-feature-map-error')).toHaveTextContent(
+      'Unexpected end (line 3)',
+    );
+    expect(screen.getByTestId('qa-feature-map-confirm')).toBeDisabled();
+  });
+
+  it('shows an empty state when the project has no feature map', async () => {
+    mutations.getFeatureMap.mockResolvedValue({
+      project_id: 'proj',
+      path: '.agent-hub/features.yaml',
+      exists: false,
+      content: null,
+      features: [],
+      error: null,
+    });
+    renderDetail(detail({ approved: false, cases: [] }));
+    fireEvent.click(await screen.findByTestId('qa-case-add-from-feature-map'));
+    expect(await screen.findByTestId('qa-feature-map-empty')).toBeInTheDocument();
   });
 
   it('hides edit controls while a run is active', async () => {

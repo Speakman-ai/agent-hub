@@ -313,6 +313,7 @@ import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
 import createFinalizeWizardRoutes from './routes/finalize-wizard.js';
 import createFinalizeCiConfigRoutes from './routes/finalize-ci-config.js';
+import createFeatureMapRoutes from './routes/feature-map.js';
 import createDeploymentRoutes from './routes/deployments.js';
 import { recoverInFlightDeployments } from './deploy/deploy-orchestrator.js';
 import { prepareDeploymentCheckout } from './deploy/deployment-checkout.js';
@@ -2806,6 +2807,7 @@ app.use(createFinalizeTestInventoryRoutes(routeDeps));
 app.use(createDefaultBranchHealthRoutes(routeDeps));
 app.use(createFinalizeWizardRoutes(routeDeps));
 app.use(createFinalizeCiConfigRoutes(routeDeps));
+app.use(createFeatureMapRoutes(routeDeps));
 app.use(createDeploymentRoutes(routeDeps));
 app.use(createReleaseNotificationSettingsRoutes(routeDeps));
 app.use(createProjectBrandingRoutes(routeDeps));

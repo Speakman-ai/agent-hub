@@ -42,6 +42,8 @@ import {
   type QaVerdict,
 } from '../utils/qa';
 import QaRunResults from './QaRunResults';
+import FeatureMapPicker from './FeatureMapPicker';
+import { featureToQaCase, type FeatureEntry } from '@shared/utils/featureMap';
 
 export interface QaLinkHandlers {
   onOpenEpic?: (epicId: string) => void;
@@ -630,6 +632,7 @@ export default function QaPlanDetailView({
   const [busy, setBusy] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [pickingFeatures, setPickingFeatures] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
   const [toggledRuns, setToggledRuns] = useState<Record<string, boolean>>({});
   const requestSeq = useRef(0);
@@ -757,6 +760,22 @@ export default function QaPlanDetailView({
       api.addQaCase(projectId, planId, { ...values, title: values.title.trim() }),
     );
     if (ok) setAdding(false);
+  };
+
+  // Sequential so the cases land in feature map order, and so a failure leaves
+  // a known prefix saved. Resolves to that prefix's length so the picker can
+  // deselect it and a retry cannot duplicate saved cases.
+  const addFromFeatureMap = async (features: FeatureEntry[]): Promise<number> => {
+    if (features.length === 0 || !(await confirmApprovalLoss())) return 0;
+    let added = 0;
+    const ok = await act(async () => {
+      for (const f of features) {
+        await api.addQaCase(projectId, planId, featureToQaCase(f));
+        added++;
+      }
+    });
+    if (ok) setPickingFeatures(false);
+    return added;
   };
 
   // Diff against the text the form opened with, not the latest refresh, so a
@@ -1015,10 +1034,26 @@ export default function QaPlanDetailView({
           )}
         </View>
       )}
-      {editable && !adding ? (
-        <TouchableOpacity onPress={() => setAdding(true)} testID="qa-case-add">
-          <Text style={styles.link}>+ Add case</Text>
-        </TouchableOpacity>
+      {editable && !adding && !pickingFeatures ? (
+        <View style={styles.row}>
+          <TouchableOpacity onPress={() => setAdding(true)} testID="qa-case-add">
+            <Text style={styles.link}>+ Add case</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setPickingFeatures(true)}
+            testID="qa-case-add-from-feature-map"
+          >
+            <Text style={styles.link}>+ Add from feature map</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+      {editable && pickingFeatures ? (
+        <FeatureMapPicker
+          projectId={projectId}
+          busy={busy}
+          onConfirm={addFromFeatureMap}
+          onCancel={() => setPickingFeatures(false)}
+        />
       ) : null}
       {adding ? (
         <View style={styles.box}>
