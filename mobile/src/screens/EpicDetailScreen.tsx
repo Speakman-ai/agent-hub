@@ -291,7 +291,6 @@ export function PhaseCard({
   onStop,
   onAddTicket,
   onOpenCard,
-  orchestratedEpics = false,
 }: any) {
   const [ticketTitle, setTicketTitle] = useState('');
   const [showAdd, setShowAdd] = useState(false);
@@ -354,7 +353,7 @@ export function PhaseCard({
             <Text style={styles.runBtnText}>{specReady ? 'Run phase' : 'Lock spec to run'}</Text>
           </TouchableOpacity>
         ) : null}
-        {!running && autonomous && orchestratedEpics ? (
+        {!running && autonomous ? (
           <Text style={styles.runHint}>
             Run phase starts the epic&apos;s manager thread, which starts a session for each ready
             ticket.
@@ -518,7 +517,6 @@ export function PhaseCard({
 export default function EpicDetailScreen({ route, navigation }: any) {
   const { projectId, project, epicId } = route.params || {};
   const {
-    projects,
     setActiveAgentId,
     setActiveSessionId,
     kanbanRefreshKey,
@@ -526,9 +524,6 @@ export default function EpicDetailScreen({ route, navigation }: any) {
     acknowledgeKanbanRefresh,
     activeTasks,
   } = useApp();
-  // Read live so a settings change applies without reopening the epic.
-  const orchestratedEpics =
-    (projects?.find((p: any) => p.id === projectId) ?? project)?.orchestratedEpics === true;
   const pendingRefreshProjectsRef = useRef<Set<string> | undefined>(kanbanRefreshProjectIds);
   pendingRefreshProjectsRef.current = kanbanRefreshProjectIds;
   const [board, setBoard] = useState<any>(null);
@@ -843,15 +838,11 @@ export default function EpicDetailScreen({ route, navigation }: any) {
                 setPausingPlanning(false);
               }
             }}
-            onOpenManager={
-              orchestratedEpics
-                ? (agentId: string, sessionId: string) => {
-                    setActiveAgentId(agentId);
-                    setActiveSessionId(sessionId);
-                    navigation.navigate('Chat');
-                  }
-                : undefined
-            }
+            onOpenManager={(agentId: string, sessionId: string) => {
+              setActiveAgentId(agentId);
+              setActiveSessionId(sessionId);
+              navigation.navigate('Chat');
+            }}
           />
 
           <View style={styles.actionRow}>
@@ -1001,7 +992,6 @@ export default function EpicDetailScreen({ route, navigation }: any) {
             phases.map((p: any, i: number) => (
               <PhaseCard
                 key={p.id}
-                orchestratedEpics={orchestratedEpics}
                 phase={p}
                 index={i}
                 tickets={tickets}

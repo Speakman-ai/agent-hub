@@ -56,7 +56,6 @@ function seed() {
     }),
     isSessionRunning: (id) => id === worker,
     interruptSession: vi.fn(),
-    isProjectOrchestrated: () => true,
   };
   const epic = () => stmts.getKanbanEpic.get(epicId) as KanbanEpicRow;
   return { deps, calls, epicId, phaseId, manager, worker, projectId, epic };
@@ -94,28 +93,10 @@ describe('closeEpicManagedBySession', () => {
     expect(s.deps.interruptSession).toHaveBeenCalledWith(s.worker);
   });
 
-  it('stops nothing on a project without orchestrated epics', () => {
+  it('reports the epic a manager session runs, with no project setting involved', () => {
     const s = seed();
-    const deps = { ...s.deps, isProjectOrchestrated: () => false };
-    expect(closeEpicManagedBySession(deps, s.manager)).toBeNull();
-    expect(s.epic()).toMatchObject({ autonomous: 1, manager_session_id: s.manager });
-    expect(s.deps.interruptSession).not.toHaveBeenCalled();
-    expect(
-      epicCloseImpact(
-        s.deps.stmts,
-        s.manager,
-        () => true,
-        () => false,
-      ).epic,
-    ).toBeNull();
-    expect(
-      epicCloseImpact(
-        s.deps.stmts,
-        s.manager,
-        () => true,
-        () => true,
-      ).epic?.id,
-    ).toBe(s.epicId);
+    expect(epicCloseImpact(s.deps.stmts, s.manager, () => true).epic?.id).toBe(s.epicId);
+    expect(epicCloseImpact(s.deps.stmts, s.worker, () => true).epic).toBeNull();
   });
 
   it('does nothing for a session that manages no epic', () => {

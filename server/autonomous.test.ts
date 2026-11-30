@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished, type Mock } from 'vitest';
 import type { Project, KanbanCardRow, KanbanEpicRow, KanbanPhaseRow, SessionRow } from './types.js';
+import type { EpicManagerPort } from './autonomous.js';
 
 // Module mocks (hoisted before imports)
 
@@ -54,6 +55,7 @@ vi.mock('./secrets.js', async (importOriginal) => {
 
 const {
   initAutonomous,
+  spawnEpicWorkerForCard,
   runAutonomousLoop,
   runAutonomousLoopForEpic,
   runAutonomousLoopForPhase,
@@ -204,6 +206,49 @@ interface MockDeps {
   getConfig: Mock;
   getGhAuthenticatedUser: Mock;
   getDb: Mock;
+  epicManager: EpicManagerPort;
+}
+
+/**
+ * An epic manager that forwards every offered card at once, so these tests
+ * exercise readiness, routing and the worker start end to end. The epic row
+ * the tick offered stands in when the statement mock has no row for it.
+ */
+function instantForwardManager(stmts: MockStmts): EpicManagerPort {
+  return {
+    async offerReady({ projectId, epic, ready, ownerUserId }) {
+      const readEpic = stmts.getKanbanEpic.get;
+      const fallback = vi.fn((id: string) => readEpic(id) ?? (id === epic.id ? epic : undefined));
+      stmts.getKanbanEpic.get = fallback;
+      try {
+        for (const offer of ready) {
+          const result = spawnEpicWorkerForCard({
+            projectId,
+            cardId: offer.card.id,
+            agentId: offer.agentId,
+            ownerUserId,
+          });
+          if (result.status === 'started') await result.turn;
+          else if (result.code === 'cap') break;
+        }
+      } finally {
+        if (stmts.getKanbanEpic.get === fallback) stmts.getKanbanEpic.get = readEpic;
+      }
+    },
+    hasLiveManager: () => true,
+    liveOffers: () => [],
+    withdrawOffer: () => {},
+    isOffered: () => false,
+    isHeld: () => false,
+    isAtRetryCap: () => false,
+    noteWorkerStarted: () => {},
+    handOver: () => false,
+    noteWorkerEvent: () => {},
+    observeCards: () => {},
+    kickoff: () => null,
+    pause: () => {},
+    noteRetryCapRefusal: () => {},
+  };
 }
 
 /**
@@ -238,6 +283,7 @@ function makeDeps(stmts: MockStmts = makeStmts()): MockDeps {
     getConfig: vi.fn(() => ({}) as never),
     getGhAuthenticatedUser: vi.fn(() => null),
     getDb: vi.fn(() => makeFakeDb()),
+    epicManager: instantForwardManager(stmts),
   };
 }
 
@@ -313,6 +359,28 @@ beforeEach(async () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('runAutonomousLoop — dispatch', () => {
+  it('starts no worker itself when the epic has no live manager', async () => {
+    const card = makeCard();
+    const stmts = makeStmts({
+      getAutonomousEpic: { get: vi.fn(() => ACTIVE_EPIC) },
+      getEligibleAutonomousCards: { all: vi.fn(() => [card]) },
+      getKanbanColumns: { all: vi.fn(() => BOARD_COLS) },
+      getKanbanCardsByEpic: { all: vi.fn(() => [card]) },
+    });
+    const deps = makeDeps(stmts);
+    const offerReady = vi.spyOn(deps.epicManager, 'offerReady');
+    deps.epicManager.hasLiveManager = () => false;
+    deps.findProject.mockReturnValue(makeProject());
+    mockGetOrCreateBoard.mockReturnValue({ board: { id: 'board-1' } });
+    initAutonomous(deps as never);
+
+    await runAutonomousLoop('proj-1');
+
+    expect(offerReady).not.toHaveBeenCalled();
+    expect(stmts.createSession.run).not.toHaveBeenCalled();
+    expect(stmts.moveKanbanCard.run).not.toHaveBeenCalled();
+  });
+
   it('does nothing when project not found', async () => {
     const deps = makeDeps();
     initAutonomous(deps as never);
@@ -818,7 +886,7 @@ describe('runAutonomousLoop — dispatch', () => {
     await runAutonomousLoopForPhase('proj-1', 'phase-1');
 
     expect(mockResolve).toHaveBeenCalledWith(
-      expect.objectContaining({ id: card.id }),
+      null,
       expect.objectContaining({ autonomous_enabled_by: 'operator-user' }),
     );
     expect(mockSetOwner).toHaveBeenCalledWith(expect.any(String), 'operator-user');
@@ -1905,40 +1973,6 @@ describe('runAutonomousLoop — dispatch', () => {
     expect(stmts.markCardDispatchedByAutonomous.run).not.toHaveBeenCalled();
   });
 
-  it('an owner-less card does not consume the slot that a later card needs (max_concurrent=1)', async () => {
-    // Regression: the no-owner skip used to run AFTER the dispatch budget was
-    // consumed, so under max_concurrent=1 one unresolvable high-priority card
-    // starved every later eligible card on the same tick.
-    const ownerlessCard = makeCard({ id: 'no-owner', title: 'No owner card' });
-    const dispatchableCard = makeCard({ id: 'has-owner', title: 'Has owner card' });
-    const singleSlotEpic = { ...ACTIVE_EPIC, autonomous_max_concurrent: 1 } as KanbanEpicRow;
-    const stmts = makeStmts({
-      getAutonomousEpic: { get: vi.fn(() => singleSlotEpic) },
-      getKanbanEpic: { get: vi.fn(() => singleSlotEpic) },
-      // Ordered: the owner-less card is first (e.g. highest priority).
-      getEligibleAutonomousCards: { all: vi.fn(() => [ownerlessCard, dispatchableCard]) },
-      getKanbanColumns: { all: vi.fn(() => BOARD_COLS) },
-      getKanbanCardsByEpic: { all: vi.fn(() => [ownerlessCard, dispatchableCard]) },
-    });
-    const deps = makeDeps(stmts);
-    deps.findProject.mockReturnValue(makeProject());
-    mockGetOrCreateBoard.mockReturnValue({ board: { id: 'board-1' } });
-    const ownership = await import('./session-ownership.js');
-    (ownership.resolveAutonomousOwnerUserId as Mock).mockImplementation((card: KanbanCardRow) =>
-      card.id === 'has-owner' ? 'operator-user' : null,
-    );
-    initAutonomous(deps as never);
-
-    await runAutonomousLoop('proj-1');
-
-    // The owner-less card is skipped (with a comment) but the later card with
-    // a resolvable owner still dispatches into the single free slot.
-    expect(stmts.createKanbanCardComment.run).toHaveBeenCalled();
-    expect(stmts.createSession.run).toHaveBeenCalledTimes(1);
-    expect(stmts.createSession.run.mock.calls[0][2]).toBe('Has owner card');
-    expect(stmts.markCardDispatchedByAutonomous.run).toHaveBeenCalledWith('has-owner');
-  });
-
   it('skips implementation tickets while open spec decisions remain but still dispatches spikes', async () => {
     const spikeCard = makeCard({
       id: 'spike-1',
@@ -1954,6 +1988,8 @@ describe('runAutonomousLoop — dispatch', () => {
       getKanbanColumns: { all: vi.fn(() => BOARD_COLS) },
       getKanbanCardsByEpic: { all: vi.fn(() => [spikeCard, buildCard]) },
     });
+    // The spike already answers an open spec decision.
+    stmts.getKanbanSpecItemBySpikeCard!.get.mockReturnValue({ id: 'spec-1', tag: 'AUTH' });
     const deps = makeDeps(stmts);
     deps.findProject.mockReturnValue(makeProject());
     mockGetOrCreateBoard.mockReturnValue({ board: { id: 'board-1' } });
@@ -2466,13 +2502,12 @@ describe('runAutonomousLoop — owner attribution', () => {
     initAutonomous(deps as never);
     await runAutonomousLoop('proj-1');
 
-    // The dispatcher must consult the chain with BOTH the card and the
-    // epic so created_by → session_id owner → autonomous_enabled_by →
-    // org owner all have a chance to resolve.
+    // The manager's workers run as whoever kicked the epic off: the chain is
+    // consulted for the epic first, and per card only when that resolves
+    // nobody.
     expect(mockResolveAutonomousOwner).toHaveBeenCalledTimes(1);
     const [calledCard, calledEpic] = mockResolveAutonomousOwner.mock.calls[0] as [unknown, unknown];
-    expect((calledCard as { id: string }).id).toBe('card-1');
-    expect((calledCard as { created_by: string }).created_by).toBe('userA');
+    expect(calledCard).toBeNull();
     expect((calledEpic as { id: string }).id).toBe('epic-1');
     expect((calledEpic as { autonomous_enabled_by: string }).autonomous_enabled_by).toBe(
       'enabler-user',
@@ -2506,7 +2541,8 @@ describe('runAutonomousLoop — owner attribution', () => {
     initAutonomous(deps as never);
     await runAutonomousLoop('proj-1');
 
-    expect(mockResolveAutonomousOwner).toHaveBeenCalledTimes(1);
+    // Once for the epic, then once per eligible card.
+    expect(mockResolveAutonomousOwner).toHaveBeenCalledTimes(2);
     expect(stmts.createSession.run).not.toHaveBeenCalled();
     expect(mockSetSessionOwner).not.toHaveBeenCalled();
   });

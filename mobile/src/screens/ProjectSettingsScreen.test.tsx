@@ -179,13 +179,13 @@ describe('ProjectSettingsScreen — commit as my GitHub account toggle', () => {
   });
 });
 
-describe('ProjectSettingsScreen — orchestrated epics toggle', () => {
+describe('ProjectSettingsScreen — epic manager thread', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => {
     document.body.innerHTML = '';
   });
 
-  it('defaults off and persists orchestratedEpics via updateProject', async () => {
+  it('has no switch for running epics through a manager thread', async () => {
     const project = { id: 'p1', name: 'Acme', color: '#6366f1', githubRepo: 'me/acme' };
     const { container, root } = mount();
     flushSync(() =>
@@ -195,16 +195,8 @@ describe('ProjectSettingsScreen — orchestrated epics toggle', () => {
     );
     await flush();
 
-    const toggle = container.querySelector(
-      '[data-testid="project-orchestrated-epics-p1"]',
-    ) as HTMLInputElement;
-    expect(toggle).toBeTruthy();
-    expect(toggle.checked).toBe(false);
-
-    toggle.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    await flush();
-
-    expect(apiMocks.updateProject).toHaveBeenCalledWith('p1', { orchestratedEpics: true });
+    expect(container.querySelector('[data-testid="project-orchestrated-epics-p1"]')).toBeNull();
+    expect(container.textContent).not.toContain('Run epics through a manager thread');
     flushSync(() => root.unmount());
   });
 });

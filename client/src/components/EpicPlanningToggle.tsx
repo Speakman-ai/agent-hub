@@ -9,22 +9,19 @@ import { epicPlanningOn, showEpicPlanningToggle } from '@shared/utils/epicPlanni
 export default function EpicPlanningToggle({
   session,
   projectId,
-  orchestratedEpics,
   disabled = false,
   onSession,
   onError,
 }: {
   session: any;
   projectId?: string | null;
-  /** Only projects with orchestrated epics can run an epic from this chat. */
-  orchestratedEpics: boolean;
   disabled?: boolean;
   onSession?: (session: any) => void;
   /** Required: a failed transition must be shown to the person who clicked. */
   onError: (message: string) => void;
 }) {
   const [pending, setPending] = useState(false);
-  if (!showEpicPlanningToggle(session, orchestratedEpics)) return null;
+  if (!showEpicPlanningToggle(session)) return null;
 
   const on = epicPlanningOn(session);
 

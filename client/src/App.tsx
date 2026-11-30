@@ -8516,7 +8516,6 @@ export default function App({ initialView }: any = {}) {
                           onRestoreSession={(row) => handleRestoreSession(row.id)}
                           projectId={activeChatProject?.id ?? null}
                           epicId={activeSession?.linked_epic_id ?? null}
-                          orchestrated={activeChatProject?.orchestratedEpics === true}
                           onOpenSession={(row) => {
                             const existing =
                               sessionsRef.current.find((s: any) => s.id === row.id) ??
@@ -9290,7 +9289,6 @@ export default function App({ initialView }: any = {}) {
                                 <EpicPlanningToggle
                                   session={activeSession}
                                   projectId={activeChatProject?.id}
-                                  orchestratedEpics={activeChatProject?.orchestratedEpics === true}
                                   disabled={!connected}
                                   onSession={(updated: any) => {
                                     setSessions((prev: any) =>
@@ -9640,7 +9638,6 @@ export default function App({ initialView }: any = {}) {
                           sessionId={activeSessionId}
                           session={activeSession}
                           projectId={activeChatProject?.id}
-                          orchestratedEpics={activeChatProject?.orchestratedEpics === true}
                           linkedEpicId={activeSession?.linked_epic_id ?? null}
                           agent={chatAgent}
                           sessionEngine={sessionEngine}

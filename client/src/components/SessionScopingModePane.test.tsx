@@ -73,7 +73,6 @@ describe('SessionScopingModePane', () => {
         sessionId="s1"
         session={{ id: 's1', session_mode: 'scoping', epic_planning: 1, linked_epic_id: 'e1' }}
         projectId="p1"
-        orchestratedEpics
         linkedEpicId="e1"
         onLinkEpic={vi.fn()}
       />,
@@ -236,7 +235,6 @@ describe('SessionScopingModePane', () => {
       <SessionScopingModePane
         sessionId="s1"
         projectId="p1"
-        orchestratedEpics
         linkedEpicId="e1"
         onLinkEpic={vi.fn()}
       />,

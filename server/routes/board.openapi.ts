@@ -1464,9 +1464,7 @@ registerPath({
     400: errorResponse('The session cannot plan or start this epic.'),
     401: errorResponse('Authentication required.'),
     404: errorResponse('Epic or session not found, or the caller does not own the session.'),
-    409: errorResponse(
-      'Orchestrated epics are off for the project, or another session already manages the epic.',
-    ),
+    409: errorResponse('Another session already manages the epic.'),
   },
 });
 

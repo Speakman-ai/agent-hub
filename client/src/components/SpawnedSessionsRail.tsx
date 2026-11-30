@@ -178,7 +178,6 @@ export default function SpawnedSessionsRail({
   onRestoreSession,
   projectId = null,
   epicId = null,
-  orchestrated = false,
 }: {
   parentSessionId: string;
   activeSessionId: string | null;
@@ -191,8 +190,6 @@ export default function SpawnedSessionsRail({
   /** When the open chat belongs to an epic, the pane shows that epic's tickets. */
   projectId?: string | null;
   epicId?: string | null;
-  /** Organized epics list To Do in the order work will start. */
-  orchestrated?: boolean;
   /** Archive the worker. Return false to keep the row when the request fails. */
   onDeleteSession?: (session: SpawnedSessionRow) => Promise<boolean | void> | boolean | void;
   /** Put an archived worker back on the rail. Return false when the request fails. */
@@ -462,7 +459,6 @@ export default function SpawnedSessionsRail({
         columns: board?.columns || [],
         phases: board?.phases || [],
         epicId: epicId || '',
-        orchestrated,
       })
     : null;
   const phaseName = (phaseId: string | null | undefined) =>
@@ -659,7 +655,7 @@ export default function SpawnedSessionsRail({
                     const status = session ? statusOf(session) : null;
                     const rawColumn = columnName(card.column_id);
                     const fallback =
-                      lane === 'todo' && orchestrated
+                      lane === 'todo'
                         ? phaseName(card.phase_id)
                         : lane === 'progress' && rawColumn.toLowerCase() === 'review'
                           ? rawColumn

@@ -1,8 +1,7 @@
 /**
  * Tickets for the orchestrate pane: To Do, In Progress, and Done.
  *
- * An organized (orchestrated) epic's To Do column is the order work will
- * start. Earlier phases finish before later ones. Inside a phase, a ticket
+ * An epic's To Do column is the order work will start. Earlier phases finish before later ones. Inside a phase, a ticket
  * waits on its blockers, and whatever is free to start is taken by priority
  * and then board position — the same order autonomous dispatch uses.
  */
@@ -112,16 +111,11 @@ function orderWithinPhase(cards: EpicPaneCard[], completed: Set<string>): EpicPa
   return ordered;
 }
 
-/**
- * To Do order. Orchestrated epics walk phases in board order, then blockers,
- * then priority. Any other epic is priority, then board position.
- */
+/** To Do order: phases in board order, then blockers, then priority. */
 export function orderEpicTodo(args: {
   cards: EpicPaneCard[];
   phases: EpicPanePhase[];
-  orchestrated: boolean;
 }): EpicPaneCard[] {
-  if (!args.orchestrated) return [...args.cards].sort(byPriorityThenPosition);
   const phases = [...args.phases].sort(
     (a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
@@ -151,7 +145,6 @@ export function epicPaneColumns(args: {
   columns: EpicPaneColumn[];
   phases: EpicPanePhase[];
   epicId: string;
-  orchestrated: boolean;
 }): { todo: EpicPaneCard[]; progress: EpicPaneCard[]; done: EpicPaneCard[] } {
   const nameById = new Map(args.columns.map((column) => [column.id, column.name]));
   const todo: EpicPaneCard[] = [];
@@ -174,7 +167,6 @@ export function epicPaneColumns(args: {
     todo: orderEpicTodo({
       cards: todo,
       phases: args.phases.filter((phase) => phase.epic_id === args.epicId),
-      orchestrated: args.orchestrated,
     }),
     progress,
     done,
