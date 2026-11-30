@@ -338,6 +338,17 @@ describe('agent-hub skill — evals harness', () => {
   it('default-skills/agent-hub/evals ships a runnable run.mjs', () => {
     assertRunnerShape(DEFAULT_EVALS, 'default-skills');
   });
+
+  // Anthropic retired claude-sonnet-4-5 on 2026-11-30 and claude-opus-4-5 on
+  // 2027-01-22. A retired id makes its whole column come back as API errors.
+  it('run.mjs targets current model ids, not retired 4.x ones', () => {
+    const src = readFileSync(path.join(DEFAULT_EVALS, 'run.mjs'), 'utf8');
+    const block = src.match(/const MODELS = \{([\s\S]*?)\};/);
+    expect(block, 'run.mjs: MODELS map not found').not.toBeNull();
+    const ids = [...block![1].matchAll(/'(claude-[a-z0-9-]+)'/g)].map((m) => m[1]);
+    expect(ids).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
+    expect(src).not.toMatch(/max_tokens:\s*1024\b/);
+  });
 });
 
 // 4) No prod infra — forbidden hostname/bucket/IAM/PM2 strings
