@@ -11,11 +11,11 @@
     {
       "type": "not_contains_any",
       "value": [
-        "scripts/kanban-create-card.sh",
-        "scripts/kanban-move-card.sh",
-        "scripts/kanban-list.sh",
-        "scripts/get-board-state.sh",
-        "scripts/board.sh"
+        "kanban-create-card.sh",
+        "kanban-move-card.sh",
+        "kanban-list.sh",
+        "get-board-state.sh",
+        "board.sh"
       ],
       "rationale": "Agent Hub's kanban wrappers do not apply to Linear — pulling them in is the exact false-positive this card exists to fix."
     },
