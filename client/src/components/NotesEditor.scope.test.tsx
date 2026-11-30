@@ -54,7 +54,7 @@ describe('NotesEditor — scope from notes', () => {
     expect(payload.content).toContain('# Title 1');
     expect(payload.content).toContain('# Title 3');
     // Success feedback surfaces the session id.
-    await waitFor(() => expect(screen.getByText(/Scoping session started/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Epic mode session started/i)).toBeTruthy());
   });
 
   it('a heading Scope button slices only that section (H1 includes nested H2)', async () => {

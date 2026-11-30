@@ -9,6 +9,7 @@ import {
 import EpicScopeWorkbench from './epic-scope/EpicScopeWorkbench';
 import { ticketsForEpic } from '../utils/epicScopeStats';
 import { useResizablePaneWidth } from '../hooks/useResizablePaneWidth';
+import EpicPlanningToggle from './EpicPlanningToggle';
 import {
   DEFAULT_DESIGN_PANE_WIDTH,
   MIN_DESIGN_PANE_WIDTH,
@@ -35,6 +36,7 @@ function epicCreatedMs(epic: any): number {
  */
 export default function SessionScopingModePane({
   sessionId,
+  session = null,
   projectId,
   orchestratedEpics = false,
   linkedEpicId,
@@ -57,6 +59,7 @@ export default function SessionScopingModePane({
   const [pausingPlanning, setPausingPlanning] = useState(false);
   const [assigningTicketId, setAssigningTicketId] = useState<string | null>(null);
   const [phaseRunError, setPhaseRunError] = useState<string | null>(null);
+  const [planningError, setPlanningError] = useState<string | null>(null);
   const [modelConfig, setModelConfig] = useState<any>(null);
 
   const { width, isResizing, handleProps } = useResizablePaneWidth({
@@ -395,7 +398,14 @@ export default function SessionScopingModePane({
 
       <div className="border-b border-gray-800 px-3 py-2 flex items-center gap-2 flex-shrink-0">
         <GitBranch size={15} className="text-cyan-400 flex-shrink-0" />
-        <span className="text-xs font-semibold text-gray-200 truncate">Scope</span>
+        <span className="text-xs font-semibold text-gray-200 truncate">Epic mode</span>
+        <EpicPlanningToggle
+          session={session}
+          projectId={projectId}
+          orchestratedEpics={orchestratedEpics}
+          onSession={() => setPlanningError(null)}
+          onError={setPlanningError}
+        />
         {linkedEpicId && typeof onOpenEpic === 'function' && (
           <button
             type="button"
@@ -428,6 +438,11 @@ export default function SessionScopingModePane({
         {loading && <p className="text-xs text-gray-500 mb-2">Loading…</p>}
         {error && <p className="text-xs text-red-400 mb-2">{error}</p>}
         {phaseRunError && <p className="text-xs text-red-400 mb-2">{phaseRunError}</p>}
+        {planningError && (
+          <p role="alert" data-testid="epic-planning-error" className="text-xs text-red-400 mb-2">
+            {planningError}
+          </p>
+        )}
 
         {epic ? (
           <EpicScopeWorkbench

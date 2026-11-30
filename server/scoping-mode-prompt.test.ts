@@ -28,6 +28,30 @@ describe('buildScopingModePreamble', () => {
     expect(out).toContain('Every implementation ticket should belong to a phase');
   });
 
+  it('asks to start the epic in this session once scoping is done', () => {
+    const out = buildScopingModePreamble({
+      ...base,
+      linkedEpic: { id: 'epic-1', name: 'Connections' } as import('./types.js').KanbanEpicRow,
+      canStartEpic: true,
+    });
+    expect(out).toContain('## Epic mode');
+    expect(out).toContain('Planning is on');
+    expect(out).toContain('"askId": "start-epic"');
+    expect(out).toContain('Start the epic');
+    expect(out).toContain('same Epic mode session');
+    expect(out).toContain('does not switch to Orchestrate');
+    expect(out).toContain('do not open another session');
+  });
+
+  it('does not offer to start the epic when the project cannot run it', () => {
+    const out = buildScopingModePreamble({
+      ...base,
+      linkedEpic: { id: 'epic-1', name: 'Connections' } as import('./types.js').KanbanEpicRow,
+    });
+    expect(out).not.toContain('"askId": "start-epic"');
+    expect(out).not.toContain('### When scoping is done');
+  });
+
   it('forbids building in a plain scoping session, even one with a worktree', () => {
     const out = buildScopingModePreamble(base);
     expect(out).toContain('**Do not build anything.**');

@@ -70,6 +70,7 @@ const SessionBrowserPane = lazy(() => import('./components/SessionBrowserPane'))
 const SessionSideBarPane = lazy(() => import('./components/SessionSideBarPane'));
 import SimpleOrchestrateToggle from './components/SimpleOrchestrateToggle';
 import SpawnedSessionsRail, { SPAWNED_SESSION_WS_EVENT } from './components/SpawnedSessionsRail';
+import EpicSessionBackLink from './components/EpicSessionBackLink';
 import { RunInTerminalProvider } from './components/RunInTerminalContext';
 import { sendCommandToTerminal } from './utils/terminalCommandBus';
 import LinkDesignModal from './components/LinkDesignModal';
@@ -94,6 +95,7 @@ import { markSessionDiscarded, withoutChangesReady } from './utils/sessionDiscar
 import AutopilotPrCounter from './components/finalize/AutopilotPrCounter';
 import AutopilotUnstickButton from './components/finalize/AutopilotUnstickButton';
 import FinalizeAutomationSelect from './components/finalize/FinalizeAutomationSelect';
+import EpicPlanningToggle from './components/EpicPlanningToggle';
 import SessionQaControl from './components/finalize/SessionQaControl';
 import FinalizeChecksLiveBlock from './components/finalize/FinalizeChecksLiveBlock';
 import ResolveSessionPrBanner from './components/ResolveSessionPrBanner';
@@ -361,7 +363,7 @@ import { deriveSessionState } from './utils/deriveSessionState';
 import { resolveDeepLinkTarget, upsertSessionRow } from './utils/sessionDeepLinkTarget';
 import { openSpawnedSessionWhenCurrent } from '@shared/utils/spawnedSessionRow';
 import { orchestrateComposerCopy } from '@shared/utils/orchestrateComposer';
-import { orchestrateRailParentId } from '@shared/utils/orchestrateRail';
+import { orchestrateRailParentId, sessionHostsSpawnedWorkers } from '@shared/utils/orchestrateRail';
 import { orchestrateLaunch, setOrchestrateSessionActive } from './utils/orchestrateLaunchSettings';
 import {
   ORCHESTRATE_AUTO_START_CANCELLED_EVENT,
@@ -6178,29 +6180,25 @@ export default function App({ initialView }: any = {}) {
     [sessions, activeSessionId, sessionsIndexTick],
   );
   const railParentId = orchestrateRailParentId(activeSession);
-  // Forward cards auto start only while their chat is in Orchestrate.
-  const activeSessionModeForLaunch = activeSession?.id ? activeSession.session_mode : undefined;
-  const lastLaunchModeRef = useRef<{ id: string; mode: string | null | undefined } | null>(null);
+  // Forward cards auto start from Orchestrate and from Epic mode once planning is off.
+  const hostsWorkers = activeSession ? sessionHostsSpawnedWorkers(activeSession) : null;
+  const lastLaunchModeRef = useRef<{ id: string; hosts: boolean } | null>(null);
   useEffect(() => {
-    if (!activeSessionId || activeSessionModeForLaunch === undefined) return;
-    setOrchestrateSessionActive(activeSessionId, activeSessionModeForLaunch === 'orchestrate');
-    if (activeSessionModeForLaunch === 'orchestrate') {
+    if (!activeSessionId || hostsWorkers === null) return;
+    setOrchestrateSessionActive(activeSessionId, hostsWorkers);
+    if (hostsWorkers) {
       orchestrateLaunch.load(activeSessionId).catch(() => {
         /* the panel retries when it opens */
       });
     }
     const last = lastLaunchModeRef.current;
-    lastLaunchModeRef.current = { id: activeSessionId, mode: activeSessionModeForLaunch };
-    // Leaving Orchestrate detaches the workers server-side; reload the list so
-    // they show on the left again.
-    if (
-      last?.id === activeSessionId &&
-      last?.mode === 'orchestrate' &&
-      activeSessionModeForLaunch !== 'orchestrate'
-    ) {
+    lastLaunchModeRef.current = { id: activeSessionId, hosts: hostsWorkers };
+    // Leaving the hosting chat detaches the workers server-side; reload the
+    // list so they show on the left again.
+    if (last?.id === activeSessionId && last?.hosts && !hostsWorkers) {
       void silentRefreshSessions();
     }
-  }, [activeSessionId, activeSessionModeForLaunch, silentRefreshSessions]);
+  }, [activeSessionId, hostsWorkers, silentRefreshSessions]);
 
   // Resolve the design linked to the active session (if any) against the
   // loaded designs list. A stale id (design since deleted) resolves to
@@ -8466,6 +8464,14 @@ export default function App({ initialView }: any = {}) {
                 />
               ) : (
                 <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden">
+                  {activeSessionId && (
+                    <EpicSessionBackLink
+                      session={activeSession}
+                      projectId={activeChatProject?.id}
+                      sessions={sessions}
+                      onOpen={(target) => focusAgentSession(target.agentId, target.id)}
+                    />
+                  )}
                   {shellMode === 'hub' && activeSessionId && (
                     <SessionAgentsPanel
                       sessionId={activeSessionId}
@@ -9278,6 +9284,26 @@ export default function App({ initialView }: any = {}) {
                                   onControlChange={handleSessionControlChange}
                                   onError={(msg: any) => showToast(msg, 'error', 8000)}
                                 />
+                                <EpicPlanningToggle
+                                  session={activeSession}
+                                  projectId={activeChatProject?.id}
+                                  orchestratedEpics={activeChatProject?.orchestratedEpics === true}
+                                  disabled={!connected}
+                                  onSession={(updated: any) => {
+                                    setSessions((prev: any) =>
+                                      prev.map((s: any) =>
+                                        s.id === updated.id ? { ...s, ...updated } : s,
+                                      ),
+                                    );
+                                    setSessionsByAgentId((prev: any) =>
+                                      patchSessionInAgentCaches(prev, updated.id, (s: any) => ({
+                                        ...s,
+                                        ...updated,
+                                      })),
+                                    );
+                                  }}
+                                  onError={(msg: string) => showToast(msg, 'error', 8000)}
+                                />
                                 {!chatProjectIsWorkflow &&
                                   !sessionConsultActive &&
                                   (activeSession?.session_mode === 'autopilot' ? (
@@ -9608,6 +9634,7 @@ export default function App({ initialView }: any = {}) {
                     {scopingModeActive && (
                       <SessionScopingModePane
                         sessionId={activeSessionId}
+                        session={activeSession}
                         projectId={activeChatProject?.id}
                         orchestratedEpics={activeChatProject?.orchestratedEpics === true}
                         linkedEpicId={activeSession?.linked_epic_id ?? null}

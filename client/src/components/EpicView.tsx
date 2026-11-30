@@ -944,11 +944,11 @@ export default function EpicView({
               onClick={handleScopeEpic}
               disabled={scopingEpic}
               data-testid="epic-scope-button"
-              title="Open a scoping session that already knows this epic"
+              title="Open Epic mode for this epic in a new session, with planning on"
               className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-300 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-2.5 py-1.5 rounded-lg transition-colors"
             >
               <MessagesSquare size={13} />
-              {scopingEpic ? 'Opening…' : 'Scope with agent'}
+              {scopingEpic ? 'Opening…' : 'Epic mode'}
             </button>
             <span
               className="w-3 h-3 rounded-full ring-1 ring-white/10"
@@ -982,11 +982,11 @@ export default function EpicView({
                     onClick={() => openCreateDialog('scope')}
                     disabled={creatingEpic || scopingEpic}
                     data-testid="epic-list-create-scope-button"
-                    title="Create the epic and open a scoping session that already knows it"
+                    title="Create the epic and open Epic mode with planning on"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-600/40 text-white rounded-lg transition-colors"
                   >
                     <MessagesSquare size={13} />
-                    Create & scope
+                    Create in Epic mode
                   </button>
 
                   <div

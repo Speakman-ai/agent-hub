@@ -77,7 +77,13 @@ import {
 } from '../kanban-assign-model.js';
 import { sanitizeOrchestrationBudgetsPartial } from '../orchestration-budgets.js';
 import { maybeStartKanbanColumnWorkflowRuns } from '../workflow-triggers.js';
-import { setSessionOwner, resolveOwnerUserId, getSessionOwner } from '../session-ownership.js';
+import {
+  setSessionOwner,
+  resolveOwnerUserId,
+  getSessionOwner,
+  userOwnsSession,
+} from '../session-ownership.js';
+import { setEpicSessionPlanning } from '../epic-session-planning.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
 import { recomputeSessionState } from '../session-state.js';
 import { requestReleaseGateSweep } from '../deploy/release-gate-ticker.js';
@@ -125,6 +131,7 @@ import {
   CreateSpecItemRequestSchema,
   UpdateSpecItemRequestSchema,
   DecideForMeRequestSchema,
+  EpicSessionPlanningRequestSchema,
   ScopeEpicRequestSchema,
   ScopeFromNotesRequestSchema,
   CreateCardTemplateRequestSchema,
@@ -2341,6 +2348,47 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     },
   );
 
+  // Planning on: this session scopes the epic. Planning off: the same session
+  // becomes the manager and the first phase starts. No second chat is opened.
+  router.post(
+    '/api/projects/:projectId/board/epics/:epicId/session-planning',
+    async (req: Request, res: Response) => {
+      const parsed = parseBody(EpicSessionPlanningRequestSchema, req, res);
+      if (!parsed) return;
+      const ownerUserId = resolveOwnerUserId(req as AuthenticatedRequest);
+      if (!ownerUserId) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      // Project membership is not enough: only the session's owner may flip
+      // its planning state or make it an epic manager.
+      if (!userOwnsSession(req as AuthenticatedRequest, parsed.sessionId)) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+      const result = await setEpicSessionPlanning(
+        {
+          stmts,
+          broadcast,
+          findProject,
+          agentProjectId: (agentId) => findAgent(agentId)?.project.id ?? null,
+        },
+        {
+          projectId: req.params.projectId as string,
+          epicId: req.params.epicId as string,
+          sessionId: parsed.sessionId,
+          planning: parsed.planning,
+          ownerUserId,
+        },
+      );
+      if (!result.ok) {
+        return res
+          .status(result.status)
+          .json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+      }
+      const { ok: _ok, ...body } = result;
+      res.json(body);
+    },
+  );
+
   router.get('/api/projects/:projectId/board/phases', (req: Request, res: Response) => {
     const { board } = getOrCreateBoard(stmts, req.params.projectId as string);
     res.json(stmts.getKanbanPhases.all(board.id));
@@ -2886,9 +2934,10 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
         ownerUserId,
       });
 
-      const sessionTitle = `Scope: ${epic.name}`;
+      const sessionTitle = `Epic: ${epic.name}`;
       stmts.createSession.run(sessionId, agent.id, sessionTitle, engine, resolvedModel, 0, 0, 1);
       stmts.updateSessionMode.run('scoping', sessionId);
+      stmts.setSessionEpicPlanning.run(1, sessionId);
       stmts.updateSessionLinkedEpic.run(epic.id, sessionId);
       markSessionFinalizeAutomation(stmts, sessionId, 'manual');
       setSessionOwner(sessionId, ownerUserId);
@@ -2951,9 +3000,10 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       });
 
       const rawTitle = (parsed.title ?? '').trim();
-      const sessionTitle = rawTitle ? `Scope: ${rawTitle}` : 'Scope: notes';
+      const sessionTitle = rawTitle ? `Epic: ${rawTitle}` : 'Epic: notes';
       stmts.createSession.run(sessionId, agent.id, sessionTitle, engine, resolvedModel, 0, 0, 1);
       stmts.updateSessionMode.run('scoping', sessionId);
+      stmts.setSessionEpicPlanning.run(1, sessionId);
       markSessionFinalizeAutomation(stmts, sessionId, 'manual');
       setSessionOwner(sessionId, ownerUserId);
 

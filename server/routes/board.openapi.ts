@@ -1385,6 +1385,15 @@ export const DecideForMeRequestSchema = z.object({
   }),
 });
 
+export const EpicSessionPlanningRequestSchema = z.object({
+  sessionId: z.string().min(1).openapi({
+    description: 'The Epic mode session. Planning off starts the epic in this session.',
+  }),
+  planning: z.boolean().openapi({
+    description: 'True keeps the session scoping. False turns planning off and starts the epic.',
+  }),
+});
+
 export const ScopeEpicRequestSchema = z.object({
   agentId: z.string().min(1).optional().openapi({
     description: 'Agent to run the scoping session. Defaults to the project lead.',
@@ -1426,6 +1435,38 @@ registerPath({
     400: errorResponse('No agent available or agent does not belong to this project.'),
     401: errorResponse('Authentication required.'),
     404: errorResponse('Project not found.'),
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/board/epics/{epicId}/session-planning',
+  tags: ['Board'],
+  summary: 'Turn Epic mode planning on or off in the current session',
+  request: {
+    params: z.object({
+      projectId: z.string(),
+      epicId: z.string(),
+    }),
+    body: { content: jsonContent(EpicSessionPlanningRequestSchema) },
+  },
+  responses: {
+    200: {
+      description: 'Planning updated. Turning it off starts the epic in the same session.',
+      content: jsonContent(
+        z.object({
+          session: z.object({ id: z.string() }).passthrough(),
+          planning: z.boolean(),
+          phaseId: z.string().optional(),
+        }),
+      ),
+    },
+    400: errorResponse('The session cannot plan or start this epic.'),
+    401: errorResponse('Authentication required.'),
+    404: errorResponse('Epic or session not found, or the caller does not own the session.'),
+    409: errorResponse(
+      'Orchestrated epics are off for the project, or another session already manages the epic.',
+    ),
   },
 });
 

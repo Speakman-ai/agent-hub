@@ -9,6 +9,7 @@ import type { Project, SessionRow } from './types.js';
 import { OrchestrateLaunchStore } from './orchestrate-launch-store.js';
 import {
   OrchestrateAutoStarter,
+  autoStartDelayMs,
   automaticStartRefusal,
   forwardCardsForMessage,
   noteBroadcastForOrchestrateAutoStart,
@@ -41,6 +42,17 @@ function forwardPayload(forwardId: string, extra: Record<string, unknown> = {}):
 
 const project = { id: 'web', name: 'Web', agents: [] } as unknown as Project;
 
+describe('autoStartDelayMs', () => {
+  it('starts immediately only from a chat that manages a running epic', () => {
+    expect(autoStartDelayMs({ session_mode: 'scoping', epic_planning: 0 })).toBe(0);
+    expect(autoStartDelayMs({ session_mode: 'orchestrate' }, 30_000, true)).toBe(0);
+    expect(autoStartDelayMs({ session_mode: 'orchestrate' })).toBe(30_000);
+    expect(autoStartDelayMs({ session_mode: 'scoping', epic_planning: 1 })).toBe(30_000);
+    expect(autoStartDelayMs({ session_mode: 'scoping', epic_planning: null })).toBe(30_000);
+    expect(autoStartDelayMs({ session_mode: 'chat' })).toBe(30_000);
+  });
+});
+
 describe('OrchestrateAutoStarter', () => {
   let db: Database.Database;
   let store: OrchestrateLaunchStore;
@@ -52,6 +64,7 @@ describe('OrchestrateAutoStarter', () => {
   let broadcast: ReturnType<typeof vi.fn>;
   let starter: OrchestrateAutoStarter;
   let clock: number;
+  let managedEpicBy: string | null;
 
   const fireAll = () => {
     for (const timer of timers.splice(0)) if (!timer.cleared) timer.fn();
@@ -77,6 +90,7 @@ describe('OrchestrateAutoStarter', () => {
     });
     broadcast = vi.fn();
     clock = 1_000_000;
+    managedEpicBy = null;
     const deps: OrchestrateAutoStartDeps = {
       stmts: {
         getSession: { get: (id: string) => (id === session.id ? session : undefined) },
@@ -88,6 +102,9 @@ describe('OrchestrateAutoStarter', () => {
         },
         getMessageSessionForwardEvents: { all: () => forwardRows },
         getSessionDispatchKey: { get: (_owner: string, key: string) => dispatchKeys.get(key) },
+        getEpicByManagerSession: {
+          get: (id: string) => (managedEpicBy === id ? { id: 'epic-1' } : undefined),
+        },
       } as unknown as OrchestrateAutoStartDeps['stmts'],
       store,
       findProject: (id) => (id === 'web' ? project : undefined),
@@ -107,6 +124,20 @@ describe('OrchestrateAutoStarter', () => {
       },
     };
     starter = new OrchestrateAutoStarter(deps);
+  });
+
+  it('starts immediately from the Orchestrate chat that manages an epic', () => {
+    managedEpicBy = 'orch';
+    saveLaunch(store, 'orch', { autoStart: true, mode: 'merge' });
+    starter.noteTurnEnded('orch');
+    expect(timers.map((t) => t.ms)).toEqual([0, 0]);
+  });
+
+  it('starts immediately from an Epic mode chat with planning off', () => {
+    session = { ...session, session_mode: 'scoping', epic_planning: 0 };
+    saveLaunch(store, 'orch', { autoStart: true, mode: 'merge' });
+    starter.noteTurnEnded('orch');
+    expect(timers.map((t) => t.ms)).toEqual([0, 0]);
   });
 
   it('starts every card of an unwatched turn after the countdown', () => {
@@ -436,6 +467,17 @@ describe('automaticStartRefusal', () => {
     expect(automaticStartRefusal(store, { ...chat, session_mode: 'chat' }, null)?.code).toBe(
       'auto_start_off',
     );
+    expect(
+      automaticStartRefusal(store, { ...chat, session_mode: 'scoping', epic_planning: 0 }, null),
+    ).toBeNull();
+    expect(
+      automaticStartRefusal(store, { ...chat, session_mode: 'scoping', epic_planning: 1 }, null)
+        ?.code,
+    ).toBe('auto_start_off');
+    expect(
+      automaticStartRefusal(store, { ...chat, session_mode: 'scoping', epic_planning: null }, null)
+        ?.code,
+    ).toBe('auto_start_off');
     expect(automaticStartRefusal(store, { ...chat, deleted_at: 'x' }, null)?.code).toBe(
       'auto_start_off',
     );

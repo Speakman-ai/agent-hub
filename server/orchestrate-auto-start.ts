@@ -1,11 +1,11 @@
 /**
  * Server-side Auto start for Orchestrate forward cards.
  *
- * With Auto start on, a forward card an Orchestrate chat posts starts its
- * session 30 seconds after the turn ends. The server is the only place this
- * runs, so a turn nobody watches (a session poller run, a background-shell
- * wake) starts its cards too; clients show the server's countdown and send
- * cancels to it.
+ * With Auto start on, a forward card from a chat that is running an epic
+ * starts its session as soon as the turn ends. The server is the only place
+ * this runs, so a turn nobody watches (a session poller run, a background-shell
+ * wake) starts its cards too. A chat that is not running an epic still waits
+ * out the countdown; clients show that countdown and send cancels to it.
  *
  * Countdowns are saved so a restart resumes them at their original deadline.
  * The server dispatches with the card's idempotency key, the one a manual
@@ -26,7 +26,7 @@ import {
   ORCHESTRATE_AUTO_START_SCHEDULED_EVENT,
   ORCHESTRATE_AUTO_START_SECONDS,
 } from '../shared/utils/orchestrateLaunchClient.js';
-import { isOrchestrateModeActive } from './session-mode.js';
+import { isEpicRunningSession, sessionHostsSpawnedWorkers } from './session-mode.js';
 import { forwardIdOfPayload } from './session-needs-input.js';
 import type { OrchestrateLaunchStore } from './orchestrate-launch-store.js';
 import type { SessionDispatchOutcome, DispatchSessionRequest } from './routes/session-dispatch.js';
@@ -39,6 +39,20 @@ export {
   SESSION_FORWARD_STARTED_EVENT,
 } from '../shared/utils/orchestrateLaunchClient.js';
 export const ORCHESTRATE_AUTO_START_MS = ORCHESTRATE_AUTO_START_SECONDS * 1000;
+
+/**
+ * How long to wait after the turn before starting a forward. A chat that
+ * manages a running epic (Epic mode with planning off, or the epic's linked
+ * Orchestrate manager) starts the worker immediately. Any other Orchestrate
+ * chat keeps the countdown so the person can still cancel.
+ */
+export function autoStartDelayMs(
+  session: { session_mode?: string | null; epic_planning?: number | null } | null | undefined,
+  countdownMs = ORCHESTRATE_AUTO_START_MS,
+  managesEpic = false,
+): number {
+  return isEpicRunningSession(session) || managesEpic ? 0 : countdownMs;
+}
 /** Wait before retrying a card whose dispatch claim someone else holds. */
 export const CLAIM_RETRY_MS = 60_000;
 
@@ -54,10 +68,13 @@ export interface AutoStartRefusal {
  */
 export function automaticStartRefusal(
   store: Pick<OrchestrateLaunchStore, 'getSettings' | 'isCancelled'>,
-  session: Pick<SessionRow, 'id' | 'session_mode' | 'deleted_at'> | null | undefined,
+  session:
+    | Pick<SessionRow, 'id' | 'session_mode' | 'deleted_at' | 'epic_planning'>
+    | null
+    | undefined,
   dispatchKey: string | null,
 ): AutoStartRefusal | null {
-  if (!session || session.deleted_at || !isOrchestrateModeActive(session)) {
+  if (!session || session.deleted_at || !sessionHostsSpawnedWorkers(session)) {
     return { error: 'Auto start only runs from an Orchestrate chat', code: 'auto_start_off' };
   }
   if (!store.getSettings(session.id).autoStart) {
@@ -85,7 +102,8 @@ export interface OrchestrateAutoStartDeps {
     | 'getMessagesPageLatest'
     | 'getMessageSessionForwardEvents'
     | 'getSessionDispatchKey'
-  >;
+  > &
+    Partial<Pick<Stmts, 'getEpicByManagerSession'>>;
   store: OrchestrateLaunchStore;
   findProject: (projectId: string) => Project | undefined;
   /** Whether the session's owner may start a session in this project. */
@@ -231,19 +249,29 @@ export class OrchestrateAutoStarter {
    * from an earlier turn is not left behind by a later one. Only cards posted
    * after Auto start was switched on count (see activationBoundary).
    */
+  /** The session is the linked manager of an epic. */
+  private managesEpic(sessionId: string): boolean {
+    try {
+      return !!this.deps.stmts.getEpicByManagerSession?.get(sessionId);
+    } catch {
+      return false;
+    }
+  }
+
   noteTurnEnded(sessionId: string): void {
     try {
       const session = this.eligibleSession(sessionId);
       if (!session) return;
       const boundary = this.deps.store.activationBoundary(sessionId);
       if (boundary === null) return;
+      const delayMs = autoStartDelayMs(session, this.delayMs, this.managesEpic(sessionId));
       for (const message of this.recentAssistantMessages(sessionId)) {
         const order = this.messageOrder(String(message.id));
         if (order === null || order <= boundary) continue;
         for (const card of forwardCardsForMessage(this.deps.stmts, sessionId, message)) {
           if (this.timers.has(card.dispatchKey)) continue;
           if (this.isSettled(session, card.dispatchKey)) continue;
-          this.arm(session, card, this.now() + this.delayMs);
+          this.arm(session, card, this.now() + delayMs);
         }
       }
     } catch (err) {

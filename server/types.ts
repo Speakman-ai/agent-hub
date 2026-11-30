@@ -197,6 +197,11 @@ export interface SessionRow {
    */
   spike_card_id?: string | null;
   /**
+   * Epic mode planning toggle. `1` scopes in this session, `0` means this
+   * session is running the epic, `null` means the toggle does not apply.
+   */
+  epic_planning?: number | null;
+  /**
    * When `1`, session end may commit/push/open a PR without the operator
    * clicking Create ticket & PR (board assign + autonomous dispatch).
    */
@@ -2454,10 +2459,13 @@ export interface Stmts {
   updateSessionReactLoop: Stmt;
   updateSessionComputerTool: Stmt;
   updateSessionMode: Stmt;
+  setSessionEpicPlanning: Stmt;
+  getLatestEpicPlanningSession: Stmt;
   getLiveSidebarSession: Stmt;
   getLiveSidebarSessions: Stmt;
   markSessionAsSidebar: Stmt;
   markSessionSpawnedFrom: Stmt;
+  reattachEpicWorkersToManager: Stmt;
   claimSessionDispatchKey: Stmt;
   getSessionDispatchKey: Stmt;
   completeSessionDispatchKey: Stmt;

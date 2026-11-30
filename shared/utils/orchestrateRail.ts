@@ -6,11 +6,33 @@
  */
 export function orchestrateRailParentId(
   session:
-    | { id?: string | null; session_mode?: string | null; spawned_from_session_id?: string | null }
+    | {
+        id?: string | null;
+        session_mode?: string | null;
+        spawned_from_session_id?: string | null;
+        epic_planning?: number | null;
+      }
     | null
     | undefined,
 ): string | null {
   if (!session?.id) return null;
-  if (session.session_mode === 'orchestrate') return session.id;
+  // Epic mode with planning off manages the epic from this chat. The rail
+  // stays here; the session does not become Orchestrate.
+  if (
+    session.session_mode === 'orchestrate' ||
+    (session.session_mode === 'scoping' && session.epic_planning === 0)
+  ) {
+    return session.id;
+  }
   return session.spawned_from_session_id || null;
+}
+
+/** This chat starts workers: Orchestrate, or Epic mode with planning off. */
+export function sessionHostsSpawnedWorkers(
+  session:
+    | { id?: string | null; session_mode?: string | null; epic_planning?: number | null }
+    | null
+    | undefined,
+): boolean {
+  return !!session?.id && orchestrateRailParentId(session) === session.id;
 }

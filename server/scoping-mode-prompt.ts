@@ -29,6 +29,11 @@ export function buildScopingModePreamble(args: {
   projectId?: string;
   /** Spike session with a worktree: code may be written and run, never shipped. */
   spikeCodeAllowed?: boolean;
+  /**
+   * The project runs orchestrated epics, so this session can manage the epic
+   * once planning is off. Elsewhere there is no manager to hand over to.
+   */
+  canStartEpic?: boolean;
 }): string {
   const {
     projectName,
@@ -38,6 +43,7 @@ export function buildScopingModePreamble(args: {
     linkedSpecItem,
     projectId,
     spikeCodeAllowed = false,
+    canStartEpic = false,
   } = args;
   const epicLine = linkedEpic
     ? `You are scoping epic **${linkedEpic.name}** (\`${linkedEpic.id}\`). Tickets you create from this session join it automatically.`
@@ -69,11 +75,11 @@ export function buildScopingModePreamble(args: {
       : '_No spec decisions yet — add spec items before filing implementation tickets._';
 
   const lines = [
-    '## Scoping mode',
+    '## Epic mode',
     '',
-    'You are in **Scoping** mode for project **' +
+    'You are in **Epic mode** for project **' +
       projectName +
-      '**. Plan and structure work — nothing ships from this session.',
+      '**. Planning is on, so this turn is scoping: plan and structure work. Nothing ships from this session.',
     '',
     spikeCodeAllowed
       ? '**This is a spike:** you may edit and run code in this worktree to answer the open question. It never ships, so the output is a locked spec decision, not a commit.'
@@ -156,6 +162,32 @@ export function buildScopingModePreamble(args: {
     '- Prefer the bundled kanban scripts (`board.sh`, `epics.sh`) over raw curl.',
     '',
   );
+
+  if (canStartEpic && !spikeCodeAllowed && !linkedSpecItem) {
+    lines.push(
+      '### When scoping is done',
+      '',
+      'Planning stays on until the person starts the epic. When the linked epic has at least one phase, at least one ticket, and no open spec decisions, ask once — do not ask again after they answer. Emit this picker and stop:',
+      '',
+      '```agenthub:ask',
+      '[',
+      '  {',
+      '    "askId": "start-epic",',
+      '    "question": "Start the epic?",',
+      '    "header": "Start epic",',
+      '    "multiSelect": false,',
+      '    "options": [',
+      '      { "label": "Start the epic", "description": "Turn planning off and manage this epic in this same Epic mode session." },',
+      '      { "label": "Keep planning", "description": "Stay in Epic mode and keep scoping." }',
+      '    ]',
+      '  }',
+      ']',
+      '```',
+      '',
+      'Do not start the epic yourself, and do not open another session. Choosing **Start the epic** turns planning off in this chat and starts the first phase here. The session stays in Epic mode, and you become its manager. It does not switch to Orchestrate.',
+      '',
+    );
+  }
 
   return lines.join('\n');
 }

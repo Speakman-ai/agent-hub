@@ -435,7 +435,7 @@ export default function NotesScreen({ route }: any) {
     try {
       await api.scopeFromNotes(projectId, { content: String(content), title: title || undefined });
       Alert.alert(
-        'Scoping session started',
+        'Epic mode session started',
         'An agent session will scope these notes into an epic, phases, and tickets.',
       );
     } catch (err: any) {

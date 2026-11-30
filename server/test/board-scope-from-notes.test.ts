@@ -26,6 +26,7 @@ const PROJECT: Project = {
 interface Spies {
   createSession: ReturnType<typeof vi.fn>;
   updateSessionMode: ReturnType<typeof vi.fn>;
+  setSessionEpicPlanning: ReturnType<typeof vi.fn>;
   handleChat: ReturnType<typeof vi.fn>;
   broadcast: ReturnType<typeof vi.fn>;
 }
@@ -45,6 +46,7 @@ function makeDeps(
     getKanbanSpecItems: empty,
     createSession: { run: spies.createSession },
     updateSessionMode: { run: spies.updateSessionMode },
+    setSessionEpicPlanning: { run: spies.setSessionEpicPlanning },
     updateSessionFinalizeAutomation: { run: () => {} },
     getSession: { get: (id: string) => ({ id, engine: 'claude-code', state: 'idle' }) },
   };
@@ -83,6 +85,7 @@ function makeSpies(): Spies {
   return {
     createSession: vi.fn(),
     updateSessionMode: vi.fn(),
+    setSessionEpicPlanning: vi.fn(),
     handleChat: vi.fn().mockResolvedValue(undefined),
     broadcast: vi.fn(),
   };
@@ -115,6 +118,7 @@ describe('POST /board/scope-from-notes', () => {
     // Scoping mode is set (drives the scoping preamble in chat.ts) and NO epic
     // is linked (this route is not epic-bound).
     expect(spies.updateSessionMode).toHaveBeenCalledWith('scoping', body.sessionId);
+    expect(spies.setSessionEpicPlanning).toHaveBeenCalledWith(1, body.sessionId);
     // ask_mode must be 0: a 1 here spawned Claude with --permission-mode plan,
     // which blocked every board write the scoping session exists to make.
     const createArgs = spies.createSession.mock.calls[0] as unknown[];
@@ -141,6 +145,7 @@ describe('POST /board/scope-from-notes', () => {
     const body = res.body as { agentId: string; sessionId: string };
     expect(body.agentId).toBe('local-agent');
     expect(spies.updateSessionMode).toHaveBeenCalledWith('scoping', body.sessionId);
+    expect(spies.setSessionEpicPlanning).toHaveBeenCalledWith(1, body.sessionId);
   });
 
   it('returns 400 when content is empty', async () => {

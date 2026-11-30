@@ -11,11 +11,14 @@
  * routes them back to `spawnEpicWorkerForCard`, which claims the card and
  * links the worker to it and to the manager's rail.
  *
- * Worker outcomes (merged / Done, Finalize failures, errors, needs input,
- * finished turns) wake the manager too. Wakes are batched per epic and never
- * sent while the manager's own turn is running; they wait for it to end.
- * The autonomous tick only nudges an otherwise quiet manager after 30 minutes
- * without manager/worker output, worker outcomes, or card changes.
+ * Worker outcomes wake the manager: a card reaching Done or Cancelled, a
+ * Finalize failure, an error, a worker that needs a person, or a worker
+ * turn that ends while Finalize is not running. Turns inside a Finalize
+ * run stay quiet so review rounds do not wake the manager every few
+ * seconds. Wakes are batched per epic and never sent while the manager's
+ * own turn is running; they wait for it to end. The autonomous tick only
+ * nudges an otherwise quiet manager after 30 minutes without output,
+ * outcomes, or card changes.
  */
 import type { Database } from 'better-sqlite3';
 import type {
@@ -34,7 +37,7 @@ import type {
   EpicWorkerEventKind,
   ReadyCardOffer,
 } from './autonomous.js';
-import { isOrchestrateModeActive } from './session-mode.js';
+import { sessionHostsSpawnedWorkers } from './session-mode.js';
 import { listEpicWorkers } from './epic-session-close.js';
 import {
   EPIC_MANAGER_HOLD_LABEL,
@@ -45,6 +48,8 @@ import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
 import { formatEpicSpecDecisionsForContext, loadChosenSpecItemsForEpic } from './epic-spec.js';
 import { isColumnCancelled, isColumnDone } from './kanban-blockers.js';
 import { formatHubChatRefToken } from '../shared/utils/hubChatRefTokens.js';
+import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatchKey.js';
+import { ORCHESTRATE_AUTO_START_MS } from './orchestrate-auto-start.js';
 
 /** Events collected for this long before one wake message goes out. */
 export const EPIC_MANAGER_WAKE_DEBOUNCE_MS = 3_000;
@@ -293,12 +298,15 @@ export class EpicManager implements EpicManagerPort {
     return this.linkedSession(epic);
   }
 
-  /** The live Orchestrate session linked to the epic, whatever the project setting. */
+  /**
+   * The live manager session linked to the epic, whatever the project setting.
+   * Orchestrate chats and Epic mode chats with planning off both qualify.
+   */
   private linkedSession(epic: Pick<KanbanEpicRow, 'manager_session_id'>): SessionRow | null {
     const id = epic.manager_session_id;
     if (!id) return null;
     const session = this.deps.stmts.getSession.get(id) as SessionRow | undefined;
-    if (!session || session.deleted_at || !isOrchestrateModeActive(session)) return null;
+    if (!session || session.deleted_at || !sessionHostsSpawnedWorkers(session)) return null;
     return session;
   }
 
@@ -634,6 +642,11 @@ export class EpicManager implements EpicManagerPort {
     if (epicIsRunning(this.deps.stmts, epic)) this.noteActivity(epic.id);
     let event: EpicWorkerEvent | null = null;
     if (type === 'awaiting_input') {
+      // A Finalize round ends the worker's turn too. Those wakes were the
+      // every-few-seconds loop. A turn that ends with no Finalize run is
+      // the worker stopping, which the manager needs to hear.
+      const finalizeRunning = this.deps.stmts.getActiveFinalizeRunForSession?.get(sessionId);
+      if (finalizeRunning) return;
       event = { kind: 'turn_finished', sessionId };
     } else if (type === 'error') {
       const detail = typeof data.error === 'string' ? data.error : null;
@@ -789,6 +802,9 @@ export class EpicManager implements EpicManagerPort {
       if (!card) continue;
       ready.set(card.id, { card, agentId: row.agent_id ?? '', phaseId: row.phase_id });
     }
+    // A forward already posted is still in its Auto start countdown. Listing
+    // it again makes the manager emit a second card before the first starts.
+    for (const cardId of this.cardsAwaitingAutoStart(manager)) ready.delete(cardId);
     const events = this.collapseEvents(
       rows
         .filter((r) => r.kind !== 'ready' && r.kind !== 'kickoff' && r.kind !== 'inactivity')
@@ -893,6 +909,64 @@ export class EpicManager implements EpicManagerPort {
   private cardLine(card: KanbanCardRow, columnName: string): string {
     const pr = card.pr_url ? ` · PR ${card.pr_url}` : '';
     return `- \`${card.id}\` [${columnName || '?'}] ${card.title}${pr}`;
+  }
+
+  /**
+   * Cards whose forward is posted and not yet a worker. An epic run starts
+   * the worker as soon as the turn ends; any other chat waits out Auto start.
+   * The Done wake from that same turn arrives first either way. Those cards
+   * stay off the ready list until that wait (plus one wake debounce) has
+   * passed, so a missed start can be offered again.
+   */
+  private cardsAwaitingAutoStart(session: SessionRow): Set<string> {
+    const waitMs = sessionHostsSpawnedWorkers(session) ? 0 : ORCHESTRATE_AUTO_START_MS;
+    const slackSec = Math.ceil((waitMs + this.debounceMs) / 1000) + 15;
+    const rows = this.deps.db
+      .prepare(
+        `SELECT m.id AS message_id, se.payload AS payload
+         FROM session_events se
+         JOIN messages m ON m.id = se.parent_id
+         WHERE se.parent_kind = 'message'
+           AND se.event_type = 'session_forward'
+           AND m.session_id = ?
+           AND m.role = 'assistant'
+           AND m.created_at >= datetime('now', ?)
+         ORDER BY m.rowid ASC, se.seq ASC`,
+      )
+      .all(session.id, `-${slackSec} seconds`) as Array<{ message_id: string; payload: string }>;
+    const pending = new Set<string>();
+    const seen = new Map<string, number>();
+    for (const row of rows) {
+      let cardId: string | undefined;
+      let forwardId: string | undefined;
+      try {
+        const parsed = JSON.parse(row.payload) as { cardId?: unknown; forwardId?: unknown };
+        if (typeof parsed.cardId === 'string' && parsed.cardId) cardId = parsed.cardId;
+        if (typeof parsed.forwardId === 'string' && parsed.forwardId) forwardId = parsed.forwardId;
+      } catch {
+        continue;
+      }
+      if (!cardId || !forwardId) continue;
+      const occurrenceKey = `${row.message_id}:${forwardId}`;
+      const occurrence = seen.get(occurrenceKey) ?? 0;
+      seen.set(occurrenceKey, occurrence + 1);
+      const dispatchKey = sessionForwardDispatchKey({
+        sessionId: session.id,
+        messageId: row.message_id,
+        forwardId,
+        occurrence,
+      });
+      if (!dispatchKey || !session.owner_user_id) {
+        pending.add(cardId);
+        continue;
+      }
+      const claimed = this.deps.stmts.getSessionDispatchKey.get(
+        session.owner_user_id,
+        dispatchKey,
+      ) as { session_id?: string | null } | undefined;
+      if (!claimed?.session_id) pending.add(cardId);
+    }
+    return pending;
   }
 
   /** The first message: what the epic is and where every card stands. */

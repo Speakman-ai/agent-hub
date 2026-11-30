@@ -10,6 +10,7 @@ import {
   parseCommitNudgeMetadata,
   hasCommitNudgeSinceLastUser,
   buildCommitNudgeCliPrompt,
+  porcelainIsUntrackedOnly,
   shouldNudgeUncommittedCommit,
 } from './local-commit-reminder.js';
 import { applyArgvPromptCap, SAFE_ARG_STRLEN_BYTES } from './spawn-prompt-payload.js';
@@ -189,6 +190,24 @@ describe('shouldNudgeUncommittedCommit', () => {
 
   it('does not fire on a clean worktree', () => {
     expect(shouldNudgeUncommittedCommit({ ...ready, hasUncommitted: false })).toBe(false);
+    expect(porcelainIsUntrackedOnly('?? package-lock.json')).toBe(true);
+    expect(porcelainIsUntrackedOnly(' M src/notes.js\n?? package-lock.json')).toBe(false);
+  });
+
+  it('nudges a build session whose only changes are new files', () => {
+    expect(shouldNudgeUncommittedCommit({ ...ready, untrackedOnly: true })).toBe(true);
+    expect(
+      shouldNudgeUncommittedCommit({ ...ready, untrackedOnly: true, hostsWorkers: false }),
+    ).toBe(true);
+  });
+
+  it('skips leftover untracked files in a session that manages workers', () => {
+    expect(
+      shouldNudgeUncommittedCommit({ ...ready, untrackedOnly: true, hostsWorkers: true }),
+    ).toBe(false);
+    expect(
+      shouldNudgeUncommittedCommit({ ...ready, untrackedOnly: false, hostsWorkers: true }),
+    ).toBe(true);
   });
 });
 

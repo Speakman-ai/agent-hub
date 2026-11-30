@@ -96,6 +96,15 @@ export function buildCommitNudgeCliPrompt(args: { branch: string; porcelain?: st
   return lines.join('\n');
 }
 
+/** True when every porcelain line is an untracked path (`??`). */
+export function porcelainIsUntrackedOnly(porcelain: string | null | undefined): boolean {
+  const lines = (porcelain ?? '')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 0);
+  return lines.length > 0 && lines.every((line) => line.startsWith('??'));
+}
+
 export function shouldNudgeUncommittedCommit(input: {
   hasUncommitted: boolean;
   hasUnpushed: boolean;
@@ -104,11 +113,22 @@ export function shouldNudgeUncommittedCommit(input: {
   alreadyNudged: boolean;
   awaitingAsk: boolean;
   role?: string | null;
+  /** Every porcelain line is an untracked path. */
+  untrackedOnly?: boolean;
+  /**
+   * The session manages workers (an epic manager or an Orchestrate chat). It
+   * does not write code itself, so untracked files in its worktree are
+   * leftovers, not this turn's work; nudging it to commit them starts a
+   * Finalize loop over a file it was told not to touch. A build session that
+   * only created new files still gets the nudge.
+   */
+  hostsWorkers?: boolean;
 }): boolean {
   if (input.role === 'reviewer') return false;
   if (!input.allowFinalizeAutoStart) return false;
   if (input.askMode) return false;
   if (input.awaitingAsk) return false;
   if (input.alreadyNudged) return false;
+  if (input.untrackedOnly && input.hostsWorkers) return false;
   return input.hasUncommitted && !input.hasUnpushed;
 }

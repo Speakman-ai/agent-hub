@@ -8,7 +8,9 @@ import {
   isSkillBuilderModeActive,
   isSkillBuilderEligibleAgent,
   isConsultModeActive,
+  isEpicRunningSession,
   isOrchestrateModeActive,
+  sessionHostsSpawnedWorkers,
   orchestrateSpawnParentId,
   isHubModeActive,
   isNonShippingSessionBehavior,
@@ -161,6 +163,25 @@ describe('session-mode helpers', () => {
         'parent',
       );
       expect(orchestrateSpawnParentId({ id: 'parent', session_mode: 'consult' })).toBeNull();
+      expect(
+        orchestrateSpawnParentId({ id: 'parent', session_mode: 'scoping', epic_planning: 0 }),
+      ).toBe('parent');
+      expect(
+        orchestrateSpawnParentId({ id: 'parent', session_mode: 'scoping', epic_planning: 1 }),
+      ).toBeNull();
+      expect(isEpicRunningSession({ session_mode: 'scoping', epic_planning: 0 })).toBe(true);
+      expect(isEpicRunningSession({ session_mode: 'scoping', epic_planning: 1 })).toBe(false);
+      expect(sessionHostsSpawnedWorkers({ session_mode: 'orchestrate' })).toBe(true);
+      expect(sessionHostsSpawnedWorkers({ session_mode: 'scoping', epic_planning: 0 })).toBe(true);
+      // A null or missing flag means planning was never turned off.
+      expect(isEpicRunningSession({ session_mode: 'scoping', epic_planning: null })).toBe(false);
+      expect(isEpicRunningSession({ session_mode: 'scoping' })).toBe(false);
+      expect(sessionHostsSpawnedWorkers({ session_mode: 'scoping', epic_planning: null })).toBe(
+        false,
+      );
+      expect(
+        orchestrateSpawnParentId({ id: 'parent', session_mode: 'scoping', epic_planning: null }),
+      ).toBeNull();
       expect(orchestrateSpawnParentId({ id: '  ', session_mode: 'orchestrate' })).toBeNull();
       expect(orchestrateSpawnParentId(null)).toBeNull();
     });
