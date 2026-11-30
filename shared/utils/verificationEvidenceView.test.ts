@@ -1,0 +1,76 @@
+import { describe, it, expect } from 'vitest';
+import { buildEvidenceView, type VerificationGateRecord } from './verificationEvidenceView';
+
+const ev = (featureId: string, result: 'pass' | 'fail', id = `ev-${featureId}`) => ({
+  id,
+  featureId,
+  featureName: featureId.toUpperCase(),
+  proof: ['recorded proof'],
+  result,
+  commitSha: 'abc',
+  note: null,
+  artifactId: 'a',
+  artifactUrl: '/api/x',
+  createdAt: '2026-11-30',
+});
+
+describe('buildEvidenceView', () => {
+  it('returns null without a gate', () => {
+    expect(buildEvidenceView(null)).toBeNull();
+  });
+
+  it('maps feature states and labels unverified changes', () => {
+    const gate: VerificationGateRecord = {
+      status: 'needs_verification',
+      skipReason: null,
+      message: '',
+      evidence: [],
+      features: [
+        {
+          featureId: 'a',
+          featureName: 'A',
+          proof: ['map proof'],
+          changedPaths: [],
+          state: 'passed',
+          latest: ev('a', 'pass'),
+        },
+        {
+          featureId: 'b',
+          featureName: 'B',
+          proof: [],
+          changedPaths: [],
+          state: 'missing',
+          latest: null,
+        },
+        {
+          featureId: 'c',
+          featureName: 'C',
+          proof: [],
+          changedPaths: [],
+          state: 'stale',
+          latest: ev('c', 'pass'),
+        },
+      ],
+    };
+    const view = buildEvidenceView(gate)!;
+    expect(view.items.map((i) => i.state)).toEqual(['passed', 'unverified', 'stale']);
+    expect(view.items[0].proof).toEqual(['map proof']);
+    expect(view.items[2].proof).toEqual(['recorded proof']);
+    expect(view.headline).toBe('1 changed feature unverified');
+    expect(view.skipLine).toBeNull();
+  });
+
+  it('shows recorded evidence and one skip line when skipped', () => {
+    const view = buildEvidenceView({
+      status: 'skipped',
+      skipReason: 'no_worktree',
+      message: 'Verification skipped: this session has no worktree.',
+      features: [],
+      evidence: [ev('a', 'fail', 'new'), ev('a', 'pass', 'old')],
+    })!;
+    expect(view.skipLine).toMatch(/no worktree/);
+    expect(view.items).toHaveLength(1);
+    expect(view.items[0].state).toBe('failed');
+    expect(view.unverifiedCount).toBe(0);
+  });
+});

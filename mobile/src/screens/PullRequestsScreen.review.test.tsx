@@ -20,6 +20,9 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
 vi.mock('../context/AppContext', () => ({ useApp: () => ({ projects: [] }) }));
 vi.mock('../context/SidebarContext', () => ({ SidebarContext: {} }));
+vi.mock('../components/VerificationEvidenceCard', () => ({
+  PullVerificationEvidenceCard: () => null,
+}));
 vi.mock('../utils/api', () => ({
   api: { requestPrReviewSession: vi.fn(), resolvePR: vi.fn(), discussPR: vi.fn() },
 }));

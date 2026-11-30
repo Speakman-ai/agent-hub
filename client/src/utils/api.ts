@@ -2774,6 +2774,24 @@ export const api = {
   getSessionWorktreeChanges: (sessionId: any, opts: any = {}) =>
     fetchJSON(`/sessions/${sessionId}/worktree-changes`, { signal: opts.signal }),
   /** Total session delta vs base (file list with +/- counts). */
+  // Preview verification evidence for a session, or for the session behind a
+  // native PR (`{ sessionId, gate }`, nulls when the PR has no session).
+  getSessionVerification: (sessionId: string) =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/verification`, { timeout: 30000 }),
+  getPullVerification: (projectId: string, prNumber: number | string) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/pulls/${encodeURIComponent(String(prNumber))}/verification`,
+      { timeout: 30000 },
+    ),
+  // Fetch an auth-gated image (e.g. an evidence screenshot's `/api/...` URL) as
+  // an object URL, since <img src> can't send the auth header. Caller revokes it.
+  fetchApiImageObjectUrl: async (apiPath: string): Promise<string> => {
+    const res = await fetch(`${getApiBase()}${apiPath.replace(/^\/api(?=\/)/, '')}`, {
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) throw new Error(`Failed to load image (${res.status})`);
+    return URL.createObjectURL(await res.blob());
+  },
   getSessionChanges: (sessionId: any, opts: any = {}) =>
     fetchJSON(`/sessions/${sessionId}/changes`, { signal: opts.signal }),
   /** Reset the session worktree to its base and clear `changes_ready`. */

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useContext, useRef } from 'react';
 import HubChatBacklinks from '../components/HubChatBacklinks';
+import { PullVerificationEvidenceCard } from '../components/VerificationEvidenceCard';
 import {
   View,
   Text,
@@ -702,6 +703,13 @@ export function PrDetail({
         </View>
       )}
       <Text style={styles.diffText}>{diffSummary(pr)}</Text>
+      {caps.isNative && projectId && pr.number ? (
+        <PullVerificationEvidenceCard
+          projectId={projectId}
+          prNumber={pr.number}
+          reloadKey={pr.updated_at}
+        />
+      ) : null}
       {caps.isNative && projectId && pr.number ? (
         <HubChatBacklinks
           kind="pr"

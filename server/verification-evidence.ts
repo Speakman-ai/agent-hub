@@ -600,3 +600,43 @@ export function formatVerificationGateMarkdown(gate: VerificationGate): string {
   }
   return lines.join('\n');
 }
+
+// Pull request → session
+
+/**
+ * The session whose worktree branch is a PR's head branch, when exactly one
+ * session in the project owns it. Hub session branches are
+ * `agent-hub/<agentId>/session-<id>`; any other branch has no session.
+ */
+export function sessionIdForPullRequestBranch(
+  deps: {
+    stmts: Pick<Stmts, 'getSessionIdsByWorktreeBranch' | 'getSession'>;
+    findAgent: (agentId: string) => AgentLookup | null;
+  },
+  projectId: string,
+  headBranch: string,
+): string | null {
+  if (!headBranch) return null;
+  const rows = deps.stmts.getSessionIdsByWorktreeBranch.all(headBranch) as Array<{ id: string }>;
+  const inProject = rows.filter((r) => {
+    const session = deps.stmts.getSession.get(r.id) as SessionRow | undefined;
+    return session ? deps.findAgent(session.agent_id)?.project?.id === projectId : false;
+  });
+  return inProject.length === 1 ? inProject[0].id : null;
+}
+
+/** Points every evidence screenshot URL at `urlFor(artifactId)`. */
+export function withArtifactUrls(
+  gate: VerificationGate,
+  urlFor: (artifactId: string) => string,
+): VerificationGate {
+  const rewrite = (e: VerificationEvidence): VerificationEvidence => ({
+    ...e,
+    artifactUrl: e.artifactId ? urlFor(e.artifactId) : null,
+  });
+  return {
+    ...gate,
+    evidence: gate.evidence.map(rewrite),
+    features: gate.features.map((f) => ({ ...f, latest: f.latest ? rewrite(f.latest) : null })),
+  };
+}

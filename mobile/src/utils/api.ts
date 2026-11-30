@@ -2398,6 +2398,14 @@ export const api = {
   getSessionSkillInvocations: (sessionId: any) =>
     fetchJSON(`/sessions/${sessionId}/skill-invocations`),
   getSessionChanges: (sessionId: any) => fetchJSON(`/sessions/${sessionId}/changes`),
+  // Preview verification evidence for a session, or for the session behind a
+  // native PR (`{ sessionId, gate }`, nulls when the PR has no session).
+  getSessionVerification: (sessionId: string) =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/verification`),
+  getPullVerification: (projectId: string, prNumber: number | string) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/pulls/${encodeURIComponent(String(prNumber))}/verification`,
+    ),
   /** Reset the session worktree to its base and clear `changes_ready`. */
   discardSessionChanges: (sessionId: any) =>
     fetchJSON(`/sessions/${sessionId}/discard-changes`, { method: 'POST' }),
