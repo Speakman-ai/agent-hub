@@ -61,10 +61,19 @@ export function resolveRootCauseEscalationRounds(): number {
   return DEFAULT_ROOTCAUSE_ESCALATION_ROUNDS;
 }
 
-function clusterKey(finding: ReviewFinding): string {
+/**
+ * Cross-round cluster key for a finding (its file path), or '' for an
+ * environment / access-failure note that is not implementer work. The review
+ * history stores this so persisted clusters match the in-memory ones.
+ */
+export function reviewFindingClusterKey(
+  finding: Pick<ReviewFinding, 'file_path' | 'body'>,
+): string {
   if (isReviewEnvironmentFinding(finding.body ?? '')) return '';
   return (finding.file_path ?? '').trim();
 }
+
+const clusterKey = reviewFindingClusterKey;
 
 /** Cluster keys present in a round (deduped, blanks dropped). */
 function clustersInRound(round: ReviewRoundFindings): Set<string> {

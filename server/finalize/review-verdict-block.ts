@@ -54,11 +54,37 @@ export const REVIEWER_THREAD_BODY_LIMIT_DEFAULT = 8_000;
 
 export type ReviewVerdict = 'approved' | 'changes_requested';
 
+/**
+ * Finding categories the reviewer may tag a thread with. Optional in the
+ * verdict block; an unknown or missing value is dropped and the review history
+ * derives one instead (see `categorizeReviewFinding`).
+ */
+export const REVIEW_FINDING_CATEGORIES = [
+  'correctness',
+  'security',
+  'tests',
+  'performance',
+  'maintainability',
+  'docs',
+  'environment',
+] as const;
+
+export type ReviewFindingCategory = (typeof REVIEW_FINDING_CATEGORIES)[number];
+
+export function normalizeReviewFindingCategory(v: unknown): ReviewFindingCategory | undefined {
+  if (typeof v !== 'string') return undefined;
+  const c = v.trim().toLowerCase();
+  return (REVIEW_FINDING_CATEGORIES as readonly string[]).includes(c)
+    ? (c as ReviewFindingCategory)
+    : undefined;
+}
+
 export interface ReviewThreadInput {
   file_path: string;
   line_start: number | null;
   line_end: number | null;
   body: string;
+  category?: ReviewFindingCategory;
 }
 
 export interface ReviewVerdictTask {
@@ -327,11 +353,13 @@ export function sanitiseThreadInputs(rawThreads: unknown[]): ReviewThreadInput[]
     if (!filePath) continue;
     const bodyRaw = typeof t.body === 'string' ? t.body : '';
     if (!bodyRaw.trim()) continue;
+    const category = normalizeReviewFindingCategory(t.category);
     out.push({
       file_path: filePath,
       line_start: coerceLine(t.line_start),
       line_end: coerceLine(t.line_end),
       body: truncateBody(bodyRaw),
+      ...(category ? { category } : {}),
     });
   }
   return out;

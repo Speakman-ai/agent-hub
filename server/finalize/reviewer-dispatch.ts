@@ -72,7 +72,13 @@ import {
   writeFinalizeReviewRoundTimeline,
   type TimelineMessageDeps,
 } from './timeline-message.js';
-import { coerceEnvironmentOnlyReviewVerdict } from './review-verdict-block.js';
+import {
+  coerceEnvironmentOnlyReviewVerdict,
+  normalizeReviewFindingCategory,
+  REVIEW_FINDING_CATEGORIES,
+  type ReviewFindingCategory,
+} from './review-verdict-block.js';
+import { recordReviewRound, type ReviewHistoryWriteStmts } from './review-history.js';
 import { isReviewerInfraStallError, reviewerStallCauseLabel } from './reviewer-infra-stall.js';
 
 const execFileAsync = promisify(execFile);
@@ -206,6 +212,8 @@ export interface ReviewerThreadInput {
   line_start: number | null;
   line_end: number | null;
   body: string;
+  /** Optional reviewer-supplied tag; feeds the review history only. */
+  category?: ReviewFindingCategory;
 }
 
 /**
@@ -338,7 +346,10 @@ export interface ReviewerDispatchDeps {
     | 'addMessage'
     | 'touchSession'
     | 'getMessageById'
-  >;
+  > &
+    // Review history writers. Optional so narrow test fakes still type-check;
+    // production passes the full Stmts and history is always recorded.
+    Partial<ReviewHistoryWriteStmts>;
   broadcast: BroadcastFn;
   /** The reviewer driver. See {@link RunReviewerOnLocalDiff}. */
   runReviewer: RunReviewerOnLocalDiff;
@@ -599,6 +610,7 @@ export async function runReviewerDispatch(
       });
     }
     stmts.updateFinalizeRunReviewerVerdict.run(result.verdict, opts.runId);
+    recordReviewHistory(stmts, transactional, opts, result.verdict, sanitised, created, newId);
     return rows;
   });
 
@@ -640,6 +652,77 @@ export async function runReviewerDispatch(
     threadCount: insertedRows.length,
     activeSecondsBilled: billed,
     ...(result.selection ? { selection: result.selection } : {}),
+  };
+}
+
+/**
+ * Append this pass to the review history (see `review-history.ts`). Runs
+ * inside the reviewer_threads transaction, in its own nested transaction:
+ * better-sqlite3 runs a nested `db.transaction` as a SAVEPOINT and rolls it
+ * back when it throws, so a failed history write leaves no partial round
+ * behind while the threads and verdict still commit. The error is then
+ * logged and swallowed: history must never cost the run its verdict.
+ */
+function recordReviewHistory(
+  stmts: ReviewerDispatchDeps['stmts'],
+  transactional: <T>(fn: () => T) => T,
+  opts: ReviewerDispatchOptions,
+  verdict: ReviewerVerdict,
+  threads: ReviewerThreadInput[],
+  now: number,
+  newId: () => string,
+): void {
+  const history = pickReviewHistoryStmts(stmts);
+  if (!history) return;
+  try {
+    const runRow = stmts.getFinalizeRun.get(opts.runId) as FinalizeRunRow | undefined;
+    transactional(() =>
+      recordReviewRound(history, {
+        runId: opts.runId,
+        projectId: runRow?.project_id ?? opts.project.id,
+        cardId: runRow?.card_id ?? opts.card?.id ?? null,
+        sessionId: opts.sessionId ?? runRow?.session_id ?? null,
+        verdict,
+        loopRound: readFinalizeLoopRound(runRow),
+        findings: threads,
+        now,
+        newId,
+      }),
+    );
+  } catch (err) {
+    console.warn(
+      `[reviewer-dispatch] review history write failed for run=${opts.runId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+}
+
+function pickReviewHistoryStmts(
+  stmts: ReviewerDispatchDeps['stmts'],
+): ReviewHistoryWriteStmts | null {
+  const {
+    insertFinalizeReviewRound,
+    getLatestFinalizeReviewRoundForRun,
+    insertFinalizeReviewFinding,
+    listFinalizeReviewFindingsForRound,
+    setFinalizeReviewFindingStillRaised,
+  } = stmts;
+  if (
+    !insertFinalizeReviewRound ||
+    !getLatestFinalizeReviewRoundForRun ||
+    !insertFinalizeReviewFinding ||
+    !listFinalizeReviewFindingsForRound ||
+    !setFinalizeReviewFindingStillRaised
+  ) {
+    return null;
+  }
+  return {
+    insertFinalizeReviewRound,
+    getLatestFinalizeReviewRoundForRun,
+    insertFinalizeReviewFinding,
+    listFinalizeReviewFindingsForRound,
+    setFinalizeReviewFindingStillRaised,
   };
 }
 
@@ -1642,11 +1725,13 @@ function sanitiseThreads(threads: ReviewerThreadInput[]): ReviewerThreadInput[] 
     if (!filePath) continue;
     const body = (t.body ?? '').toString();
     if (!body.trim()) continue;
+    const category = normalizeReviewFindingCategory(t.category);
     out.push({
       file_path: filePath,
       line_start: coerceLine(t.line_start),
       line_end: coerceLine(t.line_end),
       body: truncateBody(body),
+      ...(category ? { category } : {}),
     });
   }
   return out;
@@ -1943,7 +2028,8 @@ after it:
 - \`threads\` may be empty when there is genuinely nothing worth noting.
 - \`line_start\` / \`line_end\` may be \`null\` for a file-level comment.
 - Prefix every \`body\` with \`**[N/10]**\` (the severity score) so the
-  side-panel UI can sort and filter.${selectionContract}
+  side-panel UI can sort and filter.
+- Optional \`category\`: ${REVIEW_FINDING_CATEGORIES.join(' | ')}.${selectionContract}
 
 The host parses the verdict block, persists each thread to
 \`reviewer_threads\`, and uses the verdict to gate the next phase.`;

@@ -4,6 +4,7 @@ import { Router, Request, Response } from 'express';
 import type { z } from 'zod';
 import { resolveEffectiveEngineAndModel } from '../effective-model.js';
 import type {
+  FinalizeReviewRoundRow,
   RouteDeps,
   Stmts,
   AgentLookup,
@@ -136,6 +137,7 @@ import {
   ScopeFromNotesRequestSchema,
   CreateCardTemplateRequestSchema,
   UpdateCardTemplateRequestSchema,
+  ReviewActivityQuerySchema,
 } from './board.openapi.js';
 
 /**
@@ -3239,12 +3241,14 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     },
   );
 
-  // Review Logs
+  // Review activity: Finalize review rounds merged with PR creations.
   router.get('/api/projects/:projectId/reviews', (req: Request, res: Response) => {
-    const limit = parseInt(req.query.limit as string) || 50;
+    const parsedQuery = ReviewActivityQuerySchema.safeParse(req.query);
+    const limit = (parsedQuery.success ? parsedQuery.data.limit : undefined) ?? 50;
     const projectId = req.params.projectId;
-    type ReviewRow = Record<string, unknown> & { completed_at: string };
-    const reviewRows = stmts.getReviewLogs.all(projectId, limit) as ReviewRow[];
+    const reviewRows = stmts.listFinalizeReviewRoundsForProject.all(projectId, limit) as Array<
+      FinalizeReviewRoundRow & { pr_url: string | null; author_name: string | null }
+    >;
     const prRows = stmts.getPrCreationLogsByProject.all(projectId, limit) as Array<{
       id: string;
       project_id: string;
@@ -3258,7 +3262,26 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     }>;
 
     const merged: Array<Record<string, unknown>> = [
-      ...reviewRows.map((r) => ({ event_kind: 'review', ...r })),
+      ...reviewRows.map((r) => {
+        const at = new Date(r.created_at).toISOString();
+        return {
+          event_kind: 'review',
+          id: r.id,
+          project_id: r.project_id,
+          card_id: r.card_id,
+          session_id: r.session_id,
+          pr_url: r.pr_url,
+          reviewer_agent: 'reviewer-agent',
+          author_agent: r.author_name,
+          outcome: r.verdict,
+          review_body: null,
+          started_at: at,
+          completed_at: at,
+          run_id: r.run_id,
+          round: r.round,
+          finding_count: r.finding_count,
+        };
+      }),
       ...prRows.map((p) => ({
         event_kind: 'pr_created',
         id: p.id,

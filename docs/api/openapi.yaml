@@ -2633,6 +2633,70 @@ components:
       required:
         - error
       description: Error envelope. `details` is populated for 400 schema-validation errors; `path` is populated for the 409 cycle error from the blocker endpoint.
+    ProjectReviewActivityEvent:
+      type: object
+      properties:
+        event_kind:
+          type: string
+          enum:
+            - review
+            - pr_created
+        id:
+          type: string
+        project_id:
+          type: string
+        card_id:
+          type: string
+          nullable: true
+        session_id:
+          type: string
+          nullable: true
+        pr_url:
+          type: string
+          nullable: true
+        reviewer_agent:
+          type: string
+        author_agent:
+          type: string
+          nullable: true
+        outcome:
+          type: string
+          nullable: true
+          description: Reviewer verdict for review events; null for pr_created.
+        review_body:
+          type: string
+          nullable: true
+        started_at:
+          type: string
+        completed_at:
+          type: string
+        run_id:
+          type: string
+          description: Finalize run id (review events only).
+        round:
+          type: integer
+          description: Review round within the run (review events only).
+        finding_count:
+          type: integer
+        pr_number:
+          type: integer
+          nullable: true
+        pr_title:
+          type: string
+      required:
+        - event_kind
+        - id
+        - project_id
+        - card_id
+        - session_id
+        - pr_url
+        - reviewer_agent
+        - author_agent
+        - outcome
+        - review_body
+        - started_at
+        - completed_at
+      description: "One project review-activity event: a Finalize review round or a PR creation."
     Session:
       type: object
       properties:
@@ -27389,6 +27453,37 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
+  /api/projects/{projectId}/reviews:
+    get:
+      tags:
+        - Board
+      summary: List recent review activity for a project
+      description: Finalize review rounds (one event per reviewer pass) merged with PR-creation events, newest first.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            example: 50
+          required: false
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Review activity events, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProjectReviewActivityEvent"
   /api/agents/{agentId}/sessions:
     get:
       tags:

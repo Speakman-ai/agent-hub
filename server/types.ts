@@ -1275,20 +1275,6 @@ export interface KanbanCardRow {
   updated_at: string;
 }
 
-export interface ReviewLogRow {
-  id: string;
-  project_id: string;
-  card_id: string | null;
-  pr_url: string;
-  reviewer_agent: string;
-  author_agent: string | null;
-  session_id: string | null;
-  outcome: 'approved' | 'changes_requested' | 'merge_conflict' | 'ambiguous' | 'timeout';
-  review_body: string | null;
-  started_at: string;
-  completed_at: string;
-}
-
 export type PrStateStatus = 'queued' | 'in_progress' | 'completed';
 export type PrStateConclusion =
   | 'success'
@@ -2009,6 +1995,44 @@ export interface ReviewerThreadRow {
   body: string;
   /** `'reviewer-agent'` is the only value at v0; future authors may extend. */
   author: string;
+  /** Unix millis. */
+  created_at: number;
+}
+
+/** One reviewer pass of a Finalize run. See `server/finalize/review-history.ts`. */
+export interface FinalizeReviewRoundRow {
+  id: string;
+  run_id: string;
+  project_id: string;
+  card_id: string | null;
+  session_id: string | null;
+  /** 1-based review pass number within the run (follows `finalize_runs.loop_round`). */
+  round: number;
+  verdict: string;
+  finding_count: number;
+  /** Unix millis. */
+  created_at: number;
+}
+
+/** One finding raised in a review round. Never wiped between rounds. */
+export interface FinalizeReviewFindingRow {
+  id: string;
+  round_id: string;
+  run_id: string;
+  project_id: string;
+  round: number;
+  file_path: string;
+  line_start: number | null;
+  line_end: number | null;
+  category: string;
+  /** Score from the `**[N/10]**` body prefix, null when unscored. */
+  severity: number | null;
+  /** Cross-round cluster key from `review-cluster-tracker.ts` (file path); null for environment notes. */
+  cluster_key: string | null;
+  fingerprint: string;
+  body: string;
+  /** Null until the run's next review pass; then 1 if it raised a matching finding, else 0. */
+  still_raised: number | null;
   /** Unix millis. */
   created_at: number;
 }
@@ -2873,12 +2897,6 @@ export interface Stmts {
   getRecentEscalationByTypeAndPr: Stmt;
   getAnyRecentEscalationByTypeAndPr: Stmt;
 
-  // Review logs
-  createReviewLog: Stmt;
-  getReviewLogs: Stmt;
-  getReviewLogsByCard: Stmt;
-  getReviewLogsByPrUrl: Stmt;
-
   createPrCreationLog: Stmt;
   getPrCreationLogsByProject: Stmt;
 
@@ -3206,6 +3224,17 @@ export interface Stmts {
   insertReviewerThread: Stmt;
   listReviewerThreadsForRun: Stmt;
   deleteReviewerThreadsForRun: Stmt;
+
+  // finalize_review_rounds / finalize_review_findings — per-round review history.
+  insertFinalizeReviewRound: Stmt;
+  getLatestFinalizeReviewRoundForRun: Stmt;
+  listFinalizeReviewRoundsForRun: Stmt;
+  listFinalizeReviewRoundsForProject: Stmt;
+  insertFinalizeReviewFinding: Stmt;
+  listFinalizeReviewFindingsForRound: Stmt;
+  listFinalizeReviewFindingsForRun: Stmt;
+  listFinalizeReviewFindingsForProjectFile: Stmt;
+  setFinalizeReviewFindingStillRaised: Stmt;
 
   // finalize_metrics — metric events plus one mutable terminal outcome per run.
   // See `server/finalize/metrics-schema.ts` for the table shape and

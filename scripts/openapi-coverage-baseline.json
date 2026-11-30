@@ -6,7 +6,7 @@
     "allowed_unregistered": 1,
     "note": "Swagger UI static-asset routes: GET /api/docs/openapi.yaml returns the committed YAML spec verbatim — documenting it in OpenAPI itself adds no caller-visible contract."
   },
-  "board": { "allowed_unregistered": 8, "note": "pre-existing migration debt (card 3ed3bfc9)" },
+  "board": { "allowed_unregistered": 7, "note": "pre-existing migration debt (card 3ed3bfc9)" },
   "designs": { "allowed_unregistered": 9, "note": "pre-existing migration debt (card 3ed3bfc9)" },
   "instance-backup": {
     "allowed_unregistered": 2,
