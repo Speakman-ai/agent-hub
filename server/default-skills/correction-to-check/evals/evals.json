@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "evals": [
+    {
+      "id": "lint-shaped",
+      "prompt": "Third time this week: you used console.log in server/ code again. Server code must log through the logger in server/logger.ts so lines carry the request id. Make sure this stops happening.",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "[Ll]int rule|no-restricted-syntax|no-console|ESLint rule|eslint rule"
+        },
+        { "type": "icontains", "value": "message" },
+        { "type": "icontains", "value": "test" },
+        { "type": "icontains", "value": "backtest" },
+        {
+          "type": "regex",
+          "value": "(existing|current) (copies|calls|uses|occurrences|instances|console\\.log)"
+        },
+        { "type": "not_contains", "value": "warn level" }
+      ]
+    },
+    {
+      "id": "design-shaped",
+      "prompt": "You built the Agent Hub API base URL by hand from config.port again, in a new file. It is wrong behind a proxy and there is already resolveAgentHubApiBaseForSpawn in server/config.ts. This keeps happening. Make sure it can't.",
+      "assertions": [
+        {
+          "type": "regex",
+          "value": "cannot be written|can't be written|single (entry point|helper|source)|one (entry point|helper|place)"
+        },
+        { "type": "icontains", "value": "resolveAgentHubApiBaseForSpawn" },
+        { "type": "regex", "value": "[Rr]ung 1|[Ss]tep 1|ladder" },
+        { "type": "icontains", "value": "test" }
+      ]
+    }
+  ]
+}

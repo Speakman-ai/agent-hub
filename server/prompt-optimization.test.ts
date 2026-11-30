@@ -575,6 +575,18 @@ describe('buildEnrichedPrompt — first message gating', () => {
     expect(prompt).toMatch(/destructive and irreversible/i);
   });
 
+  it('tells build sessions to turn repeated-mistake corrections into a check', () => {
+    const prompt = buildEnrichedPrompt(makeProject(), makeAgent(), {
+      isFirstMessage: true,
+    });
+    expect(prompt).toContain('load the `correction-to-check` skill');
+    const planning = buildEnrichedPrompt(makeProject(), makeAgent(), {
+      isFirstMessage: true,
+      planningOnly: true,
+    });
+    expect(planning).not.toContain('correction-to-check');
+  });
+
   it('excludes bias-to-action directive on subsequent messages', () => {
     const prompt = buildEnrichedPrompt(makeProject(), makeAgent(), {
       isFirstMessage: false,

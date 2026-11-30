@@ -294,6 +294,17 @@ describe('skill-invoke', () => {
     expect(out).toContain('### Available scripts');
   });
 
+  it('buildSkillInjection prints the absolute scripts directory', () => {
+    // A skill that tells the agent to run its own scripts needs a path the
+    // agent can resolve; only the bundled agent-hub scripts are on PATH.
+    makeSkill(projectSkillsDir, 'with-scripts');
+    const loaded = loadSkillBody('with-scripts', { skillsDir: projectSkillsDir });
+    const out = buildSkillInjection(loaded!);
+    expect(out).toContain(
+      `Directory: \`${path.join(projectSkillsDir, 'with-scripts', 'scripts')}\``,
+    );
+  });
+
   it('buildSkillInjection self-improvement guidance steers away from session noise', () => {
     // Regression: skill-improvement suggestions were session narration rather
     // than durable skill changes. The injected guidance must make "emit
