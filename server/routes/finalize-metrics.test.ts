@@ -246,11 +246,32 @@ describe('simulated full Finalize run end-to-end metric coverage', () => {
     });
 
     // 6. Run pushed.
+    stmts.insertFinalizeRun.run(
+      runId,
+      'metrics-card',
+      null,
+      projectId,
+      'feature/metrics',
+      'head',
+      runId,
+      'queued',
+      null,
+      'ui_button',
+      null,
+      'user',
+      'Test',
+      'test@example.com',
+      null,
+      Date.now(),
+      'full',
+    );
+    stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
+    stmts.markFinalizeRunPushed.run(runId);
     recordRunCompleted(deps, {
       projectId,
       runId,
-      status: 'pushed',
       triggerSource: 'ui_button',
+      fixRoundCount: 1,
     });
     recordRunActiveSeconds(deps, {
       projectId,

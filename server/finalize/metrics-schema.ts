@@ -1,7 +1,8 @@
 /**
  * SQLite DDL for the Finalize Code Changes adoption-metrics table.
  *
- * One row per event. The table is intentionally append-only: counters
+ * One row per event. Events are append-only except terminal outcome summaries
+ * (nullable columns and migration in outcomes.ts). Counters
  * and histograms are derived at read time via SQL aggregations, not
  * pre-aggregated buckets. That keeps the write path branch-free and
  * lets us slice arbitrarily during the dogfood window without a

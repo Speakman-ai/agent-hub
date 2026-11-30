@@ -45,7 +45,7 @@ import {
   type OrchestratorOptions,
   type PushAndCreatePrResult,
 } from './orchestrator.js';
-import type { CiConfig, CiConfigParseResult } from './ci-config.js';
+import type { CiConfigParseResult } from './ci-config.js';
 import { jobInstanceKey } from './base-drift-policy.js';
 import { __resetFleetPrewarmForTests, fleetPrewarmDemand } from './runner-fleet-prewarm.js';
 import { mkdtempSync, rmSync } from 'fs';
@@ -397,6 +397,9 @@ function makeStmts(): {
     listReviewerThreadsForRun: {
       all: vi.fn(() => threads),
     } as unknown as OrchestratorDeps['stmts']['listReviewerThreadsForRun'],
+    upsertFinalizeOutcome: {
+      run: vi.fn(),
+    } as unknown as OrchestratorDeps['stmts']['upsertFinalizeOutcome'],
     insertFinalizeMetric: {
       run: vi.fn(),
     } as unknown as OrchestratorDeps['stmts']['insertFinalizeMetric'],
@@ -3991,13 +3994,23 @@ function readMetricCalls(stmts: ReturnType<typeof makeStmts>): Array<{
   runId: string | null;
 }> {
   const fn = stmts.stmts.insertFinalizeMetric.run as unknown as ReturnType<typeof vi.fn>;
-  return fn.mock.calls.map((c) => ({
+  const events = fn.mock.calls.map((c) => ({
     projectId: c[0] as string,
     name: c[1] as string,
     labels: JSON.parse(c[2] as string) as Record<string, unknown>,
     value: c[3] as number,
     runId: c[4] as string | null,
   }));
+  const outcomes = stmts.stmts.upsertFinalizeOutcome.run as unknown as ReturnType<typeof vi.fn>;
+  return events.concat(
+    outcomes.mock.calls.map(([args]) => ({
+      projectId: args.projectId,
+      name: 'finalize_run_completed',
+      labels: { status: stmts.rows.get(args.runId)?.status, trigger_source: args.triggerSource },
+      value: 1,
+      runId: args.runId,
+    })),
+  );
 }
 
 describe('__test.statusFromOutcome', () => {
@@ -4022,9 +4035,32 @@ describe('__test.statusFromOutcome', () => {
 });
 
 describe('runFinalize — §14 metric emission', () => {
+  it('records a failed fix round on its own run summary', async () => {
+    const { deps, stmts } = makeDeps({
+      runReviewerDispatch: fakeRunReview({ ...REVIEW_OK, verdict: 'changes_requested' }),
+      dispatchFixMessage: fakeDispatchFix({
+        outcome: 'spawn_failed',
+        messageId: 'fix',
+        activeSecondsBilled: 0,
+      }),
+    });
+    const result = await runFinalize(deps, baseOpts());
+    expect(result.kind).toBe('failed');
+    expect(stmts.stmts.upsertFinalizeOutcome.run).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'proj-1',
+      runId: result.runId,
+      triggerSource: 'ui_button',
+      observedAt: 1_700_000_000_000,
+      fixRoundCount: 1,
+    });
+  });
+
   it('emits started + every terminal metric on a single-attempt ready_to_push run', async () => {
     const { deps, stmts } = makeDeps();
     await runFinalize(deps, baseOpts());
+    expect(stmts.stmts.upsertFinalizeOutcome.run).toHaveBeenCalledWith(
+      expect.objectContaining({ fixRoundCount: 0 }),
+    );
     const rows = readMetricCalls(stmts);
     const names = rows.map((r) => r.name);
     // One started, one completed, one active_seconds, one wall_seconds,
@@ -4062,6 +4098,28 @@ describe('runFinalize — §14 metric emission', () => {
     // Zero additional metric rows: started suppressed by the early
     // `reused` return, terminal suppressed by `statusFromOutcome` → undefined.
     expect(fn.mock.calls.length).toBe(callsBefore);
+    expect(stmts.stmts.upsertFinalizeOutcome.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps per-run fix counts separate across infra retries', async () => {
+    const rebase = vi
+      .fn()
+      .mockResolvedValueOnce(REBASE_OK)
+      .mockRejectedValueOnce(new Error('runner lost'))
+      .mockResolvedValue(REBASE_OK);
+    const review = vi
+      .fn()
+      .mockResolvedValueOnce({ ...REVIEW_OK, verdict: 'changes_requested' })
+      .mockResolvedValue(REVIEW_OK);
+    const { deps, stmts } = makeDeps({ runRebasePhase: rebase, runReviewerDispatch: review });
+    const result = await runFinalize(deps, baseOpts());
+    expect(result.kind).toBe('ready_to_push');
+    const write = stmts.stmts.upsertFinalizeOutcome.run as unknown as ReturnType<typeof vi.fn>;
+    expect(write.mock.calls.map(([args]) => args.fixRoundCount)).toEqual([1, 0]);
+    expect(new Set(write.mock.calls.map(([args]) => args.runId)).size).toBe(2);
+    expect(
+      readMetricCalls(stmts).find((r) => r.name === 'finalize_fix_dispatch_count')?.value,
+    ).toBe(1);
   });
 
   it('keeps started/completed symmetric across an infra-retried family', async () => {

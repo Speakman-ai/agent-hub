@@ -13,7 +13,8 @@
  *   - Of merged PRs, what share came through Finalize?
  *
  * Answers come from `finalize_metrics`, an append-only event log keyed by
- * project. Each emitter call here writes one row at the moment the event
+ * project. Completion rows also carry the outcome summary (see outcomes.ts).
+ * Each other emitter call writes one row at the moment the event
  * occurs; the read endpoint aggregates the window the caller asked for.
  * There is no UI at v0 — the endpoint + ad-hoc SQL is the dogfood surface.
  *
@@ -237,20 +238,30 @@ export function recordRunStarted(
 }
 
 export function recordRunCompleted(
-  deps: MetricsDeps,
+  deps: Omit<MetricsDeps, 'stmts'> & { stmts: Pick<Stmts, 'upsertFinalizeOutcome'> },
   args: {
     projectId: string;
     runId: string;
-    status: string;
     triggerSource: 'ui_button' | 'agent_block';
+    /** Per-run fix dispatches, not the cumulative infra-retry family total. */
+    fixRoundCount: number;
   },
 ): void {
-  recordMetric(deps, {
-    projectId: args.projectId,
-    name: 'finalize_run_completed',
-    labels: { status: args.status, trigger_source: args.triggerSource },
-    runId: args.runId,
-  });
+  try {
+    deps.stmts.upsertFinalizeOutcome.run({
+      projectId: args.projectId,
+      runId: args.runId,
+      triggerSource: args.triggerSource,
+      observedAt: (deps.now ?? Date.now)(),
+      fixRoundCount: args.fixRoundCount,
+    });
+  } catch (err) {
+    (deps.log ?? console.warn)(
+      `[finalize-metrics] outcome write failed for run=${args.runId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
 }
 
 export function recordRunActiveSeconds(

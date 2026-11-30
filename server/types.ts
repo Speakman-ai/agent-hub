@@ -1989,6 +1989,21 @@ export interface ReviewerThreadRow {
   created_at: number;
 }
 
+/** Nullable outcome fields are populated only on new terminal metric rows. */
+export interface FinalizeOutcomeFields {
+  agent_id: string | null;
+  engine: string | null;
+  model: string | null;
+  session_id: string | null;
+  /** Comma-separated card labels; empty means no labels, null means unknown. */
+  card_labels: string | null;
+  final_status: string | null;
+  /** Fix dispatches for this run id, excluding its infra-retry siblings. */
+  fix_round_count: number | null;
+  reviewer_verdict: 'approved' | 'changes_requested' | null;
+  failure_reason: string | null;
+}
+
 /**
  * One row in `finalize_metrics`. The metric vocabulary is enumerated in
  * `server/finalize/metrics.ts` (`MetricName`), not on a CHECK constraint
@@ -1998,7 +2013,7 @@ export interface ReviewerThreadRow {
  * See wiki: `finalize-code-changes-architecture-v0` §14 (Metrics &
  * Observability).
  */
-export interface FinalizeMetricRow {
+export interface FinalizeMetricRow extends FinalizeOutcomeFields {
   id: number;
   project_id: string;
   metric_name: string;
@@ -3165,7 +3180,7 @@ export interface Stmts {
   listReviewerThreadsForRun: Stmt;
   deleteReviewerThreadsForRun: Stmt;
 
-  // finalize_metrics — append-only adoption-metrics event log.
+  // finalize_metrics — metric events plus one mutable terminal outcome per run.
   // See `server/finalize/metrics-schema.ts` for the table shape and
   // `server/finalize/metrics.ts` for the emitter / aggregator surface.
   /**
@@ -3175,6 +3190,8 @@ export interface Stmts {
    * number — emitters in `metrics.ts` are the only sanctioned writers.
    */
   insertFinalizeMetric: Stmt;
+  /** Upsert a terminal summary with named projectId/runId/triggerSource/observedAt/fixRoundCount bindings. */
+  upsertFinalizeOutcome: Stmt;
   /**
    * Range scan over all metric events in (project, window). Binds:
    * `(project_id, from_inclusive_ms, to_exclusive_ms)`. The read
