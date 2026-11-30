@@ -59722,6 +59722,255 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/outcomes:
+    get:
+      tags:
+        - Projects
+      summary: Finalize run outcomes grouped by agent, model, or card label
+      description: |-
+        Reads the outcome ledger: one summary per completed Finalize run, reviewer findings from every review round, and recorded tool errors.
+
+        Card labels are a comma-separated list on the card. With `group_by=label` a run counts once under each of its labels, so group figures can add up to more than `totals`.
+
+        Tool errors group by their own agent under `group_by=agent`. Under `model` and `label` they are attributed through the session of a run in the window; errors from other sessions only count in `totals`.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Relative window ending now (`7d`, `24h`, `90d`) or `<isoFrom>..<isoTo>` half-open interval. Defaults to `30d`; at most one year.
+          required: false
+          description: Relative window ending now (`7d`, `24h`, `90d`) or `<isoFrom>..<isoTo>` half-open interval. Defaults to `30d`; at most one year.
+          name: range
+          in: query
+        - schema:
+            type: string
+            enum:
+              - agent
+              - model
+              - label
+            description: Defaults to `agent`.
+          required: false
+          description: Defaults to `agent`.
+          name: group_by
+          in: query
+      responses:
+        "200":
+          description: Outcome figures for the window.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id:
+                    type: string
+                  group_by:
+                    type: string
+                    enum:
+                      - agent
+                      - model
+                      - label
+                  range:
+                    type: object
+                    properties:
+                      from_ms:
+                        type: integer
+                      to_ms:
+                        type: integer
+                      from_iso:
+                        type: string
+                      to_iso:
+                        type: string
+                    required:
+                      - from_ms
+                      - to_ms
+                      - from_iso
+                      - to_iso
+                  totals:
+                    type: object
+                    properties:
+                      runs:
+                        type: integer
+                        description: Completed Finalize runs in the window.
+                      passed:
+                        type: integer
+                        description: Runs that ended `pushed`, `succeeded` or `ready_to_push`.
+                      failed:
+                        type: integer
+                        description: Runs that ended in any other non-cancelled status.
+                      cancelled:
+                        type: integer
+                      pass_rate:
+                        type: number
+                        nullable: true
+                        description: "`passed / (runs - cancelled)` in 0..1; null when no run settled, never a division by zero."
+                      mean_fix_rounds:
+                        type: number
+                        nullable: true
+                        description: Mean fix dispatches per run; null when no run recorded a count.
+                      review_findings:
+                        type: integer
+                        description: Reviewer findings across every review round of the counted runs.
+                      top_review_categories:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            category:
+                              type: string
+                            count:
+                              type: integer
+                          required:
+                            - category
+                            - count
+                        description: Most frequent finding categories, at most 5.
+                      tool_errors:
+                        type: integer
+                        description: Tool errors attributed to this group.
+                      top_tool_errors:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            tool:
+                              type: string
+                            count:
+                              type: integer
+                          required:
+                            - tool
+                            - count
+                        description: Tools with the most errors, at most 5.
+                    required:
+                      - runs
+                      - passed
+                      - failed
+                      - cancelled
+                      - pass_rate
+                      - mean_fix_rounds
+                      - review_findings
+                      - top_review_categories
+                      - tool_errors
+                      - top_tool_errors
+                    description: Whole-window figures. Each run, finding and tool error counts once here.
+                  unattributed_tool_errors:
+                    type: integer
+                    description: "Tool errors counted in `totals` but in no group: under `model` / `label`, errors from sessions without a run in the window. Always 0 for `agent`."
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                          nullable: true
+                          description: Agent id, model, or card label depending on `group_by`. Null means the attribute was unknown (no agent, no model, or no card labels).
+                        runs:
+                          type: integer
+                          description: Completed Finalize runs in the window.
+                        passed:
+                          type: integer
+                          description: Runs that ended `pushed`, `succeeded` or `ready_to_push`.
+                        failed:
+                          type: integer
+                          description: Runs that ended in any other non-cancelled status.
+                        cancelled:
+                          type: integer
+                        pass_rate:
+                          type: number
+                          nullable: true
+                          description: "`passed / (runs - cancelled)` in 0..1; null when no run settled, never a division by zero."
+                        mean_fix_rounds:
+                          type: number
+                          nullable: true
+                          description: Mean fix dispatches per run; null when no run recorded a count.
+                        review_findings:
+                          type: integer
+                          description: Reviewer findings across every review round of the counted runs.
+                        top_review_categories:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              category:
+                                type: string
+                              count:
+                                type: integer
+                            required:
+                              - category
+                              - count
+                          description: Most frequent finding categories, at most 5.
+                        tool_errors:
+                          type: integer
+                          description: Tool errors attributed to this group.
+                        top_tool_errors:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              tool:
+                                type: string
+                              count:
+                                type: integer
+                            required:
+                              - tool
+                              - count
+                          description: Tools with the most errors, at most 5.
+                      required:
+                        - key
+                        - runs
+                        - passed
+                        - failed
+                        - cancelled
+                        - pass_rate
+                        - mean_fix_rounds
+                        - review_findings
+                        - top_review_categories
+                        - tool_errors
+                        - top_tool_errors
+                    description: One entry per group, most runs first. Can be empty while `totals.tool_errors` is positive (see `unattributed_tool_errors`).
+                required:
+                  - project_id
+                  - group_by
+                  - range
+                  - totals
+                  - unattributed_tool_errors
+                  - groups
+        "400":
+          description: "`invalid_range` or `invalid_group_by`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Outcomes could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/order:
     put:
       tags:

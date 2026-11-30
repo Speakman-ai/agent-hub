@@ -5,7 +5,11 @@ import { api } from '../utils/api';
 import { placePopover } from './SessionHistoryTable';
 
 vi.mock('../utils/api', () => ({
-  api: { getProjectStats: vi.fn(), getProjectSessionHistory: vi.fn() },
+  api: {
+    getProjectStats: vi.fn(),
+    getProjectSessionHistory: vi.fn(),
+    getProjectOutcomes: vi.fn(() => new Promise(() => {})),
+  },
 }));
 
 const getProjectStats = api.getProjectStats as unknown as ReturnType<typeof vi.fn>;

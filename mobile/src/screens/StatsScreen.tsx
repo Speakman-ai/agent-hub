@@ -11,6 +11,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
+import OutcomesPanel from '../components/OutcomesPanel';
 import { cardShortLabel } from '../utils/kanbanCard';
 import { formatShipDuration } from '@shared/utils/shipDuration';
 
@@ -234,6 +235,7 @@ export default function StatsScreen({ route, navigation }: any) {
             );
           })}
         </View>
+        {projectId ? <OutcomesPanel key={projectId} projectId={projectId} /> : null}
         <View style={styles.granularityRow}>
           {GRANULARITIES.map((g) => (
             <TouchableOpacity
