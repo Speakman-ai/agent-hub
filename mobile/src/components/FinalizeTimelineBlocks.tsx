@@ -12,6 +12,8 @@ import AppIcon from './AppIcon';
 import FinalizeChecksCard from './FinalizeChecksCard';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
+import { startCorrectionCheck } from '../utils/correctionCheck';
+import { TURN_INTO_CHECK_LABEL } from '@shared/utils/correctionCheck';
 import { prNumberFromUrl, parseNativePrUrl } from '../utils/prFormatting';
 import { describePrFailureCode, parsePrFailedMetadata, shortSha } from '@shared/utils/prMessage';
 import {
@@ -192,7 +194,7 @@ export function FinalizeRebaseBlock({ message }: any) {
   );
 }
 
-export function FinalizeReviewRoundBlock({ message }: any) {
+export function FinalizeReviewRoundBlock({ message, onOpenSession }: any) {
   const meta = useMemo(
     () => parseFinalizeReviewRoundMetadata(message.metadata),
     [message.metadata],
@@ -262,6 +264,20 @@ export function FinalizeReviewRoundBlock({ message }: any) {
                       <Text style={styles.body} selectable>
                         {t.body}
                       </Text>
+                      {t.id ? (
+                        <TouchableOpacity
+                          testID="turn-into-check"
+                          accessibilityRole="button"
+                          onPress={() =>
+                            startCorrectionCheck(
+                              { sourceType: 'finding', sourceId: String(t.id) },
+                              onOpenSession,
+                            )
+                          }
+                        >
+                          <Text style={styles.checkAction}>{TURN_INTO_CHECK_LABEL}</Text>
+                        </TouchableOpacity>
+                      ) : null}
                     </View>
                   ))
                 : null}
@@ -736,7 +752,15 @@ export function SystemPrFailedMessage({ message }: any) {
  */
 export function renderTimelineSystemMessage(
   message: any,
-  { hosted = false, onOpenPrDetail }: { hosted?: boolean; onOpenPrDetail?: any } = {},
+  {
+    hosted = false,
+    onOpenPrDetail,
+    onOpenSession,
+  }: {
+    hosted?: boolean;
+    onOpenPrDetail?: any;
+    onOpenSession?: (agentId: string, sessionId: string) => void;
+  } = {},
 ): React.ReactElement | null | undefined {
   if (isFinalizeStepOutputMessage(message.metadata)) return null;
   if (parseTurnChangeSummaryMetadata(message.metadata)) {
@@ -751,7 +775,7 @@ export function renderTimelineSystemMessage(
     case 'finalize_rebase_result':
       return <FinalizeRebaseBlock message={message} />;
     case 'finalize_review_round':
-      return <FinalizeReviewRoundBlock message={message} />;
+      return <FinalizeReviewRoundBlock message={message} onOpenSession={onOpenSession} />;
     case 'finalize_ci_absent':
       return <FinalizeCiAbsentBlock message={message} />;
     case 'finalize_checks_round':
@@ -835,6 +859,11 @@ const styles = StyleSheet.create({
     borderTopColor: colors.gray700,
     paddingHorizontal: 10,
     paddingVertical: 8,
+  },
+  checkAction: {
+    color: colors.gray400,
+    fontSize: 12,
+    marginTop: 4,
   },
   thread: {
     borderTopWidth: 1,

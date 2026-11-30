@@ -2035,6 +2035,8 @@ export interface FinalizeReviewFindingRow {
   still_raised: number | null;
   /** Unix millis. */
   created_at: number;
+  /** `reviewer_threads.id` the finding was recorded with; null on rows written before it was kept. */
+  thread_id?: string | null;
 }
 
 /** Nullable outcome fields are populated only on new terminal metric rows. */

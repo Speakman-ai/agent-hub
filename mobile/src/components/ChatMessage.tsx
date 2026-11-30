@@ -22,6 +22,8 @@ import { relativeTime } from '../utils/time';
 import { getApiBaseUrl } from '../utils/config';
 import { extractCoordinationBlocks, pickHandoffRow } from '../utils/coordinationBlocks';
 import { copyToClipboard, canCopy } from '../utils/clipboard';
+import { startCorrectionCheck } from '../utils/correctionCheck';
+import { canTurnMessageIntoCheck, TURN_INTO_CHECK_LABEL } from '@shared/utils/correctionCheck';
 import { attachmentKind } from '../utils/attachmentKind';
 import { createSelectableMarkdownRules } from '../utils/selectableMarkdownRules';
 import { parsePrCreatedMetadata, shortSha } from '../utils/prMessage';
@@ -540,7 +542,7 @@ function ChatMessage({
   // <handoff>/<delegate> JSON blocks don't pollute the paste target.
   const copyPayload = isUser ? displayContent : assistantBlocks.stripped;
   const copyEnabled = canCopy(copyPayload);
-  const handleLongPress = useCallback(async () => {
+  const copyMessage = useCallback(async () => {
     if (!copyEnabled) {
       notifyCopied(false);
       return;
@@ -548,8 +550,29 @@ function ChatMessage({
     const ok = await copyToClipboard(copyPayload);
     notifyCopied(ok);
   }, [copyPayload, copyEnabled]);
+  // A sent user message also offers "Turn into a check" from the same menu.
+  const offerCheck = Boolean(onOpenSession) && canTurnMessageIntoCheck(message);
+  const handleLongPress = useCallback(() => {
+    if (!offerCheck) {
+      void copyMessage();
+      return;
+    }
+    Alert.alert('Message', undefined, [
+      { text: 'Copy', onPress: () => void copyMessage() },
+      {
+        text: TURN_INTO_CHECK_LABEL,
+        onPress: () =>
+          void startCorrectionCheck({ sourceType: 'message', sourceId: message.id }, onOpenSession),
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }, [offerCheck, copyMessage, message.id, onOpenSession]);
   if (isSystem) {
-    const timelineBlock = renderTimelineSystemMessage(message, { hosted, onOpenPrDetail });
+    const timelineBlock = renderTimelineSystemMessage(message, {
+      hosted,
+      onOpenPrDetail,
+      onOpenSession,
+    });
     if (timelineBlock !== undefined) return timelineBlock;
     if (parseShipRequestedMetadata(message.metadata)) {
       return <SystemShipRequestedMessage message={message} />;
@@ -579,7 +602,9 @@ function ChatMessage({
         onLongPress={handleLongPress}
         delayLongPress={350}
         accessibilityRole="button"
-        accessibilityLabel="Long press to copy message"
+        accessibilityLabel={
+          offerCheck ? 'Long press for message actions' : 'Long press to copy message'
+        }
         style={({ pressed }: any) => [
           styles.bubble,
           isUser ? (isQueued ? styles.bubbleQueued : styles.bubbleUser) : styles.bubbleAssistant,

@@ -48,6 +48,11 @@ a fenced `json` block with these fields; read them as-is:
 | `line`       | no       | 1-indexed line in `file`.                                                               |
 | `category`   | no       | Review finding category slug (`correctness`, `security`, `test-coverage`, ...). A hint. |
 
+A launched session is recorded as a correction check. Once the check has a
+name (lint rule id, script step, or test), record it with
+`ah-api.sh PATCH "/api/sessions/$AGENT_HUB_SESSION_ID/correction-check" -d '{"ruleName":"<name>"}'`.
+The record is marked shipped when your change merges.
+
 When you were loaded from chat with no block, fill the same fields from the
 conversation yourself and write them down before starting.
 

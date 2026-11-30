@@ -6,6 +6,7 @@ import {
   TIMELINE_ANCHOR_NAVIGATE_EVENT,
 } from '@shared/utils/sessionTimeline';
 import { relativeTime } from '../../../utils/time';
+import TurnIntoCheckButton from '../../correction/TurnIntoCheckButton';
 
 function VerdictPill({ verdict }: any) {
   if (verdict === 'approved') {
@@ -176,6 +177,15 @@ export default function FinalizeReviewRoundBlock({ message }: any) {
                             {formatAnchor(t)}
                           </div>
                           <div className="whitespace-pre-wrap break-words">{t.body}</div>
+                          {t.id ? (
+                            <div className="mt-1">
+                              <TurnIntoCheckButton
+                                sourceType="finding"
+                                sourceId={String(t.id)}
+                                className="text-[11px] text-slate-400 hover:text-slate-200 transition-colors"
+                              />
+                            </div>
+                          ) : null}
                         </li>
                       ))}
                     </ol>

@@ -33,6 +33,25 @@ features:
       - server/websocket.ts
       - server/stream-parser.ts
 
+  - id: turn-into-check
+    name: Turn into a check
+    aliases: [correction to check, correction check, turn correction into lint rule]
+    description: Start a correction-to-check session from a user message or a reviewer finding; each one is recorded and marked shipped when its change merges.
+    route: /#/chat
+    steps:
+      - Web, on a message you sent, click "Turn into a check" next to its time
+      - Web, in a Finalize review round, click "Turn into a check" under a finding
+      - Mobile, long-press a message you sent and pick "Turn into a check", or tap it under a review finding
+    proof:
+      - A new session on the project's Dev agent opens with the correction-to-check skill loaded and the correction as a json block in the first message
+      - GET /api/projects/<id>/correction-checks lists the record as started, then shipped after the merge
+    paths:
+      - server/correction-checks.ts
+      - server/routes/correction-checks.ts
+      - client/src/components/correction/**
+      - mobile/src/utils/correctionCheck.ts
+      - shared/utils/correctionCheck.ts
+
   - id: finalize-code-changes
     name: Finalize Code Changes
     aliases: [finalize, ship, ci checks]

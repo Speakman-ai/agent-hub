@@ -610,7 +610,15 @@ export async function runReviewerDispatch(
       });
     }
     stmts.updateFinalizeRunReviewerVerdict.run(result.verdict, opts.runId);
-    recordReviewHistory(stmts, transactional, opts, result.verdict, sanitised, created, newId);
+    recordReviewHistory(
+      stmts,
+      transactional,
+      opts,
+      result.verdict,
+      sanitised.map((t, i) => ({ ...t, thread_id: rows[i]?.id ?? null })),
+      created,
+      newId,
+    );
     return rows;
   });
 
@@ -668,7 +676,7 @@ function recordReviewHistory(
   transactional: <T>(fn: () => T) => T,
   opts: ReviewerDispatchOptions,
   verdict: ReviewerVerdict,
-  threads: ReviewerThreadInput[],
+  threads: Array<ReviewerThreadInput & { thread_id?: string | null }>,
   now: number,
   newId: () => string,
 ): void {

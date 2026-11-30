@@ -2163,6 +2163,10 @@ export const api = {
     }),
   // Reviewer findings for a finalize run. Returns
   // `{ threads: [...], reviewer_verdict: 'approved'|'changes_requested'|null }`.
+  // "Turn into a check": start a correction-to-check session on the project's
+  // Dev agent from a user message or a reviewer finding (thread id accepted).
+  startCorrectionCheck: (body: { sourceType: 'message' | 'finding'; sourceId: string }) =>
+    fetchJSON('/correction-checks', { method: 'POST', body: JSON.stringify(body) }),
   getReviewerThreads: (projectId: any, runId: any) =>
     fetchJSON(`/projects/${projectId}/finalize/${runId}/reviewer-threads`),
   // Finalize Code Changes — `.agent-hub/ci.yaml` setup wizard. Spawns a
