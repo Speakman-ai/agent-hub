@@ -66,7 +66,7 @@ export function buildHubModePreamble(args: {
     '',
     '### Starting sessions, cards and chat posts',
     '',
-    '- Start a session by emitting one `agenthub:forward` card (see below). Do not run `sessions.sh dispatch` from this chat. The Session forward button starts it, as the user, on the project agent you name. Pick that agent from `server.sh agents` when they did not name one.',
+    '- Start a session by emitting one `agenthub:forward` card (see below). Do not start it yourself. The Session forward button starts it, as the user, on the project agent you name. Pick that agent from `server.sh agents` when they did not name one.',
     '- Create or move cards with `kanban-create-card.sh` / `kanban-move-card.sh` (set `PROJECT_ID` to the target project).',
     '- Chat: `chat.sh channels` lists channels, `chat.sh post <channelId|#name> "…"` posts, `chat.sh dm <username> "…"` messages a person.',
     '- **Link cards you create.** Put `@[<label>](card:<cardId>)` in your reply (label like `WEB-12 Fix login`). Tokens render as live chips; never wrap them in code. A forwarded session gets its own Open session button on the card — do not invent a session ref for it.',

@@ -1,6 +1,6 @@
 /**
- * `chat.sh` and `sessions.sh dispatch` against a mock Hub: the wrappers must
- * hit the chat and dispatch routes with the right bodies, resolve channel
+ * `chat.sh` and `sessions.sh` against a mock Hub: the wrappers must
+ * hit the chat routes with the right bodies, resolve channel
  * names and usernames, join public channels before posting, and append
  * --ref chips as `@[label](kind:id)` tokens.
  */
@@ -163,40 +163,11 @@ describe.skipIf(!hasPython)('chat.sh', () => {
   });
 });
 
-describe.skipIf(!hasPython)('sessions.sh dispatch', () => {
-  it('POSTs the dispatch route with the prompt, agent, mode and skills', async () => {
-    const r = await run('sessions.sh', [
-      'dispatch',
-      'web',
-      '--prompt',
-      'Fix the "login" redirect',
-      '--agent',
-      'web-dev',
-      '--mode',
-      'review',
-      '--skill',
-      'agent-hub-kanban',
-    ]);
-    expect(r.status, r.stderr).toBe(0);
-    expect(JSON.parse(r.stdout)).toMatchObject({ sessionId: 'new-sess' });
-    expect(calls).toEqual([
-      {
-        method: 'POST',
-        url: '/api/projects/web/sessions/dispatch',
-        body: {
-          prompt: 'Fix the "login" redirect',
-          agentId: 'web-dev',
-          mode: 'review',
-          skills: ['agent-hub-kanban'],
-        },
-        session: 'agent-sess',
-      },
-    ]);
-  });
-
-  it('requires a prompt', async () => {
-    const r = await run('sessions.sh', ['dispatch', 'web']);
-    expect(r.status).toBe(2);
+describe('sessions.sh', () => {
+  it('has no dispatch subcommand, so agents cannot start sessions without the forward card', async () => {
+    const r = await run('sessions.sh', ['dispatch', 'web', '--prompt', 'Fix the login redirect']);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('unknown subcommand: dispatch');
     expect(calls).toHaveLength(0);
   });
 });

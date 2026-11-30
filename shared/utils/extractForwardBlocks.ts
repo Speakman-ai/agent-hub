@@ -2,7 +2,7 @@
  * `agenthub:forward` — a confirm-then-start card for a new session.
  *
  * Hub and Consult chats emit one of these instead of calling
- * `sessions.sh dispatch` themselves. The client renders the summary, a
+ * the dispatch API themselves. The client renders the summary, a
  * ship-level dropdown, and a Session forward button. Nothing starts until
  * the person presses it.
  *

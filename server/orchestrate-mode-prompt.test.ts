@@ -36,7 +36,8 @@ describe('buildOrchestrateModePreamble', () => {
     expect(out).not.toContain('`docs`');
     expect(out).not.toContain('`writer`');
     expect(out).toContain('"mode": "manual"');
-    expect(out).toContain('Do not run `sessions.sh dispatch`');
+    expect(out).toContain('Do not start a session yourself.');
+    expect(out).not.toContain('sessions.sh dispatch');
     expect(out).toContain('Do not** edit application source');
     expect(out).toContain('marked **Dev**');
   });

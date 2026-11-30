@@ -4,7 +4,7 @@
  * Hub, Consult and Orchestrate preambles already tell the model to start
  * another session through an `agenthub:forward` card. A plain Build session
  * got no such guidance, so "forward this" / "spin up a new session for X"
- * made the agent run `sessions.sh dispatch` or the forward API itself, which
+ * made the agent call the dispatch API itself, which
  * starts the session without the person ever seeing the card. Sent on every
  * turn: the request can come at any point in a session.
  */
@@ -20,7 +20,7 @@ export function buildSessionForwardGuidance(args: {
     : '`mode` is only your suggestion: Build (`manual`), Build and Review (`review`), Build and Push (`push`), or Auto Merge (`merge`). The person can change it on the card. Do not ask the level with `agenthub:ask`.';
   return [
     '## Starting Another Session (Session forward card)',
-    'When the user asks you to forward this session, spin up / start / open a new session, hand work to another session or agent, or split work off into its own session, do **not** run `sessions.sh dispatch`, call the sessions/forward API, or start it any other way yourself. Write one short sentence, emit **one** fenced `agenthub:forward` block, and stop. Web, mobile and Electron render it as a Session forward card; the person reviews the prompt, picks the level, and presses **Session forward**, which starts the session as them.',
+    'When the user asks you to forward this session, spin up / start / open a new session, hand work to another session or agent, or split work off into its own session, do **not** call the sessions/forward API or start it any other way yourself. Write one short sentence, emit **one** fenced `agenthub:forward` block, and stop. Web, mobile and Electron render it as a Session forward card; the person reviews the prompt, picks the level, and presses **Session forward**, which starts the session as them.',
     '',
     '```agenthub:forward',
     '{',
@@ -38,6 +38,6 @@ export function buildSessionForwardGuidance(args: {
     `- ${modeLine}`,
     '- Use the `<agenthub:forward>…</agenthub:forward>` XML form instead of a fence when the prompt itself contains a code fence.',
     '- Several sessions at once: confirm the split with `agenthub:ask` first, then emit one card per session.',
-    '- `sessions.sh dispatch` is only for unattended runs (background agents, autonomous dispatch) where nobody is there to press the button.',
+    '- This applies to every request, including recurring or scheduled check-ins: the card is the only way you start a session.',
   ].join('\n');
 }

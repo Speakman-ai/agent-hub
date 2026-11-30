@@ -28,21 +28,15 @@ in the shared core tree (`agent-hub/scripts/`).
 scripts/sessions.sh list <agentId>           # sessions for an agent
 scripts/sessions.sh messages <sessionId>     # full message history
 scripts/sessions.sh ask-mode <sessionId> true|false
-scripts/sessions.sh dispatch <projectId> --prompt "…" [--agent <agentId>] [--name "…"] [--mode manual]
 ```
 
-`dispatch` starts a session on a project agent, owned by your session's owner,
-and sends it the prompt. It prints `sessionId` and `ref`, an
-`@[name](session:id)` token. Paste `ref` into your reply or a chat post and it
-renders as a live session chip.
-
-In any interactive session (Build, Hub, Consult, or Orchestrate), do not run
-`dispatch` yourself while a person is in the thread. That includes "forward
-this session" and "spin up a new session for X". Emit one fenced `agenthub:forward` card and stop.
-They pick Build, Build and Review, Build and Push, or Auto Merge on the card
-and press Session forward. A workflow project has no build levels, so set
-`"mode": "consult"` for it. That button is what starts the session. `dispatch`
-stays for background agents and other unattended runs.
+To start another session, emit one fenced `agenthub:forward` card and stop.
+That includes "forward this session", "spin up a new session for X", and
+scheduled check-ins. The person picks Build, Build and Review, Build and Push,
+or Auto Merge on the card and presses Session forward; that button is the only
+way an agent starts a session. A workflow project has no build levels, so set
+`"mode": "consult"` for it. There is no script or API call for agents to start
+a session themselves.
 
 ## Posting to Agent Hub chat
 

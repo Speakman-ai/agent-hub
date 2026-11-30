@@ -52,7 +52,7 @@ export function buildOrchestrateModePreamble(args: {
     '',
     '- Stay in this chat. Answer, break the work down, and confirm what the next session should do.',
     '- When they want something built or investigated in its own session, emit **one** `agenthub:forward` card and stop.',
-    '- Do not run `sessions.sh dispatch` while a person is in this thread. The Session forward button starts the session as them.',
+    '- Do not start a session yourself. The Session forward button starts the session as them.',
     '- Spawned sessions appear on the rail beside this chat. Keep talking here. Do not tell them to go find the new session in the sidebar.',
     '',
     '### Hard limits',
