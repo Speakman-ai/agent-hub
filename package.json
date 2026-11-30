@@ -57,6 +57,7 @@
     "check:openapi": "npm run check:openapi-coverage && npm run check:openapi-freshness",
     "check:workflow-drift": "npx tsx scripts/check-workflow-drift.ts",
     "check:mirrored-modules": "npx tsx scripts/check-mirrored-modules.ts",
+    "check:deferral-comments": "npx tsx scripts/check-deferral-comments.ts",
     "bench:preview-burst": "node scripts/preview-burst-bench.mjs"
   },
   "engines": {

@@ -2215,6 +2215,7 @@ export async function runFinalize(
               sessionId,
               branch: opts.branch,
               headSha: headValidatedAgainst,
+              baseSha: baseValidatedAgainst,
               env: spawnEnv,
               orgId,
               projectId: opts.project.id,

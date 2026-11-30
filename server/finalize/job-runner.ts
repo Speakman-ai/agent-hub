@@ -73,6 +73,8 @@ export interface JobRunnerOptions {
   sessionId: string;
   branch: string;
   headSha: string;
+  /** Merge base of HEAD and the base branch, exported as FINALIZE_BASE_SHA. */
+  baseSha?: string | null;
   env?: NodeJS.ProcessEnv;
   /** Tenant identity for the remote runner queue (local backend ignores these). */
   orgId?: string;
@@ -1136,7 +1138,11 @@ export async function runJobPhase(
   let activeSecondsBilled = TASKS_PHASE_ENTRY_ACTIVE_SECONDS;
   stmts.updateFinalizeRunActiveSeconds.run(TASKS_PHASE_ENTRY_ACTIVE_SECONDS, opts.runId);
 
-  const builtins = buildFinalizeBuiltinEnv({ branch: opts.branch, headSha: opts.headSha });
+  const builtins = buildFinalizeBuiltinEnv({
+    branch: opts.branch,
+    headSha: opts.headSha,
+    baseSha: opts.baseSha,
+  });
   const instances = expandJobInstances(opts.config, builtins);
 
   // Dependency graph: each job's declared `needs` plus the implicit warmup

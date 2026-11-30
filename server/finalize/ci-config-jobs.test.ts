@@ -12,6 +12,18 @@ import {
 } from './ci-config-jobs.js';
 
 describe('ci-config-jobs helpers', () => {
+  it('always exports FINALIZE_BASE_SHA, as "unresolved" when there is no base', () => {
+    const withBase = buildFinalizeBuiltinEnv({ branch: 'b', headSha: 'h', baseSha: 'base1' });
+    expect(withBase.FINALIZE_BASE_SHA).toBe('base1');
+    expect(withBase.FINALIZE_HEAD_SHA).toBe('h');
+    expect(
+      buildFinalizeBuiltinEnv({ branch: 'b', headSha: 'h', baseSha: null }).FINALIZE_BASE_SHA,
+    ).toBe('unresolved');
+    expect(buildFinalizeBuiltinEnv({ branch: 'b', headSha: 'h' }).FINALIZE_BASE_SHA).toBe(
+      'unresolved',
+    );
+  });
+
   it('matrixKeyFromRow prefers group field', () => {
     expect(matrixKeyFromRow({ group: 'Profiles & Tasks', specs: 'a.cy.ts' })).toBe(
       'Profiles_Tasks',
