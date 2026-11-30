@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BarChart3, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
 import SessionHistoryTable from './SessionHistoryTable';
+import OutcomesPanel from './OutcomesPanel';
 
 type Granularity = 'day' | 'week' | 'month';
 
@@ -217,6 +218,8 @@ export default function ProjectStatsView({
         onOpenPr={onOpenPr}
         onOpenCard={onOpenCard}
       />
+
+      <OutcomesPanel key={`outcomes:${projectId}`} projectId={projectId} />
 
       {error && (
         <div className="mb-4 p-3 rounded-lg bg-red-900/40 border border-red-800 text-red-200 text-sm">

@@ -3,7 +3,7 @@
  *
  * Serves daily / weekly / monthly time series for six product metrics
  * (PRs merged, support tickets resolved, tickets made, tickets completed,
- * epics completed, model most used). Mounted behind authMiddleware + the
+ * epics completed, model most used) and the Finalize outcome ledger. Mounted behind authMiddleware + the
  * project visibility gate like every other `/api/projects/:projectId/*`
  * router. Aggregation lives in ../project-stats.ts; the completion/resolution
  * timestamps it reads are maintained by the triggers in ../stats-completion.ts.
@@ -20,6 +20,14 @@ import {
   type StatGranularity,
 } from '../project-stats.js';
 import { computeSessionHistory, normalizeSessionHistoryLimit } from '../project-session-history.js';
+import { parseRange } from '../finalize/metrics.js';
+import {
+  aggregateOutcomes,
+  isOutcomeGroupBy,
+  loadOutcomeLedger,
+  OUTCOME_GROUP_BYS,
+  OUTCOME_TOP_N,
+} from '../finalize/outcomes-report.js';
 
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
@@ -135,6 +143,104 @@ registerPath({
   },
 });
 
+const OutcomeStatsShape = {
+  runs: z.number().int().openapi({ description: 'Completed Finalize runs in the window.' }),
+  passed: z.number().int().openapi({
+    description: 'Runs that ended `pushed`, `succeeded` or `ready_to_push`.',
+  }),
+  failed: z
+    .number()
+    .int()
+    .openapi({ description: 'Runs that ended in any other non-cancelled status.' }),
+  cancelled: z.number().int(),
+  pass_rate: z.number().nullable().openapi({
+    description:
+      '`passed / (runs - cancelled)` in 0..1; null when no run settled, never a division by zero.',
+  }),
+  mean_fix_rounds: z.number().nullable().openapi({
+    description: 'Mean fix dispatches per run; null when no run recorded a count.',
+  }),
+  review_findings: z.number().int().openapi({
+    description: 'Reviewer findings across every review round of the counted runs.',
+  }),
+  top_review_categories: z
+    .array(z.object({ category: z.string(), count: z.number().int() }))
+    .openapi({ description: `Most frequent finding categories, at most ${OUTCOME_TOP_N}.` }),
+  tool_errors: z.number().int().openapi({ description: 'Tool errors attributed to this group.' }),
+  top_tool_errors: z
+    .array(z.object({ tool: z.string(), count: z.number().int() }))
+    .openapi({ description: `Tools with the most errors, at most ${OUTCOME_TOP_N}.` }),
+};
+
+const OutcomeGroupSchema = z.object({
+  key: z.string().nullable().openapi({
+    description:
+      'Agent id, model, or card label depending on `group_by`. Null means the attribute was unknown (no agent, no model, or no card labels).',
+  }),
+  ...OutcomeStatsShape,
+});
+
+const OutcomesResponseSchema = z.object({
+  project_id: z.string(),
+  group_by: z.enum(OUTCOME_GROUP_BYS),
+  range: z.object({
+    from_ms: z.number().int(),
+    to_ms: z.number().int(),
+    from_iso: z.string(),
+    to_iso: z.string(),
+  }),
+  totals: z.object(OutcomeStatsShape).openapi({
+    description: 'Whole-window figures. Each run, finding and tool error counts once here.',
+  }),
+  unattributed_tool_errors: z.number().int().openapi({
+    description:
+      'Tool errors counted in `totals` but in no group: under `model` / `label`, errors from sessions without a run in the window. Always 0 for `agent`.',
+  }),
+  groups: z.array(OutcomeGroupSchema).openapi({
+    description:
+      'One entry per group, most runs first. Can be empty while `totals.tool_errors` is positive (see `unattributed_tool_errors`).',
+  }),
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/outcomes',
+  tags: ['Projects'],
+  summary: 'Finalize run outcomes grouped by agent, model, or card label',
+  description: [
+    'Reads the outcome ledger: one summary per completed Finalize run, reviewer findings from every review round, and recorded tool errors.',
+    '',
+    'Card labels are a comma-separated list on the card. With `group_by=label` a run counts once under each of its labels, so group figures can add up to more than `totals`.',
+    '',
+    'Tool errors group by their own agent under `group_by=agent`. Under `model` and `label` they are attributed through the session of a run in the window; errors from other sessions only count in `totals`.',
+  ].join('\n'),
+  request: {
+    params: z.object({ projectId: z.string() }),
+    query: z.object({
+      range: z.string().optional().openapi({
+        description:
+          'Relative window ending now (`7d`, `24h`, `90d`) or `<isoFrom>..<isoTo>` half-open interval. Defaults to `30d`; at most one year.',
+      }),
+      group_by: z
+        .enum(OUTCOME_GROUP_BYS)
+        .optional()
+        .openapi({ description: 'Defaults to `agent`.' }),
+    }),
+  },
+  responses: {
+    200: {
+      description: 'Outcome figures for the window.',
+      content: jsonContent(OutcomesResponseSchema),
+    },
+    400: {
+      description: '`invalid_range` or `invalid_group_by`.',
+      content: jsonContent(ErrorResponse),
+    },
+    404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
+    500: { description: 'Outcomes could not be read.', content: jsonContent(ErrorResponse) },
+  },
+});
+
 export default function createProjectStatsRoutes(deps: RouteDeps): Router {
   const router = Router();
 
@@ -202,6 +308,33 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to read session history',
+      });
+    }
+  });
+
+  router.get('/api/projects/:projectId/outcomes', (req: Request, res: Response) => {
+    const project = findProjectOr404(req, res);
+    if (!project) return;
+    const range = parseRange(typeof req.query.range === 'string' ? req.query.range : '30d');
+    if (!range) return res.status(400).json({ error: 'invalid_range' });
+    const groupByRaw = req.query.group_by ?? 'agent';
+    if (!isOutcomeGroupBy(groupByRaw)) return res.status(400).json({ error: 'invalid_group_by' });
+    try {
+      const ledger = loadOutcomeLedger(getDb(), { projectId: project.id, ...range });
+      res.json({
+        project_id: project.id,
+        group_by: groupByRaw,
+        range: {
+          from_ms: range.fromMs,
+          to_ms: range.toMs,
+          from_iso: new Date(range.fromMs).toISOString(),
+          to_iso: new Date(range.toMs).toISOString(),
+        },
+        ...aggregateOutcomes(ledger, groupByRaw),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to read outcomes',
       });
     }
   });

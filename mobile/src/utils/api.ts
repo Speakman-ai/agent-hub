@@ -2,6 +2,7 @@ import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
+import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import { createOrganizationApi } from '@shared/utils/organizations';
 import { createOrganizationAgentApi } from '@shared/utils/organization-agents';
 import { createOrganizationPortfolioApi } from '@shared/utils/organization-portfolio';
@@ -902,6 +903,15 @@ export const api = {
   getProjectSessionHistory: (projectId: any, { limit }: { limit?: number } = {}) => {
     const qs = limit != null ? `?limit=${encodeURIComponent(String(limit))}` : '';
     return fetchJSON(`/projects/${projectId}/stats/sessions${qs}`);
+  },
+  getProjectOutcomes: (
+    projectId: string,
+    { groupBy = 'agent', range = '30d' }: { groupBy?: OutcomeGroupBy; range?: string } = {},
+  ) => {
+    const qs = new URLSearchParams({ group_by: groupBy, range });
+    return fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/outcomes?${qs.toString()}`,
+    ) as Promise<OutcomesResponse>;
   },
   // Hub workflows
   getProjectWorkflows: (projectId: any) => fetchJSON(`/projects/${projectId}/workflows`),
