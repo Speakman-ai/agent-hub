@@ -4180,6 +4180,189 @@ components:
         - totalSlowCalls
         - statements
       description: Aggregated prepared-statement wall-time timings.
+    OrganizationDispatch:
+      type: object
+      properties:
+        requestId:
+          type: string
+        status:
+          type: string
+          enum:
+            - queued
+            - starting
+            - accepted
+            - rejected
+            - failed
+            - revoked
+            - expired
+          description: "`queued` waits for a busy target and is re-authorized when it runs; `starting` has a reserved session id and is settled by the queue if the Hub stopped mid-start; `accepted` started a session; `rejected` failed authorization or target validation; `failed` could not start (or its first turn failed); `revoked` lost access while queued; `expired` stayed queued too long."
+        code:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        serverId:
+          type: string
+        organizationId:
+          type: string
+        organizationAgentId:
+          type: string
+        initiatingSessionId:
+          type: string
+        actingUserId:
+          type: string
+        projectId:
+          type: string
+        agentId:
+          type: string
+        agentName:
+          type: string
+          nullable: true
+          description: Current name of the target agent; null once it no longer exists.
+        idempotencyKey:
+          type: string
+        name:
+          type: string
+        sessionId:
+          type: string
+          nullable: true
+        ref:
+          type: string
+          nullable: true
+          description: Chat ref token for the target session; renders as a live session chip.
+        sessionState:
+          type: string
+          nullable: true
+        statusPath:
+          type: string
+        resultPath:
+          type: string
+          nullable: true
+          description: Organization context path for the target session status and latest result.
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+        acceptedAt:
+          type: string
+          nullable: true
+        replayed:
+          type: boolean
+      required:
+        - requestId
+        - status
+        - code
+        - message
+        - serverId
+        - organizationId
+        - organizationAgentId
+        - initiatingSessionId
+        - actingUserId
+        - projectId
+        - agentId
+        - agentName
+        - idempotencyKey
+        - name
+        - sessionId
+        - ref
+        - sessionState
+        - statusPath
+        - resultPath
+        - createdAt
+        - updatedAt
+        - acceptedAt
+    DispatchSessionResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        agentId:
+          type: string
+        projectId:
+          type: string
+        name:
+          type: string
+        mode:
+          type: string
+          enum:
+            - manual
+            - review
+            - push
+            - merge
+            - consult
+            - scoping
+            - skill-builder
+            - autopilot
+          description: The control the session actually started with. On an `idempotencyKey` repeat this is the first request's mode, which can differ from the mode this request asked for.
+        skippedSkills:
+          type: array
+          items:
+            type: string
+        ref:
+          type: string
+          description: Chat ref token (`@[name](session:id)`) that renders as a live session chip in chat and assistant replies.
+      required:
+        - sessionId
+        - agentId
+        - projectId
+        - name
+        - mode
+        - skippedSkills
+        - ref
+      description: The started session. Its first turn streams in the background.
+    CorrectionCheck:
+      type: object
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        source_type:
+          type: string
+          enum:
+            - message
+            - finding
+        source_id:
+          type: string
+        finding_key:
+          type: string
+          nullable: true
+          description: Finding fingerprint (file + category); null for a message.
+        session_id:
+          type: string
+          description: The session the action started.
+        rule_name:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum:
+            - started
+            - shipped
+          description: "`started` until the session’s change merges, then `shipped`."
+        created_by:
+          type: string
+          nullable: true
+        created_at:
+          type: integer
+          description: Unix millis.
+        shipped_at:
+          type: integer
+          nullable: true
+          description: Merge time, unix millis.
+      required:
+        - id
+        - project_id
+        - source_type
+        - source_id
+        - finding_key
+        - session_id
+        - rule_name
+        - status
+        - created_by
+        - created_at
+        - shipped_at
     DashboardErrorResponse:
       type: object
       properties:
@@ -14197,98 +14380,6 @@ components:
         - projectId
         - projectName
         - record
-    OrganizationDispatch:
-      type: object
-      properties:
-        requestId:
-          type: string
-        status:
-          type: string
-          enum:
-            - queued
-            - starting
-            - accepted
-            - rejected
-            - failed
-            - revoked
-            - expired
-          description: "`queued` waits for a busy target and is re-authorized when it runs; `starting` has a reserved session id and is settled by the queue if the Hub stopped mid-start; `accepted` started a session; `rejected` failed authorization or target validation; `failed` could not start (or its first turn failed); `revoked` lost access while queued; `expired` stayed queued too long."
-        code:
-          type: string
-          nullable: true
-        message:
-          type: string
-          nullable: true
-        serverId:
-          type: string
-        organizationId:
-          type: string
-        organizationAgentId:
-          type: string
-        initiatingSessionId:
-          type: string
-        actingUserId:
-          type: string
-        projectId:
-          type: string
-        agentId:
-          type: string
-        agentName:
-          type: string
-          nullable: true
-          description: Current name of the target agent; null once it no longer exists.
-        idempotencyKey:
-          type: string
-        name:
-          type: string
-        sessionId:
-          type: string
-          nullable: true
-        ref:
-          type: string
-          nullable: true
-          description: Chat ref token for the target session; renders as a live session chip.
-        sessionState:
-          type: string
-          nullable: true
-        statusPath:
-          type: string
-        resultPath:
-          type: string
-          nullable: true
-          description: Organization context path for the target session status and latest result.
-        createdAt:
-          type: string
-        updatedAt:
-          type: string
-        acceptedAt:
-          type: string
-          nullable: true
-        replayed:
-          type: boolean
-      required:
-        - requestId
-        - status
-        - code
-        - message
-        - serverId
-        - organizationId
-        - organizationAgentId
-        - initiatingSessionId
-        - actingUserId
-        - projectId
-        - agentId
-        - agentName
-        - idempotencyKey
-        - name
-        - sessionId
-        - ref
-        - sessionState
-        - statusPath
-        - resultPath
-        - createdAt
-        - updatedAt
-        - acceptedAt
     BusinessOrganization:
       type: object
       properties:
@@ -17903,45 +17994,6 @@ components:
         - baseSha
         - discardedAt
       description: The session worktree was reset and `changes_ready` cleared.
-    DispatchSessionResponse:
-      type: object
-      properties:
-        sessionId:
-          type: string
-        agentId:
-          type: string
-        projectId:
-          type: string
-        name:
-          type: string
-        mode:
-          type: string
-          enum:
-            - manual
-            - review
-            - push
-            - merge
-            - consult
-            - scoping
-            - skill-builder
-            - autopilot
-          description: The control the session actually started with. On an `idempotencyKey` repeat this is the first request's mode, which can differ from the mode this request asked for.
-        skippedSkills:
-          type: array
-          items:
-            type: string
-        ref:
-          type: string
-          description: Chat ref token (`@[name](session:id)`) that renders as a live session chip in chat and assistant replies.
-      required:
-        - sessionId
-        - agentId
-        - projectId
-        - name
-        - mode
-        - skippedSkills
-        - ref
-      description: The started session. Its first turn streams in the background.
     SessionFolderErrorResponse:
       type: object
       properties:
@@ -20681,78 +20733,6 @@ components:
         - path
         - size
         - mtime
-    DesignImportResult:
-      type: object
-      properties:
-        designId:
-          type: string
-        sessionId:
-          type: string
-          description: The design-mode session the design now lives in.
-        agentId:
-          type: string
-        importedMessages:
-          type: integer
-          description: Count of design messages replayed into the session.
-        reused:
-          type: boolean
-          description: True when the design was already imported and the existing session was returned.
-        skipped:
-          type: string
-          enum:
-            - already-imported
-      required:
-        - designId
-        - sessionId
-        - agentId
-        - importedMessages
-        - reused
-    LinkedGoogleAccount:
-      type: object
-      properties:
-        accountId:
-          type: string
-        email:
-          type: string
-        isDefault:
-          type: boolean
-        grantedScopes:
-          type: array
-          items:
-            type: string
-        connectedAt:
-          type: string
-      required:
-        - accountId
-        - email
-        - isDefault
-        - grantedScopes
-        - connectedAt
-    GoogleAccountSummary:
-      type: object
-      properties:
-        accountId:
-          type: string
-        email:
-          type: string
-        grantedScopes:
-          type: array
-          items:
-            type: string
-        isDefault:
-          type: boolean
-        connectedAt:
-          type: string
-        tokenExpiresAt:
-          type: string
-          nullable: true
-      required:
-        - accountId
-        - email
-        - grantedScopes
-        - isDefault
-        - connectedAt
-        - tokenExpiresAt
     OrganizationDispatchRequest:
       type: object
       properties:
@@ -20836,6 +20816,105 @@ components:
           description: At most one session per acting user and key. A repeat with the same project, prompt and agent returns the session the first request started (200); a different payload is refused (409 `idempotency_key_reused`). Session forward cards send one per card so two tabs or devices cannot both start it.
       required:
         - prompt
+    StartCorrectionCheckRequest:
+      type: object
+      properties:
+        sourceType:
+          type: string
+          enum:
+            - message
+            - finding
+          description: "`message` (a user chat message) or `finding` (a Finalize reviewer finding)."
+        sourceId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Message id, or a review finding id (`finalize_review_findings.id`). The reviewer thread id shown in the session timeline is accepted for a finding too.
+      required:
+        - sourceType
+        - sourceId
+    SetCorrectionCheckRuleRequest:
+      type: object
+      properties:
+        ruleName:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: "Name of the check the session added: a lint rule id, script step, or test."
+      required:
+        - ruleName
+    DesignImportResult:
+      type: object
+      properties:
+        designId:
+          type: string
+        sessionId:
+          type: string
+          description: The design-mode session the design now lives in.
+        agentId:
+          type: string
+        importedMessages:
+          type: integer
+          description: Count of design messages replayed into the session.
+        reused:
+          type: boolean
+          description: True when the design was already imported and the existing session was returned.
+        skipped:
+          type: string
+          enum:
+            - already-imported
+      required:
+        - designId
+        - sessionId
+        - agentId
+        - importedMessages
+        - reused
+    LinkedGoogleAccount:
+      type: object
+      properties:
+        accountId:
+          type: string
+        email:
+          type: string
+        isDefault:
+          type: boolean
+        grantedScopes:
+          type: array
+          items:
+            type: string
+        connectedAt:
+          type: string
+      required:
+        - accountId
+        - email
+        - isDefault
+        - grantedScopes
+        - connectedAt
+    GoogleAccountSummary:
+      type: object
+      properties:
+        accountId:
+          type: string
+        email:
+          type: string
+        grantedScopes:
+          type: array
+          items:
+            type: string
+        isDefault:
+          type: boolean
+        connectedAt:
+          type: string
+        tokenExpiresAt:
+          type: string
+          nullable: true
+      required:
+        - accountId
+        - email
+        - grantedScopes
+        - isDefault
+        - connectedAt
+        - tokenExpiresAt
   parameters: {}
 paths:
   /api/agents:
@@ -32061,6 +32140,805 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ConfigErrorResponse"
+  /api/organizations/{organizationId}/dispatches:
+    post:
+      tags:
+        - Organizations
+      summary: Dispatch a linked project agent from an organization agent session
+      description: Organization capability only. The target session is owned by the acting user and starts at the project default (manual) Finalize level. Every outcome is recorded with provenance.
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: organizationId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationDispatchRequest"
+      responses:
+        "200":
+          description: "Identical retry of an accepted request: the same target session."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationDispatch"
+        "201":
+          description: Target session created and first turn started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationDispatch"
+        "202":
+          description: Target busy; the request is queued and re-authorized when it runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationDispatch"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "401":
+          description: Capability missing or revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "403":
+          description: Dispatch tool not configured for this agent.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "404":
+          description: Organization, project or agent not found or outside the current scope.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "409":
+          description: Idempotency key reused with a different payload.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "422":
+          description: Target agent disabled, ineligible or failed to start.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "503":
+          description: Session dispatch is not ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+    get:
+      tags:
+        - Organizations
+      summary: List dispatch requests visible to the caller
+      description: A capability sees its own session's requests; a member login sees their own requests. Requests for projects outside current access are omitted.
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: organizationId
+          in: path
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+          required: false
+          name: limit
+          in: query
+        - schema:
+            type: integer
+            nullable: true
+            minimum: 0
+            default: 0
+          required: false
+          name: offset
+          in: query
+      responses:
+        "200":
+          description: Newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dispatches:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/OrganizationDispatch"
+                  offset:
+                    type: number
+                  nextOffset:
+                    type: number
+                    nullable: true
+                required:
+                  - dispatches
+                  - offset
+                  - nextOffset
+        "400":
+          description: Invalid pagination.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "404":
+          description: Organization not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+  /api/organizations/{organizationId}/sessions/{sessionId}/dispatches:
+    post:
+      tags:
+        - Organizations
+      summary: Dispatch a linked project agent from your own organization chat
+      description: Signed-in member only. The chat must be the caller's own organization session in this organization; the request is attributed to that chat's organization agent and checked against its current tools and project scope, exactly like the agent's own dispatch. A lapsed agent CLI credential does not block it.
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: organizationId
+          in: path
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationDispatchRequest"
+      responses:
+        "200":
+          description: "Identical retry of an accepted request: the same target session."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationDispatch"
+        "201":
+          description: Target session created and first turn started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationDispatch"
+        "202":
+          description: Target busy; the request is queued and re-authorized when it runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationDispatch"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "403":
+          description: Dispatch tool not configured for this agent.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "404":
+          description: Organization, chat, project or agent not found, not yours, or outside the current scope.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "409":
+          description: Idempotency key reused with a different payload.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "422":
+          description: Target agent disabled, ineligible or failed to start.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "503":
+          description: Session dispatch is not ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+  /api/organizations/{organizationId}/dispatches/{requestId}:
+    get:
+      tags:
+        - Organizations
+      summary: Status of one dispatch request
+      description: A capability reads only requests from its own initiating session; a member login reads their own requests. Requests for projects outside current access return 404.
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: organizationId
+          in: path
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: requestId
+          in: path
+      responses:
+        "200":
+          description: Current status, target session reference and result link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationDispatch"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+        "404":
+          description: Not found or no longer authorized.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  dispatch:
+                    $ref: "#/components/schemas/OrganizationDispatch"
+                required:
+                  - error
+  /api/projects/{projectId}/sessions/dispatch:
+    post:
+      tags:
+        - Sessions
+      summary: Start a session on a project agent with a first prompt
+      description: Creates the session as the acting user (or the calling session owner on the global key), sends the prompt, and returns once the session exists. The turn runs in the background.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: "Organization capabilities only: retries with the same key and payload return the same request (see POST /api/organizations/{organizationId}/dispatches)."
+          required: false
+          description: "Organization capabilities only: retries with the same key and payload return the same request (see POST /api/organizations/{organizationId}/dispatches)."
+          name: Idempotency-Key
+          in: header
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DispatchSessionRequest"
+      responses:
+        "200":
+          description: "A repeat of an `idempotencyKey` already used by this user: the session the first request started (DispatchSessionResponse body). For an organization capability retry, the same target session (OrganizationDispatch body)."
+        "201":
+          description: Session created and first turn started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DispatchSessionResponse"
+        "202":
+          description: Organization capability request queued behind a busy target (OrganizationDispatch body).
+        "400":
+          description: Invalid body, agent or mode.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: No user identity to own the session.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Organization capability scope denied or dispatch override forbidden, or the calling Orchestrate session belongs to another user (`parent_session_forbidden`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found or not visible.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "422":
+          description: Organization capability target agent disabled, ineligible or failed to start.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "503":
+          description: Session dispatch is not ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/correction-checks:
+    post:
+      tags:
+        - Sessions
+      summary: Turn a correction into a check
+      description: Starts a session on the project's Dev agent, owned by the caller, with the `correction-to-check` skill loaded and the correction text plus file context in the first message, and records it. A repeat for the same source returns the session already started (200).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartCorrectionCheckRequest"
+      responses:
+        "200":
+          description: The session an earlier request for this source started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  check:
+                    $ref: "#/components/schemas/CorrectionCheck"
+                  session:
+                    type: object
+                    properties:
+                      sessionId:
+                        type: string
+                      agentId:
+                        type: string
+                      projectId:
+                        type: string
+                      name:
+                        type: string
+                      ref:
+                        type: string
+                    required:
+                      - sessionId
+                      - agentId
+                      - projectId
+                      - name
+                      - ref
+                required:
+                  - check
+                  - session
+        "201":
+          description: Session started and check recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  check:
+                    $ref: "#/components/schemas/CorrectionCheck"
+                  session:
+                    type: object
+                    properties:
+                      sessionId:
+                        type: string
+                      agentId:
+                        type: string
+                      projectId:
+                        type: string
+                      name:
+                        type: string
+                      ref:
+                        type: string
+                    required:
+                      - sessionId
+                      - agentId
+                      - projectId
+                      - name
+                      - ref
+                required:
+                  - check
+                  - session
+        "400":
+          description: Invalid body, a non-user message, or no Dev agent.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: No user identity to own the session.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Source not found or not visible.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: A session for this source is already starting.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "503":
+          description: Session dispatch is not ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/correction-checks:
+    get:
+      tags:
+        - Sessions
+      summary: List checks started from corrections
+      description: Newest first. Records whose session merged are marked `shipped` before listing.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Records for the project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checks:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CorrectionCheck"
+                required:
+                  - checks
+        "404":
+          description: Project not found or not visible.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/sessions/{sessionId}/correction-check:
+    patch:
+      tags:
+        - Sessions
+      summary: Name the check a correction session added
+      description: Called by the check session once its rule, script step, or test has a name.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetCorrectionCheckRuleRequest"
+      responses:
+        "200":
+          description: The updated record.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  check:
+                    $ref: "#/components/schemas/CorrectionCheck"
+                required:
+                  - check
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Session not found, or it was not started as a check.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/orgs/{id}/dashboard:
     get:
       tags:
@@ -51386,446 +52264,6 @@ paths:
                     type: string
                 required:
                   - error
-  /api/organizations/{organizationId}/dispatches:
-    post:
-      tags:
-        - Organizations
-      summary: Dispatch a linked project agent from an organization agent session
-      description: Organization capability only. The target session is owned by the acting user and starts at the project default (manual) Finalize level. Every outcome is recorded with provenance.
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-          required: true
-          name: organizationId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/OrganizationDispatchRequest"
-      responses:
-        "200":
-          description: "Identical retry of an accepted request: the same target session."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizationDispatch"
-        "201":
-          description: Target session created and first turn started.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizationDispatch"
-        "202":
-          description: Target busy; the request is queued and re-authorized when it runs.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizationDispatch"
-        "400":
-          description: Invalid body.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "401":
-          description: Capability missing or revoked.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "403":
-          description: Dispatch tool not configured for this agent.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "404":
-          description: Organization, project or agent not found or outside the current scope.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "409":
-          description: Idempotency key reused with a different payload.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "422":
-          description: Target agent disabled, ineligible or failed to start.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "503":
-          description: Session dispatch is not ready.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-    get:
-      tags:
-        - Organizations
-      summary: List dispatch requests visible to the caller
-      description: A capability sees its own session's requests; a member login sees their own requests. Requests for projects outside current access are omitted.
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-          required: true
-          name: organizationId
-          in: path
-        - schema:
-            type: integer
-            minimum: 1
-            maximum: 50
-            default: 20
-          required: false
-          name: limit
-          in: query
-        - schema:
-            type: integer
-            nullable: true
-            minimum: 0
-            default: 0
-          required: false
-          name: offset
-          in: query
-      responses:
-        "200":
-          description: Newest first.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  dispatches:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/OrganizationDispatch"
-                  offset:
-                    type: number
-                  nextOffset:
-                    type: number
-                    nullable: true
-                required:
-                  - dispatches
-                  - offset
-                  - nextOffset
-        "400":
-          description: Invalid pagination.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "401":
-          description: Authentication required.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "404":
-          description: Organization not found.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-  /api/organizations/{organizationId}/sessions/{sessionId}/dispatches:
-    post:
-      tags:
-        - Organizations
-      summary: Dispatch a linked project agent from your own organization chat
-      description: Signed-in member only. The chat must be the caller's own organization session in this organization; the request is attributed to that chat's organization agent and checked against its current tools and project scope, exactly like the agent's own dispatch. A lapsed agent CLI credential does not block it.
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-          required: true
-          name: organizationId
-          in: path
-        - schema:
-            type: string
-            minLength: 1
-          required: true
-          name: sessionId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/OrganizationDispatchRequest"
-      responses:
-        "200":
-          description: "Identical retry of an accepted request: the same target session."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizationDispatch"
-        "201":
-          description: Target session created and first turn started.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizationDispatch"
-        "202":
-          description: Target busy; the request is queued and re-authorized when it runs.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizationDispatch"
-        "400":
-          description: Invalid body.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "401":
-          description: Authentication required.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "403":
-          description: Dispatch tool not configured for this agent.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "404":
-          description: Organization, chat, project or agent not found, not yours, or outside the current scope.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "409":
-          description: Idempotency key reused with a different payload.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "422":
-          description: Target agent disabled, ineligible or failed to start.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "503":
-          description: Session dispatch is not ready.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-  /api/organizations/{organizationId}/dispatches/{requestId}:
-    get:
-      tags:
-        - Organizations
-      summary: Status of one dispatch request
-      description: A capability reads only requests from its own initiating session; a member login reads their own requests. Requests for projects outside current access return 404.
-      parameters:
-        - schema:
-            type: string
-            minLength: 1
-          required: true
-          name: organizationId
-          in: path
-        - schema:
-            type: string
-            minLength: 1
-          required: true
-          name: requestId
-          in: path
-      responses:
-        "200":
-          description: Current status, target session reference and result link.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizationDispatch"
-        "401":
-          description: Authentication required.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
-        "404":
-          description: Not found or no longer authorized.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                  dispatch:
-                    $ref: "#/components/schemas/OrganizationDispatch"
-                required:
-                  - error
   /api/organizations:
     get:
       tags:
@@ -66240,132 +66678,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionDiscardErrorResponse"
-  /api/projects/{projectId}/sessions/dispatch:
-    post:
-      tags:
-        - Sessions
-      summary: Start a session on a project agent with a first prompt
-      description: Creates the session as the acting user (or the calling session owner on the global key), sends the prompt, and returns once the session exists. The turn runs in the background.
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-            description: "Organization capabilities only: retries with the same key and payload return the same request (see POST /api/organizations/{organizationId}/dispatches)."
-          required: false
-          description: "Organization capabilities only: retries with the same key and payload return the same request (see POST /api/organizations/{organizationId}/dispatches)."
-          name: Idempotency-Key
-          in: header
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/DispatchSessionRequest"
-      responses:
-        "200":
-          description: "A repeat of an `idempotencyKey` already used by this user: the session the first request started (DispatchSessionResponse body). For an organization capability retry, the same target session (OrganizationDispatch body)."
-        "201":
-          description: Session created and first turn started.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DispatchSessionResponse"
-        "202":
-          description: Organization capability request queued behind a busy target (OrganizationDispatch body).
-        "400":
-          description: Invalid body, agent or mode.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
-        "401":
-          description: No user identity to own the session.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
-        "403":
-          description: Organization capability scope denied or dispatch override forbidden, or the calling Orchestrate session belongs to another user (`parent_session_forbidden`).
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
-        "404":
-          description: Project not found or not visible.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
-        "409":
-          description: Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
-        "422":
-          description: Organization capability target agent disabled, ineligible or failed to start.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
-        "503":
-          description: Session dispatch is not ready.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
   /api/agents/{agentId}/session-folders:
     get:
       tags:

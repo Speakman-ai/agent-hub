@@ -6,6 +6,10 @@ import {
   reseedFinalizeStatusFromSessions,
   type NeedsInputMap,
 } from '@shared/utils/sessionState';
+import {
+  CORRECTION_CHECK_STARTED_EVENT,
+  type CorrectionCheckStartedDetail,
+} from '@shared/utils/correctionCheck';
 import { SESSION_POLLER_WS_EVENT } from './utils/sessionPollers';
 import OrganizationsPage from './components/OrganizationsPage';
 import OrganizationComputerBar from './components/OrganizationComputerBar';
@@ -4753,6 +4757,18 @@ export default function App({ initialView }: any = {}) {
     },
     [setActiveAgentId],
   );
+
+  // "Turn into a check" (messages and review findings) opens the session it started.
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<CorrectionCheckStartedDetail>).detail;
+      if (detail?.agentId && detail?.sessionId) {
+        handleOpenHandoffSession(detail.agentId, detail.sessionId);
+      }
+    };
+    window.addEventListener(CORRECTION_CHECK_STARTED_EVENT, handler);
+    return () => window.removeEventListener(CORRECTION_CHECK_STARTED_EVENT, handler);
+  }, [handleOpenHandoffSession]);
 
   // Organization chats reuse the normal streaming chat view. Their agent lives in a hidden
   // workspace, so it is supplied here instead of coming from the project agent list.

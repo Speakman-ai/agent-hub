@@ -35,6 +35,8 @@ import FinalizeTerminalBlock from './finalize/blocks/FinalizeTerminalBlock';
 import FinalizeReviewNoticeBlock from './finalize/blocks/FinalizeReviewNoticeBlock';
 import FinalizeFixDispatchBlock from './finalize/blocks/FinalizeFixDispatchBlock';
 import { isImeComposing, isSubmitEnter } from '../utils/keyboard';
+import TurnIntoCheckButton from './correction/TurnIntoCheckButton';
+import { canTurnMessageIntoCheck } from '@shared/utils/correctionCheck';
 
 function ImageLightbox({ src, alt, onClose }: any) {
   return (
@@ -696,8 +698,13 @@ function ChatMessage({
           </div>
         )}
         {!isUser && !isSystem && <WikiConsultedChip metadata={message.metadata} />}
-        <div className={`text-xs mt-1 ${isUser ? 'text-blue-300' : 'text-gray-600'}`}>
-          {message.created_at && relativeTime(message.created_at)}
+        <div
+          className={`text-xs mt-1 flex items-center gap-3 ${isUser ? 'text-blue-300' : 'text-gray-600'}`}
+        >
+          <span>{message.created_at && relativeTime(message.created_at)}</span>
+          {projectId && canTurnMessageIntoCheck(message) ? (
+            <TurnIntoCheckButton sourceType="message" sourceId={message.id} />
+          ) : null}
         </div>
       </div>
     </div>

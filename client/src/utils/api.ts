@@ -3181,6 +3181,15 @@ export const api = {
    * cancel pending requests on unmount / session-switch and avoid the
    * "fetched after teardown" warning in dev tools.
    */
+  /**
+   * "Turn into a check": start a session on the project's Dev agent with the
+   * correction-to-check skill, from a user message or a reviewer finding.
+   */
+  startCorrectionCheck: (body: { sourceType: 'message' | 'finding'; sourceId: string }) =>
+    fetchJSON<{
+      check: { id: string; session_id: string; status: string };
+      session: { sessionId: string; agentId: string; projectId: string; name: string; ref: string };
+    }>('/correction-checks', { method: 'POST', body: JSON.stringify(body), timeout: 30000 }),
   getReviewerThreads: (projectId: any, runId: any, opts: any = {}) =>
     fetchJSON(`/projects/${projectId}/finalize/${runId}/reviewer-threads`, {
       signal: opts.signal,

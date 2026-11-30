@@ -40,6 +40,8 @@ export interface ReviewHistoryFindingInput {
   line_end: number | null;
   body: string;
   category?: string;
+  /** `reviewer_threads.id` written in the same pass. */
+  thread_id?: string | null;
 }
 
 export interface RecordReviewRoundInput {
@@ -161,6 +163,7 @@ export function recordReviewRound(
       reviewFindingFingerprint(f.file_path, category),
       f.body,
       now,
+      f.thread_id ?? null,
     );
     stored.push({
       file_path: f.file_path,

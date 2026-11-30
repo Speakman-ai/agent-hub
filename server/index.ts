@@ -235,6 +235,8 @@ import {
   sweepAllQaSessionRequests,
 } from './qa-session-runs.js';
 import createQaSessionRunRoutes from './routes/qa-session-runs.js';
+import createCorrectionCheckRoutes from './routes/correction-checks.js';
+import { observeBroadcastForCorrectionChecks } from './correction-checks.js';
 import createBoardRoutes from './routes/board.js';
 import createConfigRoutes from './routes/config.js';
 import createSessionRoutes, { summarizeTranscript, buildTranscript } from './routes/sessions.js';
@@ -971,6 +973,17 @@ function broadcast(data: Record<string, unknown>): void {
     observeBroadcastForQaSessionRuns(data);
   } catch (err) {
     console.error('[qa] session request observer failed:', (err as Error).message);
+  }
+  // A "Turn into a check" session is shipped once its work merges.
+  try {
+    if (stmts) {
+      observeBroadcastForCorrectionChecks(data, {
+        findProject,
+        getSession: (id) => stmts!.getSession.get(id) as SessionRow | undefined,
+      });
+    }
+  } catch (err) {
+    console.error('[correction-checks] merge observer failed:', (err as Error).message);
   }
   // Server Agent proactive mode: urgent events trigger a single-item check.
   if (process.env.NODE_ENV !== 'test') {
@@ -2912,6 +2925,7 @@ app.use(createOrgTodosRoutes(routeDeps));
 app.use(createQaRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaSessionRunRoutes(routeDeps));
+app.use(createCorrectionCheckRoutes(routeDeps));
 app.use(createHubChatRoutes(routeDeps));
 app.use(createProjectChatTriggerRoutes(routeDeps));
 app.use(createMeDashboardRoutes(routeDeps));

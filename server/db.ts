@@ -39,6 +39,7 @@ import {
 } from './finalize/terminal-statuses.js';
 import { DEPLOYMENT_SCHEMA } from './deploy/deployment-schema.js';
 import { GITHUB_PR_MERGES_SCHEMA } from './github-pr-merges-schema.js';
+import { CORRECTION_CHECKS_SCHEMA } from './correction-checks-schema.js';
 import { QA_AUTO_RERUN_TRIGGERS, QA_RESULT_OVERRIDE_COLUMNS, QA_SCHEMA } from './qa-schema.js';
 import { DEPLOYMENT_ENV_RUNTIME_CONFIG_SCHEMA } from './deploy/deployment-env-config-schema.js';
 import { DEPLOYMENT_ENV_SECRETS_SCHEMA } from './deploy/deployment-env-secrets-schema.js';
@@ -1391,7 +1392,8 @@ function initDb(dataDir: string): void {
       fingerprint TEXT NOT NULL,
       body TEXT NOT NULL,
       still_raised INTEGER,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      thread_id TEXT
     );
     CREATE INDEX IF NOT EXISTS finalize_review_findings_run
       ON finalize_review_findings(run_id, round);
@@ -3859,6 +3861,20 @@ function initDb(dataDir: string): void {
   `);
 
   db.exec(GITHUB_PR_MERGES_SCHEMA);
+  db.exec(CORRECTION_CHECKS_SCHEMA);
+  {
+    // The reviewer thread a finding was recorded with, so a thread shown in
+    // the session timeline resolves to its persisted finding row.
+    const cols = (db.pragma('table_info(finalize_review_findings)') as { name: string }[]).map(
+      (c) => c.name,
+    );
+    if (cols.length > 0 && !cols.includes('thread_id')) {
+      db.exec('ALTER TABLE finalize_review_findings ADD COLUMN thread_id TEXT');
+    }
+    db.exec(
+      'CREATE INDEX IF NOT EXISTS finalize_review_findings_thread ON finalize_review_findings(thread_id) WHERE thread_id IS NOT NULL',
+    );
+  }
 
   db.exec(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_pr_creation_logs_project_pr_url
@@ -8685,8 +8701,8 @@ function initDb(dataDir: string): void {
     insertFinalizeReviewFinding: db.prepare(
       `INSERT INTO finalize_review_findings
         (id, round_id, run_id, project_id, round, file_path, line_start, line_end,
-         category, severity, cluster_key, fingerprint, body, still_raised, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+         category, severity, cluster_key, fingerprint, body, still_raised, created_at, thread_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
     ),
     listFinalizeReviewFindingsForRound: db.prepare(
       `SELECT * FROM finalize_review_findings WHERE run_id = ? AND round = ? ORDER BY file_path ASC, line_start ASC NULLS FIRST, created_at ASC`,
