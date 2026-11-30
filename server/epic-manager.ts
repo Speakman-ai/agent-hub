@@ -14,6 +14,8 @@
  * Worker outcomes (merged / Done, Finalize failures, errors, needs input,
  * finished turns) wake the manager too. Wakes are batched per epic and never
  * sent while the manager's own turn is running; they wait for it to end.
+ * The autonomous tick only nudges an otherwise quiet manager after 30 minutes
+ * without manager/worker output, worker outcomes, or card changes.
  */
 import type { Database } from 'better-sqlite3';
 import type {
@@ -45,11 +47,13 @@ import { isColumnCancelled, isColumnDone } from './kanban-blockers.js';
 import { formatHubChatRefToken } from '../shared/utils/hubChatRefTokens.js';
 
 /** Events collected for this long before one wake message goes out. */
-export const EPIC_MANAGER_WAKE_DEBOUNCE_MS = 60_000;
+export const EPIC_MANAGER_WAKE_DEBOUNCE_MS = 3_000;
 /** Kickoff waits this long so the first tick's ready cards join the brief. */
 export const EPIC_MANAGER_KICKOFF_DELAY_MS = 3_000;
-/** An offer the manager has not acted on lapses after this and is re-offered. */
-export const EPIC_MANAGER_OFFER_TTL_MS = 20 * 60_000;
+/** Safety net, checked by the autonomous tick, after this long without activity. */
+export const EPIC_MANAGER_IDLE_MS = 30 * 60_000;
+/** Unanswered offers lapse only after the epic has also been quiet this long. */
+export const EPIC_MANAGER_OFFER_TTL_MS = EPIC_MANAGER_IDLE_MS;
 /** Workers the manager may start for one card before it needs a human. */
 export const EPIC_MANAGER_MAX_WORKER_ATTEMPTS = 3;
 /** Offers that lapse unused this many times mean the manager is stuck on the card. */
@@ -103,7 +107,7 @@ interface OfferRow {
 interface WakeRow {
   id: number;
   epic_id: string;
-  kind: EpicWorkerEventKind | 'ready' | 'kickoff';
+  kind: EpicWorkerEventKind | 'ready' | 'kickoff' | 'inactivity';
   card_id: string | null;
   session_id: string | null;
   agent_id: string | null;
@@ -127,6 +131,21 @@ export const EPIC_MANAGER_WAKE_MAX_RETRIES = 5;
 const WAKE_RETRY_BASE_MS = 30_000;
 const WAKE_RETRY_MAX_MS = 10 * 60_000;
 const COMPLETION_KINDS = new Set(['epic_complete', 'phase_complete']);
+// Output/progress counts as activity; read-side refreshes and heartbeat counters do not.
+const ACTIVITY_BROADCASTS = new Set([
+  'thinking',
+  'stream',
+  'session-event',
+  'message',
+  'message_added',
+  'awaiting_input',
+  'error',
+  SESSION_NEEDS_INPUT_EVENT,
+  'finalize_run_created',
+  'finalize_run_phase_changed',
+  'finalize_run_step_state',
+  'finalize_run_completed',
+]);
 
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
@@ -167,6 +186,8 @@ const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
 
 export class EpicManager implements EpicManagerPort {
   private readonly wakes = new Map<string, WakeTimer>();
+  /** A restart begins a fresh quiet period; persisted outcome wakes still resume immediately. */
+  private readonly lastActivity = new Map<string, number>();
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
@@ -198,7 +219,12 @@ export class EpicManager implements EpicManagerPort {
   }
 
   private offerIsLive(row: OfferRow | undefined): boolean {
-    return !!row && row.offered_at !== null && this.now() - row.offered_at < this.offerTtlMs;
+    return (
+      !!row &&
+      row.offered_at !== null &&
+      this.now() - Math.max(row.offered_at, this.lastActivity.get(row.epic_id) ?? 0) <
+        this.offerTtlMs
+    );
   }
 
   isOffered(cardId: string): boolean {
@@ -233,6 +259,7 @@ export class EpicManager implements EpicManagerPort {
    * without a live offer still counts toward the retry cap.
    */
   noteWorkerStarted(cardId: string, epicId: string): void {
+    this.noteActivity(epicId);
     this.deps.db
       .prepare(
         `INSERT INTO epic_manager_offers (card_id, epic_id, offered_at, offer_count, attempts)
@@ -344,6 +371,7 @@ export class EpicManager implements EpicManagerPort {
   kickoff(_projectId: string, epic: KanbanEpicRow, _ownerUserId: string): SessionRow | null {
     const manager = this.currentManager(epic.id);
     if (!manager) return null;
+    if (!this.lastActivity.has(epic.id)) this.noteActivity(epic.id);
     if (!this.hasMessages(manager.id) && !this.queued(epic.id).some((r) => r.kind === 'kickoff')) {
       this.enqueue(epic.id, { kind: 'kickoff' });
       this.schedule(epic.id, this.kickoffDelayMs);
@@ -362,6 +390,7 @@ export class EpicManager implements EpicManagerPort {
     const manager = this.currentManager(epic.id);
     if (!manager) return;
     let queuedAny = false;
+    const lastActivity = this.lastActivity.get(epic.id) ?? 0;
     // offer_count counts offers that lapsed unanswered, the only sign the
     // manager is stuck on a card. An offer that was withdrawn (pause, hold,
     // the card moving) has offered_at cleared and does not count.
@@ -376,7 +405,9 @@ export class EpicManager implements EpicManagerPort {
     );
     for (const offer of ready) {
       const prior = this.offer(offer.card.id);
-      const lapsed = prior?.offered_at != null && !this.offerIsLive(prior);
+      const lapsed =
+        prior?.offered_at != null &&
+        this.now() - Math.max(prior.offered_at, lastActivity) >= this.offerTtlMs;
       const unused = (prior?.offer_count ?? 0) + (lapsed ? 1 : 0);
       if (unused >= EPIC_MANAGER_MAX_UNUSED_OFFERS) {
         this.reportStall(
@@ -397,7 +428,7 @@ export class EpicManager implements EpicManagerPort {
       queuedAny = true;
     }
     if (!queuedAny) return;
-    // The first wake carries the brief; nobody should wait a minute for it.
+    // The first wake carries the brief; send it without batching.
     if (!this.hasMessages(manager.id)) {
       this.schedule(epic.id, 0);
     } else {
@@ -438,7 +469,10 @@ export class EpicManager implements EpicManagerPort {
     for (const card of cards) {
       const column = columnNameById[card.column_id] ?? '';
       const before = previous.get(card.id);
-      if (before !== column) record.run(card.id, epic.id, column);
+      if (before !== column) {
+        record.run(card.id, epic.id, column);
+        this.noteActivity(epic.id);
+      }
       // A card seen for the first time only records; there is nothing to compare.
       if (before === undefined || before === column) continue;
       // Stall release is not decided here: a person's change releases a held
@@ -452,6 +486,27 @@ export class EpicManager implements EpicManagerPort {
         this.noteWorkerEvent(epic.id, { kind: 'requeued', cardId: card.id });
       }
     }
+    this.checkInactivity(epic);
+  }
+
+  private noteActivity(epicId: string): void {
+    this.lastActivity.set(epicId, this.now());
+  }
+
+  /** Periodic readiness checks are a safety net, not themselves activity. */
+  private checkInactivity(epic: KanbanEpicRow): void {
+    if (!this.managerFor(epic) || !epicIsRunning(this.deps.stmts, epic)) {
+      this.lastActivity.delete(epic.id);
+      return;
+    }
+    const last = this.lastActivity.get(epic.id);
+    if (last === undefined) {
+      this.noteActivity(epic.id);
+      return;
+    }
+    if (this.now() - last < EPIC_MANAGER_IDLE_MS || this.queued(epic.id).length > 0) return;
+    this.enqueue(epic.id, { kind: 'inactivity' });
+    this.schedule(epic.id, this.debounceMs);
   }
 
   /**
@@ -461,6 +516,7 @@ export class EpicManager implements EpicManagerPort {
    * notice still goes out.
    */
   pause(epicId: string): void {
+    this.lastActivity.delete(epicId);
     const epic = this.deps.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
     // Ungated: turning the project setting off pauses its managers, and their
     // pending Auto starts must still be cancelled.
@@ -564,10 +620,18 @@ export class EpicManager implements EpicManagerPort {
           ? data.session_id
           : '';
     if (!sessionId) return;
-    if (type === 'awaiting_input' && this.epicForManager(sessionId)) {
-      this.onManagerTurnEnded(sessionId);
+    if (!ACTIVITY_BROADCASTS.has(type) || data.snapshot === true) return;
+    const managedEpic = this.epicForManager(sessionId);
+    if (managedEpic) {
+      if (epicIsRunning(this.deps.stmts, managedEpic)) this.noteActivity(managedEpic.id);
+      if (type === 'awaiting_input') this.onManagerTurnEnded(sessionId);
       return;
     }
+    const card = this.deps.stmts.getKanbanCardBySession.get(sessionId) as KanbanCardRow | undefined;
+    if (!card?.epic_id) return;
+    const epic = this.deps.stmts.getKanbanEpic.get(card.epic_id) as KanbanEpicRow | undefined;
+    if (!epic || !this.managerFor(epic)) return;
+    if (epicIsRunning(this.deps.stmts, epic)) this.noteActivity(epic.id);
     let event: EpicWorkerEvent | null = null;
     if (type === 'awaiting_input') {
       event = { kind: 'turn_finished', sessionId };
@@ -584,8 +648,6 @@ export class EpicManager implements EpicManagerPort {
       event = { kind: 'needs_input', sessionId, detail: String(data.needsInput) };
     }
     if (!event) return;
-    const card = this.deps.stmts.getKanbanCardBySession.get(sessionId) as KanbanCardRow | undefined;
-    if (!card?.epic_id) return;
     this.noteWorkerEvent(card.epic_id, { ...event, cardId: card.id });
   }
 
@@ -608,6 +670,7 @@ export class EpicManager implements EpicManagerPort {
       detail?: string | null;
     },
   ): void {
+    if (item.kind !== 'inactivity') this.noteActivity(epicId);
     this.deps.db
       .prepare(
         `INSERT INTO epic_manager_wake_queue
@@ -669,6 +732,7 @@ export class EpicManager implements EpicManagerPort {
 
   /** Forget everything queued for the epic (it is gone, or its manager is). */
   private discardQueued(epicId: string): void {
+    this.lastActivity.delete(epicId);
     this.deps.db.prepare('DELETE FROM epic_manager_wake_queue WHERE epic_id = ?').run(epicId);
     this.clearWakeTimer(epicId);
   }
@@ -713,6 +777,9 @@ export class EpicManager implements EpicManagerPort {
     }
     wake.waitingForTurn = false;
     const kickoff = rows.some((r) => r.kind === 'kickoff');
+    const inactivity =
+      rows.some((r) => r.kind === 'inactivity') &&
+      this.now() - (this.lastActivity.get(epicId) ?? this.now()) >= EPIC_MANAGER_IDLE_MS;
     // Ready cards come from the board as they are now; ones that moved on
     // since they were offered are not news.
     const ready = new Map<string, ReadyCardOffer>();
@@ -724,7 +791,7 @@ export class EpicManager implements EpicManagerPort {
     }
     const events = this.collapseEvents(
       rows
-        .filter((r) => r.kind !== 'ready' && r.kind !== 'kickoff')
+        .filter((r) => r.kind !== 'ready' && r.kind !== 'kickoff' && r.kind !== 'inactivity')
         .map((r) => ({
           kind: r.kind as EpicWorkerEventKind,
           cardId: r.card_id,
@@ -733,7 +800,7 @@ export class EpicManager implements EpicManagerPort {
           detail: r.detail,
         })),
     );
-    if (!kickoff && ready.size === 0 && events.length === 0) {
+    if (!kickoff && !inactivity && ready.size === 0 && events.length === 0) {
       this.deleteQueuedThrough(epicId, maxId);
       this.clearWakeTimer(epicId);
       return;
@@ -743,9 +810,11 @@ export class EpicManager implements EpicManagerPort {
       [...ready.values()],
       events,
       !this.hasMessages(manager.id),
+      inactivity,
     );
     wake.inFlight = true;
     const delivered = () => {
+      this.noteActivity(epicId);
       wake.inFlight = false;
       wake.failures = 0;
       this.deleteQueuedThrough(epicId, maxId);
@@ -884,6 +953,7 @@ export class EpicManager implements EpicManagerPort {
     ready: ReadyCardOffer[],
     events: EpicWorkerEvent[],
     withBrief: boolean,
+    inactivity = false,
   ): string {
     const { stmts } = this.deps;
     const out: string[] = [];
@@ -893,6 +963,12 @@ export class EpicManager implements EpicManagerPort {
       '',
       'Sent by the server; no person wrote this turn.',
     );
+    if (inactivity) {
+      out.push(
+        '',
+        'Fallback check after 30 minutes without activity. Check the linked workers and board for missed outcomes or stalled work before deciding whether to intervene.',
+      );
+    }
     if (events.length) {
       out.push('', '### What happened');
       for (const event of events) {
@@ -961,6 +1037,7 @@ export class EpicManager implements EpicManagerPort {
       if (wake.timer != null) this.clearTimer(wake.timer);
     }
     this.wakes.clear();
+    this.lastActivity.clear();
   }
 }
 
