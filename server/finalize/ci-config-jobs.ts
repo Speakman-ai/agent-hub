@@ -922,15 +922,25 @@ export function applyEnvToStep(step: CiStep, env: Record<string, string>): CiSte
   };
 }
 
+/**
+ * Env every job step sees. FINALIZE_BASE_SHA is the merge base of HEAD and the
+ * base branch, so a step can diff exactly this change even on a runner whose
+ * checkout has no remote-tracking refs (a fleet runner clones a bundle of
+ * HEAD). Always set, to the literal "unresolved" when the orchestrator could
+ * not resolve the base, so a step can tell that apart from a Hub that never
+ * sets it.
+ */
 export function buildFinalizeBuiltinEnv(opts: {
   branch: string;
   headSha: string;
+  baseSha?: string | null;
 }): Record<string, string> {
   return {
     FINALIZE_BRANCH: opts.branch,
     FINALIZE_HEAD_SHA: opts.headSha,
     GIT_BRANCH: opts.branch,
     GIT_COMMIT_SHA: opts.headSha,
+    FINALIZE_BASE_SHA: opts.baseSha || 'unresolved',
   };
 }
 

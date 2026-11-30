@@ -123,6 +123,8 @@ jobs:
         run: npm run test:eslint-rules
       - name: No new mirrored client/mobile modules
         run: npm run check:mirrored-modules
+      - name: No deferral comments on added lines
+        run: npm run check:deferral-comments
 
   # ── OpenAPI coverage + freshness (finalize-only) ────────────────────
   # The required OpenAPI checks (per CLAUDE.md: every route needs a Zod

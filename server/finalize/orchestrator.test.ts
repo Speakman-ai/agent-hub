@@ -4477,6 +4477,20 @@ describe('runFinalize — base drift policy', () => {
     ]);
   }
 
+  it('passes the resolved base to the job phase so steps get FINALIZE_BASE_SHA', async () => {
+    const drift = await import('./base-drift.js');
+    vi.mocked(drift.resolveBaseSha).mockResolvedValue('base1');
+    const steps = vi.fn().mockResolvedValue(STEPS_OK) as unknown as NonNullable<
+      OrchestratorDeps['runJobPhase']
+    >;
+    const { deps } = makeDeps({ runJobPhase: steps });
+
+    await runFinalize(deps, baseOpts({ mode: 'full' }));
+
+    expect(steps).toHaveBeenCalled();
+    expect((steps as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1].baseSha).toBe('base1');
+  });
+
   it('full (default) re-runs every job after overlapping drift', async () => {
     await driftOnce();
     const steps = vi.fn().mockResolvedValue(STEPS_OK) as unknown as NonNullable<
