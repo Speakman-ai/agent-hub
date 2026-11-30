@@ -119,6 +119,8 @@ jobs:
         run: npm ci --ignore-scripts --include=dev
       - name: Lint
         run: npm run lint
+      - name: Agent guardrail fixtures
+        run: npm run test:eslint-rules
       - name: No new mirrored client/mobile modules
         run: npm run check:mirrored-modules
 

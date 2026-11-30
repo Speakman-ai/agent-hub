@@ -65,6 +65,7 @@ describe('scripts/run-eslint.mjs', () => {
     expect(src).toContain('node_modules/eslint');
     expect(src).toContain('spawnSync(process.execPath');
     expect(src).toContain('ESLint is not installed');
+    expect(src).toContain('check-agent-guardrails.mjs');
     expect(src.split(/from ['"]fs['"]/).length - 1).toBe(1);
   });
 });

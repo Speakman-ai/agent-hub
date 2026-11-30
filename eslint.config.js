@@ -4,6 +4,7 @@ import reactPlugin from 'eslint-plugin-react';
 import reactHooksPlugin from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
 import globals from 'globals';
+import { agentGuardrails } from './eslint-rules/agent-guardrails.js';
 
 export default [
   // Global ignores
@@ -260,6 +261,9 @@ export default [
       'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
     },
   },
+
+  // Agent guardrails: zero-delay timers, package boundaries, no suppressing either.
+  ...agentGuardrails,
 
   // Prettier must be last to disable conflicting formatting rules
   prettierConfig,

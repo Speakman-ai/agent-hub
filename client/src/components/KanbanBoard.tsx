@@ -1252,13 +1252,12 @@ export default function KanbanBoard({
       {
         maxPasses: MAX_RECONCILE_PASSES,
         reloadOnce,
-        // Hand a still-queued refresh to a fresh reconcile once this one settles,
-        // so a cap-truncated burst never leaves the board stale. The macrotask
-        // hop paces the burst instead of spinning it.
+        // Hand a still-queued refresh to a fresh reconcile so a cap-truncated
+        // burst never leaves the board stale. This runs after the previous
+        // reconcile has cleared its in-flight slot, and each pass awaits a fetch,
+        // so starting it directly cannot recurse synchronously.
         scheduleFollowUp: () => {
-          setTimeout(() => {
-            void reconcileBoardRef.current?.();
-          }, 0);
+          void reconcileBoardRef.current?.();
         },
       },
     );
