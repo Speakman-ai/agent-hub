@@ -3311,6 +3311,7 @@ export default function App({ initialView }: any = {}) {
           break;
 
         case 'kanban_update':
+          window.dispatchEvent(new CustomEvent('kanban_update', { detail: data }));
           if (
             kanbanEventTargetsProject(data.projectId, kanbanContextProjectIdRef.current) ||
             kanbanEventTargetsProject(data.projectId, scopingProjectIdRef.current)
@@ -7250,11 +7251,6 @@ export default function App({ initialView }: any = {}) {
             agentColor={chatAccentColor}
             skills={skills}
             consultMode={shellMode !== 'simple'}
-            consultHint={
-              shellMode === 'simple'
-                ? null
-                : `${serverAgentName}, with your permissions. No code ship or Finalize`
-            }
             readOnly={false}
             draftKey={activeSessionId || 'hub'}
             onFileError={(msg: any) => showToast(msg, 'error', 6000)}
@@ -8498,6 +8494,53 @@ export default function App({ initialView }: any = {}) {
                       />
                     )}
                     <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+                      {activeSessionId && railParentId ? (
+                        <SpawnedSessionsRail
+                          key={railParentId}
+                          parentSessionId={railParentId}
+                          activeSessionId={activeSessionId}
+                          agents={agents}
+                          activeTaskSessionIds={activeTasks}
+                          finalizeStatusBySession={finalizeStatusBySession}
+                          needsInputBySession={needsInputBySession}
+                          onDeleteSession={(row) => handleDeleteSession(row.id)}
+                          onRestoreSession={(row) => handleRestoreSession(row.id)}
+                          projectId={activeChatProject?.id ?? null}
+                          epicId={activeSession?.linked_epic_id ?? null}
+                          orchestrated={activeChatProject?.orchestratedEpics === true}
+                          onOpenSession={(row) => {
+                            const existing =
+                              sessionsRef.current.find((s: any) => s.id === row.id) ??
+                              sessionsByIdRef.current.get(row.id);
+                            // Latest click wins: a later open, or any navigation that
+                            // bumps the generation or changes the chat, drops this one.
+                            const generation = bumpNavGeneration();
+                            const fromSessionId = activeSessionIdRef.current;
+                            // Workers are not in the agent list, so the board summary is
+                            // all we hold. Load the full row (mode, engine, automation,
+                            // worktree) before activating it.
+                            void openSpawnedSessionWhenCurrent({
+                              summary: row,
+                              cached: existing,
+                              fetchFull: (id) =>
+                                api.getSession(id) as Promise<Record<string, unknown>>,
+                              isCurrent: () =>
+                                navGenerationRef.current === generation &&
+                                activeSessionIdRef.current === fromSessionId,
+                              activate: (stored) => {
+                                sessionsByIdRef.current.set(row.id, stored);
+                                setSessionsIndexTick((t: any) => t + 1);
+                                setSessions((prev: any) => {
+                                  const next = upsertSessionRow(prev, stored);
+                                  sessionsRef.current = next;
+                                  return next;
+                                });
+                                focusAgentSession(String(stored.agent_id || row.agent_id), row.id);
+                              },
+                            });
+                          }}
+                        />
+                      ) : null}
                       {activeSessionId && <SessionPollerBanner sessionId={activeSessionId} />}
                       {/* Messages */}
                       <RunInTerminalProvider onRun={runInTerminalHandler}>
@@ -8877,12 +8920,13 @@ export default function App({ initialView }: any = {}) {
 
                           {/* Follow-state footer: "Following" pill while pinned to
                               the tail, "Scroll to bottom" button once detached.
-                              Hidden until the transcript is taller than the viewport. */}
+                              Hidden until the transcript is taller than the viewport.
+                              The pill itself stays off phone width (under md). */}
                           {chatOverflows && following ? (
                             <div
                               data-testid="chat-follow-indicator"
                               data-following="true"
-                              className="sticky bottom-4 left-1/2 -translate-x-1/2 mx-auto flex items-center gap-1.5 bg-gray-800/70 border border-gray-600/40 text-gray-400 text-xs px-3 py-1.5 rounded-full shadow-lg backdrop-blur-sm z-10 pointer-events-none select-none"
+                              className="sticky bottom-4 left-1/2 -translate-x-1/2 mx-auto hidden md:flex items-center gap-1.5 bg-gray-800/70 border border-gray-600/40 text-gray-400 text-xs px-3 py-1.5 rounded-full shadow-lg backdrop-blur-sm z-10 pointer-events-none select-none"
                               style={{ width: 'fit-content' }}
                             >
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -9346,9 +9390,6 @@ export default function App({ initialView }: any = {}) {
                               ? activeSession?.session_mode === 'orchestrate'
                               : sessionConsultActive
                           }
-                          consultHint={
-                            orchestrateComposerCopy(activeSession?.session_mode)?.hint ?? null
-                          }
                           composerPlaceholder={
                             orchestrateComposerCopy(activeSession?.session_mode)?.placeholder ??
                             null
@@ -9398,50 +9439,6 @@ export default function App({ initialView }: any = {}) {
                         />
                       </div>
                     </div>
-                    {activeSessionId && railParentId ? (
-                      <SpawnedSessionsRail
-                        key={railParentId}
-                        parentSessionId={railParentId}
-                        activeSessionId={activeSessionId}
-                        agents={agents}
-                        activeTaskSessionIds={activeTasks}
-                        finalizeStatusBySession={finalizeStatusBySession}
-                        needsInputBySession={needsInputBySession}
-                        onDeleteSession={(row) => handleDeleteSession(row.id)}
-                        onRestoreSession={(row) => handleRestoreSession(row.id)}
-                        onOpenSession={(row) => {
-                          const existing =
-                            sessionsRef.current.find((s: any) => s.id === row.id) ??
-                            sessionsByIdRef.current.get(row.id);
-                          // Latest click wins: a later open, or any navigation that
-                          // bumps the generation or changes the chat, drops this one.
-                          const generation = bumpNavGeneration();
-                          const fromSessionId = activeSessionIdRef.current;
-                          // Workers are not in the agent list, so the rail summary is
-                          // all we hold. Load the full row (mode, engine, automation,
-                          // worktree) before activating it.
-                          void openSpawnedSessionWhenCurrent({
-                            summary: row,
-                            cached: existing,
-                            fetchFull: (id) =>
-                              api.getSession(id) as Promise<Record<string, unknown>>,
-                            isCurrent: () =>
-                              navGenerationRef.current === generation &&
-                              activeSessionIdRef.current === fromSessionId,
-                            activate: (stored) => {
-                              sessionsByIdRef.current.set(row.id, stored);
-                              setSessionsIndexTick((t: any) => t + 1);
-                              setSessions((prev: any) => {
-                                const next = upsertSessionRow(prev, stored);
-                                sessionsRef.current = next;
-                                return next;
-                              });
-                              focusAgentSession(row.agent_id, row.id);
-                            },
-                          });
-                        }}
-                      />
-                    ) : null}
                     {activeSessionId && sideBarPaneOpenBySession[activeSessionId] && (
                       <Suspense fallback={null}>
                         <SessionSideBarPane

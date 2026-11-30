@@ -262,6 +262,9 @@ describe('<SessionSummarySidebar /> — finalize strip removal', () => {
     render(<SessionSummarySidebar sessionId="sess-collapsed" isLive={false} />);
     await waitFor(() => expect(api.getSessionSummary).toHaveBeenCalled());
     expect(screen.queryByTestId('finalize-phase-pill-collapsed')).toBeNull();
+    const sessionLabel = screen.getByText('Session');
+    expect(sessionLabel.className).toContain('hidden');
+    expect(sessionLabel.className).toContain('md:block');
   });
 });
 

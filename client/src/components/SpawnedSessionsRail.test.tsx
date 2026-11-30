@@ -1,17 +1,22 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import SpawnedSessionsRail, { SPAWNED_SESSION_WS_EVENT } from './SpawnedSessionsRail';
+import SpawnedSessionsRail, {
+  SPAWNED_SESSION_WS_EVENT,
+  orchestrateStageSummary,
+} from './SpawnedSessionsRail';
 import { orchestrateLaunch } from '../utils/orchestrateLaunchSettings';
 
 const getSpawnedSessions = vi.fn();
 const getOrchestrateLaunch = vi.fn();
 const putOrchestrateLaunch = vi.fn();
+const getBoard = vi.fn();
 
 vi.mock('../utils/api', () => ({
   api: {
     getSpawnedSessions: (...args: unknown[]) => getSpawnedSessions(...args),
     getOrchestrateLaunch: (...args: unknown[]) => getOrchestrateLaunch(...args),
     putOrchestrateLaunch: (...args: unknown[]) => putOrchestrateLaunch(...args),
+    getBoard: (...args: unknown[]) => getBoard(...args),
   },
 }));
 
@@ -26,6 +31,7 @@ const parent = { id: 'parent-1', name: 'Project chat', agent_id: 'agent-1' };
 
 beforeEach(() => {
   getSpawnedSessions.mockReset();
+  getBoard.mockReset().mockResolvedValue({ cards: [], columns: [], phases: [] });
   getOrchestrateLaunch.mockReset().mockResolvedValue(launchSnapshot('manual', false, 0));
   putOrchestrateLaunch.mockReset();
   orchestrateLaunch.resetForTests();
@@ -42,6 +48,35 @@ beforeEach(() => {
         last_turn_error: null,
       },
     ],
+  });
+});
+
+describe('orchestrateStageSummary', () => {
+  it('names running work and work that needs you', () => {
+    expect(
+      orchestrateStageSummary({
+        sessions: [
+          { id: 'a', attention: 'live' },
+          { id: 'b', attention: 'live' },
+          { id: 'c', attention: 'needs' },
+        ],
+        activeSessionId: 'parent',
+        parentSessionId: 'parent',
+      }),
+    ).toBe('2 running · 1 needs you');
+  });
+
+  it('says when the open worker is the only one still going', () => {
+    expect(
+      orchestrateStageSummary({
+        sessions: [
+          { id: 'child', attention: 'live' },
+          { id: 'parked', attention: 'idle' },
+        ],
+        activeSessionId: 'child',
+        parentSessionId: 'parent',
+      }),
+    ).toBe('This session is running');
   });
 });
 
@@ -194,6 +229,39 @@ describe('SpawnedSessionsRail', () => {
     expect(screen.getByText('Fix login')).toBeTruthy();
   });
 
+  it('bounds a long archived list while keeping every worker available to restore', async () => {
+    const archived = Array.from({ length: 20 }, (_, index) => ({
+      id: `archived-${index}`,
+      name: `Archived worker ${index}`,
+      agent_id: 'agent-1',
+      deleted_at: new Date().toISOString(),
+    }));
+    getSpawnedSessions.mockResolvedValue({ parent, sessions: [], archived });
+    const onRestoreSession = vi.fn().mockResolvedValue(true);
+    render(
+      <SpawnedSessionsRail
+        parentSessionId="parent-1"
+        activeSessionId="parent-1"
+        onOpenSession={vi.fn()}
+        onRestoreSession={onRestoreSession}
+      />,
+    );
+    const toggle = await screen.findByTestId('spawned-archived-toggle');
+    expect(screen.queryByTestId('spawned-archived-list')).toBeNull();
+    fireEvent.click(toggle);
+    const list = screen.getByTestId('spawned-archived-list');
+    expect(list).toHaveClass('max-h-32', 'overflow-y-auto');
+    for (const session of archived) {
+      expect(list).toContainElement(screen.getByTestId(`spawned-archived-${session.id}`));
+    }
+    fireEvent.click(screen.getByTestId('spawned-session-restore-archived-19'));
+    await waitFor(() => expect(screen.queryByTestId('spawned-archived-archived-19')).toBeNull());
+    expect(onRestoreSession).toHaveBeenCalledWith(archived[19]);
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId('spawned-archived-list')).toBeNull();
+    expect(screen.getByTestId('spawned-archived-toggle')).toHaveTextContent('Archived (19)');
+  });
+
   it('restores an archived worker onto the rail', async () => {
     getSpawnedSessions.mockResolvedValue({
       parent,
@@ -308,41 +376,73 @@ describe('SpawnedSessionsRail', () => {
     );
   });
 
-  it('opens as a drawer from an edge tab below the lg breakpoint', async () => {
-    const onOpenSession = vi.fn();
+  it('keeps a running session in view and says so', async () => {
     render(
       <SpawnedSessionsRail
         parentSessionId="parent-1"
         activeSessionId="parent-1"
-        onOpenSession={onOpenSession}
+        onOpenSession={vi.fn()}
       />,
     );
-    await screen.findByText('Fix login');
-    const rail = screen.getByTestId('spawned-sessions-rail');
-    const toggle = screen.getByTestId('spawned-sessions-drawer-toggle');
-    // Narrow layout: the rail is hidden until the tab opens it; lg shows it inline.
-    expect(rail.className).toMatch(/(^|\s)hidden(\s|$)/);
-    expect(rail.className).toContain('lg:flex');
-    expect(toggle.className).toContain('lg:hidden');
-    expect(toggle).toHaveAttribute('aria-label', 'Spawned sessions (1)');
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const board = await screen.findByTestId('spawned-sessions-rail');
+    expect(board.className).not.toMatch(/(^|\s)hidden(\s|$)/);
+    expect(screen.getByTestId('spawned-sessions-live-summary')).toHaveTextContent('1 running');
+    expect(
+      screen.getByTestId('spawned-session-child-1').closest('[data-attention]'),
+    ).toHaveAttribute('data-attention', 'live');
+    expect(screen.queryByTestId('spawned-sessions-drawer-toggle')).toBeNull();
+  });
 
-    fireEvent.click(toggle);
-    expect(rail).toHaveAttribute('data-drawer-open', 'true');
-    expect(rail.className).toContain('fixed');
-    expect(rail.className).not.toMatch(/(^|\s)hidden(\s|$)/);
-
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(rail).not.toHaveAttribute('data-drawer-open');
-
-    fireEvent.click(toggle);
-    fireEvent.click(screen.getByTestId('spawned-session-child-1'));
-    expect(onOpenSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'child-1' }));
-    expect(rail).not.toHaveAttribute('data-drawer-open');
-
-    fireEvent.click(toggle);
-    fireEvent.click(screen.getByTestId('spawned-sessions-drawer-backdrop'));
-    expect(rail).not.toHaveAttribute('data-drawer-open');
+  it('counts the other sessions that are still running while a worker is open', async () => {
+    getSpawnedSessions.mockResolvedValue({
+      parent,
+      sessions: [
+        {
+          id: 'child-1',
+          name: 'Fix login',
+          agent_id: 'agent-2',
+          state: 'working',
+          updated_at: '2026-11-12 12:00:00',
+          last_turn_error: null,
+        },
+        {
+          id: 'child-2',
+          name: 'Write docs',
+          agent_id: 'agent-2',
+          state: 'working',
+          updated_at: '2026-11-12 12:01:00',
+          last_turn_error: null,
+        },
+        {
+          id: 'child-3',
+          name: 'Parked',
+          agent_id: 'agent-2',
+          state: 'waiting_for_user_input',
+          updated_at: '2026-11-12 12:02:00',
+          last_turn_error: null,
+        },
+      ],
+    });
+    render(
+      <SpawnedSessionsRail
+        parentSessionId="parent-1"
+        activeSessionId="child-1"
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId('spawned-sessions-live-summary')).toHaveTextContent(
+      '1 other session still running',
+    );
+    expect(screen.getByText('Not running')).toBeTruthy();
+    const list = screen.getByTestId('spawned-sessions-list');
+    expect(list.className).toContain('flex-col');
+    expect(list.className).toContain('overflow-y-auto');
+    expect(list.className).toContain('max-h-');
+    expect(screen.getByTestId('spawned-session-child-1').closest('ul')).toBe(list);
+    expect(screen.getByTestId('spawned-session-child-3').closest('ul')).toBe(list);
+    expect(
+      screen.getByTestId('spawned-session-child-3').closest('[data-attention]'),
+    ).toHaveAttribute('data-attention', 'idle');
   });
 
   it('keeps a worker created while the first load was in flight', async () => {
@@ -477,5 +577,235 @@ describe('SpawnedSessionsRail', () => {
       name: 'Project chat',
       agent_id: 'agent-1',
     });
+  });
+
+  it('starts open and collapses the tickets, leaving the summary', async () => {
+    render(
+      <SpawnedSessionsRail
+        parentSessionId="parent-1"
+        activeSessionId="parent-1"
+        onOpenSession={vi.fn()}
+      />,
+    );
+    const toggle = await screen.findByTestId('spawned-sessions-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('spawned-sessions-list')).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('spawned-sessions-list')).toBeNull();
+    expect(screen.getByTestId('spawned-sessions-live-summary')).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('spawned-sessions-list')).toBeTruthy();
+  });
+
+  it('shows the epic as three columns with To Do in work order', async () => {
+    getBoard.mockResolvedValue({
+      columns: [
+        { id: 'todo', name: 'To Do' },
+        { id: 'progress', name: 'In Progress' },
+        { id: 'done', name: 'Done' },
+      ],
+      phases: [
+        { id: 'store', epic_id: 'epic-1', name: 'Store', position: 0 },
+        { id: 'cli', epic_id: 'epic-1', name: 'Command line', position: 1 },
+      ],
+      cards: [
+        {
+          id: 'cli',
+          title: 'Remove a note from the command line',
+          column_id: 'todo',
+          epic_id: 'epic-1',
+          phase_id: 'cli',
+          position: 0,
+          priority: 'high',
+          session_id: 'child-1',
+          blockers: [{ id: 'store', done: false }],
+        },
+        {
+          id: 'store',
+          title: 'Remove a note from the store',
+          column_id: 'todo',
+          epic_id: 'epic-1',
+          phase_id: 'store',
+          position: 0,
+          priority: 'low',
+        },
+        {
+          id: 'shipped',
+          title: 'Shipped already',
+          column_id: 'done',
+          epic_id: 'epic-1',
+          updated_at: '2026-02-01',
+        },
+      ],
+    });
+    const onOpenSession = vi.fn();
+    render(
+      <SpawnedSessionsRail
+        parentSessionId="parent-1"
+        activeSessionId="parent-1"
+        projectId="proj"
+        epicId="epic-1"
+        orchestrated
+        onOpenSession={onOpenSession}
+      />,
+    );
+    const todo = await screen.findByTestId('epic-pane-todo');
+    const titles = [...todo.querySelectorAll('button')].map((button) => button.textContent);
+    expect(titles[0]).toContain('Remove a note from the store');
+    expect(titles[1]).toContain('Remove a note from the command line');
+    expect(screen.getByTestId('epic-pane-progress')).toHaveTextContent('None');
+    expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('Shipped already');
+    expect(todo.className).not.toContain('overflow-y-auto');
+    expect(todo.querySelector('ul')?.className).toContain('overflow-y-auto');
+    expect(todo.querySelector('ul')?.className).toContain('max-h-');
+    fireEvent.click(screen.getByTestId('epic-pane-card-cli'));
+    expect(onOpenSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'child-1', agent_id: 'agent-2' }),
+    );
+  });
+});
+
+function deferredBoard() {
+  let resolve!: (value: ReturnType<typeof boardSnapshot>) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<ReturnType<typeof boardSnapshot>>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function boardSnapshot(column = 'progress', title = 'Ticket') {
+  return {
+    columns: [
+      { id: 'todo', name: 'To Do' },
+      { id: 'progress', name: 'In Progress' },
+      { id: 'done', name: 'Done' },
+    ],
+    cards: [{ id: 'ticket', title, column_id: column, epic_id: 'epic-1' }],
+    phases: [],
+  };
+}
+
+const epicProps = {
+  parentSessionId: 'parent-1',
+  activeSessionId: 'parent-1',
+  projectId: 'proj',
+  epicId: 'epic-1',
+  onOpenSession: vi.fn(),
+};
+
+function boardUpdates(count = 1, projectId = 'proj') {
+  act(() => {
+    for (let i = 0; i < count; i++) {
+      window.dispatchEvent(new CustomEvent('kanban_update', { detail: { projectId } }));
+    }
+  });
+}
+
+describe('epic board refreshes', () => {
+  it('coalesces event bursts and discards a snapshot invalidated during its download', async () => {
+    const older = deferredBoard();
+    const newer = deferredBoard();
+    getBoard.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    render(<SpawnedSessionsRail {...epicProps} />);
+    await waitFor(() => expect(getBoard).toHaveBeenCalledTimes(1));
+    boardUpdates(20);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+    await act(async () => older.resolve(boardSnapshot('progress', 'Obsolete ticket')));
+    expect(getBoard).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Obsolete ticket')).toBeNull();
+    await act(async () => newer.resolve(boardSnapshot('done')));
+    expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('Ticket');
+    expect(screen.getByTestId('epic-pane-progress')).toHaveTextContent('None');
+    expect(getBoard).toHaveBeenCalledTimes(2);
+    boardUpdates(5, 'unrelated-project');
+    expect(getBoard).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an old project response arriving after the new project loaded', async () => {
+    const older = deferredBoard();
+    getBoard.mockReturnValueOnce(older.promise).mockResolvedValueOnce(boardSnapshot('done'));
+    const view = render(<SpawnedSessionsRail {...epicProps} />);
+    await waitFor(() => expect(getBoard).toHaveBeenCalledTimes(1));
+    view.rerender(<SpawnedSessionsRail {...epicProps} projectId="new-project" />);
+    await waitFor(() => expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('Ticket'));
+    await act(async () => older.resolve(boardSnapshot('progress')));
+    expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('Ticket');
+    expect(screen.getByTestId('epic-pane-progress')).toHaveTextContent('None');
+    expect(getBoard).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not display the previous project snapshot while loading another project', async () => {
+    getBoard.mockResolvedValueOnce(boardSnapshot('progress', 'Old project ticket'));
+    const view = render(<SpawnedSessionsRail {...epicProps} />);
+    await screen.findByText('Old project ticket');
+    const next = deferredBoard();
+    getBoard.mockReturnValueOnce(next.promise);
+    view.rerender(<SpawnedSessionsRail {...epicProps} projectId="new-project" />);
+    expect(screen.queryByText('Old project ticket')).toBeNull();
+    await act(async () => next.resolve(boardSnapshot('done', 'New project ticket')));
+    expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('New project ticket');
+  });
+
+  it('pauses downloads while collapsed and refreshes once when reopened', async () => {
+    getBoard.mockResolvedValueOnce(boardSnapshot());
+    render(<SpawnedSessionsRail {...epicProps} />);
+    await screen.findByText('Ticket');
+    const toggle = screen.getByTestId('spawned-sessions-toggle');
+    fireEvent.click(toggle);
+    boardUpdates(20);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+    getBoard.mockResolvedValueOnce(boardSnapshot('done'));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('Ticket'));
+    expect(getBoard).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for an existing download when collapsed and reopened before it finishes', async () => {
+    const older = deferredBoard();
+    const newer = deferredBoard();
+    getBoard.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    render(<SpawnedSessionsRail {...epicProps} />);
+    await waitFor(() => expect(getBoard).toHaveBeenCalledTimes(1));
+    boardUpdates(5);
+    const toggle = screen.getByTestId('spawned-sessions-toggle');
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+    await act(async () => older.resolve(boardSnapshot('progress', 'Obsolete ticket')));
+    expect(getBoard).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Obsolete ticket')).toBeNull();
+    await act(async () => newer.resolve(boardSnapshot('done')));
+    expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('Ticket');
+  });
+
+  it('retains the last board on a failed refresh and still runs the queued refresh', async () => {
+    getBoard.mockResolvedValueOnce(boardSnapshot());
+    render(<SpawnedSessionsRail {...epicProps} />);
+    await screen.findByText('Ticket');
+    const failed = deferredBoard();
+    const trailing = deferredBoard();
+    getBoard.mockReturnValueOnce(failed.promise).mockReturnValueOnce(trailing.promise);
+    boardUpdates();
+    await waitFor(() => expect(getBoard).toHaveBeenCalledTimes(2));
+    boardUpdates(10);
+    await act(async () => failed.reject(new Error('offline')));
+    expect(screen.getByTestId('epic-pane-progress')).toHaveTextContent('Ticket');
+    expect(getBoard).toHaveBeenCalledTimes(3);
+    await act(async () => trailing.resolve(boardSnapshot('done')));
+    expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('Ticket');
+  });
+
+  it('drops a queued refresh when unmounted', async () => {
+    const older = deferredBoard();
+    getBoard.mockReturnValueOnce(older.promise);
+    const view = render(<SpawnedSessionsRail {...epicProps} />);
+    await waitFor(() => expect(getBoard).toHaveBeenCalledTimes(1));
+    boardUpdates(5);
+    view.unmount();
+    await act(async () => older.resolve(boardSnapshot()));
+    expect(getBoard).toHaveBeenCalledTimes(1);
   });
 });

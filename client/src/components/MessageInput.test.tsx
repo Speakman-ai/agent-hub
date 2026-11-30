@@ -783,33 +783,24 @@ describe('MessageInput readOnly (reviewer thread) mode', () => {
       <MessageInput
         {...baseProps}
         consultMode={true}
-        consultHint="Orchestrate — this chat starts other sessions and does not ship"
         composerPlaceholder="Plan the work, then start a session…"
       />,
     );
-    expect(
-      screen.getByText('Orchestrate — this chat starts other sessions and does not ship'),
-    ).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Plan the work, then start a session…')).toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/Consult on Agent Hub/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/does not ship/)).not.toBeInTheDocument();
   });
 
-  it('shows the default consult banner copy when no consultHint is given', () => {
-    render(<MessageInput {...baseProps} consultMode={true} />);
-    expect(screen.getByText(/Consult mode — Hub project updates only/)).toBeInTheDocument();
-  });
-
-  it('overrides the consult banner copy with a Hub-specific consultHint', () => {
-    // The org/user Hub assistant reuses consultMode but is not a project
-    // consult session — it must be able to swap the banner copy.
-    render(
+  it('does not render a Consult or Orchestrate notice above the composer', () => {
+    const { rerender } = render(<MessageInput {...baseProps} consultMode={true} />);
+    expect(screen.queryByText(/Consult mode/)).not.toBeInTheDocument();
+    rerender(
       <MessageInput
         {...baseProps}
         consultMode={true}
-        consultHint="Hub assistant — server & account help, no code ship or Finalize"
+        composerPlaceholder="Plan the work, then start a session…"
       />,
     );
-    expect(screen.getByText(/Hub assistant — server & account help/)).toBeInTheDocument();
-    expect(screen.queryByText(/Hub project updates only/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/this chat starts other sessions/)).not.toBeInTheDocument();
   });
 });

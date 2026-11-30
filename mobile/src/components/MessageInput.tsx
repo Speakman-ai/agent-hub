@@ -55,7 +55,6 @@ export default function MessageInput({
   queueLength,
   askMode,
   consultMode = askMode,
-  consultHint = null,
   composerPlaceholder = null,
   readOnly,
   toolbarStart,
@@ -262,22 +261,6 @@ export default function MessageInput({
   }
   return (
     <View style={styles.container}>
-      {/* Ask mode indicator — mirrors the web client's banner so the user
-              has an unmissable cue that the session is read-only. */}
-      {consultMode && (
-        <View style={styles.askModeBanner}>
-          <AppIcon
-            name="information-circle"
-            size={14}
-            color={colors.blue400}
-            style={{ marginRight: 4 }}
-          />
-          <Text style={styles.askModeBannerText}>
-            {consultHint || 'Consult mode — Hub project updates only, no code ship or Finalize'}
-          </Text>
-        </View>
-      )}
-
       {/* Slash-command autocomplete popup */}
       {slashQuery !== null && filteredSkills.length > 0 && (
         <View style={styles.slashPopup}>
