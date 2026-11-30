@@ -393,7 +393,7 @@ describe('EpicManager ready offers', () => {
 
     expect(h.manager.isOffered(card.id)).toBe(true);
     expect(h.manager.liveOffers(h.epic().id)).toEqual([card.id]);
-    h.now.value += 21 * 60_000;
+    h.now.value += 31 * 60_000;
     expect(h.manager.isOffered(card.id)).toBe(false);
     expect(h.manager.liveOffers(h.epic().id)).toEqual([]);
   });
@@ -436,7 +436,7 @@ describe('EpicManager ready offers', () => {
         ready: [{ card, agentId: 'dev-1', phaseId: null }],
         ownerUserId: OWNER,
       });
-      h.now.value += 21 * 60_000;
+      h.now.value += 31 * 60_000;
     }
 
     expect(h.manager.isHeld(card.id)).toBe(true);
@@ -644,7 +644,7 @@ describe('EpicManager worker events', () => {
     h.manager.noteBroadcast({ type: 'error', sessionId: a.sessionId, error: 'CLI exited 1' });
     expect(h.dispatchChat).not.toHaveBeenCalled();
     expect(h.timers.filter((t) => t.live)).toHaveLength(1);
-    expect(h.timers[0].ms).toBe(60_000);
+    expect(h.timers[0].ms).toBe(3_000);
     await h.runTimers();
 
     expect(h.dispatchChat).toHaveBeenCalledTimes(1);
@@ -719,6 +719,184 @@ describe('EpicManager worker events', () => {
     await briefed(h);
     h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: 'random-session' });
     expect(h.timers.filter((t) => t.live)).toHaveLength(0);
+  });
+});
+
+describe('EpicManager inactivity fallback', () => {
+  const idleMs = 30 * 60_000;
+  const tick = (h: Harness) => h.manager.observeCards(h.epic(), epicCards(h), columnNames(h));
+
+  it('wakes once after 30 quiet minutes even when no card becomes ready', async () => {
+    const h = setup();
+    await briefed(h);
+    h.card('Waiting for review', 'Review');
+    tick(h);
+    h.now.value += idleMs - 1;
+    tick(h);
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    h.now.value++;
+    tick(h);
+    tick(h);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    expect(h.dispatchChat.mock.calls[0][0].content).toContain('30 minutes without activity');
+    tick(h);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['stream', 'session-event', 'thinking', 'message_added', 'finalize_run_step_state'])(
+    '%s from a worker resets the quiet period without waking the manager',
+    async (type) => {
+      const h = setup();
+      await briefed(h);
+      const card = h.card('Working', 'In Progress');
+      const workerId = uuidv4();
+      getDb().prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(workerId, card.id);
+      tick(h);
+      h.now.value += idleMs - 1;
+      h.manager.noteBroadcast({ type, sessionId: workerId });
+      h.now.value += idleMs - 1;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+      h.now.value++;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps unanswered offers live while the manager is active', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Ready');
+    h.manager.offerReady({
+      projectId: h.projectId,
+      epic: h.epic(),
+      phase: null,
+      ready: [{ card, agentId: 'dev-1', phaseId: null }],
+      ownerUserId: OWNER,
+    });
+    await h.runTimers();
+    h.now.value += 21 * 60_000;
+    expect(h.manager.isOffered(card.id)).toBe(true);
+    h.manager.noteBroadcast({ type: 'stream', sessionId: h.managerId });
+    h.now.value += idleMs - 1;
+    expect(h.manager.isOffered(card.id)).toBe(true);
+    h.now.value++;
+    expect(h.manager.isOffered(card.id)).toBe(false);
+  });
+
+  it('drops a queued inactivity wake if activity resumes before delivery', async () => {
+    const h = setup();
+    await briefed(h);
+    tick(h);
+    h.now.value += idleMs;
+    tick(h);
+    h.manager.noteBroadcast({ type: 'stream', sessionId: h.managerId });
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+  });
+
+  it('ignores unrelated broadcasts and does not postpone fallback on unchanged ticks', async () => {
+    const h = setup();
+    await briefed(h);
+    tick(h);
+    for (let i = 0; i < 30; i++) {
+      h.now.value += 60_000;
+      h.manager.noteBroadcast({ type: 'stream', sessionId: 'unrelated' });
+      h.manager.noteBroadcast({ type: 'kanban_update', projectId: h.projectId });
+      tick(h);
+    }
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed fallback delivery without losing it', async () => {
+    const h = setup();
+    await briefed(h);
+    tick(h);
+    h.now.value += idleMs;
+    tick(h);
+    h.dispatchChat.mockRejectedValueOnce(new Error('temporary failure'));
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(2);
+    expect(h.dispatchChat.mock.calls[1][0].content).toContain('30 minutes without activity');
+  });
+
+  it('sends worker outcomes even when worker activity has postponed fallback', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Working', 'In Progress');
+    const workerId = uuidv4();
+    getDb().prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(workerId, card.id);
+    h.manager.noteBroadcast({ type: 'stream', sessionId: workerId });
+    h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: workerId });
+    expect(h.timers.filter((t) => t.live).map((t) => t.ms)).toEqual([3_000]);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    expect(h.dispatchChat.mock.calls[0][0].content).toContain('turn finished');
+    expect(h.dispatchChat.mock.calls[0][0].content).not.toContain('Fallback check');
+  });
+
+  it('cancels fallback on pause and gives resumed epics a fresh quiet period', async () => {
+    const h = setup();
+    await briefed(h);
+    tick(h);
+    h.now.value += idleMs;
+    tick(h);
+    getDb().prepare('UPDATE kanban_epics SET autonomous = 0 WHERE id = ?').run(h.epic().id);
+    h.manager.pause(h.epic().id);
+    await h.runTimers();
+    h.now.value += idleMs;
+    tick(h);
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    getDb().prepare('UPDATE kanban_epics SET autonomous = 1 WHERE id = ?').run(h.epic().id);
+    tick(h);
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    h.now.value += idleMs;
+    tick(h);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a fallback held behind a busy manager when its turn ends', async () => {
+    const h = setup();
+    await briefed(h);
+    tick(h);
+    h.now.value += idleMs;
+    h.busy.add(h.managerId!);
+    tick(h);
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    h.busy.delete(h.managerId!);
+    h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: h.managerId });
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'unlinked', 'archived'])('never nudges a %s manager', async (state) => {
+    let enabled = true;
+    const h = setup({ isProjectOrchestrated: () => enabled });
+    await briefed(h);
+    tick(h);
+    if (state === 'disabled') enabled = false;
+    if (state === 'unlinked') getStmts().setEpicManagerSession.run(null, h.epic().id);
+    if (state === 'archived') {
+      getDb()
+        .prepare("UPDATE sessions SET deleted_at = datetime('now') WHERE id = ?")
+        .run(h.managerId);
+    }
+    h.now.value += idleMs;
+    tick(h);
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
   });
 });
 
