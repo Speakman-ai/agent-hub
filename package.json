@@ -58,6 +58,7 @@
     "check:workflow-drift": "npx tsx scripts/check-workflow-drift.ts",
     "check:mirrored-modules": "npx tsx scripts/check-mirrored-modules.ts",
     "check:deferral-comments": "npx tsx scripts/check-deferral-comments.ts",
+    "check:added-lines": "npx tsx scripts/check-added-lines.mjs",
     "bench:preview-burst": "node scripts/preview-burst-bench.mjs"
   },
   "engines": {

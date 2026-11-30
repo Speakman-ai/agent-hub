@@ -959,7 +959,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
       isFirstMessage: true,
     });
     expect(prompt).toMatch(/rebase on latest `origin\/main`/i);
-    expect(prompt).toContain('Do not push or open a PR');
+    expect(prompt).toContain('must not run `git push` or `gh pr create`');
     expect(prompt).toContain('Finalize Code Changes');
   });
 
@@ -1104,6 +1104,7 @@ describe('buildEnrichedPrompt — first-turn contradiction cut', () => {
     });
     const lifecycle = section(prompt, '## Development Lifecycle');
     expect(lifecycle).toContain('Stay on this session');
+    expect(lifecycle).toContain('the session refuses creating or switching branches');
     expect(lifecycle).toContain('agent-hub/hub-frontend/session-abc');
     expect(lifecycle).not.toMatch(/git checkout -b feature/);
     expect(lifecycle).not.toContain('safe to branch here');

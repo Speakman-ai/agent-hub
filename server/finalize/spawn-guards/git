@@ -185,6 +185,10 @@ _takes_value() {
     branch:--fo | branch:--for | branch:--form | branch:--forma | branch:--format | branch:--so | branch:--sor | branch:--sort)
       return 0
       ;;
+    # A commit message that starts with '-' is not an option.
+    commit:-m | commit:-am | commit:-F | commit:--message | commit:--file)
+      return 0
+      ;;
   esac
   return 1
 }
@@ -423,6 +427,50 @@ the platform handles push / PR / merge.
 BR
     exit 3
   fi
+fi
+
+# ── (1b) Commit hooks stay on ──────────────────────────────────────
+# The worktree's pre-commit hook runs lint (agent guardrail rules included)
+# and Prettier on staged files. `--no-verify` / `-n` or a hooksPath override
+# skips it, and the problem resurfaces later in Finalize. Platform commits do
+# not go through this shim, so only the agent's own commits are affected.
+# A short cluster is read letter by letter up to the first letter that takes
+# a value, so `-m"no hooks"` is a message, not -n.
+_commit_skips_hooks() {
+  _has_long --no-veri:--no-verify && return 0
+  _split_begin
+  for _w in $_after; do
+    case "$_w" in
+      --*) continue ;;
+      -*) : ;;
+      *) continue ;;
+    esac
+    _rest="${_w#-}"
+    while [ -n "$_rest" ]; do
+      _l=$(printf '%s' "$_rest" | cut -c1)
+      _rest="${_rest#?}"
+      case "$_l" in
+        n)
+          _split_end
+          return 0
+          ;;
+        m | F | C | c | t | u | S) break ;;
+      esac
+    done
+  done
+  _split_end
+  printf '%s' "$_gq" | tr 'A-Z' 'a-z' | grep -q "core\.hookspath"
+}
+
+if [ "$_protect" = "1" ] && [ "$_sub" = "commit" ] && _commit_skips_hooks; then
+  cat >&2 <<NOVERIFY
+error: git commit with hooks skipped is blocked in Agent Hub sessions.
+
+--no-verify, -n and a core.hooksPath override skip the pre-commit hook,
+which lints and formats the staged files. Commit without them and fix what
+the hook reports; the same checks run again in Finalize.
+NOVERIFY
+  exit 6
 fi
 
 # ── (2) No-code-change sessions ────────────────────────────────────

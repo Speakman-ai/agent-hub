@@ -27,10 +27,27 @@ export const BLANKET_DISABLE_MESSAGE =
   'A blanket eslint-disable with no rule list also turns off the agent guardrails. ' +
   'List the specific rules you mean to disable, and fix guardrail errors in the code instead of suppressing them.';
 
+export const REAL_CLI_IN_TEST_MESSAGE =
+  'Tests must not call a spawn function on the {{bin}} CLI, mocked or not: without a mock it runs the real CLI (~250 MB, can outlive the test, has swap-thrashed the host), and with one it only calls the stub. ' +
+  "Let the code under test spawn, and either mock the wrapper module (vi.mock('./heartbeat.js', ...)) or vi.mock('child_process') and assert on the args with expect(spawn).toHaveBeenCalledWith('{{bin}}', ...). " +
+  'For stream behaviour, feed a MockProc with stdout/stderr/close.';
+
+export const HARDCODED_CLI_PATH_MESSAGE =
+  'Hardcoded {{bin}} CLI binary ({{value}}). Binary paths come from config so each install can point at its own: ' +
+  'use the resolved config value (config.claudeBin, cursorBin, geminiBin, codexBin, grokBin, museBin). New defaults belong in pickBin() in server/config.ts.';
+
 const PLUGIN_NAME = 'agent-guardrails';
 const ZERO_DELAY_RULE = `${PLUGIN_NAME}/no-zero-delay-timer`;
 const RESTRICTED_DISABLE_RULE = `${PLUGIN_NAME}/no-guardrail-disable`;
-export const GUARDED_RULES = [ZERO_DELAY_RULE, 'no-restricted-imports', RESTRICTED_DISABLE_RULE];
+const REAL_CLI_RULE = `${PLUGIN_NAME}/no-real-cli-in-tests`;
+const CLI_PATH_RULE = `${PLUGIN_NAME}/no-hardcoded-cli-path`;
+export const GUARDED_RULES = [
+  ZERO_DELAY_RULE,
+  'no-restricted-imports',
+  RESTRICTED_DISABLE_RULE,
+  REAL_CLI_RULE,
+  CLI_PATH_RULE,
+];
 
 function isTimerCallee(callee) {
   if (callee.type === 'Identifier') return callee.name === 'setTimeout';
@@ -64,6 +81,184 @@ const noZeroDelayTimer = {
         const delay = node.arguments[1];
         if (node.arguments.length < 2 || isZeroLiteral(delay)) {
           context.report({ node, messageId: 'zeroDelay' });
+        }
+      },
+    };
+  },
+};
+
+// Same list as the runtime guard in server/test/setup.ts.
+const CLI_NAMES = 'claude|claude-code|cursor-agent|gemini|codex|grok|muse';
+const CLI_COMMAND_RE = new RegExp(`^(?:\\S*/)?(${CLI_NAMES})(?:\\.exe)?(?:\\s|$)`, 'i');
+const CLI_ABS_PATH_RE = new RegExp(`^(?:~|/)\\S*/(${CLI_NAMES})(?:\\.exe)?$`, 'i');
+const SPAWN_FNS = new Set([
+  'spawn',
+  'spawnSync',
+  'exec',
+  'execSync',
+  'execFile',
+  'execFileSync',
+  'fork',
+  'execa',
+  'execaSync',
+]);
+const SPAWN_MODULES = new Set(['child_process', 'node:child_process', 'execa']);
+
+/** The string a literal or expression-free template holds, else null. */
+function staticString(node) {
+  if (!node) return null;
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked;
+  }
+  return null;
+}
+
+/** `require('m')` or `import('m')`, optionally awaited: returns 'm'. */
+function loadedModule(init) {
+  let node = init;
+  if (node?.type === 'AwaitExpression') node = node.argument;
+  if (node?.type === 'ImportExpression') return { module: staticString(node.source), node };
+  if (
+    node?.type === 'CallExpression' &&
+    node.callee.type === 'Identifier' &&
+    node.callee.name === 'require'
+  ) {
+    return { module: staticString(node.arguments[0]), node };
+  }
+  return null;
+}
+
+/**
+ * Where a name in scope comes from: the module it was loaded from, and
+ * whether the binding is the module object itself (`import * as cp`,
+ * `const cp = require(...)`) or one export of it. Null for anything else,
+ * such as a local helper that happens to be called `spawn`.
+ */
+function moduleBinding(sourceCode, node, name) {
+  let scope = sourceCode.getScope(node);
+  let variable = null;
+  while (scope && !variable) {
+    variable = scope.set.get(name) ?? null;
+    scope = scope.upper;
+  }
+  const def = variable?.defs[0];
+  if (!def) return null;
+  if (def.type === 'ImportBinding') {
+    const decl = def.parent;
+    const exported =
+      def.node.type === 'ImportSpecifier'
+        ? (def.node.imported.name ?? def.node.imported.value)
+        : def.node.type === 'ImportDefaultSpecifier' && decl.source.value === 'execa'
+          ? 'execa'
+          : null;
+    return { module: decl.source.value, exported };
+  }
+  if (def.type === 'Variable' && def.node.type === 'VariableDeclarator') {
+    const loaded = loadedModule(def.node.init);
+    if (!loaded?.module) return null;
+    if (def.node.id.type === 'Identifier') {
+      return { module: loaded.module, exported: null };
+    }
+    if (def.node.id.type === 'ObjectPattern') {
+      const prop = def.node.id.properties.find(
+        (p) => p.type === 'Property' && p.value.type === 'Identifier' && p.value.name === name,
+      );
+      const key = prop && !prop.computed ? (prop.key.name ?? prop.key.value) : null;
+      if (!key) return null;
+      return { module: loaded.module, exported: key };
+    }
+  }
+  return null;
+}
+
+/**
+ * The spawn-module binding a call goes through: `spawn(...)` imported from
+ * child_process, or `cp.spawn(...)` on the module object. Null when the
+ * callee does not come from child_process or execa.
+ */
+function spawnCallBinding(sourceCode, node) {
+  const callee = node.callee;
+  if (callee.type === 'Identifier') {
+    const b = moduleBinding(sourceCode, node, callee.name);
+    return b && SPAWN_MODULES.has(b.module) && SPAWN_FNS.has(b.exported ?? '') ? b : null;
+  }
+  if (
+    callee.type === 'MemberExpression' &&
+    !callee.computed &&
+    callee.property.type === 'Identifier' &&
+    callee.object.type === 'Identifier' &&
+    SPAWN_FNS.has(callee.property.name)
+  ) {
+    const b = moduleBinding(sourceCode, node, callee.object.name);
+    return b && SPAWN_MODULES.has(b.module) && b.exported === null ? b : null;
+  }
+  return null;
+}
+
+/** The CLI a spawn-module call runs when its command is a literal, else null. */
+function spawnedCli(sourceCode, node) {
+  const binding = spawnCallBinding(sourceCode, node);
+  if (!binding) return null;
+  const command = staticString(node.arguments[0]);
+  if (command === null) return null;
+  const bin = CLI_COMMAND_RE.exec(command.trim())?.[1];
+  return bin ? { bin } : null;
+}
+
+// Deliberately no reasoning about vi.mock / vi.doMock. Whether a mock really
+// replaced the export a call reaches (spy mocks, importOriginal passthroughs,
+// mockRestore, conditional or uncalled doMock) cannot be settled from source,
+// and every attempt left a way to exempt a real spawn. A test has no reason to
+// call a spawn function on a CLI name itself: with a mock that call only hits
+// the stub, without one it runs the CLI. The code under test spawns; the test
+// asserts on the mock (expect(spawn).toHaveBeenCalledWith('claude', ...)),
+// which is not a spawn call and passes.
+const noRealCliInTests = {
+  meta: {
+    type: 'problem',
+    docs: { description: 'Disallow tests that call a spawn function on an agent CLI name' },
+    schema: [],
+    messages: { realCli: REAL_CLI_IN_TEST_MESSAGE },
+  },
+  create(context) {
+    return {
+      CallExpression(node) {
+        const bin = spawnedCli(context.sourceCode, node)?.bin;
+        if (bin) context.report({ node, messageId: 'realCli', data: { bin } });
+      },
+    };
+  },
+};
+
+const noHardcodedCliPath = {
+  meta: {
+    type: 'problem',
+    docs: { description: 'Disallow hardcoded agent CLI binary paths outside server/config.ts' },
+    schema: [],
+    messages: { hardcoded: HARDCODED_CLI_PATH_MESSAGE },
+  },
+  create(context) {
+    const check = (node, value) => {
+      const bin = CLI_ABS_PATH_RE.exec(value)?.[1];
+      if (bin) context.report({ node, messageId: 'hardcoded', data: { bin, value } });
+    };
+    return {
+      Literal(node) {
+        if (typeof node.value === 'string') check(node, node.value);
+      },
+      TemplateLiteral(node) {
+        const value = staticString(node);
+        if (value !== null) check(node, value);
+      },
+      CallExpression(node) {
+        const bin = spawnedCli(context.sourceCode, node)?.bin;
+        if (bin) {
+          context.report({
+            node,
+            messageId: 'hardcoded',
+            data: { bin, value: staticString(node.arguments[0]) },
+          });
         }
       },
     };
@@ -124,8 +319,20 @@ export const agentGuardrailsPlugin = {
   rules: {
     'no-zero-delay-timer': noZeroDelayTimer,
     'no-guardrail-disable': noGuardrailDisable,
+    'no-real-cli-in-tests': noRealCliInTests,
+    'no-hardcoded-cli-path': noHardcodedCliPath,
   },
 };
+
+const SERVER_TEST_FILES = ['server/**/*.test.ts', 'server/test/**/*.ts'];
+
+/** Every file some guardrail rule applies to. The strict pass lints these. */
+export const GUARDRAIL_FILES = [
+  'client/src/**/*.{ts,tsx}',
+  'mobile/src/**/*.{ts,tsx}',
+  'shared/**/*.ts',
+  'server/**/*.ts',
+];
 
 const UP_TO = (dirs) => `^(?:\\.\\./)+(?:${dirs})(?:/|$)`;
 
@@ -158,7 +365,18 @@ export const agentGuardrails = [
     },
   },
   {
-    files: ['client/src/**/*.{ts,tsx}', 'mobile/src/**/*.{ts,tsx}', 'shared/**/*.ts'],
+    files: SERVER_TEST_FILES,
+    plugins: { [PLUGIN_NAME]: agentGuardrailsPlugin },
+    rules: { [REAL_CLI_RULE]: 'error' },
+  },
+  {
+    files: ['server/**/*.ts'],
+    ignores: [...SERVER_TEST_FILES, 'server/config.ts'],
+    plugins: { [PLUGIN_NAME]: agentGuardrailsPlugin },
+    rules: { [CLI_PATH_RULE]: 'error' },
+  },
+  {
+    files: GUARDRAIL_FILES,
     plugins: { [PLUGIN_NAME]: agentGuardrailsPlugin },
     rules: { [RESTRICTED_DISABLE_RULE]: 'error' },
   },

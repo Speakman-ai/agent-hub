@@ -125,6 +125,12 @@ jobs:
         run: npm run check:mirrored-modules
       - name: No deferral comments on added lines
         run: npm run check:deferral-comments
+      # Rules that apply only to lines the branch adds (ticket references in
+      # comments, em/en dashes in client and mobile copy). Same base contract
+      # as the deferral check above (FINALIZE_BASE_SHA, see
+      # docs/architecture/deferral-comment-check.md).
+      - name: Agent rules on added lines
+        run: npm run check:added-lines
 
   # ── OpenAPI coverage + freshness (finalize-only) ────────────────────
   # The required OpenAPI checks (per CLAUDE.md: every route needs a Zod

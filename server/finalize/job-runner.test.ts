@@ -206,6 +206,44 @@ jobs:
     expect(spawnCalls).toEqual(['docker version']);
   });
 
+  it('exports the validated base commit to steps as FINALIZE_BASE_SHA', async () => {
+    // A remote runner's checkout is a bundle clone with no base branch ref, so
+    // a step that diffs the branch can only find its base through this env.
+    const envs: Array<NodeJS.ProcessEnv | undefined> = [];
+    const fake = makeFakeSpawnStep();
+    const spawnStep = vi.fn<SpawnStepFn>((args) => {
+      envs.push(args.env);
+      return fake(args);
+    });
+    const parsed = parseCiConfig(`
+version: 2
+on: [finalize]
+jobs:
+  lint:
+    runs-on: host
+    steps:
+      - run: npm run check:added-lines
+`);
+    if (!parsed.ok || parsed.config.version !== 2) throw new Error('bad config');
+    const run = (baseSha?: string | null) =>
+      runJobPhase(makeDeps(spawnStep), {
+        runId: `base-${baseSha ?? 'none'}`,
+        config: parsed.config,
+        worktreePath: '/tmp/wt',
+        sessionId: 'sess',
+        branch: 'feature',
+        headSha: 'head123',
+        baseSha,
+      });
+
+    expect((await run('base456')).status).toBe('success');
+    expect(envs.at(-1)?.FINALIZE_BASE_SHA).toBe('base456');
+    expect(envs.at(-1)?.FINALIZE_HEAD_SHA).toBe('head123');
+
+    await run(null);
+    expect(envs.at(-1)?.FINALIZE_BASE_SHA).toBe('unresolved');
+  });
+
   const makeDeps = (spawnStep: SpawnStepFn): StepRunnerDeps => ({
     stmts: {
       getFinalizeRun: { get: vi.fn() },
