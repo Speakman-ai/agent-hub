@@ -111,6 +111,122 @@ describe('SessionScopingModePane', () => {
     expect(api.runAutonomous).not.toHaveBeenCalled();
   });
 
+  it('persists a Tickets at once change without a separate save click', async () => {
+    (api.getBoard as any).mockResolvedValue(boardWith({ autonomous_running: 1 }));
+
+    render(
+      <SessionScopingModePane
+        sessionId="s1"
+        projectId="p1"
+        linkedEpicId="e1"
+        onLinkEpic={vi.fn()}
+      />,
+    );
+
+    const input = await screen.findByTestId('phase-max-concurrent-ph1');
+    fireEvent.change(input, { target: { value: '3' } });
+
+    // A running phase reschedules on save, so persisting is what lets the
+    // raised cap dispatch more tickets.
+    await waitFor(() =>
+      expect(api.updatePhase).toHaveBeenCalledWith(
+        'p1',
+        'ph1',
+        expect.objectContaining({ autonomousMaxConcurrent: 3, autonomous: 1 }),
+      ),
+    );
+    expect(screen.queryByText('Save phase settings')).toBeNull();
+  });
+
+  function deferred() {
+    let resolve!: (v?: unknown) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it('saves rapid phase edits one at a time, each with the full merged settings', async () => {
+    (api.getBoard as any).mockResolvedValue(
+      boardWith({ autonomous_running: 1, autonomous_interval: 7, autonomous_send_it: 1 }),
+    );
+    const first = deferred();
+    const second = deferred();
+    (api.updatePhase as any).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    render(
+      <SessionScopingModePane
+        sessionId="s1"
+        projectId="p1"
+        linkedEpicId="e1"
+        onLinkEpic={vi.fn()}
+      />,
+    );
+
+    const input = await screen.findByTestId('phase-max-concurrent-ph1');
+    fireEvent.change(input, { target: { value: '3' } });
+    fireEvent.change(input, { target: { value: '4' } });
+
+    await waitFor(() => expect(api.updatePhase).toHaveBeenCalledTimes(1));
+    // The second edit waits for the first save to settle.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.updatePhase).toHaveBeenCalledTimes(1);
+
+    first.resolve({});
+    await waitFor(() => expect(api.updatePhase).toHaveBeenCalledTimes(2));
+    second.resolve({});
+
+    const full = {
+      name: 'Build',
+      autonomous: 1,
+      autonomousInterval: 7,
+      autonomousSendIt: 1,
+    };
+    expect((api.updatePhase as any).mock.calls[0]).toEqual([
+      'p1',
+      'ph1',
+      expect.objectContaining({ ...full, autonomousMaxConcurrent: 3 }),
+    ]);
+    expect((api.updatePhase as any).mock.calls[1]).toEqual([
+      'p1',
+      'ph1',
+      expect.objectContaining({ ...full, autonomousMaxConcurrent: 4 }),
+    ]);
+  });
+
+  it('keeps persisting later phase edits after a save fails', async () => {
+    (api.getBoard as any).mockResolvedValue(boardWith({ autonomous_running: 1 }));
+    const first = deferred();
+    (api.updatePhase as any).mockReturnValueOnce(first.promise).mockResolvedValueOnce({});
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <SessionScopingModePane
+        sessionId="s1"
+        projectId="p1"
+        linkedEpicId="e1"
+        onLinkEpic={vi.fn()}
+      />,
+    );
+
+    const input = await screen.findByTestId('phase-max-concurrent-ph1');
+    fireEvent.change(input, { target: { value: '3' } });
+    await waitFor(() => expect(api.updatePhase).toHaveBeenCalledTimes(1));
+    fireEvent.change(input, { target: { value: '5' } });
+
+    first.reject(new Error('save blew up'));
+    expect(await screen.findByText('save blew up')).toBeTruthy();
+    await waitFor(() => expect(api.updatePhase).toHaveBeenCalledTimes(2));
+    expect((api.updatePhase as any).mock.calls[1]).toEqual([
+      'p1',
+      'ph1',
+      expect.objectContaining({ autonomousMaxConcurrent: 5, autonomous: 1 }),
+    ]);
+    consoleError.mockRestore();
+  });
+
   it('pauses an orchestrating epic for planning from the scoping panel', async () => {
     const board = boardWith();
     board.epics[0] = { ...board.epics[0], manager_state: 'orchestrating' } as any;
