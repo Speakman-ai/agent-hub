@@ -212,7 +212,10 @@ export default function SessionAgentsPanel({
   const totalAvailable = availableGroups.reduce((n: any, g: any) => n + g.agents.length, 0);
 
   return (
-    <div className="border-b border-gray-800 flex-shrink-0">
+    <div
+      data-testid="session-agents-panel"
+      className="hidden md:block border-b border-gray-800 flex-shrink-0"
+    >
       <button
         type="button"
         onClick={() => setOpen((v: any) => !v)}

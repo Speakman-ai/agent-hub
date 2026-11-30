@@ -44,6 +44,10 @@ import { buildNativePrUrl } from './native-pr/url.js';
 import type { NativePrService } from './native-pr/service.js';
 import type { PullRequestRow } from './types.js';
 import { worktreeHasFinalizeCi } from './finalize/worktree-has-ci.js';
+import {
+  resolveSessionFinalizeAutomation,
+  shouldAutoStartFinalize,
+} from './finalize/automation.js';
 import { collectPrCommits, collectPrDiffStat } from './finalize/branch-facts.js';
 import {
   shouldAutoShipSessionAtEnd,
@@ -2800,12 +2804,22 @@ export async function autoCommitAndPR(
     // not raw `epic_id`.
     const sessionRow = d.stmts.getSession?.get?.(sessionId) as SessionRow | undefined;
     const autoShipAtEnd = shouldAutoShipSessionAtEnd(sessionRow, card);
-    const finalizeBlocksShip = worktreeHasFinalizeCi(effectiveCwd);
+    // A missing `.agent-hub/ci.yaml` does not authorize the create-ticket-and-pr
+    // skill. Autonomous dispatch and the Build and Review / Build and Push /
+    // Auto Merge dropdown stamp a level that auto-starts Finalize, and the
+    // agent prompt forbids a direct push even when no CI file is committed.
+    // Keying this only on the file sent those sessions into the ship skill,
+    // which the model then refused, and the autonomous card flag re-armed it
+    // on every turn end.
+    const finalizeBlocksShip =
+      worktreeHasFinalizeCi(effectiveCwd) ||
+      shouldAutoStartFinalize(resolveSessionFinalizeAutomation(sessionRow));
 
     // User-initiated sessions (and cards linked mid-stream without assign/dispatch),
-    // plus any session whose worktree has Finalize configured: never commit/push at
-    // session end — surface `changes_ready` so the operator uses Finalize or Create
-    // ticket & PR (legacy projects only).
+    // plus any session that ships through Finalize: never commit/push at
+    // session end — surface `changes_ready` and auto-start Finalize when the
+    // session's automation level says so. Create ticket & PR stays the legacy
+    // path for a manual-level autonomous card with no CI file.
     if (!autoShipAtEnd || finalizeBlocksShip) {
       if (await sessionHasNoPublishableWork(sessionId, effectiveCwd, d.stmts)) {
         console.log(

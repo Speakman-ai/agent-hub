@@ -869,13 +869,6 @@ export default function ChatScreen({
               skills={skills}
               queueLength={(messageQueues[activeSessionId] || []).length}
               consultMode={simple ? Boolean(orchestrateCopy) : consultLike}
-              consultHint={
-                orchestrateCopy
-                  ? orchestrateCopy.hint
-                  : !simple && hubSession
-                    ? 'Hub assistant — server & account help, no code ship or Finalize'
-                    : null
-              }
               composerPlaceholder={orchestrateCopy?.placeholder ?? null}
               toolbarStart={
                 hubSession || simple ? (

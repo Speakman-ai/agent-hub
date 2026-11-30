@@ -227,9 +227,11 @@ export default function SessionSummarySidebar({
           aria-hidden
         />
         <div className="min-w-0 flex-1">
-          <p className="text-[10px] uppercase tracking-wide text-gray-500">Session</p>
+          <p className="hidden text-[10px] uppercase tracking-wide text-gray-500 md:block">
+            Session
+          </p>
           <p
-            className="text-sm font-semibold text-gray-100 truncate"
+            className="truncate text-sm font-semibold leading-5 text-gray-100"
             title={summary?.session?.name}
           >
             {summary?.session?.name || (showSummarySkeleton ? 'Loading…' : '—')}

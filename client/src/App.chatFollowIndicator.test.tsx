@@ -191,6 +191,8 @@ describe('App — chat follow-state indicator', () => {
       const indicator = screen.getByTestId('chat-follow-indicator');
       expect(indicator.getAttribute('data-following')).toBe('true');
       expect(indicator.textContent).toContain('Following');
+      expect(indicator.className).toContain('hidden');
+      expect(indicator.className).toContain('md:flex');
     });
   });
 

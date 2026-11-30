@@ -124,6 +124,8 @@ describe('SessionAgentsPanel', () => {
       />,
     );
 
+    expect(screen.getByTestId('session-agents-panel').className).toContain('hidden');
+    expect(screen.getByTestId('session-agents-panel').className).toContain('md:block');
     fireEvent.click(screen.getByText('Single agent'));
     const engineSelect = screen.getByLabelText('Engine for new Helper') as HTMLSelectElement;
     fireEvent.change(engineSelect, { target: { value: 'cursor-agent' } });

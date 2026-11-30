@@ -2232,6 +2232,47 @@ describe('autoCommitAndPR — isAutonomousCard gating (manual link vs dispatched
     expect(changesReadyEvents).toHaveLength(0);
   });
 
+  it('autonomous card with Auto Merge starts Finalize when the worktree has no ci.yaml', async () => {
+    const execCalls: string[] = [];
+    const triggerAutoSessionShip = vi.fn().mockResolvedValue({ ok: true });
+    const stmts = makeStmtsWithCard({
+      id: 'card-finalize',
+      title: 'Autonomous card',
+      description: 'desc',
+      priority: 'medium',
+      dispatched_by_autonomous: 1,
+      epic_id: 'epic-xyz',
+    });
+    stmts.getSession = {
+      get: vi.fn(() => ({
+        id: 'sess-finalize',
+        name: 'Remove a note from the store',
+        agent_id: 'agent-1',
+        auto_ship_on_complete: 1,
+        finalize_automation: 'merge',
+      })),
+    };
+
+    initAutoGit({
+      stmts: stmts as never,
+      broadcast: mockBroadcast,
+      getConfig: vi.fn(() => ({}) as never),
+      DEFAULT_SKILLS_DIR: '/tmp/skills',
+      triggerAutoSessionShip,
+    });
+    mockExecAdHocStyle(execCalls);
+
+    const project = { id: 'p', cwd: '/repo', githubRepo: 'test/repo' } as never;
+    const agent = { name: 'dev', role: 'dev' } as never;
+    await autoCommitAndPR('sess-finalize', 'agent-1', project, agent, '/worktree', '');
+
+    expect(triggerAutoSessionShip).not.toHaveBeenCalled();
+    expect(mockBroadcast.mock.calls.some((c) => c[0]?.type === 'changes_ready')).toBe(true);
+    await vi.waitFor(() => {
+      expect(maybeAutoStartFinalizeForSession).toHaveBeenCalledWith('sess-finalize');
+    });
+  });
+
   it('card with epic_id but dispatched_by_autonomous=1 (legacy autonomous epic) → auto skill ship', async () => {
     const execCalls: string[] = [];
     const triggerAutoSessionShip = vi.fn().mockResolvedValue({ ok: true });
