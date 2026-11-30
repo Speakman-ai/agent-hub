@@ -45,8 +45,9 @@ export const DESIGN_AUTOMATION_OPTION = {
 
 export const SCOPING_AUTOMATION_OPTION = {
   value: 'scoping',
-  label: 'Scoping',
-  description: 'Plan work as Epic → Phase → Ticket with a live flowchart panel',
+  label: 'Epic mode',
+  description:
+    'Plan an epic in this session. Planning on scopes tickets; turning planning off starts the epic here',
 } as Record<string, any>;
 
 export const SKILL_BUILDER_AUTOMATION_OPTION = {

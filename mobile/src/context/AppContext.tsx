@@ -24,6 +24,7 @@ import {
   ORCHESTRATE_LAUNCH_UPDATED_EVENT,
   SESSION_FORWARD_STARTED_EVENT,
 } from '@shared/utils/orchestrateLaunchClient';
+import { sessionHostsSpawnedWorkers } from '@shared/utils/orchestrateRail';
 import { isOrganizationAgentId } from '@shared/utils/organization-agents';
 import { isSessionVisibleInOwnSidebar } from '@shared/utils/sessionSidebarOwnership';
 import { promoteQueuedMessage } from '@shared/utils/promoteQueuedMessage';
@@ -434,17 +435,17 @@ export function AppProvider({ children }: any) {
     agents.find((a: any) => a.id === activeAgentId) ??
     (organizationChatAgent?.id === activeAgentId ? organizationChatAgent : undefined);
   const activeSession = sessions.find((s: any) => s.id === activeSessionId) || null;
-  // Forward cards auto start only while their chat is in Orchestrate.
-  const activeSessionModeForLaunch = activeSession?.id ? activeSession.session_mode : undefined;
+  // Forward cards auto start from Orchestrate and from Epic mode once planning is off.
+  const hostsWorkers = activeSession ? sessionHostsSpawnedWorkers(activeSession) : null;
   useEffect(() => {
-    if (!activeSessionId || activeSessionModeForLaunch === undefined) return;
-    setOrchestrateSessionActive(activeSessionId, activeSessionModeForLaunch === 'orchestrate');
-    if (activeSessionModeForLaunch === 'orchestrate') {
+    if (!activeSessionId || hostsWorkers === null) return;
+    setOrchestrateSessionActive(activeSessionId, hostsWorkers);
+    if (hostsWorkers) {
       orchestrateLaunch.load(activeSessionId).catch(() => {
         /* the sheet retries when it opens */
       });
     }
-  }, [activeSessionId, activeSessionModeForLaunch]);
+  }, [activeSessionId, hostsWorkers]);
   const activeSessionState = deriveSessionState(activeSession, {
     activeTaskSessionIds: activeTasks,
     finalizeStatusBySession,
@@ -2265,22 +2266,17 @@ export function AppProvider({ children }: any) {
     }
     return { sessions, archived: archivedRows };
   }, []);
-  // Leaving Orchestrate detaches the workers server-side; reload the list so
-  // they show in the drawer again.
-  const lastLaunchModeRef = useRef<{ id: string; mode: string | null | undefined } | null>(null);
+  // Leaving the hosting chat detaches the workers server-side; reload the
+  // list so they show in the drawer again.
+  const lastLaunchModeRef = useRef<{ id: string; hosts: boolean } | null>(null);
   useEffect(() => {
-    if (!activeSessionId || activeSessionModeForLaunch === undefined) return;
+    if (!activeSessionId || hostsWorkers === null) return;
     const last = lastLaunchModeRef.current;
-    lastLaunchModeRef.current = { id: activeSessionId, mode: activeSessionModeForLaunch };
-    if (
-      last?.id === activeSessionId &&
-      last?.mode === 'orchestrate' &&
-      activeSessionModeForLaunch !== 'orchestrate' &&
-      activeAgentIdRef.current
-    ) {
+    lastLaunchModeRef.current = { id: activeSessionId, hosts: hostsWorkers };
+    if (last?.id === activeSessionId && last?.hosts && !hostsWorkers && activeAgentIdRef.current) {
       void reloadAgentSessions(activeAgentIdRef.current).catch(() => {});
     }
-  }, [activeSessionId, activeSessionModeForLaunch, reloadAgentSessions]);
+  }, [activeSessionId, hostsWorkers, reloadAgentSessions]);
   const handleReorderProjects = useCallback((newOrderIds: string[]) => {
     setProjects((prev: any) => {
       const byId = new Map(prev.map((p: any) => [p.id, p]));

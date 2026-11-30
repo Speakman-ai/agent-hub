@@ -426,15 +426,19 @@ export default function SpawnedSessionsRail({
     finalizeStatusBySession,
     needsInputBySession,
   };
+  const statusOf = (session: SpawnedSessionRow) => {
+    const sessionState = deriveSessionState(session, signals);
+    const statusLabel =
+      sessionState === 'needs_input'
+        ? needsInputLabel(sessionNeedsInputKind(session, signals))
+        : sessionState === 'polling'
+          ? pollingStateLabel(session.poller_next_run_at)
+          : sessionStateMeta(sessionState).label;
+    return { sessionState, statusLabel };
+  };
   const rows = sessions
     .map((session) => {
-      const sessionState = deriveSessionState(session, signals);
-      const statusLabel =
-        sessionState === 'needs_input'
-          ? needsInputLabel(sessionNeedsInputKind(session, signals))
-          : sessionState === 'polling'
-            ? pollingStateLabel(session.poller_next_run_at)
-            : sessionStateMeta(sessionState).label;
+      const { sessionState, statusLabel } = statusOf(session);
       return {
         session,
         sessionState,
@@ -652,13 +656,15 @@ export default function SpawnedSessionsRail({
                     const session = card.session_id
                       ? sessions.find((row) => row.id === card.session_id)
                       : undefined;
+                    const status = session ? statusOf(session) : null;
                     const rawColumn = columnName(card.column_id);
-                    const detail =
+                    const fallback =
                       lane === 'todo' && orchestrated
                         ? phaseName(card.phase_id)
                         : lane === 'progress' && rawColumn.toLowerCase() === 'review'
                           ? rawColumn
                           : null;
+                    const detail = status?.statusLabel || fallback;
                     return (
                       <li key={card.id} className="flex h-7 shrink-0 items-center">
                         <button
@@ -679,8 +685,20 @@ export default function SpawnedSessionsRail({
                             {card.title}
                           </span>
                           {detail ? (
-                            <span className="max-w-[45%] shrink-0 truncate text-[11px] text-gray-500">
-                              {detail}
+                            <span className="flex max-w-[45%] shrink-0 items-center gap-1 text-[11px] text-gray-400">
+                              {status ? (
+                                <SessionStateIcon
+                                  state={status.sessionState}
+                                  size={11}
+                                  label={status.statusLabel}
+                                />
+                              ) : null}
+                              <span
+                                className="truncate"
+                                data-testid={`epic-pane-status-${card.id}`}
+                              >
+                                {detail}
+                              </span>
                             </span>
                           ) : null}
                         </button>

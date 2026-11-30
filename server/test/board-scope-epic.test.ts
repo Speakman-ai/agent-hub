@@ -34,6 +34,7 @@ const PROJECT: Project = {
 interface Spies {
   createSession: ReturnType<typeof vi.fn>;
   updateSessionMode: ReturnType<typeof vi.fn>;
+  setSessionEpicPlanning: ReturnType<typeof vi.fn>;
   updateSessionLinkedEpic: ReturnType<typeof vi.fn>;
   broadcast: ReturnType<typeof vi.fn>;
 }
@@ -55,6 +56,7 @@ function makeDeps(
     getKanbanEpic: { get: () => (epic ? { ...epic } : undefined) },
     createSession: { run: spies.createSession },
     updateSessionMode: { run: spies.updateSessionMode },
+    setSessionEpicPlanning: { run: spies.setSessionEpicPlanning },
     updateSessionLinkedEpic: { run: spies.updateSessionLinkedEpic },
     updateSessionFinalizeAutomation: { run: () => {} },
     getSession: { get: (id: string) => ({ id, engine: 'claude-code', state: 'idle' }) },
@@ -95,6 +97,7 @@ function makeSpies(): Spies {
   return {
     createSession: vi.fn(),
     updateSessionMode: vi.fn(),
+    setSessionEpicPlanning: vi.fn(),
     updateSessionLinkedEpic: vi.fn(),
     broadcast: vi.fn(),
   };
@@ -123,6 +126,7 @@ describe('POST /board/epics/:epicId/scope', () => {
     // Mode is scoping and the session is linked to the epic — the two facts
     // the scoping preamble relies on to inject epic context.
     expect(spies.updateSessionMode).toHaveBeenCalledWith('scoping', body.sessionId);
+    expect(spies.setSessionEpicPlanning).toHaveBeenCalledWith(1, body.sessionId);
     expect(spies.updateSessionLinkedEpic).toHaveBeenCalledWith('epic-1', body.sessionId);
     // No kickoff chat message — the user types their own first request.
     expect(spies.broadcast).toHaveBeenCalledWith(
@@ -141,6 +145,7 @@ describe('POST /board/epics/:epicId/scope', () => {
     const body = res.body as { sessionId: string; agentId: string };
     expect(body.agentId).toBe('local-agent');
     expect(spies.updateSessionMode).toHaveBeenCalledWith('scoping', body.sessionId);
+    expect(spies.setSessionEpicPlanning).toHaveBeenCalledWith(1, body.sessionId);
     expect(spies.updateSessionLinkedEpic).toHaveBeenCalledWith('epic-1', body.sessionId);
   });
 

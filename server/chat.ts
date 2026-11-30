@@ -176,6 +176,7 @@ import { listProjectDefaultSkillIds } from './project-default-skills-store.js';
 import {
   isDesignModeActive,
   isScopingModeActive,
+  isEpicRunningSession,
   isHubModeActive,
   isAutopilotModeActive,
 } from './session-mode.js';
@@ -200,6 +201,7 @@ import { buildSkillBuilderModePreamble } from './skill-builder-mode-prompt.js';
 import { buildConsultModePreamble } from './consult-mode-prompt.js';
 import {
   buildEpicManagerPreamble,
+  buildEpicModeManagerLead,
   buildOrchestrateModePreamble,
 } from './orchestrate-mode-prompt.js';
 import { EPIC_MANAGER_HOLD_LABEL, EPIC_MANAGER_MAX_WORKER_ATTEMPTS } from './epic-manager.js';
@@ -236,6 +238,7 @@ import {
 } from './action-block-parsing.js';
 import { stripAssistantControlBlocks } from '../shared/utils/stripAssistantControlBlocks.js';
 import { closeTagPatternSource } from '../shared/utils/controlTagPattern.js';
+import { answerStartsEpic } from '../shared/utils/epicPlanning.js';
 import {
   appendCodexAwsAccessDirs,
   appendCodexExecSandboxFlags,
@@ -3234,6 +3237,33 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         reportUserMessagePersisted(true);
       }
 
+      // "Start the epic" on the Epic mode picker turns planning off and makes
+      // this chat the manager before the turn runs, whichever client sent the
+      // answer, so the turn below gets the manager brief.
+      let epicStartFailure: string | null = null;
+      if (!isAutoContinuation && session?.linked_epic_id && answerStartsEpic(content)) {
+        const { startEpicFromAnswer } = await import('./epic-session-planning.js');
+        const outcome = await startEpicFromAnswer(
+          {
+            stmts: stmts as Stmts,
+            broadcast,
+            findProject,
+            agentProjectId: (id) => findAgent(id)?.project.id ?? null,
+          },
+          {
+            session: session!,
+            projectId: (project as Project).id,
+            content,
+            ownerUserId: getSessionOwner(sessionId),
+          },
+        );
+        if (outcome && !outcome.started) {
+          epicStartFailure = outcome.error;
+          console.warn(`[epic-mode] Start the epic failed for ${sessionId}: ${outcome.error}`);
+        }
+        session = stmts.getSession.get(sessionId) as SessionRow;
+      }
+
       const priorMessages = (stmts.getMessages.all(sessionId) as MessageRow[]).filter((m) =>
         userMsgId ? m.id !== userMsgId : true,
       );
@@ -3659,18 +3689,35 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             loadedRoutedSkillIds.add(requiredId);
           }
         }
-        const scopingPreamble = buildScopingModePreamble({
-          projectName: (project as Project).name,
-          linkedEpic,
-          phases: linkedPhases,
-          specItems,
-          linkedSpecItem,
-          projectId,
-          // The worktree is created later in this turn, so judge by the row's
-          // isolation flag rather than `worktree_path`.
-          spikeCodeAllowed: scopingSpikeSession,
-        });
-        enrichedPrompt = `${scopingPreamble}\n\n${enrichedPrompt}`;
+        const managedEpic =
+          isEpicRunningSession(session!) && orchestratedEpicsEnabled(project as Project)
+            ? ((stmts as Stmts).getEpicByManagerSession?.get(sessionId) as
+                | KanbanEpicRow
+                | undefined)
+            : undefined;
+        const scopingPreamble = managedEpic
+          ? `${buildEpicModeManagerLead()}${buildEpicManagerPreamble({
+              project: project as Project,
+              epic: managedEpic,
+              maxWorkerAttempts: EPIC_MANAGER_MAX_WORKER_ATTEMPTS,
+              holdLabel: EPIC_MANAGER_HOLD_LABEL,
+            })}`
+          : buildScopingModePreamble({
+              projectName: (project as Project).name,
+              linkedEpic,
+              phases: linkedPhases,
+              specItems,
+              linkedSpecItem,
+              projectId,
+              // The worktree is created later in this turn, so judge by the row's
+              // isolation flag rather than `worktree_path`.
+              spikeCodeAllowed: scopingSpikeSession,
+              canStartEpic: orchestratedEpicsEnabled(project as Project),
+            });
+        const failureNote = epicStartFailure
+          ? `\n\n**The epic did not start:** ${epicStartFailure} Planning is still on. Tell the person why and what to fix.`
+          : '';
+        enrichedPrompt = `${scopingPreamble}${failureNote}\n\n${enrichedPrompt}`;
       }
 
       if (isSkillBuilderModeActive(session!)) {

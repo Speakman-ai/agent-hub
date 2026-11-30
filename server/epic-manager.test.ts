@@ -193,6 +193,47 @@ function epicCards(h: Harness): KanbanCardRow[] {
   return getStmts().getKanbanCardsByEpic.all(h.epic().id) as KanbanCardRow[];
 }
 
+/** An assistant forward for `cardId` that Auto start has not launched. */
+function plantUnstartedForward(sessionId: string, cardId: string, ageSeconds = 0): string {
+  const messageId = uuidv4();
+  getStmts().addMessage.run(
+    messageId,
+    sessionId,
+    'assistant',
+    'forwarded',
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  );
+  if (ageSeconds > 0) {
+    getDb()
+      .prepare(`UPDATE messages SET created_at = datetime('now', ?) WHERE id = ?`)
+      .run(`-${ageSeconds} seconds`, messageId);
+  }
+  getStmts().addSessionEvent.run(
+    'message',
+    messageId,
+    0,
+    'session_forward',
+    JSON.stringify({
+      type: 'session_forward',
+      forwardId: 'fwd-1',
+      projectId: 'p',
+      agentId: 'dev-1',
+      name: 'n',
+      summary: 's',
+      prompt: 'check only',
+      mode: 'manual',
+      cardId,
+    }),
+  );
+  return messageId;
+}
+
 /** A briefed manager: kicked off and its first wake already sent. */
 async function briefed(h: Harness): Promise<SessionRow> {
   const manager = h.manager.kickoff(h.projectId, h.epic(), OWNER)!;
@@ -219,6 +260,27 @@ describe('EpicManager kickoff', () => {
     expect(h.manager.kickoff(h.projectId, h.epic(), OWNER)!.id).toBe(first.id);
     expect(h.manager.epicForManager(first.id)?.id).toBe(h.epic().id);
     expect(liveOrchestrateSessions(h.epic().id)).toBe(1);
+  });
+
+  it('treats an Epic mode session with planning off as the live manager', async () => {
+    const h = setup();
+    const managerId = h.managerId!;
+    getDb()
+      .prepare("UPDATE sessions SET session_mode = 'scoping', epic_planning = 0 WHERE id = ?")
+      .run(managerId);
+    expect(h.manager.hasLiveManager(h.epic().id)).toBe(true);
+    expect(h.manager.kickoff(h.projectId, h.epic(), OWNER)?.id).toBe(managerId);
+    const listed = (getStmts().getKanbanEpics.all(h.epic().board_id) as KanbanEpicRow[]).find(
+      (e) => e.id === h.epic().id,
+    );
+    expect(listed).toMatchObject({
+      manager_session_id: managerId,
+      manager_agent_id: 'lead-1',
+      manager_state: 'orchestrating',
+    });
+
+    getStmts().setSessionEpicPlanning.run(1, managerId);
+    expect(h.manager.hasLiveManager(h.epic().id)).toBe(false);
   });
 
   it("exposes the manager's agent on the board's epic list until it is archived", async () => {
@@ -377,6 +439,80 @@ describe('EpicManager ready offers', () => {
     expect(msg.content).toContain(`\`${card.id}\` Payment form`);
     expect(msg.content).toContain('suggested agent `dev-1`');
     expect(msg.content).not.toContain('# Epic brief');
+  });
+
+  it('leaves a card off the ready list while its forward waits on Auto start', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const shipped = h.card('Shipped', 'In Progress');
+    const next = h.card('Next check');
+    plantUnstartedForward(manager.id, next.id);
+    h.manager.observeCards(h.epic(), epicCards(h), columnNames(h));
+    h.moveCard(shipped.id, 'Done');
+    h.manager.observeCards(h.epic(), epicCards(h), columnNames(h));
+    h.manager.offerReady({
+      projectId: h.projectId,
+      epic: h.epic(),
+      phase: null,
+      ready: [{ card: next, agentId: 'dev-1', phaseId: null }],
+      ownerUserId: OWNER,
+    });
+    await h.runTimers();
+
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain(`Done: \`${shipped.id}\``);
+    expect(content).not.toContain('### Ready to start');
+    expect(content).not.toContain(next.id);
+  });
+
+  it('offers the card again after the Auto start window with no worker', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const next = h.card('Next check');
+    plantUnstartedForward(manager.id, next.id, 120);
+    h.manager.offerReady({
+      projectId: h.projectId,
+      epic: h.epic(),
+      phase: null,
+      ready: [{ card: next, agentId: 'dev-1', phaseId: null }],
+      ownerUserId: OWNER,
+    });
+    await h.runTimers();
+
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain('### Ready to start');
+    expect(content).toContain(next.id);
+  });
+
+  it('still lists a card whose recent forward already started a worker', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const next = h.card('Next check');
+    const messageId = plantUnstartedForward(manager.id, next.id);
+    const key = `session-forward:${manager.id}:${messageId}:fwd-1:0`;
+    getStmts().claimSessionDispatchKey.run(OWNER, key, 'hash');
+    getStmts().completeSessionDispatchKey.run(
+      'worker-1',
+      'dev-1',
+      h.projectId,
+      'Next check',
+      null,
+      'manual',
+      OWNER,
+      key,
+    );
+    h.manager.offerReady({
+      projectId: h.projectId,
+      epic: h.epic(),
+      phase: null,
+      ready: [{ card: next, agentId: 'dev-1', phaseId: null }],
+      ownerUserId: OWNER,
+    });
+    await h.runTimers();
+
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain('### Ready to start');
+    expect(content).toContain(next.id);
   });
 
   it('counts unanswered offers against the cap until they lapse', async () => {
@@ -657,21 +793,27 @@ describe('EpicManager worker events', () => {
     expect(content).not.toContain('turn finished');
   });
 
-  it('reports a finished worker turn and a worker waiting on input', async () => {
+  it('wakes when a worker turn ends, and stays quiet while Finalize is running', async () => {
     const h = setup();
     const manager = await briefed(h);
     const a = worker(h, manager);
     const b = worker(h, manager);
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_runs (id, card_id, session_id, project_id, branch, head_sha,
+           idempotency_key, status, trigger_source, triggered_by_user_id, author_name, author_email,
+           started_at)
+         VALUES ('run-a', ?, ?, ?, 'branch', 'abc', 'idem-a', 'running', 'auto', 'system', 'Hub', 'h@x', 1)`,
+      )
+      .run(a.card.id, a.sessionId, h.projectId);
     h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
-    h.manager.noteBroadcast({
-      type: 'session_needs_input',
-      sessionId: b.sessionId,
-      needsInput: 'ask',
-    });
+    expect(h.timers.filter((t) => t.live)).toHaveLength(0);
+    h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: b.sessionId });
     await h.runTimers();
     const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
-    expect(content).toContain(`turn finished: \`${a.card.id}\``);
-    expect(content).toContain(`waiting on input: \`${b.card.id}\``);
+    expect(content).toContain(`turn finished: \`${b.card.id}\``);
+    expect(content).not.toContain(a.card.id);
+    expect(manager.id).toBeTruthy();
   });
 
   it('queues the wake while the manager turn runs and sends it when the turn ends', async () => {
@@ -679,7 +821,7 @@ describe('EpicManager worker events', () => {
     const manager = await briefed(h);
     const a = worker(h, manager);
     h.busy.add(manager.id);
-    h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
+    h.manager.noteBroadcast({ type: 'error', sessionId: a.sessionId, error: 'CLI exited 1' });
     await h.runTimers();
     expect(h.dispatchChat).not.toHaveBeenCalled();
 
@@ -837,9 +979,12 @@ describe('EpicManager inactivity fallback', () => {
     h.manager.noteBroadcast({ type: 'stream', sessionId: workerId });
     h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: workerId });
     expect(h.timers.filter((t) => t.live).map((t) => t.ms)).toEqual([3_000]);
+    h.manager.noteBroadcast({ type: 'error', sessionId: workerId, error: 'CLI exited 1' });
+    expect(h.timers.filter((t) => t.live).map((t) => t.ms)).toEqual([3_000]);
     await h.runTimers();
     expect(h.dispatchChat).toHaveBeenCalledTimes(1);
-    expect(h.dispatchChat.mock.calls[0][0].content).toContain('turn finished');
+    expect(h.dispatchChat.mock.calls[0][0].content).toContain('error');
+    expect(h.dispatchChat.mock.calls[0][0].content).not.toContain('turn finished');
     expect(h.dispatchChat.mock.calls[0][0].content).not.toContain('Fallback check');
   });
 

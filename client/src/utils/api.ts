@@ -4090,6 +4090,15 @@ export const api = {
   // Planning: dispatch off, manager and running workers kept.
   pauseEpicForPlanning: (projectId: any, epicId: any) =>
     fetchJSON(`/projects/${projectId}/board/epics/${epicId}/planning`, { method: 'POST' }),
+  setEpicSessionPlanning: (
+    projectId: string,
+    epicId: string,
+    data: { sessionId: string; planning: boolean },
+  ) =>
+    fetchJSON(`/projects/${projectId}/board/epics/${epicId}/session-planning`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   // Reorder an epic's phases. Pass `phaseIds` for an explicit order, or
   // `sortByDependencies: true` to derive the order from the card blocker graph.
   reorderPhases: (

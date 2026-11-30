@@ -64,9 +64,10 @@ import { isLowSignalTitle } from './session-title.js';
 import { adoptShippedTitle } from './auto-title-sync.js';
 import {
   hasCommitNudgeSinceLastUser,
+  porcelainIsUntrackedOnly,
   shouldNudgeUncommittedCommit,
 } from './local-commit-reminder.js';
-import { isNonShippingSessionBehavior } from './session-mode.js';
+import { isNonShippingSessionBehavior, sessionHostsSpawnedWorkers } from './session-mode.js';
 
 /** Max full check passes (initial + post-heal retries). */
 const DEFAULT_CHECK_HEAL_MAX_ROUNDS = 2;
@@ -2904,6 +2905,8 @@ export async function autoCommitAndPR(
             alreadyNudged,
             awaitingAsk,
             role: agent.role,
+            untrackedOnly: porcelainIsUntrackedOnly(changes.porcelain),
+            hostsWorkers: sessionHostsSpawnedWorkers(sessionRow),
           })
         ) {
           console.log(

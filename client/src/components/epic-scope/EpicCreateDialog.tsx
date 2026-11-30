@@ -122,7 +122,7 @@ export default function EpicCreateDialog({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-600/40 text-white rounded-lg transition-colors"
           >
             <MessagesSquare size={13} />
-            {busy ? 'Creating…' : 'Create & scope'}
+            {busy ? 'Creating…' : 'Create in Epic mode'}
           </button>
         </div>
       </div>

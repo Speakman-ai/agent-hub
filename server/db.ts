@@ -3480,6 +3480,20 @@ function initDb(dataDir: string): void {
   }
 
   try {
+    db.prepare('SELECT epic_planning FROM sessions LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE sessions ADD COLUMN epic_planning INTEGER DEFAULT NULL');
+    // Existing epic-mode sessions are planning. Spike and decide-for-me rows
+    // stay null so starting an epic does not adopt them as the manager.
+    db.exec(
+      `UPDATE sessions SET epic_planning = 1
+        WHERE session_mode = 'scoping'
+          AND linked_spec_item_id IS NULL
+          AND spike_card_id IS NULL`,
+    );
+  }
+
+  try {
     db.prepare('SELECT autopilot_session_config FROM sessions LIMIT 1').get();
   } catch {
     db.exec('ALTER TABLE sessions ADD COLUMN autopilot_session_config TEXT DEFAULT NULL');
@@ -3564,9 +3578,14 @@ function initDb(dataDir: string): void {
   // the list, archived rows to the archive). Restoring the parent does not
   // re-attach them. Triggers cover every write path, including the purge tick.
   db.exec(`
-    CREATE TRIGGER IF NOT EXISTS trg_sessions_detach_spawned_au
-    AFTER UPDATE OF session_mode, deleted_at ON sessions
-    WHEN NEW.deleted_at IS NOT NULL OR COALESCE(NEW.session_mode, '') != 'orchestrate'
+    DROP TRIGGER IF EXISTS trg_sessions_detach_spawned_au;
+    CREATE TRIGGER trg_sessions_detach_spawned_au
+    AFTER UPDATE OF session_mode, deleted_at, epic_planning ON sessions
+    WHEN NEW.deleted_at IS NOT NULL
+      OR NOT (
+        COALESCE(NEW.session_mode, '') = 'orchestrate'
+        OR (COALESCE(NEW.session_mode, '') = 'scoping' AND COALESCE(NEW.epic_planning, 1) = 0)
+      )
     BEGIN
       UPDATE sessions SET spawned_from_session_id = NULL
        WHERE spawned_from_session_id = NEW.id;
@@ -3586,7 +3605,43 @@ function initDb(dataDir: string): void {
          SELECT 1 FROM sessions p
           WHERE p.id = sessions.spawned_from_session_id
             AND p.deleted_at IS NULL
-            AND p.session_mode = 'orchestrate'
+            AND (
+              p.session_mode = 'orchestrate'
+              OR (p.session_mode = 'scoping' AND p.epic_planning = 0)
+            )
+       )
+  `);
+  // Epic workers are the way back to the epic session. Reattach one whose
+  // card still belongs to an epic with a live manager, after a detach that
+  // dropped spawned_from_session_id.
+  db.exec(`
+    UPDATE sessions
+       SET spawned_from_session_id = (
+         SELECT e.manager_session_id
+           FROM kanban_cards c
+           JOIN kanban_epics e ON e.id = c.epic_id
+           JOIN sessions m ON m.id = e.manager_session_id AND m.deleted_at IS NULL
+          WHERE c.session_id = sessions.id
+            AND e.manager_session_id != sessions.id
+            AND (
+              m.session_mode = 'orchestrate'
+              OR (m.session_mode = 'scoping' AND m.epic_planning = 0)
+            )
+          LIMIT 1
+       )
+     WHERE spawned_from_session_id IS NULL
+       AND deleted_at IS NULL
+       AND EXISTS (
+         SELECT 1
+           FROM kanban_cards c
+           JOIN kanban_epics e ON e.id = c.epic_id
+           JOIN sessions m ON m.id = e.manager_session_id AND m.deleted_at IS NULL
+          WHERE c.session_id = sessions.id
+            AND e.manager_session_id != sessions.id
+            AND (
+              m.session_mode = 'orchestrate'
+              OR (m.session_mode = 'scoping' AND m.epic_planning = 0)
+            )
        )
   `);
 
@@ -5838,6 +5893,23 @@ function initDb(dataDir: string): void {
     markSessionSpawnedFrom: db.prepare(
       "UPDATE sessions SET spawned_from_session_id = ?, updated_at = datetime('now') WHERE id = ?",
     ),
+    // Turning planning on detaches the epic's workers; turning it off again
+    // puts the live ones back on the manager's rail.
+    reattachEpicWorkersToManager: db.prepare(
+      `UPDATE sessions
+          SET spawned_from_session_id = @managerId
+        WHERE spawned_from_session_id IS NULL
+          AND deleted_at IS NULL
+          AND id != @managerId
+          AND id IN (
+            SELECT c.session_id
+              FROM kanban_cards c
+              JOIN kanban_epics e ON e.id = c.epic_id
+             WHERE e.id = @epicId
+               AND e.manager_session_id = @managerId
+               AND c.session_id IS NOT NULL
+          )`,
+    ),
     getSpawnedSessions: db.prepare(
       `SELECT * FROM sessions
        WHERE spawned_from_session_id = ?
@@ -5859,6 +5931,19 @@ function initDb(dataDir: string): void {
     ),
     updateSessionMode: db.prepare(
       "UPDATE sessions SET session_mode = ?, updated_at = datetime('now') WHERE id = ?",
+    ),
+    setSessionEpicPlanning: db.prepare(
+      "UPDATE sessions SET epic_planning = ?, updated_at = datetime('now') WHERE id = ?",
+    ),
+    getLatestEpicPlanningSession: db.prepare(
+      `SELECT * FROM sessions
+        WHERE linked_epic_id = ?
+          AND deleted_at IS NULL
+          AND epic_planning IS NOT NULL
+          AND COALESCE(linked_spec_item_id, '') = ''
+          AND COALESCE(spike_card_id, '') = ''
+        ORDER BY updated_at DESC
+        LIMIT 1`,
     ),
     updateSessionAutopilotConfig: db.prepare(
       "UPDATE sessions SET autopilot_session_config = ?, updated_at = datetime('now') WHERE id = ?",
@@ -6680,16 +6765,21 @@ function initDb(dataDir: string): void {
 
     // Kanban epics
     // manager_agent_id lets clients open the epic's manager thread; null once
-    // that session is archived. manager_state follows EpicManager.managerFor:
-    // a live manager is an unarchived Orchestrate session.
+    // that session is archived. A live manager is an unarchived Orchestrate
+    // session, or an Epic mode session with planning off.
     getKanbanEpics: db.prepare(
       `SELECT e.*, s.agent_id AS manager_agent_id,
               CASE
-                WHEN s.id IS NULL OR s.session_mode IS NOT 'orchestrate' THEN 'none'
-                WHEN e.autonomous = 1 OR EXISTS (
-                  SELECT 1 FROM kanban_phases p WHERE p.epic_id = e.id AND p.autonomous_running = 1
-                ) THEN 'orchestrating'
-                ELSE 'planning'
+                WHEN s.id IS NULL THEN 'none'
+                WHEN s.session_mode = 'orchestrate'
+                  OR (s.session_mode = 'scoping' AND s.epic_planning = 0)
+                THEN CASE
+                  WHEN e.autonomous = 1 OR EXISTS (
+                    SELECT 1 FROM kanban_phases p WHERE p.epic_id = e.id AND p.autonomous_running = 1
+                  ) THEN 'orchestrating'
+                  ELSE 'planning'
+                END
+                ELSE 'none'
               END AS manager_state
          FROM kanban_epics e
          LEFT JOIN sessions s ON s.id = e.manager_session_id AND s.deleted_at IS NULL

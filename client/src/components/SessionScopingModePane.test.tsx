@@ -18,6 +18,7 @@ import { api } from '../utils/api';
     updateSpecItem: vi.fn(),
     decideSpecForMe: vi.fn(),
     getModelConfig: vi.fn(),
+    setEpicSessionPlanning: vi.fn(),
   },
 }));
 
@@ -58,6 +59,34 @@ describe('SessionScopingModePane', () => {
         'claude-code': ['claude-opus-4-8'],
         'codex-cli': ['gpt-5.5', 'gpt-5.4'],
       },
+    });
+  });
+
+  it('shows why turning planning off failed', async () => {
+    (api.getBoard as any).mockResolvedValue(boardWith());
+    (api.setEpicSessionPlanning as any).mockRejectedValue(
+      new Error('Another session is already managing this epic'),
+    );
+
+    render(
+      <SessionScopingModePane
+        sessionId="s1"
+        session={{ id: 's1', session_mode: 'scoping', epic_planning: 1, linked_epic_id: 'e1' }}
+        projectId="p1"
+        orchestratedEpics
+        linkedEpicId="e1"
+        onLinkEpic={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId('epic-planning-toggle'));
+
+    expect((await screen.findByTestId('epic-planning-error')).textContent).toBe(
+      'Another session is already managing this epic',
+    );
+    expect(api.setEpicSessionPlanning).toHaveBeenCalledWith('p1', 'e1', {
+      sessionId: 's1',
+      planning: false,
     });
   });
 

@@ -851,7 +851,7 @@ export default function EpicDetailScreen({ route, navigation }: any) {
               onPress={handleScope}
               testID="epic-scope-button"
             >
-              <Text style={styles.scopeBtnText}>{scoping ? 'Opening…' : 'Scope with agent'}</Text>
+              <Text style={styles.scopeBtnText}>{scoping ? 'Opening…' : 'Epic mode'}</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.secondaryBtn}

@@ -653,7 +653,9 @@ describe('SpawnedSessionsRail', () => {
     const todo = await screen.findByTestId('epic-pane-todo');
     const titles = [...todo.querySelectorAll('button')].map((button) => button.textContent);
     expect(titles[0]).toContain('Remove a note from the store');
+    expect(titles[0]).toContain('Store');
     expect(titles[1]).toContain('Remove a note from the command line');
+    expect(screen.getByTestId('epic-pane-status-cli')).toHaveTextContent('Working');
     expect(screen.getByTestId('epic-pane-progress')).toHaveTextContent('None');
     expect(screen.getByTestId('epic-pane-done')).toHaveTextContent('Shipped already');
     expect(todo.className).not.toContain('overflow-y-auto');

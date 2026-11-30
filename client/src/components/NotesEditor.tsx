@@ -1142,7 +1142,7 @@ function NotesEditorBody({
         });
         setScopeResult({
           status: 'success',
-          message: `Scoping session started${title ? ` for "${title}"` : ''}. Session: ${result.sessionId?.slice(0, 8)}...`,
+          message: `Epic mode session started${title ? ` for "${title}"` : ''}. Session: ${result.sessionId?.slice(0, 8)}...`,
         });
       } catch (err: any) {
         setScopeResult({

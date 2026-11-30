@@ -30,6 +30,7 @@ import { pickAgentForCard, pickLead, pickMainDevAgent } from './routing.js';
 import { agentAcceptsAutonomousTickets } from './agent-autonomy.js';
 import { hasHoldLabel } from './epic-manager-events.js';
 import { orchestratedEpicsEnabled } from './project-orchestrated-epics.js';
+import { canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
 import type {
   Stmts,
   Project,
@@ -2306,6 +2307,7 @@ export function ensureOrchestratedEpicManager(
   projectId: string,
   epicId: string,
   ownerUserId: string,
+  opts: { managerSessionId?: string | null } = {},
 ): string | null {
   const d = getDeps();
   if (!d.epicManager || !ownerUserId) return null;
@@ -2317,9 +2319,64 @@ export function ensureOrchestratedEpicManager(
   // project's agent and is briefed with the epic's spec and cards.
   const board = getOrCreateBoard(d.stmts, projectId)?.board;
   if (!board || epic.board_id !== board.id) return null;
+  // An Epic mode session asked to run this epic. The caller already refused
+  // the request when another live chat manages it.
+  const requested = opts.managerSessionId
+    ? (d.stmts.getSession.get(opts.managerSessionId) as SessionRow | undefined)
+    : undefined;
   if (d.epicManager.hasLiveManager(epic.id)) {
-    d.epicManager.kickoff(projectId, epic, ownerUserId);
-    return null;
+    if (!requested || epic.manager_session_id !== requested.id) {
+      d.epicManager.kickoff(projectId, epic, ownerUserId);
+      return null;
+    }
+  }
+  // Epic mode already has this chat. Starting the epic keeps that session in
+  // Epic mode: planning turns off and it becomes the manager. It does not
+  // switch to Orchestrate. A new Orchestrate chat is only opened when nobody
+  // is planning the epic.
+  // Without a named session, only the operator's own planning chat is
+  // adopted. Another member's chat is theirs: turning it into the manager
+  // would change its mode and launch workers from it without their consent,
+  // so a new manager chat is opened instead.
+  const latestPlanning = d.stmts.getLatestEpicPlanningSession?.get(epic.id) as
+    | SessionRow
+    | undefined;
+  const planningSession =
+    requested ??
+    (latestPlanning && latestPlanning.owner_user_id === ownerUserId ? latestPlanning : undefined);
+  // A named session that cannot run the epic is refused, not swapped for a
+  // new manager chat: the caller asked for that session specifically.
+  if (requested && !canRunEpicFromSession(requested)) return null;
+  if (planningSession && canRunEpicFromSession(planningSession)) {
+    // Planning off before the mode write, so the worker-detach trigger sees
+    // an Epic mode manager and keeps workers on this chat's rail.
+    d.stmts.setSessionEpicPlanning?.run(0, planningSession.id);
+    d.stmts.updateSessionMode.run('scoping', planningSession.id);
+    d.stmts.setEpicManagerSession.run(planningSession.id, epic.id);
+    d.stmts.reattachEpicWorkersToManager?.run({ managerId: planningSession.id, epicId: epic.id });
+    try {
+      new OrchestrateLaunchStore(d.getDb()).setSettings(planningSession.id, {
+        mode: 'manual',
+        autoStart: true,
+      });
+    } catch (err) {
+      console.error(
+        `[EpicManager] Auto start was not enabled for ${planningSession.id}: ${(err as Error).message}`,
+      );
+    }
+    const adopted = d.stmts.getSession.get(planningSession.id) as SessionRow | undefined;
+    if (adopted) {
+      d.broadcast({
+        type: 'session-updated',
+        session: enrichSessionForClient(adopted, d.stmts),
+      });
+    }
+    const linked = (d.stmts.getKanbanEpic.get(epic.id) as KanbanEpicRow | undefined) ?? epic;
+    d.epicManager.kickoff(projectId, linked, ownerUserId);
+    console.log(
+      `[EpicManager] Epic mode session ${planningSession.id} is now running epic ${epic.id}`,
+    );
+    return planningSession.id;
   }
   const agent = pickMainDevAgent(project);
   if (!agent || !agentAcceptsAutonomousTickets(agent)) return null;
@@ -2383,6 +2440,7 @@ export async function startAutonomousPhase(
   projectId: string,
   phaseId: string,
   operatorUserId?: string | null,
+  opts: { managerSessionId?: string | null } = {},
 ): Promise<void> {
   const d = getDeps();
   const project = d.findProject(projectId);
@@ -2421,7 +2479,7 @@ export async function startAutonomousPhase(
     );
   }
   d.stmts.setPhaseAutonomousEnabledBy.run(operatorUserId, phaseId);
-  ensureOrchestratedEpicManager(projectId, epic.id, operatorUserId);
+  ensureOrchestratedEpicManager(projectId, epic.id, operatorUserId, opts);
   handOverEpicManager(epic.id, operatorUserId);
 
   d.stmts.setPhaseAutonomousRunning.run(1, phaseId);

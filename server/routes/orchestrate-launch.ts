@@ -68,7 +68,7 @@ const OrchestrateLaunchResponse = z.object({
   }),
   pending: z.array(z.object({ dispatchKey: z.string(), remainingMs: z.number().int() })).openapi({
     description:
-      'Cards the server will start on its own, with the time left before it does. Clients count down to this, not to their own 30 seconds.',
+      'Cards the server will start on its own, with the time left before it does. An epic run reports 0 and starts immediately.',
   }),
 });
 
@@ -107,7 +107,7 @@ registerPath({
   path: '/api/sessions/{sessionId}/orchestrate-launch',
   summary: 'Update Orchestrate launch settings',
   description:
-    'Saves Default build and Auto start and broadcasts `orchestrate_launch_updated` to open clients. With Auto start on, the server starts each forward card posted from then on 30 seconds after its turn ends (cards posted earlier are never started automatically); turning it off stops the running countdowns.',
+    'Saves Default build and Auto start and broadcasts `orchestrate_launch_updated` to open clients. With Auto start on, a chat that is running an epic starts each forward card posted from then on as soon as its turn ends (cards posted earlier are never started automatically); turning it off stops any start that has not fired.',
   tags: ['Sessions'],
   request: {
     params: SessionIdParam,

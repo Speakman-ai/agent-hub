@@ -422,7 +422,7 @@ export default function EpicsScreen({ route, navigation }: any) {
                 disabled={saving || !!scopingId}
               >
                 <Text style={styles.scopeBtnText}>
-                  {scopingId ? 'Opening…' : 'Create & scope with agent'}
+                  {scopingId ? 'Opening…' : 'Create in Epic mode'}
                 </Text>
               </TouchableOpacity>
             )}
@@ -432,9 +432,7 @@ export default function EpicsScreen({ route, navigation }: any) {
                 onPress={() => openScopingSession(editingEpic.id)}
                 disabled={!!scopingId}
               >
-                <Text style={styles.scopeBtnText}>
-                  {scopingId ? 'Opening…' : 'Scope with agent'}
-                </Text>
+                <Text style={styles.scopeBtnText}>{scopingId ? 'Opening…' : 'Epic mode'}</Text>
               </TouchableOpacity>
             )}
             {editingEpic && (

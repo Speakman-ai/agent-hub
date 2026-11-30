@@ -153,15 +153,37 @@ export function isOrchestrateModeActive(
 }
 
 /**
+ * Epic mode with planning off: this chat stays in Epic mode and manages the
+ * epic. It is not Orchestrate. Workers, Auto start, and the rail still hang
+ * off it, and the prompt tells the agent it is the epic manager.
+ */
+export function isEpicRunningSession(
+  session: { session_mode?: string | null; epic_planning?: number | null } | null | undefined,
+): boolean {
+  // Null means the session never turned planning off, so it is still planning.
+  return isScopingModeActive(session) && session?.epic_planning === 0;
+}
+
+/** A chat that starts worker sessions: Orchestrate, or Epic mode with planning off. */
+export function sessionHostsSpawnedWorkers(
+  session: { session_mode?: string | null; epic_planning?: number | null } | null | undefined,
+): boolean {
+  return isOrchestrateModeActive(session) || isEpicRunningSession(session);
+}
+
+/**
  * Parent id to stamp on a session created from this chat, or null when the
  * caller is not an Orchestrate session. Workers stay full Hub sessions; the
  * column only hides them from the left session list.
  */
 export function orchestrateSpawnParentId(
-  parent: { id?: string | null; session_mode?: string | null } | null | undefined,
+  parent:
+    | { id?: string | null; session_mode?: string | null; epic_planning?: number | null }
+    | null
+    | undefined,
 ): string | null {
   const id = parent?.id?.trim();
-  if (!id || !isOrchestrateModeActive(parent)) return null;
+  if (!id || !sessionHostsSpawnedWorkers(parent)) return null;
   return id;
 }
 

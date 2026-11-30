@@ -26534,6 +26534,86 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
+  /api/projects/{projectId}/board/epics/{epicId}/session-planning:
+    post:
+      tags:
+        - Board
+      summary: Turn Epic mode planning on or off in the current session
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: epicId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sessionId:
+                  type: string
+                  minLength: 1
+                  description: The Epic mode session. Planning off starts the epic in this session.
+                planning:
+                  type: boolean
+                  description: True keeps the session scoping. False turns planning off and starts the epic.
+              required:
+                - sessionId
+                - planning
+      responses:
+        "200":
+          description: Planning updated. Turning it off starts the epic in the same session.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                    required:
+                      - id
+                    additionalProperties:
+                      nullable: true
+                  planning:
+                    type: boolean
+                  phaseId:
+                    type: string
+                required:
+                  - session
+                  - planning
+        "400":
+          description: The session cannot plan or start this epic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "404":
+          description: Epic or session not found, or the caller does not own the session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "409":
+          description: Orchestrated epics are off for the project, or another session already manages the epic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
   /api/projects/{projectId}/board/epics/{epicId}/scope:
     post:
       tags:
@@ -49391,7 +49471,7 @@ paths:
                       required:
                         - dispatchKey
                         - remainingMs
-                    description: Cards the server will start on its own, with the time left before it does. Clients count down to this, not to their own 30 seconds.
+                    description: Cards the server will start on its own, with the time left before it does. An epic run reports 0 and starts immediately.
                 required:
                   - settings
                   - launched
@@ -49401,7 +49481,7 @@ paths:
           description: Session not found
     put:
       summary: Update Orchestrate launch settings
-      description: Saves Default build and Auto start and broadcasts `orchestrate_launch_updated` to open clients. With Auto start on, the server starts each forward card posted from then on 30 seconds after its turn ends (cards posted earlier are never started automatically); turning it off stops the running countdowns.
+      description: Saves Default build and Auto start and broadcasts `orchestrate_launch_updated` to open clients. With Auto start on, a chat that is running an epic starts each forward card posted from then on as soon as its turn ends (cards posted earlier are never started automatically); turning it off stops any start that has not fired.
       tags:
         - Sessions
       parameters:

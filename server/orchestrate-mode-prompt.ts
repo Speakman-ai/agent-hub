@@ -87,6 +87,21 @@ export function buildOrchestrateModePreamble(args: {
  * wakes this chat with them; this chat writes each worker's brief and starts
  * it with a forward card naming the kanban card.
  */
+/**
+ * Lead-in for an Epic mode chat whose planning toggle is off. The session
+ * stays in Epic mode; this replaces the scoping preamble so the agent manages
+ * the epic instead of planning it.
+ */
+export function buildEpicModeManagerLead(): string {
+  return [
+    '## Epic mode',
+    '',
+    'Planning is off. This chat is still in **Epic mode**, and you are its epic manager.',
+    'Do not switch this session to Orchestrate or any other mode. Stay here and run the epic from this chat.',
+    '',
+  ].join('\n');
+}
+
 export function buildEpicManagerPreamble(args: {
   project: Pick<Project, 'id' | 'name'>;
   epic: { id: string; name: string };
@@ -106,7 +121,7 @@ export function buildEpicManagerPreamble(args: {
     '- Add `"cardId": "<the card id>"` to each block. Without it the session is not linked to the card and the epic cannot track it.',
     '- Use the suggested agent unless another Dev agent fits the card better.',
     '- The `prompt` is your brief for the worker. The server always gives the worker the full card (description and acceptance criteria), spec decisions, replays, support comments and attachments, so do not copy those. Add what the card cannot say: what finished sibling cards changed (files, APIs, PRs) that this card builds on, and any ordering or scope decision you made.',
-    "- Auto start starts each card 30 seconds after your turn ends. Workers show on this chat's rail. Their Finalize level follows the epic's Auto Merge setting; the `mode` you set is ignored.",
+    "- Auto start launches each card as soon as your turn ends. Until that start finishes, the server leaves the card off later ready lists, so do not emit a second forward for it. Workers show on this chat's rail. Their Finalize level follows the epic's Auto Merge setting; the `mode` you set is ignored.",
     "- Only forward cards from a wake's ready list. The server refuses a card that is blocked, already claimed, over the concurrency cap, waiting on open decisions, or past " +
       `${maxWorkerAttempts} worker attempts.`,
     '',
