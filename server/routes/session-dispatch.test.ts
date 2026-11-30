@@ -1,7 +1,6 @@
 /**
- * POST /api/projects/:projectId/sessions/dispatch — the route the Hub
- * assistant (and `sessions.sh dispatch`) uses to start a session on a project
- * agent. Dispatch itself is mocked; no CLI is spawned.
+ * POST /api/projects/:projectId/sessions/dispatch — the route the Session
+ * forward card uses to start a session on a project agent. Dispatch itself is mocked; no CLI is spawned.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';

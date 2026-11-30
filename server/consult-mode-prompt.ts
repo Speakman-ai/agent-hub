@@ -84,7 +84,7 @@ export function buildConsultModePreamble(args: {
       : workflow
         ? 'Explain the gap and recommend a **dev** project or a workflow run — Consult is Hub-only.'
         : [
-            'This chat does not build or finalize. If the user asks you to change code, fix something, or start another session, show one Session forward card and stop. Do not run `sessions.sh dispatch`, and do not ask the automation level with `agenthub:ask` — the card has that dropdown.',
+            'This chat does not build or finalize. If the user asks you to change code, fix something, or start another session, show one Session forward card and stop. Do not start the session yourself, and do not ask the automation level with `agenthub:ask` — the card has that dropdown.',
             '',
             `The card starts a **new** session on this same agent (\`${agentId || 'this agent'}\`) in project \`${project.id}\`. Do not switch this chat into that mode. Emit exactly one fenced block after a short sentence:`,
             '',

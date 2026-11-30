@@ -4,8 +4,7 @@ import { organizationCapabilityCanReadProject } from '../organization-capabiliti
  * POST /api/projects/:projectId/sessions/dispatch — start a chat session on a
  * project agent and send it a first prompt, without opening it in a client.
  *
- * Used by the Hub assistant ("start a session on X to do Y") and by any agent
- * through `sessions.sh dispatch`. The session belongs to the acting user: the
+ * Used by the Session forward card button in web and mobile. The session belongs to the acting user: the
  * JWT / per-user key identity, or, for an agent on the global key, the owner
  * of the calling session. The response carries a ready-made chat ref token so
  * the caller can link the new session in its reply.

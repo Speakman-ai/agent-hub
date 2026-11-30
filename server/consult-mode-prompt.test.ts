@@ -19,7 +19,8 @@ describe('consult-mode-prompt', () => {
     expect(dev).toContain('Auto Merge (`merge`)');
     expect(dev).toContain('"projectId": "app"');
     expect(dev).toContain('"agentId": "ada"');
-    expect(dev).toContain('Do not run `sessions.sh dispatch`');
+    expect(dev).toContain('Do not start the session yourself');
+    expect(dev).not.toContain('sessions.sh dispatch');
     expect(dev).not.toContain('Switch to a **Build** mode');
 
     const legacyDev = buildConsultModePreamble({ project: { id: 'legacy', name: 'Legacy' } });
