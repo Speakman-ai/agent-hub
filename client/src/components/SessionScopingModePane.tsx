@@ -194,29 +194,37 @@ export default function SessionScopingModePane({
     return todo?.id || columns[0]?.id || null;
   }, [columns]);
 
+  // Every phase-setting change persists right away, serialized per phase so
+  // rapid edits land in order. A running phase reschedules on save, so this is
+  // what makes a raised "Tickets at once" dispatch more tickets immediately.
+  const phaseFormsRef = useRef<Record<string, any>>(phaseForms);
+  phaseFormsRef.current = phaseForms;
+  const phaseSaveQueuesRef = useRef<Record<string, Promise<void>>>({});
+
   const handlePhaseFormChange = (phaseId: string, patch: any) => {
-    // Build the next form synchronously from the current render's state so the
-    // persist payload below is always the FULL merged form, never the bare
-    // patch (reading `merged` out of the functional updater closure was racy —
-    // a deferred updater could reset unrelated phase settings to defaults).
-    const merged = { ...(phaseForms[phaseId] || {}), ...patch };
+    // Build the full merged form synchronously so the persisted payload never
+    // resets unrelated settings to defaults.
+    const merged = { ...(phaseFormsRef.current[phaseId] || {}), ...patch };
+    phaseFormsRef.current = { ...phaseFormsRef.current, [phaseId]: merged };
     setPhaseForms((prev) => ({ ...prev, [phaseId]: { ...(prev[phaseId] || {}), ...patch } }));
-    // Auto-persist the auto-dispatch toggle so it sticks across remounts/reloads
-    // (e.g. switching sessions or relinking the epic). Other fields still
-    // persist via "Save phase settings" / "Run phase".
-    if ('autonomous' in patch && projectId) {
-      const phase = epicPhases.find((p: any) => p.id === phaseId);
-      if (phase) {
-        setPhaseRunError(null);
-        api
-          .updatePhase(projectId, phaseId, phaseFormToUpdateBody({ ...merged, name: phase.name }))
-          .then(() => fetchBoard())
-          .catch((err: any) => {
-            console.error('Failed to persist auto-dispatch toggle:', err);
-            setPhaseRunError(err?.message || 'Failed to update auto-dispatch');
-          });
-      }
-    }
+    const phase = epicPhases.find((p: any) => p.id === phaseId);
+    if (!phase || !projectId) return;
+    setPhaseRunError(null);
+    const previousSave = phaseSaveQueuesRef.current[phaseId] || Promise.resolve();
+    phaseSaveQueuesRef.current[phaseId] = previousSave
+      .catch(() => undefined)
+      .then(async () => {
+        await api.updatePhase(
+          projectId,
+          phaseId,
+          phaseFormToUpdateBody({ ...merged, name: phase.name }),
+        );
+        await fetchBoard();
+      })
+      .catch((err: any) => {
+        console.error('Failed to persist phase settings:', err);
+        setPhaseRunError(err?.message || 'Failed to update phase settings');
+      });
   };
 
   const handleSavePhase = async (phase: any, form: any) => {
@@ -459,6 +467,7 @@ export default function SessionScopingModePane({
             modelConfig={modelConfig}
             onPhaseFormChange={handlePhaseFormChange}
             onSavePhase={handleSavePhase}
+            autoSavePhaseSettings
             orchestratedEpics={orchestratedEpics}
             phaseSavingId={phaseSavingId}
             onAddTicket={handleAddTicket}
