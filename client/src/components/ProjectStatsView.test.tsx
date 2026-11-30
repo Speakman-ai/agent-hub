@@ -9,6 +9,7 @@ vi.mock('../utils/api', () => ({
     getProjectStats: vi.fn(),
     getProjectSessionHistory: vi.fn(),
     getProjectOutcomes: vi.fn(() => new Promise(() => {})),
+    getProjectQualityStats: vi.fn(() => new Promise(() => {})),
   },
 }));
 

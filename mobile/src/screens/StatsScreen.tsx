@@ -12,6 +12,7 @@ import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import OutcomesPanel from '../components/OutcomesPanel';
+import QualityPanel from '../components/QualityPanel';
 import { cardShortLabel } from '../utils/kanbanCard';
 import { formatShipDuration } from '@shared/utils/shipDuration';
 
@@ -235,6 +236,7 @@ export default function StatsScreen({ route, navigation }: any) {
             );
           })}
         </View>
+        {projectId ? <QualityPanel key={`quality:${projectId}`} projectId={projectId} /> : null}
         {projectId ? <OutcomesPanel key={projectId} projectId={projectId} /> : null}
         <View style={styles.granularityRow}>
           {GRANULARITIES.map((g) => (

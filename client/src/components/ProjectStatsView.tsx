@@ -3,6 +3,7 @@ import { BarChart3, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
 import SessionHistoryTable from './SessionHistoryTable';
 import OutcomesPanel from './OutcomesPanel';
+import QualityPanel from './QualityPanel';
 
 type Granularity = 'day' | 'week' | 'month';
 
@@ -218,6 +219,8 @@ export default function ProjectStatsView({
         onOpenPr={onOpenPr}
         onOpenCard={onOpenCard}
       />
+
+      <QualityPanel key={`quality:${projectId}`} projectId={projectId} />
 
       <OutcomesPanel key={`outcomes:${projectId}`} projectId={projectId} />
 

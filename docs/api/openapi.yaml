@@ -60621,6 +60621,142 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/stats/quality:
+    get:
+      tags:
+        - Projects
+      summary: Revert rate and corrections turned into checks, per month
+      description: Monthly revert rate on the default branch next to merged PR count, and the cumulative count of correction checks. Revert rate only counts rollbacks, so it undercounts bugs. Git history is read from the hosted bare repo or the project checkout and cached per branch head.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: integer
+            nullable: true
+            description: Defaults to 12, at most 24.
+          required: false
+          description: Defaults to 12, at most 24.
+          name: months
+          in: query
+      responses:
+        "200":
+          description: Quality series.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  buckets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        start:
+                          type: string
+                        label:
+                          type: string
+                      required:
+                        - start
+                        - label
+                    description: UTC months, oldest first.
+                  reverts:
+                    type: object
+                    properties:
+                      default_branch:
+                        type: string
+                        nullable: true
+                      history_available:
+                        type: boolean
+                        description: False when no git history could be read (no hosted repo and no project checkout); revert counts are then all zero.
+                      merged_source:
+                        type: string
+                        enum:
+                          - native_prs
+                          - merge_commits
+                          - none
+                        description: "`native_prs`: merged Hub PR rows into the default branch. `merge_commits`: first-parent merge commits, used only when the project has no native PR rows."
+                      reverts:
+                        type: array
+                        items:
+                          type: integer
+                        description: Rollbacks of commits already on the default branch, per month of the default-branch commit that brought the revert in. A revert is a commit whose subject starts with `Revert "` or whose body has `This reverts commit <sha>`; it is resolved to the commit it undoes (by sha, else by the quoted title) and counts once per target and integration commit, so a revert PR whose merge message repeats the revert counts once. Reverts of feature-branch-only commits are not counted.
+                      merged_prs:
+                        type: array
+                        items:
+                          type: integer
+                      revert_rate:
+                        type: array
+                        items:
+                          type: number
+                          nullable: true
+                        description: "`reverts / merged_prs` per month; null when no PR merged that month or no git history could be read."
+                      total_reverts:
+                        type: integer
+                      total_merged_prs:
+                        type: integer
+                    required:
+                      - default_branch
+                      - history_available
+                      - merged_source
+                      - reverts
+                      - merged_prs
+                      - revert_rate
+                      - total_reverts
+                      - total_merged_prs
+                  corrections:
+                    type: object
+                    properties:
+                      shipped_cumulative:
+                        type: array
+                        items:
+                          type: integer
+                        description: Correction checks whose session merged, running total at each month end.
+                      started_cumulative:
+                        type: array
+                        items:
+                          type: integer
+                        description: Every correction check ever started (shipped or not), running total.
+                      shipped_total:
+                        type: integer
+                      started_total:
+                        type: integer
+                      shipped_without_rule_name:
+                        type: integer
+                    required:
+                      - shipped_cumulative
+                      - started_cumulative
+                      - shipped_total
+                      - started_total
+                      - shipped_without_rule_name
+                required:
+                  - buckets
+                  - reverts
+                  - corrections
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Stats could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/outcomes:
     get:
       tags:

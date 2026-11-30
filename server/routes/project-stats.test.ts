@@ -342,3 +342,26 @@ describe('GET /api/projects/:projectId/stats/sessions', () => {
     expect(row.pr_reviews).toBe(0);
   });
 });
+
+describe('GET /api/projects/:projectId/stats/quality', () => {
+  it('404s for an unknown project', async () => {
+    await request.get('/api/projects/does-not-exist/stats/quality').expect(404);
+  });
+
+  it('returns monthly revert and correction series', async () => {
+    const projectId = await freshProject();
+    const now = Date.now();
+    getDb()
+      .prepare(
+        `INSERT INTO correction_checks (id, project_id, source_type, source_id, session_id, status, created_at, shipped_at)
+         VALUES (?, ?, 'message', 'm', ?, 'shipped', ?, ?)`,
+      )
+      .run(uuidv4(), projectId, uuidv4(), now, now);
+    const res = await request.get(`/api/projects/${projectId}/stats/quality?months=3`).expect(200);
+    expect(res.body.buckets).toHaveLength(3);
+    expect(res.body.reverts.reverts).toHaveLength(3);
+    expect(res.body.reverts.revert_rate).toEqual([null, null, null]);
+    expect(res.body.corrections.shipped_cumulative).toEqual([0, 0, 1]);
+    expect(res.body.corrections.started_total).toBe(1);
+  });
+});

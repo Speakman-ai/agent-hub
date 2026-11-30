@@ -4,6 +4,7 @@ import type {
 } from '@shared/utils/orchestrateLaunchClient';
 import type { SessionPoller } from '@shared/utils/sessionPoller';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
+import type { QualityStatsResponse } from '@shared/utils/qualityStats';
 import { createOrganizationApi } from '@shared/utils/organizations';
 import { createOrganizationAgentApi } from '@shared/utils/organization-agents';
 import { createOrganizationPortfolioApi } from '@shared/utils/organization-portfolio';
@@ -3165,6 +3166,12 @@ export const api = {
   getProjectSessionHistory: (projectId: any, { limit }: { limit?: number } = {}) => {
     const qs = limit != null ? `?limit=${encodeURIComponent(String(limit))}` : '';
     return fetchJSON(`/projects/${projectId}/stats/sessions${qs}`);
+  },
+  getProjectQualityStats: (projectId: string, { months }: { months?: number } = {}) => {
+    const qs = months != null ? `?months=${encodeURIComponent(String(months))}` : '';
+    return fetchJSON<QualityStatsResponse>(
+      `/projects/${encodeURIComponent(projectId)}/stats/quality${qs}`,
+    );
   },
   getProjectOutcomes: (
     projectId: string,
