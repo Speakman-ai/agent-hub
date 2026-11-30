@@ -19,6 +19,11 @@ import {
   STAT_GRANULARITIES,
   type StatGranularity,
 } from '../project-stats.js';
+import {
+  computeQualityStats,
+  normalizeQualityMonths,
+  QUALITY_MONTHS_MAX,
+} from '../agent-quality-stats.js';
 import { computeSessionHistory, normalizeSessionHistoryLimit } from '../project-session-history.js';
 import { parseRange } from '../finalize/metrics.js';
 import {
@@ -140,6 +145,67 @@ registerPath({
     },
     404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
     500: { description: 'History could not be read.', content: jsonContent(ErrorResponse) },
+  },
+});
+
+const QualityStatsResponseSchema = z.object({
+  buckets: z.array(StatBucketSchema).openapi({ description: 'UTC months, oldest first.' }),
+  reverts: z.object({
+    default_branch: z.string().nullable(),
+    history_available: z.boolean().openapi({
+      description:
+        'False when no git history could be read (no hosted repo and no project checkout); revert counts are then all zero.',
+    }),
+    merged_source: z.enum(['native_prs', 'merge_commits', 'none']).openapi({
+      description:
+        '`native_prs`: merged Hub PR rows into the default branch. `merge_commits`: first-parent merge commits, used only when the project has no native PR rows.',
+    }),
+    reverts: z.array(z.number().int()).openapi({
+      description:
+        'Rollbacks of commits already on the default branch, per month of the default-branch commit that brought the revert in. A revert is a commit whose subject starts with `Revert "` or whose body has `This reverts commit <sha>`; it is resolved to the commit it undoes (by sha, else by the quoted title) and counts once per target and integration commit, so a revert PR whose merge message repeats the revert counts once. Reverts of feature-branch-only commits are not counted.',
+    }),
+    merged_prs: z.array(z.number().int()),
+    revert_rate: z.array(z.number().nullable()).openapi({
+      description:
+        '`reverts / merged_prs` per month; null when no PR merged that month or no git history could be read.',
+    }),
+    total_reverts: z.number().int(),
+    total_merged_prs: z.number().int(),
+  }),
+  corrections: z.object({
+    shipped_cumulative: z.array(z.number().int()).openapi({
+      description: 'Correction checks whose session merged, running total at each month end.',
+    }),
+    started_cumulative: z.array(z.number().int()).openapi({
+      description: 'Every correction check ever started (shipped or not), running total.',
+    }),
+    shipped_total: z.number().int(),
+    started_total: z.number().int(),
+    shipped_without_rule_name: z.number().int(),
+  }),
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/stats/quality',
+  tags: ['Projects'],
+  summary: 'Revert rate and corrections turned into checks, per month',
+  description:
+    'Monthly revert rate on the default branch next to merged PR count, and the cumulative count of correction checks. Revert rate only counts rollbacks, so it undercounts bugs. Git history is read from the hosted bare repo or the project checkout and cached per branch head.',
+  request: {
+    params: z.object({ projectId: z.string() }),
+    query: z.object({
+      months: z.coerce
+        .number()
+        .int()
+        .optional()
+        .openapi({ description: `Defaults to 12, at most ${QUALITY_MONTHS_MAX}.` }),
+    }),
+  },
+  responses: {
+    200: { description: 'Quality series.', content: jsonContent(QualityStatsResponseSchema) },
+    404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
+    500: { description: 'Stats could not be read.', content: jsonContent(ErrorResponse) },
   },
 });
 
@@ -308,6 +374,25 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to read session history',
+      });
+    }
+  });
+
+  router.get('/api/projects/:projectId/stats/quality', async (req: Request, res: Response) => {
+    const project = findProjectOr404(req, res);
+    if (!project) return;
+    const monthsRaw = Number.parseInt((req.query.months as string) || '', 10);
+    try {
+      res.json(
+        await computeQualityStats(getDb(), {
+          project,
+          months: normalizeQualityMonths(Number.isFinite(monthsRaw) ? monthsRaw : undefined),
+          now: new Date(),
+        }),
+      );
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to read quality stats',
       });
     }
   });
