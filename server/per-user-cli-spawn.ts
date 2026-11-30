@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 /**
  * Helpers for deciding when a Hub user has their own CLI identity (API keys
  * and/or browser/device OAuth caches) vs when a spawn should fall back to
@@ -268,7 +269,7 @@ export function resolveUserCliCredOverride(
       session: opts?.sessionId ?? null,
       tags: ['per-user-cli-auth', 'spawn'],
     });
-    console.error(
+    logToolError(
       `TOOL_ERROR | ${new Date().toISOString()} | per-user-cli-auth | spawn lookup | error | ${summary} | ${meta}`,
     );
     return null;

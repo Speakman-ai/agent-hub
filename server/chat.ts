@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
 import { organizationSessionCwd } from './organization-sessions.js';
 import { agentComputerDenial, sessionDesktopComputerIdentity } from './session-computer-access.js';
@@ -3419,7 +3420,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         try {
           projectDefaultSkillIds = listProjectDefaultSkillIds(project.id);
         } catch (err) {
-          console.error(
+          logToolError(
             `TOOL_ERROR | ${new Date().toISOString()} | skill-router | project default skills | error | ${String(
               (err as Error).message || err,
             )
@@ -3430,6 +3431,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               resolution: 'recovered',
               tags: ['project-default-skills', 'routing'],
             })}`,
+            { projectId: project.id, agentId: agent.id, sessionId },
           );
         }
         const routedMatches = routeSkillsFromMessage({
@@ -4252,8 +4254,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           session: sessionId,
           tags: ['session-owner', 'spawn'],
         });
-        console.error(
+        logToolError(
           `TOOL_ERROR | ${new Date().toISOString()} | session-owner | spawn lookup | error | ${summary} | ${meta}`,
+          { projectId: project.id, agentId: agent.id, sessionId },
         );
       }
       // No org-owner fallback: the session's own owner is the only identity
@@ -4968,8 +4971,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             session: sessionId,
             tags: ['per-user-github-auth', 'spawn'],
           });
-          console.error(
+          logToolError(
             `TOOL_ERROR | ${new Date().toISOString()} | per-user-github-auth | spawn lookup | error | ${summary} | ${meta}`,
+            { projectId: project.id, agentId: agent.id, sessionId },
           );
         }
         // Pick the credential to inject. The policy lives in

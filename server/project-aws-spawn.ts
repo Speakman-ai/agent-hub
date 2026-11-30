@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 import { lstatSync, readlinkSync, realpathSync, rmSync, unlinkSync } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -264,8 +265,9 @@ export function mergeProjectAwsSpawnEnv(
       .replace(/[\r\n|]+/g, ' ')
       .trim()
       .slice(0, 200);
-    console.error(
+    logToolError(
       `TOOL_ERROR | ${new Date().toISOString()} | project-aws | spawn merge | error | ${summary} | ${JSON.stringify({ v: 2, sev: 'soft', resolution: 'recovered', tags: ['project-aws', 'spawn'] })}`,
+      { projectId: project.id, sessionId: base.AGENT_HUB_SESSION_ID },
     );
     return null;
   }

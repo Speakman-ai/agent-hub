@@ -208,6 +208,7 @@ import createLogIngestRoutes from './routes/log-ingest.js';
 import createLogQueryRoutes from './routes/log-query.js';
 import createLogIssueRoutes from './routes/log-issues.js';
 import createMemoryRoutes from './routes/memory.js';
+import createToolErrorRoutes from './routes/tool-errors.js';
 import createDesignRoutes from './routes/designs.js';
 import createSkillRoutes, { DEFAULT_SKILLS_DIR, syncSkillsToClaude } from './routes/skills.js';
 import { resolveGlobalSkillsDir } from './global-skills-dir.js';
@@ -2747,6 +2748,7 @@ app.use('/api/projects/:projectId', createProjectVisibilityGate({ findProject })
 app.use(createOrganizationRuntimeRoutes(routeDeps));
 
 app.use(createMemoryRoutes(routeDeps));
+app.use(createToolErrorRoutes());
 app.use(createNoteRoutes(routeDeps));
 app.use(createWikiRoutes(routeDeps));
 app.use(createCodeRagRoutes(routeDeps));

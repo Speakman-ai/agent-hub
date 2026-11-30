@@ -8,6 +8,25 @@ export type { DevServerConfig, DevServerPortMapEntry } from './dev-server-config
 
 // Database Row Types
 
+/** Queryable tool failures, distinct from per-run Finalize outcome summaries. */
+export interface ToolErrorRow {
+  id: string;
+  project_id: string | null;
+  observed_at: number;
+  tool: string;
+  action: string;
+  exit: string;
+  summary: string;
+  severity: string;
+  resolution: string;
+  session_id: string | null;
+  agent_id: string | null;
+  /** JSON string arrays/objects, preserved for SQL json_each/json_extract. */
+  tags: string;
+  metadata: string;
+  raw_line: string;
+}
+
 export interface SessionRow {
   id: string;
   agent_id: string;

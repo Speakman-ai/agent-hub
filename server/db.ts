@@ -1,3 +1,5 @@
+import { configureToolErrorSink } from './tool-errors.js';
+import { TOOL_ERRORS_SCHEMA, insertToolError } from './tool-errors-store.js';
 import Database from 'better-sqlite3';
 import path from 'path';
 import config from './config.js';
@@ -1359,6 +1361,7 @@ function initDb(dataDir: string): void {
   // Finalize Code Changes adoption metrics and per-run outcome summaries.
   // See `server/finalize/metrics-schema.ts` for the column contract and
   // `server/finalize/metrics.ts` for the emitter / aggregation surface.
+  db.exec(TOOL_ERRORS_SCHEMA);
   db.exec(FINALIZE_METRICS_SCHEMA);
   migrateFinalizeOutcomes(db);
   db.exec(TEST_INVENTORY_SCHEMA_SQL);
@@ -8858,5 +8861,7 @@ function getStmts(): Stmts {
 }
 
 initDb(config.dataDir);
+// Resolve the active org handle at write time, including cached org switches.
+configureToolErrorSink((row) => insertToolError(getDb(), row));
 
 export { db, stmts, initDb, getDb, getStmts };

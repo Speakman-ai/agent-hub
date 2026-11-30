@@ -1,3 +1,4 @@
+import { logToolError } from './tool-errors.js';
 /**
  * AWS Secrets Manager helpers for Agent Hub.
  *
@@ -165,7 +166,7 @@ export async function getDevHubApiKey(): Promise<string | null> {
     // doesn't spray N identical GetSecretValue calls to AWS.
     cache.set(SECRET_NAME, { value: null, expiresAt: now + NEGATIVE_CACHE_TTL_MS });
     // v2 structured TOOL_ERROR log (minable by Session Health tooling).
-    console.error(
+    logToolError(
       `TOOL_ERROR | ${new Date().toISOString()} | secrets | GetSecretValue ${SECRET_NAME} | aws-error | ${errMsg.replace(/[\r\n|]+/g, ' ').slice(0, 200)} | ${JSON.stringify({ v: 2, sev: 'soft', resolution: 'unresolved', tags: ['secrets-manager', 'aws'] })}`,
     );
     return null;
