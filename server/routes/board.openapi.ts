@@ -1752,3 +1752,64 @@ registerPath({
     404: errorResponse('Spec item not found.'),
   },
 });
+
+// ---------------------------------------------------------------------------
+// Review activity — Finalize review rounds merged with PR-creation events.
+// ---------------------------------------------------------------------------
+
+export const ProjectReviewActivityEventComponent = registerComponent(
+  'ProjectReviewActivityEvent',
+  z
+    .object({
+      event_kind: z.enum(['review', 'pr_created']),
+      id: z.string(),
+      project_id: z.string(),
+      card_id: z.string().nullable(),
+      session_id: z.string().nullable(),
+      pr_url: z.string().nullable(),
+      reviewer_agent: z.string(),
+      author_agent: z.string().nullable(),
+      outcome: z
+        .string()
+        .nullable()
+        .openapi({ description: 'Reviewer verdict for review events; null for pr_created.' }),
+      review_body: z.string().nullable(),
+      started_at: z.string(),
+      completed_at: z.string(),
+      run_id: z
+        .string()
+        .optional()
+        .openapi({ description: 'Finalize run id (review events only).' }),
+      round: z
+        .number()
+        .int()
+        .optional()
+        .openapi({ description: 'Review round within the run (review events only).' }),
+      finding_count: z.number().int().optional(),
+      pr_number: z.number().int().nullable().optional(),
+      pr_title: z.string().optional(),
+    })
+    .openapi({
+      description: 'One project review-activity event: a Finalize review round or a PR creation.',
+    }),
+);
+
+export const ReviewActivityQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(500).optional().openapi({ example: 50 }),
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/reviews',
+  tags: ['Board'],
+  summary: 'List recent review activity for a project',
+  description:
+    'Finalize review rounds (one event per reviewer pass) merged with PR-creation events, newest first.',
+  request: { params: projectIdParams, query: ReviewActivityQuerySchema },
+  responses: {
+    200: {
+      description: 'Review activity events, newest first.',
+      content: jsonContent(z.array(ProjectReviewActivityEventComponent)),
+    },
+  },
+});

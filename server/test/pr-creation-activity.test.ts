@@ -1,5 +1,6 @@
 /**
- * PR creation rows feed the merged GET /api/projects/:id/reviews timeline and
+ * PR creation rows and Finalize review rounds feed the merged
+ * GET /api/projects/:id/reviews timeline; PR creations also feed
  * the org dashboard recent-activity union.
  */
 import type supertest from 'supertest';
@@ -34,22 +35,26 @@ describe('PR creation activity', () => {
       'Add activity coverage',
       'hub-backend',
     );
-    stmts.createReviewLog.run(
+    stmts.insertFinalizeReviewRound.run(
       reviewId,
+      'run-pr-act',
       projectId,
       null,
-      'https://github.com/example/repo/pull/42',
-      'reviewer-bot',
-      'hub-backend',
       'sess-pr-act',
+      1,
       'approved',
-      'LGTM',
-      now,
-      now,
+      0,
+      Date.parse(now),
     );
 
     const res = await request.get(`/api/projects/${projectId}/reviews?limit=20`).expect(200);
-    const rows = res.body as Array<{ event_kind?: string; outcome?: string; pr_title?: string }>;
+    const rows = res.body as Array<{
+      event_kind?: string;
+      outcome?: string;
+      pr_title?: string;
+      run_id?: string;
+      round?: number;
+    }>;
     const prEvt = rows.find((r) => r.event_kind === 'pr_created');
     const revEvt = rows.find((r) => r.event_kind === 'review');
 
@@ -58,6 +63,8 @@ describe('PR creation activity', () => {
     expect(prEvt?.outcome).toBeNull();
     expect(revEvt?.event_kind).toBe('review');
     expect(revEvt?.outcome).toBe('approved');
+    expect(revEvt?.run_id).toBe('run-pr-act');
+    expect(revEvt?.round).toBe(1);
     expect(rows.some((r) => r.event_kind === 'pr_created')).toBe(true);
   });
 
@@ -69,18 +76,16 @@ describe('PR creation activity', () => {
 
     const reviewOld = '2000-06-15T12:00:00.000Z';
     const reviewId = randomUUID();
-    stmts.createReviewLog.run(
+    stmts.insertFinalizeReviewRound.run(
       reviewId,
+      'run-sort',
       projectId,
       null,
-      'https://github.com/example/sort-repo/pull/900',
-      'reviewer-bot',
-      'hub-backend',
       'sess-sort',
+      1,
       'approved',
-      'ok',
-      reviewOld,
-      reviewOld,
+      0,
+      Date.parse(reviewOld),
     );
 
     const prId = randomUUID();

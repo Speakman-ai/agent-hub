@@ -95,6 +95,7 @@ import {
   resolveMaxFixRedispatches,
   type SpawnFixTurnFn,
 } from './fix-dispatch.js';
+import type { ReviewHistoryStmtKey } from './review-history.js';
 import {
   computeRootCauseEscalation,
   resolveRootCauseEscalationRounds,
@@ -490,7 +491,7 @@ export interface OrchestratorDeps {
     // Rewrites a round's rebase timeline row once base-drift job reuse is confirmed.
     | 'updateMessageContentAndMetadata'
   > &
-    Partial<Pick<Stmts, 'setFinalizeRunTestSelection'>>;
+    Partial<Pick<Stmts, 'setFinalizeRunTestSelection' | ReviewHistoryStmtKey>>;
   broadcast: BroadcastFn;
   /**
    * Store for per-step CI output blobs (S3 or local dir). Forwarded into the

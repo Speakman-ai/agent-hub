@@ -1041,9 +1041,10 @@ describe('runReviewerTurn — scoped prompt (no transcript bleed)', () => {
     expect(capturedArgs).toHaveLength(1);
     const argsBlob = capturedArgs[0]!.args.join('\n');
     // Production spawn keeps the unified diff off argv. The user prompt is
-    // the ticket + rubric (~6–7 KB); a transcript-bleed or an inlined
-    // corpus would be tens of KB. 30× a 250-byte stub is ~7.5 KB.
-    expect(argsBlob.length).toBeLessThan(bigDiff.length * 30);
+    // the ticket + rubric (~7.5 KB); a transcript-bleed or an inlined
+    // corpus would be tens of KB, so 9 KB leaves rubric headroom while still
+    // catching either.
+    expect(argsBlob.length).toBeLessThan(9_000);
   });
 });
 

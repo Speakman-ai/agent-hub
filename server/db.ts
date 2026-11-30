@@ -1334,6 +1334,50 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS reviewer_threads_run
       ON reviewer_threads(run_id, file_path, line_start);
 
+    -- Review history: one row per reviewer pass of a Finalize run, plus one row
+    -- per finding that pass raised. reviewer_threads holds only the latest pass
+    -- (the side panel's view); these rows are never wiped between rounds.
+    -- still_raised on a finding is NULL until the run's next review pass is
+    -- recorded, then 1 when that pass raised a matching finding, else 0.
+    -- fingerprint = hash(file_path, category), stable across rounds and runs.
+    CREATE TABLE IF NOT EXISTS finalize_review_rounds (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      card_id TEXT,
+      session_id TEXT,
+      round INTEGER NOT NULL,
+      verdict TEXT NOT NULL,
+      finding_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      UNIQUE(run_id, round)
+    );
+    CREATE INDEX IF NOT EXISTS finalize_review_rounds_project
+      ON finalize_review_rounds(project_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS finalize_review_findings (
+      id TEXT PRIMARY KEY,
+      round_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      file_path TEXT NOT NULL,
+      line_start INTEGER,
+      line_end INTEGER,
+      category TEXT NOT NULL,
+      severity INTEGER,
+      cluster_key TEXT,
+      fingerprint TEXT NOT NULL,
+      body TEXT NOT NULL,
+      still_raised INTEGER,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS finalize_review_findings_run
+      ON finalize_review_findings(run_id, round);
+    CREATE INDEX IF NOT EXISTS finalize_review_findings_fingerprint
+      ON finalize_review_findings(project_id, fingerprint);
+    CREATE INDEX IF NOT EXISTS finalize_review_findings_file_category
+      ON finalize_review_findings(project_id, file_path, category);
+
     -- Per-step CI task state for Finalize runs (checks panel + log viewer).
     CREATE TABLE IF NOT EXISTS finalize_run_steps (
       run_id TEXT NOT NULL REFERENCES finalize_runs(id),
@@ -3754,6 +3798,8 @@ function initDb(dataDir: string): void {
     ON organization_workflow_sessions(agent_id);`);
   ensureOrganizationDispatchSchema(db);
 
+  // review_logs (unused): never had a production writer. GET /reviews reads
+  // finalize_review_rounds instead; the table stays so existing DBs are untouched.
   db.exec(`
     CREATE TABLE IF NOT EXISTS review_logs (
       id TEXT PRIMARY KEY,
@@ -6674,21 +6720,6 @@ function initDb(dataDir: string): void {
       'DELETE FROM kanban_card_blockers WHERE card_id = ? AND blocked_by_card_id = ?',
     ),
 
-    // Review logs
-    createReviewLog: db.prepare(
-      `INSERT INTO review_logs (id, project_id, card_id, pr_url, reviewer_agent, author_agent, session_id, outcome, review_body, started_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    getReviewLogs: db.prepare(
-      'SELECT * FROM review_logs WHERE project_id = ? ORDER BY completed_at DESC LIMIT ?',
-    ),
-    getReviewLogsByCard: db.prepare(
-      'SELECT * FROM review_logs WHERE card_id = ? ORDER BY completed_at DESC',
-    ),
-    getReviewLogsByPrUrl: db.prepare(
-      'SELECT * FROM review_logs WHERE pr_url = ? ORDER BY completed_at DESC',
-    ),
-
     createPrCreationLog: db.prepare(
       `INSERT OR IGNORE INTO pr_creation_logs (id, project_id, card_id, session_id, pr_url, pr_number, pr_title, author_agent)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -8579,6 +8610,48 @@ function initDb(dataDir: string): void {
                  created_at ASC`,
     ),
     deleteReviewerThreadsForRun: db.prepare('DELETE FROM reviewer_threads WHERE run_id = ?'),
+
+    // finalize_review_rounds / finalize_review_findings — per-round review
+    // history. Written by `server/finalize/review-history.ts`.
+    insertFinalizeReviewRound: db.prepare(
+      `INSERT INTO finalize_review_rounds
+        (id, run_id, project_id, card_id, session_id, round, verdict, finding_count, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    getLatestFinalizeReviewRoundForRun: db.prepare(
+      `SELECT * FROM finalize_review_rounds WHERE run_id = ? ORDER BY round DESC LIMIT 1`,
+    ),
+    listFinalizeReviewRoundsForRun: db.prepare(
+      `SELECT * FROM finalize_review_rounds WHERE run_id = ? ORDER BY round ASC`,
+    ),
+    listFinalizeReviewRoundsForProject: db.prepare(
+      `SELECT r.*, fr.pr_url AS pr_url, fr.author_name AS author_name
+         FROM finalize_review_rounds r
+         LEFT JOIN finalize_runs fr ON fr.id = r.run_id
+        WHERE r.project_id = ?
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT ?`,
+    ),
+    insertFinalizeReviewFinding: db.prepare(
+      `INSERT INTO finalize_review_findings
+        (id, round_id, run_id, project_id, round, file_path, line_start, line_end,
+         category, severity, cluster_key, fingerprint, body, still_raised, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+    ),
+    listFinalizeReviewFindingsForRound: db.prepare(
+      `SELECT * FROM finalize_review_findings WHERE run_id = ? AND round = ? ORDER BY file_path ASC, line_start ASC NULLS FIRST, created_at ASC`,
+    ),
+    listFinalizeReviewFindingsForRun: db.prepare(
+      `SELECT * FROM finalize_review_findings WHERE run_id = ? ORDER BY round ASC, file_path ASC, line_start ASC NULLS FIRST`,
+    ),
+    listFinalizeReviewFindingsForProjectFile: db.prepare(
+      `SELECT * FROM finalize_review_findings
+        WHERE project_id = ? AND file_path = ?
+        ORDER BY created_at DESC LIMIT ?`,
+    ),
+    setFinalizeReviewFindingStillRaised: db.prepare(
+      `UPDATE finalize_review_findings SET still_raised = ? WHERE id = ?`,
+    ),
 
     // finalize_metrics — metric events and per-run outcome summaries. See
     // `server/finalize/metrics-schema.ts` and `server/finalize/metrics.ts`.
