@@ -126,7 +126,9 @@ const LessonEvalRunBodySchema = z
 
 // Engines whose one-shot path can run with no tools at all: the lesson text is
 // untrusted and must only ever be read as skill content.
-const LESSON_EVAL_ENGINES: readonly SupportedEngine[] = ['claude-code', 'muse-code'];
+// `buildOneShotSpawnArgs` also refuses `noTools` on any engine not verified
+// to support it.
+const LESSON_EVAL_ENGINES: readonly SupportedEngine[] = ['claude-code'];
 
 export interface SkillEvalRouteOptions {
   /** Database holding `skill_eval_runs`; tests pass an in-memory one. */
@@ -152,7 +154,7 @@ export default function createSkillEvalRoutes(
     });
     if (!LESSON_EVAL_ENGINES.includes(resolved.engine)) {
       throw new Error(
-        `Lesson evals need Claude Code or Muse Code, which can run with no tools; ${resolved.engine} was the only engine available.`,
+        `Lesson evals need Claude Code, which can run with no tools; ${resolved.engine} was the only engine available. Sign in to Claude Code to run evals.`,
       );
     }
     const env = stripAgentHubAccess(
@@ -163,7 +165,7 @@ export default function createSkillEvalRoutes(
       ),
     );
     const { bin } = buildOneShotSpawnArgs(
-      { engine: resolved.engine, model: '', prompt: '', env },
+      { engine: resolved.engine, model: '', prompt: '', env, noTools: true },
       config,
     );
     if (!bin || !existsSync(bin)) {

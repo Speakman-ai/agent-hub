@@ -532,6 +532,39 @@ describe('lesson eval evidence route', () => {
     expect(readPending().status).toBe('pending');
   });
 
+  it('refuses an engine that cannot run with no tools, without spawning or charging the cap', async () => {
+    writeSuite();
+    spawnMock.mockClear();
+    resolveMock.mockResolvedValueOnce({ engine: 'muse-code', model: 'm', fallbackUsed: true });
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as unknown as { authRole?: Role }).authRole = 'Admin';
+      next();
+    });
+    const project = { id: PROJECT_ID, name: 'Proj', cwd: ahw, ahw };
+    const deps = {
+      config: { dataDir: tmpdir() },
+      broadcast,
+      findProject: (id: string) => (id === PROJECT_ID ? project : null),
+    };
+    app.use(
+      createSkillEvalRoutes(deps as unknown as Parameters<typeof createSkillEvalRoutes>[0], {
+        getDb: () => historyDb,
+      }),
+    );
+    const res = await supertest(app).post(lessonBase).send({});
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('failed');
+    expect(res.body.evidence.error).toMatch(/muse-code.*Sign in to Claude Code/);
+    expect(resolveMock.mock.calls.at(-1)![1].fallbackChain).toEqual(['claude-code']);
+    expect(spawnMock).not.toHaveBeenCalled();
+    const rows = historyDb.prepare('SELECT counted FROM lesson_eval_requests').all() as {
+      counted: number;
+    }[];
+    expect(rows).toEqual([{ counted: 0 }]);
+  });
+
   it('requires Admin and validates the body', async () => {
     writeSuite();
     expect((await supertest(lessonApp('User')).post(lessonBase).send({})).status).toBe(403);

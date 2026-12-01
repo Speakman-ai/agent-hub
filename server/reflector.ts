@@ -67,8 +67,11 @@ const INFRA_FAILURE_REASONS: ReadonlySet<string> = new Set([
   'container_unavailable',
   'review_failed',
 ]);
-/** Engines whose one-shot path can run with no write or shell tools. */
-const REFLECTOR_ENGINES: readonly SupportedEngine[] = ['claude-code', 'muse-code'];
+/**
+ * The trace is untrusted, so only engines that can run with no tools at all
+ * (`NO_TOOLS_ENGINES` in one-shot-spawn.ts, which also refuses any other).
+ */
+const REFLECTOR_ENGINES: readonly SupportedEngine[] = ['claude-code'];
 
 export interface ReflectorTrigger {
   kind: ReflectorTriggerKind;
@@ -361,6 +364,12 @@ export async function reflectOnTrigger(trigger: ReflectorTrigger): Promise<Refle
   const setCapSlot = (counted: boolean) =>
     db.prepare('UPDATE reflector_runs SET model_ran = ? WHERE id = ?').run(counted ? 1 : 0, runId);
   setCapSlot(true);
+  // No usable engine: drop the claim so neither the daily cap nor this
+  // session's one reflection is spent, and a later trigger can still run.
+  const releaseClaim = (result: ReflectorResult): ReflectorResult => {
+    db.prepare('DELETE FROM reflector_runs WHERE id = ?').run(runId);
+    return result;
+  };
 
   let resolved: Awaited<ReturnType<typeof resolveOneShotEngine>>;
   try {
@@ -370,13 +379,14 @@ export async function reflectOnTrigger(trigger: ReflectorTrigger): Promise<Refle
       fallbackChain: REFLECTOR_ENGINES,
     });
   } catch (err) {
-    setCapSlot(false);
     log(`[reflector] no engine for session=${trigger.sessionId}: ${(err as Error).message}`);
-    return finish({ outcome: 'no_engine', detail: (err as Error).message });
+    return releaseClaim({ outcome: 'no_engine', detail: (err as Error).message });
   }
   if (!REFLECTOR_ENGINES.includes(resolved.engine)) {
-    setCapSlot(false);
-    return finish({ outcome: 'no_engine', detail: resolved.engine });
+    log(
+      `[reflector] ${resolved.engine} cannot run with no tools; skipped session ${trigger.sessionId} (${trigger.kind}).`,
+    );
+    return releaseClaim({ outcome: 'no_engine', detail: resolved.engine });
   }
 
   // Setup (temp dir, credentials env, CLI binary) can fail before any model
@@ -463,7 +473,10 @@ function prepareReflectorRun(
   const env = stripAgentHubAccess(
     applyEngineScopedSpawnEnv(rt.buildSpawnEnv(ownerUserId, engine), rt.cfg, engine),
   );
-  const { bin } = buildOneShotSpawnArgs({ engine, model: '', prompt: '', env }, rt.cfg);
+  const { bin } = buildOneShotSpawnArgs(
+    { engine, model: '', prompt: '', env, noTools: true },
+    rt.cfg,
+  );
   if (!bin || !existsSync(bin)) {
     throw new Error(`CLI for ${engine} not found at "${bin || '(unset)'}"`);
   }

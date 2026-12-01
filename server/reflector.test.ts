@@ -225,6 +225,20 @@ describe('reflector', () => {
     expect(mocks.runOneShotPrompt).toHaveBeenCalledTimes(2);
   });
 
+  it('refuses an engine that cannot run with no tools, keeping the cap and the session slot', async () => {
+    mocks.resolveOneShotEngine.mockResolvedValueOnce({
+      engine: 'muse-code',
+      model: 'm',
+      fallbackUsed: true,
+    });
+    expect((await reflectOnTrigger(trigger())).outcome).toBe('no_engine');
+    expect(mocks.resolveOneShotEngine.mock.calls.at(-1)![1].fallbackChain).toEqual(['claude-code']);
+    expect(mocks.runOneShotPrompt).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM reflector_runs').get()).toEqual({ n: 0 });
+    // The same session can still be reflected on once Claude is available.
+    expect((await reflectOnTrigger(trigger())).outcome).toBe('proposed');
+  });
+
   it('does nothing when the project toggle is off (the default)', async () => {
     project.reflector = undefined;
     expect((await reflectOnTrigger(trigger())).outcome).toBe('disabled');

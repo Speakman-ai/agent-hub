@@ -65,11 +65,34 @@ export interface OneShotSpawnInput {
    */
   claudePermissionMode?: 'bypassPermissions' | 'default';
   /**
-   * Claude only: start with no built-in tools at all (`--tools ""`), so the
-   * run can only answer in text. Used where the reply is untrusted structured
-   * output that must not touch the filesystem, shell or git.
+   * Start with no tools at all, so the run can only answer in text. Used where
+   * the prompt carries untrusted text and the run must not touch the
+   * filesystem, shell or network. Only engines in NO_TOOLS_ENGINES support it;
+   * any other engine makes `buildOneShotSpawnArgs` throw before a spawn.
    */
   noTools?: boolean;
+}
+
+/**
+ * Engines with a verified CLI mode that disables every tool. Fail closed: an
+ * engine is refused for `noTools` unless it is listed here, so an engine added
+ * later cannot silently run untrusted text with tools. Muse is not listed:
+ * `muse exec` can turn off writes and the shell but has no flag that turns off
+ * file reads.
+ */
+export const NO_TOOLS_ENGINES: readonly SupportedEngine[] = ['claude-code'];
+
+export function engineSupportsNoTools(engine: string): boolean {
+  return (NO_TOOLS_ENGINES as readonly string[]).includes(engine);
+}
+
+export class NoToolsUnsupportedError extends Error {
+  constructor(readonly engine: string) {
+    super(
+      `Engine "${engine}" cannot run with all tools disabled; only ${NO_TOOLS_ENGINES.join(', ')} can.`,
+    );
+    this.name = 'NoToolsUnsupportedError';
+  }
 }
 
 export interface OneShotDetailed {
@@ -97,6 +120,8 @@ export function buildOneShotSpawnArgs(
 ): { bin: string; args: string[] } {
   const { engine, model, prompt, systemPrompt, claudePermissionMode, noTools } = input;
   const trimmedModel = (model || '').trim();
+
+  if (noTools && !engineSupportsNoTools(engine)) throw new NoToolsUnsupportedError(engine);
 
   if (engine === 'cursor-agent') {
     const args = ['--print', '--force', ...cursorSandboxArgs(cfg.cursorSandboxBypass)];
@@ -212,6 +237,9 @@ export async function runOneShotPrompt(
   input: RunOneShotOptions,
   cfg: AppConfig,
 ): Promise<string | OneShotDetailed> {
+  if (input.noTools && !engineSupportsNoTools(input.engine)) {
+    throw new NoToolsUnsupportedError(input.engine);
+  }
   // Cursor renews its OAuth token only as a side effect of `cursor-agent
   // status`, never on the `--print` path below. Warm it under the spawn env's
   // pinned HOME so an expired-but-refreshable login self-heals instead of

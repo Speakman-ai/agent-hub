@@ -4,11 +4,23 @@
 // builder is what could silently regress when adding a new engine, so
 // it's the highest-value layer to lock down.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { buildOneShotSpawnArgs } from './one-shot-spawn.js';
+import { spawn } from 'child_process';
+import {
+  buildOneShotSpawnArgs,
+  NoToolsUnsupportedError,
+  runOneShotPrompt,
+} from './one-shot-spawn.js';
+
+vi.mock('child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('child_process')>()),
+  spawn: vi.fn(() => {
+    throw new Error('spawn must not be called');
+  }),
+}));
 import type { AppConfig } from './types.js';
 
 const CFG: AppConfig = {
@@ -296,5 +308,40 @@ describe('buildOneShotSpawnArgs — codex-cli', () => {
     const idx = out.args.indexOf('--profile');
     expect(idx).toBeGreaterThanOrEqual(0);
     expect(out.args[idx + 1]).toBe('oneshot-profile');
+  });
+});
+
+describe('noTools fails closed', () => {
+  const refused = ['muse-code', 'codex-cli', 'grok-cli', 'cursor-agent', 'gemini-cli'] as const;
+
+  it.each(refused)('buildOneShotSpawnArgs throws for %s', (engine) => {
+    expect(() =>
+      buildOneShotSpawnArgs({ engine, model: '', prompt: 'p', noTools: true }, CFG),
+    ).toThrow(NoToolsUnsupportedError);
+  });
+
+  it('refuses an engine it does not know', () => {
+    expect(() =>
+      buildOneShotSpawnArgs(
+        { engine: 'new-engine' as never, model: '', prompt: 'p', noTools: true },
+        CFG,
+      ),
+    ).toThrow(NoToolsUnsupportedError);
+  });
+
+  it.each(refused)('runOneShotPrompt rejects for %s without spawning', async (engine) => {
+    await expect(
+      runOneShotPrompt(
+        { engine, model: '', prompt: 'p', cwd: tmpdir(), timeoutMs: 1000, env: {}, noTools: true },
+        CFG,
+      ),
+    ).rejects.toThrow(NoToolsUnsupportedError);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('still builds the other engines when noTools is not set', () => {
+    for (const engine of refused) {
+      expect(() => buildOneShotSpawnArgs({ engine, model: '', prompt: 'p' }, CFG)).not.toThrow();
+    }
   });
 });
