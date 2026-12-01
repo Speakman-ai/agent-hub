@@ -3683,6 +3683,19 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       );
     }
 
+    // A native merge that landed in git right before a restart still needs
+    // its PR row and hooks; one that never landed just loses its intent.
+    void nativePr
+      .reconcileMergeIntents(findProject)
+      .then(({ recorded, dropped, kept }) => {
+        if (recorded + dropped + kept > 0) {
+          console.warn(
+            `[native-pr] merge intents on boot: ${recorded} finished, ${dropped} dropped, ${kept} kept`,
+          );
+        }
+      })
+      .catch((e) => console.error('[native-pr] reconcileMergeIntents', (e as Error).message));
+
     initQaAutoRerun(routeDeps);
     initQaSessionRuns(routeDeps);
     initReleaseSweeps(routeDeps);

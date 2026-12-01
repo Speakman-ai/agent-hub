@@ -8,7 +8,7 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db.js';
-import type { PullRequestRow, Stmts } from '../types.js';
+import type { NativePrMergeIntentRow, PullRequestRow, Stmts } from '../types.js';
 
 export interface CreateOrGetOpenPrArgs {
   projectId: string;
@@ -144,6 +144,63 @@ export function markMerged(
   );
   if (result.changes === 0) return null;
   return getPullRequest(stmts, row.project_id, row.number);
+}
+
+/** Durable record of a native merge about to move its base ref. */
+export function recordMergeIntent(
+  stmts: Stmts,
+  row: PullRequestRow,
+  args: {
+    headSha: string;
+    baseShaBefore: string;
+    mergedSha: string;
+    mergeMethod: 'squash' | 'merge';
+    actor: string;
+    deleteHeadBranch: boolean;
+  },
+): void {
+  stmts.upsertNativePrMergeIntent.run(
+    row.id,
+    row.project_id,
+    row.number,
+    row.base_branch,
+    row.head_branch,
+    args.headSha,
+    args.baseShaBefore,
+    args.mergedSha,
+    args.mergeMethod,
+    args.actor,
+    args.deleteHeadBranch ? 1 : 0,
+    Date.now(),
+  );
+}
+
+export function getMergeIntent(stmts: Stmts, prId: string): NativePrMergeIntentRow | null {
+  return (stmts.getNativePrMergeIntent.get(prId) as NativePrMergeIntentRow | undefined) ?? null;
+}
+
+export function listMergeIntents(stmts: Stmts): NativePrMergeIntentRow[] {
+  return stmts.listNativePrMergeIntents.all() as NativePrMergeIntentRow[];
+}
+
+export function clearMergeIntent(stmts: Stmts, prId: string): void {
+  stmts.deleteNativePrMergeIntent.run(prId);
+}
+
+/**
+ * `markMerged` and the intent delete in one transaction: a crash leaves
+ * either both (boot finishes the merge) or neither (nothing to do).
+ */
+export function markMergedClearingIntent(
+  stmts: Stmts,
+  row: PullRequestRow,
+  args: { mergedSha: string; mergedBy: string; mergeMethod: 'squash' | 'merge' },
+): PullRequestRow | null {
+  return getDb().transaction(() => {
+    const updated = markMerged(stmts, row, args);
+    clearMergeIntent(stmts, row.id);
+    return updated;
+  })();
 }
 
 /**

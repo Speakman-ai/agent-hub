@@ -930,6 +930,22 @@ export interface SlackBotRow {
  * epoch ms — serialized to ISO at the API edge so responses stay
  * GitHub-shape-compatible for the existing client.
  */
+/** native_pr_merge_intents row: a native merge recorded right before update-ref. */
+export interface NativePrMergeIntentRow {
+  pr_id: string;
+  project_id: string;
+  pr_number: number;
+  base_branch: string;
+  head_branch: string;
+  head_sha: string;
+  base_sha_before: string;
+  merged_sha: string;
+  merge_method: 'squash' | 'merge';
+  actor: string;
+  delete_head_branch: number;
+  created_at: number;
+}
+
 export interface PullRequestRow {
   id: string;
   project_id: string;
@@ -3356,6 +3372,13 @@ export interface Stmts {
   getPrAutoMergeIntent: Stmt;
   /** Params: (project_id, branch). */
   deletePrAutoMergeIntent: Stmt;
+  /** Params: (pr_id, project_id, pr_number, base_branch, head_branch, head_sha, base_sha_before, merged_sha, merge_method, actor, delete_head_branch, created_at). */
+  upsertNativePrMergeIntent: Stmt;
+  /** Params: (pr_id). */
+  getNativePrMergeIntent: Stmt;
+  listNativePrMergeIntents: Stmt;
+  /** Params: (pr_id). */
+  deleteNativePrMergeIntent: Stmt;
   /** Guarded `status='open'` → 'merged' transition. */
   markPullRequestMerged: Stmt;
   /** Guarded `status='open'` → 'closed' transition. */

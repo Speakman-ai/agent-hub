@@ -19,6 +19,9 @@ native (Hub-hosted) PR:
   (`mergeGate`, under the per-PR lock) on the live head and its checks, and the landing
   (`mergePullRequest` re-reads the branch, runs the caller's land guard, and moves the base),
   then the branch is deleted, the row marked merged, and the card moved to Done;
+- the merge intent (`native_pr_merge_intents`): written right before `update-ref`, deleted in
+  the transaction that marks the row merged, and reconciled after a restart by
+  `reconcileMergeIntents` on boot or by the next merge of the PR (`Reconcile`);
 - Hub restarts (`boot-recovery.ts` sweeps active runs to `infra_error`, `ready_to_push`
   survives), the stuck-run reaper (`stuck-run-reaper.ts`), and the re-trigger both share
   (`boot-retrigger.ts`), with its crash-loop cap and declined kickoffs;
@@ -76,7 +79,7 @@ Numbers are from TLC 1.7.4 with `-workers 2`.
 
 | Config                                     | Setup                                                    | Expect                             | Distinct states | Depth | Wall time |
 | ------------------------------------------ | -------------------------------------------------------- | ---------------------------------- | --------------- | ----- | --------- |
-| `FinalizeAutomation.cfg`                   | The code as fixed                                        | pass                               | 1,644,054       | 29    | 17 s      |
+| `FinalizeAutomation.cfg`                   | The code as fixed                                        | pass                               | 1,742,910       | 29    | 20 s      |
 | `unpinned-merge.expect-fail`               | `PinMergeHead = FALSE`: the code before the fix          | `NoMergeWithFailedOrPendingChecks` | 6,184           | 8     | < 1 s     |
 | `no-checks-gate.expect-fail`               | Mutation: branch protection ignores checks               | `NoMergeWithFailedOrPendingChecks` | 5,976           | 8     | < 1 s     |
 | `hook-ignores-turn-error.expect-fail`      | Hook gate and land guard off: before the fix             | `NoMergeAfterErroredTurn`          | 5,419           | 8     | < 1 s     |
@@ -85,26 +88,28 @@ Numbers are from TLC 1.7.4 with `-workers 2`.
 | `automation-arms-pr.expect-fail`           | `AutomationArmsPr = TRUE`: before the fix                | `NoMergeAfterErroredTurn`          | 116,600         | 12    | 3 s       |
 | `no-turn-error-gate.expect-fail`           | Mutation: every turn-error check removed                 | `NoMergeAfterErroredTurn`          | 5,709           | 8     | < 1 s     |
 | `no-merge-mutex.expect-fail`               | `MergeMutex = FALSE`: before the fix                     | `AtMostOneMergePerHead`            | 12,382          | 9     | < 1 s     |
-| `restart-mid-merge.expect-fail`            | `RestartMidMerge = TRUE`: open finding                   | `AtMostOneMergePerHead`            | 14,432          | 9     | < 1 s     |
+| `restart-mid-merge.expect-fail`            | `MergeIntent = FALSE`: before the fix                    | `AtMostOneMergePerHead`            | 12,562          | 9     | < 1 s     |
 | `silent-boot-skip.expect-fail`             | `BootNotifiesCard = FALSE`: before the fix               | `ReapedRunNeverStrandsCard`        | 16              | 3     | < 1 s     |
 | `auto-start-past-dispute.expect-fail`      | Mutation: `agent_block` opens a new attempt like a click | `NoAutoPushPastDispute`            | 1,028           | 6     | < 1 s     |
 
 The passing config is not vacuous: throwaway invariants confirmed it reaches a merge through
 each of the four paths, a person-armed merge, a merge of the second head, an automated merge
 past its branch-protection gate while the turn has errored (so the land guard is exercised), a boot re-trigger
-that starts a new run, an infra retry, and a push in a session that also has a disputed run.
+that starts a new run, an infra retry, a push in a session that also has a disputed run, and a
+restart between a landing and its row update.
 
 Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 `HookTurnErrorGate`, `AutoPushRechecksTurnError`, `LandRechecksTurnError`, `AutomationArmsPr`,
 `BootNotifiesCard`,
-`RestartMidMerge`) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
+`RestartMidMerge`, `MergeIntent`) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
 
 ### What the model leaves out
 
-- **Restart between the git merge and the row update.** The passing config sets
-  `RestartMidMerge = FALSE`, so the model drops a behavior the code has. That window is
-  a few milliseconds and needs the Hub to die inside it; it is an open finding (below), pinned
-  by `restart-mid-merge.expect-fail`.
+- **An intent whose `update-ref` never ran.** Reconcile drops it and the PR stays open, which
+  is the state before the merge started, so the model only keeps intents that landed. The
+  conformance test covers the dropped case against real git.
+- **A reconcile git cannot judge.** When the base ref is missing or git fails, the intent is
+  kept and the PR's next merge answers 503 until it can be judged. That only delays merges.
 - **The land guard and the base ref update are one step.** The guard runs synchronously right
   before `git update-ref`; a turn that errors while that one git process runs still merges.
   Closing that needs the session's chat to wait on the merge, which it does not.
@@ -206,14 +211,31 @@ base-moved and merged hooks a second time:
 **Fixed**: merges of one PR run one at a time in the process (`withPrMergeLock` in
 `service.ts`), and the row is re-read under the lock. `MergeMutex` in the model.
 
-### A restart between the git merge and the row update (open)
+### A restart between the git merge and the row update
 
 Card `3a45e36f`.
 
 If the Hub dies after `update-ref` and before `markMerged`, the PR row stays open with its head
-already in the base. The next merge passes the gate and lands an empty squash commit. Not
-fixed: the window is milliseconds, and a fix needs the merge to notice the head is already in
-the base (or a durable merge intent). Pinned by `restart-mid-merge.expect-fail`.
+already in the base. The next merge passes the gate and lands an empty squash commit, firing the
+base-moved and merged hooks again:
+
+```
+5 MergeGate  auto merge gates head 1
+6 Land       head 1 lands in main
+7 Restart    the row update never runs; PR still open
+8 MergeGate  a person's merge gates head 1
+9 Land       head 1 lands again
+  AtMostOneMergePerHead
+```
+
+**Fixed**: the merge writes a `native_pr_merge_intents` row (head, base before, the merge commit)
+under the PR lock, after the land guard and right before `update-ref`, and deletes it in the
+same transaction as `markMerged`. On boot `reconcileMergeIntents` checks each leftover row: if
+its merge commit is in the base, the PR is marked merged and the merged hooks fire once;
+otherwise the row is dropped. The next merge of a PR reconciles a leftover row first, so boot
+order does not matter. No tree-equality refusal: a squash leaves no ancestry to check, and it
+would change what happens to PRs whose changes reached the base another way. `MergeIntent` in
+the model; `RestartMidMerge = TRUE` in the passing config.
 
 ### A reaped run that was not re-run left the card In Progress with no word
 

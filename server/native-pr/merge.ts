@@ -46,6 +46,12 @@ export interface MergeArgs {
    * merge awaits git, as late as the merge allows.
    */
   beforeLand?: () => string | null;
+  /**
+   * Called after `beforeLand` passes, right before the base ref moves, with
+   * the commit about to land. A throw refuses the merge: a merge whose
+   * intent could not be recorded must not land.
+   */
+  onLanding?: (land: { baseSha: string; headSha: string; mergedSha: string }) => void;
 }
 
 export type MergeResult =
@@ -133,6 +139,15 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
 
   const refused = args.beforeLand?.() ?? null;
   if (refused) return { ok: false, reason: 'refused', detail: refused };
+  try {
+    args.onLanding?.({ baseSha, headSha, mergedSha });
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      reason: 'refused',
+      detail: `could not record the merge: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 
   // CAS: refuse to clobber a base that moved since we computed the merge.
   try {
@@ -157,4 +172,32 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
   }
 
   return { ok: true, mergedSha, headSha };
+}
+
+/**
+ * Whether `mergedSha` is reachable from the base branch: true when a merge
+ * recorded before `update-ref` landed, false when it never did, null when git
+ * can't tell (missing base ref, git error) and the caller should keep the
+ * record and decide later.
+ */
+export async function mergeLandedInBase(
+  repoPath: string,
+  baseBranch: string,
+  mergedSha: string,
+): Promise<boolean | null> {
+  const baseSha = await revParse(repoPath, `refs/heads/${baseBranch}`);
+  if (!baseSha) return null;
+  try {
+    await git(repoPath, ['merge-base', '--is-ancestor', mergedSha, baseSha]);
+    return true;
+  } catch (err: unknown) {
+    // Exit 1: not an ancestor. 128 for a commit git never wrote is also "never landed".
+    const code = (err as { code?: unknown }).code;
+    if (code === 1) return false;
+    if (code === 128) {
+      const exists = await revParse(repoPath, mergedSha);
+      return exists ? null : false;
+    }
+    return null;
+  }
 }

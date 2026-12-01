@@ -1621,6 +1621,26 @@ function initDb(dataDir: string): void {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (project_id, branch)
     );
+
+    -- A native merge about to move its base ref. Written right before
+    -- update-ref and deleted in the same transaction as markMerged, so a row
+    -- left behind means the Hub died in between. Boot (and the next merge of
+    -- the PR) checks whether merged_sha reached the base and finishes or
+    -- drops the merge.
+    CREATE TABLE IF NOT EXISTS native_pr_merge_intents (
+      pr_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      pr_number INTEGER NOT NULL,
+      base_branch TEXT NOT NULL,
+      head_branch TEXT NOT NULL,
+      head_sha TEXT NOT NULL,
+      base_sha_before TEXT NOT NULL,
+      merged_sha TEXT NOT NULL,
+      merge_method TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      delete_head_branch INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL
+    );
   `);
 
   // Columns added to pull_requests after the table shipped — heal existing
@@ -9028,6 +9048,22 @@ function initDb(dataDir: string): void {
     deletePrAutoMergeIntent: db.prepare(
       'DELETE FROM pr_auto_merge_intents WHERE project_id = ? AND branch = ?',
     ),
+    upsertNativePrMergeIntent: db.prepare(
+      `INSERT INTO native_pr_merge_intents
+         (pr_id, project_id, pr_number, base_branch, head_branch, head_sha, base_sha_before,
+          merged_sha, merge_method, actor, delete_head_branch, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(pr_id) DO UPDATE SET
+         head_sha = excluded.head_sha, base_sha_before = excluded.base_sha_before,
+         merged_sha = excluded.merged_sha, merge_method = excluded.merge_method,
+         actor = excluded.actor, delete_head_branch = excluded.delete_head_branch,
+         created_at = excluded.created_at`,
+    ),
+    getNativePrMergeIntent: db.prepare('SELECT * FROM native_pr_merge_intents WHERE pr_id = ?'),
+    listNativePrMergeIntents: db.prepare(
+      'SELECT * FROM native_pr_merge_intents ORDER BY created_at ASC',
+    ),
+    deleteNativePrMergeIntent: db.prepare('DELETE FROM native_pr_merge_intents WHERE pr_id = ?'),
     markPullRequestMerged: db.prepare(
       `UPDATE pull_requests
           SET status = 'merged', merged_sha = ?, merged_by = ?, merge_method = ?,

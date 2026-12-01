@@ -32,6 +32,7 @@ CONSTANTS
     AutomationArmsPr,          \* an automated merge blocked on checks arms PR auto-merge
     BootNotifiesCard,          \* a reaped run that is not re-run says so on the card
     RestartMidMerge,           \* a restart can land between the git merge and the row update
+    MergeIntent,               \* a merge intent written before update-ref, reconciled after a restart
     \* Mutations; TRUE is the code.
     ChecksGate,                \* branch protection checks the head's checks
     TurnErrorGate,             \* auto-start and auto-push skip after an errored turn
@@ -64,12 +65,13 @@ VARIABLES
     disputePush, \* history: automation pushed a head a reviewer dispute stopped
     col,         \* card column: "inprogress" | "review" | "done"
     silent,      \* the latest run was reaped, not re-run, and the card says nothing
-    restarts
+    restarts,
+    intent       \* native_pr_merge_intents: the landed head, 0 = no row
 
 vars == <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
           apc, hook, mpc, mhead, mergeCount, badMerge, errMerge, disputePush,
-          col, silent, restarts>>
-mergeVars == <<mpc, mhead, mergeCount, badMerge, errMerge>>
+          col, silent, restarts, intent>>
+mergeVars == <<mpc, mhead, mergeCount, badMerge, errMerge, intent>>
 
 ChecksOK(h) == h \in Heads /\ (validated[h] \/ checks[h] = "pass")
 Used == 1..nRuns
@@ -271,13 +273,16 @@ SessionCheck(a) ==
     /\ Consume(a)
     /\ mpc' = [mpc EXCEPT ![a] = IF SessionGate(a) THEN "checked" ELSE "idle"]
     /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
-                   mhead, mergeCount, badMerge, errMerge, disputePush, col, silent, restarts>>
+                   mhead, mergeCount, badMerge, errMerge, disputePush, col, silent, restarts,
+                   intent>>
 
 \* NativePrService.merge: takes the per-PR lock, re-reads the row, and judges
-\* branch protection on the live head.
+\* branch protection on the live head. A leftover merge intent is reconciled
+\* first (Reconcile), so the gate never runs while one is pending.
 MergeGate(a) ==
     /\ IF Guarded(a) THEN mpc[a] = "checked"
                      ELSE mpc[a] = "idle" /\ pr = "open" /\ Triggered(a)
+    /\ intent = 0
     /\ MergeMutex => \A b \in Actors \ {a} : mpc[b] \in {"idle", "checked"}
     /\ IF pr = "open" /\ (ChecksOK(prHead) \/ ~ChecksGate)
        THEN /\ mpc' = [mpc EXCEPT ![a] = "gated"]
@@ -291,28 +296,35 @@ MergeGate(a) ==
                         ELSE armed
             /\ UNCHANGED mhead
     /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated,
-                   apc, hook, mergeCount, badMerge, errMerge, disputePush, col, silent, restarts>>
+                   apc, hook, mergeCount, badMerge, errMerge, disputePush, col, silent, restarts,
+                   intent>>
 
 \* merge.ts tryMergeOnce re-reads the head branch, runs the land guard, and
 \* moves the base with update-ref (one step: the guard is synchronous and
-\* runs immediately before the ref update).
+\* runs immediately before the ref update). With MergeIntent the service
+\* writes the intent row in that same synchronous stretch. An intent whose
+\* update-ref never ran is dropped on boot and changes nothing, so the model
+\* only keeps intents that landed.
 Land(a) ==
     /\ mpc[a] = "gated"
     /\ IF branchGone \/ (PinMergeHead /\ prHead # mhead[a])
           \/ (LandRechecksTurnError /\ Guarded(a) /\ turnErr)
        THEN /\ mpc' = [mpc EXCEPT ![a] = "idle"]     \* missing_ref / head_moved / refused
-            /\ UNCHANGED <<mergeCount, badMerge, errMerge>>
+            /\ UNCHANGED <<mergeCount, badMerge, errMerge, intent>>
        ELSE /\ mpc' = [mpc EXCEPT ![a] = "landed"]
             /\ mergeCount' = [mergeCount EXCEPT ![prHead] = IF @ < 2 THEN @ + 1 ELSE 2]
             /\ badMerge' = (badMerge \/ ~ChecksOK(prHead))
             /\ errMerge' = (errMerge \/ (Automated(a) /\ turnErr))
+            /\ intent' = IF MergeIntent THEN prHead ELSE intent
     /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
                    apc, hook, mhead, disputePush, col, silent, restarts>>
 
-\* Branch delete, markMerged, and card-on-merge moving the card to Done.
+\* Branch delete, markMerged with the intent delete in one transaction, and
+\* card-on-merge moving the card to Done.
 Settle(a) ==
     /\ mpc[a] = "landed"
     /\ mpc' = [mpc EXCEPT ![a] = "idle"]
+    /\ intent' = 0
     /\ pr' = "merged"
     /\ branchGone' = (branchGone \/ DeleteBranchOnMerge)
     /\ col' = "done"
@@ -351,7 +363,7 @@ Restart ==
     /\ hook' = FALSE
     /\ mpc' = [a \in Actors |-> "idle"]
     /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed, mhead,
-                   mergeCount, badMerge, errMerge, disputePush>>
+                   mergeCount, badMerge, errMerge, disputePush, intent>>
     /\ IF \E r \in Used : runs[r].st = "active"
        THEN \E r \in Used :
                /\ runs[r].st = "active"
@@ -359,6 +371,21 @@ Restart ==
                                                  THEN [runs[q] EXCEPT !.st = "reaped"]
                                                  ELSE runs[q]])
        ELSE UNCHANGED <<runs, nRuns, col, silent>>
+
+\* reconcileMergeIntents on boot, or the next merge of the PR under its lock:
+\* the intent's commit is in main, so finish what Settle would have done,
+\* hooks included, without landing anything. Holds the PR lock, so it never
+\* runs beside a merge that is mid-landing.
+Reconcile ==
+    /\ intent # 0
+    /\ \A a \in Actors : mpc[a] # "landed"
+    /\ intent' = 0
+    /\ pr' = "merged"
+    /\ branchGone' = (branchGone \/ DeleteBranchOnMerge)
+    /\ col' = "done"
+    /\ silent' = FALSE
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, prHead, checks, validated, armed, apc, hook,
+                   mpc, mhead, mergeCount, badMerge, errMerge, disputePush, restarts>>
 
 ----------------------------------------------------------------------------
 
@@ -384,6 +411,7 @@ Init ==
     /\ col = "inprogress"
     /\ silent = FALSE
     /\ restarts = 0
+    /\ intent = 0
 
 Next ==
     \/ AutoStart \/ HumanRerun
@@ -398,7 +426,7 @@ Next ==
     \/ \E a \in Actors : MergeGate(a)
     \/ \E a \in Actors : Land(a)
     \/ \E a \in Actors : Settle(a)
-    \/ TurnClean \/ TurnError \/ Commit \/ Restart
+    \/ TurnClean \/ TurnError \/ Commit \/ Restart \/ Reconcile
 
 Spec == Init /\ [][Next]_vars
 
@@ -416,6 +444,7 @@ TypeOK ==
     /\ apc \in {"idle", "pushed"}
     /\ \A a \in Actors : mpc[a] \in {"idle", "checked", "gated", "landed"}
     /\ col \in {"inprogress", "review", "done"}
+    /\ intent \in 0..MaxHead
 
 \* Judged on the head the merge actually lands, at the moment it lands.
 NoMergeWithFailedOrPendingChecks == ~badMerge
