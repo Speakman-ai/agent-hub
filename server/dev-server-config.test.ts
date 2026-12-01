@@ -25,7 +25,6 @@ describe('parseDevServerConfig — defaults', () => {
       env: {},
       secretKeys: [],
       portMap: [],
-      aptPackages: [],
     });
   });
 
@@ -205,52 +204,8 @@ describe('parseDevServerConfig — rejections', () => {
 });
 
 describe('parseDevServerConfig — aptPackages', () => {
-  it('defaults to an empty list', () => {
-    expect(parseOk({}).aptPackages).toEqual([]);
-  });
-
-  it('accepts valid package names, including versioned pins', () => {
-    const value = parseOk({
-      aptPackages: ['imagemagick', 'libmagickwand-dev', 'gdal-bin', 'libpq-dev=16.4-1'],
-    });
-    expect(value.aptPackages).toEqual([
-      'imagemagick',
-      'libmagickwand-dev',
-      'gdal-bin',
-      'libpq-dev=16.4-1',
-    ]);
-  });
-
-  it('rejects a package name carrying shell metacharacters (command injection)', () => {
-    expect(parseErr({ aptPackages: ['imagemagick; rm -rf /'] })).toContain(
-      'is not a valid apt package name',
-    );
-    expect(parseErr({ aptPackages: ['$(curl evil)'] })).toContain(
-      'is not a valid apt package name',
-    );
-    expect(parseErr({ aptPackages: ['pkg && wget x'] })).toContain(
-      'is not a valid apt package name',
-    );
-    expect(parseErr({ aptPackages: ['a`b`'] })).toContain('is not a valid apt package name');
-  });
-
-  it('rejects names that do not start with an alphanumeric', () => {
-    expect(parseErr({ aptPackages: ['-flag'] })).toContain('is not a valid apt package name');
-    expect(parseErr({ aptPackages: ['.hidden'] })).toContain('is not a valid apt package name');
-  });
-
-  it('rejects duplicate packages', () => {
-    expect(parseErr({ aptPackages: ['imagemagick', 'imagemagick'] })).toContain(
-      'listed more than once',
-    );
-  });
-
-  it('rejects more than the maximum number of packages', () => {
-    const many = Array.from({ length: 65 }, (_, i) => `pkg${i}`);
-    expect(parseErr({ aptPackages: many })).toMatch(/aptPackages/);
-  });
-
-  it('prefixes apt package errors with the indexed prEnv.devServer path', () => {
-    expect(parseErr({ aptPackages: ['ok', 'bad;x'] })).toMatch(/^prEnv\.devServer\.aptPackages\.1/);
+  it('still accepts a stored config that lists apt packages, and ignores it', () => {
+    const value = parseOk({ aptPackages: ['imagemagick', 'libpq-dev=16.4-1'] });
+    expect(value.startCommand).toBe(DEV_SERVER_DEFAULT_START_COMMAND);
   });
 });

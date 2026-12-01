@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
 # Install the agent desktop layer: Xvfb, openbox, a Chromium-family browser,
-# xdotool, scrot and a VNC server. Shared by both desktop backends so the two
-# computers an agent can land on carry the same tools:
+# xdotool, scrot and a VNC server, for the desktop container image
+# (server/desktop/image/Dockerfile, Debian bookworm):
 #
-#   --target container   server/desktop/image/Dockerfile (Debian bookworm)
-#   --target vm          server/session-env/firecracker/build/Dockerfile.guest-desktop
-#                        (the Ubuntu 24.04 Firecracker guest, built on the
-#                        Finalize runner image)
+#   --target container
 #
-# Whatever the target, `chromium` on PATH opens the browser, so the computer
-# tool's exec op and the smoke tests can say `chromium <url>` on either backend.
+# `chromium` on PATH opens the browser, so the computer tool's exec op and the
+# smoke tests can say `chromium <url>`.
 set -euo pipefail
 
 TARGET=""
@@ -20,8 +17,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 case "$TARGET" in
-  container|vm) ;;
-  *) echo "install-desktop: --target must be container or vm" >&2; exit 2 ;;
+  container) ;;
+  *) echo "install-desktop: --target must be container" >&2; exit 2 ;;
 esac
 
 export DEBIAN_FRONTEND=noninteractive
@@ -32,8 +29,8 @@ PACKAGES=(
 )
 
 # Ubuntu's `chromium` package is a snap shim, and snapd cannot run in a
-# container build or a guest without snapd. The VM guest already ships Google
-# Chrome from the runner image, so it only gets a `chromium` wrapper.
+# container build. An image that already ships Google Chrome only gets a
+# `chromium` wrapper.
 if command -v google-chrome >/dev/null 2>&1; then
   BROWSER=google-chrome
 else
@@ -52,11 +49,8 @@ rm -rf /var/lib/apt/lists/*
 
 # Chromium's own sandbox needs user namespaces, which Docker's default seccomp
 # profile refuses to an unprivileged container, so there the container is the
-# sandbox. A microVM has its own kernel and keeps Chromium's sandbox on.
-FLAGS="--disable-dev-shm-usage --no-first-run --no-default-browser-check --password-store=basic"
-if [[ "$TARGET" == "container" ]]; then
-  FLAGS="--no-sandbox ${FLAGS}"
-fi
+# sandbox.
+FLAGS="--no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check --password-store=basic"
 
 # Loopback DevTools endpoint: the host's computer-op approval gate reads the
 # visible tab's URL from /json/list so site policies apply on the desktop too

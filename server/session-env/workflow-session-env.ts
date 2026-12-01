@@ -1,20 +1,8 @@
 /**
- * Workflow (no-code) projects never get a per-session worktree and must not
- * boot Firecracker / container session envs. They run on the shared project
- * workspace (`project.cwd`) via the host adapter.
+ * Workflow (no-code) projects never get a per-session worktree. They run on
+ * the shared project workspace (`project.cwd`).
  */
-import type { Project, ProjectMode } from '../types.js';
-import { getProjectMode } from '../project-mode.js';
-import { worktreeSharingForKind, type SessionEnvKind } from './session-env.js';
-
-/** True when this turn should use an env-owned (guest) worktree for CLI spawn. */
-export function sessionTurnUsesEnvOwnedWorktree(
-  project: Project | null | undefined,
-  adapter: SessionEnvKind,
-): boolean {
-  if (getProjectMode(project) === 'workflow') return false;
-  return worktreeSharingForKind(adapter) === 'env-owned';
-}
+import type { ProjectMode } from '../types.js';
 
 /**
  * Resolve the host path the SessionEnvManager should root an env on.
@@ -35,13 +23,4 @@ export function resolveSessionWorktreePath(args: {
   if (args.worktreePath) return args.worktreePath;
   if (Number(args.useWorktree) === 1) return null;
   return args.projectCwd ?? null;
-}
-
-/** Adapter for a session: workflow projects force host (no VM). */
-export function resolveSessionEnvAdapterForProject(
-  project: Project | null | undefined,
-  selected: SessionEnvKind,
-): SessionEnvKind {
-  if (getProjectMode(project) === 'workflow') return 'host';
-  return selected;
 }

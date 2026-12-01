@@ -198,7 +198,7 @@ describe('/api/me/browser-profiles', () => {
   it("deletes the agent's desktop computer storage along with the profile", async () => {
     const p = seed(alice);
     const destroy = vi.fn(async () => undefined);
-    registerDesktopRuntime({ kind: 'firecracker', destroy } as never);
+    registerDesktopRuntime({ kind: 'container', destroy } as never);
     await request(makeApp(alice)).delete(`/api/me/browser-profiles/${p.id}`).expect(200);
     expect(destroy).toHaveBeenCalledWith(
       expect.objectContaining({ userId: alice, agentId: 'agent-a', projectId: 'proj-1' }),
@@ -206,29 +206,10 @@ describe('/api/me/browser-profiles', () => {
     expect(store.listBrowserProfilesForUser(alice)).toEqual([]);
   });
 
-  it('keeps the profile when a persisted desktop computer has no backend on this host', async () => {
-    const p = seed(alice);
-    const { createDesktopComputersStore } = await import('../desktop/desktop-computers-store.js');
-    createDesktopComputersStore().create({
-      userId: alice,
-      agentId: 'agent-a',
-      projectId: 'proj-1',
-      kind: 'firecracker',
-      vmId: 'ahdt-x',
-      slot: 3,
-      lastActiveAt: null,
-    });
-    const res = await request(makeApp(alice))
-      .delete(`/api/me/browser-profiles/${p.id}`)
-      .expect(500);
-    expect(res.body.error).toContain('backend is not available');
-    expect(store.getBrowserProfileForUser(alice, p.id)).not.toBeNull();
-  });
-
   it('keeps the profile when the desktop storage delete fails', async () => {
     const p = seed(alice);
     registerDesktopRuntime({
-      kind: 'firecracker',
+      kind: 'container',
       destroy: async () => {
         throw new Error('helper refused');
       },

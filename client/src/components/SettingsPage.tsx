@@ -1107,11 +1107,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
       ? project.sessionStartupCommandsAll.join('\n')
       : '',
   );
-  const [sessionStartupInput, setSessionStartupInput] = useState(() =>
-    Array.isArray(project.sessionStartupCommands) && project.sessionStartupCommands.length
-      ? project.sessionStartupCommands.join('\n')
-      : '',
-  );
   const [orchestrationFields, setOrchestrationFields] = useState(() =>
     orchestrationFieldsFromProject(project.orchestrationBudgets),
   );
@@ -1122,7 +1117,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
       JSON.stringify({
         commands: project.commands ?? null,
         sessionStartupCommandsAll: project.sessionStartupCommandsAll ?? [],
-        sessionStartupCommands: project.sessionStartupCommands ?? [],
         orchestrationBudgets: project.orchestrationBudgets ?? null,
       }),
     [project],
@@ -1140,11 +1134,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
         ? project.sessionStartupCommandsAll.join('\n')
         : '',
     );
-    setSessionStartupInput(
-      Array.isArray(project.sessionStartupCommands) && project.sessionStartupCommands.length
-        ? project.sessionStartupCommands.join('\n')
-        : '',
-    );
     setOrchestrationFields(orchestrationFieldsFromProject(project.orchestrationBudgets));
     // Re-sync only when the server snapshot for this project changes — not
     // on every parent re-render while the user is typing.
@@ -1154,10 +1143,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
   const save = async () => {
     try {
       const sessionStartupAllLines = sessionStartupAllInput
-        .split('\n')
-        .map((l: any) => l.trim())
-        .filter(Boolean);
-      const sessionStartupLines = sessionStartupInput
         .split('\n')
         .map((l: any) => l.trim())
         .filter(Boolean);
@@ -1172,7 +1157,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
           lint: commands.lint || null,
         },
         sessionStartupCommandsAll: sessionStartupAllLines,
-        sessionStartupCommands: sessionStartupLines,
       };
       let payload: any = basePayload;
       if (!hasObTyping) {
@@ -1236,22 +1220,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
           value={sessionStartupAllInput}
           onChange={(e: any) => setSessionStartupAllInput(e.target.value)}
           placeholder="npm ci"
-          rows={3}
-          className="w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-gray-600 font-mono"
-        />
-      </div>
-
-      <div className="pt-1">
-        <label className="text-xs text-gray-400 font-semibold">VM startup</label>
-        <p className="text-[11px] text-gray-500 mt-0.5 mb-1">
-          Commands that run only when a session boots a VM. One per line.
-        </p>
-        <textarea
-          value={sessionStartupInput}
-          onChange={(e: any) => setSessionStartupInput(e.target.value)}
-          placeholder={
-            '[ -d .venv ] || python3 -m venv .venv\n.venv/bin/pip install -r requirements.txt'
-          }
           rows={3}
           className="w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-gray-600 font-mono"
         />

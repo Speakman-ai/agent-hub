@@ -55,10 +55,6 @@ export const SessionComponent = registerComponent(
         description:
           'True when the session engine supports Claude Code checkpoint file rewind (`POST /api/sessions/{sessionId}/rewind`). Today only `claude-code`. Other engines return HTTP 400 with `code: checkpoint_rewind_unsupported_engine` from that endpoint.',
       }),
-      can_isolated_mode: z.boolean().openapi({
-        description:
-          'True when Firecracker is registered on this host so the session may enter `isolated` (VM) mode. False for workflow (no-code) projects when the owning project is known. Clients hide the VM option when this is false.',
-      }),
       can_autopilot_mainline: z.boolean().optional().openapi({
         description:
           'True when this server accepts an Autopilot start with `target: mainline` for this session. False until the default-branch landing path ships (unless the server opts in), and for workflow or unknown projects. Setup forms disable "Default branch + deploy" when false.',
@@ -73,7 +69,7 @@ export const SessionComponent = registerComponent(
       }),
       session_mode: SessionModeSchema.nullable().optional().openapi({
         description:
-          'Session mode picker dimension: `chat` (default), `isolated` (opt-in Firecracker VM; same ship surface as chat), `autopilot` (named-branch implement/push/preview-verify loop; never auto-merges), `design`, `scoping`, `skill-builder`, `consult`, or `orchestrate` (parent chat that starts other sessions and does not ship). NULL/absent on legacy rows → treated as `chat`. Set via `PATCH /api/sessions/{sessionId}` or `PUT .../mode`.',
+          'Session mode picker dimension: `chat` (default), `autopilot` (named-branch implement/push/preview-verify loop; never auto-merges), `design`, `scoping`, `skill-builder`, `consult`, or `orchestrate` (parent chat that starts other sessions and does not ship). NULL/absent on legacy rows → treated as `chat`. Set via `PATCH /api/sessions/{sessionId}` or `PUT .../mode`.',
       }),
       finalize_pushed_count: z.number().int().optional().openapi({
         description:

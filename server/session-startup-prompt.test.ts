@@ -115,7 +115,7 @@ describe('buildEnrichedPrompt — session startup setup', () => {
   });
 
   it('includes pending guidance when commands are configured but status is unset', () => {
-    projectState.sessionStartupCommands = ['python3 -m venv .venv'];
+    projectState.sessionStartupCommandsAll = ['python3 -m venv .venv'];
     const prompt = buildEnrichedPrompt(makeProject() as never, makeAgent() as never, {
       sessionId: 'sess-1',
       isFirstMessage: true,
@@ -124,38 +124,26 @@ describe('buildEnrichedPrompt — session startup setup', () => {
     expect(prompt).toContain('pending');
   });
 
-  it('omits the section on the host adapter even when commands are configured', () => {
+  it('omits the section when only a stale VM-only command list is configured', () => {
     projectState.sessionStartupCommands = ['python3 -m venv .venv'];
     const prompt = buildEnrichedPrompt(makeProject() as never, makeAgent() as never, {
       sessionId: 'sess-1',
       isFirstMessage: true,
-      sessionEnvAdapter: 'host',
     });
     expect(prompt).not.toContain('Session Startup Setup');
   });
 
-  it('includes the section on the host adapter when all-session commands are configured', () => {
+  it('includes the section when all-session commands are configured', () => {
     projectState.sessionStartupCommandsAll = ['npm ci'];
     const prompt = buildEnrichedPrompt(makeProject() as never, makeAgent() as never, {
       sessionId: 'sess-1',
       isFirstMessage: true,
-      sessionEnvAdapter: 'host',
-    });
-    expect(prompt).toContain('Session Startup Setup');
-  });
-
-  it('includes the section on an isolated adapter when commands are configured', () => {
-    projectState.sessionStartupCommands = ['python3 -m venv .venv'];
-    const prompt = buildEnrichedPrompt(makeProject() as never, makeAgent() as never, {
-      sessionId: 'sess-1',
-      isFirstMessage: true,
-      sessionEnvAdapter: 'firecracker',
     });
     expect(prompt).toContain('Session Startup Setup');
   });
 
   it('reflects a ready status from the registry', async () => {
-    projectState.sessionStartupCommands = ['echo ready'];
+    projectState.sessionStartupCommandsAll = ['echo ready'];
     const io: SessionWorktreeIo = {
       sharing: 'host-shared',
       hostPath: tmpBase,

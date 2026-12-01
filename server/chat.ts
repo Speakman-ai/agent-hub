@@ -24,11 +24,7 @@ import {
 } from './session-context-usage.js';
 import { trackChild } from './process-groups.js';
 import { endChildStdin } from './child-stdin.js';
-import {
-  wrapGuestChatProcess,
-  wrapHostChildProcess,
-  type ActiveChatProcess,
-} from './active-chat-process.js';
+import { wrapHostChildProcess, type ActiveChatProcess } from './active-chat-process.js';
 import {
   buildEphemeralBackgroundBashHaltNotice,
   buildEphemeralBackgroundBashNotice,
@@ -78,20 +74,9 @@ import type { ServerAgentPrefs } from './user-preferences-store.js';
 import { isDevServerConfigured } from './dev-server-config.js';
 import { createUploadStore } from './upload-store.js';
 import { ensureLocalUpload } from './chat-image-staging.js';
-import type { SessionEnv, SessionEnvKind } from './session-env/session-env.js';
-import { sessionTurnUsesEnvOwnedWorktree } from './session-env/workflow-session-env.js';
-import { resolveSessionEnvAdapterForSession } from './session-env/resolve-session-adapter.js';
+import type { SessionEnv } from './session-env/session-env.js';
 import type { SessionEnvEnsureOpts } from './session-env/session-env-manager.js';
 import { emitSessionWorkspaceProgress } from './session-env/session-env-progress.js';
-import {
-  adaptSpawnEnvForGuest,
-  buildGuestCliCommand,
-  finalizeGuestSpawnEnv,
-  hostCwdToWorktreeRelative,
-  prepareGuestCliTurn,
-  writeGuestSystemPromptFile,
-} from './session-env/guest-cli-spawn.js';
-import { FIRECRACKER_GUEST_WORKSPACE } from './session-env/firecracker/firecracker-vm-args.js';
 import {
   formatSessionStartupPromptSection,
   getSessionStartupStatus,
@@ -580,11 +565,6 @@ interface BuildEnrichedPromptOptions {
   omitWorkspaceMemory?: boolean;
   /** The user's text for this turn; long-term memory entries are ranked against it. */
   memoryQuery?: string;
-  /**
-   * Resolved SessionEnv adapter for this session. Host (non-isolated) sessions
-   * omit the Session Startup Setup prompt block — those hooks never run there.
-   */
-  sessionEnvAdapter?: SessionEnvKind;
   _getEnrichedAgent?: (id: string) => EnrichedAgent | null;
 }
 
@@ -686,9 +666,8 @@ export interface ChatHandlerDeps {
     hostedBarePath?: string | null,
   ) => Promise<string>;
   /**
-   * Ensure the session's SessionEnv is started. Required for env-owned
-   * backends (Firecracker) so chat CLI turns spawn inside the guest.
-   * Optional in tests that never exercise Firecracker.
+   * Ensure the session's SessionEnv is started, which runs project session
+   * startup hooks. Optional in tests.
    * Pass `{ waitForStartup: true }` so autonomous dispatch waits for
    * project session-startup hooks before spawning the CLI.
    */
@@ -1155,9 +1134,7 @@ The generic \`browser\` tool is off for this agent, but you can still verify **t
   // actually run them (all-session on host; all-session + VM-only elsewhere).
   if (options.sessionId && projectId) {
     const startupProject = findProject(projectId);
-    const startupCmds = startupProject
-      ? resolveSessionStartupCommands(startupProject, options.sessionEnvAdapter)
-      : [];
+    const startupCmds = startupProject ? resolveSessionStartupCommands(startupProject) : [];
     if (startupCmds.length > 0) {
       prompt += formatSessionStartupPromptSection(getSessionStartupStatus(options.sessionId), {
         commandsConfigured: true,
@@ -3654,13 +3631,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         epicSpecContext = null;
       }
 
-      // Resolve before buildEnrichedPrompt and before worktree/env ensure so
-      // the prompt gate and spawn path agree on host vs isolated.
-      const sessionEnvAdapter = resolveSessionEnvAdapterForSession({
-        project: project as Project,
-        session,
-      });
-
       // Scoping is planning-only unless the session is a spike: the build
       // lifecycle and "just build" sections would otherwise outweigh the
       // scoping preamble and the agent starts coding.
@@ -3699,7 +3669,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           omitWorkspaceMemory:
             isSetupWizardSession(session!) || isVotingScaffolderSession(session!),
           memoryQuery: content,
-          sessionEnvAdapter,
           _getEnrichedAgent: getEnrichedAgent,
         },
       );
@@ -4049,9 +4018,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         }
       }
       const assistantMsgId = uuidv4();
-      // Seq is shared by host-emitted progress (VM launch) and later CLI
-      // stream events. Hoisted so Firecracker boot can persist a
-      // `progress_step` before the parser exists.
+      // Seq is shared by host-emitted progress and later CLI stream events.
       let seq = 0;
 
       let engineSessionId: string | null = session!.engine_session_id || null;
@@ -4105,10 +4072,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       let effectiveCwd: string = project.cwd;
       let sessionEnv: SessionEnv | null = null;
-      // Workflow (no-code) projects share project.cwd and must never boot a
-      // Firecracker VM — env-owned CLI turns wait on a worktree that never comes.
-      // sessionEnvAdapter was resolved above (prompt + ensure share one value).
-      const envOwned = sessionTurnUsesEnvOwnedWorktree(project as Project, sessionEnvAdapter);
       const pinnedSpawnCwd =
         typeof msg._spawnCwd === 'string' && msg._spawnCwd.trim() !== ''
           ? msg._spawnCwd.trim()
@@ -4129,74 +4092,66 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         (session!.worktree_path || isNewEngineSession)
       ) {
         const priorWorktree = session!.worktree_path;
-        // After the first env-owned turn the host checkout is only a boot seed.
-        // Host-side fetch/rebase would mutate the stale seed while `/workspace`
-        // in the guest stays on the old history — skip maintenance and use the
-        // recorded path; guest worktreeIo owns the live tree.
-        if (envOwned && priorWorktree && !isNewEngineSession) {
-          effectiveCwd = priorWorktree;
-        } else {
-          const emitWorkspaceProgress = !priorWorktree;
-          const workspaceStartedAt = Date.now();
+        const emitWorkspaceProgress = !priorWorktree;
+        const workspaceStartedAt = Date.now();
+        if (emitWorkspaceProgress) {
+          emitSessionWorkspaceProgress({
+            stmts,
+            broadcast,
+            sessionId,
+            status: 'started',
+            startedAt: workspaceStartedAt,
+          });
+        }
+        try {
+          effectiveCwd = await ensureWorktree(
+            session!,
+            project.cwd,
+            agentId,
+            (project as ProjectWithCommands).commands?.install || null,
+            sessionPrBase,
+            (project as Project).repoUrl ?? null,
+            project.id,
+            pendingRetargetFrom
+              ? undefined
+              : (info) => {
+                  baseBranchAdvanced = info;
+                },
+            (project as Project).githubRepo ?? null,
+            hostedBarePathForProject(project as Project),
+          );
           if (emitWorkspaceProgress) {
             emitSessionWorkspaceProgress({
               stmts,
               broadcast,
               sessionId,
-              status: 'started',
+              status: 'completed',
               startedAt: workspaceStartedAt,
+              finishedAt: Date.now(),
             });
           }
-          try {
-            effectiveCwd = await ensureWorktree(
-              session!,
-              project.cwd,
-              agentId,
-              (project as ProjectWithCommands).commands?.install || null,
-              sessionPrBase,
-              (project as Project).repoUrl ?? null,
-              project.id,
-              pendingRetargetFrom
-                ? undefined
-                : (info) => {
-                    baseBranchAdvanced = info;
-                  },
-              (project as Project).githubRepo ?? null,
-              hostedBarePathForProject(project as Project),
-            );
-            if (emitWorkspaceProgress) {
-              emitSessionWorkspaceProgress({
-                stmts,
-                broadcast,
-                sessionId,
-                status: 'completed',
-                startedAt: workspaceStartedAt,
-                finishedAt: Date.now(),
-              });
-            }
-          } catch (err) {
-            if (emitWorkspaceProgress) {
-              emitSessionWorkspaceProgress({
-                stmts,
-                broadcast,
-                sessionId,
-                status: 'failed',
-                startedAt: workspaceStartedAt,
-                finishedAt: Date.now(),
-              });
-            }
-            throw err;
+        } catch (err) {
+          if (emitWorkspaceProgress) {
+            emitSessionWorkspaceProgress({
+              stmts,
+              broadcast,
+              sessionId,
+              status: 'failed',
+              startedAt: workspaceStartedAt,
+              finishedAt: Date.now(),
+            });
           }
-          session = stmts.getSession.get(sessionId) as SessionRow | undefined;
-          if (session) {
-            persistLegacyWikiHybridGateIfNeeded(session, sessionId);
-          }
+          throw err;
+        }
+        session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+        if (session) {
+          persistLegacyWikiHybridGateIfNeeded(session, sessionId);
+        }
 
-          if (!isNewEngineSession && priorWorktree && priorWorktree !== effectiveCwd) {
-            console.log(
-              `[chat] Cross-worktree resume: session ${sessionId} moved from ${priorWorktree} → ${effectiveCwd}`,
-            );
-          }
+        if (!isNewEngineSession && priorWorktree && priorWorktree !== effectiveCwd) {
+          console.log(
+            `[chat] Cross-worktree resume: session ${sessionId} moved from ${priorWorktree} → ${effectiveCwd}`,
+          );
         }
       } else if (!isNewEngineSession && !sessionUsesWorktree(session!) && session!.worktree_path) {
         console.log(
@@ -4204,82 +4159,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         );
       }
 
-      if (envOwned) {
-        if (!ensureSessionEnv) {
-          const errText =
-            'Firecracker session environments require ensureSessionEnv — ' +
-            'the Hub server failed to wire SessionEnvManager into chat.';
-          console.error(`[chat] ${errText}`);
-          saveErrorMessage(sessionId, assistantMsgId, engine, model, errText);
-          broadcast({
-            type: 'error',
-            messageId: assistantMsgId,
-            sessionId,
-            error: errText,
-          });
-          try {
-            stmts.deleteActiveTask.run(sessionId);
-          } catch {}
-          recomputeSessionState(stmts, sessionId, { agentId, broadcast });
-          drainQueue(sessionId);
-          return;
-        }
-        try {
-          stmts.insertActiveTask.run(
-            sessionId,
-            assistantMsgId,
-            agentId,
-            null,
-            content,
-            engine,
-            model,
-          );
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          console.error('Failed to insert active_tasks row:', message);
-        }
-        recomputeSessionState(stmts, sessionId, { agentId, broadcast });
-        // "Launching session VM" Progress is owned by SessionEnvManager so
-        // workspace/ensure, terminal, and preview share the same indicator.
-        // Flip the live tail now so SessionTail is not stuck on a blank
-        // "Waiting for first event…" while ensureSessionEnv runs (or returns
-        // an already-warm env from workspace ensure).
-        broadcast({
-          type: 'thinking',
-          messageId: assistantMsgId,
-          sessionId,
-          agentId: agent.id,
-          agentName: agent.name,
-          agentColor: agent.color ?? null,
-          engine,
-          model,
-        });
-        try {
-          sessionEnv = await ensureSessionEnv(sessionId, {
-            waitForStartup: msg._fromAutonomousDispatch === true,
-          });
-        } catch (err: unknown) {
-          const errText =
-            `Failed to start session environment for env-owned CLI turn: ` +
-            (err instanceof Error ? err.message : String(err));
-          console.error(`[chat] ${errText}`);
-          saveErrorMessage(sessionId, assistantMsgId, engine, model, errText);
-          broadcast({
-            type: 'error',
-            messageId: assistantMsgId,
-            sessionId,
-            error: errText,
-          });
-          try {
-            stmts.deleteActiveTask.run(sessionId);
-          } catch {}
-          recomputeSessionState(stmts, sessionId, { agentId, broadcast });
-          drainQueue(sessionId);
-          return;
-        }
-      } else if (
+      if (
         ensureSessionEnv &&
-        resolveSessionStartupCommands(project as ProjectWithCommands, sessionEnvAdapter).length > 0
+        resolveSessionStartupCommands(project as ProjectWithCommands).length > 0
       ) {
         // SessionEnvManager.ensure is what starts project startup commands.
         // Without it, the enriched prompt advertises a permanent "pending"
@@ -4588,30 +4470,16 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // store on demand (and throws on a genuine miss / fetch failure) so
           // attachments are no longer silently dropped on remote deployments.
           const uploadStore = createUploadStore(config, uploadsDir);
-          if (sessionEnv && envOwned) {
-            const imgDirRel = '.agent-hub-images';
-            await sessionEnv.worktreeIo.exec(`mkdir -p ${imgDirRel}`, { cwd: '.' });
-            for (const img of images as unknown as ImageRef[]) {
-              const srcPath = await ensureLocalUpload(uploadStore, uploadsDir, img.filename);
-              const destRel = `${imgDirRel}/${img.filename}`;
-              // Stream host → guest. readFileSync + writeFile would put a zip
-              // on the Hub heap and in one vsock JSON frame, which OOMs / throws
-              // past the 8 MB cap and restarts the process.
-              await sessionEnv.worktreeIo.uploadFile(destRel, srcPath);
-              imgPaths.push(`${FIRECRACKER_GUEST_WORKSPACE}/${destRel}`);
-            }
-          } else {
-            const imgCwd = isOrganizationWorkspace(project)
-              ? effectiveCwd
-              : session!.worktree_path || project.cwd;
-            const imgDir = path.join(imgCwd, '.agent-hub-images');
-            mkdirSync(imgDir, { recursive: true });
-            for (const img of images as unknown as ImageRef[]) {
-              const srcPath = await ensureLocalUpload(uploadStore, uploadsDir, img.filename);
-              const destPath = path.join(imgDir, img.filename);
-              copyFileSync(srcPath, destPath);
-              imgPaths.push(destPath);
-            }
+          const imgCwd = isOrganizationWorkspace(project)
+            ? effectiveCwd
+            : session!.worktree_path || project.cwd;
+          const imgDir = path.join(imgCwd, '.agent-hub-images');
+          mkdirSync(imgDir, { recursive: true });
+          for (const img of images as unknown as ImageRef[]) {
+            const srcPath = await ensureLocalUpload(uploadStore, uploadsDir, img.filename);
+            const destPath = path.join(imgDir, img.filename);
+            copyFileSync(srcPath, destPath);
+            imgPaths.push(destPath);
           }
           if (imgPaths.length > 0) {
             const n = imgPaths.length;
@@ -5066,18 +4934,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               agentHooks: agent.hooks,
               includeSystemHooks: isWorktree,
             });
-            // Env-owned: host writes land on the seed only — mirror settings into
-            // the live guest tree so Claude inside the VM sees the hooks.
-            if (sessionEnv && envOwned) {
-              const settingsHost = path.join(effectiveCwd, '.claude', 'settings.json');
-              if (existsSync(settingsHost)) {
-                await sessionEnv.worktreeIo.exec(`mkdir -p .claude`, { cwd: '.' });
-                await sessionEnv.worktreeIo.writeFile(
-                  '.claude/settings.json',
-                  readFileSync(settingsHost),
-                );
-              }
-            }
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
             console.warn(`[chat] Failed to write hooks config: ${message}`);
@@ -5295,32 +5151,29 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       const chainStartedAtMs = msg._chainStartedAtMs ?? Date.now();
 
-      // Pre-spawn cwd guard (host path). Env-owned turns use the guest
-      // worktree; the host seed is only checked when we still spawn on host.
-      if (!envOwned) {
-        const ensureCwd = ensureSpawnCwd(effectiveCwd);
-        if (ensureCwd.status === 'auto-created') {
-          console.warn(`[chat] auto-created missing cwd for session ${sessionId}: ${effectiveCwd}`);
-        } else if (ensureCwd.status === 'failed') {
-          const errText =
-            `Working directory does not exist and could not be created: ${effectiveCwd}. ` +
-            `Update the project's "cwd" in Settings or create the directory. ` +
-            `(${ensureCwd.reason})`;
-          console.error(`[chat] ${errText}`);
-          saveErrorMessage(sessionId, assistantMsgId, engine, model, errText);
-          broadcast({
-            type: 'error',
-            messageId: assistantMsgId,
-            sessionId,
-            error: errText,
-          });
-          try {
-            stmts.deleteActiveTask.run(sessionId);
-          } catch {}
-          recomputeSessionState(stmts, sessionId, { agentId, broadcast });
-          drainQueue(sessionId);
-          return;
-        }
+      // Pre-spawn cwd guard.
+      const ensureCwd = ensureSpawnCwd(effectiveCwd);
+      if (ensureCwd.status === 'auto-created') {
+        console.warn(`[chat] auto-created missing cwd for session ${sessionId}: ${effectiveCwd}`);
+      } else if (ensureCwd.status === 'failed') {
+        const errText =
+          `Working directory does not exist and could not be created: ${effectiveCwd}. ` +
+          `Update the project's "cwd" in Settings or create the directory. ` +
+          `(${ensureCwd.reason})`;
+        console.error(`[chat] ${errText}`);
+        saveErrorMessage(sessionId, assistantMsgId, engine, model, errText);
+        broadcast({
+          type: 'error',
+          messageId: assistantMsgId,
+          sessionId,
+          error: errText,
+        });
+        try {
+          stmts.deleteActiveTask.run(sessionId);
+        } catch {}
+        recomputeSessionState(stmts, sessionId, { agentId, broadcast });
+        drainQueue(sessionId);
+        return;
       }
 
       const cliTurnStartMs = Date.now();
@@ -5336,195 +5189,48 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       let cliIo: CliIo;
       let activeHandle: ActiveChatProcess;
       let spawnPid: number | null = null;
-      let codexDiffCwd = effectiveCwd;
-      let codexDiffOptions: CodexDiffOptions = {
+      const codexDiffOptions: CodexDiffOptions = {
         worktreeRoot: session!.worktree_path || effectiveCwd,
       };
 
-      if (envOwned && sessionEnv) {
-        let guestBin = bin;
-        let guestArgs = [...args];
-        let guestEnv: Record<string, string>;
-        let guestCwdRel = '.';
-        try {
-          const prepared = await prepareGuestCliTurn({
-            env: sessionEnv,
-            engine,
-            hostBin: bin,
-            hostHome: typeof spawnEnv.HOME === 'string' ? spawnEnv.HOME : undefined,
-          });
-          guestBin = prepared.guestBin;
-          const adapted = adaptSpawnEnvForGuest(spawnEnv, {
-            guestHome: prepared.guestHome,
-            guestSkillsRoot: prepared.guestSkillsRoot,
-          });
-          guestEnv = finalizeGuestSpawnEnv(adapted, prepared.skillScriptDirs, prepared.guestHome, {
-            spawnGuardsDir: prepared.spawnGuardsDir,
-          });
-          const hostWorktree = session!.worktree_path || effectiveCwd;
-          guestCwdRel = hostCwdToWorktreeRelative(effectiveCwd, hostWorktree);
-          if (engine === 'codex-cli') {
-            const mount = await sessionEnv.mountWorktree();
-            codexDiffCwd = path.posix.resolve(mount.envPath, guestCwdRel);
-            codexDiffOptions = {
-              worktreeIo: sessionEnv.worktreeIo,
-              worktreeRoot: mount.envPath,
-            };
-          }
-
-          if (engine === 'claude-code') {
-            const idx = guestArgs.indexOf('--system-prompt-file');
-            if (idx >= 0 && typeof guestArgs[idx + 1] === 'string') {
-              if (systemPromptFileCleanup) {
-                systemPromptFileCleanup();
-                systemPromptFileCleanup = null;
-              }
-              const guestPrompt = await writeGuestSystemPromptFile(
-                sessionEnv,
-                sessionId,
-                enrichedPrompt,
-              );
-              guestArgs[idx + 1] = guestPrompt.guestPath;
-              systemPromptFileCleanup = () => {
-                void guestPrompt.cleanup();
-              };
-            }
-          }
-
-          const command = buildGuestCliCommand(guestBin, guestArgs);
-          const guestProc = sessionEnv.spawn(command, {
-            cwd: guestCwdRel,
-            env: guestEnv,
-            name: `chat:${engine}`,
-          });
-          spawnPid = guestProc.pid;
-          activeHandle = wrapGuestChatProcess((signal) => guestProc.kill(signal));
-
-          let spawned = false;
-          const spawnWaiters: Array<() => void> = [];
-          const markSpawned = () => {
-            if (spawned) return;
-            spawned = true;
-            for (const w of spawnWaiters) w();
-            spawnWaiters.length = 0;
-          };
-
-          let errorSubs: Array<(err: Error) => void> = [];
-          let closeSubs: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
-          guestProc.onExit((result) => {
-            if (result.error) {
-              for (const cb of errorSubs) cb(result.error);
-            }
-            for (const cb of closeSubs) cb(result.code, result.signal);
-          });
-
-          cliIo = {
-            onSpawned: (cb) => {
-              if (spawned || guestProc.pid != null) {
-                spawned = true;
-                cb();
-                return;
-              }
-              spawnWaiters.push(cb);
-              // Poll pid briefly — createVmAgentProcess sets pid on started frame.
-              const t = setInterval(() => {
-                if (guestProc.pid != null) {
-                  clearInterval(t);
-                  markSpawned();
-                }
-              }, 20);
-              setTimeout(() => clearInterval(t), 30_000).unref?.();
-            },
-            onStdout: (cb) => {
-              guestProc.onStdout((chunk) => {
-                markSpawned();
-                cb(chunk);
-              });
-            },
-            onStderr: (cb) => {
-              guestProc.onStderr((chunk) => {
-                markSpawned();
-                cb(chunk);
-              });
-            },
-            onClose: (cb) => {
-              closeSubs.push(cb);
-            },
-            onError: (cb) => {
-              errorSubs.push(cb);
-            },
-          };
-
-          if (stdinPrompt !== null) {
-            try {
-              guestProc.writeStdin?.(stdinPrompt);
-              guestProc.endStdin?.();
-            } catch (err) {
-              console.error(
-                `[chat] failed to write stdin prompt for ${engine} (${sessionId}):`,
-                err instanceof Error ? err.message : err,
-              );
-            }
-          }
-        } catch (err: unknown) {
-          const errText =
-            `Failed to spawn ${engine} in session environment: ` +
-            (err instanceof Error ? err.message : String(err));
-          console.error(`[chat] ${errText}`);
-          saveErrorMessage(sessionId, assistantMsgId, engine, model, errText);
-          broadcast({
-            type: 'error',
-            messageId: assistantMsgId,
-            sessionId,
-            error: errText,
-          });
-          try {
-            stmts.deleteActiveTask.run(sessionId);
-          } catch {}
-          recomputeSessionState(stmts, sessionId, { agentId, broadcast });
-          drainQueue(sessionId);
-          return;
-        }
-      } else {
-        // Open stdin as a pipe only when the engine branch staged a
-        // `stdinPrompt` (codex-cli's `-` sentinel, or gemini-cli's Hub-rules
-        // prefix). Every other engine leaves stdin closed so an over-eager CLI
-        // never blocks on a read that will never come.
-        const childStdin: 'ignore' | 'pipe' = stdinPrompt !== null ? 'pipe' : 'ignore';
-        const proc = spawn(bin, args, {
-          cwd: effectiveCwd,
-          env: spawnEnv,
-          stdio: [childStdin, 'pipe', 'pipe'],
-          // Run as its own process-group leader so killProcessGroup(proc) reaches
-          // grandchildren (bash → npm → vitest workers) on cancel/shutdown.
-          detached: true,
-        });
-        if (stdinPrompt !== null) {
-          // EPIPE-safe: the child may die (quota error, cancel, timeout)
-          // before draining a multi-hundred-KB prompt. See child-stdin.ts.
-          endChildStdin(proc, stdinPrompt, `chat ${engine} session=${sessionId}`);
-        }
-        spawnPid = proc.pid ?? null;
-        activeHandle = wrapHostChildProcess(proc);
-        cliIo = {
-          onSpawned: (cb) => {
-            proc.once('spawn', cb);
-          },
-          onStdout: (cb) => {
-            proc.stdout?.on('data', (chunk: Buffer) => cb(chunk.toString()));
-          },
-          onStderr: (cb) => {
-            proc.stderr?.on('data', (chunk: Buffer) => cb(chunk.toString()));
-          },
-          onClose: (cb) => {
-            proc.on('close', (code, signal) => cb(code, signal));
-          },
-          onError: (cb) => {
-            proc.on('error', cb);
-          },
-        };
-        trackChild(proc);
+      // Open stdin as a pipe only when the engine branch staged a
+      // `stdinPrompt` (codex-cli's `-` sentinel, or gemini-cli's Hub-rules
+      // prefix). Every other engine leaves stdin closed so an over-eager CLI
+      // never blocks on a read that will never come.
+      const childStdin: 'ignore' | 'pipe' = stdinPrompt !== null ? 'pipe' : 'ignore';
+      const proc = spawn(bin, args, {
+        cwd: effectiveCwd,
+        env: spawnEnv,
+        stdio: [childStdin, 'pipe', 'pipe'],
+        // Run as its own process-group leader so killProcessGroup(proc) reaches
+        // grandchildren (bash → npm → vitest workers) on cancel/shutdown.
+        detached: true,
+      });
+      if (stdinPrompt !== null) {
+        // EPIPE-safe: the child may die (quota error, cancel, timeout)
+        // before draining a multi-hundred-KB prompt. See child-stdin.ts.
+        endChildStdin(proc, stdinPrompt, `chat ${engine} session=${sessionId}`);
       }
+      spawnPid = proc.pid ?? null;
+      activeHandle = wrapHostChildProcess(proc);
+      cliIo = {
+        onSpawned: (cb) => {
+          proc.once('spawn', cb);
+        },
+        onStdout: (cb) => {
+          proc.stdout?.on('data', (chunk: Buffer) => cb(chunk.toString()));
+        },
+        onStderr: (cb) => {
+          proc.stderr?.on('data', (chunk: Buffer) => cb(chunk.toString()));
+        },
+        onClose: (cb) => {
+          proc.on('close', (code, signal) => cb(code, signal));
+        },
+        onError: (cb) => {
+          proc.on('error', cb);
+        },
+      };
+      trackChild(proc);
 
       const S = stmts;
 
@@ -5916,7 +5622,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       let spawnErrored = false;
       const codexEventHandler =
         engine === 'codex-cli'
-          ? createCodexFileChangeEventHandler(codexDiffCwd, handleEvent, codexDiffOptions)
+          ? createCodexFileChangeEventHandler(effectiveCwd, handleEvent, codexDiffOptions)
           : null;
 
       function handleParsedEvents(events: StreamEvent[]): void {

@@ -1,5 +1,4 @@
 import {
-  Box,
   CloudUpload,
   FlaskConical,
   GitFork,
@@ -21,7 +20,6 @@ export const SESSION_CONTROL_ICON_MAP: Record<string, LucideIcon> = {
   design: Palette,
   scoping: Network,
   'skill-builder': Sparkles,
-  isolated: Box,
   autopilot: Rocket,
   'no-guardrails': Zap,
   manual: Hammer,

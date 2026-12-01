@@ -42,7 +42,6 @@ describe('PATCH /api/projects/:projectId — prEnv', () => {
         secretKeys: [],
         portMap: [{ internalPort: 5173, label: 'web', primary: true }],
         idleTTL: 600,
-        aptPackages: [],
       },
     });
   });

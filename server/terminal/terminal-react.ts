@@ -11,8 +11,7 @@
  * - **Lifecycle stays human-only.** There is no op that opens or kills a PTY.
  *   The shell boots lazily when a human attaches the Terminal tab; if no live
  *   shell exists for the session the agent gets a clear "no terminal" reading,
- *   never a spawned shell. (This also sidesteps the Sysbox constraint where a
- *   terminal-first standalone env would block a later dev-server start.)
+ *   never a spawned shell.
  * - **Turn-taking, idle-prompt only.** An injected command lands only when the
  *   write queue is idle (no human keystrokes mid-flight) AND the shell has been
  *   output-quiet for a quiet window (approximating "sitting at a prompt", since

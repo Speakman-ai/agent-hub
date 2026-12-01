@@ -2711,9 +2711,6 @@ components:
         checkpoint_rewind_supported:
           type: boolean
           description: "True when the session engine supports Claude Code checkpoint file rewind (`POST /api/sessions/{sessionId}/rewind`). Today only `claude-code`. Other engines return HTTP 400 with `code: checkpoint_rewind_unsupported_engine` from that endpoint."
-        can_isolated_mode:
-          type: boolean
-          description: True when Firecracker is registered on this host so the session may enter `isolated` (VM) mode. False for workflow (no-code) projects when the owning project is known. Clients hide the VM option when this is false.
         can_autopilot_mainline:
           type: boolean
           description: 'True when this server accepts an Autopilot start with `target: mainline` for this session. False until the default-branch landing path ships (unless the server opts in), and for workflow or unknown projects. Setup forms disable "Default branch + deploy" when false.'
@@ -2735,7 +2732,6 @@ components:
           nullable: true
           enum:
             - chat
-            - isolated
             - autopilot
             - design
             - scoping
@@ -2746,7 +2742,7 @@ components:
             - qa
             - no-guardrails
             - null
-          description: "Session mode picker dimension: `chat` (default), `isolated` (opt-in Firecracker VM; same ship surface as chat), `autopilot` (named-branch implement/push/preview-verify loop; never auto-merges), `design`, `scoping`, `skill-builder`, `consult`, or `orchestrate` (parent chat that starts other sessions and does not ship). NULL/absent on legacy rows → treated as `chat`. Set via `PATCH /api/sessions/{sessionId}` or `PUT .../mode`."
+          description: "Session mode picker dimension: `chat` (default), `autopilot` (named-branch implement/push/preview-verify loop; never auto-merges), `design`, `scoping`, `skill-builder`, `consult`, or `orchestrate` (parent chat that starts other sessions and does not ship). NULL/absent on legacy rows → treated as `chat`. Set via `PATCH /api/sessions/{sessionId}` or `PUT .../mode`."
         finalize_pushed_count:
           type: integer
           description: Number of Finalize runs for this session that reached status `pushed` (a PR was opened or updated). Autopilot sessions show this as a committed-PR counter instead of the Finalize button.
@@ -3048,7 +3044,6 @@ components:
         - name
         - engine
         - checkpoint_rewind_supported
-        - can_isolated_mode
         - model
         - use_worktree
         - ask_mode
@@ -5947,46 +5942,27 @@ components:
       properties:
         available:
           type: boolean
-          description: False when the configured backend cannot run on this host (fail closed).
+          description: "Whether desktops can run on this host. Always true: desktops run in containers."
         configured:
           type: string
           enum:
             - auto
             - container
-            - firecracker
           description: The `desktopRuntime` config value.
         kind:
           type: string
-          nullable: true
           enum:
             - container
-            - firecracker
-            - null
-          description: Active backend; null when unavailable.
+          description: Active backend.
         containerPlacement:
           type: string
-          nullable: true
           enum:
             - runner-fleet
             - hub-docker
-            - null
-          description: Where container desktops run; null for Firecracker or when unavailable.
+          description: Where container desktops run.
         reason:
           type: string
-          description: Why this backend was chosen, or why none was.
-        firecrackerRegistered:
-          type: boolean
-        desktopRootfs:
-          type: object
-          properties:
-            path:
-              type: string
-            present:
-              type: boolean
-          required:
-            - path
-            - present
-          description: The Firecracker desktop rootfs and whether it is staged.
+          description: Where desktops run on this host.
         screen:
           type: object
           properties:
@@ -6003,8 +5979,6 @@ components:
         - kind
         - containerPlacement
         - reason
-        - firecrackerRegistered
-        - desktopRootfs
         - screen
       description: Agent desktop runtime backend for this host.
     DevServerWizardErrorResponse:
@@ -6141,7 +6115,7 @@ components:
           type: object
           additionalProperties:
             nullable: true
-          description: The authored `prEnv.devServer` block (buildCommand, startCommand, stopCommand, env, secretKeys, portMap, healthPath, readyTimeoutMs, cwd, aptPackages). Validated by parseDevServerConfig; the first `prEnv.devServer.<path>` issue is returned as a 400.
+          description: The authored `prEnv.devServer` block (buildCommand, startCommand, stopCommand, env, secretKeys, portMap, healthPath, readyTimeoutMs, cwd). Validated by parseDevServerConfig; the first `prEnv.devServer.<path>` issue is returned as a 400.
         secrets:
           type: object
           properties:
@@ -29098,7 +29072,6 @@ paths:
                   type: string
                   enum:
                     - chat
-                    - isolated
                     - autopilot
                     - design
                     - scoping
@@ -29548,7 +29521,6 @@ paths:
                   type: string
                   enum:
                     - chat
-                    - isolated
                     - autopilot
                     - design
                     - scoping
@@ -30717,7 +30689,6 @@ paths:
                   type: string
                   enum:
                     - chat
-                    - isolated
                     - autopilot
                     - design
                     - scoping
@@ -63207,8 +63178,6 @@ paths:
                         - repo
                       description: GitHub repository selected during onboarding.
                     preCommitCommands:
-                      nullable: true
-                    sessionStartupCommands:
                       nullable: true
                     sessionStartupCommandsAll:
                       nullable: true

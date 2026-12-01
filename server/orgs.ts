@@ -13,7 +13,6 @@ import {
   migrateGoogleConnectionsColumns,
 } from './google-connections-schema.js';
 import { BROWSER_PROFILES_SCHEMA } from './browser-profiles-schema.js';
-import { DESKTOP_COMPUTERS_SCHEMA } from './desktop/desktop-computers-schema.js';
 import { DESKTOP_CONTAINERS_SCHEMA } from './desktop/desktop-containers-schema.js';
 import { APPROVALS_SCHEMA } from './approvals-schema.js';
 import {
@@ -240,16 +239,6 @@ export function initOrgsDb(): void {
   // Per-(user, agent, project) browser logins, encrypted at rest. See
   // browser-profiles-store.ts.
   orgsDb.exec(BROWSER_PROFILES_SCHEMA);
-  // Persistent desktop computers (VM id + network slot) per (user, agent,
-  // project). See desktop/desktop-computers-store.ts.
-  orgsDb.exec(DESKTOP_COMPUTERS_SCHEMA);
-  // `snapshot` on desktop_computers for installs predating Firecracker
-  // snapshot/resume. Nullable: an existing computer just cold boots next time.
-  try {
-    orgsDb.prepare('SELECT snapshot FROM desktop_computers LIMIT 1').get();
-  } catch {
-    orgsDb.exec('ALTER TABLE desktop_computers ADD COLUMN snapshot TEXT');
-  }
   // Persistent agent desktops, same scope. See desktop/desktop-containers-store.ts.
   orgsDb.exec(DESKTOP_CONTAINERS_SCHEMA);
   // Agent approval requests and remembered always-allow rules. See

@@ -31,9 +31,6 @@ RUN apt-get update \
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 
-# The desktop layer itself is shared with the Firecracker guest image
-# (session-env/firecracker/build/Dockerfile.guest-desktop) so both backends
-# carry the same tools.
 COPY server/desktop/image/install-desktop.sh /opt/agent-hub-desktop/install-desktop.sh
 RUN /opt/agent-hub-desktop/install-desktop.sh --target container
 

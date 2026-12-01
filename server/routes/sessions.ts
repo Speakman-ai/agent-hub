@@ -46,10 +46,6 @@ import {
   type SessionMode,
 } from '../session-mode.js';
 import {
-  isFirecrackerBackendRegistered,
-  resolveSessionEnvAdapterForSession,
-} from '../session-env/resolve-session-adapter.js';
-import {
   buildFollowUpSeedMessage,
   buildFollowUpSessionName,
   findLatestFinalizeSummary,
@@ -617,8 +613,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
    *
    * Must not dispose the session env, kill background shells, or clear Bash
    * notices — those belong to the session, not the preview. Disposing the env
-   * here is what made "Stop preview" feel like ending the session and wiping
-   * in-env changes (Firecracker/container disk reset to the host seed).
+   * here is what made "Stop preview" feel like ending the session.
    */
   async function stopPreviewOnlyForSession(sessionId: string): Promise<void> {
     const devServerRuntime = deps.getDevServerRuntime?.();
@@ -647,16 +642,10 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
   /**
    * Full session runtime teardown for archive/delete: preview, background
    * shells, ephemeral Bash notices, and the session environment itself.
-   *
-   * Soft archive keeps the Firecracker workspace disk (`forgetWorkspace:
-   * false`) so restore can reattach. Hard purge must pass
-   * `forgetWorkspace: true`. Dispose failures propagate — callers must not
-   * archive/delete until resource teardown is proven.
+   * Dispose failures propagate: callers must not archive/delete until
+   * resource teardown is proven.
    */
-  async function teardownSessionRuntime(
-    sessionId: string,
-    opts: { forgetWorkspace?: boolean } = {},
-  ): Promise<void> {
+  async function teardownSessionRuntime(sessionId: string): Promise<void> {
     // The session will never take another turn, so nothing will consume its
     // pending native-background-Bash notice. Drop it rather than leak the rows.
     clearEphemeralBackgroundBash(sessionId);
@@ -690,11 +679,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       );
     }
     if (deps.disposeSessionEnv) {
-      tasks.push(
-        deps.disposeSessionEnv(sessionId, {
-          forgetWorkspace: opts.forgetWorkspace === true,
-        }),
-      );
+      tasks.push(deps.disposeSessionEnv(sessionId));
     }
     await Promise.all(tasks);
   }
@@ -820,14 +805,6 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           message:
             "Skill Builder mode is only available on a dev agent — this session's agent " +
             'is a helper (docs / reviewer / skill-builder) and is not eligible.',
-        });
-      }
-      if (requestedMode === 'isolated' && !isFirecrackerBackendRegistered()) {
-        return res.status(400).json({
-          error: 'isolated_mode_requires_firecracker',
-          message:
-            'VM mode requires Firecracker on this host (nested virtualization + guest artifacts). ' +
-            'It is unavailable here — use a normal chat session or enable Firecracker.',
         });
       }
     }
@@ -1656,9 +1633,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
       closeBrowserBestEffort(session.id);
       // Same fail-closed contract as single-session archive: never hide the
-      // row while a Firecracker VMM / workload may still be running.
+      // row while a session workload may still be running.
       try {
-        await teardownSessionRuntime(session.id, { forgetWorkspace: false });
+        await teardownSessionRuntime(session.id);
       } catch (err: unknown) {
         failed++;
         console.error(
@@ -1707,7 +1684,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (computeSessionState(stmts, session.id) !== 'pushed') continue;
       closeBrowserBestEffort(session.id);
       try {
-        await teardownSessionRuntime(session.id, { forgetWorkspace: false });
+        await teardownSessionRuntime(session.id);
       } catch (err: unknown) {
         failed++;
         console.error(
@@ -1757,7 +1734,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (computeSessionState(stmts, session.id) !== 'merged') continue;
       closeBrowserBestEffort(session.id);
       try {
-        await teardownSessionRuntime(session.id, { forgetWorkspace: false });
+        await teardownSessionRuntime(session.id);
       } catch (err: unknown) {
         failed++;
         console.error(
@@ -1827,7 +1804,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     closeBrowserBestEffort(sessionId);
     try {
       // Soft archive: stop the env but keep the workspace disk for restore.
-      await teardownSessionRuntime(sessionId, { forgetWorkspace: false });
+      await teardownSessionRuntime(sessionId);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[sessions] refuse archive; runtime teardown failed (${sessionId}):`, message);
@@ -1932,14 +1909,6 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
             'is a helper (docs / reviewer / skill-builder) and is not eligible.',
         });
       }
-      if (nextMode === 'isolated' && !isFirecrackerBackendRegistered()) {
-        return res.status(400).json({
-          error: 'isolated_mode_requires_firecracker',
-          message:
-            'VM mode requires Firecracker on this host (nested virtualization + guest artifacts). ' +
-            'It is unavailable here — use a normal chat session or enable Firecracker.',
-        });
-      }
       const modeGuard = validateSessionModeForProject(sessionProject, nextMode);
       if (modeGuard) return res.status(400).json(modeGuard);
     }
@@ -2018,28 +1987,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         stmts.updateSessionMode.run(nextMode, sessionId);
       }
     });
-    if (nextMode !== undefined) {
-      if (!deps.transitionSessionEnv) {
-        return res.status(503).json({ error: 'session_env_transition_unavailable' });
-      }
-      await deps.transitionSessionEnv(sessionId, async (disposeCurrent) => {
-        const current = stmts.getSession.get(sessionId) as SessionRow;
-        const prevAdapter = resolveSessionEnvAdapterForSession({
-          project: sessionProject,
-          session: current,
-        });
-        const nextAdapter = resolveSessionEnvAdapterForSession({
-          project: sessionProject,
-          session: { ...current, session_mode: nextMode },
-        });
-        if (prevAdapter !== nextAdapter) {
-          await disposeCurrent();
-        }
-        persistPatch();
-      });
-    } else {
-      persistPatch();
-    }
+    persistPatch();
 
     const session = stmts.getSession.get(sessionId) as SessionRow;
     pushParkedRunAfterLevelRaise(sessionId, parsed.finalize_automation);
@@ -2797,14 +2745,6 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           'is a helper (docs / reviewer / skill-builder) and is not eligible.',
       });
     }
-    if (mode === 'isolated' && !isFirecrackerBackendRegistered()) {
-      return res.status(400).json({
-        error: 'isolated_mode_requires_firecracker',
-        message:
-          'VM mode requires Firecracker on this host (nested virtualization + guest artifacts). ' +
-          'It is unavailable here — use a normal chat session or enable Firecracker.',
-      });
-    }
     const modeGuard = validateSessionModeForProject(sessionProject, mode);
     if (modeGuard) return res.status(400).json(modeGuard);
     const enteringNonShippingMode = !isShippingCompatibleSessionMode(mode);
@@ -2817,24 +2757,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         stmts.updateSessionFinalizeAutomation.run('push', req.params.sessionId);
       }
     });
-    if (!deps.transitionSessionEnv) {
-      return res.status(503).json({ error: 'session_env_transition_unavailable' });
-    }
-    await deps.transitionSessionEnv(String(req.params.sessionId), async (disposeCurrent) => {
-      const current = stmts.getSession.get(req.params.sessionId) as SessionRow;
-      const prevAdapter = resolveSessionEnvAdapterForSession({
-        project: sessionProject,
-        session: current,
-      });
-      const nextAdapter = resolveSessionEnvAdapterForSession({
-        project: sessionProject,
-        session: { ...current, session_mode: mode },
-      });
-      if (prevAdapter !== nextAdapter) {
-        await disposeCurrent();
-      }
-      persistMode();
-    });
+    persistMode();
     const updated = stmts.getSession.get(req.params.sessionId) as SessionRow;
     const enriched = enrichSessionForClient(updated, stmts, sessionProject);
     deps.broadcast({ type: 'session-updated', session: enriched });
@@ -3448,10 +3371,10 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         let workspaceSetupSucceeded = false;
         try {
           const worktreePath = await deps.provisionSessionWorkspace(sessionId);
-          // Boot the session VM/container after the clone so the interactive
-          // open pays clone + boot up front. Idempotent — reuses a live env,
-          // boots one only when the in-memory environment is gone (Hub restart
-          // / idle reap) even though the worktree_path row persists.
+          // Start the session env after the clone so the interactive open pays
+          // clone + startup up front. Idempotent: reuses a live env, starts one
+          // only when the in-memory environment is gone (Hub restart / idle
+          // reap) even though the worktree_path row persists.
           if (deps.ensureSessionEnvironment) {
             await deps.ensureSessionEnvironment(sessionId);
           }

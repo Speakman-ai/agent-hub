@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sessionWorktreeIoFor, setSessionWorktreeIoResolver } from './session-worktree-io.js';
 import { HostWorktreeIo } from './session-env/worktree-io.js';
-import { worktreeSharingForKind } from './session-env/session-env.js';
 import { fakeEnvOwnedIo } from './test/fake-worktree-io.js';
 
 afterEach(() => {
@@ -42,20 +41,8 @@ describe('sessionWorktreeIoFor', () => {
   // degrade into a stale-but-plausible answer.
   it('propagates a resolver failure instead of falling back to the stale host tree', async () => {
     setSessionWorktreeIoResolver(async () => {
-      throw new Error('microVM failed to boot');
+      throw new Error('env failed to start');
     });
-    await expect(sessionWorktreeIoFor('sess-1', '/wt')).rejects.toThrow('microVM failed to boot');
-  });
-});
-
-describe('worktreeSharingForKind', () => {
-  it('reports host-shared for every backend that bind-mounts the worktree', () => {
-    expect(worktreeSharingForKind('host')).toBe('host-shared');
-    expect(worktreeSharingForKind('sysbox')).toBe('host-shared');
-    expect(worktreeSharingForKind('container')).toBe('host-shared');
-  });
-
-  it('reports env-owned for firecracker, which has no shared filesystem', () => {
-    expect(worktreeSharingForKind('firecracker')).toBe('env-owned');
+    await expect(sessionWorktreeIoFor('sess-1', '/wt')).rejects.toThrow('env failed to start');
   });
 });

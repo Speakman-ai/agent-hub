@@ -73,12 +73,6 @@ export const ORCHESTRATE_AUTOMATION_OPTION: Record<string, any> = {
   description:
     'One chat that starts other sessions. Those sessions stay off the sidebar and show on the rail — nothing ships from this chat',
 };
-export const VM_AUTOMATION_OPTION: Record<string, any> = {
-  value: 'isolated',
-  label: 'VM',
-  description:
-    'Run this session in an intentional Firecracker microVM — Build/Push/Merge still work like chat',
-};
 export const NO_GUARDRAILS_AUTOMATION_OPTION: Record<string, any> = {
   value: 'no-guardrails',
   label: 'No Guardrails',
@@ -108,7 +102,6 @@ export const SESSION_CONTROL_OPTIONS = [
   DESIGN_AUTOMATION_OPTION,
   SCOPING_AUTOMATION_OPTION,
   SKILL_BUILDER_AUTOMATION_OPTION,
-  VM_AUTOMATION_OPTION,
   AUTOPILOT_AUTOMATION_OPTION,
   NO_GUARDRAILS_AUTOMATION_OPTION,
   ...FINALIZE_AUTOMATION_OPTIONS,
@@ -143,15 +136,9 @@ export function sessionControlOptionsForAgent(agent: any) {
   if (isSkillBuilderEligibleAgent(agent)) return SESSION_CONTROL_OPTIONS;
   return SESSION_CONTROL_OPTIONS.filter((o: any) => o.value !== 'skill-builder');
 }
-export function sessionControlOptionsForProject(
-  project: any,
-  agent: any,
-  capabilities: { canUseVm?: boolean } = {},
-) {
+export function sessionControlOptionsForProject(project: any, agent: any) {
   const base = sessionControlOptionsForAgent(agent).filter(
-    (o: any) =>
-      (o.value !== 'isolated' || capabilities.canUseVm === true) &&
-      (o.value !== 'no-guardrails' || projectAllowsNoGuardrails(project)),
+    (o: any) => o.value !== 'no-guardrails' || projectAllowsNoGuardrails(project),
   );
   if (project?.mode === 'workflow') {
     return base.filter((o: any) => WORKFLOW_SESSION_CONTROL_VALUES.has(o.value));
@@ -179,7 +166,6 @@ export function sessionControlValue({ sessionMode, askMode, automation }: any = 
   if (sessionMode === 'orchestrate') return 'orchestrate';
   if (sessionMode === 'hub') return 'consult';
   if (sessionMode === 'qa') return 'consult';
-  if (sessionMode === 'isolated') return 'isolated';
   if (sessionMode === 'autopilot') return 'autopilot';
   if (sessionMode === 'no-guardrails') return 'no-guardrails';
   if (askMode) return 'consult';
@@ -200,9 +186,8 @@ export function sessionControlLabel(value: any) {
  * Key invariant: Design is mutually exclusive with all ship intent, so selecting
  * it CLEARS ask mode (no read-only underneath) AND resets finalize_automation to
  * 'manual' (no push/merge intent left lurking that resurfaces when leaving
- * Design). Leaving Design resets session_mode to 'chat' first. Leaving VM
- * (isolated) for ship levels keeps session_mode isolated. Returns [] for a
- * no-op.
+ * Design). Leaving Design resets session_mode to 'chat' first. Returns [] for
+ * a no-op.
  *
  * @param {{ sessionMode?: string, askMode?: unknown, automation?: string }} current
  * @param {string} target
@@ -224,13 +209,11 @@ export function planSessionControlChange(current: any, target: any, options: any
               ? 'orchestrate'
               : current?.sessionMode === 'hub'
                 ? 'hub'
-                : current?.sessionMode === 'isolated'
-                  ? 'isolated'
-                  : current?.sessionMode === 'autopilot'
-                    ? 'autopilot'
-                    : current?.sessionMode === 'no-guardrails'
-                      ? 'no-guardrails'
-                      : 'chat';
+                : current?.sessionMode === 'autopilot'
+                  ? 'autopilot'
+                  : current?.sessionMode === 'no-guardrails'
+                    ? 'no-guardrails'
+                    : 'chat';
   const askMode = !!current?.askMode;
   const automation = parseFinalizeAutomation(current?.automation);
   const currentValue = sessionControlValue({ sessionMode, askMode, automation });
@@ -268,12 +251,6 @@ export function planSessionControlChange(current: any, target: any, options: any
     if (askMode) steps.push({ type: 'ask', value: false });
     clearShipIntent();
     steps.push({ type: 'mode', value: 'orchestrate' });
-    return steps;
-  }
-  if (target === 'isolated') {
-    if (askMode) steps.push({ type: 'ask', value: false });
-    clearShipIntent();
-    steps.push({ type: 'mode', value: 'isolated' });
     return steps;
   }
   // The agent ships on its own here, so drop any Finalize auto-push/merge

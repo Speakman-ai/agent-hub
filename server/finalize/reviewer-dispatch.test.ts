@@ -2228,7 +2228,7 @@ describe('orderUnifiedDiffForReviewCorpus', () => {
 
   it('puts implementation ahead of tests and generated OpenAPI', () => {
     const yaml = patch('docs/api/openapi.yaml', '+generated\n');
-    const tests = patch('server/session-env/sysbox-session-env.test.ts', '+describe\n');
+    const tests = patch('server/session-env/host-session-env.test.ts', '+describe\n');
     const impl = patch(
       'server/session-autopilot.ts',
       '+export function startAutopilotConfig() {}\n',
@@ -2236,7 +2236,7 @@ describe('orderUnifiedDiffForReviewCorpus', () => {
     const ordered = orderUnifiedDiffForReviewCorpus(yaml + tests + impl);
 
     expect(ordered.indexOf('session-autopilot.ts')).toBeLessThan(
-      ordered.indexOf('sysbox-session-env.test.ts'),
+      ordered.indexOf('host-session-env.test.ts'),
     );
     expect(ordered.indexOf('session-autopilot.ts')).toBeLessThan(ordered.indexOf('openapi.yaml'));
   });

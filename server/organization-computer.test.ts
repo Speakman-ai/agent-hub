@@ -24,7 +24,6 @@ import {
   sessionDesktopComputerIdentity,
 } from './session-computer-access.js';
 import { runComputerReActStep } from './desktop/computer-react.js';
-import { desktopVmId } from './desktop/firecracker-desktop-runtime.js';
 import type { DesktopComputerKey, DesktopRuntime } from './desktop/desktop-runtime.js';
 import createSessionRoutes from './routes/sessions.js';
 import type { Agent, Project, RouteDeps } from './types.js';
@@ -136,7 +135,7 @@ describe('organization agent computer identity', () => {
       sessionDesktopComputerIdentity('person', assistant.id, workspace),
       sessionDesktopComputerIdentity('other', assistant.id, workspace),
       sessionDesktopComputerIdentity('person', `${workspace.id}agent_custom`, workspace),
-    ].map((r) => (r.ok ? desktopVmId(r.key) : null));
+    ].map((r) => (r.ok ? JSON.stringify(r.key) : null));
     expect(keys.every(Boolean)).toBe(true);
     expect(new Set(keys).size).toBe(3);
   });

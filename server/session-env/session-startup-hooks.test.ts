@@ -9,8 +9,6 @@ import {
   normalizeSessionStartupCommands,
   resolveSessionStartupCommands,
   runSessionStartupHooks,
-  SESSION_STARTUP_STATUS_GUEST_ABS,
-  SESSION_STARTUP_STATUS_REL,
   type SessionStartupStatus,
 } from './session-startup-hooks.js';
 import type { SessionEnv, SessionEnvExit, SessionEnvProcess } from './session-env.js';
@@ -127,11 +125,8 @@ function makeEnv(
     mountWorktree: async () => ({
       hostPath: '/wt',
       envPath: '/workspace',
-      sharing: 'host-shared' as const,
     }),
     liveProcessCount: () => 0,
-    hasDetachedWorkload: async () => false,
-    retainAfterFailedEnsure: () => false,
     onDispose: () => () => {},
     dispose: async () => {},
     spawn: (command: string, opts: { cwd?: string } = {}) => {
@@ -144,7 +139,6 @@ function makeEnv(
     },
     mapPortsOut: async () => [],
     unmapPorts: async () => {},
-    portRouting: { mode: 'host' as const },
   };
   return env as unknown as SessionEnv & {
     spawnCalls: Array<{ command: string; cwd?: string }>;
@@ -162,24 +156,12 @@ describe('normalizeSessionStartupCommands', () => {
 });
 
 describe('resolveSessionStartupCommands', () => {
-  const project = {
-    sessionStartupCommandsAll: ['npm ci'],
-    sessionStartupCommands: ['python3 -m venv .venv'],
-  };
-
-  it('runs only all-session commands on host', () => {
-    expect(resolveSessionStartupCommands(project, 'host')).toEqual(['npm ci']);
-  });
-
-  it('runs all-session then VM commands on isolated adapters', () => {
-    expect(resolveSessionStartupCommands(project, 'firecracker')).toEqual([
-      'npm ci',
-      'python3 -m venv .venv',
-    ]);
-    expect(resolveSessionStartupCommands(project, 'container')).toEqual([
-      'npm ci',
-      'python3 -m venv .venv',
-    ]);
+  it('runs only all-session commands; a stale VM-only list is ignored', () => {
+    const project = {
+      sessionStartupCommandsAll: ['npm ci'],
+      sessionStartupCommands: ['python3 -m venv .venv'],
+    };
+    expect(resolveSessionStartupCommands(project)).toEqual(['npm ci']);
   });
 });
 
@@ -218,9 +200,7 @@ describe('runSessionStartupHooks', () => {
     const expectedPath = path.join(homedir(), '.agent-hub-runtime', 'session-startup', 's1.json');
     expect(status.statusPath).toBe(expectedPath);
     expect(writes.some((w) => w.path === expectedPath)).toBe(true);
-    expect(
-      writes.every((w) => !w.path.includes('/workspace/') && w.path !== SESSION_STARTUP_STATUS_REL),
-    ).toBe(true);
+    expect(writes.every((w) => !w.path.includes('/workspace/'))).toBe(true);
     const last = JSON.parse(writes.at(-1)!.body) as SessionStartupStatus;
     expect(last.status).toBe('ready');
     expect(progress[0]).toBe('started');
@@ -303,7 +283,7 @@ describe('formatSessionStartupProgressDetail', () => {
       startedAt: 1,
       finishedAt: 2,
       bootId: 'x',
-      statusPath: SESSION_STARTUP_STATUS_GUEST_ABS,
+      statusPath: '/tmp/session-startup.json',
       commands: [{ cmd: 'secret-cmd', status: 'failed', exitCode: 7, detail: 'secret-out' }],
     };
     expect(formatSessionStartupProgressDetail(status)).toBe(
@@ -323,7 +303,7 @@ describe('formatSessionStartupPromptSection', () => {
     expect(text).toContain('Session Startup Setup');
     expect(text).toContain('pending');
     expect(text).toContain('not written yet');
-    expect(text).not.toContain(SESSION_STARTUP_STATUS_GUEST_ABS);
+    expect(text).toContain('.agent-hub-runtime/session-startup/');
   });
 
   it('includes ready guidance', () => {
@@ -332,7 +312,7 @@ describe('formatSessionStartupPromptSection', () => {
       startedAt: 1,
       finishedAt: 2,
       bootId: 'abcdef12-xxxx',
-      statusPath: SESSION_STARTUP_STATUS_REL,
+      statusPath: '/tmp/session-startup.json',
       commands: [{ cmd: 'echo hi', status: 'ok', exitCode: 0, detail: null }],
     });
     expect(text).toContain('completed');

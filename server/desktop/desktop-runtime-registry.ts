@@ -1,13 +1,5 @@
-/**
- * The DesktopRuntime backends this Hub has constructed. A backend registers
- * at boot only when its host prerequisites hold (Firecracker: the session
- * microVM backend is registered).
- */
+/** The DesktopRuntime backends this Hub has constructed. */
 import type { DesktopComputerKey, DesktopRuntime, DesktopRuntimeKind } from './desktop-runtime.js';
-import {
-  createDesktopComputersStore,
-  type DesktopComputersStore,
-} from './desktop-computers-store.js';
 import { beginDesktopDeletion } from './desktop-deletion-guard.js';
 import { beginDesktopAgentOp } from './desktop-agent-activity.js';
 
@@ -77,30 +69,10 @@ export function getDesktopRuntimeForLiveView(kind: DesktopRuntimeKind): DesktopR
   return runtimes.get(kind) ?? null;
 }
 
-/**
- * Delete the computer and its storage on every backend. A host can switch
- * backends over time, so the profile may own a computer on each.
- *
- * Persisted rows are checked as well as registered runtimes: a computer whose
- * backend is not registered right now (failed capability probe, host change)
- * still has a disk, so this fails rather than letting the caller delete the
- * profile and lose the only path that cleans it up.
- */
-export async function destroyDesktopComputers(
-  key: DesktopComputerKey,
-  store: DesktopComputersStore = createDesktopComputersStore(),
-): Promise<void> {
+/** Delete the computer and its storage on every registered backend. */
+export async function destroyDesktopComputers(key: DesktopComputerKey): Promise<void> {
   const failures: string[] = [];
-  const kinds = new Set<DesktopRuntimeKind>(runtimes.keys());
-  for (const record of store.listForKey(key)) kinds.add(record.kind);
-  for (const kind of kinds) {
-    const runtime = runtimes.get(kind);
-    if (!runtime) {
-      failures.push(
-        `${kind}: backend is not available on this host, so its disk cannot be deleted`,
-      );
-      continue;
-    }
+  for (const [kind, runtime] of runtimes) {
     try {
       await runtime.destroy(key);
     } catch (err) {
@@ -120,11 +92,10 @@ export async function destroyDesktopComputers(
 export async function deleteDesktopComputersWithProfile(
   key: DesktopComputerKey,
   deleteProfile: () => void,
-  store?: DesktopComputersStore,
 ): Promise<void> {
   const end = beginDesktopDeletion(key);
   try {
-    await destroyDesktopComputers(key, store);
+    await destroyDesktopComputers(key);
     deleteProfile();
   } finally {
     end();

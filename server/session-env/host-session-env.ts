@@ -1,8 +1,7 @@
 /**
  * Host adapter — SessionEnv backed by direct host processes.
  *
- * The local-dev/Mac path and the fast fallback on any OS with Node. No
- * container boundary: processes run as the Hub user, the worktree is used
+ * Processes run as the Hub user, the worktree is used
  * in place, and internal ports ARE host ports (bound loopback-only by the
  * dev server itself via the injected `PORT`).
  *
@@ -20,7 +19,6 @@ import {
   SessionEnvDisposedError,
   SessionEnvDisposeOpts,
   SessionEnvExit,
-  SessionEnvDialTarget,
   SessionEnvPortMapping,
   SessionEnvProcess,
   SessionEnvPty,
@@ -134,7 +132,6 @@ export class HostSessionEnv implements SessionEnv {
    * That is the same contract as publishing — the Hub dials a host port the
    * process is expected to bind — which keeps pool allocation in play here.
    */
-  readonly portRouting = 'published-ports' as const;
   readonly sessionId: string;
   readonly createdAtMs: number;
 
@@ -189,15 +186,6 @@ export class HostSessionEnv implements SessionEnv {
 
   liveProcessCount(): number {
     return this.liveProcesses.size + this.livePtys.size;
-  }
-
-  async hasDetachedWorkload(): Promise<boolean> {
-    // Host adapter has no hidden boundary — Hub-tracked handles are complete.
-    return false;
-  }
-
-  retainAfterFailedEnsure(): boolean {
-    return false;
   }
 
   onDispose(cb: () => void): () => void {
@@ -397,20 +385,6 @@ export class HostSessionEnv implements SessionEnv {
     return [...this.settledMappings.values()];
   }
 
-  /**
-   * Loopback, always: host processes bind directly on the host, so there is
-   * no boundary between the Hub and the port.
-   */
-  async resolveDialTarget(internalPort: number): Promise<SessionEnvDialTarget> {
-    this.#assertLive('resolveDialTarget');
-    const mapping = await this.mapPort(internalPort);
-    return {
-      host: '127.0.0.1',
-      port: mapping.hostPort,
-      url: `http://127.0.0.1:${mapping.hostPort}`,
-    };
-  }
-
   async mountWorktree(): Promise<SessionEnvWorktreeMount> {
     this.#assertLive('mountWorktree');
     if (!(await this.isDirectory(this.worktreePath))) {
@@ -422,11 +396,8 @@ export class HostSessionEnv implements SessionEnv {
     return {
       hostPath: this.worktreePath,
       envPath: this.worktreePath,
-      sharing: this.worktreeSharing,
     };
   }
-
-  readonly worktreeSharing = 'host-shared' as const;
 
   get worktreeIo(): SessionWorktreeIo {
     this.#worktreeIo ??= new HostWorktreeIo(this.worktreePath);

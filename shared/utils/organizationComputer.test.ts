@@ -47,10 +47,10 @@ describe('organizationComputerStatus', () => {
     const s = organizationComputerStatus({
       agent: assistant,
       sessionValue: null,
-      runtime: { available: false, reason: 'Firecracker is not registered.' },
+      runtime: { available: false, reason: 'Docker is not reachable.' },
     });
     expect(s.state).toBe('unavailable');
-    expect(s.detail).toContain('Firecracker is not registered.');
+    expect(s.detail).toContain('Docker is not reachable.');
     expect(s.detail).toMatch(/Chat still works/);
   });
 

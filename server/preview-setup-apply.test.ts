@@ -36,7 +36,6 @@ describe('buildPrEnvPatchFromWizardApply', () => {
           portMap: [{ internalPort: 3000, label: 'web', primary: true }],
           healthPath: '/healthz',
           idleTTL: 600,
-          aptPackages: [],
         },
       },
     });

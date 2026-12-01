@@ -64,3 +64,12 @@ describe('POST /api/agents/:agentId/sessions simpleChat', () => {
     expect(plain.body.simple_chat).toBe(0);
   });
 });
+
+describe('POST /api/agents/:agentId/sessions removed isolated mode', () => {
+  it('rejects session_mode isolated with a 400', async () => {
+    await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .send({ name: 'VM', session_mode: 'isolated' })
+      .expect(400);
+  });
+});

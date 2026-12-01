@@ -70,13 +70,6 @@ export const ORCHESTRATE_AUTOMATION_OPTION = {
     'One chat that starts other sessions. Those sessions stay off the sidebar and show on the rail — nothing ships from this chat',
 } as Record<string, any>;
 
-export const VM_AUTOMATION_OPTION = {
-  value: 'isolated',
-  label: 'VM',
-  description:
-    'Run this session in an intentional Firecracker microVM — Build/Push/Merge still work like chat',
-} as Record<string, any>;
-
 export const NO_GUARDRAILS_AUTOMATION_OPTION = {
   value: 'no-guardrails',
   label: 'No Guardrails',
@@ -113,7 +106,6 @@ export const SESSION_CONTROL_OPTIONS = [
   DESIGN_AUTOMATION_OPTION,
   SCOPING_AUTOMATION_OPTION,
   SKILL_BUILDER_AUTOMATION_OPTION,
-  VM_AUTOMATION_OPTION,
   AUTOPILOT_AUTOMATION_OPTION,
   NO_GUARDRAILS_AUTOMATION_OPTION,
   ...FINALIZE_AUTOMATION_OPTIONS,
@@ -145,12 +137,9 @@ export function sessionControlOptionsForAgent(agent: any): typeof SESSION_CONTRO
 export function sessionControlOptionsForProject(
   project: { mode?: string } | null | undefined,
   agent: any,
-  capabilities: { canUseVm?: boolean } = {},
 ): typeof SESSION_CONTROL_OPTIONS {
   const base = sessionControlOptionsForAgent(agent).filter(
-    (o: any) =>
-      (o.value !== 'isolated' || capabilities.canUseVm === true) &&
-      (o.value !== 'no-guardrails' || projectAllowsNoGuardrails(project)),
+    (o: any) => o.value !== 'no-guardrails' || projectAllowsNoGuardrails(project),
   );
   if (project?.mode === 'workflow') {
     return base.filter((o: any) => WORKFLOW_SESSION_CONTROL_VALUES.has(o.value));
@@ -176,7 +165,6 @@ export function sessionControlValue({ sessionMode, askMode, automation }: any = 
   if (sessionMode === 'orchestrate') return 'orchestrate';
   if (sessionMode === 'hub') return 'consult';
   if (sessionMode === 'qa') return 'consult';
-  if (sessionMode === 'isolated') return 'isolated';
   if (sessionMode === 'autopilot') return 'autopilot';
   if (sessionMode === 'no-guardrails') return 'no-guardrails';
   if (askMode) return 'consult';
@@ -203,13 +191,11 @@ export function planSessionControlChange(current: any, target: any, options: any
               ? 'orchestrate'
               : current?.sessionMode === 'hub'
                 ? 'hub'
-                : current?.sessionMode === 'isolated'
-                  ? 'isolated'
-                  : current?.sessionMode === 'autopilot'
-                    ? 'autopilot'
-                    : current?.sessionMode === 'no-guardrails'
-                      ? 'no-guardrails'
-                      : 'chat';
+                : current?.sessionMode === 'autopilot'
+                  ? 'autopilot'
+                  : current?.sessionMode === 'no-guardrails'
+                    ? 'no-guardrails'
+                    : 'chat';
   const askMode = !!current?.askMode;
   const automation = parseFinalizeAutomation(current?.automation);
   const currentValue = sessionControlValue({ sessionMode, askMode, automation });
@@ -259,13 +245,6 @@ export function planSessionControlChange(current: any, target: any, options: any
     return steps;
   }
 
-  if (target === 'isolated') {
-    clearLegacyAsk();
-    clearShipIntent();
-    steps.push({ type: 'mode', value: 'isolated' });
-    return steps;
-  }
-
   // The agent ships on its own here, so drop any Finalize auto-push/merge
   // intent rather than racing it.
   if (target === 'no-guardrails') {
@@ -282,8 +261,7 @@ export function planSessionControlChange(current: any, target: any, options: any
     return steps;
   }
 
-  // Ship levels: leaving design/consult/… returns to chat; leaving isolated
-  // keeps session_mode isolated (same ship surface as chat).
+  // Ship levels: leaving design/consult/… returns to chat.
   if (
     sessionMode === 'design' ||
     sessionMode === 'scoping' ||

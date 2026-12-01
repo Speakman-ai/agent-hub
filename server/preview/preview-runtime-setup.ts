@@ -28,7 +28,7 @@ import {
   type ResolveSharedSessionEnvFn,
 } from './dev-server-runtime.js';
 import type { Project } from '../types.js';
-import type { SysboxRunFn } from '../session-env/sysbox-session-env.js';
+import type { DockerRunFn } from './docker-run.js';
 
 export interface CreatePreviewRuntimesDeps {
   db: Database;
@@ -65,7 +65,7 @@ export interface CreatePreviewRuntimesDeps {
    * `docker` runner for Hub-owned compose stack reaping on group stop and
    * session archive/delete. Null on docker-less hosts and in tests.
    */
-  runDocker?: SysboxRunFn | null;
+  runDocker?: DockerRunFn | null;
 }
 
 export interface CreatePreviewRuntimesResult {

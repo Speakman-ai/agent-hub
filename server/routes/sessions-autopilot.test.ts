@@ -137,14 +137,6 @@ function makeApp(options: { session?: Partial<SessionRow>; projectMode?: string 
     getKanbanColumn: { get: vi.fn(() => undefined) },
     updateSessionState: { run: vi.fn() },
   };
-  const transitionSessionEnv = vi.fn(
-    async (
-      _sessionId: string,
-      applyTransition: (disposeCurrent: () => Promise<void>) => void | Promise<void>,
-    ) => {
-      await applyTransition(async () => undefined);
-    },
-  );
   const deps = {
     stmts,
     config: { publicUrl: null, dataDir: '/tmp' },
@@ -174,7 +166,6 @@ function makeApp(options: { session?: Partial<SessionRow>; projectMode?: string 
     })),
     broadcast: vi.fn(),
     handleChat: vi.fn(),
-    transitionSessionEnv,
     activeProcesses: new Map(),
     drainSessionQueue: vi.fn(),
     getSessionWorktreeIo: vi.fn(async () => ({}) as never),
@@ -206,6 +197,13 @@ describe('session Autopilot routes', () => {
     expect(res.body.session_mode).toBe('autopilot');
     expect(session.finalize_automation).toBe('push');
     expect(stmts.updateSessionFinalizeAutomation.run).toHaveBeenCalledWith('push', 'sess-1');
+  });
+
+  it('rejects the removed isolated (VM) mode on PUT /mode and PATCH', async () => {
+    const { app, stmts } = makeApp();
+    await request(app).put('/api/sessions/sess-1/mode').send({ mode: 'isolated' }).expect(400);
+    await request(app).patch('/api/sessions/sess-1').send({ session_mode: 'isolated' }).expect(400);
+    expect(stmts.updateSessionMode.run).not.toHaveBeenCalled();
   });
 
   it('PATCH refuses merge while Autopilot is active', async () => {

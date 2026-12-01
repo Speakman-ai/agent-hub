@@ -83,10 +83,10 @@ export function isSessionWorkspaceReady(session: any) {
  * Whether opening this session should POST /workspace/ensure.
  *
  * A persisted `worktree_path` only proves the git clone happened once. The
- * session VM/container is in-memory and can be gone after a Hub restart or
+ * session environment is in-memory and can be gone after a Hub restart or
  * idle reap while the path row survives, so we must NOT gate on
  * `isSessionWorkspaceReady` here — an already-cloned session with a dead
- * environment still needs an ensure to reboot the VM before the first chat.
+ * environment still needs an ensure to restart it before the first chat.
  * The ensure fires for every worktree-enabled session; the server route is
  * idempotent (reuses the clone and a live env, boots one only when missing).
  * Non-worktree / workflow sessions never need it.
@@ -101,7 +101,7 @@ export function shouldEnsureSessionWorkspaceOnOpen(session: any): boolean {
  *
  * Used to reset per-session open-time ensure state (the "settled" map) when
  * leaving a session, so the reopen models readiness per activation instead of
- * once per browser lifetime. Without this, a session whose VM was idle-reaped
+ * once per browser lifetime. Without this, a session whose environment was idle-reaped
  * while the user worked elsewhere would reopen already marked ready — the
  * composer would accept input against a dead environment and the first chat
  * would pay the boot delay. The companion "attempted" Set is cleared alongside

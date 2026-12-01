@@ -33,11 +33,11 @@ describe('chat.ts active_tasks cleanup on pre-spawn failures', () => {
   });
 
   it('clears active_tasks + drains when staging chat attachments fails', () => {
-    // Attachment staging (uploadFile into an env-owned guest, copyFileSync on
-    // host) runs AFTER the active_tasks row is inserted and the session is
-    // broadcast working. A disk-full / guest-write / unreadable-source failure
-    // must run the same cleanup, not leave the session stuck working.
-    const uploadIdx = src.indexOf('await sessionEnv.worktreeIo.uploadFile(destRel, srcPath)');
+    // Attachment staging (copyFileSync into the worktree) runs AFTER the
+    // active_tasks row is inserted and the session is broadcast working. A
+    // disk-full / unreadable-source failure must run the same cleanup, not
+    // leave the session stuck working.
+    const uploadIdx = src.indexOf('copyFileSync(srcPath, destPath)');
     expect(uploadIdx).toBeGreaterThan(-1);
     const markerIdx = src.indexOf('Failed to stage attachments for this turn:', uploadIdx);
     // The failure handler must sit after the upload call (i.e. it catches it).

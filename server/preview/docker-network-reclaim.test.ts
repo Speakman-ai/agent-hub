@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SysboxRunFn, SysboxRunResult } from '../session-env/sysbox-session-env.js';
+import type { DockerRunFn, DockerRunResult } from './docker-run.js';
 import {
   parseDockerCreatedAt,
   previewNetworkReclaimEnabled,
@@ -15,7 +15,7 @@ function fakeDocker(opts: {
   listFails?: boolean;
 }) {
   const calls: string[][] = [];
-  const run: SysboxRunFn = async (argv): Promise<SysboxRunResult> => {
+  const run: DockerRunFn = async (argv): Promise<DockerRunResult> => {
     calls.push(argv);
     if (argv[1] === 'network' && argv[2] === 'ls') {
       return opts.listFails

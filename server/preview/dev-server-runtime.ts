@@ -25,10 +25,8 @@
  *     dev-server companion columns.
  *
  * Isolation: all process + port work goes through the `SessionEnv`
- * abstraction. The default factory uses the host adapter (a private env
- * when the session has no shared boundary). Firecracker / sysbox sessions
- * must go through `resolveSharedEnv` so a leftover
- * `sessionEnvAdapter=firecracker` pin cannot boot a VM for every preview.
+ * abstraction. The default factory uses the host adapter; `resolveSharedEnv`
+ * lets a caller hand in a session-owned env instead.
  */
 
 import { randomUUID } from 'crypto';
@@ -46,7 +44,6 @@ import type {
   SessionEnvPortMapping,
   SessionEnvProcess,
 } from '../session-env/session-env.js';
-import type { SessionEnvPortRouting } from '../session-env/container-routing.js';
 import { isLoopbackHost } from '../loopback-host.js';
 import { createSessionEnv } from '../session-env/select-session-env.js';
 import {
@@ -63,11 +60,6 @@ import { isHostPortFree, type IsPortFreeFn } from './host-port-probe.js';
 import type { Clock, HealthFetchFn, PortRange } from './preview-runtime-primitives.js';
 import { parseDbTime, systemClock } from './preview-runtime-primitives.js';
 import { appendPreviewLogTailLine, DEFAULT_PREVIEW_LOG_TAIL_LINES } from './preview-log-tail.js';
-import {
-  installDevServerSystemDeps,
-  describeSystemDepsExit,
-  SYSTEM_DEPS_PROCESS_NAME,
-} from './dev-server-system-deps.js';
 import { runDevServerBuild, describeBuildExit, BUILD_PROCESS_NAME } from './dev-server-build.js';
 import {
   runDevServerStopCommand,
@@ -85,7 +77,7 @@ import {
   reapComposeStack,
   type ComposeStackReapResult,
 } from './compose-stack-reaper.js';
-import type { SysboxRunFn } from '../session-env/sysbox-session-env.js';
+import type { DockerRunFn } from './docker-run.js';
 import type { PreviewPortEntry } from './preview-runtime-lookup.js';
 
 // Types & contracts
@@ -170,7 +162,7 @@ export type DevServerNotifyStatusFn = (info: {
  * Factory seam for the per-start SessionEnv. The runtime hands its
  * DB-backed port allocator to the env so `mapPort` resolves through the
  * shared 4100–4999 pool. Tests inject an env built on fakes; production
- * defaults to the adapter selected by the boot-time capability probe.
+ * defaults to the host adapter.
  */
 export type CreateDevServerEnvFn = (opts: {
   sessionId: string;
@@ -181,12 +173,7 @@ export type CreateDevServerEnvFn = (opts: {
 /**
  * Resolve the environment the session already owns, if any.
  *
- * A containerized env *is* the session's isolation boundary, so the preview
- * must run in the same one as the terminal — otherwise "start the dev server,
- * then curl it from the terminal" fails, and the agent's tests run against a
- * different Postgres than the preview serves. Returning null means the
- * runtime creates its own env, which is correct for the host adapter where
- * there is no boundary to share in the first place.
+ * Returning null means the runtime creates its own env.
  */
 export type ResolveSharedSessionEnvFn = (sessionId: string) => Promise<SessionEnv | null>;
 
@@ -274,7 +261,7 @@ export interface DevServerRuntimeDeps {
    * `compose-stack-reaper.ts`). Null / omitted on docker-less hosts and in
    * tests: teardown then relies on the project's `stopCommand` alone.
    */
-  runDocker?: SysboxRunFn | null;
+  runDocker?: DockerRunFn | null;
   notifyLog?: DevServerNotifyLogFn;
   notifyStatus?: DevServerNotifyStatusFn;
   /**
@@ -420,8 +407,7 @@ export interface BuildDevServerSpawnEnvResult {
  * Merge the spawn env: configured non-secret vars, then the referenced
  * secrets, then the server-owned `PORT` (always wins — the config
  * validator already rejects user-supplied PORT). `envPort` is the port
- * the process must bind inside its env (host adapter: the allocated
- * host port; sysbox: the internal port).
+ * the process must bind inside its env (the allocated host port).
  *
  * `upstreamHost` is the address the Hub's proxy will actually connect over,
  * published as `AGENT_HUB_PREVIEW_HEALTH_HOST` so a dev server that gates on
@@ -549,7 +535,7 @@ export class DevServerRuntime {
   private readonly getProject: DevServerRuntimeDeps['getProject'];
   private readonly killFn: (pid: number, signal: NodeJS.Signals | 0) => void;
   private readonly isPortFree: IsPortFreeFn;
-  private readonly runDocker: SysboxRunFn | null;
+  private readonly runDocker: DockerRunFn | null;
   private readonly notifyLog: DevServerNotifyLogFn | null;
   private readonly notifyStatus: DevServerNotifyStatusFn | null;
 
@@ -567,7 +553,7 @@ export class DevServerRuntime {
     this.createEnv =
       deps.createEnv ??
       ((opts) =>
-        createSessionEnv('host', {
+        createSessionEnv({
           sessionId: opts.sessionId,
           worktreePath: opts.worktreePath,
           hostDeps: { allocateHostPort: opts.allocateHostPort },
@@ -671,10 +657,8 @@ export class DevServerRuntime {
   /**
    * Live isolation environment for a session managed by this process.
    *
-   * The terminal PTY must enter the same Sysbox container as the dev server;
-   * creating a second `SessionEnv` for the same session would collide on the
-   * container name and split the shell from the app's backing services. This
-   * deliberately exposes only the env (not the runtime's private process
+   * The terminal PTY shares the dev server's env rather than creating a
+   * second `SessionEnv` for the same session. This deliberately exposes only the env (not the runtime's private process
    * record) for that shared-session consumer. Rows recovered after a Hub
    * restart have no in-memory env and therefore return null.
    */
@@ -1422,9 +1406,8 @@ export class DevServerRuntime {
         env = this.createEnv({
           sessionId,
           worktreePath,
-          // Only ever called under published-ports routing, and only from
-          // `mapPortsOut` below — by which point `reserveRows` has filled the
-          // map. Container-IP routing publishes nothing and never calls this.
+          // Only called from `mapPortsOut` below, by which point
+          // `reserveRows` has filled the map.
           allocateHostPort: (internalPort) => {
             const hostPort = reservedByInternal.get(internalPort);
             if (hostPort === undefined) {
@@ -1435,16 +1418,15 @@ export class DevServerRuntime {
         });
       }
     } catch (err) {
-      // Adapter construction can fail (for example, a selected sysbox
-      // backend becoming unavailable after the boot probe). Do not
-      // strand the group row on that failure path.
+      // Adapter construction can fail. Do not strand the group row on that
+      // failure path.
       this.db.prepare(`DELETE FROM worktree_preview_groups WHERE id = ?`).run(groupId);
       throw err;
     }
 
     let reserved: ReservedEntry[];
     try {
-      reserved = await this.reserveRows(groupId, sessionId, entries, names, env.portRouting);
+      reserved = await this.reserveRows(groupId, sessionId, entries, names);
       for (const r of reserved) reservedByInternal.set(r.internalPort, r.hostPort);
     } catch (err) {
       // An env this call created has no other owner yet, so it must not
@@ -1545,53 +1527,9 @@ export class DevServerRuntime {
       );
     }
 
-    // Install OS-level packages (apt) before the app starts. Runs only on the
-    // sysbox backend (isolated rootless container); the host backend skips
-    // with a warning rather than mutating the shared host. Runs AFTER secret
-    // resolution so an install that needs registry/proxy credentials or
-    // `APT_*` from `prEnv.devServer` gets the same env the dev server does. A
-    // failed install fails the start — the app declared it needs these libs.
-    if (cfg.aptPackages.length > 0) {
-      try {
-        const depsResult = await installDevServerSystemDeps({
-          env,
-          aptPackages: cfg.aptPackages,
-          spawnEnv,
-          logger: this.logger,
-          onLine: (line, stream) => {
-            appendPreviewLogTailLine(record.tail, line, this.logTailLines);
-            if (this.notifyLog) {
-              try {
-                this.notifyLog({
-                  sessionId,
-                  groupId,
-                  processName: SYSTEM_DEPS_PROCESS_NAME,
-                  line,
-                  stream,
-                });
-              } catch (err) {
-                this.logger.warn(
-                  `[dev-server ${groupId}] notifyLog threw: ${(err as Error).message}`,
-                );
-              }
-            }
-          },
-        });
-        if (depsResult.ran && depsResult.exit && depsResult.exit.code !== 0) {
-          throw new Error(
-            `system dependency install failed: ${describeSystemDepsExit(depsResult.exit)}`,
-          );
-        }
-      } catch (err) {
-        await this.rollbackStart(groupId, record, project.id);
-        throw err;
-      }
-    }
-
     const processName = primaryEntry.name;
 
-    // Build step. Runs to completion BEFORE startCommand (after apt install, so
-    // a build can rely on native libs). Skipped on a "Restart Server" restart
+    // Build step. Runs to completion BEFORE startCommand. Skipped on a "Restart Server" restart
     // (opts.skipBuild): the build's on-disk output (node_modules, compiled
     // artifacts) survives on the worktree across the stop+start, so re-running
     // the command would only repeat work. A non-zero build exit fails the
@@ -1754,36 +1692,21 @@ export class DevServerRuntime {
   }
 
   /**
-   * Reserve one row per port entry, in the port space the env is reached in.
-   *
-   * Under **published-ports** routing the Hub dials a host port, so the
-   * primary draws from the shared pool (its number is injected as `PORT`) and
-   * extras take their configured port by identity. Both compete host-wide.
-   *
-   * Under **container-IP** routing nothing is published: the process binds its
-   * configured internal port inside the env's own network namespace and the
-   * Hub dials the env directly. A pooled host port would be worse than
-   * wasteful — it would be the wrong number to dial, which is precisely the
-   * bug this split fixes. Ports are namespaced per session, so there is no
-   * pool to draw from, no host-wide collision to lose, and no reason to probe
-   * the host for a squatter.
+   * Reserve one row per port entry. The Hub dials a host port, so the primary
+   * draws from the shared pool (its number is injected as `PORT`) and extras
+   * take their configured port by identity. Both compete host-wide.
    */
   private async reserveRows(
     groupId: string,
     sessionId: string,
     entries: DevServerPortMapEntry[],
     names: string[],
-    routing: SessionEnvPortRouting,
   ): Promise<ReservedEntry[]> {
     const reserved: ReservedEntry[] = [];
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       const primary = entry.primary === true;
-      if (routing === 'container-ip') {
-        reserved.push(
-          this.reserveEnvScopedRow(groupId, sessionId, names[i], entry.internalPort, primary),
-        );
-      } else if (primary) {
+      if (primary) {
         reserved.push(
           await this.reservePooledRow(groupId, sessionId, names[i], entry.internalPort),
         );
@@ -1841,34 +1764,6 @@ export class DevServerRuntime {
       );
       entry.hostPort = dialPort;
     }
-  }
-
-  /**
-   * Reservation for a port living inside the session env. The dialed port is
-   * the internal port, and `UNIQUE(group_id, name)` is the only uniqueness
-   * that applies — a conflict there means this group already reserved the
-   * name, which is a programming error rather than a port race.
-   */
-  private reserveEnvScopedRow(
-    groupId: string,
-    sessionId: string,
-    name: string,
-    internalPort: number,
-    primary: boolean,
-  ): ReservedEntry {
-    const inserted = this.tryInsertProcessRow(
-      groupId,
-      sessionId,
-      name,
-      internalPort,
-      internalPort,
-      primary,
-      'env',
-    );
-    if (!inserted) {
-      throw new Error(`Dev-server port entry "${name}" is already reserved for this preview group`);
-    }
-    return inserted;
   }
 
   /**
@@ -2043,7 +1938,7 @@ export class DevServerRuntime {
   }
 
   /**
-   * Probe URLs for a mapped port. Container-IP envs have one candidate.
+   * Probe URLs for a mapped port. A non-loopback dial host has one candidate.
    * Loopback mappings try the Hub's own loopback first (co-resident
    * `tsx` / `npm run dev`) and then `healthUrlBase` (a port published
    * onto the docker host, e.g. `docker compose up` as the start command).

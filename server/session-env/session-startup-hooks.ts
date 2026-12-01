@@ -3,9 +3,7 @@
  * `ensure()` does not wait for them by default (interactive chat / preview
  * can overlap). Autonomous dispatch passes `{ waitForStartup: true }`.
  *
- * Two project fields:
- *   - `sessionStartupCommandsAll` — every session, including host.
- *   - `sessionStartupCommands` — VM/container/sysbox only (not host).
+ * Configured per project as `sessionStartupCommandsAll`.
  *
  * Commands run via {@link SessionEnv.spawn} in the session worktree cwd.
  * Status is kept in-memory for the prompt and mirrored to a file **outside**
@@ -14,17 +12,10 @@
 import { randomUUID } from 'crypto';
 import { homedir } from 'os';
 import path from 'path';
-import type { SessionEnv, SessionEnvKind } from './session-env.js';
-import { GUEST_RUNTIME_ROOT } from './guest-cli-spawn.js';
+import type { SessionEnv } from './session-env.js';
 
 /** Progress-panel / progress_step label. */
 export const SESSION_STARTUP_STEP = 'Session setup';
-
-/** @deprecated Prefer {@link SESSION_STARTUP_STATUS_GUEST_ABS}; kept for tests. */
-export const SESSION_STARTUP_STATUS_REL = '.agent-hub-runtime/session-startup.json';
-
-/** Guest-absolute status file (outside `/workspace`). */
-export const SESSION_STARTUP_STATUS_GUEST_ABS = `${GUEST_RUNTIME_ROOT}/session-startup.json`;
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
@@ -82,24 +73,11 @@ export function normalizeSessionStartupCommands(value: unknown): string[] {
     .filter(Boolean);
 }
 
-/** VM-only commands (`sessionStartupCommands`). Prefer {@link resolveSessionStartupCommands}. */
-export function getProjectSessionStartupCommands(project: {
-  sessionStartupCommands?: unknown;
+/** Commands that run when a session env starts. */
+export function resolveSessionStartupCommands(project: {
+  sessionStartupCommandsAll?: unknown;
 }): string[] {
-  return normalizeSessionStartupCommands(project.sessionStartupCommands);
-}
-
-/**
- * Commands that actually run for this adapter: all-session first, then VM-only
- * extras when the session is not on the host adapter.
- */
-export function resolveSessionStartupCommands(
-  project: { sessionStartupCommands?: unknown; sessionStartupCommandsAll?: unknown },
-  kind: SessionEnvKind | undefined,
-): string[] {
-  const all = normalizeSessionStartupCommands(project.sessionStartupCommandsAll);
-  const vm = kind === 'host' ? [] : normalizeSessionStartupCommands(project.sessionStartupCommands);
-  return [...all, ...vm];
+  return normalizeSessionStartupCommands(project.sessionStartupCommandsAll);
 }
 
 function truncateDetail(stdout: string, stderr: string): string | null {
@@ -133,26 +111,18 @@ export function formatSessionStartupProgressDetail(
   return body ? `${header}\n${body}` : header;
 }
 
-function statusPathForEnv(env: SessionEnv, sessionId: string): string {
-  if (env.worktreeIo.sharing === 'env-owned') {
-    return SESSION_STARTUP_STATUS_GUEST_ABS;
-  }
+function statusPathForEnv(sessionId: string): string {
   return path.join(homedir(), '.agent-hub-runtime', 'session-startup', `${sessionId}.json`);
 }
 
 /**
  * Run one startup command in the session workspace via {@link SessionEnv.spawn}.
  *
- * Important: do **not** use `worktreeIo.exec` here. On host-shared container
- * envs that path runs on the Hub host at the seed worktree; chat/terminal/
- * preview use `spawn` inside the env (`/workspace`). Startup must match.
- *
  * Commands are wrapped in `bash -c` so project config can use bashisms
  * (`source`, `[[ ]]`, arrays). Adapters spawn via `/bin/sh -c` by default,
  * which rejects `source` with exit 127.
  */
 export function wrapSessionStartupCommandForBash(command: string): string {
-  // Single-quote the user command for bash -c. Same quoting GuestWorktreeIo uses.
   const quoted = `'${command.replaceAll("'", `'\\''`)}'`;
   return `bash -c ${quoted}`;
 }
@@ -251,8 +221,8 @@ async function persistStatusFile(env: SessionEnv, status: SessionStartupStatus):
   const target = status.statusPath;
   const body = `${JSON.stringify(status, null, 2)}\n`;
   try {
-    // Always write via absolute-path shell so host + guest stay out of the
-    // git worktree (HostWorktreeIo.writeFile is worktree-relative only).
+    // Write via absolute-path shell so the file stays out of the git
+    // worktree (HostWorktreeIo.writeFile is worktree-relative only).
     const b64 = Buffer.from(body, 'utf8').toString('base64');
     const dir = path.posix.dirname(target.split(path.sep).join('/'));
     const abs = target.split(path.sep).join('/');
@@ -281,7 +251,7 @@ export function formatSessionStartupPromptSection(
     if (!opts.commandsConfigured) return '';
     return `\n\n## Session Startup Setup
 Status: **pending** (startup hooks have not reported yet)
-Status file: not written yet — when hooks start, the path is outside the git worktree (guest: under \`${GUEST_RUNTIME_ROOT}\`; host: under \`$HOME/.agent-hub-runtime/session-startup/\`).
+Status file: not written yet — when hooks start, the path is outside the git worktree, under \`$HOME/.agent-hub-runtime/session-startup/\`.
 
 Do **not** assume project deps (venv, node_modules, etc.) are ready yet. Poll the status file or wait before running tests that need them.`;
   }
@@ -332,7 +302,7 @@ export async function runSessionStartupHooks(
   const now = args.now ?? Date.now;
   const bootId = randomUUID();
   const startedAt = now();
-  const statusPath = statusPathForEnv(args.env, args.sessionId);
+  const statusPath = statusPathForEnv(args.sessionId);
 
   if (args.commands.length === 0) {
     const skipped: SessionStartupStatus = {
@@ -509,7 +479,7 @@ export function startSessionStartupHooks(
         detail: err instanceof Error ? err.message : String(err),
       })),
       bootId: randomUUID(),
-      statusPath: statusPathForEnv(args.env, args.sessionId),
+      statusPath: statusPathForEnv(args.sessionId),
     };
     statusBySession.set(args.sessionId, failed);
     const detail = formatSessionStartupProgressDetail(failed);

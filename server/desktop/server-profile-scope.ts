@@ -4,7 +4,7 @@
  * Both are keyed by (user, agent, project). Project ids are only unique inside
  * one Server's registry, so a regular project's key carries a Server tag:
  * the stored project id becomes `__server_<tag>__<projectId>`. Every resource
- * name derived from the key (Firecracker VM id, container rows, profile rows)
+ * name derived from the key (container rows, profile rows)
  * is then distinct per Server. User project ids cannot contain `_`, so the
  * prefix cannot collide with a real project id.
  *

@@ -10,16 +10,8 @@ const composePath = path.join(
   'docker-compose.yml',
 );
 
-const guestDockerfilePath = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  'session-env',
-  'firecracker',
-  'build',
-  'Dockerfile.guest',
-);
-
-// The exact claude-code CLI version both images must pin. Bump here (and in both
-// Dockerfiles) together — the tests assert all three agree.
+// The exact claude-code CLI version the server image must pin. Bump here and in
+// the Dockerfile together.
 const EXPECTED_CLAUDE_CODE_PIN = '2.1.325';
 const EXPECTED_CODEX_PIN = '0.156.1';
 
@@ -231,42 +223,6 @@ describe('server/Dockerfile', () => {
         EXPECTED_CODEX_PIN,
       );
     }
-  });
-});
-
-describe('firecracker guest Dockerfile', () => {
-  it('pins claude-code to the exact same version as server/Dockerfile (lockstep)', () => {
-    // The guest image mirrors the server runtime CLIs. It's not enough that the
-    // guest merely pins *some* exact version — a drifted pin would give the two
-    // images different CLIs. Assert both files agree, and that they agree on the
-    // ticket's expected value, so a bump to only one file fails here.
-    const serverPins = claudeCodePins(readFileSync(dockerfilePath, 'utf8'));
-    const guestPins = claudeCodePins(readFileSync(guestDockerfilePath, 'utf8'));
-
-    expect(serverPins.length).toBeGreaterThan(0);
-    expect(guestPins.length).toBeGreaterThan(0);
-
-    // Every pin across both files is the same exact version.
-    const allPins = [...serverPins, ...guestPins];
-    for (const pin of allPins) {
-      expect(pin, 'claude-code install must pin an exact @x.y.z version').toMatch(
-        /^\d+\.\d+\.\d+$/,
-      );
-    }
-    const unique = [...new Set(allPins)];
-    expect(
-      unique,
-      'server and guest Dockerfiles must pin the identical claude-code version',
-    ).toEqual([EXPECTED_CLAUDE_CODE_PIN]);
-  });
-
-  it('pins Codex to the same version as server/Dockerfile', () => {
-    const serverPins = codexPins(readFileSync(dockerfilePath, 'utf8'));
-    const guestPins = codexPins(readFileSync(guestDockerfilePath, 'utf8'));
-
-    expect(serverPins.length).toBeGreaterThan(0);
-    expect(guestPins.length).toBeGreaterThan(0);
-    expect([...new Set([...serverPins, ...guestPins])]).toEqual([EXPECTED_CODEX_PIN]);
   });
 });
 

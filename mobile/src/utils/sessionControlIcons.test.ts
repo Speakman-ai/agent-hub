@@ -8,8 +8,8 @@ describe('sessionControlAppIcon', () => {
     expect(iconName).toBe('chatbubble-outline');
   });
 
-  it('maps VM (isolated) to cube-outline', () => {
-    expect(sessionControlAppIcon('isolated')).toBe('cube-outline');
+  it('falls back to the default icon for the retired VM (isolated) mode', () => {
+    expect(sessionControlAppIcon('isolated')).toBe('construct-outline');
   });
 
   it('maps Autopilot to rocket-outline', () => {

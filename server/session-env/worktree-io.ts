@@ -1,16 +1,9 @@
 /**
- * Worktree access for the Hub process itself.
- *
- * Every backend before Firecracker shared the worktree with the Hub through a
- * bind mount, so the Hub read it with plain `fs` and ran `git` against the
- * host path. A microVM cannot: Firecracker supports neither virtio-fs nor 9p,
- * so the worktree is seeded onto a block device and from then on the guest
- * holds the only current copy. Host reads see the seed.
- *
- * This is the seam that hides that difference. `host-shared` envs get an
- * implementation that is a thin wrapper over the same `fs` and `execFile`
- * calls as before; `env-owned` envs get one that forwards to the guest agent.
- * Callers work in worktree-relative paths and never learn which they hold.
+ * Worktree access for the Hub process itself: a thin wrapper over `fs` and
+ * `execFile` against the session worktree. Callers work in worktree-relative
+ * paths. `env-owned` remains in the type for callers (and test fakes) that
+ * stage a host checkout from a non-host tree; host sessions are always
+ * `host-shared`.
  */
 import { exec, execFile } from 'child_process';
 import { readFile, writeFile, readdir, stat, mkdir, copyFile } from 'fs/promises';
@@ -124,10 +117,8 @@ export interface SessionWorktreeIo {
   /**
    * Copy a host file into the worktree without buffering it whole.
    *
-   * Inverse of {@link downloadFile}. Chat attachments (zips, videos) live on
-   * the Hub host under `uploads/` and have to reach an env-owned guest; loading
-   * them with {@link writeFile} would put the entire body on the Hub heap and,
-   * on Firecracker, in a single vsock JSON frame.
+   * Inverse of {@link downloadFile}. Loading a large file with
+   * {@link writeFile} would put the entire body on the Hub heap.
    */
   uploadFile(relPath: string, srcHostPath: string): Promise<void>;
   listDir(relPath?: string): Promise<WorktreeDirEntry[]>;
@@ -155,7 +146,7 @@ export function resolveWorktreeRelative(root: string, relPath: string): string {
   return resolved;
 }
 
-/** Normalise a relative path for the guest, which is always POSIX. */
+/** Normalise a relative path to POSIX form. */
 export function toPosixRelative(relPath: string): string {
   if (path.isAbsolute(relPath)) {
     throw new Error(`Worktree path must be relative, got absolute: ${relPath}`);
@@ -178,10 +169,7 @@ function statKind(s: {
   return 'other';
 }
 
-/**
- * Worktree access for envs that share the tree with the Hub (host, sysbox,
- * container). Behaviour matches what callers did inline before this seam.
- */
+/** Worktree access for envs that share the tree with the Hub. */
 export class HostWorktreeIo implements SessionWorktreeIo {
   readonly sharing = 'host-shared' as const;
 

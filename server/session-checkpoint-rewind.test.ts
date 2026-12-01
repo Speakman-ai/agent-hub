@@ -5,7 +5,6 @@ import {
   broadcastSessionCreated,
   setSessionProjectResolver,
 } from './session-checkpoint-rewind.js';
-import { setFirecrackerBackendRegistered } from './session-env/firecracker/firecracker-backend-status.js';
 import type { SessionRow, Stmts } from './types.js';
 
 function minimalSession(overrides: Partial<SessionRow>): SessionRow {
@@ -70,60 +69,29 @@ describe('enrichSessionForClient', () => {
     ).toBe(true);
   });
 
-  it('offers isolated mode only when Firecracker is registered for a dev project', () => {
-    setFirecrackerBackendRegistered(false);
-    expect(
-      enrichSessionForClient(minimalSession({}), undefined, { id: 'p1', mode: 'dev' } as any)
-        .can_isolated_mode,
-    ).toBe(false);
-
-    setFirecrackerBackendRegistered(true);
-    try {
-      expect(
-        enrichSessionForClient(minimalSession({}), undefined, { id: 'p1', mode: 'dev' } as any)
-          .can_isolated_mode,
-      ).toBe(true);
-      expect(
-        enrichSessionForClient(minimalSession({}), undefined, {
-          id: 'p1',
-          mode: 'workflow',
-        } as any).can_isolated_mode,
-      ).toBe(false);
-    } finally {
-      setFirecrackerBackendRegistered(false);
-    }
-  });
-
-  it('fails closed on VM mode when the owning project is unknown (no project, no resolver)', () => {
-    setFirecrackerBackendRegistered(true);
-    try {
-      // Broadcasts / most routes omit `project`. Without an installed resolver
-      // the owning project is unknown, so VM mode must NOT be offered — a
-      // workflow session would otherwise expose the picker just because its
-      // `project` was omitted (the server-side mode guard rejects it anyway).
-      expect(enrichSessionForClient(minimalSession({})).can_isolated_mode).toBe(false);
-    } finally {
-      setFirecrackerBackendRegistered(false);
-    }
+  it('no longer reports an isolated (VM) mode capability', () => {
+    const wire = enrichSessionForClient(minimalSession({}), undefined, {
+      id: 'p1',
+      mode: 'dev',
+    } as any) as unknown as Record<string, unknown>;
+    expect('can_isolated_mode' in wire).toBe(false);
   });
 
   it('resolves the owning project via the installed resolver when project is omitted', () => {
-    setFirecrackerBackendRegistered(true);
     try {
-      // Dev project → picker stays after a project-less broadcast.
-      setSessionProjectResolver(() => ({ id: 'p1', mode: 'dev' }) as any);
-      expect(enrichSessionForClient(minimalSession({})).can_isolated_mode).toBe(true);
-
-      // Workflow project → picker never appears, even though `project` is omitted.
+      // Workflow project → Design is available without a worktree.
       setSessionProjectResolver(() => ({ id: 'p1', mode: 'workflow' }) as any);
-      expect(enrichSessionForClient(minimalSession({})).can_isolated_mode).toBe(false);
+      expect(enrichSessionForClient(minimalSession({ worktree_path: null })).can_design_mode).toBe(
+        true,
+      );
 
-      // Resolver miss (agent deleted) → fail closed.
+      // Resolver miss (agent deleted) → fall back to the worktree-only signal.
       setSessionProjectResolver(() => null);
-      expect(enrichSessionForClient(minimalSession({})).can_isolated_mode).toBe(false);
+      expect(enrichSessionForClient(minimalSession({ worktree_path: null })).can_design_mode).toBe(
+        false,
+      );
     } finally {
       setSessionProjectResolver(null);
-      setFirecrackerBackendRegistered(false);
     }
   });
 

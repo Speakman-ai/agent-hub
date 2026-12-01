@@ -116,7 +116,7 @@ describe('sessionDerivedState', () => {
     it('returns true for an already-cloned worktree whose live env may be gone (regression)', () => {
       // A persisted worktree_path used to short-circuit the open-time ensure
       // (via isSessionWorkspaceReady), so reopening a session after a Hub
-      // restart / idle reap skipped the VM reboot and the first chat paid the
+      // restart / idle reap skipped the environment restart and the first chat paid the
       // boot delay. The ensure must still fire for an already-cloned session.
       expect(isSessionWorkspaceReady({ id: 'x', use_worktree: 1, worktree_path: '/wt/abc' })).toBe(
         true,
@@ -209,7 +209,7 @@ describe('sessionDerivedState', () => {
     });
   });
 
-  describe('per-activation reset on leave (regression: idle-reaped VM on reopen)', () => {
+  describe('per-activation reset on leave (regression: idle-reaped environment on reopen)', () => {
     it('re-ensures and re-gates the composer when a session is reopened after leaving', () => {
       const session = { id: 's1', use_worktree: 1, worktree_path: '/wt/s1' };
 
@@ -228,7 +228,7 @@ describe('sessionDerivedState', () => {
       attempted.delete('s1');
       settled = withoutSessionKey(settled, 's1');
 
-      // Reopen s1 (its VM may have been idle-reaped meanwhile): the ensure must
+      // Reopen s1 (its environment may have been idle-reaped meanwhile): the ensure must
       // re-fire and the composer must be gated until the fresh ensure settles.
       expect(attempted.has('s1')).toBe(false);
       expect(shouldEnsureSessionWorkspaceOnOpen(session)).toBe(true);
@@ -296,7 +296,7 @@ describe('sessionDerivedState', () => {
 
     it('keeps the composer gated on a failed ensure and re-enables it after a successful retry', () => {
       // A failed workspace/environment ensure must NOT be recorded as settled
-      // (which would enable the composer against a VM that is not ready). It is
+      // (which would enable the composer against an environment that is not ready). It is
       // tracked as an error instead, and a retry path re-issues the ensure.
       const attempted = new Set<string>();
       const inFlight = new Set<string>();
@@ -351,7 +351,7 @@ describe('sessionDerivedState', () => {
       );
     });
 
-    it('re-ensures and re-gates after a WebSocket disconnect (Hub restart drops the VM)', () => {
+    it('re-ensures and re-gates after a WebSocket disconnect (Hub restart drops the environment)', () => {
       const attempted = new Set<string>();
       const inFlight = new Set<string>();
       let settled: Record<string, any> = {};
@@ -705,7 +705,6 @@ describe('hidesSessionShipControls', () => {
 
   it('keeps them for build sessions', () => {
     expect(hidesSessionShipControls({ session_mode: 'chat' })).toBe(false);
-    expect(hidesSessionShipControls({ session_mode: 'isolated' })).toBe(false);
     expect(hidesSessionShipControls(null)).toBe(false);
   });
 });

@@ -204,21 +204,6 @@ describe('ProgressPanel render', () => {
     expect(screen.getByTestId('progress-step-detail').textContent).toContain('boom');
   });
 
-  it('renders Launching session VM while started with no chat stream required', () => {
-    const steps = [
-      {
-        step: 'Launching session VM',
-        status: 'started',
-        startedAt: Date.now() - 1000,
-      },
-    ];
-    render(<ProgressPanel steps={steps} sessionRunning={false} />);
-    // Empty chat still shows Progress when session-progress WS events arrive.
-    expect(screen.getByTestId('progress-panel')).toBeInTheDocument();
-    expect(screen.getByText('Launching session VM')).toBeInTheDocument();
-    expect(screen.getByLabelText('in progress')).toBeInTheDocument();
-  });
-
   it('renders Preparing session workspace while the git clone is in flight', () => {
     const steps = [
       {

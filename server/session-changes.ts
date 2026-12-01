@@ -8,10 +8,7 @@
  * uncommitted edits (the total session delta) — newly created files that
  * git doesn't track yet are surfaced separately as `added`.
  *
- * Every command runs through the session's {@link SessionWorktreeIo}, not a
- * host path: under a microVM env the worktree lives on the guest's disk and
- * the host directory is a boot-time seed, so host-side git would report the
- * session as empty. The {@link GitExec} seam stays injectable so tests never
+ * Every command runs through the session's {@link SessionWorktreeIo}. The {@link GitExec} seam stays injectable so tests never
  * spawn a real `git` (they pass canned output). It tolerates `git diff
  * --no-index`'s exit code 1 (which simply means "differences found"), unlike
  * the throw-on-nonzero wrappers in worktree.ts / auto-git.ts.

@@ -24,7 +24,7 @@
  * Set `AGENT_HUB_PREVIEW_NETWORK_RECLAIM=0` to turn it off.
  */
 
-import type { SysboxRunFn } from '../session-env/sysbox-session-env.js';
+import type { DockerRunFn } from './docker-run.js';
 
 /** Networks younger than this are never reclaimed. */
 export const DEFAULT_NETWORK_RECLAIM_MIN_AGE_MS = 60 * 60 * 1000;
@@ -32,7 +32,7 @@ export const DEFAULT_NETWORK_RECLAIM_MIN_AGE_MS = 60 * 60 * 1000;
 const PREDEFINED_NETWORKS = new Set(['bridge', 'host', 'none']);
 
 export interface ReclaimIdleDockerNetworksOpts {
-  run: SysboxRunFn;
+  run: DockerRunFn;
   minAgeMs?: number;
   now?: () => number;
   log?: (msg: string) => void;

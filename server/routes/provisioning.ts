@@ -232,7 +232,6 @@ export function subscribePreviewDetection(deps: PreviewDetectionDeps): () => voi
         idleTTL: detected.idleTTL,
         env: {},
         secretKeys: [],
-        aptPackages: [],
       },
     };
 

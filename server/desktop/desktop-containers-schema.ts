@@ -1,8 +1,6 @@
 /**
  * DDL for container-backend desktops (orgs.db). Kept apart from the store so
  * `orgs.ts` can apply it without importing the store, which imports `orgs.ts`.
- * The Firecracker backend keeps its VM records separately; this table only
- * describes containers.
  *
  * One row per (user, agent, project), the same scope as a browser profile.
  * The row outlives every stop: it is what ties a resumed computer back to its

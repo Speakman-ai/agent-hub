@@ -118,40 +118,13 @@ import config, { refreshShellPath } from './config.js';
 import { resolveUploadsDir } from './uploads-dir.js';
 import { migrateLegacyUploads } from './uploads-migration.js';
 import { createObjectUploadFallback, createUploadStore } from './upload-store.js';
-import {
-  beginSessionEnvSelection,
-  initSessionEnvSelection,
-  logSessionEnvSelection,
-  whenSessionEnvSelectionReady,
-} from './session-env/sysbox-capability.js';
-import { reconcileSysboxSessionEnvs } from './session-env/sysbox-reconcile.js';
-import { runDockerCommand } from './session-env/sysbox-session-env.js';
+import { runDockerCommand } from './preview/docker-run.js';
 import {
   makeSessionLivenessCheck,
   sweepOrphanedComposeStacks,
 } from './preview/compose-stack-reaper.js';
-import { runSessionEnvBootSweep } from './session-env/session-env-boot-sweep.js';
-import { probeFirecrackerCapability } from './session-env/firecracker/firecracker-capability.js';
-import { reconcileFirecrackerHost } from './session-env/firecracker/firecracker-slots.js';
-import {
-  createFirecrackerHostIo,
-  stopStaleFirecrackerVmms,
-  createHelperCapabilityDeps,
-  resolveFirecrackerExecConfig,
-} from './session-env/firecracker/firecracker-privileged-exec.js';
-import {
-  firecrackerExecDefaults,
-  firecrackerHostPaths,
-  forgetPersistedFirecrackerDisks,
-  registerFirecrackerBackend,
-  unregisterFirecrackerBackend,
-} from './session-env/firecracker/register-firecracker-backend.js';
 import { SessionEnvManager, type SessionEnvEnsureOpts } from './session-env/session-env-manager.js';
-import { worktreeSharingForKind } from './session-env/session-env.js';
-import {
-  allocateEphemeralHostPort,
-  releaseEphemeralHostPort,
-} from './session-env/ephemeral-host-port.js';
+import { allocateEphemeralHostPort } from './session-env/ephemeral-host-port.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from './session-env/worktree-io.js';
 import { setSessionWorktreeIoResolver } from './session-worktree-io.js';
 import {
@@ -161,14 +134,9 @@ import {
 import { resolveSessionStartupCommands } from './session-env/session-startup-hooks.js';
 import {
   emitSessionStartupProgress,
-  emitSessionEnvLaunchProgress,
   emitSessionWorkspaceProgress,
 } from './session-env/session-env-progress.js';
 import { SESSION_WORKSPACE_PREP_DETAIL } from '../shared/utils/sessionEnvLaunch.js';
-import {
-  describeSessionEnvPortRouting,
-  resolveSessionEnvPortRouting,
-} from './session-env/container-routing.js';
 import { ensureReviewerGhConfigDir } from './spawn-github-credentials.js';
 import { authMiddleware } from './auth.js';
 import { initOrgsDb, orgDataDir, getActiveOrgId } from './orgs.js';
@@ -176,10 +144,6 @@ import { getUserById, migrateAuthRecordIfNeeded } from './users-store.js';
 import { maybeAutoProvisionOwner } from './auth-bootstrap.js';
 import { getProjectMode, sessionUsesWorktree } from './project-mode.js';
 import { resolveSessionWorktreePath } from './session-env/workflow-session-env.js';
-import {
-  isFirecrackerBackendRegistered,
-  resolveSessionEnvAdapterForSession,
-} from './session-env/resolve-session-adapter.js';
 import { isSessionRecovering } from './session-recovery.js';
 import { isSessionWorktreeLocked } from './session-worktree-lock.js';
 import {
@@ -375,8 +339,6 @@ import createSessionFolderRoutes from './routes/session-folders.js';
 import createMeBrowserProfilesRoutes from './routes/me-browser-profiles.js';
 import createApprovalsRoutes from './routes/approvals.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
-import { registerFirecrackerDesktopRuntime } from './desktop/register-firecracker-desktop-runtime.js';
-import { unregisterDesktopRuntime } from './desktop/desktop-runtime-registry.js';
 import {
   getLiveViewDesktopRuntime,
   registerContainerDesktopRuntimeOnBoot,
@@ -444,11 +406,6 @@ import { initWikiDocMergeHook } from './wiki-doc-session.js';
 import createChatHandler, { type ChatHandlerDeps, type WebSocketLike } from './chat.js';
 
 import { createPreviewRuntimes } from './preview/preview-runtime-setup.js';
-import {
-  DEFAULT_DEV_SERVER_PORT_ENTRY,
-  resolveDevServerPortEntries,
-} from './preview/dev-server-runtime.js';
-import { parseDevServerConfig } from './dev-server-config.js';
 import { buildBackgroundShellEnv } from './background-shells/background-shell-env.js';
 import { createBackgroundShellRuntime } from './background-shells/background-shell-runtime-setup.js';
 import {
@@ -1791,43 +1748,15 @@ const { devServerRuntime } = createPreviewRuntimes({
   db: getDb(),
   getProject: (id) => findProject(id) ?? null,
   runDocker: previewComposeRunDocker,
-  // Containerized sessions must run their preview in the boundary the
-  // session already owns; on the host adapter there is no boundary, so the
-  // runtime keeps its own env and its reserved-port allocator.
-  resolveSharedEnv: async (sessionId) => {
-    await whenSessionEnvSelectionReady();
-    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
-    const project = session ? findAgent(session.agent_id)?.project : null;
-    const adapter = resolveSessionEnvAdapterForSession({ project, session });
-    if (adapter === 'host') return null;
-    return sessionEnvManager.ensure(sessionId);
-  },
   onSessionActivity: (sessionId) => {
     sessionEnvManager.get(sessionId)?.touch();
   },
   devServerConfig: {
     urlBase: previewUrlBase,
     // Per-entry proxy URL: primary keeps the root mount, extra ports resolve to
-    // their `/p/<internalPort>` sub-mount. Env-scoped dial targets never use
-    // localhost — the Hub proxy reaches container / guest IPs instead.
-    portClientUrl: ({ sessionId, hostPort, internalPort, primary }) => {
-      const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
-      const project = session ? findAgent(session.agent_id)?.project : null;
-      const adapter = resolveSessionEnvAdapterForSession({ project, session });
-      const routing = resolveSessionEnvPortRouting();
-      const useProxy =
-        adapter === 'firecracker' ||
-        adapter === 'sysbox' ||
-        (adapter === 'container' && routing === 'container-ip');
-      return resolveDevServerPortClientUrl(
-        config.publicUrl,
-        sessionId,
-        hostPort,
-        internalPort,
-        primary,
-        { useProxy },
-      );
-    },
+    // their `/p/<internalPort>` sub-mount.
+    portClientUrl: ({ sessionId, hostPort, internalPort, primary }) =>
+      resolveDevServerPortClientUrl(config.publicUrl, sessionId, hostPort, internalPort, primary),
     ...(previewHealthHost
       ? { healthUrlBase: (port: number) => `http://${previewHealthHost}:${port}` }
       : {}),
@@ -2137,16 +2066,7 @@ setEpicWorkerStarter(spawnEpicWorkerForCard);
 // feature happened to start first. Preview, terminal, and session commands
 // all resolve the same env from here, so they share one filesystem, one set
 // of backing services, and one network.
-// Opened once the boot GC sweep settles. Creating an env before then races the
-// sweep, which would delete the new container as a leak — see
-// SessionEnvManagerDeps.bootSweep.
-let openSessionEnvBootGate: () => void = () => {};
-const sessionEnvBootSweep = new Promise<void>((resolve) => {
-  openSessionEnvBootGate = resolve;
-});
-
 const sessionEnvManager = new SessionEnvManager({
-  bootSweep: sessionEnvBootSweep,
   resolveWorktree: (sessionId) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
     if (!session) return null;
@@ -2159,19 +2079,12 @@ const sessionEnvManager = new SessionEnvManager({
       projectMode: getProjectMode(project),
     });
   },
-  // Workflow → host; isolated → firecracker when registered; chat never uses
-  // firecracker even if the global adapter is still pinned to it.
-  resolveAdapter: (sessionId) => {
-    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
-    const project = session ? findAgent(session.agent_id)?.project : null;
-    return resolveSessionEnvAdapterForSession({ project, session });
-  },
-  resolveStartupCommands: (sessionId, kind) => {
+  resolveStartupCommands: (sessionId) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
     if (!session || session.deleted_at) return [];
     const project = findAgent(session.agent_id)?.project;
     if (!project) return [];
-    return resolveSessionStartupCommands(project, kind);
+    return resolveSessionStartupCommands(project);
   },
   onStartupProgress: (update) => {
     emitSessionStartupProgress({
@@ -2184,55 +2097,16 @@ const sessionEnvManager = new SessionEnvManager({
       detail: update.detail,
     });
   },
-  onEnvLaunchProgress: (update) => {
-    emitSessionEnvLaunchProgress({
-      stmts: stmts!,
-      broadcast,
-      sessionId: update.sessionId,
-      status: update.status,
-      startedAt: update.startedAt,
-      finishedAt: update.finishedAt,
-      detail: update.detail,
-    });
-  },
-  resolvePublishPorts: (sessionId) => {
-    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
-    if (!session || session.deleted_at) return null;
-    const project = findAgent(session.agent_id)?.project;
-    if (!project) return null;
-    const parsed = parseDevServerConfig(project.prEnv?.devServer ?? {});
-    if (!parsed.ok) return [DEFAULT_DEV_SERVER_PORT_ENTRY.internalPort];
-    return resolveDevServerPortEntries(parsed.value).map((e) => e.internalPort);
-  },
-  // Published-ports adapters need unique host ports per session; identity
-  // mapping (internal===host) collides when two sessions share port 5173.
+  // Sessions need unique host ports; identity mapping (internal===host)
+  // collides when two sessions share port 5173.
   allocateHostPort: () => allocateEphemeralHostPort(),
-  releaseHostPort: (hostPort) => releaseEphemeralHostPort(hostPort),
 });
 
-// allocateEphemeralHostPort / releaseEphemeralHostPort live in
-// session-env/ephemeral-host-port.ts (in-process reservation until Docker binds).
-
 /**
- * Read/write access to a session's worktree, wherever it lives.
- *
- * Under a `host-shared` backend the host directory is authoritative, so this
- * answers from it directly — reading the Changes pane must not boot a
- * container. Under `env-owned` (microVM) the guest holds the only current copy,
- * so the env has to be running and we `ensure` it.
- *
- * `ensure` can therefore boot a VM to answer a read. That is deliberate: the
- * alternative is reporting a session as having no changes because its env is
- * idle, which is the stale-read bug this seam exists to remove. The cost is
- * bounded because the read surfaces are session-scoped — the Changes badge
- * refreshes on activation and on this session's own turn events, not on a
- * background sweep — so an actively-running session already has a live env and
- * this is a no-op for it.
- *
- * Returns null when the session has no worktree at all.
+ * Read/write access to a session's worktree. Returns null when the session
+ * has no worktree at all.
  */
 async function resolveSessionWorktreeIo(sessionId: string): Promise<SessionWorktreeIo | null> {
-  await whenSessionEnvSelectionReady();
   const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
   if (!session) return null;
   const project = findAgent(session.agent_id)?.project;
@@ -2244,11 +2118,7 @@ async function resolveSessionWorktreeIo(sessionId: string): Promise<SessionWorkt
     projectMode: getProjectMode(project),
   });
   if (!worktreePath) return null;
-  const adapter = resolveSessionEnvAdapterForSession({ project, session });
-  if (worktreeSharingForKind(adapter) === 'host-shared') {
-    return new HostWorktreeIo(worktreePath);
-  }
-  return (await sessionEnvManager.ensure(sessionId)).worktreeIo;
+  return new HostWorktreeIo(worktreePath);
 }
 
 // Modules below the route layer (chat-turn hooks, auto-commit) reach the
@@ -2256,15 +2126,12 @@ async function resolveSessionWorktreeIo(sessionId: string): Promise<SessionWorkt
 setSessionWorktreeIoResolver(resolveSessionWorktreeIo);
 
 // Enrichment paths that omit `project` (WS broadcasts, most routes) resolve the
-// owning project here so client capability flags (can_isolated_mode /
-// can_design_mode) stay authoritative instead of assuming a non-workflow
+// owning project here so client capability flags (can_design_mode) stay authoritative instead of assuming a non-workflow
 // project. See enrichSessionForClient.
 setSessionProjectResolver((row) => findAgent(row.agent_id)?.project ?? null);
 
 // One persistent terminal shell per Agent Hub session, in the session's own
-// environment. It no longer depends on a dev server having been started:
-// under container-IP routing a port can be published at any time, so there is
-// nothing to declare up front and no reason to make a shell wait on a preview.
+// environment. It does not depend on a dev server having been started.
 export const ptyHost = new PtyHost({
   createSession: (sessionId) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
@@ -2660,27 +2527,9 @@ export const routeDeps: RouteDeps = {
   },
   getBackgroundShellRuntime: () => backgroundShellRuntime,
   getBackgroundShellWatcher: () => backgroundShellWatcher,
-  disposeSessionEnv: async (sessionId: string, opts: { forgetWorkspace?: boolean } = {}) => {
-    // Soft archive must keep the Firecracker workspace disk — it is the only
-    // authoritative copy of guest work. Hard purge passes forgetWorkspace.
-    const forgetWorkspace = opts.forgetWorkspace === true;
-    await sessionEnvManager.dispose(sessionId, { forgetWorkspace });
-    if (!forgetWorkspace) return;
-    // Idle reap / Hub restart leave the workspace disk. Proven deletion must
-    // run whenever the session can own Firecracker artifacts — not only when
-    // this boot selected the firecracker adapter (a fallback boot still needs
-    // to clean disks created earlier).
-    const paths = firecrackerHostPaths();
-    const execCfg = resolveFirecrackerExecConfig(paths);
-    await forgetPersistedFirecrackerDisks(sessionId, {
-      io: createFirecrackerHostIo(execCfg),
-      paths,
-    });
+  disposeSessionEnv: async (sessionId: string) => {
+    await sessionEnvManager.dispose(sessionId);
   },
-  transitionSessionEnv: (
-    sessionId: string,
-    applyTransition: (disposeCurrent: () => Promise<void>) => void | Promise<void>,
-  ) => sessionEnvManager.transitionAdapter(sessionId, applyTransition),
   getSessionWorktreeIo: resolveSessionWorktreeIo,
   provisionSessionWorkspace: async (sessionId: string) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
@@ -2752,11 +2601,11 @@ export const routeDeps: RouteDeps = {
       });
     }
     // Clone-only. This is a SHARED provisioning primitive: Finalize/RUM setup
-    // apply and design import also call it just to materialize the host seed
-    // worktree while they copy/commit files. Booting the session VM here would
-    // make those non-interactive flows allocate a VM (and run project startup
-    // hooks), and a boot failure would turn an already-successful clone into
-    // no_worktree. The VM boot is triggered explicitly by the interactive
+    // apply and design import also call it just to materialize the worktree
+    // while they copy/commit files. Starting the session env here would make
+    // those non-interactive flows run project startup hooks, and a failure
+    // would turn an already-successful clone into no_worktree. The env is
+    // started explicitly by the interactive
     // `POST …/workspace/ensure` route (via ensureSessionEnvironment) and by
     // autonomous dispatch (prepareAutonomousSessionEnv).
     return worktreePath;
@@ -2766,11 +2615,11 @@ export const routeDeps: RouteDeps = {
     if (!session) throw new Error('Session not found');
     const found = findAgent(session.agent_id);
     if (!found) throw new Error('Agent not found');
-    // Spike / no-worktree / workflow sessions have no per-session VM.
+    // Spike / no-worktree / workflow sessions have no per-session env to warm.
     if (!sessionUsesWorktree(session) || getProjectMode(found.project) === 'workflow') {
       return;
     }
-    await whenSessionEnvSelectionReady();
+
     await sessionEnvManager.ensure(sessionId);
   },
   switchSessionWorkspaceBranch: async (sessionId: string, branch: string) => {
@@ -3161,10 +3010,8 @@ const chatHandler = createChatHandler({
   createCursorChat: undefined,
   ensureWorktree,
   drainQueue: (sessionId: string) => drainQueue(sessionId),
-  ensureSessionEnv: async (sessionId: string, opts?: SessionEnvEnsureOpts) => {
-    await whenSessionEnvSelectionReady();
-    return sessionEnvManager.ensure(sessionId, opts);
-  },
+  ensureSessionEnv: (sessionId: string, opts?: SessionEnvEnsureOpts) =>
+    sessionEnvManager.ensure(sessionId, opts),
   getDevServerRuntime: () => devServerRuntime,
   getPtyHost: () => ptyHost,
   listWatchedBackgroundShells: (sessionId: string) =>
@@ -3187,12 +3034,11 @@ prepareAutonomousSessionEnv = async (sessionId: string) => {
   if (!session) throw new Error('Session not found');
   const found = findAgent(session.agent_id);
   if (!found) throw new Error('Agent not found');
-  // Spike / no-worktree / workflow sessions have no per-session VM. Skip.
+  // Spike / no-worktree / workflow sessions have no per-session env to warm.
   if (!sessionUsesWorktree(session) || getProjectMode(found.project) === 'workflow') {
     return;
   }
   await routeDeps.provisionSessionWorkspace!(sessionId);
-  await whenSessionEnvSelectionReady();
   await sessionEnvManager.ensure(sessionId, { waitForStartup: true });
 };
 
@@ -3487,105 +3333,16 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
   installShutdownHandlers();
   installUnhandledRejectionLogger();
 
-  // Close the adapter-selection gate before accept() — early HTTP must wait
-  // for the probe rather than caching the host fallback.
-  beginSessionEnvSelection();
   server.listen(PORT, HOST, () => {
     const actualPort = (server.address() as AddressInfo).port;
     setActualPort(actualPort);
     console.log(`Agent Hub server running on http://localhost:${actualPort} (bind ${HOST})`);
     console.log(`Loaded ${getProjects().length} projects, ${allAgents().length} agents`);
 
-    // SessionEnv adapter selection: probe sysbox and docker once at boot and
-    // cache the choice for the per-session env runtime. Best-effort — a probe
-    // failure must not block boot.
-    const previewRouting = resolveSessionEnvPortRouting();
-    const sessionDocker = resolveDockerAvailability();
-    console.log(`[session-env] port routing: ${describeSessionEnvPortRouting()}`);
-
-    // The microVM backend is registered only when the host can actually boot
-    // one, so `registeredBackends.has('firecracker')` stays a truthful answer
-    // to "would a VM start here" rather than "was this build compiled with
-    // the adapter".
-    const firecrackerPaths = firecrackerHostPaths();
-    const firecrackerExec = resolveFirecrackerExecConfig(firecrackerPaths);
-    const firecrackerProbe = probeFirecrackerCapability({
-      artifactPaths: [firecrackerPaths.kernelPath, firecrackerPaths.baseRootfsPath],
-      // In docker mode the Hub container has neither /dev/kvm nor the VMM
-      // binary, so ask the helper what *it* can see.
-      ...(firecrackerExec.mode === 'docker' ? createHelperCapabilityDeps(firecrackerExec) : {}),
-    });
-    console.log(
-      `[session-env] microVM probe (${firecrackerExec.mode}): ` +
-        (firecrackerProbe.available
-          ? `available, ${firecrackerProbe.version}`
-          : `unavailable — ${firecrackerProbe.reason}`),
-    );
-    if (firecrackerProbe.available) {
-      const fcDefaults = firecrackerExecDefaults(firecrackerExec);
-      console.log(
-        `[session-env] firecracker exec=${firecrackerExec.mode} jailer=${fcDefaults.useJailer ? 'on' : 'off'}`,
-      );
-      // Desktop computers share the session slot pool; the pool is built with
-      // their persisted slots already reserved. If those can't be read, leave
-      // Firecracker unregistered rather than hand sessions slots that stopped
-      // computers still own.
-      try {
-        const fcDesktop = registerFirecrackerDesktopRuntime({
-          paths: firecrackerPaths,
-          ...fcDefaults,
-        });
-        registerShutdownTask(async () => fcDesktop.stopSweeper());
-        registerFirecrackerBackend({
-          paths: firecrackerPaths,
-          ...fcDefaults,
-          slots: fcDesktop.slots,
-        });
-      } catch (e) {
-        console.error(`[session-env] firecracker backend not registered: ${(e as Error).message}`);
-      }
-    }
-    // Container desktops, after the Firecracker attempt so `auto` sees whether
-    // microVMs won: registers the backend when selected (or when container
-    // desktops already exist) and re-attaches ones left running.
+    // Container desktops: registers the backend when selected (or when
+    // container desktops already exist) and re-attaches ones left running.
     void registerContainerDesktopRuntimeOnBoot();
     startDesktopHomeJanitor();
-
-    void initSessionEnvSelection(
-      config.sessionEnvAdapter,
-      undefined,
-      {
-        dockerAvailable: sessionDocker.enabled,
-        routing: previewRouting,
-        detail: sessionDocker.enabled ? describeSessionEnvPortRouting() : sessionDocker.reason,
-      },
-      firecrackerProbe,
-    )
-      .then((selection) => {
-        logSessionEnvSelection(selection);
-        // The firecracker sweep is deliberately keyed off backend registration,
-        // NOT `selection.adapter`: VM mode is opt-in, so the global adapter is
-        // usually `host`, yet ahfc0 + guest NAT must still be prepared or the
-        // first opt-in VM session fails on tap-create. See runSessionEnvBootSweep.
-        return runSessionEnvBootSweep({
-          adapter: selection.adapter,
-          firecrackerRegistered: () => isFirecrackerBackendRegistered(),
-          reconcileSysbox: () => reconcileSysboxSessionEnvs().then(() => undefined),
-          reconcileFirecracker: () =>
-            reconcileFirecrackerHost({
-              run: (argv) => createFirecrackerHostIo(firecrackerExec).run(argv),
-              stopStaleVmms: () => stopStaleFirecrackerVmms(firecrackerExec),
-            }),
-          unregisterFirecracker: () => {
-            unregisterFirecrackerBackend();
-            unregisterDesktopRuntime('firecracker');
-          },
-        });
-      })
-      .catch((e) => console.error('[session-env] capability probe failed:', (e as Error).message))
-      // Always open the gate, including on a failed probe or sweep: a session
-      // env that can never start is worse than one started without the sweep.
-      .finally(() => openSessionEnvBootGate());
 
     // Hosted-git notify hooks embed this process's port — refresh on every
     // boot so post-receive notifications reach the current process.

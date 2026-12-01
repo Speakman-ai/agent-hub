@@ -45,16 +45,10 @@ class FakeEnv {
 
   async mountWorktree() {
     this.mountCalls++;
-    return { hostPath: this.worktreePath, envPath: '/workspace', sharing: 'host-shared' as const };
+    return { hostPath: this.worktreePath, envPath: '/workspace' };
   }
   liveProcessCount() {
     return this.live;
-  }
-  async hasDetachedWorkload() {
-    return false;
-  }
-  retainAfterFailedEnsure() {
-    return false;
   }
   onDispose(cb: () => void) {
     this.hooks.add(cb);
@@ -105,37 +99,19 @@ interface Harness {
 
 function makeManager(
   opts: {
-    kind?: SessionEnvKind;
     idleTtlMs?: number;
     failOnMount?: boolean;
-    bootSweep?: Promise<unknown>;
-    resolvePublishPorts?: (sessionId: string) => number[] | null;
-    resolveStartupCommands?: (sessionId: string, kind?: SessionEnvKind) => string[];
+    resolveStartupCommands?: (sessionId: string) => string[];
     slowStartupMs?: number;
-    onEnvLaunchProgress?: (update: {
-      sessionId: string;
-      status: 'started' | 'completed' | 'failed';
-      startedAt: number;
-      finishedAt?: number;
-      detail?: string;
-    }) => void;
-    onCreateOpts?: (opts: {
-      sessionId: string;
-      worktreePath: string;
-      sysboxDeps?: { publishPorts?: number[] };
-    }) => void;
   } = {},
 ): Harness {
   const created: FakeEnv[] = [];
   const worktrees = new Map<string, string | null>([['s1', '/wt/s1']]);
   const manager = new SessionEnvManager({
     resolveWorktree: (id) => worktrees.get(id) ?? null,
-    resolveAdapter: () => opts.kind ?? 'container',
     ...(opts.resolveStartupCommands ? { resolveStartupCommands: opts.resolveStartupCommands } : {}),
-    ...(opts.onEnvLaunchProgress ? { onEnvLaunchProgress: opts.onEnvLaunchProgress } : {}),
-    createEnv: (kind, o) => {
-      opts.onCreateOpts?.(o);
-      const env = new FakeEnv(kind, o.sessionId, o.worktreePath, async (cmd) => {
+    createEnv: (o) => {
+      const env = new FakeEnv('host', o.sessionId, o.worktreePath, async (cmd) => {
         if (opts.slowStartupMs && cmd.includes('sleep-hook')) {
           await new Promise((r) => setTimeout(r, opts.slowStartupMs));
         }
@@ -150,8 +126,6 @@ function makeManager(
       return env as unknown as SessionEnv;
     },
     ...(opts.idleTtlMs !== undefined ? { idleTtlMs: opts.idleTtlMs } : {}),
-    ...(opts.bootSweep ? { bootSweep: opts.bootSweep } : {}),
-    ...(opts.resolvePublishPorts ? { resolvePublishPorts: opts.resolvePublishPorts } : {}),
     logger: { log: () => {}, warn: () => {} },
   });
   return { manager, created, setWorktree: (id, p) => worktrees.set(id, p) };
@@ -166,143 +140,6 @@ describe('SessionEnvManager.ensure', () => {
     expect(created[0].worktreePath).toBe('/wt/s1');
     expect(created[0].mountCalls).toBe(1);
     expect(manager.get('s1')).toBe(env);
-  });
-
-  it('returns the cached env even when resolveAdapter would pick a different kind', async () => {
-    // Documents the warm-env stickiness that makes live project-mode flips
-    // unsafe — PATCH /projects/:id rejects mode changes while sessions exist.
-    let kind: 'container' | 'host' = 'container';
-    const worktrees = new Map<string, string | null>([['s1', '/wt/s1']]);
-    const created: FakeEnv[] = [];
-    const manager = new SessionEnvManager({
-      resolveWorktree: (id) => worktrees.get(id) ?? null,
-      resolveAdapter: () => kind,
-      createEnv: (k, o) => {
-        const env = new FakeEnv(k, o.sessionId, o.worktreePath);
-        created.push(env);
-        return env as unknown as SessionEnv;
-      },
-      logger: { log: () => {}, warn: () => {} },
-    });
-    const first = await manager.ensure('s1');
-    kind = 'host';
-    const second = await manager.ensure('s1');
-    expect(second).toBe(first);
-    expect(created).toHaveLength(1);
-    expect(created[0].kind).toBe('container');
-  });
-
-  it('blocks acquisition until an adapter transition disposes then persists', async () => {
-    let kind: SessionEnvKind = 'host';
-    const created: FakeEnv[] = [];
-    const manager = new SessionEnvManager({
-      resolveWorktree: () => '/wt/s1',
-      resolveAdapter: () => kind,
-      createEnv: (resolvedKind, opts) => {
-        const env = new FakeEnv(resolvedKind, opts.sessionId, opts.worktreePath);
-        created.push(env);
-        return env as unknown as SessionEnv;
-      },
-      logger: { log: () => {}, warn: () => {} },
-    });
-    const first = (await manager.ensure('s1')) as unknown as FakeEnv;
-    let releaseDispose!: () => void;
-    const disposeBlocked = new Promise<void>((resolve) => {
-      releaseDispose = resolve;
-    });
-    let disposeStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      disposeStarted = resolve;
-    });
-    const originalDispose = first.dispose.bind(first);
-    first.dispose = async () => {
-      disposeStarted();
-      await disposeBlocked;
-      await originalDispose();
-    };
-
-    let persisted = false;
-    const transition = manager.transitionAdapter('s1', async (disposeCurrent) => {
-      await disposeCurrent();
-      kind = 'firecracker';
-      persisted = true;
-    });
-    await started;
-
-    let acquired = false;
-    const concurrentEnsure = manager.ensure('s1').then((env) => {
-      acquired = true;
-      return env;
-    });
-    await Promise.resolve();
-    expect(acquired).toBe(false);
-    expect(persisted).toBe(false);
-
-    releaseDispose();
-    await transition;
-    const replacement = (await concurrentEnsure) as unknown as FakeEnv;
-    expect(persisted).toBe(true);
-    expect(replacement).not.toBe(first);
-    expect(replacement.kind).toBe('firecracker');
-    expect(created).toHaveLength(2);
-  });
-
-  it('does not persist an adapter transition when old-environment disposal fails', async () => {
-    const { manager, created } = makeManager({ kind: 'host' });
-    const first = await manager.ensure('s1');
-    created[0].dispose = async () => {
-      throw new Error('stop failed');
-    };
-    let persisted = false;
-    const applyTransition = vi.fn(async (disposeCurrent: () => Promise<void>) => {
-      await disposeCurrent();
-      persisted = true;
-    });
-
-    await expect(manager.transitionAdapter('s1', applyTransition)).rejects.toThrow('stop failed');
-    expect(applyTransition).toHaveBeenCalledOnce();
-    expect(persisted).toBe(false);
-    await expect(manager.ensure('s1')).resolves.toBe(first);
-  });
-
-  it('preloads publishPorts from resolvePublishPorts before first start', async () => {
-    // Terminal-first openPty under published-ports must not start with an
-    // empty `-p` set that locks out later preview mapPortsOut.
-    const createOpts: Array<{ sysboxDeps?: { publishPorts?: number[] } }> = [];
-    const { manager } = makeManager({
-      resolvePublishPorts: () => [3000, 5173],
-      onCreateOpts: (o) => createOpts.push(o),
-    });
-    await manager.ensure('s1');
-    expect(createOpts[0]?.sysboxDeps?.publishPorts).toEqual([3000, 5173]);
-  });
-
-  it('waits for the boot sweep before creating a container', async () => {
-    // The boot GC sweep deletes every labeled session container as a leak from
-    // a previous run, but the servers accept traffic before it finishes. A
-    // container created inside that window gets swept, and the readiness probe
-    // then polls something that no longer exists until it times out.
-    let sweepDone!: () => void;
-    const bootSweep = new Promise<void>((resolve) => {
-      sweepDone = resolve;
-    });
-    const { manager, created } = makeManager({ bootSweep });
-
-    const pending = manager.ensure('s1');
-    await Promise.resolve();
-    expect(created).toHaveLength(0);
-
-    sweepDone();
-    await pending;
-    expect(created).toHaveLength(1);
-  });
-
-  it('still creates the env when the boot sweep fails', async () => {
-    const { manager, created } = makeManager({
-      bootSweep: Promise.reject(new Error('docker down')),
-    });
-    await manager.ensure('s1');
-    expect(created).toHaveLength(1);
   });
 
   it('returns the same env to repeat callers', async () => {
@@ -445,15 +282,13 @@ describe('SessionEnvManager teardown', () => {
   });
 
   it('retains ownership when dispose fails so ensure cannot replace a live env', async () => {
-    // Firecracker (and any fail-closed adapter) must keep the map entry when
-    // stop fails — otherwise a second env can target the same taps/disks.
     const { manager, created } = makeManager();
     await manager.ensure('s1');
     created[0].dispose = async () => {
-      throw new Error('docker rm failed');
+      throw new Error('stop failed');
     };
 
-    await expect(manager.dispose('s1')).rejects.toThrow(/docker rm failed/);
+    await expect(manager.dispose('s1')).rejects.toThrow(/stop failed/);
     expect(manager.listSessions()).toEqual(['s1']);
     const next = await manager.ensure('s1');
     expect(created).toHaveLength(1);
@@ -496,32 +331,7 @@ describe('SessionEnvManager.reap', () => {
     expect(created[0].disposeCalls).toBe(0);
   });
 
-  it('does not deadlock when dispose runs during the boot sweep', async () => {
-    let sweepDone!: () => void;
-    const bootSweep = new Promise<void>((resolve) => {
-      sweepDone = resolve;
-    });
-    const { manager } = makeManager({ bootSweep });
-
-    const pendingEnsure = manager.ensure('s1');
-    await settle();
-    const pendingDispose = manager.dispose('s1');
-    await settle();
-
-    sweepDone();
-    const results = await Promise.race([
-      Promise.allSettled([pendingEnsure, pendingDispose]),
-      new Promise<never>((_resolve, reject) =>
-        setTimeout(() => reject(new Error('deadlock')), 500),
-      ),
-    ]);
-    expect(results).toHaveLength(2);
-    expect(results[1].status).toBe('fulfilled');
-  });
-
   it('reaps a started env that is idle with no live workload', async () => {
-    // The container/VM boundary itself is not a live process — otherwise every
-    // started session would retain memory/slots forever.
     const { manager, created } = makeManager({ idleTtlMs: 1000 });
     await manager.ensure('s1');
     created[0].lastActivityAtMs = 0;
@@ -584,69 +394,32 @@ describe('SessionEnvManager session startup hooks', () => {
     expect(getSessionStartupStatus('s1')?.status).toBe('ready');
   });
 
-  it('skips VM-only startup commands on the host adapter when the resolver returns none', async () => {
-    const { manager, created } = makeManager({
-      kind: 'host',
-      resolveStartupCommands: (_id, kind) => (kind === 'host' ? [] : ['python3 -m venv .venv']),
-    });
-    await manager.ensure('s1', { waitForStartup: true });
-    expect(getSessionStartupStatus('s1')).toBeNull();
-    expect(created[0]?.spawnCalls).toEqual([]);
-  });
-
   it('runs all-session startup commands on the host adapter', async () => {
     const { manager, created } = makeManager({
-      kind: 'host',
       resolveStartupCommands: () => ['echo all'],
     });
     await manager.ensure('s1', { waitForStartup: true });
     expect(getSessionStartupStatus('s1')?.status).toBe('ready');
     expect(created[0]?.spawnCalls.some((c) => c.includes('echo all'))).toBe(true);
   });
-
-  it('runs project startup hooks on isolated adapters', async () => {
-    const { manager, created } = makeManager({
-      kind: 'firecracker',
-      resolveStartupCommands: () => ['echo ready'],
-    });
-    await manager.ensure('s1', { waitForStartup: true });
-    expect(getSessionStartupStatus('s1')?.status).toBe('ready');
-    expect(created[0]?.spawnCalls.some((c) => c.includes('echo ready'))).toBe(true);
-  });
 });
 
-describe('SessionEnvManager env launch progress', () => {
-  it('emits started then completed for non-host adapters', async () => {
-    const events: string[] = [];
-    const { manager } = makeManager({
-      kind: 'firecracker',
-      onEnvLaunchProgress: (u) => events.push(u.status),
+describe('SessionEnvManager default env', () => {
+  it('builds a host env even when the session row carries stale isolated settings', async () => {
+    // A row persisted as session_mode 'isolated' / session_env_adapter
+    // 'firecracker' must resume on the host: the manager only consults the
+    // worktree, never adapter state.
+    const row = {
+      worktree_path: process.cwd(),
+      session_mode: 'isolated',
+      session_env_adapter: 'firecracker',
+    };
+    const manager = new SessionEnvManager({
+      resolveWorktree: () => row.worktree_path,
+      logger: { log: () => {}, warn: () => {} },
     });
-    await manager.ensure('s1');
-    expect(events).toEqual(['started', 'completed']);
-  });
-
-  it('skips launch progress for the host adapter', async () => {
-    const events: string[] = [];
-    const { manager } = makeManager({
-      kind: 'host',
-      onEnvLaunchProgress: (u) => events.push(u.status),
-    });
-    await manager.ensure('s1');
-    expect(events).toEqual([]);
-  });
-
-  it('emits failed when mountWorktree throws', async () => {
-    const events: Array<{ status: string; detail?: string }> = [];
-    const { manager } = makeManager({
-      kind: 'container',
-      failOnMount: true,
-      onEnvLaunchProgress: (u) => events.push({ status: u.status, detail: u.detail }),
-    });
-    await expect(manager.ensure('s1')).rejects.toThrow(/container failed/);
-    expect(events).toEqual([
-      { status: 'started', detail: undefined },
-      { status: 'failed', detail: 'container failed to start' },
-    ]);
+    const env = await manager.ensure('stale-isolated');
+    expect(env.kind).toBe('host');
+    await manager.dispose('stale-isolated');
   });
 });

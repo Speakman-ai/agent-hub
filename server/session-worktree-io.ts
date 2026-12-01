@@ -26,10 +26,7 @@ export function setSessionWorktreeIoResolver(fn: SessionWorktreeIoResolver | nul
  * Falls back to `hostPath` when no resolver is installed (tests, embedders) or
  * when the session has no env of its own — which is what this code did before
  * the seam existed, and stays correct for every `host-shared` backend. A
- * resolver that throws (a microVM that will not boot) propagates rather than
- * falling back: answering from the stale host seed would report a session that
- * has been committing all day as clean, which is the failure this seam exists
- * to prevent.
+ * resolver that throws propagates rather than falling back to the host path.
  */
 export async function sessionWorktreeIoFor(
   sessionId: string,

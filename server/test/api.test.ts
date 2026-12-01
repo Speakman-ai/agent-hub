@@ -120,7 +120,7 @@ describe('Projects', () => {
       expect(res.body.preCommitCommands).toEqual(['npm run lint']);
     });
 
-    it('creates project with sessionStartupCommands', async () => {
+    it('ignores the removed VM-only sessionStartupCommands on create', async () => {
       const res = await request
         .post('/api/projects')
         .send({
@@ -131,7 +131,7 @@ describe('Projects', () => {
         })
         .expect(201);
 
-      expect(res.body.sessionStartupCommands).toEqual(['python3 -m venv .venv']);
+      expect(res.body.sessionStartupCommands).toBeUndefined();
     });
 
     it('creates project with sessionStartupCommandsAll', async () => {
@@ -752,22 +752,13 @@ describe('Projects', () => {
       expect(cleared.body.preCommitCommands).toBeUndefined();
     });
 
-    it('updates sessionStartupCommands and clears when empty array', async () => {
+    it('ignores the removed VM-only sessionStartupCommands on update', async () => {
       const proj = await createProject();
-      const withHooks = await request
+      const res = await request
         .patch(`/api/projects/${proj.id}`)
-        .send({ sessionStartupCommands: ['  echo hi  ', 'pip install -r requirements.txt'] })
+        .send({ sessionStartupCommands: ['echo hi'] })
         .expect(200);
-      expect(withHooks.body.sessionStartupCommands).toEqual([
-        'echo hi',
-        'pip install -r requirements.txt',
-      ]);
-
-      const cleared = await request
-        .patch(`/api/projects/${proj.id}`)
-        .send({ sessionStartupCommands: [] })
-        .expect(200);
-      expect(cleared.body.sessionStartupCommands).toBeUndefined();
+      expect(res.body.sessionStartupCommands).toBeUndefined();
     });
 
     it('updates sessionStartupCommandsAll and clears when empty array', async () => {
