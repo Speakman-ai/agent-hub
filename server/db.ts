@@ -2048,6 +2048,14 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN pushed_automation_level TEXT');
   }
+  // pushed_by_automation: 1 when Finalize automation made the push, 0 when a
+  // person did. Boot finishes a merge a restart dropped only for automated
+  // pushes; a person's push of a validated head waits for a person.
+  try {
+    db.prepare('SELECT pushed_by_automation FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN pushed_by_automation INTEGER');
+  }
   // pushed_seq: global push order, assigned with the level stamp. Timestamps
   // can tie, so this is what says which push produced a PR's current head.
   try {
@@ -8398,6 +8406,7 @@ function initDb(dataDir: string): void {
     setFinalizeRunPushedAutomationLevel: db.prepare(
       `UPDATE finalize_runs
           SET pushed_automation_level = ?,
+              pushed_by_automation = ?,
               pushed_seq = (SELECT COALESCE(MAX(pushed_seq), 0) + 1 FROM finalize_runs)
         WHERE id = ?`,
     ),

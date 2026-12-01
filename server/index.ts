@@ -396,6 +396,7 @@ import { setMainlineSlotFreedListener } from './session-autopilot-slot.js';
 import {
   maybeAutoPushReadyFinalizeRun,
   maybeAutoMergeAfterChecks,
+  recoverDroppedMergesOnBoot,
   restartFinalizeAfterMainlineAbsent,
   resumeMainlineFinalize,
   retryParkedPushAfterSlotFreed,
@@ -3453,7 +3454,14 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           );
         }
       })
-      .catch((e) => console.error('[native-pr] reconcileMergeIntents', (e as Error).message));
+      .catch((e) => console.error('[native-pr] reconcileMergeIntents', (e as Error).message))
+      // Then finish automated merges the restart dropped: a validated head runs
+      // no push CI, so no checks-passed event would retry them. Guarded out of
+      // tests like the re-trigger above (it merges in real hosted repos).
+      .then(() =>
+        process.env.NODE_ENV === 'test' ? undefined : recoverDroppedMergesOnBoot(getProjects()),
+      )
+      .catch((e) => console.error('[finalize] recoverDroppedMergesOnBoot', (e as Error).message));
 
     initQaAutoRerun(routeDeps);
     initQaSessionRuns(routeDeps);

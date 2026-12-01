@@ -38,6 +38,7 @@ CONSTANTS
     AutoResolve,               \* the base can move under the open PR and a resolve session takes over
     ResolveKeepsIntent,        \* the resolve session's push carries the PR's Auto Merge intent
     HookGuardsHeadSession,     \* the checks-passed retry's land guard reads the head's session at land time
+    BootRecoversMerge,         \* boot retries the merge of an Auto Merge PR whose head automation pushed
     \* Mutations; TRUE is the code.
     ChecksGate,                \* branch protection checks the head's checks
     TurnErrorGate,             \* auto-start and auto-push skip after an errored turn
@@ -59,6 +60,7 @@ VARIABLES
     nRuns,
     pr,          \* "none" | "open" | "merged"
     prHead,      \* hosted PR branch tip (0 = no branch)
+    prAuto,      \* the push that set prHead was automation's (auto-push or the resolve push)
     branchGone,  \* head branch deleted by a merge
     checks,      \* push CI per head: "none" | "pending" | "pass" | "fail"
     validated,   \* a Finalize run validated the head (review + checks on that sha)
@@ -66,7 +68,7 @@ VARIABLES
     apc,         \* auto-push: "idle" | "pushed" (pushed, merge not yet attempted)
     hook,        \* a checks-passed event waits for maybeAutoMergeAfterChecks
     mpc,         \* per merge path: "idle" | "checked" | "gated" | "landed"
-    mhead,       \* head the gate judged
+    mhead,       \* head the gate judged; 0 unless the path is "gated" (read only then)
     mergeCount,  \* git merges landed per head
     badMerge,    \* history: a merge landed a head without passing checks
     errMerge,    \* history: an automated merge landed while the turn had errored
@@ -85,7 +87,7 @@ VARIABLES
     dropped,     \* history: a resolve push of an Auto Merge PR left no merge to follow it
     hookSeen     \* PR head when the checks-passed retry bound its land guard
 
-vars == <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
+vars == <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
           apc, hook, mpc, mhead, mergeCount, badMerge, errMerge, disputePush,
           col, silent, restarts, intent, zombies, revived, reapPush,
           stale, rs, rErr, rapc, dropped, hookSeen>>
@@ -104,6 +106,9 @@ Disputed(h) == \E r \in Used : runs[r].h = h /\ runs[r].st = "disputed"
 Automated(a) == a \in {"auto", "hook", "resolve"} \/ (a = "armed" /\ armed = "auto")
 \* The turn error of the session whose push produced the PR head.
 HeadErr == IF prHead = R THEN rErr ELSE turnErr
+\* prAuto for an automated push. Only Restart reads prAuto, so once no restart
+\* is left it stays FALSE: states that differ only in it would check the same.
+AutoPushed == restarts < MaxRestarts
 
 ----------------------------------------------------------------------------
 \* Run rows
@@ -124,7 +129,7 @@ AutoStart ==
     /\ ~\E r \in Used : runs[r].h = head /\ runs[r].st = "ready"   \* goes to auto-push instead
     /\ AutoStartReusesTerminal => ~\E r \in Used : runs[r].h = head  \* agent_block reuses
     /\ StartRun(head, "auto")
-    /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed,
+    /\ UNCHANGED <<head, turnErr, pr, prHead, prAuto, branchGone, checks, validated, armed,
                    apc, hook, mergeVars, disputePush, restarts>>
 
 \* A person clicks Finalize (ui_button): a fresh attempt even for a finished head.
@@ -132,7 +137,7 @@ HumanRerun ==
     /\ ~Pushed
     /\ ~LiveRun
     /\ StartRun(head, "human")
-    /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed,
+    /\ UNCHANGED <<head, turnErr, pr, prHead, prAuto, branchGone, checks, validated, armed,
                    apc, hook, mergeVars, disputePush, restarts>>
 
 SetSt(r, s) == runs' = [runs EXCEPT ![r].st = s]
@@ -141,7 +146,7 @@ RunReady(r) ==
     /\ runs[r].st = "active"
     /\ SetSt(r, "ready")
     /\ validated' = [validated EXCEPT ![runs[r].h] = TRUE]
-    /\ UNCHANGED <<head, turnErr, nRuns, pr, prHead, branchGone, checks, armed, apc, hook,
+    /\ UNCHANGED <<head, turnErr, nRuns, pr, prHead, prAuto, branchGone, checks, armed, apc, hook,
                    mergeVars, disputePush, col, silent, restarts>>
 
 \* failed and disputed both reach onTerminalFailed, which comments on the card.
@@ -149,7 +154,7 @@ RunEnds(r, s) ==
     /\ runs[r].st = "active"
     /\ SetSt(r, s)
     /\ silent' = FALSE
-    /\ UNCHANGED <<head, turnErr, nRuns, pr, prHead, branchGone, checks, validated, armed,
+    /\ UNCHANGED <<head, turnErr, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
                    apc, hook, mergeVars, disputePush, col, restarts>>
 
 RunFails(r) == RunEnds(r, "failed")
@@ -170,7 +175,7 @@ RunInfra(r) ==
        ELSE /\ SetSt(r, "infra")
             /\ UNCHANGED nRuns
     /\ silent' = FALSE
-    /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed,
+    /\ UNCHANGED <<head, turnErr, pr, prHead, prAuto, branchGone, checks, validated, armed,
                    apc, hook, mergeVars, disputePush, col, restarts>>
 
 \* boot-retrigger.ts after the boot sweep or the stuck-run reaper marked run r
@@ -194,7 +199,7 @@ Retrigger(r, tbl) ==
 Reap(r) ==
     /\ runs[r].st = "active"
     /\ Retrigger(r, [runs EXCEPT ![r].st = "reaped"])
-    /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed,
+    /\ UNCHANGED <<head, turnErr, pr, prHead, prAuto, branchGone, checks, validated, armed,
                    apc, hook, mergeVars, disputePush, restarts, revived, reapPush>>
     \* With ReapIsTerminal every write the orchestrator makes after waking is
     \* refused, so the model does not track it.
@@ -212,7 +217,7 @@ ReapedRunWakes(r) ==
     /\ SetSt(r, "ready")
     /\ validated' = [validated EXCEPT ![runs[r].h] = TRUE]
     /\ revived' = revived \cup {r}
-    /\ UNCHANGED <<head, turnErr, nRuns, pr, prHead, branchGone, checks, armed, apc, hook,
+    /\ UNCHANGED <<head, turnErr, nRuns, pr, prHead, prAuto, branchGone, checks, armed, apc, hook,
                    mergeVars, disputePush, col, silent, restarts, reapPush>>
 
 ----------------------------------------------------------------------------
@@ -236,6 +241,7 @@ AutoPush ==
     /\ (TurnErrorGate => ~turnErr)
     /\ apc = "idle"
     /\ Push(r)
+    /\ prAuto' = AutoPushed
     /\ apc' = IF Level = "merge" THEN "pushed" ELSE "idle"
     /\ disputePush' = (disputePush \/ (runs[r].by = "auto" /\ Disputed(runs[r].h)))
     /\ reapPush' = (reapPush \/ r \in revived)
@@ -248,6 +254,7 @@ HumanPush ==
     /\ nRuns > 0
     /\ runs[r].st = "ready"
     /\ Push(r)
+    /\ prAuto' = FALSE
     /\ UNCHANGED <<head, turnErr, nRuns, validated, armed, apc, hook, mergeVars,
                    disputePush, restarts>>
 
@@ -257,6 +264,7 @@ ExternalPush ==
     /\ ~branchGone
     /\ prHead < head
     /\ prHead' = head
+    /\ prAuto' = FALSE
     /\ checks' = [checks EXCEPT ![head] = IF @ = "none" THEN "pending" ELSE @]
     /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, branchGone, validated, armed, apc, hook,
                    mergeVars, disputePush, col, silent, restarts>>
@@ -267,14 +275,14 @@ CheckDone(h) ==
     /\ \E res \in {"pass", "fail"} :
         /\ checks' = [checks EXCEPT ![h] = res]
         /\ hook' = (hook \/ (res = "pass" /\ pr = "open"))
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, validated, armed, apc,
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, validated, armed, apc,
                    mergeVars, disputePush, col, silent, restarts>>
 
 HumanArm ==
     /\ pr = "open"
     /\ armed = "no"
     /\ armed' = "human"
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated,
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated,
                    apc, hook, mergeVars, disputePush, col, silent, restarts>>
 
 ----------------------------------------------------------------------------
@@ -330,7 +338,7 @@ SessionCheck(a) ==
     /\ mpc' = [mpc EXCEPT ![a] = IF SessionGate(a) THEN "checked" ELSE "idle"]
     \* The head whose session the hook bound its land guard to.
     /\ hookSeen' = IF a = "hook" /\ ~HookGuardsHeadSession THEN prHead ELSE hookSeen
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
                    mhead, mergeCount, badMerge, errMerge, disputePush, col, silent, restarts,
                    intent, stale, rs, rErr, dropped>>
 
@@ -357,7 +365,7 @@ MergeGate(a) ==
                         THEN IF a = "human" THEN "human" ELSE "auto"
                         ELSE armed
             /\ UNCHANGED mhead
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated,
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated,
                    apc, hook, mergeCount, badMerge, errMerge, disputePush, col, silent, restarts,
                    intent>>
 
@@ -378,8 +386,9 @@ Land(a) ==
             /\ badMerge' = (badMerge \/ ~ChecksOK(prHead))
             /\ errMerge' = (errMerge \/ (Automated(a) /\ HeadErr))
             /\ intent' = IF MergeIntent THEN prHead ELSE intent
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
-                   apc, hook, mhead, disputePush, col, silent, restarts>>
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
+                   apc, hook, disputePush, col, silent, restarts>>
+    /\ mhead' = [mhead EXCEPT ![a] = 0]
 
 \* Branch delete, markMerged with the intent delete in one transaction, and
 \* card-on-merge moving the card to Done.
@@ -391,7 +400,7 @@ Settle(a) ==
     /\ branchGone' = (branchGone \/ DeleteBranchOnMerge)
     /\ col' = "done"
     /\ silent' = FALSE
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, prHead, checks, validated, armed, apc, hook,
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, prHead, prAuto, checks, validated, armed, apc, hook,
                    mhead, mergeCount, badMerge, errMerge, disputePush, restarts>>
 
 ----------------------------------------------------------------------------
@@ -399,24 +408,38 @@ Settle(a) ==
 
 TurnClean ==
     /\ turnErr' = FALSE
-    /\ UNCHANGED <<head, runs, nRuns, pr, prHead, branchGone, checks, validated, armed, apc,
+    /\ UNCHANGED <<head, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed, apc,
                    hook, mergeVars, disputePush, col, silent, restarts>>
 
 \* An errored turn; its tail may still commit work in progress (Commit).
 TurnError ==
     /\ turnErr' = TRUE
-    /\ UNCHANGED <<head, runs, nRuns, pr, prHead, branchGone, checks, validated, armed, apc,
+    /\ UNCHANGED <<head, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed, apc,
                    hook, mergeVars, disputePush, col, silent, restarts>>
 
 Commit ==
     /\ head < MaxHead
     /\ ~Pushed     \* the post-push lock puts the session in ask mode
     /\ head' = head + 1
-    /\ UNCHANGED <<turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed, apc,
+    /\ UNCHANGED <<turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed, apc,
                    hook, mergeVars, disputePush, col, silent, restarts>>
+
+\* An automated merge of an Auto Merge PR whose head automation pushed is
+\* queued or in flight (not landed: Reconcile finishes a landed one).
+MergeOwed ==
+    /\ pr = "open"
+    /\ Level = "merge"
+    /\ armed = "no"
+    /\ prAuto
+    /\ \/ apc = "pushed" \/ rapc = "pushed" \/ hook
+       \/ \E a \in {"auto", "hook", "resolve"} : mpc[a] \in {"checked", "gated"}
 
 \* Hub restart: in-flight awaits die, boot-recovery sweeps every active run to
 \* infra_error and re-triggers one per session. ready_to_push survives.
+\* Push CI runs are swept too and never re-run, so no checks-passed event
+\* follows; with BootRecoversMerge, recoverDroppedMergesOnBoot retries the
+\* merge of an open Auto Merge PR whose head automation pushed, through the
+\* checks-passed retry's path and gates (the hook actor).
 Restart ==
     /\ restarts < MaxRestarts
     /\ RestartMidMerge \/ \A a \in Actors : mpc[a] # "landed"
@@ -424,11 +447,14 @@ Restart ==
     /\ zombies' = {}
     /\ UNCHANGED <<revived, reapPush>>
     /\ apc' = "idle"
-    /\ hook' = FALSE
+    /\ hook' = (BootRecoversMerge /\ pr = "open" /\ Level = "merge" /\ armed = "no" /\ prAuto)
+    /\ dropped' = (dropped \/ (MergeOwed /\ ~hook'))
     /\ rapc' = "idle"
     /\ mpc' = [a \in Actors |-> "idle"]
-    /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed, mhead,
-                   mergeCount, badMerge, errMerge, disputePush, intent, stale, rs, rErr, dropped,
+    /\ prAuto' = (prAuto /\ AutoPushed')
+    /\ mhead' = [a \in Actors |-> 0]
+    /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed,
+                   mergeCount, badMerge, errMerge, disputePush, intent, stale, rs, rErr,
                    hookSeen>>
     /\ IF \E r \in Used : runs[r].st = "active"
        THEN \E r \in Used :
@@ -450,7 +476,7 @@ Reconcile ==
     /\ branchGone' = (branchGone \/ DeleteBranchOnMerge)
     /\ col' = "done"
     /\ silent' = FALSE
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, prHead, checks, validated, armed, apc, hook,
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, prHead, prAuto, checks, validated, armed, apc, hook,
                    mpc, mhead, mergeCount, badMerge, errMerge, disputePush, restarts>>
 
 ----------------------------------------------------------------------------
@@ -503,18 +529,19 @@ ResolvePush ==
 \* What ResolveReady and ResolvePush do to the shared PR state.
 ResolveValidates ==
     /\ validated' = [validated EXCEPT ![R] = TRUE]
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, armed,
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, armed,
                    apc, hook, mergeVars, disputePush, col, silent, restarts>>
 
 ResolvePushes ==
     /\ prHead' = R
+    /\ prAuto' = AutoPushed
     /\ branchGone' = FALSE
     /\ checks' = [checks EXCEPT ![R] = IF @ = "none" THEN "pending" ELSE @]
     /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, validated, armed, apc, hook, mergeVars,
                    disputePush, col, silent, restarts>>
 
 NoSharedChange ==
-    UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
+    UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
                 apc, hook, mergeVars, disputePush, col, silent, restarts>>
 
 ----------------------------------------------------------------------------
@@ -526,6 +553,7 @@ Init ==
     /\ nRuns = 0
     /\ pr = "none"
     /\ prHead = 0
+    /\ prAuto = FALSE
     /\ branchGone = FALSE
     /\ checks = [h \in AllHeads |-> "none"]
     /\ validated = [h \in AllHeads |-> FALSE]
@@ -588,6 +616,7 @@ TypeOK ==
     /\ \A r \in RunIds : runs[r].st \in RunStatus /\ runs[r].h \in 0..MaxHead
     /\ pr \in {"none", "open", "merged"}
     /\ prHead \in 0..R
+    /\ prAuto \in BOOLEAN
     /\ armed \in {"no", "human", "auto"}
     /\ apc \in {"idle", "pushed"}
     /\ \A a \in Actors : mpc[a] \in {"idle", "checked", "gated", "landed"}
@@ -618,8 +647,9 @@ NoAutoPushPastDispute == ~disputePush
 \* must not park it again for auto-push.
 NoAutoPushOfReapedRun == ~reapPush
 
-\* A resolve session that pushes a PR an Auto Merge push opened always leaves
-\* an automated merge to follow, through the same gates as any other.
+\* An automated merge an Auto Merge PR is owed is never dropped: a resolve
+\* push always leaves one to follow, and so does a Hub restart while one is
+\* queued or in flight. It still goes through the same gates as any other.
 MergeIntentPreserved == ~dropped
 
 =============================================================================

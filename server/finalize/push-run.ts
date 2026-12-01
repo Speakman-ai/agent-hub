@@ -412,6 +412,8 @@ export interface RunFinalizePushArgs {
   cardLifecycle?: CardLifecycle;
   /** Operator override — skip ready_to_push and push-gate checks. */
   force?: boolean;
+  /** Finalize automation is pushing, not a person. Recorded on the pushed run. */
+  automated?: boolean;
   /** Test seam: git runner for the base-drift check. */
   inspectBaseDriftGit?: GitRunner;
   /**
@@ -689,6 +691,7 @@ async function executePush(args: {
   pushBranch: string;
   /** True when the push skipped the review + checks gate (force / push anyway). */
   bypassedGates: boolean;
+  automated?: boolean;
   /**
    * True when the base moved onto ground this branch touches and the push
    * went ahead anyway (forced pushes only). Surfaced in the timeline so the
@@ -818,7 +821,7 @@ async function executePush(args: {
   try {
     writeFinalizeRunPrUrl({ stmts: stmts as Stmts }, { runId: run.id, prUrl: pushResult.prUrl });
     stmts.markFinalizeRunPushed.run(run.id);
-    stampPushedAutomationLevel(stmts as Stmts, run.id, session);
+    stampPushedAutomationLevel(stmts as Stmts, run.id, session, args.automated === true);
     lockSessionAfterFinalizePush(stmts as Stmts, session.id, session);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1222,7 +1225,12 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
               { runId: run.id, prUrl: peer.pr_url },
             );
             deps.stmts.markFinalizeRunPushed.run(run.id);
-            stampPushedAutomationLevel(deps.stmts as Stmts, run.id, session);
+            stampPushedAutomationLevel(
+              deps.stmts as Stmts,
+              run.id,
+              session,
+              args.automated === true,
+            );
             lockSessionAfterFinalizePush(deps.stmts as Stmts, session.id, session);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -1316,6 +1324,7 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
       // A forced push skips the review + checks gate; a ready_to_push push
       // (force=false) cleared it. This drives the timeline warning.
       bypassedGates: force,
+      automated: args.automated,
       baseDrifted,
       pushAndCreatePr: args.pushAndCreatePr,
       lifecycle: args.cardLifecycle,
