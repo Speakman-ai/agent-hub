@@ -29,7 +29,7 @@ import { mkdirSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import type { FinalizeRunRow, Project, RouteDeps, Stmts } from './types.js';
+import type { FinalizeRunRow, Project, PullRequestRow, RouteDeps, Stmts } from './types.js';
 
 interface Task {
   live: boolean;
@@ -356,6 +356,168 @@ describe('formal/finalize-automation conformance: land guard', () => {
       expect(git(bare, 'rev-parse refs/heads/main')).toBe(mainBefore);
     } finally {
       sched = null;
+      onLanded = null;
+    }
+  });
+});
+
+describe('formal/finalize-automation conformance: restart mid-merge', () => {
+  /** A merge whose process dies after update-ref and before markMerged commits. */
+  async function crashAfterLanding(
+    service: ReturnType<typeof createNativePrService>,
+    project: Project,
+    number: number,
+  ): Promise<void> {
+    const real = stmts.markPullRequestMerged;
+    (stmts as { markPullRequestMerged: unknown }).markPullRequestMerged = {
+      run: () => {
+        throw new Error('hub died');
+      },
+    };
+    try {
+      const t: Task = { live: false, lastHead: null };
+      await taskStore
+        .run(t, () => service.merge({ project, number, mergeMethod: 'squash', actor: 'u1' }))
+        .catch(() => undefined);
+    } finally {
+      (stmts as { markPullRequestMerged: unknown }).markPullRequestMerged = real;
+    }
+  }
+
+  function restartedService() {
+    const afterPrMerged = vi.fn();
+    const afterBaseBranchMoved = vi.fn(async () => undefined);
+    const service = createNativePrService({
+      stmts,
+      broadcast: () => {},
+      afterPrMerged,
+      afterBaseBranchMoved,
+    });
+    return { service, afterPrMerged, afterBaseBranchMoved };
+  }
+
+  function prRow(projectId: string, number: number) {
+    return stmts.getPullRequestByNumber.get(projectId, number) as {
+      status: string;
+      merged_sha: string | null;
+    };
+  }
+
+  const mainCommits = (bare: string) => Number(git(bare, 'rev-list --count refs/heads/main'));
+
+  it('AtMostOneMergePerHead: boot finishes a merge that landed before the row update', async () => {
+    const { project, service, number, bare } = await seed(true);
+    const landed: string[] = [];
+    onLanded = (sha) => landed.push(sha);
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await crashAfterLanding(service, project, number);
+      expect(landed).toHaveLength(1);
+      expect(mainCommits(bare)).toBe(2);
+      expect(prRow(project.id, number).status).toBe('open');
+
+      const boot = restartedService();
+      const counts = await boot.service.reconcileMergeIntents((id) =>
+        id === project.id ? project : undefined,
+      );
+      expect(counts).toEqual({ recorded: 1, dropped: 0, kept: 0 });
+      const row = prRow(project.id, number);
+      expect(row.status).toBe('merged');
+      expect(row.merged_sha).toBe(git(bare, 'rev-parse refs/heads/main'));
+      expect(branchTip(bare)).toBeNull();
+      expect(boot.afterPrMerged).toHaveBeenCalledTimes(1);
+      expect(boot.afterBaseBranchMoved).toHaveBeenCalledTimes(1);
+
+      const t: Task = { live: false, lastHead: null };
+      const again = await taskStore.run(t, () =>
+        boot.service.merge({ project, number, mergeMethod: 'squash', actor: 'u1' }),
+      );
+      expect(again).toMatchObject({ ok: false, status: 409 });
+      expect(await boot.service.reconcileMergeIntents(() => project)).toEqual({
+        recorded: 0,
+        dropped: 0,
+        kept: 0,
+      });
+      expect(landed).toHaveLength(1);
+      expect(mainCommits(bare)).toBe(2);
+      expect(boot.afterPrMerged).toHaveBeenCalledTimes(1);
+      expect(boot.afterBaseBranchMoved).toHaveBeenCalledTimes(1);
+    } finally {
+      onLanded = null;
+      quiet.mockRestore();
+    }
+  });
+
+  it('AtMostOneMergePerHead: a merge after the restart finishes the leftover intent instead of landing again', async () => {
+    const { project, service, number, bare } = await seed(false);
+    const landed: string[] = [];
+    onLanded = (sha) => landed.push(sha);
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await crashAfterLanding(service, project, number);
+      const boot = restartedService();
+      // Without branch protection no drift gate stands between the leftover
+      // open row and a second landing.
+      const unprotected = { ...project, branchProtection: undefined } as Project;
+      const t: Task = { live: false, lastHead: null };
+      const out = await taskStore.run(t, () =>
+        boot.service.merge({ project: unprotected, number, mergeMethod: 'squash', actor: 'u1' }),
+      );
+      expect(out).toMatchObject({ ok: false, status: 409 });
+      expect(landed).toHaveLength(1);
+      expect(mainCommits(bare)).toBe(2);
+      expect(prRow(project.id, number).status).toBe('merged');
+      // deleteBranchOnMerge: false keeps the head branch.
+      expect(branchTip(bare)).not.toBeNull();
+      expect(boot.afterPrMerged).toHaveBeenCalledTimes(1);
+      expect(boot.afterBaseBranchMoved).toHaveBeenCalledTimes(1);
+    } finally {
+      onLanded = null;
+      quiet.mockRestore();
+    }
+  });
+
+  it('drops an intent whose update-ref never ran and leaves the PR mergeable', async () => {
+    const { project, number, bare } = await seed(true);
+    const { recordMergeIntent, getMergeIntent } = await import('./native-pr/store.js');
+    const row = stmts.getPullRequestByNumber.get(project.id, number) as PullRequestRow;
+    const baseSha = git(bare, 'rev-parse refs/heads/main');
+    // The squash commit was written, then the Hub died before update-ref.
+    const dangling = git(
+      bare,
+      `-c user.name=T -c user.email=t@example.com commit-tree ${baseSha}^{tree} -p ${baseSha} -m never-landed`,
+    );
+    recordMergeIntent(stmts, row, {
+      headSha: branchTip(bare)!,
+      baseShaBefore: baseSha,
+      mergedSha: dangling,
+      mergeMethod: 'squash',
+      actor: 'u1',
+      deleteHeadBranch: true,
+    });
+    const landed: string[] = [];
+    onLanded = (sha) => landed.push(sha);
+    try {
+      const boot = restartedService();
+      expect(await boot.service.reconcileMergeIntents(() => project)).toEqual({
+        recorded: 0,
+        dropped: 1,
+        kept: 0,
+      });
+      expect(getMergeIntent(stmts, row.id)).toBeNull();
+      expect(prRow(project.id, number).status).toBe('open');
+      expect(boot.afterPrMerged).not.toHaveBeenCalled();
+
+      const t: Task = { live: false, lastHead: null };
+      const out = await taskStore.run(t, () =>
+        boot.service.merge({ project, number, mergeMethod: 'squash', actor: 'u1' }),
+      );
+      expect(out).toMatchObject({ ok: true });
+      expect(landed).toHaveLength(1);
+      expect(mainCommits(bare)).toBe(2);
+      expect(getMergeIntent(stmts, row.id)).toBeNull();
+      expect(boot.afterPrMerged).toHaveBeenCalledTimes(1);
+    } finally {
       onLanded = null;
     }
   });

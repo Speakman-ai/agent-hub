@@ -20,12 +20,17 @@ import {
   listPullRequests,
   listPullRequestsForBranch,
   markClosed,
-  markMerged,
+  clearMergeIntent,
+  getMergeIntent,
+  listMergeIntents,
+  markMergedClearingIntent,
   markReverted,
+  recordMergeIntent,
   retargetBase as retargetBaseRow,
   type PrListState,
 } from './store.js';
 import {
+  git,
   mergeTree,
   prCommits,
   prDiff,
@@ -87,7 +92,7 @@ async function ciEmptyStateNote(repoPath: string, sha: string): Promise<string |
   }
   return 'Checks have not started yet for the head commit.';
 }
-import { mergePullRequest, type MergeMethod } from './merge.js';
+import { mergeLandedInBase, mergePullRequest, type MergeMethod } from './merge.js';
 import { commitsBehind, updatePullRequestBranch } from './update-branch.js';
 import { tryAutoMergeArmedNativePr } from './auto-merge-armed.js';
 import { revertPullRequest } from './revert.js';
@@ -332,6 +337,14 @@ export interface NativePrService {
     | { ok: true; mergedSha: string }
     | { ok: false; status: number; error: string; mergeable?: false }
   >;
+  /**
+   * Finishes or drops every merge intent a dead process left behind: a merge
+   * whose commit reached the base is marked merged and its hooks fire once;
+   * one that never landed is dropped and the PR stays mergeable. Run on boot.
+   */
+  reconcileMergeIntents(
+    findProject: (projectId: string) => Project | null | undefined,
+  ): Promise<{ recorded: number; dropped: number; kept: number }>;
   /**
    * GitHub's "Update branch": merge the base branch into the PR head in the
    * hosted repo. 409 on conflict / up to date / non-open PR.
@@ -947,10 +960,118 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
   type MergeArgs = Parameters<NativePrService['merge']>[0];
   type MergeOutcome = Awaited<ReturnType<NativePrService['merge']>>;
 
+  /**
+   * The merge is in git: record it (row update and intent delete in one
+   * transaction), then fire the merged and base-moved hooks. Called once per
+   * landed merge, by the merge itself or by reconcileIntent after a restart.
+   */
+  const recordLanded = (
+    project: Project,
+    row: PullRequestRow,
+    args: { mergedSha: string; actor: string; mergeMethod: MergeMethod },
+  ): void => {
+    const updated = markMergedClearingIntent(stmts, row, {
+      mergedSha: args.mergedSha,
+      mergedBy: args.actor,
+      mergeMethod: args.mergeMethod,
+    });
+    if (!updated) {
+      // DB row raced to a terminal state after the git merge landed —
+      // the git side is done, so report success but log loudly.
+      console.warn(
+        `[native-pr] merge landed in git but row ${row.id} was no longer open (project ${project.id} #${row.number})`,
+      );
+    }
+
+    broadcast({
+      type: 'native_pr_update',
+      projectId: project.id,
+      prNumber: row.number,
+      action: 'merged',
+    });
+    handleCardOnMerge({ stmts, broadcast }, project.id, updated ?? row, args.actor);
+
+    fireBaseBranchMoved(project, row.number, row.base_branch, args.mergedSha, 'merge');
+
+    if (deps.afterPrMerged) {
+      try {
+        deps.afterPrMerged({ project, row: updated ?? row });
+      } catch (err: unknown) {
+        console.warn(
+          `[native-pr] afterPrMerged hook failed for ${project.id}#${row.number}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+  };
+
+  /**
+   * Finishes or drops one leftover merge intent. Caller holds the PR's merge
+   * lock. Only records a merge already in the base; it never lands anything,
+   * so no gate or land guard applies.
+   */
+  const reconcileIntent = async (
+    project: Project,
+    prId: string,
+    repoPath: string,
+  ): Promise<'recorded' | 'dropped' | 'kept'> => {
+    // Re-read under the lock: a live merge may have finished it meanwhile.
+    const intent = getMergeIntent(stmts, prId);
+    if (!intent) return 'dropped';
+    const row = stmts.getPullRequestByNumber.get(project.id, intent.pr_number) as
+      | PullRequestRow
+      | undefined;
+    if (!row || row.id !== intent.pr_id || row.status !== 'open') {
+      clearMergeIntent(stmts, intent.pr_id);
+      return 'dropped';
+    }
+    const landed = await mergeLandedInBase(repoPath, intent.base_branch, intent.merged_sha);
+    if (landed === null) return 'kept';
+    if (!landed) {
+      clearMergeIntent(stmts, intent.pr_id);
+      return 'dropped';
+    }
+    console.warn(
+      `[native-pr] finishing merge of ${project.id}#${row.number} interrupted after it landed (${intent.merged_sha.slice(0, 12)})`,
+    );
+    if (intent.delete_head_branch === 1) {
+      try {
+        await git(repoPath, [
+          'update-ref',
+          '-d',
+          `refs/heads/${intent.head_branch}`,
+          intent.head_sha,
+        ]);
+      } catch {
+        /* branch advanced or already gone */
+      }
+    }
+    recordLanded(project, row, {
+      mergedSha: intent.merged_sha,
+      actor: intent.actor,
+      mergeMethod: intent.merge_method,
+    });
+    return 'recorded';
+  };
+
   const mergeOpenPr = async (
     { project, number, mergeMethod, actor, armOnMergeChecks = true, landGuard }: MergeArgs,
     repoPath: string,
   ): Promise<MergeOutcome> => {
+    // A merge of this PR that died between update-ref and markMerged left
+    // its intent; finish or drop it before judging the PR again.
+    const prId = requirePr(stmts, project, number).id;
+    if (
+      getMergeIntent(stmts, prId) &&
+      (await reconcileIntent(project, prId, repoPath)) === 'kept'
+    ) {
+      return {
+        ok: false as const,
+        status: 503,
+        error: 'an earlier merge of this PR was interrupted and cannot be verified yet; retry',
+      };
+    }
     // Re-read under the lock: a merge that held it may have just closed the PR.
     const row = requirePr(stmts, project, number);
     if (row.status !== 'open') {
@@ -976,6 +1097,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       return { ok: false as const, status: 409, error: blocked };
     }
 
+    const deleteHeadBranch = project.deleteBranchOnMerge !== false;
     const result = await mergePullRequest({
       repoPath,
       baseBranch: row.base_branch,
@@ -990,11 +1112,26 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       expectedHeadSha: gate.headSha,
       // GitHub's "automatically delete head branches" — on unless the
       // project opted out in Git hosting settings.
-      deleteHeadBranch: project.deleteBranchOnMerge !== false,
+      deleteHeadBranch,
       beforeLand: landGuard,
+      // Durable before update-ref: a restart before markMerged leaves this
+      // row for reconcileIntent instead of an open PR whose head is in base.
+      onLanding: ({ baseSha, headSha, mergedSha }) =>
+        recordMergeIntent(stmts, row, {
+          headSha,
+          baseShaBefore: baseSha,
+          mergedSha,
+          mergeMethod,
+          actor,
+          deleteHeadBranch,
+        }),
+    }).catch((err: unknown) => {
+      clearMergeIntent(stmts, row.id);
+      throw err;
     });
 
     if (!result.ok) {
+      clearMergeIntent(stmts, row.id);
       if (result.reason === 'conflict') {
         return {
           ok: false as const,
@@ -1019,41 +1156,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       return { ok: false as const, status: 503, error: result.detail };
     }
 
-    const updated = markMerged(stmts, row, {
-      mergedSha: result.mergedSha,
-      mergedBy: actor,
-      mergeMethod,
-    });
-    if (!updated) {
-      // DB row raced to a terminal state after the git merge landed —
-      // the git side is done, so report success but log loudly.
-      console.warn(
-        `[native-pr] merge landed in git but row ${row.id} was no longer open (project ${project.id} #${number})`,
-      );
-    }
-
-    broadcast({
-      type: 'native_pr_update',
-      projectId: project.id,
-      prNumber: number,
-      action: 'merged',
-    });
-    handleCardOnMerge({ stmts, broadcast }, project.id, updated ?? row, actor);
-
-    fireBaseBranchMoved(project, number, row.base_branch, result.mergedSha, 'merge');
-
-    if (deps.afterPrMerged) {
-      try {
-        deps.afterPrMerged({ project, row: updated ?? row });
-      } catch (err: unknown) {
-        console.warn(
-          `[native-pr] afterPrMerged hook failed for ${project.id}#${number}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
-
+    recordLanded(project, row, { mergedSha: result.mergedSha, actor, mergeMethod });
     return { ok: true as const, mergedSha: result.mergedSha };
   };
 
@@ -1277,6 +1380,32 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       const row = requirePr(stmts, project, number);
       const { baseSha, headSha } = await resolvePrShas(repoPath, row);
       return { source: 'agenthub' as const, files: await prFiles(repoPath, baseSha, headSha) };
+    },
+
+    async reconcileMergeIntents(findProject) {
+      const counts = { recorded: 0, dropped: 0, kept: 0 };
+      for (const intent of listMergeIntents(stmts)) {
+        const project = findProject(intent.project_id);
+        if (!project || !isAgentHubHosted(project) || !hostedRepoExists(project.id)) {
+          clearMergeIntent(stmts, intent.pr_id);
+          counts.dropped++;
+          continue;
+        }
+        try {
+          const outcome = await withPrMergeLock(intent.pr_id, () =>
+            reconcileIntent(project, intent.pr_id, bareRepoPath(project.id)),
+          );
+          counts[outcome]++;
+        } catch (err: unknown) {
+          counts.kept++;
+          console.warn(
+            `[native-pr] merge intent reconcile failed for ${intent.project_id}#${intent.pr_number}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
+      return counts;
     },
 
     async merge(args) {
