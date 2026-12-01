@@ -1796,10 +1796,11 @@ describe('unpatched advisories (containment guards)', () => {
     },
     // Patched but incompatible. GHSA-g3hv-75wg-m249 (globparts amplification
     // DoS) is fixed only in minimatch 11.0.1 and GHSA-3g3m-2fjr-6pw4 (an
-    // AbortSignal that fires after the timeout no longer stops the walk) only
-    // in glob 14.0.2. Both majors shipped together on 2026-10-27 as a rewrite
-    // (minimatch 11 matches through @isaacs/nonrecursive-glob-match) with no
-    // backport to any legacy line, and every consumer below declares an older
+    // AbortSignal that fires after the timeout no longer stops the walk) in
+    // glob 14.0.2 and the 13.0.7 backport. Both majors shipped together on
+    // 2026-10-27 as a rewrite (minimatch 11 matches through
+    // @isaacs/nonrecursive-glob-match); minimatch has no backport to any legacy
+    // line, glob none below 13, and every consumer below declares an older
     // major: ^3 (eslint, also calling the CJS export as a function), ^5, ^9,
     // ^10, ^13. The minimatch DoS needs an attacker-chosen pattern and the glob
     // one needs a caller passing `signal`; every pattern here is hardcoded in
@@ -1841,11 +1842,11 @@ describe('unpatched advisories (containment guards)', () => {
       workspace: 'server',
       pkg: 'glob',
       advisory: ['GHSA-3g3m-2fjr-6pw4'],
-      vulnerableRange: '>= 9.0.0, <= 14.0.1',
+      vulnerableRange: '>= 9.0.0, < 13.0.7',
       // archiver-utils (archiver) and rimraf (gaxios). Neither passes an
       // AbortSignal, so there is no cancellation to bypass.
       dependents: ['archiver-utils', 'rimraf'],
-      why: 'the fix is only on glob 14 and archiver-utils / rimraf declare ^10; no caller passes the AbortSignal the advisory is about',
+      why: 'the fix is only on glob 13.0.7 / 14.0.2 and archiver-utils / rimraf declare ^10; no caller passes the AbortSignal the advisory is about',
     },
     {
       workspace: 'mobile',
