@@ -247,7 +247,7 @@ import {
 } from './action-block-parsing.js';
 import { stripAssistantControlBlocks } from '../shared/utils/stripAssistantControlBlocks.js';
 import { closeTagPatternSource } from '../shared/utils/controlTagPattern.js';
-import { answerStartsEpic } from '../shared/utils/epicPlanning.js';
+import { answerStartsEpic, canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
 import {
   appendCodexAwsAccessDirs,
   appendCodexExecSandboxFlags,
@@ -3384,8 +3384,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             | KanbanCardRow
             | undefined;
           // A card Finalize derived from the session name follows the session,
-          // so it must not pin the session back to its own old name.
-          linkedCardTitle = linkedCard && !isAutoCardTitle(linkedCard) ? linkedCard.title : null;
+          // so it must not pin the session back to its own old name. An epic
+          // manager is about the whole epic, never one of the tickets it filed.
+          linkedCardTitle =
+            linkedCard && !isAutoCardTitle(linkedCard) && !canRunEpicFromSession(session)
+              ? linkedCard.title
+              : null;
         } catch {
           /* table missing — ignore */
         }

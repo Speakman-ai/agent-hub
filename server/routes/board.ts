@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import type { z } from 'zod';
 import { resolveEffectiveEngineAndModel } from '../effective-model.js';
+import { canRunEpicFromSession } from '../../shared/utils/epicPlanning.js';
 import type {
   FinalizeReviewRoundRow,
   RouteDeps,
@@ -303,6 +304,15 @@ function resolvePhaseForEpicLink(stmts: Stmts, boardId: string, epicId: string):
  * `boardId`. Null for any other session, a session with no linked epic, or an
  * epic on another board.
  */
+function filesTicketsForOthers(stmts: Stmts, sessionId: string | null | undefined): boolean {
+  if (!sessionId) return false;
+  try {
+    return canRunEpicFromSession(stmts.getSession.get(sessionId) as SessionRow | undefined);
+  } catch {
+    return false;
+  }
+}
+
 function scopingSessionEpicOnBoard(
   stmts: Stmts,
   callerSessionId: string | null,
@@ -1173,7 +1183,12 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     if (cardSessionIdConflicts(req, bodySessionId)) {
       return res.status(400).json({ error: 'sessionId must be a single session id' });
     }
-    const sessionId = resolveCardSessionId(req, bodySessionId);
+    const resolvedSessionId = resolveCardSessionId(req, bodySessionId);
+    // An Epic mode or Orchestrate session files tickets for workers to pick
+    // up; it never implements one itself. Linking a ticket to it would make
+    // every later create dedup onto that first ticket and pin the manager's
+    // session title to it, so its tickets are created unlinked.
+    const sessionId = filesTicketsForOthers(stmts, resolvedSessionId) ? null : resolvedSessionId;
     const { board } = getOrCreateBoard(stmts, req.params.projectId as string);
 
     // FK pre-flight: better-sqlite3 throws an opaque
@@ -1275,7 +1290,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       // is scoping, even when the agent forgot to pass epicId.
       const scopingEpicId = scopingSessionEpicOnBoard(
         stmts,
-        resolveCardSessionId(req, undefined) ?? sessionId,
+        resolveCardSessionId(req, undefined) ?? resolvedSessionId,
         board.id,
       );
       if (scopingEpicId) {
