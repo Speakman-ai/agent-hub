@@ -878,6 +878,17 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // the 4.x line.
     { pkg: 'zod', min: '4.6.6', advisory: 'GHSA-mrhx-c7xc-m3w5', line: '4.x', only: ['server'] },
 
+    // GHSA-ghv9-86vm-4v8m: command injection on Windows when spawning batch
+    // files. Patched in 7.1.0; every parent declares `^7.0.x`, so the root,
+    // server and mobile `cross-spawn` overrides only pin the floor explicitly.
+    { pkg: 'cross-spawn', min: '7.1.0', advisory: 'GHSA-ghv9-86vm-4v8m' },
+
+    // GHSA-3g3m-2fjr-6pw4: an AbortSignal that fires after the timeout no
+    // longer stops the walk. 13.0.7 is the 13.x backport, which Expo's `^13`
+    // admits; the mobile `glob` override holds it there. Server glob 10 has no
+    // backport and is contained below.
+    { pkg: 'glob', min: '13.0.7', advisory: 'GHSA-3g3m-2fjr-6pw4', line: '13.x', only: ['mobile'] },
+
     // GHSA-rj75-hqrm-r3gf: quadratic flat-selector parsing. Originally patched
     // only on 7.x; 6.1.5 is the 6.x backport. tailwindcss 3 and postcss-nested
     // declare `^6.1.x`, but @tailwindcss/typography pins exactly 6.0.10, so the
@@ -1846,11 +1857,15 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['@expo/fingerprint', 'glob'],
       why: 'the fix is only on minimatch 11 and glob 13 / @expo/fingerprint declare ^10; patterns come from Expo tooling and committed config',
     },
+    // GHSA-3g3m-2fjr-6pw4 is fixed on the 13.0.7 backport (floor above), but
+    // GHSA-qxr8-q827-836c (`ignore` patterns skip the braceExpandMax limit) is
+    // fixed only on glob 14.0.6. Exploiting it needs an attacker-chosen ignore
+    // pattern; Expo's ignore lists are hardcoded or come from committed config.
     {
       workspace: 'mobile',
       pkg: 'glob',
-      advisory: ['GHSA-3g3m-2fjr-6pw4'],
-      vulnerableRange: '>= 9.0.0, <= 14.0.1',
+      advisory: ['GHSA-qxr8-q827-836c'],
+      vulnerableRange: '< 14.0.6',
       dependents: [
         '@expo/cli',
         '@expo/config',
@@ -1858,7 +1873,7 @@ describe('unpatched advisories (containment guards)', () => {
         '@expo/fingerprint',
         '@expo/metro-config',
       ],
-      why: 'the fix is only on glob 14 and every Expo package declares ^13; dev/build-time tooling that never passes an AbortSignal',
+      why: 'the ignore-pattern fix is only on glob 14 and every Expo package declares ^13; dev/build-time tooling whose ignore patterns come from Expo and committed config',
     },
     // ReDoS through single-branch repeated extglobs (`+(*)`, `+(*a)`), which
     // analyzeRepeatedExtglob skips. Vulnerable `<= 4.0.7`; 4.0.7 is the newest
