@@ -9,6 +9,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** Opens a native directory picker dialog. Returns the path or null if cancelled. */
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
 
+  /**
+   * Subscribe to File > Open Folder… (CmdOrCtrl+O). Returns an unsubscribe
+   * function.
+   */
+  onOpenFolderRequest: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('menu:open-folder', handler);
+    return () => ipcRenderer.removeListener('menu:open-folder', handler);
+  },
+
   /** True when running inside Electron (vs. a regular browser). */
   isElectron: true,
 

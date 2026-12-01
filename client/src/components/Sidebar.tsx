@@ -45,6 +45,7 @@ import {
   MessagesSquare,
   MessageCircle,
   FolderInput,
+  FolderOpen,
   ClipboardCheck,
   Pin,
   PinOff,
@@ -185,6 +186,7 @@ export default function Sidebar({
   awaitingInputBySession = {},
   onOpenProject,
   onImportProject,
+  onOpenFolder,
   /**
    * Persist a new sidebar project order. Called with the full `projects`
    * id list in the desired order (the parent is responsible for the
@@ -2358,6 +2360,17 @@ export default function Sidebar({
             version={desktopUpdateHintVersion}
             onDismiss={onDismissDesktopUpdateHint}
           />
+        )}
+        {onOpenFolder && (
+          <button
+            type="button"
+            data-testid="sidebar-open-folder-cta"
+            onClick={onOpenFolder}
+            className={FOOTER_LINK_CLASS}
+          >
+            <FolderOpen size={16} className="shrink-0" aria-hidden />
+            <span>Open Folder</span>
+          </button>
         )}
         {onOpenProject && (
           <button

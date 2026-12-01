@@ -398,6 +398,30 @@ features:
       - server/routes/skill-evals.ts
       - server/skill-*.ts
 
+  - id: open-folder
+    name: Open Folder (local desktop app)
+    aliases: [open folder, open local folder, file open folder, cmd+o, work in place project]
+    description: On the local desktop app, pick a folder and get a project with that folder as cwd, one dev agent and work-in-place sessions, with no analysis or GitHub step. Reopening a folder that is already a project goes to that project. Analysis and GitHub stay available later in project settings. Hosted Hubs do not offer it and refuse the endpoint.
+    route: /#/chat
+    steps:
+      - Run the server in local mode (desktop app, or npm run dev:local inside Electron)
+      - Click "Open Folder" in the sidebar footer, on the New Project type picker, or use File > Open Folder… (CmdOrCtrl+O)
+      - Pick a folder in the native dialog
+      - Later, in the project's settings, click "Analyze project" or "Connect GitHub" under Optional setup
+    proof:
+      - The sidebar shows a new project named after the folder, with one Dev agent, and a new empty session opens on it
+      - POST /api/projects/open-folder returns 201 with cwd set to the folder and workInPlace true; the same folder again returns 200 with the same project
+      - New sessions on the project have use_worktree 0 and no branch picker or Finalize controls
+      - On a hosted Hub the Open Folder actions are absent and the endpoint answers 400 open_folder_requires_local_mode
+    paths:
+      - client/src/utils/openFolderProject.ts
+      - client/src/utils/projectSetupFollowups.ts
+      - client/src/components/ProjectSetupFollowups.tsx
+      - client/src/components/ProjectWorkInPlaceToggle.tsx
+      - electron/app-menu.ts
+      - server/project-mode.ts
+      - server/test/projects-open-folder.test.ts
+
   - id: project-settings
     name: Project settings
     aliases: [project configuration, project config]
@@ -414,7 +438,17 @@ features:
 
   - id: app-settings
     name: App settings
-    aliases: [settings, account, connections, google connection, github account, 1password, api keys, global skills]
+    aliases:
+      [
+        settings,
+        account,
+        connections,
+        google connection,
+        github account,
+        1password,
+        api keys,
+        global skills,
+      ]
     description: User and instance settings outside any one project.
     route: /#/settings
     steps:

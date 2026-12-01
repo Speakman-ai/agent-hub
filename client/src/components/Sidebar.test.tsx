@@ -767,6 +767,18 @@ describe('Sidebar — New Project + Import existing project CTAs', () => {
     expect(onOpenProject!).toHaveBeenCalledTimes(1);
   });
 
+  it('shows Open Folder only when the host passes onOpenFolder', () => {
+    const onOpenFolder = vi.fn();
+    const { unmount } = render(<Sidebar {...buildProps({ onOpenProject: vi.fn() })} />);
+    expect(screen.queryByTestId('sidebar-open-folder-cta')).not.toBeInTheDocument();
+    unmount();
+    render(<Sidebar {...buildProps({ onOpenProject: vi.fn(), onOpenFolder })} />);
+    const cta = screen.getByTestId('sidebar-open-folder-cta');
+    expect(cta).toHaveTextContent('Open Folder');
+    fireEvent.click(cta as any);
+    expect(onOpenFolder).toHaveBeenCalledTimes(1);
+  });
+
   it('puts both CTAs in the footer above Settings', () => {
     render(<Sidebar {...buildProps({ onOpenProject: vi.fn(), onImportProject: vi.fn() })} />);
     const footer = screen.getByTestId('sidebar-footer');

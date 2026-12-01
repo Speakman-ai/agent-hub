@@ -3,7 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import { getApiBase, getAuthHeaders, getConnectionConfig } from '../utils/connection';
 import ServerBrowser from './ServerBrowser';
 import { isLocalBundledDeployment } from '../utils/auth';
-import { buildOpenFolderOnboardBody } from '../utils/openFolderProject';
+import { openFolderAsProject } from '../utils/openFolderProject';
 import PreviewConfirm, { buildPreviewPatch } from './PreviewConfirm';
 
 export const NEW_PROJECT_WIZARD_DRAFT_KEY = 'agentHub:v1:newProjectWizardDraft';
@@ -419,18 +419,7 @@ export default function OpenProjectWizard({
     setOpeningFolder(true);
     setOpenFolderError(null);
     try {
-      const res = await fetch(`${getApiBase()}/projects/onboard`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify(
-          buildOpenFolderOnboardBody({ projectId, name, path, color, engine: analysisEngine }),
-        ),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-        throw new Error(err.error || `Create failed: ${res.status}`);
-      }
-      const project = await res.json();
+      const { project } = await openFolderAsProject({ path, name, engine: analysisEngine });
       try {
         sessionStorage.removeItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
       } catch {
@@ -443,7 +432,7 @@ export default function OpenProjectWizard({
     } finally {
       setOpeningFolder(false);
     }
-  }, [projectId, name, path, color, analysisEngine, onProjectCreated, onClose]);
+  }, [name, path, analysisEngine, onProjectCreated, onClose]);
 
   const handleAnalyze = useCallback(async () => {
     setStep(2);
@@ -1350,7 +1339,7 @@ export default function OpenProjectWizard({
                     <>
                       <button
                         onClick={handleOpenFolder}
-                        disabled={!path.trim() || !projectId.trim() || openingFolder}
+                        disabled={!path.trim() || openingFolder}
                         data-testid="open-folder-without-analysis"
                         className="w-full border border-gray-600 hover:bg-gray-800 disabled:text-gray-500 text-gray-200 font-medium py-2.5 px-4 rounded-lg text-sm transition-colors disabled:cursor-not-allowed"
                       >
