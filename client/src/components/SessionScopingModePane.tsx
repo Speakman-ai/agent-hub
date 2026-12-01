@@ -10,6 +10,8 @@ import EpicScopeWorkbench from './epic-scope/EpicScopeWorkbench';
 import { ticketsForEpic } from '../utils/epicScopeStats';
 import { useResizablePaneWidth } from '../hooks/useResizablePaneWidth';
 import EpicPlanningToggle from './EpicPlanningToggle';
+import KanbanCardDetailModal from './kanban/KanbanCardDetailModal';
+import { useKanbanCardDetail } from '../hooks/useKanbanCardDetail';
 import {
   DEFAULT_DESIGN_PANE_WIDTH,
   MIN_DESIGN_PANE_WIDTH,
@@ -44,6 +46,8 @@ export default function SessionScopingModePane({
   sessionModel,
   onLinkEpic,
   onOpenEpic,
+  agents = [],
+  onNavigateToSession,
   reloadToken = 0,
 }: any) {
   const [board, setBoard] = useState<any>(null);
@@ -112,6 +116,23 @@ export default function SessionScopingModePane({
   const specItems = useMemo(() => board?.specItems || [], [board]);
   const columns = useMemo(() => board?.columns || [], [board]);
   const cards = useMemo(() => board?.cards || [], [board]);
+  const refreshBoardCards = useCallback(async () => {
+    if (!projectId) return;
+    const data = await api.getBoard(projectId, { limit: 'all' });
+    setBoard({ ...data, __projectId: projectId, __token: reloadTokenRef.current });
+    return data?.cards;
+  }, [projectId]);
+
+  const cardDetail = useKanbanCardDetail({
+    projectId,
+    agents,
+    epics,
+    cards,
+    columns,
+    modelConfig,
+    onRefresh: refreshBoardCards,
+    onNavigateToSession,
+  });
   const epic = linkedEpicId ? epics.find((e: any) => e.id === linkedEpicId) : null;
   const epicPhases = useMemo(
     () =>
@@ -481,6 +502,7 @@ export default function SessionScopingModePane({
             onUpdateSpecItem={handleUpdateSpecItem}
             onDecideForMe={handleDecideForMe}
             specSavingId={specSavingId}
+            onOpenCard={cardDetail.openDetail}
             onPausePlanning={handlePausePlanning}
             pausingPlanning={pausingPlanning}
             showManageTab={false}
@@ -493,6 +515,8 @@ export default function SessionScopingModePane({
           )
         )}
       </div>
+
+      <KanbanCardDetailModal detail={cardDetail} agents={agents} onOpenEpic={onOpenEpic} />
     </div>
   );
 }

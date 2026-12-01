@@ -19,6 +19,8 @@ import { api } from '../utils/api';
     decideSpecForMe: vi.fn(),
     getModelConfig: vi.fn(),
     setEpicSessionPlanning: vi.fn(),
+    getCardComments: vi.fn().mockResolvedValue([]),
+    getCardReplay: vi.fn().mockResolvedValue(null),
   },
 }));
 
@@ -60,6 +62,37 @@ describe('SessionScopingModePane', () => {
         'codex-cli': ['gpt-5.5', 'gpt-5.4'],
       },
     });
+  });
+
+  it('opens the card detail modal when a phase ticket is clicked', async () => {
+    const board = boardWith();
+    board.cards = [
+      {
+        id: 'c1',
+        title: 'Wire the thing',
+        description: 'Ticket body text',
+        column_id: 'col-todo',
+        epic_id: 'e1',
+        phase_id: 'ph1',
+        position: 0,
+      },
+    ] as any;
+    (api.getBoard as any).mockResolvedValue(board);
+
+    render(
+      <SessionScopingModePane
+        sessionId="s1"
+        session={{ id: 's1', session_mode: 'scoping', linked_epic_id: 'e1' }}
+        projectId="p1"
+        linkedEpicId="e1"
+        onLinkEpic={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId('phase-ticket-c1'));
+
+    const modal = await screen.findByTestId('card-detail-modal');
+    expect(modal).toHaveTextContent('Ticket body text');
   });
 
   it('shows why turning planning off failed', async () => {
