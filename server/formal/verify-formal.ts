@@ -20,9 +20,23 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  accessSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 import { ensureTla2Tools, TLA2TOOLS_PIN } from './tla2tools.js';
 import { formatTrace, hasCounterexample, parseTlcOutput, type TlcResult } from './tlc-output.js';
@@ -198,17 +212,36 @@ export function runProfile(run: Pick<ModelRun, 'expectFail'>): RunProfile {
   return run.expectFail ? 'light' : 'full';
 }
 
+/**
+ * How a launch uses the class data sharing (CDS) archive: `create` dumps the
+ * classes it loaded to `file` at exit, `use` maps an existing archive.
+ */
+export type CdsLaunch = { mode: 'create' | 'use'; file: string };
+
 export function buildTlcArgs(
   jar: string,
   run: ModelRun,
   metadir: string,
   workers: string,
   profile: RunProfile = 'full',
+  cds?: CdsLaunch,
 ): string[] {
   const jvm =
     profile === 'light' ? ['-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1'] : ['-XX:+UseParallelGC'];
+  // An unusable archive is skipped with a warning on stdout, which would land
+  // in the output the TLC parser reads.
+  const cdsArgs = !cds
+    ? []
+    : cds.mode === 'create'
+      ? ['-Xlog:cds*=off', '-XX:+AutoCreateSharedArchive', `-XX:SharedArchiveFile=${cds.file}`]
+      : ['-Xlog:cds*=off', `-XX:SharedArchiveFile=${cds.file}`];
   return [
     ...jvm,
+    ...cdsArgs,
+    // TLC unpacks its standard modules (Naturals.tla, ...) into java.io.tmpdir.
+    // A shared /tmp lets parallel runs read each other's half-written copies
+    // and fail to parse, so each run gets its own.
+    `-Djava.io.tmpdir=${metadir}`,
     '-cp',
     jar,
     'tlc2.TLC',
@@ -311,6 +344,8 @@ export async function runScheduled<T>(
 export interface JavaInfo {
   bin: string;
   major: number | null;
+  /** Raw `java -version` output: vendor, version and build. */
+  versionOutput: string;
 }
 
 export function javaBinary(env: NodeJS.ProcessEnv = process.env): string {
@@ -330,7 +365,77 @@ export function detectJava(env: NodeJS.ProcessEnv = process.env): JavaInfo | nul
   const bin = javaBinary(env);
   const res = spawnSync(bin, ['-version'], { encoding: 'utf8' });
   if (res.error || res.status !== 0) return null;
-  return { bin, major: parseJavaMajor(`${res.stderr ?? ''}${res.stdout ?? ''}`) };
+  const versionOutput = `${res.stderr ?? ''}${res.stdout ?? ''}`;
+  return { bin, major: parseJavaMajor(versionOutput), versionOutput };
+}
+
+/** `-XX:+AutoCreateSharedArchive` first shipped in JDK 19; older JVMs refuse to start with it. */
+export const CDS_MIN_JAVA_MAJOR = 19;
+
+/** First bytes of a JDK dynamic CDS archive (little-endian 0xf00baba8). */
+const DYNAMIC_ARCHIVE_MAGIC = 0xf00baba8;
+
+/**
+ * Archive next to the cached jar, keyed by TLC version and a hash of the
+ * full `java -version` output, so a JRE or TLC bump never maps a stale one.
+ */
+export function cdsArchivePath(jar: string, java: JavaInfo, tlcVersion: string): string {
+  const javaKey = createHash('sha256').update(java.versionOutput).digest('hex').slice(0, 12);
+  return join(dirname(jar), `tlc-${tlcVersion}-java${java.major}-${javaKey}.jsa`);
+}
+
+function hasArchiveMagic(file: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, 'r');
+    const buf = Buffer.alloc(4);
+    return readSync(fd, buf, 0, 4, 0) === 4 && buf.readUInt32LE(0) === DYNAMIC_ARCHIVE_MAGIC;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function isWritableDir(dir: string): boolean {
+  try {
+    accessSync(dir, fsConstants.W_OK);
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export interface CdsPlan {
+  file: string;
+  /** True when the archive is missing (or was corrupt) and the first run creates it. */
+  create: boolean;
+}
+
+/**
+ * Whether this suite gets a CDS archive. Null (launch exactly as without one)
+ * when `FORMAL_TLC_CDS=0`, the JVM predates JDK 19, or there is no usable
+ * archive and the cache directory is not writable. A file that is not a
+ * dynamic archive is deleted and recreated, or skipped if it can't be deleted.
+ */
+export function planCdsArchive(
+  jar: string,
+  java: JavaInfo,
+  tlcVersion: string,
+  env: NodeJS.ProcessEnv,
+): CdsPlan | null {
+  if (env.FORMAL_TLC_CDS === '0') return null;
+  if (java.major === null || java.major < CDS_MIN_JAVA_MAJOR) return null;
+  const file = cdsArchivePath(jar, java, tlcVersion);
+  if (existsSync(file)) {
+    if (hasArchiveMagic(file)) return { file, create: false };
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      return null;
+    }
+  }
+  return isWritableDir(dirname(file)) ? { file, create: true } : null;
 }
 
 export const JAVA_MISSING_MESSAGE = [
@@ -458,20 +563,45 @@ export async function verifyFormal(opts: VerifyOptions): Promise<number> {
     ...runs.filter((r) => runProfile(r) === 'full'),
     ...runs.filter((r) => runProfile(r) === 'light'),
   ];
-  const tasks = ordered.map((run) => {
+  const cds = planCdsArchive(jar, java, TLA2TOOLS_PIN.version, env);
+  const tasks = ordered.map((run, index) => {
     const profile = runProfile(run);
+    // The JVM writes the archive in place at exit, so a concurrent launch
+    // could map a half-written file. The creating run goes first and alone.
+    const creates = cds?.create === true && index === 0;
     return {
-      cost: profile === 'full' ? budget : 1,
+      cost: profile === 'full' || creates ? budget : 1,
       start: async () => {
         const startedAt = Date.now();
         const metadir = mkdtempSync(join(tmpdir(), 'tlc-states-'));
         let result: TlcResult;
         try {
-          const proc = await runTlcProcess(
-            java.bin,
-            buildTlcArgs(jar, run, metadir, String(budget), profile),
-            run.dir,
-          );
+          const launch = (cdsLaunch?: CdsLaunch) =>
+            runTlcProcess(
+              java.bin,
+              buildTlcArgs(jar, run, metadir, String(budget), profile, cdsLaunch),
+              run.dir,
+            );
+          let proc: TlcProcessResult;
+          if (creates && cds) {
+            const pending = `${cds.file}.${process.pid}.tmp`;
+            proc = await launch({ mode: 'create', file: pending });
+            if (existsSync(pending)) {
+              try {
+                renameSync(pending, cds.file);
+              } catch {
+                rmSync(pending, { force: true });
+              }
+            } else {
+              // A failed dump exits 1 in place of TLC's own exit code, so
+              // this result can't be trusted. Rerun without the archive.
+              proc = await launch();
+            }
+          } else {
+            proc = await launch(
+              cds && existsSync(cds.file) ? { mode: 'use', file: cds.file } : undefined,
+            );
+          }
           result = parseTlcOutput(proc.output, proc.exitCode);
         } catch (err) {
           result = {

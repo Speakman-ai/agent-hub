@@ -93,6 +93,39 @@ sees, capped by the cgroup quota in `/sys/fs/cgroup/cpu.max` (what docker `--cpu
 Finalize runner). Set `FORMAL_TLC_WORKERS=2` to reproduce the gate locally, and pin the
 process too (`taskset -c 0,1`) when timing it.
 
+Each run gets its own `java.io.tmpdir`. TLC unpacks its standard modules (`Naturals.tla`, ...)
+there, and parallel runs sharing `/tmp` sometimes read each other's half-written copies and
+failed with a parse error (exit 150).
+
+On Java 19 or newer, the first run writes a class data sharing archive next to the cached jar,
+`.cache/formal/tlc-<TLC version>-java<major>-<hash of java -version>.jsa`, so a JRE or TLC bump
+never reuses a stale one. That run starts alone and writes to a temp name that is renamed when
+it exits, because concurrent JVMs writing the same archive corrupt it. Every later run maps the
+archive read-only. A failed dump makes the JVM exit 1 in place of TLC's own code, so that config
+reruns without the archive. A file that is not an archive is deleted and recreated; when the
+cache directory is not writable the suite runs without one. `FORMAL_TLC_CDS=0` turns it off.
+Older Java launches exactly as before.
+
+### Suite time on 2 CPUs
+
+Measured with `taskset -c 0,1` and `FORMAL_TLC_WORKERS=2`, 30 runs across 3 models, Temurin
+21.0.13.1, on a shared host with a 1-minute load average of 2 to 5. "Cold" starts with no
+archive, which is what a fresh Finalize runner does; runs alternated.
+
+| Run               | Must-pass (sum) | Expect-fail (CPU sum) | Suite wall |
+| ----------------- | --------------- | --------------------- | ---------- |
+| cold (creates it) | 78.9s           | 26.4s                 | 92.4s      |
+| no archive, 1     | 78.0s           | 29.0s                 | 92.8s      |
+| archive, 1        | 79.4s           | 26.0s                 | 92.9s      |
+| no archive, 2     | 77.5s           | 29.3s                 | 92.6s      |
+| archive, 2        | 79.5s           | 26.2s                 | 93.0s      |
+
+The archive cuts the expect-fail CPU time by about 3s (about 1.5s of wall time on 2 CPUs) and
+the creating run costs about 0.2s, so a cold CI run still gains. The must-pass difference is
+noise: `AutonomousDispatch.cfg` alone, alternated four times, took 9.3s without and 9.1s with
+the archive, each within ±1s. On this host the suite total stays near 93s either way, because
+state-space exploration dominates; the archive's saving is below run-to-run noise.
+
 TLC needs Java 11 or newer. The Finalize runner image ships `openjdk-21-jre-headless`
 (version recorded in `server/finalize/runner-image-versions.ts`). For local runs, install one
 and either put `java` on `PATH` or set `JAVA_HOME`:

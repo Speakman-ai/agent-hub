@@ -1,5 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +21,7 @@ vi.mock('node:child_process', () => ({ spawn: vi.fn(), spawnSync: vi.fn() }));
 const { spawn, spawnSync } = await import('node:child_process');
 const {
   buildTlcArgs,
+  cdsArchivePath,
   discoverModels,
   evaluateRun,
   JAVA_MISSING_MESSAGE,
@@ -19,6 +29,7 @@ const {
   parseExpectedViolation,
   parseCgroupCpuMax,
   parseJavaMajor,
+  planCdsArchive,
   resolveCpuBudget,
   runProfile,
   runScheduled,
@@ -51,7 +62,12 @@ function queueTlc(...runs: Array<[string, number]>) {
   }
 }
 
-function javaPresent(version = 'openjdk version "21.0.13.1" 2026-11-17 LTS') {
+const JAVA_PRESENT = {
+  bin: 'java',
+  major: 21,
+  versionOutput: 'openjdk version "21.0.13.1" 2026-11-17 LTS',
+};
+function javaPresent(version = JAVA_PRESENT.versionOutput) {
   (spawnSync as unknown as Mock).mockReturnValue({ status: 0, stdout: '', stderr: version });
 }
 
@@ -168,6 +184,7 @@ describe('parsing helpers', () => {
     );
     expect(args).toEqual([
       '-XX:+UseParallelGC',
+      '-Djava.io.tmpdir=/tmp/meta',
       '-cp',
       '/cache/tla2tools.jar',
       'tlc2.TLC',
@@ -196,6 +213,100 @@ describe('run profiles', () => {
     expect(full[0]).toBe('-XX:+UseParallelGC');
     expect(full[full.indexOf('-workers') + 1]).toBe('2');
   });
+});
+
+const JAVA_21 = {
+  bin: 'java',
+  major: 21,
+  versionOutput:
+    'openjdk version "21.0.13.1" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-21.0.13.1+2',
+};
+const ARCHIVE_MAGIC = Buffer.from([0xa8, 0xab, 0x0b, 0xf0, 0, 0, 0, 0]);
+
+describe('CDS archive', () => {
+  const run = { model: 'm', dir: '/x', specFile: 'M.tla', configFile: 'M.cfg', expectFail: true };
+
+  it('adds the archive flags, silencing CDS warnings, only when asked', () => {
+    expect(buildTlcArgs('/j.jar', run, '/m', '2', 'light').join(' ')).not.toMatch(/Shared|cds/);
+    const create = buildTlcArgs('/j.jar', run, '/m', '2', 'light', {
+      mode: 'create',
+      file: '/c/a.jsa',
+    });
+    expect(create.slice(0, create.indexOf('-cp'))).toEqual([
+      '-XX:+UseSerialGC',
+      '-XX:TieredStopAtLevel=1',
+      '-Xlog:cds*=off',
+      '-XX:+AutoCreateSharedArchive',
+      '-XX:SharedArchiveFile=/c/a.jsa',
+      '-Djava.io.tmpdir=/m',
+    ]);
+    const use = buildTlcArgs('/j.jar', run, '/m', '2', 'full', { mode: 'use', file: '/c/a.jsa' });
+    expect(use).toContain('-XX:SharedArchiveFile=/c/a.jsa');
+    expect(use).not.toContain('-XX:+AutoCreateSharedArchive');
+  });
+
+  it('keys the archive by TLC version and the full java -version output', () => {
+    const a = cdsArchivePath('/cache/formal/tla2tools-1.7.4.jar', JAVA_21, '1.7.4');
+    expect(a).toMatch(/^\/cache\/formal\/tlc-1\.7\.4-java21-[0-9a-f]{12}\.jsa$/);
+    const otherBuild = { ...JAVA_21, versionOutput: JAVA_21.versionOutput.replace('+2', '+3') };
+    const otherVendor = {
+      ...JAVA_21,
+      versionOutput: JAVA_21.versionOutput.replace('Temurin', 'Corretto'),
+    };
+    expect(cdsArchivePath('/cache/formal/t.jar', otherBuild, '1.7.4')).not.toBe(
+      cdsArchivePath('/cache/formal/t.jar', JAVA_21, '1.7.4'),
+    );
+    expect(cdsArchivePath('/cache/formal/t.jar', otherVendor, '1.7.4')).not.toBe(
+      cdsArchivePath('/cache/formal/t.jar', JAVA_21, '1.7.4'),
+    );
+    expect(cdsArchivePath('/cache/formal/t.jar', JAVA_21, '1.8.0')).toContain('tlc-1.8.0-');
+  });
+
+  it('skips the archive before JDK 19, on an unknown version, or when turned off', () => {
+    const jar = join(root, 'tla2tools.jar');
+    expect(planCdsArchive(jar, { ...JAVA_21, major: 17 }, '1.7.4', {})).toBeNull();
+    expect(planCdsArchive(jar, { ...JAVA_21, major: 18 }, '1.7.4', {})).toBeNull();
+    expect(planCdsArchive(jar, { ...JAVA_21, major: null }, '1.7.4', {})).toBeNull();
+    expect(planCdsArchive(jar, JAVA_21, '1.7.4', { FORMAL_TLC_CDS: '0' })).toBeNull();
+    expect(planCdsArchive(jar, { ...JAVA_21, major: 19 }, '1.7.4', {})).toMatchObject({
+      create: true,
+    });
+  });
+
+  it('creates a missing archive, reuses a valid one and replaces a corrupt one', () => {
+    const jar = join(root, 'tla2tools.jar');
+    const file = cdsArchivePath(jar, JAVA_21, '1.7.4');
+    expect(planCdsArchive(jar, JAVA_21, '1.7.4', {})).toEqual({ file, create: true });
+    writeFileSync(file, ARCHIVE_MAGIC);
+    expect(planCdsArchive(jar, JAVA_21, '1.7.4', {})).toEqual({ file, create: false });
+    writeFileSync(file, 'garbage');
+    expect(planCdsArchive(jar, JAVA_21, '1.7.4', {})).toEqual({ file, create: true });
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(file, '');
+    expect(planCdsArchive(jar, JAVA_21, '1.7.4', {})).toEqual({ file, create: true });
+  });
+
+  it('skips creating when the cache directory is missing or not writable', () => {
+    expect(planCdsArchive(join(root, 'nope', 't.jar'), JAVA_21, '1.7.4', {})).toBeNull();
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'skips the archive when a corrupt one sits in a read-only cache directory',
+    () => {
+      const dir = join(root, 'ro');
+      mkdirSync(dir);
+      const jar = join(dir, 'tla2tools.jar');
+      const file = cdsArchivePath(jar, JAVA_21, '1.7.4');
+      writeFileSync(file, 'garbage');
+      chmodSync(dir, 0o555);
+      try {
+        expect(planCdsArchive(jar, JAVA_21, '1.7.4', {})).toBeNull();
+        expect(existsSync(file)).toBe(true);
+      } finally {
+        chmodSync(dir, 0o755);
+      }
+    },
+  );
 });
 
 describe('CPU budget', () => {
@@ -533,6 +644,75 @@ describe('verifyFormal', () => {
     expect(lines.at(-1)).toBe(
       'verify:formal: 4 run(s) across 2 model(s) behaved as expected (TLC v1.7.4).',
     );
+  });
+
+  describe('with a CDS archive', () => {
+    let jarDir: string;
+    const jarInRoot = async () => join(jarDir, 'tla2tools-1.7.4.jar');
+
+    /** Replays TLC output; a creating launch writes the archive like the JVM does at exit. */
+    function queueTlcWritingArchive(dump: boolean, ...runs: Array<[string, number]>) {
+      for (const [output, code] of runs) {
+        (spawn as unknown as Mock).mockImplementationOnce((_bin: string, args: string[]) => {
+          const p = new FakeProc();
+          setImmediate(() => {
+            const file = args.find((a) => a.startsWith('-XX:SharedArchiveFile='))?.split('=')[1];
+            if (dump && file && args.includes('-XX:+AutoCreateSharedArchive')) {
+              writeFileSync(file, ARCHIVE_MAGIC);
+            }
+            p.stdout.emit('data', Buffer.from(output));
+            p.emit('close', dump ? code : 1);
+          });
+          return p;
+        });
+      }
+    }
+
+    beforeEach(() => {
+      jarDir = join(root, '.cache', 'formal');
+      mkdirSync(jarDir, { recursive: true });
+    });
+
+    it('creates the archive in the first run, alone, and maps it in every later run', async () => {
+      javaPresent();
+      queueTlcWritingArchive(true, [fixture('pass'), 0], [fixture('invariant-violation'), 12]);
+      const code = await verifyFormal({ repoRoot: root, log, ensureJar: jarInRoot, env: {} });
+      expect(code).toBe(0);
+      const calls = vi.mocked(spawn).mock.calls as unknown as Array<[string, string[]]>;
+      // The JVM writes to a temp name that is renamed once the run exits.
+      expect(calls[0][1].find((a) => a.startsWith('-XX:SharedArchiveFile='))).toMatch(
+        /\.jsa\.\d+\.tmp$/,
+      );
+      expect(calls[0][1]).toContain('-XX:+AutoCreateSharedArchive');
+      expect(calls[1][1]).not.toContain('-XX:+AutoCreateSharedArchive');
+      const archive = calls[1][1].find((a) => a.startsWith('-XX:SharedArchiveFile='));
+      expect(archive).toBe(
+        `-XX:SharedArchiveFile=${cdsArchivePath(join(jarDir, 'tla2tools-1.7.4.jar'), JAVA_PRESENT, '1.7.4')}`,
+      );
+      expect(readdirSync(jarDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    });
+
+    it('reruns the creating config without the archive when the dump fails', async () => {
+      javaPresent();
+      // The failed dump turns the exit code into 1; the plain rerun gives the real result.
+      queueTlcWritingArchive(false, [fixture('pass'), 0]);
+      queueTlc([fixture('pass'), 0], [fixture('invariant-violation'), 12]);
+      const code = await verifyFormal({ repoRoot: root, log, ensureJar: jarInRoot, env: {} });
+      expect(code).toBe(0);
+      const calls = vi.mocked(spawn).mock.calls as unknown as Array<[string, string[]]>;
+      expect(calls).toHaveLength(3);
+      expect(calls[1][1].join(' ')).not.toMatch(/SharedArchive/);
+      expect(calls[2][1].join(' ')).not.toMatch(/SharedArchive/);
+      expect(lines).toContain('PASS counter/Counter.cfg: no violations');
+    });
+
+    it('launches exactly as before on a JDK without AutoCreateSharedArchive', async () => {
+      javaPresent('openjdk version "17.0.9" 2023-10-17');
+      queueTlc([fixture('pass'), 0], [fixture('invariant-violation'), 12]);
+      expect(await verifyFormal({ repoRoot: root, log, ensureJar: jarInRoot, env: {} })).toBe(0);
+      const calls = vi.mocked(spawn).mock.calls as unknown as Array<[string, string[]]>;
+      for (const [, args] of calls) expect(args.join(' ')).not.toMatch(/SharedArchive|cds/);
+    });
   });
 
   it('--list prints the runs without starting java', async () => {
