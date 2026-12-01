@@ -21,7 +21,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 
 import { ensureTla2Tools, TLA2TOOLS_PIN } from './tla2tools.js';
@@ -184,26 +184,128 @@ export function evaluateRun(
   return { ok: true, message: `violation found as expected (${what})` };
 }
 
+/**
+ * How a config is run. A `full` run gets every CPU in the budget as TLC
+ * workers and the parallel collector, which pays off on large state spaces.
+ * A `light` run is an expect-fail mutation check: TLC stops at the first
+ * counterexample, so most of its time is JVM startup and parsing. It gets one
+ * worker, the serial collector and only the C1 JIT (about half the CPU time
+ * of a short run), and light runs share the budget.
+ */
+export type RunProfile = 'full' | 'light';
+
+export function runProfile(run: Pick<ModelRun, 'expectFail'>): RunProfile {
+  return run.expectFail ? 'light' : 'full';
+}
+
 export function buildTlcArgs(
   jar: string,
   run: ModelRun,
   metadir: string,
   workers: string,
+  profile: RunProfile = 'full',
 ): string[] {
+  const jvm =
+    profile === 'light' ? ['-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1'] : ['-XX:+UseParallelGC'];
   return [
-    '-XX:+UseParallelGC',
+    ...jvm,
     '-cp',
     jar,
     'tlc2.TLC',
     '-tool',
     '-workers',
-    workers,
+    profile === 'light' ? '1' : workers,
     '-metadir',
     metadir,
     '-config',
     run.configFile,
     run.specFile,
   ];
+}
+
+/**
+ * CPUs allowed by a cgroup v2 `cpu.max` file (`"<quota> <period>"` or
+ * `"max <period>"`), rounded up. Null when there is no quota. Docker's
+ * `--cpus` sets this without changing the CPU count Node reports.
+ */
+export function parseCgroupCpuMax(text: string): number | null {
+  const [quota, period] = text.trim().split(/\s+/);
+  if (!quota || quota === 'max') return null;
+  const q = Number(quota);
+  const p = Number(period ?? 100000);
+  if (!Number.isFinite(q) || !Number.isFinite(p) || q <= 0 || p <= 0) return null;
+  return Math.max(1, Math.ceil(q / p));
+}
+
+/**
+ * CPUs the suite may use at once. `FORMAL_TLC_WORKERS` wins when it is a
+ * positive integer; otherwise the visible CPU count, capped by a cgroup quota.
+ */
+export function resolveCpuBudget(
+  env: NodeJS.ProcessEnv,
+  visibleCpus: number,
+  cgroupCpuMax: string | null,
+): number {
+  const fromEnv = Number(env.FORMAL_TLC_WORKERS);
+  if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv;
+  const quota = cgroupCpuMax === null ? null : parseCgroupCpuMax(cgroupCpuMax);
+  return Math.max(1, Math.min(visibleCpus, quota ?? visibleCpus));
+}
+
+function readCgroupCpuMax(): string | null {
+  try {
+    return readFileSync('/sys/fs/cgroup/cpu.max', 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Run `tasks` with at most `budget` CPUs in use. A task's cost is the CPUs it
+ * occupies; it starts, in list order, once that many are free (a cost above
+ * the budget waits for every other task to finish). Each result is handed to
+ * `onDone` in list order, so output reads the same whatever finishes first.
+ */
+export async function runScheduled<T>(
+  tasks: Array<{ cost: number; start: () => Promise<T> }>,
+  budget: number,
+  onDone: (result: T, index: number) => void,
+): Promise<T[]> {
+  const results: T[] = new Array(tasks.length);
+  const finished: boolean[] = new Array(tasks.length).fill(false);
+  let nextToStart = 0;
+  let nextToReport = 0;
+  let inUse = 0;
+  let running = 0;
+
+  return new Promise((resolve, reject) => {
+    const report = () => {
+      while (nextToReport < tasks.length && finished[nextToReport]) {
+        onDone(results[nextToReport], nextToReport);
+        nextToReport++;
+      }
+      if (nextToReport === tasks.length) resolve(results);
+    };
+    const pump = () => {
+      while (nextToStart < tasks.length) {
+        const cost = Math.min(Math.max(1, tasks[nextToStart].cost), budget);
+        if (running > 0 && inUse + cost > budget) return;
+        const i = nextToStart++;
+        inUse += cost;
+        running++;
+        tasks[i].start().then((r) => {
+          results[i] = r;
+          finished[i] = true;
+          inUse -= cost;
+          running--;
+          report();
+          pump();
+        }, reject);
+      }
+    };
+    if (tasks.length === 0) resolve(results);
+    else pump();
+  });
 }
 
 export interface JavaInfo {
@@ -345,33 +447,53 @@ export async function verifyFormal(opts: VerifyOptions): Promise<number> {
     return 2;
   }
 
-  const workers = env.FORMAL_TLC_WORKERS || 'auto';
+  const budget = resolveCpuBudget(env, availableParallelism(), readCgroupCpuMax());
   let failed = 0;
   for (const p of problems) {
     log(`FAIL ${p}`);
     failed++;
   }
-  for (const run of runs) {
+  // Full runs first, so the light ones pack together at the end.
+  const ordered = [
+    ...runs.filter((r) => runProfile(r) === 'full'),
+    ...runs.filter((r) => runProfile(r) === 'light'),
+  ];
+  const tasks = ordered.map((run) => {
+    const profile = runProfile(run);
+    return {
+      cost: profile === 'full' ? budget : 1,
+      start: async () => {
+        const startedAt = Date.now();
+        const metadir = mkdtempSync(join(tmpdir(), 'tlc-states-'));
+        let result: TlcResult;
+        try {
+          const proc = await runTlcProcess(
+            java.bin,
+            buildTlcArgs(jar, run, metadir, String(budget), profile),
+            run.dir,
+          );
+          result = parseTlcOutput(proc.output, proc.exitCode);
+        } catch (err) {
+          result = {
+            kind: 'error',
+            summary: `could not start TLC: ${(err as Error).message}`,
+            trace: [],
+            unparsedTrace: [],
+            errors: [],
+            exitCode: null,
+          };
+        } finally {
+          rmSync(metadir, { recursive: true, force: true });
+        }
+        return { run, result, seconds: (Date.now() - startedAt) / 1000 };
+      },
+    };
+  });
+  const startedAt = Date.now();
+  await runScheduled(tasks, budget, ({ run, result, seconds }) => {
     const label = `${run.model}/${run.configFile}`;
-    const metadir = mkdtempSync(join(tmpdir(), 'tlc-states-'));
-    let result: TlcResult;
-    try {
-      const proc = await runTlcProcess(java.bin, buildTlcArgs(jar, run, metadir, workers), run.dir);
-      result = parseTlcOutput(proc.output, proc.exitCode);
-    } catch (err) {
-      result = {
-        kind: 'error',
-        summary: `could not start TLC: ${(err as Error).message}`,
-        trace: [],
-        unparsedTrace: [],
-        errors: [],
-        exitCode: null,
-      };
-    } finally {
-      rmSync(metadir, { recursive: true, force: true });
-    }
     const verdict = evaluateRun(run, result);
-    log(`${verdict.ok ? 'PASS' : 'FAIL'} ${label}: ${verdict.message}`);
+    log(`${verdict.ok ? 'PASS' : 'FAIL'} ${label}: ${verdict.message} (${seconds.toFixed(1)}s)`);
     if (!verdict.ok) {
       failed++;
       if (result.trace.length > 0 || result.unparsedTrace.length > 0) {
@@ -381,13 +503,14 @@ export async function verifyFormal(opts: VerifyOptions): Promise<number> {
       }
       for (const e of result.errors) log(e.replace(/^/gm, '  '));
     }
-  }
+  });
+  const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
 
   const total = runs.length + problems.length;
   log(
     failed === 0
-      ? `verify:formal: ${runs.length} run(s) across ${models.length} model(s) behaved as expected (TLC v${TLA2TOOLS_PIN.version}).`
-      : `verify:formal: ${failed} of ${total} check(s) failed.`,
+      ? `verify:formal: ${runs.length} run(s) across ${models.length} model(s) behaved as expected in ${elapsed}s on ${budget} CPU(s) (TLC v${TLA2TOOLS_PIN.version}).`
+      : `verify:formal: ${failed} of ${total} check(s) failed (${elapsed}s on ${budget} CPU(s)).`,
   );
   return failed === 0 ? 0 : 1;
 }

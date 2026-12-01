@@ -77,8 +77,21 @@ If neither commit can be read (a shallow checkout), the drift check is skipped w
 The TLC jar is pinned in `server/formal/tla2tools.ts` (release version and sha256). It is
 downloaded from the official tlaplus GitHub release on first use and cached in the gitignored
 `.cache/formal/` directory. A checksum mismatch stops the run. Set
-`AGENT_HUB_FORMAL_CACHE_DIR` to cache it elsewhere, and `FORMAL_TLC_WORKERS` to override
-TLC's `-workers auto`.
+`AGENT_HUB_FORMAL_CACHE_DIR` to cache it elsewhere.
+
+## Scheduling
+
+Configs that must pass explore their whole state space, which keeps every CPU busy, so each
+one runs alone with `-workers <CPUs>` and the parallel collector. Expect-fail configs stop at
+the first counterexample and spend most of their time starting the JVM and parsing, so they
+run side by side after the must-pass ones, one TLC worker each, with the serial collector and
+only the C1 JIT (about half the CPU time of a short run). Each config's result, trace
+included, prints whole and in that order with its wall time, followed by the suite total.
+
+The CPU count is `FORMAL_TLC_WORKERS` when it is a positive integer, otherwise the CPUs Node
+sees, capped by the cgroup quota in `/sys/fs/cgroup/cpu.max` (what docker `--cpus` sets on a
+Finalize runner). Set `FORMAL_TLC_WORKERS=2` to reproduce the gate locally, and pin the
+process too (`taskset -c 0,1`) when timing it.
 
 TLC needs Java 11 or newer. The Finalize runner image ships `openjdk-21-jre-headless`
 (version recorded in `server/finalize/runner-image-versions.ts`). For local runs, install one

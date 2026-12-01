@@ -17,7 +17,11 @@ const {
   JAVA_MISSING_MESSAGE,
   parseCoversManifest,
   parseExpectedViolation,
+  parseCgroupCpuMax,
   parseJavaMajor,
+  resolveCpuBudget,
+  runProfile,
+  runScheduled,
   verifyFormal,
 } = await import('./verify-formal.js');
 const { parseTlcOutput } = await import('./tlc-output.js');
@@ -63,7 +67,13 @@ const fakeJar = async () => '/cache/tla2tools.jar';
 
 let root: string;
 let lines: string[];
-const log = (l: string) => lines.push(l);
+/** Timings vary run to run; assertions read the lines without them. */
+const stripTimings = (l: string) =>
+  l
+    .replace(/ \(\d+\.\ds\)$/, '')
+    .replace(/ in \d+\.\ds on \d+ CPU\(s\)/, '')
+    .replace(/ \(\d+\.\ds on \d+ CPU\(s\)\)/, '');
+const log = (l: string) => lines.push(stripTimings(l));
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'verify-formal-test-'));
@@ -170,6 +180,111 @@ describe('parsing helpers', () => {
       'M.cfg',
       'M.tla',
     ]);
+  });
+});
+
+describe('run profiles', () => {
+  const run = { model: 'm', dir: '/x', specFile: 'M.tla', configFile: 'M.cfg', expectFail: false };
+
+  it('gives must-pass configs the full budget and mutation checks one light worker', () => {
+    expect(runProfile(run)).toBe('full');
+    expect(runProfile({ ...run, expectFail: true })).toBe('light');
+    const light = buildTlcArgs('/j.jar', run, '/m', '2', 'light');
+    expect(light.slice(0, 2)).toEqual(['-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1']);
+    expect(light[light.indexOf('-workers') + 1]).toBe('1');
+    const full = buildTlcArgs('/j.jar', run, '/m', '2', 'full');
+    expect(full[0]).toBe('-XX:+UseParallelGC');
+    expect(full[full.indexOf('-workers') + 1]).toBe('2');
+  });
+});
+
+describe('CPU budget', () => {
+  it('reads a cgroup v2 cpu.max quota, rounding up', () => {
+    expect(parseCgroupCpuMax('200000 100000\n')).toBe(2);
+    expect(parseCgroupCpuMax('150000 100000')).toBe(2);
+    expect(parseCgroupCpuMax('50000 100000')).toBe(1);
+    expect(parseCgroupCpuMax('max 100000')).toBeNull();
+    expect(parseCgroupCpuMax('')).toBeNull();
+    expect(parseCgroupCpuMax('lots 100000')).toBeNull();
+  });
+
+  it('prefers FORMAL_TLC_WORKERS, then the cgroup quota, then the visible CPUs', () => {
+    expect(resolveCpuBudget({ FORMAL_TLC_WORKERS: '3' }, 16, '200000 100000')).toBe(3);
+    expect(resolveCpuBudget({}, 16, '200000 100000')).toBe(2);
+    expect(resolveCpuBudget({}, 4, 'max 100000')).toBe(4);
+    expect(resolveCpuBudget({}, 4, null)).toBe(4);
+    expect(resolveCpuBudget({}, 1, '800000 100000')).toBe(1);
+    expect(resolveCpuBudget({ FORMAL_TLC_WORKERS: 'auto' }, 8, null)).toBe(8);
+    expect(resolveCpuBudget({ FORMAL_TLC_WORKERS: '0' }, 8, null)).toBe(8);
+  });
+});
+
+describe('runScheduled', () => {
+  /** Tasks that finish when the test says so, recording CPUs in use. */
+  function harness(costs: number[]) {
+    const release: Array<() => void> = [];
+    const started: number[] = [];
+    let inUse = 0;
+    let peak = 0;
+    const tasks = costs.map((cost, i) => ({
+      cost,
+      start: () =>
+        new Promise<number>((resolve) => {
+          started.push(i);
+          inUse += cost;
+          peak = Math.max(peak, inUse);
+          release[i] = () => {
+            inUse -= cost;
+            resolve(i);
+          };
+        }),
+    }));
+    return { tasks, release, started, peak: () => peak };
+  }
+  const tick = () => new Promise((r) => setImmediate(r));
+
+  it('fills the budget with light tasks and runs a full-cost task alone', async () => {
+    const h = harness([2, 2, 1, 1, 1]);
+    const reported: number[] = [];
+    const done = runScheduled(h.tasks, 2, (r) => reported.push(r));
+    await tick();
+    expect(h.started).toEqual([0]);
+    h.release[0]();
+    await tick();
+    expect(h.started).toEqual([0, 1]);
+    h.release[1]();
+    await tick();
+    expect(h.started).toEqual([0, 1, 2, 3]);
+    // Task 3 finishes first; its result waits for task 2 so output stays in order.
+    h.release[3]();
+    await tick();
+    expect(reported).toEqual([0, 1]);
+    expect(h.started).toEqual([0, 1, 2, 3, 4]);
+    h.release[2]();
+    await tick();
+    expect(reported).toEqual([0, 1, 2, 3]);
+    h.release[4]();
+    expect(await done).toEqual([0, 1, 2, 3, 4]);
+    expect(reported).toEqual([0, 1, 2, 3, 4]);
+    expect(h.peak()).toBe(2);
+  });
+
+  it('runs a task costing more than the budget once everything else is done', async () => {
+    const h = harness([1, 5, 1]);
+    const done = runScheduled(h.tasks, 2, () => {});
+    await tick();
+    expect(h.started).toEqual([0]);
+    h.release[0]();
+    await tick();
+    expect(h.started).toEqual([0, 1]);
+    h.release[1]();
+    await tick();
+    h.release[2]();
+    expect(await done).toEqual([0, 1, 2]);
+  });
+
+  it('resolves at once with no tasks', async () => {
+    expect(await runScheduled([], 2, () => {})).toEqual([]);
   });
 });
 
@@ -379,6 +494,45 @@ describe('verifyFormal', () => {
     expect(
       await verifyFormal({ repoRoot: root, argv: ['--bogus'], log, ensureJar: fakeJar, env: {} }),
     ).toBe(2);
+  });
+
+  it('runs every must-pass config before the mutation checks, which get one worker each', async () => {
+    writeModel(root, 'other', {
+      'Other.tla': SPEC,
+      'Other.cfg': '',
+      'Other.bad.expect-fail.cfg': '\\* expect-violation: Small\n',
+    });
+    javaPresent();
+    queueTlc(
+      [fixture('pass'), 0],
+      [fixture('pass'), 0],
+      [fixture('invariant-violation'), 12],
+      [fixture('invariant-violation'), 12],
+    );
+    const code = await verifyFormal({
+      repoRoot: root,
+      log,
+      ensureJar: fakeJar,
+      env: { FORMAL_TLC_WORKERS: '2' },
+    });
+    expect(code).toBe(0);
+    const calls = vi.mocked(spawn).mock.calls as unknown as Array<[string, string[]]>;
+    const order = calls.map(([, args]) => [args.at(-2), args[args.indexOf('-workers') + 1]]);
+    expect(order).toEqual([
+      ['Counter.cfg', '2'],
+      ['Other.cfg', '2'],
+      ['Counter.bad.expect-fail.cfg', '1'],
+      ['Other.bad.expect-fail.cfg', '1'],
+    ]);
+    expect(lines.filter((l) => /^(PASS|FAIL) /.test(l))).toEqual([
+      'PASS counter/Counter.cfg: no violations',
+      'PASS other/Other.cfg: no violations',
+      'PASS counter/Counter.bad.expect-fail.cfg: violation found as expected (invariant Small)',
+      'PASS other/Other.bad.expect-fail.cfg: violation found as expected (invariant Small)',
+    ]);
+    expect(lines.at(-1)).toBe(
+      'verify:formal: 4 run(s) across 2 model(s) behaved as expected (TLC v1.7.4).',
+    );
   });
 
   it('--list prints the runs without starting java', async () => {
