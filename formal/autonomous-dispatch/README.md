@@ -4,7 +4,8 @@
 
 - the tick (`runAutonomousLoopInner`) that offers ready cards to the epic manager;
 - the slot claim in `startWorkerForCard`, run inside `db.transaction(...).immediate`;
-- the asynchronous first turn (`startEpicWorkerTurn`), which can fail and call `rollbackCard`;
+- the asynchronous first turn (`startEpicWorkerTurn`), which can fail and call `rollbackCard`,
+  a compare-and-set that only puts back a card still In Progress on the failing start's session;
 - phase ordering (`findIncompletePredecessor`), phase completion, and auto-advance (`maybeAdvanceToNextPhase`);
 - blocker gating (`hasUnresolvedBlockers` in `server/kanban-blockers.ts`);
 - the open-spec gate.
@@ -27,7 +28,7 @@ These names are the contract the fast-check conformance test checks against the 
 | `PhaseOrder`                       | No claim commits while an earlier phase holds a card that is neither Done nor Cancelled                                                                                            |
 | `NoDispatchWithUnresolvedBlockers` | No claim commits while one of the card's blockers is outside Done                                                                                                                  |
 | `NoBuildDispatchWithOpenSpec`      | No non-spike card is claimed while spec decisions are open                                                                                                                         |
-| `SystemNeverReopensSettled`        | Only a person moves a card out of Done or Cancelled (checked by the known-violation config)                                                                                        |
+| `SystemNeverReopensSettled`        | Only a person moves a card out of Done or Cancelled                                                                                                                                |
 
 `PhaseOrder`, `NoDispatchWithUnresolvedBlockers`, and `NoBuildDispatchWithOpenSpec` are
 checked at the moment a claim commits, against the real board state, not against what the
@@ -36,7 +37,7 @@ that holds in every state would fail on legal human moves.
 
 ## Bounds and results
 
-The passing configs other than `mixed-fixed` use three cards: phase 1 holds cards 1 and 2 (card 1 is a spike), phase 2
+The passing configs other than `mixed` use three cards: phase 1 holds cards 1 and 2 (card 1 is a spike), phase 2
 holds card 3, blocked by card 2. A Cancelled card 2 settles phase 1 but leaves the blocker
 unresolved, so the blocker gate is not implied by phase order. Spec decisions start open.
 Cap 2 unless noted. These configs run one tick process: the manager may forward any card
@@ -44,24 +45,25 @@ Cap 2 unless noted. These configs run one tick process: the manager may forward 
 and the first draft with two ticks and four cards needed 42 million distinct states and 10
 minutes on 16 cores.
 
-`mixed-fixed`, the known-violation configs, and the mutation configs use four cards (phase 1:
-cards 1 to 3, card 3 blocked by card 2; phase 2: card 4). `mixed-fixed` and
-`mixed.expect-fail` differ only in `GuardedRollback`, so the pair isolates the fix. `no-reread` runs two tick processes, since the
-mutation is about stale offers.
+`mixed` and the mutation configs use four cards (phase 1: cards 1 to 3, card 3 blocked by
+card 2; phase 2: card 4). `no-reread` runs two tick processes, since the mutation is about
+stale offers.
 
 Numbers are from TLC 1.7.4 with `-workers 2`, the CPU count of the Finalize gate runner.
-`npm run verify:formal` runs all ten configs in the repo in about 50 seconds.
+`npm run verify:formal` runs all nine configs in the repo in about 35 seconds.
 
-| Config                                               | Setup                                                       | Expect                      | Distinct states  | Depth | Wall time |
-| ---------------------------------------------------- | ----------------------------------------------------------- | --------------------------- | ---------------- | ----- | --------- |
-| `AutonomousDispatch.cfg`                             | Epic-scope dispatch; people may reopen Done cards           | pass                        | 158,376          | 23    | 5 s       |
-| `AutonomousDispatch.phases.cfg`                      | Phase-scope dispatch, phase 1 running, both phases armed    | pass                        | 599,520          | 27    | 15 s      |
-| `AutonomousDispatch.integration.cfg`                 | As `phases`, with an integration branch (cap 2 forced to 1) | pass                        | 380,640          | 25    | 9 s       |
-| `AutonomousDispatch.mixed-fixed.cfg`                 | Same bounds as `mixed`, with the rollback fix               | pass                        | 540,184          | 18    | 13 s      |
-| `AutonomousDispatch.mixed.expect-fail.cfg`           | Epic autonomous and phases running at once, code as written | `InFlightWithinCap`         | 209,281 explored | 13    | 4 s       |
-| `AutonomousDispatch.rollback-reopen.expect-fail.cfg` | Epic scope, code as written                                 | `SystemNeverReopensSettled` | 209 explored     |       | 1 s       |
-| `AutonomousDispatch.no-reread.expect-fail.cfg`       | Mutation `Reread = FALSE`, cap 1, two ticks                 | `InFlightWithinCap`         | 4,749 explored   | 8     | 1 s       |
-| `AutonomousDispatch.no-phase-gate.expect-fail.cfg`   | Mutation `PhaseGate = FALSE`                                | `PhaseOrder`                | 144 explored     | 3     | 1 s       |
+| Config                                                  | Setup                                                       | Expect                      | Distinct states | Depth | Wall time |
+| ------------------------------------------------------- | ----------------------------------------------------------- | --------------------------- | --------------- | ----- | --------- |
+| `AutonomousDispatch.cfg`                                | Epic-scope dispatch; people may reopen Done cards           | pass                        | 79,188          | 19    | 2 s       |
+| `AutonomousDispatch.phases.cfg`                         | Phase-scope dispatch, phase 1 running, both phases armed    | pass                        | 299,760         | 23    | 7 s       |
+| `AutonomousDispatch.integration.cfg`                    | As `phases`, with an integration branch (cap 2 forced to 1) | pass                        | 190,320         | 21    | 4 s       |
+| `AutonomousDispatch.mixed.cfg`                          | Epic autonomous and phases running at once                  | pass                        | 540,184         | 18    | 11 s      |
+| `AutonomousDispatch.unguarded-rollback.expect-fail.cfg` | Mutation `GuardedRollback = FALSE`, epic scope              | `SystemNeverReopensSettled` | 203 explored    | 5     | < 1 s     |
+| `AutonomousDispatch.no-reread.expect-fail.cfg`          | Mutation `Reread = FALSE`, cap 1, two ticks                 | `InFlightWithinCap`         | 4,162 explored  | 8     | < 1 s     |
+| `AutonomousDispatch.no-phase-gate.expect-fail.cfg`      | Mutation `PhaseGate = FALSE`                                | `PhaseOrder`                | 130 explored    | 4     | < 1 s     |
+
+The faithful configs roughly halved in size when they switched to the guarded rollback: the
+unguarded one could put any card back in To Do, which opened states the code can no longer reach.
 
 The passing configs are not vacuous: a throwaway invariant check confirmed the phases config
 reaches a full phase 1 (two cards in flight) and a started phase 2.
@@ -71,17 +73,24 @@ Mutations and the fix are constants in the one spec (`Reread`, `PhaseGate`,
 
 ## Findings
 
-The model found one real bug, filed as card `1d6fb759` with the trace.
+The model found one real bug, filed as card `1d6fb759` with the trace. **Fixed** in
+`6650e7bf0` ("Guard autonomous worker-start rollback with a compare-and-set", #1623): inside
+an immediate transaction, `rollbackCard` now restores the card only when it is still In
+Progress and still linked to the failing start's session, and otherwise leaves it alone and
+logs why. The faithful configs model that guard (`GuardedRollback = TRUE`), and
+`unguarded-rollback.expect-fail` keeps the old rollback as a mutation that must still break
+`SystemNeverReopensSettled`. The rest of this section is the finding as filed.
 
-`rollbackCard` runs when the worker's first turn fails after the claim. It puts the card back
-in the column it was claimed from (To Do) and clears the assignee without checking where the
-card is now. The first turn awaits replay context, attachments, and `prepareSessionEnv`, so a
-person can move the card in that window. Two consequences, each pinned by a known-violation
-config that must keep failing until the fix lands:
+Before the fix, `rollbackCard` ran when the worker's first turn failed after the claim. It put the card back
+in the column it was claimed from (To Do) and cleared the assignee without checking where the
+card was then. The first turn awaits replay context, attachments, and `prepareSessionEnv`, so a
+person could move the card in that window. Two consequences, each pinned by a known-violation
+config until the fix landed:
 
-- `rollback-reopen`: a card a person moved to Done comes back to To Do, unassigned, and is
-  dispatched again.
-- `mixed`: when the epic is autonomous while a phase runs, the reopened card is claimed
+- `rollback-reopen` (now `unguarded-rollback`): a card a person moved to Done comes back to
+  To Do, unassigned, and is dispatched again.
+- `mixed.expect-fail` (deleted; `mixed` now passes at the same bounds): when the epic is
+  autonomous while a phase runs, the reopened card is claimed
   under its phase's scope, which does not count in-flight cards in other phases, and the epic
   goes over its cap:
 
@@ -101,14 +110,19 @@ cap 2; cards 1-3 in phase 1, card 4 in phase 2; phase 1 running, epic autonomous
    InFlightWithinCap: the epic scope has 3 cards in flight, cap 2
 ```
 
-With the rollback limited to a card still in In Progress (`GuardedRollback = TRUE`),
-`mixed-fixed` passes at the same four-card bounds. When the fix merges, set `GuardedRollback = TRUE` in the faithful
-configs and delete the two known-violation configs.
+With the guarded rollback, steps 10 and 12 leave cards 1 and 3 in Done, and `mixed` passes at
+the same four-card bounds.
+
+The model has no session ids. A worker start stamps its session synchronously, so the card's
+link belongs to the latest claim; when the failing start is the card's only worker it is that
+claim, and the guard reduces to "still In Progress". With more than one worker the model allows
+either outcome. The faithful configs never reach that case (`OneLiveWorkerPerCard` holds), so
+the session half of the guard only matters for link changes the model leaves out.
 
 A person can reach the same epic-scope overrun without any failed start: with the epic
 autonomous and a phase running, drag Done cards of an earlier phase back to To Do while a
 later phase's card is in flight, unassign them, and run the earlier phase. The model treats
-that as a human override, so `mixed-fixed` sets `HumanReopens = FALSE`; the single-scope
+that as a human override, so `mixed` sets `HumanReopens = FALSE`; the single-scope
 configs allow it and still pass.
 
 ### Phase order: Cancelled counts as finished
@@ -166,6 +180,11 @@ the model cannot.
   side by side.
 - **SQLite itself.** `BEGIN IMMEDIATE` is one atomic step. Busy timeouts, `SQLITE_BUSY`
   errors, and writers outside this process are not modeled.
+- **What the rollback restores.** The model sets the card back to To Do and unassigned. The
+  code restores the claimed column and position, the pre-claim assignee and session link, and
+  keeps the title and description as they are now (a person may have edited them); the model
+  does not track card text, position, or session ids. People relinking a card to another
+  session are not modeled either.
 - **Failures between the claim and the assignee stamp.** The synchronous part of
   `startWorkerForCard` (claim, session row, assignee) is one step. A throw there runs the same
   rollback as a failed first turn, so it is covered by `StartFail`.
@@ -183,5 +202,5 @@ the model cannot.
   code treats only Done as resolving), which the model keeps.
 - **Liveness.** Only safety is checked: nothing says dispatch eventually makes progress.
 - **Bounds.** Three or four cards and one tick for the passing configs, four cards and up to
-  two ticks for the failing ones, two phases, cap 1 or 2. Bugs that need more cards or more
+  two ticks for the mutation configs, two phases, cap 1 or 2. Bugs that need more cards or more
   phases would not show up.
