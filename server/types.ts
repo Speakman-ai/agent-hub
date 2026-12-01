@@ -4552,6 +4552,13 @@ export interface AppConfig {
    */
   skillLessonDedupThreshold: number;
   /**
+   * Largest share (0-1] of active MEMORY.md entries one reconcile may retire.
+   * A batch that retires more is refused whole. Env:
+   * `AGENT_HUB_MEMORY_MAX_RETIRE_SHARE`; config.json: `memoryMaxRetireShare`.
+   * Default 0.2.
+   */
+  memoryMaxRetireShare?: number;
+  /**
    * Phase-1 async-DB instrumentation. When `enabled` is true at boot, every
    * prepared statement is wrapped to time its `run`/`get`/`all` calls
    * (`iterate` is intentionally not timed — it returns a lazy iterator);

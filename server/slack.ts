@@ -413,7 +413,7 @@ async function handleMessage(
 
     let systemPrompt = agent?.systemPrompt || '';
     if (agent?.workspace) {
-      const memoryContext = getMemoryContext(agent.workspace);
+      const memoryContext = getMemoryContext(agent.workspace, { query: userText });
       if (memoryContext) {
         systemPrompt += '\n\n' + memoryContext;
       }

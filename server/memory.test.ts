@@ -32,8 +32,9 @@ vi.mock('./one-shot-spawn.js', () => ({
 
 const { resolveOneShotEngine, NoEnginesAvailableError } = await import('./engine-resolver.js');
 const { runOneShotPrompt } = await import('./one-shot-spawn.js');
-const { reconcileMemoryAfterSession, reconcileMemoryFromWiki, localDateStr } =
+const { reconcileMemoryAfterSession, reconcileMemoryFromWiki, localDateStr, updateMemory } =
   await import('./memory.js');
+const { readMemoryStore, memoryStorePath } = await import('./memory-entries.js');
 
 const runOneShotMock = runOneShotPrompt as Mock;
 const resolveMock = resolveOneShotEngine as Mock;
@@ -156,56 +157,118 @@ describe('reconcileMemoryAfterSession', () => {
     });
   });
 
-  describe('size guard logic', () => {
-    it('rejects result that is too short (< 50 chars)', async () => {
-      const original = '# Memory\n\nSome content that is reasonable length for a memory file.';
-      writeFileSync(path.join(tmpDir, 'MEMORY.md'), original, 'utf-8');
-      setupRunReturn('Too short');
+  describe('delta replies', () => {
+    const FILE = '# Memory\n\n## Key Decisions\n\n- Port is 3051\n- Use SQLite in WAL mode\n';
+
+    function seeded(): { ids: Record<string, string> } {
+      writeFileSync(path.join(tmpDir, 'MEMORY.md'), FILE, 'utf-8');
+      updateMemory(tmpDir, FILE);
+      const store = readMemoryStore(memoryStorePath(tmpDir));
+      return { ids: Object.fromEntries(store.entries.map((e) => [e.text, e.id])) };
+    }
+
+    it('rejects a whole-file rewrite reply without touching the entries', async () => {
+      const { ids } = seeded();
+      const before = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
+      setupRunReturn('# Memory\n\nA complete rewrite of the file that drops every fact.');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       await reconcileMemoryAfterSession(tmpDir, 'session summary', DEFAULT_OPTS);
 
-      const after = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
-      expect(after).toBe(original);
+      expect(readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8')).toBe(before);
+      const store = readMemoryStore(memoryStorePath(tmpDir));
+      expect(
+        store.entries
+          .filter((e) => e.status === 'active')
+          .map((e) => e.id)
+          .sort(),
+      ).toEqual(Object.values(ids).sort());
+      expect(warn.mock.calls.join(' ')).toContain('not valid deltas');
+      warn.mockRestore();
     });
 
-    it('rejects result that is too long (> 3x current size)', async () => {
-      const original = '# Memory\n\n' + 'x'.repeat(500);
-      writeFileSync(path.join(tmpDir, 'MEMORY.md'), original, 'utf-8');
-      const hugeResult = '# Memory\n\n' + 'y'.repeat(2000);
-      setupRunReturn(hugeResult);
+    it('applies add, update and retire deltas by id', async () => {
+      const { ids } = seeded();
+      setupRunReturn(
+        JSON.stringify({
+          deltas: [
+            { op: 'update', id: ids['Port is 3051'], text: 'Port is 4000' },
+            { op: 'add', text: 'Deploys run on PM2', section: 'Key Decisions' },
+          ],
+        }),
+      );
 
-      await reconcileMemoryAfterSession(tmpDir, 'session summary', DEFAULT_OPTS);
+      await reconcileMemoryAfterSession(tmpDir, 'session summary', {
+        ...DEFAULT_OPTS,
+        sessionId: 'sess-1',
+      });
 
       const after = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
-      expect(after).toBe(original);
+      expect(after).toContain(`- [${ids['Port is 3051']}] Port is 4000`);
+      expect(after).toMatch(/- \[mem-[0-9a-f]{8}\] Deploys run on PM2/);
+      expect(after).toContain('Use SQLite in WAL mode');
+      const store = readMemoryStore(memoryStorePath(tmpDir));
+      const port = store.entries.find((e) => e.id === ids['Port is 3051'])!;
+      expect(port.history.at(-1)).toMatchObject({ action: 'updated', text: 'Port is 3051' });
+      const added = store.entries.find((e) => e.text === 'Deploys run on PM2')!;
+      expect(added).toMatchObject({ source: 'session', sourceRef: 'sess-1' });
     });
 
-    it('uses floor of 1000 when MEMORY.md is very small', async () => {
-      const original = '# Memory\n\n' + 'x'.repeat(69);
-      writeFileSync(path.join(tmpDir, 'MEMORY.md'), original, 'utf-8');
-      const validResult = '# Memory\n\n' + 'Updated content. '.repeat(30);
-      setupRunReturn(validResult);
+    it('rejects deltas for an entry a person edited while the model was running', async () => {
+      const { ids } = seeded();
+      const portId = ids['Port is 3051']!;
+      const sqliteId = ids['Use SQLite in WAL mode']!;
+      runOneShotMock.mockImplementation(async () => {
+        // A Memory page save lands while the model reply is pending.
+        const file = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
+        updateMemory(tmpDir, file.replace('Port is 3051', 'Port is 5000 (hand edit)'));
+        return JSON.stringify({
+          deltas: [
+            { op: 'update', id: portId, text: 'Port is 4000' },
+            { op: 'retire', id: portId, reason: 'stale' },
+            { op: 'confirm', id: sqliteId },
+          ],
+        });
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       await reconcileMemoryAfterSession(tmpDir, 'session summary', DEFAULT_OPTS);
 
       const after = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
-      expect(after).toBe(validResult.trim());
+      expect(after).toContain(`- [${portId}] Port is 5000 (hand edit)`);
+      const port = readMemoryStore(memoryStorePath(tmpDir)).entries.find((e) => e.id === portId)!;
+      expect(port.status).toBe('active');
+      expect(warn.mock.calls.join(' ')).toContain('changed since the model saw it');
+      warn.mockRestore();
     });
-  });
 
-  describe('successful update', () => {
-    it('writes updated content and creates .bak backup', async () => {
-      const original = '# Memory\n\nOld content that is long enough for the size check to pass.';
-      writeFileSync(path.join(tmpDir, 'MEMORY.md'), original, 'utf-8');
-      const updated = '# Memory\n\nUpdated content that is long enough for the size check to pass.';
-      setupRunReturn(updated);
+    it('shows hand-written prose and tables to the model as context', async () => {
+      writeFileSync(
+        path.join(tmpDir, 'MEMORY.md'),
+        '# Memory\n\nDeploys need Owner approval.\n\n| svc | port |\n| --- | ---- |\n| api | 3051 |\n\n- A bullet fact\n',
+        'utf-8',
+      );
+      setupRunReturn('{"deltas":[]}');
+
+      await reconcileMemoryAfterSession(tmpDir, 'session summary', DEFAULT_OPTS);
+
+      const prompt = (runOneShotMock.mock.calls[0]![0] as { prompt: string }).prompt;
+      expect(prompt).toContain('Deploys need Owner approval.');
+      expect(prompt).toContain('| api | 3051 |');
+    });
+
+    it('migrates an existing file into entries on first touch, keeping prose', async () => {
+      writeFileSync(path.join(tmpDir, 'MEMORY.md'), FILE, 'utf-8');
+      setupRunReturn('{"deltas":[]}');
 
       await reconcileMemoryAfterSession(tmpDir, 'session summary', DEFAULT_OPTS);
 
       const after = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
-      expect(after).toBe(updated);
-      const backup = readFileSync(path.join(tmpDir, 'MEMORY.md.bak'), 'utf-8');
-      expect(backup).toBe(original);
+      expect(after).toMatch(
+        /^# Memory\n\n## Key Decisions\n\n- \[mem-[0-9a-f]{8}\] Port is 3051\n/,
+      );
+      const prompt = (runOneShotMock.mock.calls[0]![0] as { prompt: string }).prompt;
+      expect(prompt).toMatch(/\[mem-[0-9a-f]{8}\] \(section: Key Decisions\) Port is 3051/);
     });
   });
 
@@ -337,38 +400,8 @@ describe('reconcileMemoryFromWiki', () => {
     });
   });
 
-  describe('size guard', () => {
-    it('rejects too-short result', async () => {
-      const original = '# Memory\n\nContent with enough length to be meaningful for the test.';
-      writeFileSync(path.join(tmpDir, 'MEMORY.md'), original, 'utf-8');
-      setupRunReturn('Short');
-
-      await reconcileMemoryFromWiki(tmpDir, sampleWikiPages, DEFAULT_OPTS);
-
-      const after = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
-      expect(after).toBe(original);
-    });
-  });
-
   describe('successful update', () => {
-    it('writes updated content and creates backup', async () => {
-      const original = '# Memory\n\nOld wiki-derived content that is long enough to pass checks.';
-      writeFileSync(path.join(tmpDir, 'MEMORY.md'), original, 'utf-8');
-      const updated = '# Memory\n\nNew wiki-derived content that is long enough to pass checks.';
-      setupRunReturn(updated);
-
-      await reconcileMemoryFromWiki(tmpDir, sampleWikiPages, DEFAULT_OPTS);
-
-      const after = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
-      expect(after).toBe(updated);
-      const backup = readFileSync(path.join(tmpDir, 'MEMORY.md.bak'), 'utf-8');
-      expect(backup).toBe(original);
-    });
-
-    it('falls back to a non-Claude engine without disturbing the result', async () => {
-      // Resolver reports a fallback was needed (Claude unavailable). The
-      // memory function should still apply the result — the engine choice
-      // is opaque to the caller.
+    it('applies a confirm delta with a fallback engine', async () => {
       resolveMock.mockImplementationOnce(async () => ({
         engine: 'cursor-agent' as const,
         model: 'auto',
@@ -376,15 +409,35 @@ describe('reconcileMemoryFromWiki', () => {
         fallbackFromReason: 'claude-code:no-credentials',
         availability: {} as never,
       }));
-      const original = '# Memory\n\nOld wiki-derived content that is long enough to pass checks.';
-      writeFileSync(path.join(tmpDir, 'MEMORY.md'), original, 'utf-8');
-      const updated = '# Memory\n\nFallback-engine update content that is also sufficiently long.';
-      setupRunReturn(updated);
+      writeFileSync(path.join(tmpDir, 'MEMORY.md'), '# Memory\n\n- Uses gRPC\n', 'utf-8');
+      updateMemory(tmpDir, '# Memory\n\n- Uses gRPC\n');
+      const [entry] = readMemoryStore(memoryStorePath(tmpDir)).entries;
+      const old = '2020-01-01T00:00:00.000Z';
+      writeFileSync(
+        memoryStorePath(tmpDir),
+        JSON.stringify({ entries: [{ ...entry, lastConfirmedAt: old }] }),
+      );
+      setupRunReturn(`\`\`\`json\n{"deltas":[{"op":"confirm","id":"${entry!.id}"}]}\n\`\`\``);
+
+      await reconcileMemoryFromWiki(tmpDir, sampleWikiPages, DEFAULT_OPTS);
+
+      const [after] = readMemoryStore(memoryStorePath(tmpDir)).entries;
+      expect(after!.lastConfirmedAt).not.toBe(old);
+      expect(after!.text).toBe('Uses gRPC');
+    });
+
+    it('adds wiki facts with source wiki', async () => {
+      writeFileSync(path.join(tmpDir, 'MEMORY.md'), '# Memory\n\n- Uses gRPC\n', 'utf-8');
+      setupRunReturn('{"deltas":[{"op":"add","text":"Service mesh is Istio"}]}');
 
       await reconcileMemoryFromWiki(tmpDir, sampleWikiPages, DEFAULT_OPTS);
 
       const after = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
-      expect(after).toBe(updated);
+      expect(after).toMatch(/## Notes\n- \[mem-[0-9a-f]{8}\] Service mesh is Istio\n$/);
+      const added = readMemoryStore(memoryStorePath(tmpDir)).entries.find(
+        (e) => e.text === 'Service mesh is Istio',
+      );
+      expect(added?.source).toBe('wiki');
     });
 
     it('skips the sync (no overwrite) when the resolver throws NoEnginesAvailableError', async () => {
@@ -409,26 +462,29 @@ describe('reconcileMemoryFromWiki', () => {
 });
 
 describe('mutex serialization', () => {
-  it('serializes concurrent reconciliations (second waits for first)', async () => {
-    const original = '# Memory\n\nOriginal content long enough for both reconciliation passes.';
-    writeFileSync(path.join(tmpDir, 'MEMORY.md'), original, 'utf-8');
+  it('serializes concurrent reconciliations (second sees the entry the first added)', async () => {
+    writeFileSync(path.join(tmpDir, 'MEMORY.md'), '# Memory\n\n- Original fact\n', 'utf-8');
 
     let callCount = 0;
-    runOneShotMock.mockImplementation(async () => {
+    const prompts: string[] = [];
+    runOneShotMock.mockImplementation(async (args: { prompt: string }) => {
       callCount += 1;
       const me = callCount;
-      const delay = me === 1 ? 30 : 5;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      return `# Memory\n\nUpdate from call ${me} with enough length to pass.`;
+      prompts.push(args.prompt);
+      await new Promise((resolve) => setTimeout(resolve, me === 1 ? 30 : 5));
+      return JSON.stringify({ deltas: [{ op: 'add', text: `Fact from call ${me}` }] });
     });
 
-    const p1 = reconcileMemoryAfterSession(tmpDir, 'summary 1', DEFAULT_OPTS);
-    const p2 = reconcileMemoryAfterSession(tmpDir, 'summary 2', DEFAULT_OPTS);
-
-    await Promise.all([p1, p2]);
+    await Promise.all([
+      reconcileMemoryAfterSession(tmpDir, 'summary 1', DEFAULT_OPTS),
+      reconcileMemoryAfterSession(tmpDir, 'summary 2', DEFAULT_OPTS),
+    ]);
 
     expect(runOneShotMock).toHaveBeenCalledTimes(2);
+    expect(prompts[1]).toContain('Fact from call 1');
     const after = readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf-8');
-    expect(after).toContain('Update from call 2');
+    expect(after).toContain('Fact from call 1');
+    expect(after).toContain('Fact from call 2');
+    expect(after).toContain('Original fact');
   });
 });

@@ -6,6 +6,26 @@ import { runOneShotPrompt } from './one-shot-spawn.js';
 import { applyEngineScopedSpawnEnv } from './config.js';
 import type { SupportedEngine } from './engine-availability.js';
 import { summarizeCliError } from './cli-error-summary.js';
+import {
+  MEMORY_DEFAULT_SECTION,
+  MEMORY_FILE,
+  applyMemoryDeltas,
+  formatEntriesForPrompt,
+  memoryDeltasChanged,
+  memoryProseBlocks,
+  memoryStorePath,
+  mutateMemory,
+  parseMemoryDeltaResponse,
+  previewMemoryEntries,
+  readMemoryStore,
+  recordInjectedMemoryEntries,
+  resolveMaxRetireShare,
+  selectMemoryEntries,
+  stripMemoryEntryIds,
+  formatProseForPrompt,
+  type MemoryEntry,
+  type MemoryEntrySource,
+} from './memory-entries.js';
 
 /**
  * Log a reconciliation failure concisely.
@@ -45,6 +65,9 @@ function yesterday(): string {
   return localDateStr(d);
 }
 
+/** Character budget for long-term memory in a prompt. */
+export const MEMORY_CONTEXT_BUDGET = 2000;
+
 /**
  * Options for {@link getMemoryContext}. `includeYesterday` is a per-turn
  * gate that callers (see `buildEnrichedPrompt`) flip off after the first
@@ -54,6 +77,67 @@ function yesterday(): string {
  */
 export interface GetMemoryContextOptions {
   includeYesterday?: boolean;
+  /** The current turn's text; MEMORY.md entries are ranked by relevance to it. */
+  query?: string;
+  /** Records the injected entry ids for this session (see `getInjectedMemoryEntryIds`). */
+  sessionId?: string;
+  now?: Date;
+}
+
+/**
+ * Long-term memory for a prompt: active MEMORY.md entries chosen by
+ * relevance to the turn plus recency, within {@link MEMORY_CONTEXT_BUDGET}.
+ * Read-only: entries are previewed from the file and store, never written.
+ * A file with no bullets (or an unreadable store) falls back to its tail.
+ */
+function longTermMemoryBlock(
+  workspace: string,
+  memory: string,
+  options: GetMemoryContextOptions,
+): string {
+  let entries: MemoryEntry[] = [];
+  try {
+    entries = previewMemoryEntries(memory, readMemoryStore(memoryStorePath(workspace)), {
+      now: options.now,
+    });
+  } catch (err) {
+    console.warn('[Memory] Falling back to MEMORY.md tail:', (err as Error).message);
+  }
+  const record = (ids: string[]) => {
+    if (!options.sessionId || !ids.length) return;
+    try {
+      recordInjectedMemoryEntries(workspace, options.sessionId, ids, options.now);
+    } catch (err) {
+      console.warn('[Memory] Could not record injected entries:', (err as Error).message);
+    }
+  };
+  const activeIds = entries.filter((e) => e.status === 'active').map((e) => e.id);
+
+  // The whole file fits: show all of it, prose and tables included.
+  const whole = stripMemoryEntryIds(memory);
+  if (whole.trim().length <= MEMORY_CONTEXT_BUDGET) {
+    if (!whole.trim()) return '';
+    record(activeIds);
+    return `## MEMORY.md (Long-term)\n${whole}`;
+  }
+  if (!activeIds.length) {
+    return `## MEMORY.md (Long-term)\n...(truncated)\n${memory.slice(-MEMORY_CONTEXT_BUDGET)}`;
+  }
+
+  const selection = selectMemoryEntries(entries, options.query, {
+    budget: MEMORY_CONTEXT_BUDGET,
+    now: options.now,
+    prose: memoryProseBlocks(memory),
+  });
+  if (!selection.text) return '';
+  record(selection.entries.map((e) => e.id));
+  const shown = selection.entries.length + selection.prose.length;
+  const total = selection.totalActive + selection.totalProse;
+  const note =
+    shown < total
+      ? `${shown} of ${total} items, picked by relevance to this turn; the rest are in MEMORY.md.\n`
+      : '';
+  return `## MEMORY.md (Long-term)\n${note}${selection.text}`;
 }
 
 export function getMemoryContext(
@@ -65,16 +149,11 @@ export function getMemoryContext(
   const { includeYesterday = true } = options;
   const parts: string[] = [];
 
-  const memoryPath = path.join(workspace, 'MEMORY.md');
+  const memoryPath = path.join(workspace, MEMORY_FILE);
   if (existsSync(memoryPath)) {
     try {
-      let memory = readFileSync(memoryPath, 'utf-8');
-      if (memory.length > 2000) {
-        memory = '...(truncated)\n' + memory.slice(-2000);
-      }
-      if (memory.trim()) {
-        parts.push(`## MEMORY.md (Long-term)\n${memory}`);
-      }
+      const block = longTermMemoryBlock(workspace, readFileSync(memoryPath, 'utf-8'), options);
+      if (block) parts.push(block);
     } catch {
       /* skip */
     }
@@ -137,12 +216,15 @@ export function appendDailyNote(workspace: string | undefined, entry: string): v
   }
 }
 
+/**
+ * Save MEMORY.md as edited by a person. The content is reconciled into the
+ * entry store (new bullets imported, edits adopted, removed bullets retired)
+ * and written back with entry ids on its bullets.
+ */
 export function updateMemory(workspace: string | undefined, content: string): void {
   if (!workspace) return;
-
-  const memoryPath = path.join(workspace, 'MEMORY.md');
   try {
-    writeFileSync(memoryPath, content, 'utf-8');
+    mutateMemory(workspace, () => undefined, { fileContent: content });
   } catch (err) {
     console.error('Failed to update MEMORY.md:', (err as Error).message);
   }
@@ -157,6 +239,8 @@ interface MemoryData {
   memory: string;
   dailyNotes: DailyNote[];
 }
+
+export { getInjectedMemoryEntryIds } from './memory-entries.js';
 
 export function getMemoryData(workspace: string | undefined): MemoryData {
   if (!workspace) return { memory: '', dailyNotes: [] };
@@ -284,80 +368,154 @@ async function runMemoryPrompt(
   );
 }
 
+const DELTA_FORMAT_RULES = [
+  'Memory is a list of entries, each with an id like mem-1a2b3c4d. You never rewrite it.',
+  'Reply with ONLY a JSON object: {"deltas":[...]}. Each delta is one of:',
+  '- {"op":"add","text":"<one concise fact>","section":"<existing section heading>"} for an important fact that is missing',
+  '- {"op":"update","id":"<entry id>","text":"<corrected fact>"} when an entry is partly wrong or outdated',
+  '- {"op":"retire","id":"<entry id>","reason":"<why it no longer holds>"} when an entry is no longer true or was superseded',
+  '- {"op":"confirm","id":"<entry id>"} when the input shows an entry is still true',
+  'Rules:',
+  '- Use only ids from the list. Never invent an id.',
+  '- Keep the list short: change only what you are confident about. Most replies need few or no deltas.',
+  `- Put an added fact under one of the listed sections; "${MEMORY_DEFAULT_SECTION}" is used when you omit it.`,
+  '- Retire only facts the input shows are wrong; a large batch of retires is refused.',
+  '- If nothing needs changing, reply {"deltas":[]}.',
+].join('\n');
+
+interface DeltaReconcileArgs {
+  label: string;
+  source: Exclude<MemoryEntrySource, 'file'>;
+  sourceRef: string | null;
+  systemIntro: string[];
+  buildPrompt: (entriesList: string, sections: string, prose: string) => string;
+  noteOnChange: string;
+  runOpts: MemoryRunOptions;
+}
+
+/**
+ * Shared delta flow for both reconcile paths: snapshot the entries (this is
+ * also where an existing MEMORY.md is migrated into entries), ask the model
+ * for deltas, validate them, then apply them to the store as it is at that
+ * moment. Malformed output applies nothing; there is no rewrite fallback.
+ */
+async function reconcileWithDeltas(workspace: string, args: DeltaReconcileArgs): Promise<void> {
+  const memoryPath = path.join(workspace, MEMORY_FILE);
+  if (!existsSync(memoryPath)) return;
+  let currentMemory: string;
+  try {
+    currentMemory = readFileSync(memoryPath, 'utf-8');
+  } catch {
+    return;
+  }
+  if (!currentMemory.trim()) return;
+
+  let active: MemoryEntry[];
+  try {
+    active = mutateMemory(workspace, (store) => store.entries.filter((e) => e.status === 'active'));
+  } catch (err) {
+    console.error(`${args.label} Skipped: ${(err as Error).message}`);
+    return;
+  }
+  const sections = [...new Set(active.map((e) => e.subsection).filter(Boolean))].join(', ');
+  const systemPrompt = [...args.systemIntro, '', DELTA_FORMAT_RULES].join('\n');
+  const proseText = formatProseForPrompt(currentMemory);
+  const prose = proseText
+    ? `## Other MEMORY.md content (hand-written prose and tables; context only, deltas cannot change it)\n${proseText}\n\n`
+    : '';
+  const prompt = args.buildPrompt(formatEntriesForPrompt(active), sections || '(none yet)', prose);
+
+  let reply: string;
+  try {
+    reply = await runMemoryPrompt(prompt, systemPrompt, args.runOpts);
+  } catch (err) {
+    logReconcileFailure(args.label, err);
+    return;
+  }
+
+  const parsed = parseMemoryDeltaResponse(reply);
+  if (!parsed.ok) {
+    console.warn(`${args.label} Skipping: model reply was not valid deltas (${parsed.error}).`);
+    return;
+  }
+  if (!parsed.deltas.length) {
+    console.log(`${args.label} No changes needed.`);
+    return;
+  }
+
+  try {
+    const outcome = mutateMemory(
+      workspace,
+      (store) =>
+        applyMemoryDeltas(store, parsed.deltas, {
+          source: args.source,
+          sourceRef: args.sourceRef,
+          maxRetireShare: resolveMaxRetireShare(args.runOpts.cfg?.memoryMaxRetireShare),
+          seenText: new Map(active.map((e) => [e.id, e.text])),
+        }),
+      { shouldCommit: memoryDeltasChanged },
+    );
+    if (outcome.refused) {
+      console.warn(`${args.label} Refused all deltas: ${outcome.refused}.`);
+      return;
+    }
+    for (const r of outcome.rejected) {
+      console.warn(`${args.label} Rejected ${r.delta.op} delta: ${r.reason}.`);
+    }
+    if (!memoryDeltasChanged(outcome)) return;
+    const counts = [
+      outcome.added.length && `${outcome.added.length} added`,
+      outcome.updated.length && `${outcome.updated.length} updated`,
+      outcome.retired.length && `${outcome.retired.length} retired`,
+      outcome.confirmed.length && `${outcome.confirmed.length} confirmed`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    if (outcome.added.length + outcome.updated.length + outcome.retired.length > 0) {
+      appendDailyNote(workspace, `${args.noteOnChange} (${counts}).`);
+    }
+    console.log(`${args.label} MEMORY.md entries: ${counts}.`);
+  } catch (err) {
+    console.error(`${args.label} Failed to apply deltas: ${(err as Error).message}`);
+  }
+}
+
 export function reconcileMemoryAfterSession(
   workspace: string | undefined,
   sessionSummary: string,
-  opts: MemoryRunOptions,
+  opts: MemoryRunOptions & { sessionId?: string | null },
 ): Promise<void> {
   if (!workspace || !sessionSummary) return Promise.resolve();
 
-  return withReconcileLock(async () => {
-    const memoryPath = path.join(workspace, 'MEMORY.md');
-    if (!existsSync(memoryPath)) return;
-
-    let currentMemory: string;
-    try {
-      currentMemory = readFileSync(memoryPath, 'utf-8');
-    } catch {
-      return;
-    }
-
-    if (!currentMemory.trim()) return;
-
-    const systemPrompt = [
-      'You are a memory file maintainer. You will receive the current MEMORY.md file and a session summary.',
-      'Your job is to check whether the session summary reveals any FACTS that contradict or are missing from MEMORY.md.',
-      '',
-      'Rules:',
-      '- Only update FACTUAL sections (e.g. "Key Decisions", "Project Structure", "Important Ports").',
-      '- Do NOT touch daily notes, session logs, or timestamps.',
-      '- Do NOT add session-specific details — those belong in daily notes, not long-term memory.',
-      '- If nothing needs changing, respond with exactly: NO_CHANGES_NEEDED',
-      '- If changes are needed, respond with the COMPLETE updated MEMORY.md content.',
-      '- Preserve the existing structure and formatting exactly.',
-      '- Be conservative — only change lines where you are confident the current info is wrong or outdated.',
-    ].join('\n');
-
-    const prompt = [
-      '## Current MEMORY.md',
-      '```',
-      currentMemory,
-      '```',
-      '',
-      '## Session Summary (just completed)',
-      '```',
-      sessionSummary,
-      '```',
-      '',
-      'Check if MEMORY.md needs factual corrections based on this session. Follow your instructions exactly.',
-    ].join('\n');
-
-    try {
-      const result = await runMemoryPrompt(prompt, systemPrompt, opts);
-      if (!result || result.includes('NO_CHANGES_NEEDED')) {
-        console.log('[Memory Reconciliation] No changes needed after session.');
-        return;
-      }
-
-      const MAX_MEMORY_SIZE = 100_000;
-      const maxAllowed = Math.max(currentMemory.length * 3, 1000);
-      if (result.length < 50 || result.length > maxAllowed || result.length > MAX_MEMORY_SIZE) {
-        console.warn('[Memory Reconciliation] Skipping — result looks malformed.');
-        return;
-      }
-
-      writeFileSync(memoryPath + '.bak', currentMemory, 'utf-8');
-
-      updateMemory(workspace, result);
-      appendDailyNote(
-        workspace,
-        '**Memory Reconciliation** — MEMORY.md updated based on session findings.',
-      );
-      console.log('[Memory Reconciliation] MEMORY.md updated after session.');
-    } catch (err) {
-      logReconcileFailure('[Memory Reconciliation]', err);
-    }
-  });
+  return withReconcileLock(() =>
+    reconcileWithDeltas(workspace, {
+      label: '[Memory Reconciliation]',
+      source: 'session',
+      sourceRef: opts.sessionId ?? null,
+      systemIntro: [
+        "You maintain a project's long-term memory. You receive its current entries and a summary of a session that just finished.",
+        'Check whether the summary reveals FACTS that contradict the entries or are missing from them.',
+        'Do NOT add session-specific details, progress notes or timestamps; those belong in daily notes.',
+      ],
+      buildPrompt: (entriesList, sections, prose) =>
+        [
+          '## Current memory entries',
+          entriesList,
+          '',
+          `Sections: ${sections}`,
+          '',
+          prose,
+          '## Session Summary (just completed)',
+          '```',
+          sessionSummary,
+          '```',
+          '',
+          'Propose deltas for the memory. Follow your instructions exactly.',
+        ].join('\n'),
+      noteOnChange: '**Memory Reconciliation**: MEMORY.md entries changed from session findings',
+      runOpts: opts,
+    }),
+  );
 }
 
 interface WikiPageInput {
@@ -373,90 +531,43 @@ export function reconcileMemoryFromWiki(
 ): Promise<void> {
   if (!workspace || !wikiPages?.length) return Promise.resolve();
 
-  return withReconcileLock(async () => {
-    const memoryPath = path.join(workspace, 'MEMORY.md');
-    if (!existsSync(memoryPath)) return;
+  const wikiDigest = wikiPages
+    .map((p) => {
+      const truncated =
+        p.content.length > 800 ? p.content.substring(0, 800) + '...(truncated)' : p.content;
+      return `### ${p.title} (${p.category})\n${truncated}`;
+    })
+    .join('\n\n');
+  const cappedDigest =
+    wikiDigest.length > 15000
+      ? wikiDigest.substring(0, 15000) + '\n\n...(remaining pages truncated)'
+      : wikiDigest;
 
-    let currentMemory: string;
-    try {
-      currentMemory = readFileSync(memoryPath, 'utf-8');
-    } catch {
-      return;
-    }
-
-    if (!currentMemory.trim()) return;
-
-    const wikiDigest = wikiPages
-      .map((p) => {
-        const truncated =
-          p.content.length > 800 ? p.content.substring(0, 800) + '...(truncated)' : p.content;
-        return `### ${p.title} (${p.category})\n${truncated}`;
-      })
-      .join('\n\n');
-
-    const cappedDigest =
-      wikiDigest.length > 15000
-        ? wikiDigest.substring(0, 15000) + '\n\n...(remaining pages truncated)'
-        : wikiDigest;
-
-    const systemPrompt = [
-      'You are a memory file maintainer. You will receive the current MEMORY.md and a digest of all wiki pages.',
-      'The wiki is the authoritative source of truth about this project.',
-      '',
-      'Your job:',
-      '1. Compare MEMORY.md against the wiki content.',
-      '2. Fix any facts in MEMORY.md that the wiki shows are wrong or outdated.',
-      '3. Add any important architectural facts from the wiki that are missing from MEMORY.md.',
-      '',
-      'Rules:',
-      '- Only update FACTUAL sections (e.g. "Key Decisions", "Project Structure", "Important Ports").',
-      '- Do NOT touch daily notes, session logs, timestamps, or "Unresolved" items.',
-      '- Do NOT copy wiki content verbatim — MEMORY.md should be a concise summary.',
-      '- Preserve the existing MEMORY.md structure and formatting.',
-      '- If nothing needs changing, respond with exactly: NO_CHANGES_NEEDED',
-      '- If changes are needed, respond with the COMPLETE updated MEMORY.md content.',
-      '- Be conservative — only change what you are confident is wrong.',
-    ].join('\n');
-
-    const prompt = [
-      '## Current MEMORY.md',
-      '```',
-      currentMemory,
-      '```',
-      '',
-      '## Wiki Pages (source of truth)',
-      cappedDigest,
-      '',
-      'Reconcile MEMORY.md against the wiki. Follow your instructions exactly.',
-    ].join('\n');
-
-    try {
-      const result = await runMemoryPrompt(prompt, systemPrompt, {
-        ...opts,
-        timeoutMs: 5 * 60 * 1000,
-      });
-      if (!result || result.includes('NO_CHANGES_NEEDED')) {
-        console.log('[Wiki→Memory Sync] No changes needed.');
-        return;
-      }
-
-      const MAX_MEMORY_SIZE = 100_000;
-      const maxAllowed = Math.max(currentMemory.length * 3, 1000);
-      if (result.length < 50 || result.length > maxAllowed || result.length > MAX_MEMORY_SIZE) {
-        console.warn('[Wiki→Memory Sync] Skipping — result looks malformed.');
-        return;
-      }
-
-      writeFileSync(memoryPath + '.bak', currentMemory, 'utf-8');
-
-      updateMemory(workspace, result);
-      appendDailyNote(
-        workspace,
-        '**Wiki→Memory Sync** — MEMORY.md reconciled against project wiki.',
-      );
-      console.log('[Wiki→Memory Sync] MEMORY.md updated from wiki.');
-    } catch (err) {
-      logReconcileFailure('[Wiki→Memory Sync]', err);
-    }
-  });
+  return withReconcileLock(() =>
+    reconcileWithDeltas(workspace, {
+      label: '[Wiki→Memory Sync]',
+      source: 'wiki',
+      sourceRef: null,
+      systemIntro: [
+        "You maintain a project's long-term memory. You receive its current entries and a digest of the project wiki.",
+        'The wiki is the authoritative source of truth. Fix entries the wiki shows are wrong or outdated, and add important architectural facts that are missing.',
+        'Do NOT copy wiki content verbatim; each entry is one concise fact. Do not touch session logs or unresolved items.',
+      ],
+      buildPrompt: (entriesList, sections, prose) =>
+        [
+          '## Current memory entries',
+          entriesList,
+          '',
+          `Sections: ${sections}`,
+          '',
+          prose,
+          '## Wiki Pages (source of truth)',
+          cappedDigest,
+          '',
+          'Propose deltas for the memory. Follow your instructions exactly.',
+        ].join('\n'),
+      noteOnChange: '**Wiki→Memory Sync**: MEMORY.md entries reconciled against project wiki',
+      runOpts: { ...opts, timeoutMs: 5 * 60 * 1000 },
+    }),
+  );
 }

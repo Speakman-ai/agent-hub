@@ -1,14 +1,7 @@
 import path from 'path';
 import { randomUUID } from 'crypto';
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { withFileLockSync } from './file-lock.js';
 import { isSkillAllowed } from './agent-skills-list.js';
 import { loadSkillBody, type SkillInvokePaths } from './skill-invoke.js';
 import {
@@ -35,8 +28,6 @@ export const SKILL_IMPROVEMENT_TAG = 'agenthub:skill-improvement';
 export const SKILL_IMPROVEMENT_PENDING_DIR = '.agenthub';
 export const SKILL_IMPROVEMENT_PENDING_FILE = 'pending-skill-improvements.jsonl';
 const MAX_ENTRY_CHARS = 1200;
-const LOCK_TIMEOUT_MS = 5_000;
-const STALE_LOCK_MS = 30_000;
 
 export interface SkillImprovementTask {
   name: string;
@@ -127,45 +118,8 @@ function normalizeEntry(raw: string): string {
     .join(' ');
 }
 
-function sleepSync(ms: number): void {
-  const buffer = new SharedArrayBuffer(4);
-  const view = new Int32Array(buffer);
-  Atomics.wait(view, 0, 0, ms);
-}
-
 function withSkillFileLock<T>(skillMdPath: string, fn: () => T): T {
-  const lockDir = `${skillMdPath}.agenthub-lock`;
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-
-  for (;;) {
-    try {
-      mkdirSync(lockDir);
-      try {
-        return fn();
-      } finally {
-        rmSync(lockDir, { recursive: true, force: true });
-      }
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST') throw err;
-
-      try {
-        const ageMs = Date.now() - statSync(lockDir).mtimeMs;
-        if (ageMs > STALE_LOCK_MS) {
-          rmSync(lockDir, { recursive: true, force: true });
-          continue;
-        }
-      } catch (statErr) {
-        if ((statErr as NodeJS.ErrnoException).code !== 'ENOENT') throw statErr;
-        continue;
-      }
-
-      if (Date.now() >= deadline) {
-        throw new Error(`timed out waiting for skill improvement lock: ${lockDir}`);
-      }
-      sleepSync(50);
-    }
-  }
+  return withFileLockSync(skillMdPath, fn, 'skill improvement');
 }
 
 function loadedSkillIdsContain(loadedSkillIds: Iterable<string>, skillName: string): boolean {

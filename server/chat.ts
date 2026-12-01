@@ -572,6 +572,8 @@ interface BuildEnrichedPromptOptions {
    * running the wizard. These scoped sessions don't need workspace memory.
    */
   omitWorkspaceMemory?: boolean;
+  /** The user's text for this turn; long-term memory entries are ranked against it. */
+  memoryQuery?: string;
   /**
    * Resolved SessionEnv adapter for this session. Host (non-isolated) sessions
    * omit the Session Startup Setup prompt block — those hooks never run there.
@@ -1352,7 +1354,11 @@ Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start t
   // notes can carry a "Session Summary (just completed)" block from an
   // unrelated dev effort that has been observed to override the wizard task.
   if (!options.omitWorkspaceMemory) {
-    const memoryContext = getMemoryContext(project.ahw, { includeYesterday: isFirstMessage });
+    const memoryContext = getMemoryContext(project.ahw, {
+      includeYesterday: isFirstMessage,
+      query: options.memoryQuery,
+      sessionId: options.sessionId,
+    });
     if (memoryContext) {
       prompt += '\n\n' + memoryContext;
     }
@@ -3660,6 +3666,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           sessionWorktreeBranch: session!.worktree_branch ?? null,
           omitWorkspaceMemory:
             isSetupWizardSession(session!) || isVotingScaffolderSession(session!),
+          memoryQuery: content,
           sessionEnvAdapter,
           _getEnrichedAgent: getEnrichedAgent,
         },
@@ -7693,6 +7700,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   appendDailyNote(project.ahw, `**Session Summary** (${agent.name}):\n${summary}`);
 
                   reconcileMemoryAfterSession(project.ahw, summary, {
+                    sessionId,
                     cfg: config,
                     spawnEnv: sessionCliEnv,
                     cwd: project.cwd,

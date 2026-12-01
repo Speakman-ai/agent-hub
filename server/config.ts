@@ -33,6 +33,7 @@ import { CODEX_DEFAULT_MODEL } from './codex-model-capability.js';
 import { MUSE_DEFAULT_MODEL, MUSE_MODELS, applyMuseSpawnEnv } from './muse-cli.js';
 import { sanitizeSpawnPythonEnv } from './spawn-python-env.js';
 import { resolveDedupThreshold } from './skill-lessons.js';
+import { resolveMaxRetireShare } from './memory-entries.js';
 import { deriveLocalDockerPreviewSubdomainBase } from './preview/preview-routing-mode.js';
 
 export { refreshShellPath, getCachedShellPath };
@@ -718,6 +719,9 @@ const config: AppConfig = {
 
   skillLessonDedupThreshold: resolveDedupThreshold(
     process.env.AGENT_HUB_SKILL_LESSON_DEDUP_THRESHOLD ?? fileConfig.skillLessonDedupThreshold,
+  ),
+  memoryMaxRetireShare: resolveMaxRetireShare(
+    process.env.AGENT_HUB_MEMORY_MAX_RETIRE_SHARE ?? fileConfig.memoryMaxRetireShare,
   ),
 
   // DB statement instrumentation (Phase 1 async-DB epic)
