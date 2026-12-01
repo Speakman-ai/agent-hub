@@ -17,8 +17,14 @@
  * merge trigger with no environment or branch set sends an inbox notice
  * instead of rerunning.
  *
+ * `kind` is `manual` for plans people write and approve, `release_sweep` for
+ * the plan a release sweep generates from the feature map after a deploy (see
+ * qa-release-sweep.ts). Sweep plans are approved by the server, hidden from
+ * the plan list, and refuse human edits, approval, and sign-off.
+ *
  * qa_cases: the ordered case list. `version` bumps when an approved case is
- * edited, which also clears plan approval.
+ * edited, which also clears plan approval. `feature_id` is the feature-map
+ * entry a release-sweep case checks; NULL on cases people wrote.
  *
  * qa_runs: one row per execution. `iteration` is 1-based and unique per plan.
  * `case_ids` is the JSON array of case ids in scope, fixed when the run is
@@ -56,11 +62,28 @@
  * persisted before the run is launched so a restart can reconcile it;
  * `started` launched `run_id`; `failed` holds `error`.
  *
+ * qa_release_sweep_settings: per-project sweep options. `auto_fix` assigns
+ * sweep finding cards to the dev agent (off by default); `feature_cap` and
+ * `token_budget` bound one sweep run.
+ *
+ * qa_release_sweep_targets: per deploy environment, whether a successful
+ * deploy starts a sweep (`enabled`) and the URL it walks (`target_url`).
+ *
+ * qa_release_sweeps: one row per deployment that started a sweep
+ * (`deployment_id` is unique, so a repeated success broadcast starts one).
+ * `skipped` is a JSON array of { featureId, name, reason } for features the
+ * sweep left out before it ran; per-feature verdicts live in the run's
+ * qa_results. `budget_exhausted` is 1 when the token budget ended the run.
+ *
  * Kanban / session links are ON DELETE SET NULL: deleting a card or session
  * must not erase QA history. Timestamps use `datetime('now')` like the kanban
  * tables so deploy/merge comparisons stay in one format.
  */
 export const QA_PLAN_STATUSES = ['new', 'in_progress', 'done'] as const;
+export const QA_PLAN_KINDS = ['manual', 'release_sweep'] as const;
+export type QaPlanKind = (typeof QA_PLAN_KINDS)[number];
+export const QA_RELEASE_SWEEP_STATUSES = ['running', 'finished', 'cancelled', 'failed'] as const;
+export type QaReleaseSweepStatus = (typeof QA_RELEASE_SWEEP_STATUSES)[number];
 export const QA_RUN_SCOPES = ['full', 'failed_only'] as const;
 export const QA_RUN_STATUSES = ['queued', 'running', 'passed', 'failed', 'cancelled'] as const;
 export const QA_VERDICTS = ['pass', 'fail', 'needs_change', 'blocked'] as const;
@@ -80,6 +103,13 @@ export const QA_SESSION_REQUEST_STATUSES = [
   'failed',
 ] as const;
 export type QaSessionRequestStatus = (typeof QA_SESSION_REQUEST_STATUSES)[number];
+
+/** Release sweep bounds. A sweep checks at most `feature_cap` features and stops at `token_budget`. */
+export const QA_RELEASE_SWEEP_DEFAULT_FEATURE_CAP = 20;
+export const QA_RELEASE_SWEEP_MAX_FEATURE_CAP = 200;
+export const QA_RELEASE_SWEEP_DEFAULT_TOKEN_BUDGET = 3_000_000;
+export const QA_RELEASE_SWEEP_MIN_TOKEN_BUDGET = 50_000;
+export const QA_RELEASE_SWEEP_MAX_TOKEN_BUDGET = 100_000_000;
 
 /** Columns added to qa_results after it first shipped, for the db.ts migration. */
 export const QA_RESULT_OVERRIDE_COLUMNS = [
@@ -117,6 +147,8 @@ export const QA_SCHEMA = `
                        CHECK (auto_rerun_delay_minutes BETWEEN 0 AND 60),
     created_by         TEXT,
     authoring_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    kind               TEXT NOT NULL DEFAULT 'manual'
+                       CHECK (kind IN (${inList(QA_PLAN_KINDS)})),
     created_at         TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -132,6 +164,7 @@ export const QA_SCHEMA = `
     steps      TEXT NOT NULL DEFAULT '',
     expected   TEXT NOT NULL DEFAULT '',
     version    INTEGER NOT NULL DEFAULT 1,
+    feature_id TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -215,4 +248,49 @@ export const QA_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_qa_session_requests_project
     ON qa_session_requests(project_id, status);
+
+  CREATE TABLE IF NOT EXISTS qa_release_sweep_settings (
+    project_id   TEXT PRIMARY KEY,
+    auto_fix     INTEGER NOT NULL DEFAULT 0 CHECK (auto_fix IN (0, 1)),
+    feature_cap  INTEGER NOT NULL DEFAULT ${QA_RELEASE_SWEEP_DEFAULT_FEATURE_CAP}
+                 CHECK (feature_cap BETWEEN 1 AND ${QA_RELEASE_SWEEP_MAX_FEATURE_CAP}),
+    token_budget INTEGER NOT NULL DEFAULT ${QA_RELEASE_SWEEP_DEFAULT_TOKEN_BUDGET}
+                 CHECK (token_budget BETWEEN ${QA_RELEASE_SWEEP_MIN_TOKEN_BUDGET} AND ${QA_RELEASE_SWEEP_MAX_TOKEN_BUDGET}),
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS qa_release_sweep_targets (
+    project_id  TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    target_url  TEXT NOT NULL DEFAULT '',
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (project_id, environment)
+  );
+
+  CREATE TABLE IF NOT EXISTS qa_release_sweeps (
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL,
+    environment      TEXT NOT NULL,
+    deployment_id    TEXT NOT NULL UNIQUE,
+    deployment_ref   TEXT,
+    target_url       TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'running'
+                     CHECK (status IN (${inList(QA_RELEASE_SWEEP_STATUSES)})),
+    plan_id          TEXT REFERENCES qa_plans(id) ON DELETE SET NULL,
+    run_id           TEXT REFERENCES qa_runs(id) ON DELETE SET NULL,
+    feature_total    INTEGER NOT NULL DEFAULT 0,
+    feature_cap      INTEGER NOT NULL,
+    token_budget     INTEGER NOT NULL,
+    tokens_used      INTEGER NOT NULL DEFAULT 0,
+    budget_exhausted INTEGER NOT NULL DEFAULT 0 CHECK (budget_exhausted IN (0, 1)),
+    skipped          TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(skipped)),
+    error            TEXT,
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at      TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_qa_release_sweeps_project
+    ON qa_release_sweeps(project_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_qa_release_sweeps_run
+    ON qa_release_sweeps(run_id) WHERE run_id IS NOT NULL;
 `;

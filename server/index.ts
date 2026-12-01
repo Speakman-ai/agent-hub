@@ -355,6 +355,12 @@ import createNotificationsRoutes from './routes/notifications.js';
 import createOrgTodosRoutes from './routes/org-todos.js';
 import createQaRoutes from './routes/qa.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
+import createQaReleaseSweepRoutes from './routes/qa-release-sweeps.js';
+import {
+  initReleaseSweeps,
+  observeBroadcastForReleaseSweep,
+  reconcileReleaseSweepsOnBoot,
+} from './qa-release-sweep.js';
 import createHubChatRoutes from './routes/hub-chat.js';
 import createProjectChatTriggerRoutes from './routes/project-chat-triggers.js';
 import createMeDashboardRoutes from './routes/me-dashboard.js';
@@ -968,6 +974,12 @@ function broadcast(data: Record<string, unknown>): void {
     observeBroadcastForQaAutoRerun(data);
   } catch (err) {
     console.error('[qa] auto-rerun observer failed:', (err as Error).message);
+  }
+  // Opted-in environments get a release sweep after each successful deploy.
+  try {
+    observeBroadcastForReleaseSweep(data);
+  } catch (err) {
+    console.error('[qa] release sweep observer failed:', (err as Error).message);
   }
   // A session's "Run QA Tests" fires once its work merges.
   try {
@@ -2925,6 +2937,7 @@ app.use(createNotificationsRoutes(routeDeps));
 app.use(createOrgTodosRoutes(routeDeps));
 app.use(createQaRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
+app.use(createQaReleaseSweepRoutes(routeDeps));
 app.use(createQaSessionRunRoutes(routeDeps));
 app.use(createCorrectionCheckRoutes(routeDeps));
 app.use(createFindingCheckSuggestionRoutes(routeDeps));
@@ -3675,8 +3688,14 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
 
     initQaAutoRerun(routeDeps);
     initQaSessionRuns(routeDeps);
+    initReleaseSweeps(routeDeps);
     // Catch up on card / deployment events that landed while the server was down.
     if (process.env.NODE_ENV !== 'test') {
+      try {
+        reconcileReleaseSweepsOnBoot(routeDeps);
+      } catch (e) {
+        console.error('[qa] release sweep boot reconcile', (e as Error).message);
+      }
       void sweepAllQaAutoRerun(routeDeps).catch((e) =>
         console.error('[qa] auto-rerun boot sweep', (e as Error).message),
       );

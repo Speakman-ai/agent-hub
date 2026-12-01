@@ -50,6 +50,15 @@ vi.mock('../utils/api', () => ({
     setQaEnvironmentDefault: (...a: unknown[]) => (setQaEnvironmentDefault as any)(...a),
     getQaSettings: vi.fn(async () => ({ settings: { projectId: 'p1', autoQaDelayMinutes: 0 } })),
     updateQaSettings: (...a: unknown[]) => (updateQaSettings as any)(...a),
+    getQaReleaseSweepSettings: vi.fn(async () => ({
+      settings: {
+        autoFix: false,
+        featureCap: 20,
+        tokenBudget: 3_000_000,
+        targets: [],
+        environments: [],
+      },
+    })),
   },
 }));
 
@@ -112,7 +121,8 @@ describe('mobile QaEnvironmentsSettings', () => {
     await act(async () => {
       tree = TestRenderer.create(<QaEnvironmentsSettings projectId="p1" />);
     });
-    const switches = () => tree.root.findAll((n: any) => n.type === 'Switch');
+    const switches = () =>
+      tree.root.findAll((n: any) => n.type === 'Switch' && n.props.testID === 'qa-env-default');
     expect(switches().map((n: any) => n.props.value)).toEqual([false, true]);
     await act(async () => switches()[0].props.onValueChange(true));
     expect(setQaEnvironmentDefault).toHaveBeenCalledWith('p1', 'env-1', true);

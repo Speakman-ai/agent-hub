@@ -38,6 +38,7 @@ vi.mock('../context/AppContext', () => ({
 vi.mock('../utils/api', () => ({
   api: {
     listQaPlans: vi.fn(async () => ({ plans: [], counts: { new: 0, in_progress: 0, done: 0 } })),
+    listQaReleaseSweeps: vi.fn(async () => ({ sweeps: [] })),
   },
 }));
 

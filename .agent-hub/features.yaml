@@ -178,6 +178,28 @@ features:
       - server/qa-*.ts
       - server/routes/qa*.ts
 
+  - id: qa-release-sweep
+    name: QA release sweep
+    aliases: [release sweep, post-deploy qa, sweep]
+    description: After each successful deploy to an opted-in environment, the QA agent walks this feature map against the deployed URL and files a finding card per failure.
+    route: /#/qa%3Aagent-hub
+    # Read-only on purpose: a release sweep walks these steps, so they must not
+    # change settings or start another sweep.
+    steps:
+      - In the sidebar open Planning, then QA
+      - Find the "Release sweeps" section above the plan list and expand the newest row
+      - Click Settings and scroll to the "Release sweep" section, without changing anything
+    proof:
+      - The QA page shows a "Release sweeps" section, with checked, passed, failed and skipped counts on each row
+      - An expanded row lists failed features with their finding cards and skipped features with a reason
+      - QA settings show a "Release sweep" section with a toggle and target URL per environment
+    paths:
+      - server/qa-release-sweep.ts
+      - server/routes/qa-release-sweeps*.ts
+      - shared/utils/qaReleaseSweep.ts
+      - client/src/components/QaReleaseSweep*.tsx
+      - mobile/src/components/QaReleaseSweep*.tsx
+
   - id: feature-map
     name: Feature map
     aliases: [features.yaml, feature list]

@@ -23,6 +23,7 @@ import {
   type QaEnvironmentWire,
 } from '@shared/utils/qaEnvironments';
 import { api } from '../utils/api';
+import QaReleaseSweepSettings from './QaReleaseSweepSettings';
 import { colors } from '../theme/colors';
 
 function errorText(e: unknown): string {
@@ -348,6 +349,7 @@ export default function QaEnvironmentsSettings({ projectId }: { projectId: strin
         <Text style={styles.primaryText}>+ Add environment</Text>
       </TouchableOpacity>
       <AutomatedQaSettings projectId={projectId} />
+      <QaReleaseSweepSettings projectId={projectId} />
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {saved === null ? (
         <ActivityIndicator color={colors.gray400} />

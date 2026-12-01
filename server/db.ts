@@ -43,7 +43,12 @@ import {
   CORRECTION_CHECKS_SCHEMA,
   FINDING_CHECK_SUGGESTIONS_SCHEMA,
 } from './correction-checks-schema.js';
-import { QA_AUTO_RERUN_TRIGGERS, QA_RESULT_OVERRIDE_COLUMNS, QA_SCHEMA } from './qa-schema.js';
+import {
+  QA_AUTO_RERUN_TRIGGERS,
+  QA_PLAN_KINDS,
+  QA_RESULT_OVERRIDE_COLUMNS,
+  QA_SCHEMA,
+} from './qa-schema.js';
 import { DEPLOYMENT_ENV_RUNTIME_CONFIG_SCHEMA } from './deploy/deployment-env-config-schema.js';
 import { DEPLOYMENT_ENV_SECRETS_SCHEMA } from './deploy/deployment-env-secrets-schema.js';
 import { DEPLOYMENT_PROJECT_SETTINGS_SCHEMA } from './deploy/deploy-settings-schema.js';
@@ -4304,6 +4309,18 @@ function initDb(dataDir: string): void {
   } catch (_e) {
     /* column already present */
   }
+  // Release sweeps: generated plans and the feature each sweep case checks.
+  for (const ddl of [
+    `ALTER TABLE qa_plans ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'
+       CHECK (kind IN (${QA_PLAN_KINDS.map((k) => `'${k}'`).join(', ')}))`,
+    'ALTER TABLE qa_cases ADD COLUMN feature_id TEXT',
+  ]) {
+    try {
+      db.exec(ddl);
+    } catch (_e) {
+      /* column already present */
+    }
+  }
   // Installs whose trigger CHECK predates newer trigger values.
   widenInListCheck(db, {
     table: 'qa_plans',
@@ -4746,10 +4763,12 @@ function initDb(dataDir: string): void {
     ),
     getQaPlan: db.prepare('SELECT * FROM qa_plans WHERE id = ?'),
     listQaPlansByProject: db.prepare(
-      'SELECT * FROM qa_plans WHERE project_id = ? ORDER BY created_at DESC, id DESC',
+      `SELECT * FROM qa_plans WHERE project_id = ? AND kind = 'manual'
+        ORDER BY created_at DESC, id DESC`,
     ),
     listQaPlansByProjectStatus: db.prepare(
-      'SELECT * FROM qa_plans WHERE project_id = ? AND status = ? ORDER BY created_at DESC, id DESC',
+      `SELECT * FROM qa_plans WHERE project_id = ? AND status = ? AND kind = 'manual'
+        ORDER BY created_at DESC, id DESC`,
     ),
     listQaPlansByEpic: db.prepare(
       'SELECT * FROM qa_plans WHERE epic_id = ? ORDER BY created_at DESC, id DESC',

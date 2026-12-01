@@ -6,6 +6,7 @@ const listQaPlans = vi.fn<(projectId: string) => Promise<QaPlanListWire>>();
 const getQaPlan = vi.fn();
 const createQaPlan = vi.fn();
 const openQaAuthoringSession = vi.fn();
+const listQaReleaseSweeps = vi.fn();
 vi.mock('../utils/api', () => ({
   api: {
     listQaPlans: (id: string) => listQaPlans(id),
@@ -15,6 +16,7 @@ vi.mock('../utils/api', () => ({
     getEpics: () => Promise.resolve([]),
     getBoardCards: () => Promise.resolve([]),
     listQaEnvironments: () => Promise.resolve({ environments: [] }),
+    listQaReleaseSweeps: (...a: unknown[]) => listQaReleaseSweeps(...a),
   },
 }));
 
@@ -66,6 +68,8 @@ function respond(plans = PLANS) {
 }
 
 beforeEach(() => {
+  listQaReleaseSweeps.mockReset();
+  listQaReleaseSweeps.mockResolvedValue({ sweeps: [] });
   listQaPlans.mockReset();
   getQaPlan.mockReset();
   localStorage.clear();
