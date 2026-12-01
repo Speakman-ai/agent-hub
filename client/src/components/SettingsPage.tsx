@@ -30,6 +30,7 @@ import ProjectSecretsEditor from './ProjectSecretsEditor';
 import GitHostSettingsSection from './GitHostSettingsSection';
 import CommitIdentitySection from './CommitIdentitySection';
 import PrePushHookSection from './PrePushHookSection';
+import FindingCheckThresholdSection from './FindingCheckThresholdSection';
 import ProjectDefaultAutomationSection from './finalize/ProjectDefaultAutomationSection';
 import ProjectMembersSection from './ProjectMembersSection';
 import ContextFilePanel from './ContextFilePanel';
@@ -1621,6 +1622,8 @@ export function ProjectsSection({
       {p.mode !== 'workflow' && (
         <PrePushHookSection project={p} showToast={showToast} onProjectsChange={onProjectsChange} />
       )}
+
+      {p.mode !== 'workflow' && <FindingCheckThresholdSection project={p} showToast={showToast} />}
 
       {/* Test Connection */}
       <div className="pt-2 border-t border-gray-800">

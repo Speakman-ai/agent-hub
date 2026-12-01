@@ -2174,6 +2174,27 @@ export const api = {
   // Dev agent from a user message or a reviewer finding (thread id accepted).
   startCorrectionCheck: (body: { sourceType: 'message' | 'finding'; sourceId: string }) =>
     fetchJSON('/correction-checks', { method: 'POST', body: JSON.stringify(body) }),
+  // Check suggestions for repeated reviewer findings (run-scoped list,
+  // dismiss / undo, per-project threshold).
+  getRunCheckSuggestions: (runId: string) =>
+    fetchJSON(`/finalize-runs/${encodeURIComponent(runId)}/check-suggestions`),
+  dismissCheckSuggestion: (projectId: string, findingKey: string) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/finding-check-suggestions/${encodeURIComponent(findingKey)}/dismissal`,
+      { method: 'POST' },
+    ),
+  undoDismissCheckSuggestion: (projectId: string, findingKey: string) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/finding-check-suggestions/${encodeURIComponent(findingKey)}/dismissal`,
+      { method: 'DELETE' },
+    ),
+  getFindingCheckSettings: (projectId: string) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/finding-check-suggestions/settings`),
+  setFindingCheckThreshold: (projectId: string, threshold: number) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/finding-check-suggestions/settings`, {
+      method: 'PUT',
+      body: JSON.stringify({ threshold }),
+    }),
   getReviewerThreads: (projectId: any, runId: any) =>
     fetchJSON(`/projects/${projectId}/finalize/${runId}/reviewer-threads`),
   // Finalize Code Changes — `.agent-hub/ci.yaml` setup wizard. Spawns a

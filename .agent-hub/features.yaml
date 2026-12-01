@@ -52,6 +52,26 @@ features:
       - mobile/src/utils/correctionCheck.ts
       - shared/utils/correctionCheck.ts
 
+  - id: repeated-finding-check-suggestions
+    name: Check suggestions for repeated review findings
+    aliases: [repeated findings, suggest a check, recurring reviewer finding]
+    description: When the reviewer raises the same finding pattern (file + category) in a set number of separate sessions, the Finalize review round suggests turning it into a check, until a check is recorded or someone dismisses it.
+    route: /#/chat
+    steps:
+      - Open a session whose Finalize review round raised a finding that earlier sessions also got
+      - Read the suggestion above the round's findings, open an example session, or click "Turn into a check" or "Dismiss"
+      - In Settings, project, set "Suggest a check after repeated findings" (default 3 sessions)
+    proof:
+      - The review round shows "This <category> finding came up in N sessions" with up to 5 example session links
+      - GET /api/projects/<id>/finding-check-suggestions lists the pattern; it drops out after a correction check starts for it or after a dismissal
+    paths:
+      - server/finding-check-suggestions.ts
+      - server/routes/finding-check-suggestions.ts
+      - client/src/components/finalize/RepeatedFindingSuggestions.tsx
+      - client/src/components/FindingCheckThresholdSection.tsx
+      - mobile/src/components/RepeatedFindingSuggestions.tsx
+      - mobile/src/components/settings/FindingCheckThresholdSection.tsx
+
   - id: finalize-code-changes
     name: Finalize Code Changes
     aliases: [finalize, ship, ci checks]

@@ -8,6 +8,7 @@ import {
 } from '@shared/utils/sessionState';
 import {
   CORRECTION_CHECK_STARTED_EVENT,
+  OPEN_SESSION_EVENT,
   type CorrectionCheckStartedDetail,
 } from '@shared/utils/correctionCheck';
 import { SESSION_POLLER_WS_EVENT } from './utils/sessionPollers';
@@ -4758,7 +4759,7 @@ export default function App({ initialView }: any = {}) {
     [setActiveAgentId],
   );
 
-  // "Turn into a check" (messages and review findings) opens the session it started.
+  // "Turn into a check" opens the session it started; check suggestions open example sessions.
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<CorrectionCheckStartedDetail>).detail;
@@ -4767,7 +4768,11 @@ export default function App({ initialView }: any = {}) {
       }
     };
     window.addEventListener(CORRECTION_CHECK_STARTED_EVENT, handler);
-    return () => window.removeEventListener(CORRECTION_CHECK_STARTED_EVENT, handler);
+    window.addEventListener(OPEN_SESSION_EVENT, handler);
+    return () => {
+      window.removeEventListener(CORRECTION_CHECK_STARTED_EVENT, handler);
+      window.removeEventListener(OPEN_SESSION_EVENT, handler);
+    };
   }, [handleOpenHandoffSession]);
 
   // Organization chats reuse the normal streaming chat view. Their agent lives in a hidden

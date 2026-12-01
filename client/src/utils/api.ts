@@ -5,6 +5,7 @@ import type {
 import type { SessionPoller } from '@shared/utils/sessionPoller';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
+import type { FindingCheckSuggestion } from '@shared/utils/correctionCheck';
 import { createOrganizationApi } from '@shared/utils/organizations';
 import { createOrganizationAgentApi } from '@shared/utils/organization-agents';
 import { createOrganizationPortfolioApi } from '@shared/utils/organization-portfolio';
@@ -3215,6 +3216,31 @@ export const api = {
       check: { id: string; session_id: string; status: string };
       session: { sessionId: string; agentId: string; projectId: string; name: string; ref: string };
     }>('/correction-checks', { method: 'POST', body: JSON.stringify(body), timeout: 30000 }),
+  /** Check suggestions for the repeated finding patterns one Finalize run raised. */
+  getRunCheckSuggestions: (runId: string, opts: { signal?: AbortSignal } = {}) =>
+    fetchJSON<{ projectId: string; threshold: number; suggestions: FindingCheckSuggestion[] }>(
+      `/finalize-runs/${encodeURIComponent(runId)}/check-suggestions`,
+      { signal: opts.signal },
+    ),
+  dismissCheckSuggestion: (projectId: string, findingKey: string) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/finding-check-suggestions/${encodeURIComponent(findingKey)}/dismissal`,
+      { method: 'POST' },
+    ),
+  undoDismissCheckSuggestion: (projectId: string, findingKey: string) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/finding-check-suggestions/${encodeURIComponent(findingKey)}/dismissal`,
+      { method: 'DELETE' },
+    ),
+  getFindingCheckSettings: (projectId: string) =>
+    fetchJSON<{ threshold: number }>(
+      `/projects/${encodeURIComponent(projectId)}/finding-check-suggestions/settings`,
+    ),
+  setFindingCheckThreshold: (projectId: string, threshold: number) =>
+    fetchJSON<{ threshold: number }>(
+      `/projects/${encodeURIComponent(projectId)}/finding-check-suggestions/settings`,
+      { method: 'PUT', body: JSON.stringify({ threshold }) },
+    ),
   getReviewerThreads: (projectId: any, runId: any, opts: any = {}) =>
     fetchJSON(`/projects/${projectId}/finalize/${runId}/reviewer-threads`, {
       signal: opts.signal,

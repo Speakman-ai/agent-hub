@@ -39,7 +39,10 @@ import {
 } from './finalize/terminal-statuses.js';
 import { DEPLOYMENT_SCHEMA } from './deploy/deployment-schema.js';
 import { GITHUB_PR_MERGES_SCHEMA } from './github-pr-merges-schema.js';
-import { CORRECTION_CHECKS_SCHEMA } from './correction-checks-schema.js';
+import {
+  CORRECTION_CHECKS_SCHEMA,
+  FINDING_CHECK_SUGGESTIONS_SCHEMA,
+} from './correction-checks-schema.js';
 import { QA_AUTO_RERUN_TRIGGERS, QA_RESULT_OVERRIDE_COLUMNS, QA_SCHEMA } from './qa-schema.js';
 import { DEPLOYMENT_ENV_RUNTIME_CONFIG_SCHEMA } from './deploy/deployment-env-config-schema.js';
 import { DEPLOYMENT_ENV_SECRETS_SCHEMA } from './deploy/deployment-env-secrets-schema.js';
@@ -3862,6 +3865,7 @@ function initDb(dataDir: string): void {
 
   db.exec(GITHUB_PR_MERGES_SCHEMA);
   db.exec(CORRECTION_CHECKS_SCHEMA);
+  db.exec(FINDING_CHECK_SUGGESTIONS_SCHEMA);
   {
     // The reviewer thread a finding was recorded with, so a thread shown in
     // the session timeline resolves to its persisted finding row.

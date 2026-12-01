@@ -10,6 +10,7 @@ import React, { useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'react-native';
 import AppIcon from './AppIcon';
 import FinalizeChecksCard from './FinalizeChecksCard';
+import RepeatedFindingSuggestions from './RepeatedFindingSuggestions';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
 import { startCorrectionCheck } from '../utils/correctionCheck';
@@ -227,6 +228,13 @@ export function FinalizeReviewRoundBlock({ message, onOpenSession }: any) {
         right={meta.verdict ? <VerdictPill verdict={meta.verdict} /> : null}
       />
       <Text style={styles.muted}>{plural(meta.threads.length, 'finding')}</Text>
+      {meta.threads.length > 0 ? (
+        <RepeatedFindingSuggestions
+          runId={meta.runId}
+          round={meta.round}
+          onOpenSession={onOpenSession}
+        />
+      ) : null}
       {meta.threads.length === 0 ? (
         <Text style={styles.muted}>No findings on this pass.</Text>
       ) : (
