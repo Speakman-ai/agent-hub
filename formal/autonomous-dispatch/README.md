@@ -159,6 +159,65 @@ cap 2, epic scope
   PhaseOrder: card 4 started while phase 1 cards 1-3 were all in To Do
 ```
 
+## Conformance test
+
+`server/autonomous-dispatch-conformance.test.ts` ties the model to the code. TLC checks the
+model, not `autonomous.ts`, so a code-only change that breaks a rule would still pass
+`verify:formal`. The test runs the real tick, forward, `BEGIN IMMEDIATE` claim, guarded
+rollback, and phase completion and advance against a real SQLite board, and checks the same
+invariants by name after every step.
+
+- **Board.** The four-card layout of `mixed`: phase 1 holds cards 0 to 2 (card 0 is the spike),
+  phase 2 holds card 3, card 2 starts blocked by card 1, and one epic-wide spec decision is
+  linked to the spike. Each run picks a mode (`epic`, `phases` with phase 1 running, or
+  `mixed`, which like the `mixed` config refuses moves out of Done or Cancelled), cap 1 or 2,
+  and whether the spec starts open.
+- **Interleavings.** better-sqlite3 is synchronous, so the code can only interleave at await
+  points: a tick waiting on its offer, and a worker start waiting on environment setup. Both
+  go through `fc.scheduler()`, and a `step` command lets fast-check pick which one resumes.
+  The other commands: a tick (optionally two entry points at once), a manager forward of any
+  card or an offer (`ManagerForwardsAny`) with a start that will succeed or fail, a person
+  moving a card to To Do, Done, or Cancelled, Finalize moving In Progress to Review to Done,
+  unassign (only once no worker runs on the card, as in the model), adding or removing a
+  blocker, locking the spec, Run and Stop phase, and a running worker ending or failing.
+- **Checks.** `PhaseOrder`, `NoDispatchWithUnresolvedBlockers`, and
+  `NoBuildDispatchWithOpenSpec` run inside the claim transaction, against the board the claim
+  commits on. The others run after every step. Column meaning comes from the column names,
+  not from the code's helpers, so a change to `isCardSettled` or `isColumnDone` is checked too.
+- **Agents.** Three agents, each allowed `cap` workers, so per-agent capacity (which can only
+  refuse) never hides the scope cap from the claim.
+
+It runs 1,000 generated scenarios from a fixed seed in about 4 seconds. On failure, fast-check
+prints the seed, the replay path, and a shrunk command list, and the error lists the steps in
+words. Replay with `FC_SEED=<seed> FC_PATH=<path>`; raise `FC_RUNS` for a longer local run.
+
+Each mutation below was applied to `autonomous.ts` by hand, caught, and reverted. Run index
+is the first failing run out of 1,000, for seeds 20261201, 1, 2, and 3:
+
+| Mutation                                             | Invariant that fails               | First failing run |
+| ---------------------------------------------------- | ---------------------------------- | ----------------- |
+| Rollback without the In Progress and session guard   | `SystemNeverReopensSettled`        | 10, 28, 44, 52    |
+| Claim skips the in-transaction cap re-read           | `InFlightWithinCap`                | 254, 209, 3, 218  |
+| `cardStartRefusal` skips `findIncompletePredecessor` | `PhaseOrder`                       | 6, 9, 4, 2        |
+| `cardStartRefusal` skips the blocker check           | `NoDispatchWithUnresolvedBlockers` | 15, 10, 38, 7     |
+| `cardStartRefusal` skips the open-spec check         | `NoBuildDispatchWithOpenSpec`      | 64, 21, 52, 1     |
+| `cardStartRefusal` skips the To Do column check      | `SystemNeverReopensSettled`        | 31, 6, 26, 5      |
+| `cardStartRefusal` skips the assignee check          | `OneLiveWorkerPerCard`             | 429, 61, 153, 400 |
+
+Moving the cap re-read out of the transaction while keeping it synchronous is not observable
+in one process: nothing can run between a synchronous read and the write after it. The
+mutation that matters in-process is dropping the re-read and trusting the tick's count, which
+is the model's `Reread = FALSE`.
+
+To add a command for a behavior the model leaves out, give `Command` a new variant, generate
+it in `commandArb`, apply it in `apply`, and name it in `describeCommand`. A setting the
+model fixes goes in `RunConfig` and `buildBoard` instead. For the two gaps below: unassigning
+a card whose worker still runs is the `unassign` command without its live-worker guard, and a
+phase cap above the epic cap is a separate `phaseCap` in `RunConfig` written to
+`kanban_phases.autonomous_max_concurrent`. Either one is expected to break an invariant in
+the current code. When it does, file the bug and mark the test with `it.fails` pointing at
+the card, the same as for any other violation; do not drop the command.
+
 ## What the model leaves out
 
 Review these before trusting the rule. Each one is a place the real system can do something
