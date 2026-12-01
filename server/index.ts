@@ -1465,7 +1465,6 @@ initAutoGit({
   broadcast,
   getConfig: () => config,
   DEFAULT_SKILLS_DIR,
-  nativePr,
 });
 
 function getDesignsRoot(): string {
