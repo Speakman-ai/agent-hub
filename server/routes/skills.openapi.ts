@@ -438,6 +438,79 @@ registerPath({
 // SKILL.md. These routes are the review half: list, approve (promote into the
 // `## Learned Lessons` section), or reject. Approve/reject require Admin+.
 
+const LessonEvalVerdictSchema = z.enum(['pass', 'fail', 'ungraded']).nullable();
+
+export const LessonEvalEvidenceSchema = registerComponent(
+  'LessonEvalEvidence',
+  z
+    .object({
+      status: z.enum(['complete', 'failed']).openapi({
+        description: '`failed` when the run could not happen; `error` says why.',
+      }),
+      computedAt: z.string(),
+      skillHash: z.string().openapi({ description: 'sha256 of SKILL.md on disk at run time.' }),
+      lessonHash: z.string().openapi({ description: 'sha256 of the lesson text.' }),
+      evalsHash: z.string().openapi({ description: 'Hash of the eval definitions that ran.' }),
+      mergeIntoLessonId: z.string().nullable().openapi({
+        description: 'Merge target the candidate was built with; null means a new lesson.',
+      }),
+      engine: z.string().nullable(),
+      model: z.string().nullable(),
+      triggeredBy: z.string().nullable(),
+      error: z.string().optional().openapi({ description: 'Redacted, at most 400 characters.' }),
+      withoutRunId: z.string().nullable().optional(),
+      withRunId: z.string().nullable().optional(),
+      total: z.number().int().optional(),
+      graded: z.number().int().optional().openapi({
+        description: 'Graded cases that ran on both sides; the denominator of both counts.',
+      }),
+      withLessonPassed: z.number().int().optional(),
+      withoutLessonPassed: z.number().int().optional(),
+      regressions: z.array(z.string()).optional().openapi({
+        description: 'Eval ids that passed without the lesson and failed with it.',
+      }),
+      newlyPassing: z.array(z.string()).optional(),
+      notRun: z.array(z.string()).optional().openapi({
+        description:
+          'Eval ids whose with-skill call errored on either side. They are not counted and are never regressions.',
+      }),
+      cases: z
+        .array(
+          z.object({
+            evalId: z.string(),
+            without: LessonEvalVerdictSchema,
+            with: LessonEvalVerdictSchema,
+            regression: z.boolean(),
+          }),
+        )
+        .optional()
+        .openapi({ description: 'Regressions first, then the rest in eval order.' }),
+    })
+    .openapi({
+      description:
+        "The skill's evals run on the skill as it is and with this lesson applied, in one request. Each is a single model reply per case, so results are noisy. Evidence for the reviewer only: nothing approves or rejects based on it.",
+    }),
+);
+
+const LessonEvalStatusSchema = z
+  .object({
+    hasEvals: z.boolean(),
+    running: z.boolean(),
+    stale: z.boolean().nullable().openapi({
+      description:
+        'True when the skill, the lesson text or the evals changed since the evidence was computed; null with no evidence.',
+    }),
+    staleReasons: z.array(z.enum(['skill_changed', 'lesson_changed', 'evals_changed'])),
+    lastRunEndedAt: z.string().nullable().openapi({
+      description:
+        'When the last run on this server ended, whether or not its evidence was stored.',
+    }),
+    lastRunError: z.string().nullable().openapi({
+      description: 'Why the last run ended without storing its evidence (redacted).',
+    }),
+  })
+  .openapi({ description: 'Pending records only: state of the eval evidence.' });
+
 const SkillImprovementRecordSchema = registerComponent(
   'SkillImprovementRecord',
   z
@@ -478,33 +551,43 @@ const SkillImprovementRecordSchema = registerComponent(
       }),
       evidence: z
         .object({
-          triggerKind: z.enum(['fix_no_progress', 'repeated_review_finding', 'qa_finding']),
-          triggerRef: z.string().nullable().openapi({
+          triggerKind: z
+            .enum(['fix_no_progress', 'repeated_review_finding', 'qa_finding'])
+            .optional(),
+          triggerRef: z.string().nullable().optional().openapi({
             description: 'Finalize run id, or the QA run id for a QA finding.',
           }),
-          summary: z.string().openapi({ description: 'The failure or finding (redacted).' }),
-          fixRoundCount: z.number().int().nullable(),
-          injectedLessonIds: z.array(z.string()).openapi({
+          summary: z
+            .string()
+            .optional()
+            .openapi({ description: 'The failure or finding (redacted).' }),
+          fixRoundCount: z.number().int().nullable().optional(),
+          injectedLessonIds: z.array(z.string()).optional().openapi({
             description: 'Lesson ids that were injected into the triggering session.',
           }),
-          traceExcerpt: z.string().openapi({
+          traceExcerpt: z.string().optional().openapi({
             description:
               'Session trace text the proposal is based on, as quoted by the reflector (redacted). Untrusted; render as plain text.',
           }),
-          traceExcerptFound: z.boolean().openapi({
+          traceExcerptFound: z.boolean().optional().openapi({
             description: 'False when the quote was not found in what the reflector was shown.',
           }),
-          enforceable: z.boolean().openapi({
+          enforceable: z.boolean().optional().openapi({
             description:
               'The reflector thinks a lint rule, type or test could catch this; prefer adding that check over approving a lesson.',
           }),
-          checkSuggestion: z.string().nullable(),
-          reflectorRunId: z.string(),
+          checkSuggestion: z.string().nullable().optional(),
+          reflectorRunId: z.string().optional(),
+          evals: LessonEvalEvidenceSchema.optional(),
         })
         .passthrough()
         .nullable()
         .optional()
-        .openapi({ description: 'Reflector proposals only: why it was proposed.' }),
+        .openapi({
+          description:
+            'Reflector proposals carry the trigger fields (why it was proposed). Any record can carry `evals`, the eval evidence a reviewer asked for.',
+        }),
+      evalStatus: LessonEvalStatusSchema.optional(),
       similarLessons: z
         .array(
           z.object({

@@ -28,6 +28,7 @@ const { resolveOneShotEngine, NoEnginesAvailableError } = await import('../engin
 const { default: createSkillEvalRoutes } = await import('./skill-evals.js');
 const { resolveProjectSkillsDir } = await import('../project-model.js');
 const { ensureSkillEvalRunsSchema } = await import('../skill-eval-history.js');
+const { LESSON_EVAL_REQUESTS_SCHEMA } = await import('../skill-eval-history-schema.js');
 
 const spawnMock = runOneShotPrompt as unknown as ReturnType<typeof vi.fn>;
 const resolveMock = resolveOneShotEngine as unknown as ReturnType<typeof vi.fn>;
@@ -410,5 +411,134 @@ describe('skill eval routes', () => {
       ).toBe(404);
       expect((await supertest(app).get(`${base}/runs?limit=0`)).status).toBe(400);
     });
+  });
+});
+
+describe('lesson eval evidence route', () => {
+  const IMP = '22222222-2222-4222-8222-222222222222';
+  const LESSON = 'Say npx vitest every time.';
+  const lessonBase = `/api/projects/${PROJECT_ID}/skills/${SKILL_ID}/improvements/${IMP}/evals/run`;
+  let ahw = '';
+  let skillDir = '';
+  let prepare: ReturnType<typeof vi.fn>;
+  let broadcast: ReturnType<typeof vi.fn>;
+
+  function lessonApp(authRole: Role = 'Admin') {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as unknown as { authRole?: Role; authUserId?: string }).authRole = authRole;
+      (req as unknown as { authRole?: Role; authUserId?: string }).authUserId = 'test-user';
+      next();
+    });
+    const project = { id: PROJECT_ID, name: 'Proj', cwd: ahw, ahw };
+    const deps = {
+      config: { dataDir: tmpdir() },
+      broadcast,
+      findProject: (id: string) => (id === PROJECT_ID ? project : null),
+    };
+    app.use(
+      createSkillEvalRoutes(deps as unknown as Parameters<typeof createSkillEvalRoutes>[0], {
+        getDb: () => historyDb,
+        prepareLessonEvalEngine: prepare as never,
+      }),
+    );
+    return app;
+  }
+
+  function readPending() {
+    return JSON.parse(
+      readFileSync(path.join(skillDir, '.agenthub', 'pending-skill-improvements.jsonl'), 'utf-8')
+        .trim()
+        .split('\n')[0]!,
+    );
+  }
+
+  beforeEach(() => {
+    historyDb = new Database(':memory:');
+    ensureSkillEvalRunsSchema(historyDb);
+    historyDb.exec(LESSON_EVAL_REQUESTS_SCHEMA);
+    ahw = makeWorkspace();
+    skillDir = path.join(resolveProjectSkillsDir({ id: PROJECT_ID, ahw }), SKILL_ID);
+    mkdirSync(path.join(skillDir, '.agenthub'), { recursive: true });
+    writeFileSync(
+      path.join(skillDir, '.agenthub', 'pending-skill-improvements.jsonl'),
+      `${JSON.stringify({
+        id: IMP,
+        skillId: SKILL_ID,
+        source: 'project',
+        entry: LESSON,
+        status: 'pending',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      })}\n`,
+    );
+    broadcast = vi.fn();
+    prepare = vi.fn(async () => ({
+      engine: 'claude-code',
+      model: 'sonnet',
+      runner: async ({ systemPrompt }: { systemPrompt?: string }) =>
+        systemPrompt?.includes(LESSON) ? 'npx vitest' : 'jest',
+    }));
+  });
+
+  function writeSuite() {
+    mkdirSync(path.join(skillDir, 'evals'), { recursive: true });
+    writeFileSync(
+      path.join(skillDir, 'evals', 'evals.json'),
+      JSON.stringify({
+        evals: [
+          { id: 'happy', prompt: 'test?', assertions: [{ type: 'contains', value: 'vitest' }] },
+        ],
+      }),
+    );
+  }
+
+  it('starts a run, stores evidence on the pending item, broadcasts, never approves', async () => {
+    writeSuite();
+    const res = await supertest(lessonApp()).post(lessonBase).send({});
+    expect(res.status).toBe(202);
+    expect(res.body).toEqual({ status: 'running', alreadyRunning: false });
+    await vi.waitFor(() => expect(broadcast).toHaveBeenCalled());
+    expect(broadcast.mock.calls[0]![0]).toMatchObject({
+      type: 'skill_improvement_update',
+      improvementId: IMP,
+      action: 'evidence',
+    });
+    const rec = readPending();
+    expect(rec.status).toBe('pending');
+    expect(rec.evidence.evals).toMatchObject({
+      status: 'complete',
+      withLessonPassed: 1,
+      withoutLessonPassed: 0,
+      newlyPassing: ['happy'],
+      regressions: [],
+    });
+  });
+
+  it('409s with no_evals for a skill without evals', async () => {
+    const res = await supertest(lessonApp()).post(lessonBase).send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('no_evals');
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('returns the could-not-run evidence when no engine can start', async () => {
+    writeSuite();
+    prepare.mockRejectedValueOnce(new Error('No AI account is connected'));
+    const res = await supertest(lessonApp()).post(lessonBase).send({});
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('failed');
+    expect(res.body.evidence.error).toBe('No AI account is connected');
+    expect(readPending().status).toBe('pending');
+  });
+
+  it('requires Admin and validates the body', async () => {
+    writeSuite();
+    expect((await supertest(lessonApp('User')).post(lessonBase).send({})).status).toBe(403);
+    const bad = await supertest(lessonApp()).post(lessonBase).send({ mergeIntoLessonId: 'nope' });
+    expect(bad.status).toBe(400);
+    const extra = await supertest(lessonApp()).post(lessonBase).send({ approve: true });
+    expect(extra.status).toBe(400);
+    expect(prepare).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { withFileLockSync } from './file-lock.js';
 import { applyCreditToEntry, type CreditStillPending } from './entry-credit.js';
 import { isSkillAllowed } from './agent-skills-list.js';
-import { loadSkillBody, type SkillInvokePaths } from './skill-invoke.js';
+import { loadSkillBody, type LoadedSkillBody, type SkillInvokePaths } from './skill-invoke.js';
 import {
   detectTagBlockInLastFence,
   extractJsonFromTagBody,
@@ -46,7 +46,63 @@ export type ReflectorTriggerKind = 'fix_no_progress' | 'repeated_review_finding'
  * Why the reflector proposed a lesson. Open-ended on purpose: later passes
  * (eval results, for one) add keys beside these.
  */
-export interface SkillImprovementEvidence {
+export type LessonEvalVerdict = 'pass' | 'fail' | 'ungraded';
+
+export interface LessonEvalCase {
+  evalId: string;
+  /** Verdict of the with-skill variant on the skill as it is now; null if the call errored. */
+  without: LessonEvalVerdict | null;
+  /** Verdict of the with-skill variant with the lesson applied; null if the call errored. */
+  with: LessonEvalVerdict | null;
+  /** Passed without the lesson and failed with it. */
+  regression: boolean;
+}
+
+/**
+ * The skill's evals run on the skill as it is and on the skill with this
+ * lesson applied, in one request. Evidence for a person deciding; nothing
+ * reads it to approve or reject. The hashes say what it was computed for, so
+ * a reader can tell when it no longer describes the pending change.
+ */
+export interface LessonEvalEvidence {
+  status: 'complete' | 'failed';
+  computedAt: string;
+  /** sha256 of SKILL.md on disk when the run started. */
+  skillHash: string;
+  /** sha256 of the lesson text. */
+  lessonHash: string;
+  /** Hash of the eval definitions that ran. */
+  evalsHash: string;
+  /** Merge target the candidate was built with; null means added as a new lesson. */
+  mergeIntoLessonId: string | null;
+  engine: string | null;
+  model: string | null;
+  triggeredBy: string | null;
+  /** Why the run could not complete (redacted, capped). Set when status is failed. */
+  error?: string;
+  withoutRunId?: string | null;
+  withRunId?: string | null;
+  total?: number;
+  /** Graded cases that ran on both sides: the denominator of both counts. */
+  graded?: number;
+  withLessonPassed?: number;
+  withoutLessonPassed?: number;
+  /** Eval ids that passed without the lesson and failed with it. */
+  regressions?: string[];
+  /** Eval ids that failed without the lesson and passed with it. */
+  newlyPassing?: string[];
+  /** Eval ids whose with-skill call errored on either side; not counted. */
+  notRun?: string[];
+  cases?: LessonEvalCase[];
+}
+
+/** Evidence any pending record can carry, whoever proposed it. */
+export interface SkillImprovementEvidenceBase {
+  evals?: LessonEvalEvidence;
+  [key: string]: unknown;
+}
+
+export interface SkillImprovementEvidence extends SkillImprovementEvidenceBase {
   triggerKind: ReflectorTriggerKind;
   /** Finalize run id, or the QA run id for a QA finding. */
   triggerRef: string | null;
@@ -87,8 +143,8 @@ export interface SkillImprovementRecord {
   mergedIntoLessonId?: string | null;
   /** Absent on records written before the reflector existed; treat as `agent`. */
   origin?: SkillImprovementOrigin;
-  /** Set on reflector proposals. */
-  evidence?: SkillImprovementEvidence | null;
+  /** Reflector proposals carry the trigger evidence; any record can carry `evals`. */
+  evidence?: SkillImprovementEvidence | SkillImprovementEvidenceBase | null;
 }
 
 /** @deprecated Alias kept for callers written against the capture-only phase. */
@@ -426,6 +482,163 @@ export function reviewSkillImprovement(
       records[idx] = reviewed;
       writeFileSync(pendingStorePath, records.map((r) => `${JSON.stringify(r)}\n`).join(''));
       return { ok: true, record: reviewed, skillMdPath: skill.skillMdPath };
+    });
+  } catch (err) {
+    return { ok: false, code: 'io', error: (err as Error).message };
+  }
+}
+
+export type LessonCandidateResult =
+  | {
+      ok: true;
+      record: SkillImprovementRecord;
+      loaded: LoadedSkillBody;
+      /** SKILL.md exactly as it is on disk. */
+      rawSkillMd: string;
+      /** SKILL.md as the next lesson write would render it, without this lesson. */
+      currentSkillMd: string;
+      /** SKILL.md as approving this lesson would render it. */
+      candidateSkillMd: string;
+    }
+  | {
+      ok: false;
+      code:
+        | 'skill_not_found'
+        | 'default_readonly'
+        | 'improvement_not_found'
+        | 'already_reviewed'
+        | 'merge_target_invalid'
+        | 'io';
+      error: string;
+    };
+
+/**
+ * The skill text with and without a pending lesson, built the way approval
+ * builds it (reconcile, add or merge, render) but on a copy: nothing is
+ * written. Both texts go through the same render so the only difference
+ * between them is the lesson.
+ */
+export function buildLessonCandidate(args: {
+  skillId: string;
+  improvementId: string;
+  paths: SkillInvokePaths;
+  mergeIntoLessonId?: string | null;
+  now?: Date;
+}): LessonCandidateResult {
+  const resolved = resolveWritableSkill(args.skillId, args.paths);
+  if (!resolved.ok) return resolved;
+  const skill = resolved.skill;
+  try {
+    const record = readSkillImprovements(skill.pendingStorePath).find(
+      (r) => r.id === args.improvementId,
+    );
+    if (!record) {
+      return {
+        ok: false,
+        code: 'improvement_not_found',
+        error: `Improvement "${args.improvementId}" was not found for skill "${args.skillId}".`,
+      };
+    }
+    if (record.status !== 'pending') {
+      return {
+        ok: false,
+        code: 'already_reviewed',
+        error: `Improvement "${args.improvementId}" was already ${record.status}.`,
+      };
+    }
+    const loaded = loadSkillBody(args.skillId, args.paths);
+    if (!loaded) {
+      return { ok: false, code: 'skill_not_found', error: `Skill "${args.skillId}" not found.` };
+    }
+    const rawSkillMd = readFileSync(skill.skillMdPath, 'utf-8');
+    const stored = readSkillLessonStore(skill.lessonsStorePath, args.skillId);
+    const { store } = reconcileSkillLessons(rawSkillMd, stored, { now: args.now });
+    const currentSkillMd = renderSkillLessons(rawSkillMd, store);
+    const outcome = addSkillLesson(
+      store,
+      {
+        text: record.entry,
+        improvementId: record.id,
+        sessionId: record.sessionId ?? null,
+        agentId: record.agentId ?? null,
+      },
+      { now: args.now, mergeIntoLessonId: args.mergeIntoLessonId ?? null },
+    );
+    if (outcome.kind === 'merge_target_invalid') {
+      return {
+        ok: false,
+        code: 'merge_target_invalid',
+        error: `Lesson "${outcome.lessonId}" is not an active lesson of skill "${args.skillId}".`,
+      };
+    }
+    return {
+      ok: true,
+      record,
+      loaded,
+      rawSkillMd,
+      currentSkillMd,
+      candidateSkillMd: renderSkillLessons(rawSkillMd, store),
+    };
+  } catch (err) {
+    return { ok: false, code: 'io', error: (err as Error).message };
+  }
+}
+
+export type SetEvalEvidenceResult =
+  | { ok: true; record: SkillImprovementRecord }
+  | {
+      ok: false;
+      code:
+        | 'skill_not_found'
+        | 'default_readonly'
+        | 'improvement_not_found'
+        | 'already_reviewed'
+        | 'io';
+      error: string;
+    };
+
+/**
+ * Store eval evidence on a pending record. Only `evidence.evals` changes:
+ * the status and every other field are kept, so evidence can never approve,
+ * reject or otherwise move a lesson. A record reviewed while the run was in
+ * flight is left alone.
+ */
+export function setSkillImprovementEvalEvidence(args: {
+  skillId: string;
+  improvementId: string;
+  paths: SkillInvokePaths;
+  evals: LessonEvalEvidence;
+}): SetEvalEvidenceResult {
+  const resolved = resolveWritableSkill(args.skillId, args.paths);
+  if (!resolved.ok) return resolved;
+  const pendingStorePath = resolved.skill.pendingStorePath;
+  try {
+    return withSkillFileLock(pendingStorePath, (): SetEvalEvidenceResult => {
+      const records = readSkillImprovements(pendingStorePath);
+      const idx = records.findIndex((r) => r.id === args.improvementId);
+      if (idx === -1) {
+        return {
+          ok: false,
+          code: 'improvement_not_found',
+          error: `Improvement "${args.improvementId}" was not found for skill "${args.skillId}".`,
+        };
+      }
+      const record = records[idx]!;
+      if (record.status !== 'pending') {
+        return {
+          ok: false,
+          code: 'already_reviewed',
+          error: `Improvement "${args.improvementId}" was already ${record.status}.`,
+        };
+      }
+      const updated: SkillImprovementRecord = {
+        ...record,
+        evidence: { ...(record.evidence ?? {}), evals: args.evals },
+        status: record.status,
+      };
+      records[idx] = updated;
+      writeFileSync(pendingStorePath, records.map((r) => `${JSON.stringify(r)}\n`).join(''));
+      return { ok: true, record: updated };
     });
   } catch (err) {
     return { ok: false, code: 'io', error: (err as Error).message };

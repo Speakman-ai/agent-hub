@@ -4591,6 +4591,12 @@ export interface AppConfig {
    */
   skillEvalHistoryLimit?: number;
   /**
+   * Lesson eval runs (a pending lesson tried against its skill's evals)
+   * allowed per project per UTC day. Env: `AGENT_HUB_LESSON_EVAL_DAILY_CAP`;
+   * config.json: `lessonEvalDailyCap`. Default 10.
+   */
+  lessonEvalDailyCap?: number;
+  /**
    * Phase-1 async-DB instrumentation. When `enabled` is true at boot, every
    * prepared statement is wrapped to time its `run`/`get`/`all` calls
    * (`iterate` is intentionally not timed — it returns a lazy iterator);

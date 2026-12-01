@@ -28,9 +28,17 @@ import {
 import { getDb as getAppDb } from '../db.js';
 import { loadSkillBody, buildSkillInjection } from '../skill-invoke.js';
 import { resolveOneShotEngine, NoEnginesAvailableError } from '../engine-resolver.js';
-import { runOneShotPrompt } from '../one-shot-spawn.js';
-import { buildSpawnEnv } from '../config.js';
+import { buildOneShotSpawnArgs, runOneShotPrompt } from '../one-shot-spawn.js';
+import { applyEngineScopedSpawnEnv, buildSpawnEnv } from '../config.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
+import { stripAgentHubAccess } from '../reflector.js';
+import {
+  LessonEvalNotStartedError,
+  startLessonEval,
+  type LessonEvalEngine,
+  type StartLessonEvalResult,
+} from '../lesson-eval-evidence.js';
+import { resolveLessonEvalDailyCap } from '../skill-eval-history-schema.js';
 
 /**
  * Skill Builder, Phase 3 — eval-driven test loop REST surface.
@@ -103,17 +111,101 @@ const HistoryQuerySchema = z
   })
   .strict();
 
+/** `POST .../improvements/:improvementId/evals/run` body. */
+const LessonEvalRunBodySchema = z
+  .object({
+    // The merge target picked on the pending item; the candidate is built the
+    // way approving with that choice would build it.
+    mergeIntoLessonId: z
+      .string()
+      .regex(/^lesson-[0-9a-f]{8}$/, 'mergeIntoLessonId must look like lesson-xxxxxxxx')
+      .nullable()
+      .optional(),
+  })
+  .strict();
+
+// Engines whose one-shot path can run with no tools at all: the lesson text is
+// untrusted and must only ever be read as skill content.
+const LESSON_EVAL_ENGINES: readonly SupportedEngine[] = ['claude-code', 'muse-code'];
+
 export interface SkillEvalRouteOptions {
   /** Database holding `skill_eval_runs`; tests pass an in-memory one. */
   getDb?: () => Database.Database;
+  /** Engine + no-tools runner for lesson eval runs; tests pass a fake. */
+  prepareLessonEvalEngine?: (userId: string | null) => Promise<LessonEvalEngine>;
 }
 
 export default function createSkillEvalRoutes(
   deps: RouteDeps,
   options: SkillEvalRouteOptions = {},
 ): Router {
-  const { findProject, config } = deps;
+  const { findProject, config, broadcast } = deps;
   const getDb = options.getDb ?? getAppDb;
+
+  // No tools, Hub access stripped from the env, a fresh empty temp dir per
+  // call. Throws when no model can start, so the caller records could-not-run.
+  async function defaultPrepareLessonEvalEngine(userId: string | null): Promise<LessonEvalEngine> {
+    const resolved = await resolveOneShotEngine(config, {
+      preferred: 'claude-code',
+      userId,
+      fallbackChain: LESSON_EVAL_ENGINES,
+    });
+    if (!LESSON_EVAL_ENGINES.includes(resolved.engine)) {
+      throw new Error(
+        `Lesson evals need Claude Code or Muse Code, which can run with no tools; ${resolved.engine} was the only engine available.`,
+      );
+    }
+    const env = stripAgentHubAccess(
+      applyEngineScopedSpawnEnv(
+        buildSpawnEnv(config, { userId, engine: resolved.engine }),
+        config,
+        resolved.engine,
+      ),
+    );
+    const { bin } = buildOneShotSpawnArgs(
+      { engine: resolved.engine, model: '', prompt: '', env },
+      config,
+    );
+    if (!bin || !existsSync(bin)) {
+      throw new Error(`CLI for ${resolved.engine} not found at "${bin || '(unset)'}"`);
+    }
+    const workspaces: string[] = [];
+    return {
+      engine: resolved.engine,
+      model: resolved.model,
+      runner: ({ prompt, systemPrompt }) => {
+        let cwd: string;
+        try {
+          cwd = mkdtempSync(path.join(os.tmpdir(), 'lesson-eval-'));
+        } catch (err) {
+          return Promise.reject(new LessonEvalNotStartedError((err as Error).message));
+        }
+        workspaces.push(cwd);
+        if (!existsSync(bin)) {
+          return Promise.reject(
+            new LessonEvalNotStartedError(`CLI for ${resolved.engine} not found at "${bin}"`),
+          );
+        }
+        return runOneShotPrompt(
+          {
+            engine: resolved.engine,
+            model: resolved.model,
+            prompt,
+            systemPrompt,
+            cwd,
+            timeoutMs: DEFAULT_EVAL_TIMEOUT_MS,
+            env,
+            noTools: true,
+          },
+          config,
+        );
+      },
+      cleanup: () => {
+        for (const dir of workspaces) rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+  const prepareLessonEvalEngine = options.prepareLessonEvalEngine ?? defaultPrepareLessonEvalEngine;
   const router = Router();
 
   /** Shared project + skill id checks for the history reads. */
@@ -426,6 +518,91 @@ export default function createSkillEvalRoutes(
           } catch {
             /* best-effort cleanup — a leaked temp dir is not worth failing on */
           }
+        }
+      }
+    },
+  );
+
+  // Run the skill's evals with and without a pending lesson and store the
+  // comparison on the pending item as evidence for the reviewer. Starts in the
+  // background (202) and broadcasts when the evidence is stored; a second call
+  // while one is running is a no-op. Same role as approve. This never changes
+  // the pending item's status.
+  router.post(
+    '/api/projects/:projectId/skills/:skillId/improvements/:improvementId/evals/run',
+    requireRole('Admin'),
+    async (req: Request, res: Response) => {
+      const project = findProject(req.params.projectId as string);
+      if (!project) return res.status(404).json({ error: 'Project not found' });
+      const slugRes = validateSkillSlug(req.params.skillId, 'skillId');
+      if ('error' in slugRes) return res.status(400).json({ error: slugRes.error });
+      const skillId = slugRes.slug;
+      const improvementId = String(req.params.improvementId ?? '').trim();
+      if (!improvementId) return res.status(400).json({ error: 'improvementId required' });
+      const body = LessonEvalRunBodySchema.safeParse(req.body ?? {});
+      if (!body.success) {
+        return res
+          .status(400)
+          .json({ error: body.error.issues[0]?.message ?? 'Invalid request body' });
+      }
+      const userId = (req as unknown as { authUserId?: string }).authUserId ?? null;
+
+      let result: StartLessonEvalResult;
+      try {
+        result = await startLessonEval(
+          {
+            projectId: project.id,
+            skillId,
+            improvementId,
+            paths: { skillsDir: resolveProjectSkillsDir(project) },
+            mergeIntoLessonId: body.data.mergeIntoLessonId ?? null,
+            triggeredBy: userId ?? 'api-key',
+          },
+          {
+            getDb,
+            dailyCap: resolveLessonEvalDailyCap(config.lessonEvalDailyCap),
+            historyLimit: config.skillEvalHistoryLimit,
+            prepareEngine: () => prepareLessonEvalEngine(userId),
+            onSettled: ({ stored, error }) =>
+              broadcast({
+                type: 'skill_improvement_update',
+                projectId: project.id,
+                skillId,
+                improvementId,
+                action: stored ? 'evidence' : 'evidence_failed',
+                ...(error ? { error } : {}),
+              }),
+          },
+        );
+      } catch (err) {
+        return res.status(500).json({ error: (err as Error).message });
+      }
+
+      switch (result.status) {
+        case 'started':
+          return res.status(202).json({ status: 'running', alreadyRunning: false });
+        case 'already_running':
+          return res.status(202).json({ status: 'running', alreadyRunning: true });
+        case 'cap_reached':
+          return res.status(429).json({
+            code: 'daily_cap',
+            error: `This project has used its ${result.cap} lesson eval runs for today.`,
+          });
+        case 'failed':
+          return res.json({ status: 'failed', evidence: result.evidence });
+        case 'setup_error': {
+          const statusByCode: Record<typeof result.code, number> = {
+            skill_not_found: 404,
+            improvement_not_found: 404,
+            default_readonly: 409,
+            already_reviewed: 409,
+            merge_target_invalid: 409,
+            no_evals: 409,
+            io: 500,
+          };
+          return res
+            .status(statusByCode[result.code])
+            .json({ code: result.code, error: result.error });
         }
       }
     },

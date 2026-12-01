@@ -53,6 +53,7 @@ import {
   type LessonSuggestion,
   type SkillLessonEntry,
 } from '../skill-lessons.js';
+import { lessonEvalStatus, type LessonEvalStatus } from '../lesson-eval-evidence.js';
 import {
   lessonReviewFlag,
   resolveLessonReviewPolicy,
@@ -896,7 +897,11 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
       // Bundled defaults are skipped: they are read-only for improvements.
       const merged = listMergedSkills(resolveProjectSkillsDir(project));
       const improvements: Array<
-        SkillImprovementRecord & { skillName: string; similarLessons?: LessonSuggestion[] }
+        SkillImprovementRecord & {
+          skillName: string;
+          similarLessons?: LessonSuggestion[];
+          evalStatus?: LessonEvalStatus;
+        }
       > = [];
       for (const skill of merged) {
         if (skill.source === 'default') continue;
@@ -930,6 +935,13 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
                     rec.entry,
                     config.skillLessonDedupThreshold,
                   ),
+                  evalStatus: lessonEvalStatus({
+                    projectId: project.id,
+                    skillId: skill.id,
+                    skillPath: skill.path,
+                    isFlat,
+                    record: rec,
+                  }),
                 }
               : {}),
           });

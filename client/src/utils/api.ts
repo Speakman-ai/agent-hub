@@ -3629,6 +3629,18 @@ export const api = {
       `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/improvements/${encodeURIComponent(improvementId)}/reject`,
       { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
     ),
+  // Run the skill's evals with and without a pending lesson (Admin+). 202 while
+  // it runs; the evidence arrives on the record via skill_improvement_update.
+  runSkillImprovementEvals: (
+    projectId: string,
+    skillId: string,
+    improvementId: string,
+    mergeIntoLessonId: string | null,
+  ) =>
+    fetchJSON(
+      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/improvements/${encodeURIComponent(improvementId)}/evals/run`,
+      { method: 'POST', body: JSON.stringify({ mergeIntoLessonId }) },
+    ),
   // Stored learned lessons (active + retired) with counters. Retire/restore
   // require Admin+; a retired lesson leaves SKILL.md but stays recoverable.
   getSkillLessons: (projectId: any) => fetchJSON(`/projects/${projectId}/skill-lessons`),
