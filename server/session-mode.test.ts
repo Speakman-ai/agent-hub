@@ -19,6 +19,7 @@ import {
   resolveCliWorkspaceAccess,
   defaultSessionModeForProject,
   sessionHasUsableWorktree,
+  epicModeDispatchError,
 } from './session-mode.js';
 
 describe('session-mode helpers', () => {
@@ -316,5 +317,25 @@ describe('session-mode helpers', () => {
         blockGitWrites: false,
       });
     });
+  });
+});
+
+describe('epicModeDispatchError', () => {
+  it('refuses an Epic mode session with no linked epic', () => {
+    expect(epicModeDispatchError({ session_mode: 'scoping' })?.code).toBe('epic_required');
+  });
+
+  it('allows Epic mode once an epic is linked, and spike or spec-item sessions', () => {
+    expect(epicModeDispatchError({ session_mode: 'scoping', linked_epic_id: 'e1' })).toBeNull();
+    expect(
+      epicModeDispatchError({ session_mode: 'scoping', linked_spec_item_id: 's1' }),
+    ).toBeNull();
+    expect(epicModeDispatchError({ session_mode: 'scoping', spike_card_id: 'c1' })).toBeNull();
+  });
+
+  it('ignores other modes and a missing session', () => {
+    expect(epicModeDispatchError({ session_mode: 'chat' })).toBeNull();
+    expect(epicModeDispatchError({ session_mode: 'orchestrate' })).toBeNull();
+    expect(epicModeDispatchError(undefined)).toBeNull();
   });
 });

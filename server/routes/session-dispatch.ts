@@ -30,7 +30,11 @@ import { sendDispatchOutcome } from './organization-dispatch.js';
 import { parseSessionForwardDispatchKey } from '../../shared/utils/sessionForwardDispatchKey.js';
 import { SESSION_FORWARD_STARTED_EVENT } from '../../shared/utils/orchestrateLaunchClient.js';
 import { publishSessionNeedsInput } from '../session-needs-input.js';
-import { orchestrateParentLinkError, orchestrateSpawnParentId } from '../session-mode.js';
+import {
+  epicModeDispatchError,
+  orchestrateParentLinkError,
+  orchestrateSpawnParentId,
+} from '../session-mode.js';
 import { getEpicWorkerStarter, resolveEpicForwardTarget } from '../epic-worker-dispatch.js';
 
 const MAX_PROMPT_CHARS = 50_000;
@@ -131,7 +135,7 @@ registerPath({
     404: { description: 'Project not found or not visible.', content: errorContent },
     409: {
       description:
-        'Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
+        'Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
       content: errorContent,
     },
     422: {
@@ -314,6 +318,8 @@ export function dispatchProjectSession(
 ): SessionDispatchOutcome {
   const { project, body, ownerUserId, callingSession } = args;
   const name = body.name ?? sessionNameFromPrompt(body.prompt);
+  const epicError = epicModeDispatchError(callingSession);
+  if (epicError) return reply(epicError.status, { error: epicError.error, code: epicError.code });
   const spawnedFromSessionId = orchestrateSpawnParentId(callingSession);
   if (spawnedFromSessionId && callingSession) {
     const parentError = orchestrateParentLinkError(callingSession, ownerUserId);
