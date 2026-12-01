@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import LocalCliLoginNote from './LocalCliLoginNote';
 import {
   AlertCircle,
   CheckCircle2,
@@ -347,19 +348,23 @@ export default function MyCursorAuthSection({ bare = false }: { bare?: boolean }
 
         <div className="flex items-center gap-2 flex-wrap">
           {signedInBrowser ? (
-            <button
-              type="button"
-              onClick={handleLogout}
-              disabled={logoutLoading}
-              className="inline-flex items-center gap-1 px-3 py-1 text-xs rounded border border-red-500/40 text-red-300 hover:bg-red-500/10 disabled:opacity-50"
-            >
-              {logoutLoading ? (
-                <Loader2 size={12} className="animate-spin" />
-              ) : (
-                <LogOut size={12} />
-              )}
-              Sign out
-            </button>
+            browserAuth?.localCliLogin ? (
+              <LocalCliLoginNote />
+            ) : (
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={logoutLoading}
+                className="inline-flex items-center gap-1 px-3 py-1 text-xs rounded border border-red-500/40 text-red-300 hover:bg-red-500/10 disabled:opacity-50"
+              >
+                {logoutLoading ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <LogOut size={12} />
+                )}
+                Sign out
+              </button>
+            )
           ) : loginLoading ? (
             <button
               type="button"

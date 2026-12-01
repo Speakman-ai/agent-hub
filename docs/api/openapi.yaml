@@ -57370,6 +57370,8 @@ paths:
                   statusError:
                     type: string
                     nullable: true
+                  localCliLogin:
+                    type: boolean
                 required:
                   - uiStatus
                   - binary
@@ -57410,6 +57412,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - false
+                  error:
+                    type: string
+                  localCliLogin:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+                  - error
+                  - localCliLogin
   /api/auth/me/claude-auth/browser/login:
     post:
       tags:
@@ -57527,6 +57550,8 @@ paths:
                   statusError:
                     type: string
                     nullable: true
+                  localCliLogin:
+                    type: boolean
                 required:
                   - uiStatus
                   - binary
@@ -57567,6 +57592,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - false
+                  error:
+                    type: string
+                  localCliLogin:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+                  - error
+                  - localCliLogin
   /api/auth/me/cursor-auth/browser/login:
     post:
       tags:
@@ -57681,6 +57727,8 @@ paths:
                   statusError:
                     type: string
                     nullable: true
+                  localCliLogin:
+                    type: boolean
                 required:
                   - uiStatus
                   - binary
@@ -57721,6 +57769,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - false
+                  error:
+                    type: string
+                  localCliLogin:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+                  - error
+                  - localCliLogin
   /api/auth/me/codex-auth/browser/device-login:
     post:
       tags:
@@ -57900,6 +57969,8 @@ paths:
                   statusError:
                     type: string
                     nullable: true
+                  localCliLogin:
+                    type: boolean
                 required:
                   - uiStatus
                   - binary
@@ -57940,6 +58011,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - false
+                  error:
+                    type: string
+                  localCliLogin:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+                  - error
+                  - localCliLogin
   /api/auth/me/grok-auth/browser/device-login:
     post:
       tags:
@@ -58056,6 +58148,8 @@ paths:
                   statusError:
                     type: string
                     nullable: true
+                  localCliLogin:
+                    type: boolean
                 required:
                   - uiStatus
                   - binary
@@ -58095,6 +58189,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - false
+                  error:
+                    type: string
+                  localCliLogin:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+                  - error
+                  - localCliLogin
         "500":
           description: Credential file could not be removed.
           content:

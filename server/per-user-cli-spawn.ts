@@ -22,6 +22,7 @@ import { detectCodexAuthMode } from './codex-auth.js';
 import { detectGrokAuthMode } from './grok-device-auth-parse.js';
 import { homeHasMuseCredential } from './muse-cli.js';
 import { cursorOAuthExpiredAt, cursorOAuthExpiredMessage } from './cursor-oauth-expiry.js';
+import { userCliSignedIn, usesUserCliHome } from './local-cli-home.js';
 
 function perUserHomeHasCursorCache(userId: string, dataDir: string): boolean {
   try {
@@ -144,6 +145,8 @@ export function userHasEngineCreds(
   userId: string | null,
   dataDir: string,
 ): boolean {
+  if (usesUserCliHome())
+    return userHasStoredEngineKey(engine, userId) || userCliSignedIn(engine ?? '');
   if (!userId?.trim() || !dataDir?.trim()) return false;
   try {
     switch (engine) {
@@ -179,6 +182,29 @@ export function userHasEngineCreds(
   }
 }
 
+/** Stored Hub API key / token for `engine` on `userId`'s account. */
+function userHasStoredEngineKey(engine: string | null | undefined, userId: string | null): boolean {
+  if (!userId?.trim()) return false;
+  try {
+    switch (engine) {
+      case 'claude-code': {
+        const claude = getUserClaudeAuth(userId);
+        return !!(claude && (claude.anthropicApiKey || claude.claudeCodeOAuthToken));
+      }
+      case 'cursor-agent':
+        return !!getUserCursorAuth(userId)?.apiKey;
+      case 'codex-cli':
+        return !!getUserCodexAuth(userId)?.apiKey;
+      case 'grok-cli':
+        return !!getUserGrokAuth(userId)?.apiKey;
+      default:
+        return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Hard-fail guard for per-account engine spawns. Throws
  * `EngineAuthRequiredError` when `engine` is one of claude/cursor/codex/grok and
@@ -191,6 +217,10 @@ export function assertEngineCredsOrThrow(
   dataDir: string,
 ): void {
   if (!engine || !PER_ACCOUNT_ENGINES.has(engine)) return;
+  // The local app runs CLIs under the user's own HOME and login, which the Hub
+  // cannot always see (Keychain-backed logins), so the CLI reports its own
+  // auth errors there.
+  if (usesUserCliHome()) return;
   if (!userId || !userHasEngineCreds(engine, userId, dataDir)) {
     throw new EngineAuthRequiredError(
       engine,

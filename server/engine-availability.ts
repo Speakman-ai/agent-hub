@@ -17,6 +17,7 @@ import path from 'path';
 import type { AppConfig } from './types.js';
 import { invalidateCursorAuthCache } from './cursor-auth-cache.js';
 import { userHasEngineCreds } from './per-user-cli-spawn.js';
+import { usesUserCliHome } from './local-cli-home.js';
 
 export type SupportedEngine =
   | 'claude-code'
@@ -155,7 +156,7 @@ export async function probeEngineAvailability(
         detail: `grok binary not found at "${bin || '(unset)'}". Install the Grok Build CLI or update grokBin in Settings.`,
       };
     }
-    if (!userId) {
+    if (!userId && !usesUserCliHome()) {
       return {
         engine,
         available: false,
@@ -212,7 +213,7 @@ export async function probeEngineAvailability(
     }
   }
 
-  if (!userId) {
+  if (!userId && !usesUserCliHome()) {
     return {
       engine,
       available: false,

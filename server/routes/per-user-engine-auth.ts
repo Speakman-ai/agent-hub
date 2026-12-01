@@ -66,9 +66,17 @@ import {
   extractClaudeLoginUrl,
   hasClaudeLoginCache,
 } from '../claude-auth-parse.js';
-import { ensurePerUserHome, perUserHomePath, clearPerUserCliCache } from '../per-user-home.js';
+import { perUserHomePath, clearPerUserCliCache } from '../per-user-home.js';
 import { invalidateCursorAuthCacheForScope } from '../cursor-auth-cache.js';
 import { ensurePerUserCliHome } from '../per-user-cli-home.js';
+import {
+  cliLoginHome,
+  localCliLoginGuard,
+  userClaudeSignedIn,
+  userCodexHome,
+  userHomeDir,
+  usesUserCliHome,
+} from '../local-cli-home.js';
 import {
   clearActiveCodexDeviceLogin,
   getActiveCodexDeviceLogin,
@@ -90,6 +98,8 @@ const PerUserCursorStatus = z.object({
   loginInProgress: z.boolean(),
   activeMethod: z.enum(['oauth', 'none']),
   statusError: z.string().nullable(),
+  /** Local desktop app: engines use the computer's own CLI login; sign-out is refused. */
+  localCliLogin: z.boolean().optional(),
 });
 
 const PerUserClaudeStatus = z.object({
@@ -102,6 +112,8 @@ const PerUserClaudeStatus = z.object({
   codeSubmitted: z.boolean().optional(),
   activeMethod: z.enum(['oauth', 'none']),
   statusError: z.string().nullable(),
+  /** Local desktop app: engines use the computer's own CLI login; sign-out is refused. */
+  localCliLogin: z.boolean().optional(),
 });
 
 const PerUserClaudeLoginResponse = z.object({
@@ -173,6 +185,8 @@ const PerUserCodexStatus = z.object({
   loginInProgress: z.boolean(),
   activeMethod: z.enum(['oauth', 'none']),
   statusError: z.string().nullable(),
+  /** Local desktop app: engines use the computer's own CLI login; sign-out is refused. */
+  localCliLogin: z.boolean().optional(),
 });
 
 const PerUserCodexLoginResponse = z.object({
@@ -184,6 +198,11 @@ const PerUserCodexLoginResponse = z.object({
 });
 
 const CancelResponse = z.object({ ok: z.literal(true), output: z.string() });
+const LocalCliSignOutRefused = z.object({
+  ok: z.literal(false),
+  error: z.string(),
+  localCliLogin: z.literal(true),
+});
 const DeleteResponse = z.object({ ok: z.literal(true), output: z.string() });
 
 registerPath({
@@ -251,6 +270,11 @@ registerPath({
   tags: ['Auth'],
   summary: 'Sign the per-user Claude Code cache out.',
   responses: {
+    409: {
+      description:
+        "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out.",
+      content: { 'application/json': { schema: LocalCliSignOutRefused } },
+    },
     200: {
       description: 'Cache cleared.',
       content: { 'application/json': { schema: DeleteResponse } },
@@ -323,6 +347,11 @@ registerPath({
   tags: ['Auth'],
   summary: 'Sign the per-user Cursor cache out (wipe ~/.cursor).',
   responses: {
+    409: {
+      description:
+        "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out.",
+      content: { 'application/json': { schema: LocalCliSignOutRefused } },
+    },
     200: {
       description: 'Cache cleared.',
       content: { 'application/json': { schema: DeleteResponse } },
@@ -395,6 +424,11 @@ registerPath({
   tags: ['Auth'],
   summary: 'Sign the per-user Codex cache out (wipe ~/.codex).',
   responses: {
+    409: {
+      description:
+        "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out.",
+      content: { 'application/json': { schema: LocalCliSignOutRefused } },
+    },
     200: {
       description: 'Cache cleared.',
       content: { 'application/json': { schema: DeleteResponse } },
@@ -473,6 +507,8 @@ const PerUserGrokStatus = z.object({
   loginInProgress: z.boolean(),
   activeMethod: z.enum(['oauth', 'none']),
   statusError: z.string().nullable(),
+  /** Local desktop app: engines use the computer's own CLI login; sign-out is refused. */
+  localCliLogin: z.boolean().optional(),
 });
 
 const PerUserGrokLoginResponse = z.object({
@@ -544,6 +580,11 @@ registerPath({
   tags: ['Auth'],
   summary: 'Sign the per-user Grok cache out (wipe ~/.grok).',
   responses: {
+    409: {
+      description:
+        "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out.",
+      content: { 'application/json': { schema: LocalCliSignOutRefused } },
+    },
     200: {
       description: 'Cache cleared.',
       content: { 'application/json': { schema: DeleteResponse } },
@@ -669,6 +710,16 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
   const grokBinPath = (): string => getGrokBin?.() ?? config.grokBin;
   const claudeBinPath = (): string => deps.getClaudeBin?.() ?? config.claudeBin;
 
+  router.use(
+    [
+      '/api/auth/me/claude-auth/browser',
+      '/api/auth/me/cursor-auth/browser',
+      '/api/auth/me/codex-auth/browser',
+      '/api/auth/me/grok-auth/browser',
+    ],
+    localCliLoginGuard,
+  );
+
   // Claude Code
   // Claude Code stores browser-login credentials at
   // `$HOME/.claude/.credentials.json`. Keep the process HOME pinned to the
@@ -685,7 +736,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
     const loginInProgress = !!login;
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch (err) {
       return res.json({
         uiStatus: 'missing',
@@ -697,9 +748,9 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
       });
     }
 
-    const authenticated = hasClaudeLoginCache(home, (credentialPath) =>
-      readFileSync(credentialPath, 'utf8'),
-    );
+    const authenticated = usesUserCliHome()
+      ? userClaudeSignedIn()
+      : hasClaudeLoginCache(home, (credentialPath) => readFileSync(credentialPath, 'utf8'));
     res.json({
       uiStatus: claudeLoginErrors.has(userId)
         ? 'error'
@@ -741,7 +792,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
 
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch {
       return res.status(500).json({ ok: false, error: 'Could not prepare your Claude sign-in.' });
     }
@@ -756,8 +807,10 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
       if (
         key.startsWith('ANTHROPIC_') ||
         key.startsWith('CLAUDE_CODE_USE_') ||
+        // On the local app CLAUDE_CONFIG_DIR is the user's own choice, so the
+        // login lands where their terminal `claude` looks.
+        (key === 'CLAUDE_CONFIG_DIR' && !usesUserCliHome()) ||
         [
-          'CLAUDE_CONFIG_DIR',
           'CLAUDE_CODE_OAUTH_TOKEN',
           'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
           'CLAUDECODE',
@@ -949,7 +1002,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
 
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch (err) {
       return res.json({
         uiStatus: 'error',
@@ -1002,7 +1055,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
 
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch (err) {
       return res.status(500).json({ ok: false, error: (err as Error).message });
     }
@@ -1168,7 +1221,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
 
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch (err) {
       return res.json({
         uiStatus: 'error',
@@ -1180,7 +1233,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
       });
     }
 
-    const codexHome = path.join(home, '.codex');
+    const codexHome = usesUserCliHome() ? userCodexHome() : path.join(home, '.codex');
     const authModeInfo = detectCodexAuthMode(codexHome);
     const chatgptOAuth = authModeInfo.present && authModeInfo.mode === 'chatgpt';
     const oauthLoggedIn: boolean | null = !binaryPresent ? null : chatgptOAuth;
@@ -1226,7 +1279,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
 
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch (err) {
       return res.status(500).json({ ok: false, error: (err as Error).message });
     }
@@ -1382,7 +1435,9 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
     // ownership guard inside `ensurePerUserCliHome`.
     let codexHome: string;
     try {
-      codexHome = ensurePerUserCliHome('codex', userId, config.dataDir);
+      codexHome = usesUserCliHome()
+        ? userCodexHome()
+        : ensurePerUserCliHome('codex', userId, config.dataDir);
     } catch (err) {
       return res.status(500).json({ ok: false, error: (err as Error).message });
     }
@@ -1392,7 +1447,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
       // `cwd` is intentionally `codexHome` so any auxiliary files (eg.
       // verifier state) the CLI writes relative to its working dir also
       // land in the per-user tree.
-      cwd: codexHome,
+      cwd: usesUserCliHome() ? userHomeDir() : codexHome,
       env: { ...process.env, CODEX_HOME: codexHome },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
@@ -1519,7 +1574,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
 
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch (err) {
       return res.json({
         uiStatus: 'error',
@@ -1571,7 +1626,7 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
 
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch (err) {
       return res.status(500).json({ ok: false, error: (err as Error).message });
     }
