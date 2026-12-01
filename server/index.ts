@@ -266,6 +266,7 @@ import createPerUserMuseAuthRoutes from './routes/per-user-muse-auth.js';
 import createWorkflowRoutes from './routes/workflows.js';
 import { failStuckWorkflowRunsOnBoot } from './workflow-runner.js';
 import { failStuckFinalizeRunsOnBoot } from './finalize/boot-recovery.js';
+import { rerunInterruptedCiOnBoot } from './git-host/push-ci-boot-rerun.js';
 import {
   retriggerInterruptedFinalizeRunsOnBoot,
   type InterruptedFinalizeRun,
@@ -3440,6 +3441,14 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     if (process.env.NODE_ENV !== 'test' && interruptedFinalizeRuns.length > 0) {
       void retriggerInterruptedFinalizeRunsOnBoot(routeDeps, interruptedFinalizeRuns).catch((e) =>
         console.error('[finalize] retriggerInterruptedFinalizeRunsOnBoot', (e as Error).message),
+      );
+    }
+
+    // Push/PR CI the sweep just ended never re-runs on its own: start a fresh
+    // run for each head it interrupted, so its success fires checks-passed.
+    if (process.env.NODE_ENV !== 'test') {
+      void rerunInterruptedCiOnBoot(getProjects(), { stmts: stmts!, broadcast }).catch((e) =>
+        console.error('[push-ci] rerunInterruptedCiOnBoot', (e as Error).message),
       );
     }
 

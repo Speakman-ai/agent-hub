@@ -39,6 +39,7 @@ CONSTANTS
     ResolveKeepsIntent,        \* the resolve session's push carries the PR's Auto Merge intent
     HookGuardsHeadSession,     \* the checks-passed retry's land guard reads the head's session at land time
     BootRecoversMerge,         \* boot retries the merge of an Auto Merge PR whose head automation pushed
+    BootRerunsChecks,          \* boot re-runs push/PR CI the restart interrupted on the PR head
     \* Mutations; TRUE is the code.
     ChecksGate,                \* branch protection checks the head's checks
     TurnErrorGate,             \* auto-start and auto-push skip after an errored turn
@@ -62,7 +63,7 @@ VARIABLES
     prHead,      \* hosted PR branch tip (0 = no branch)
     prAuto,      \* the push that set prHead was automation's (auto-push or the resolve push)
     branchGone,  \* head branch deleted by a merge
-    checks,      \* push CI per head: "none" | "pending" | "pass" | "fail"
+    checks,      \* push CI per head: "none" | "pending" | "pass" | "fail" | "infra"
     validated,   \* a Finalize run validated the head (review + checks on that sha)
     armed,       \* PR-level auto-merge: "no" | "human" | "auto"
     apc,         \* auto-push: "idle" | "pushed" (pushed, merge not yet attempted)
@@ -434,12 +435,28 @@ MergeOwed ==
     /\ \/ apc = "pushed" \/ rapc = "pushed" \/ hook
        \/ \E a \in {"auto", "hook", "resolve"} : mpc[a] \in {"checked", "gated"}
 
+\* A merge waits on the PR head's pending checks: the checks-passed hook or
+\* PR-level auto-merge will try it once they pass. A validated head needs no
+\* push CI to merge.
+ChecksMergeOwed ==
+    /\ pr = "open"
+    /\ checks[prHead] = "pending"
+    /\ ~validated[prHead]
+    /\ (Level = "merge" \/ armed # "no")
+
+\* Boot re-runs the PR head's interrupted CI below the crash-loop cap. The
+\* cap counts restarts that interrupted the head, at most restarts'.
+ChecksRerun(h) == BootRerunsChecks /\ pr = "open" /\ h = prHead /\ restarts' < CrashCap
+
 \* Hub restart: in-flight awaits die, boot-recovery sweeps every active run to
 \* infra_error and re-triggers one per session. ready_to_push survives.
-\* Push CI runs are swept too and never re-run, so no checks-passed event
-\* follows; with BootRecoversMerge, recoverDroppedMergesOnBoot retries the
-\* merge of an open Auto Merge PR whose head automation pushed, through the
-\* checks-passed retry's path and gates (the hook actor).
+\* Push CI runs are swept to infra_error too. With BootRerunsChecks,
+\* rerunInterruptedCiOnBoot starts a fresh run for the PR head (the model keeps
+\* it pending), so its CheckDone still fires the checks-passed hook; a head the
+\* PR no longer points at stays failed. With BootRecoversMerge,
+\* recoverDroppedMergesOnBoot retries the merge of an open Auto Merge PR whose
+\* head automation pushed, through the checks-passed retry's path and gates
+\* (the hook actor).
 Restart ==
     /\ restarts < MaxRestarts
     /\ RestartMidMerge \/ \A a \in Actors : mpc[a] # "landed"
@@ -448,12 +465,17 @@ Restart ==
     /\ UNCHANGED <<revived, reapPush>>
     /\ apc' = "idle"
     /\ hook' = (BootRecoversMerge /\ pr = "open" /\ Level = "merge" /\ armed = "no" /\ prAuto)
-    /\ dropped' = (dropped \/ (MergeOwed /\ ~hook'))
+    /\ checks' = [h \in AllHeads |-> IF checks[h] = "pending" /\ ~ChecksRerun(h)
+                                     THEN "infra" ELSE checks[h]]
+    \* A merge waiting on checks the restart failed and nothing re-runs is
+    \* dropped too; one stopped by the crash-loop cap is logged instead.
+    /\ dropped' = (dropped \/ (MergeOwed /\ ~hook')
+                   \/ (ChecksMergeOwed /\ checks'[prHead] = "infra" /\ restarts' < CrashCap))
     /\ rapc' = "idle"
     /\ mpc' = [a \in Actors |-> "idle"]
     /\ prAuto' = (prAuto /\ AutoPushed')
     /\ mhead' = [a \in Actors |-> 0]
-    /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed,
+    /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, validated, armed,
                    mergeCount, badMerge, errMerge, disputePush, intent, stale, rs, rErr,
                    hookSeen>>
     /\ IF \E r \in Used : runs[r].st = "active"
@@ -617,6 +639,7 @@ TypeOK ==
     /\ pr \in {"none", "open", "merged"}
     /\ prHead \in 0..R
     /\ prAuto \in BOOLEAN
+    /\ \A h \in AllHeads : checks[h] \in {"none", "pending", "pass", "fail", "infra"}
     /\ armed \in {"no", "human", "auto"}
     /\ apc \in {"idle", "pushed"}
     /\ \A a \in Actors : mpc[a] \in {"idle", "checked", "gated", "landed"}
@@ -649,7 +672,8 @@ NoAutoPushOfReapedRun == ~reapPush
 
 \* An automated merge an Auto Merge PR is owed is never dropped: a resolve
 \* push always leaves one to follow, and so does a Hub restart while one is
-\* queued or in flight. It still goes through the same gates as any other.
+\* queued or in flight or waiting on the PR head's checks. It still goes
+\* through the same gates as any other.
 MergeIntentPreserved == ~dropped
 
 =============================================================================

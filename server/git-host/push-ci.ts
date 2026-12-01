@@ -619,13 +619,15 @@ export function handleHostedRepoPush(
  * Re-run a finished CI run (git_push / pr_push) against the SAME commit —
  * GitHub's "Re-run all jobs" / "Re-run this job". A fresh idempotency key
  * sidesteps the one-run-per-sha dedupe; `jobId` narrows to a single job.
+ * `idempotencyKey` replaces the fresh key when the caller needs a repeat call
+ * to start nothing (boot re-run of a swept run).
  * Fire-and-forget safe; returns the chain tail so tests can await it.
  */
 export function rerunCiRun(
   project: Project,
   original: Pick<FinalizeRunRow, 'branch' | 'head_sha' | 'trigger_source'>,
   deps: PushCiDeps,
-  opts: { jobId?: string } = {},
+  opts: { jobId?: string; idempotencyKey?: string } = {},
 ): Promise<void> {
   if (realRunnerDisabled(deps)) return Promise.resolve();
   const dataDir = deps.dataDir ?? config.dataDir;
@@ -659,7 +661,7 @@ export function rerunCiRun(
         headSha: original.head_sha,
         trigger,
         skipWhenNoConfig: false, // a re-run of a real run: failures surface
-        idempotencyKey: `rerun|${uuidv4()}`,
+        idempotencyKey: opts.idempotencyKey ?? `rerun|${uuidv4()}`,
         jobFilter: opts.jobId,
         signal,
       }),
