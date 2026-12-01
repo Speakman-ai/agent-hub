@@ -43,6 +43,7 @@ ARG RUNNER_COMPOSE_VERSION=2.38.2
 ARG RUNNER_BUILDX_VERSION=0.34.1
 ARG RUNNER_GH_VERSION=2.95.0
 ARG RUNNER_AWSCLI_VERSION=2.36.8
+ARG RUNNER_JRE_VERSION=21.0.13
 ARG RUNNER_ENFORCE_VERSION_PINS=0
 
 # Run apt's download/verify step as root instead of the unprivileged `_apt` user.
@@ -192,6 +193,25 @@ RUN set -e; \
     ./aws/install; \
     rm -rf /tmp/awscliv2.zip /tmp/aws
 
+# Headless Java runtime for the TLC model checker (`npm run verify:formal`).
+# Ubuntu's openjdk-21-jre-headless: the package name fixes the major line, and
+# RUNNER_JRE_VERSION soft-pins the upstream patch (apt versions look like
+# 21.0.13.1+2-1~24.04.1, so the pin matches as a prefix). Falls back to the
+# newest openjdk-21 build when the pinned patch has aged out of noble-updates.
+RUN set -e; \
+    apt-get update; \
+    JRE_V="$(apt-cache madison openjdk-21-jre-headless | awk '{print $3}' | grep -E "^${RUNNER_JRE_VERSION}[.+]" | sort -Vr | head -n1 || true)"; \
+    if [ -n "$JRE_V" ]; then \
+      apt-get install -y --no-install-recommends "openjdk-21-jre-headless=${JRE_V}"; \
+      echo "Pinned openjdk-21-jre-headless=${JRE_V}"; \
+    elif [ "${RUNNER_ENFORCE_VERSION_PINS}" = "1" ]; then \
+      echo "ERROR: pinned openjdk-21-jre-headless ${RUNNER_JRE_VERSION} unavailable and RUNNER_ENFORCE_VERSION_PINS=1" >&2; exit 1; \
+    else \
+      echo "WARN: openjdk-21-jre-headless ${RUNNER_JRE_VERSION} unavailable (aged out of repo?); installing the newest openjdk-21 build. Bump RUNNER_JRE_VERSION + runner-image-versions.ts." >&2; \
+      apt-get install -y --no-install-recommends openjdk-21-jre-headless; \
+    fi; \
+    rm -rf /var/lib/apt/lists/*
+
 # Record targeted vs installed toolchain versions in the build log (parity audit).
 RUN echo "Runner toolchain (targeted -> installed):" \
     && echo "  node:    ${RUNNER_NODE_VERSION} -> $(node --version 2>/dev/null || echo '?')" \
@@ -199,7 +219,8 @@ RUN echo "Runner toolchain (targeted -> installed):" \
     && echo "  compose: ${RUNNER_COMPOSE_VERSION} -> $(docker compose version 2>/dev/null || echo '?')" \
     && echo "  buildx:  ${RUNNER_BUILDX_VERSION} -> $(docker buildx version 2>/dev/null || echo '?')" \
     && echo "  gh:      ${RUNNER_GH_VERSION} -> $(gh --version 2>/dev/null | head -n1 || echo '?')" \
-    && echo "  aws:     ${RUNNER_AWSCLI_VERSION} -> $(aws --version 2>/dev/null || echo '?')"
+    && echo "  aws:     ${RUNNER_AWSCLI_VERSION} -> $(aws --version 2>/dev/null || echo '?')" \
+    && echo "  java:    ${RUNNER_JRE_VERSION} -> $(java -version 2>&1 | head -n1 || echo '?')"
 
 # E2E browser + WebDriver.
 #   amd64 (GHA parity / prod): Google Chrome stable from Google's apt repo, plus

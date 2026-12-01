@@ -35,6 +35,9 @@ server/agents.json
 # Agent workspace context (instance-specific)
 ahw/
 
+# Downloaded tool caches (pinned tla2tools.jar for verify:formal)
+.cache/
+
 # Uploaded files
 server/uploads/
 .agent-hub-images/

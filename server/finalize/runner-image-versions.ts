@@ -58,6 +58,13 @@ export interface RunnerImageVersions {
    * image ships it, so baking it in is parity as well as a fix.
    */
   awsCli: string;
+  /**
+   * Headless JRE (`openjdk-21-jre-headless`, upstream patch soft-pinned) for
+   * the TLC model checker behind `npm run verify:formal`. Not a GitHub-parity
+   * pin: GitHub's image ships several JDKs, but the gate only needs one TLC
+   * can run on (Java 11+).
+   */
+  jre: string;
 }
 
 /**
@@ -71,6 +78,7 @@ export const RUNNER_IMAGE_VERSIONS: RunnerImageVersions = {
   buildx: '0.34.1',
   githubCli: '2.95.0',
   awsCli: '2.36.8',
+  jre: '21.0.13',
 };
 
 /**
