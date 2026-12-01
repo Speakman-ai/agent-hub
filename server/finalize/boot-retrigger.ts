@@ -32,6 +32,7 @@
  * timeline bubble) rather than de-duping onto the dead row.
  */
 import type { KanbanCardRow, RouteDeps, SessionRow } from '../types.js';
+import { createCardLifecycle } from './card-lifecycle.js';
 import {
   startFinalizeRunBackground,
   type StartFinalizeRunBackgroundResult,
@@ -141,6 +142,27 @@ async function defaultStart(
   });
 }
 
+/**
+ * The interrupted run left its card In Progress and nothing will re-run it:
+ * say so on the card, the way a run that fails on its own does. Without this
+ * the card sits In Progress with no live run and no note explaining why.
+ */
+function noteNotRetriggered(
+  deps: RouteDeps,
+  item: { runId: string; cardId: string; projectId: string },
+  why: string,
+): void {
+  createCardLifecycle(
+    { stmts: deps.stmts, broadcast: deps.broadcast },
+    { cardId: item.cardId, projectId: item.projectId },
+  ).onTerminalFailed({
+    runId: item.runId,
+    status: 'infra_error',
+    failureReason: 'interrupted',
+    detail: `not re-run automatically (${why}); run Finalize again from the session`,
+  });
+}
+
 function envInt(name: string, fallback: number): number {
   const raw = process.env[name];
   if (!raw) return fallback;
@@ -185,10 +207,14 @@ export async function retriggerInterruptedFinalizeRunsOnBoot(
     maxGenerations,
   });
 
+  const byRunId = new Map(interrupted.map((run) => [run.runId, run]));
   for (const s of plan.skipped) {
     console.warn(
       `[finalize-boot-retrigger] skip session=${s.sessionId} run=${s.runId}: ${s.reason}`,
     );
+    // A duplicate is covered by the session's other interrupted run.
+    const run = byRunId.get(s.runId);
+    if (run && s.reason !== 'duplicate_session') noteNotRetriggered(deps, run, s.reason);
   }
 
   const startOne = opts?.start ?? defaultStart;
@@ -219,12 +245,15 @@ export async function retriggerInterruptedFinalizeRunsOnBoot(
           `[finalize-boot-retrigger] kickoff declined session=${item.sessionId} run=${item.runId}: ` +
             `${res.error}${res.message ? ` (${res.message})` : ''}`,
         );
+        // A parked run already holds the validated commit for this session.
+        if (res.error !== 'ready_to_push') noteNotRetriggered(deps, item, res.error);
       }
     } catch (e) {
       console.error(
         `[finalize-boot-retrigger] kickoff threw session=${item.sessionId} run=${item.runId}: ` +
           (e as Error).message,
       );
+      noteNotRetriggered(deps, item, 'the re-run failed to start');
     }
   }
 

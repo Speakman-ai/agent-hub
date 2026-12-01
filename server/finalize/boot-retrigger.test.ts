@@ -184,6 +184,59 @@ describe('retriggerInterruptedFinalizeRunsOnBoot', () => {
     expect(res).toEqual({ retriggered: 1, skipped: 0 });
   });
 
+  function depsWithComments(count: number, comments: string[]): RouteDeps {
+    return {
+      stmts: {
+        countInterruptedFinalizeRunsForSessionHead: { get: () => ({ n: count }) },
+        markFinalizeRunSupersededByBootRetrigger: { run: vi.fn() },
+        createKanbanCardComment: {
+          run: (_id: string, cardId: string, _author: string, content: string) =>
+            comments.push(`${cardId}: ${content}`),
+        },
+      },
+      broadcast: vi.fn(),
+    } as unknown as RouteDeps;
+  }
+
+  it('comments on the card when a run is not re-run (crash-loop cap or declined kickoff)', async () => {
+    const comments: string[] = [];
+    await retriggerInterruptedFinalizeRunsOnBoot(
+      depsWithComments(9, comments),
+      [run({ runId: 'a' })],
+      {
+        start: vi.fn<BootRetriggerStartFn>(),
+        maxGenerations: 3,
+      },
+    );
+    expect(comments).toEqual([expect.stringMatching(/^card-a: Finalize failed: interrupted/)]);
+
+    const declined: string[] = [];
+    await retriggerInterruptedFinalizeRunsOnBoot(
+      depsWithComments(0, declined),
+      [run({ runId: 'b' })],
+      {
+        start: vi.fn<BootRetriggerStartFn>().mockResolvedValue({ ok: false, error: 'no_worktree' }),
+        maxGenerations: 3,
+      },
+    );
+    expect(declined).toEqual([expect.stringMatching(/^card-b: .*no_worktree/)]);
+  });
+
+  it('does not comment when the session already has a parked run or the run is a duplicate', async () => {
+    const comments: string[] = [];
+    await retriggerInterruptedFinalizeRunsOnBoot(
+      depsWithComments(0, comments),
+      [run({ runId: 'a', sessionId: 's' }), run({ runId: 'b', sessionId: 's' })],
+      {
+        start: vi
+          .fn<BootRetriggerStartFn>()
+          .mockResolvedValue({ ok: false, error: 'ready_to_push', runId: 'parked' }),
+        maxGenerations: 3,
+      },
+    );
+    expect(comments).toEqual([]);
+  });
+
   it('respects the crash-loop cap via the injected count query', async () => {
     const start = vi.fn<BootRetriggerStartFn>();
     const res = await retriggerInterruptedFinalizeRunsOnBoot(fakeDeps(9), [run({ runId: 'a' })], {

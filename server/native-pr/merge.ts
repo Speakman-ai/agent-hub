@@ -40,6 +40,12 @@ export interface MergeArgs {
   expectedHeadSha?: string | null;
   /** Delete the head branch after merging (default true, GitHub-style). */
   deleteHeadBranch?: boolean;
+  /**
+   * Called right before the base ref moves; a non-null reason refuses the
+   * merge. Lets a caller re-check a condition that can change while the
+   * merge awaits git, as late as the merge allows.
+   */
+  beforeLand?: () => string | null;
 }
 
 export type MergeResult =
@@ -47,6 +53,7 @@ export type MergeResult =
   | { ok: false; reason: 'conflict'; detail: string }
   | { ok: false; reason: 'missing_ref'; detail: string }
   | { ok: false; reason: 'head_moved'; detail: string }
+  | { ok: false; reason: 'refused'; detail: string }
   | { ok: false; reason: 'race'; detail: string };
 
 const COMMITTER_ENV = {
@@ -123,6 +130,9 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
       redactCommitMessage(message),
     );
   }
+
+  const refused = args.beforeLand?.() ?? null;
+  if (refused) return { ok: false, reason: 'refused', detail: refused };
 
   // CAS: refuse to clobber a base that moved since we computed the merge.
   try {

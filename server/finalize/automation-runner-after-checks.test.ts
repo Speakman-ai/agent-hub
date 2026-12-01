@@ -104,6 +104,19 @@ describe('maybeAutoMergeAfterChecks', () => {
     expect(merge).toHaveBeenCalledTimes(1);
   });
 
+  it("does NOT merge when the originating session's last turn errored", async () => {
+    const { merge } = wire({
+      pr: { number: 4 },
+      pushRun: { session_id: 's1' },
+      session: makeSession({
+        finalize_automation: 'merge',
+        last_turn_error: 'API Error: The socket connection was closed unexpectedly',
+      }),
+    });
+    await maybeAutoMergeAfterChecks({ project: PROJECT as never, branch: 'feat/x' });
+    expect(merge).not.toHaveBeenCalled();
+  });
+
   it('does NOT merge when the originating session is below Auto Merge level (push)', async () => {
     const { merge } = wire({
       pr: { number: 4 },

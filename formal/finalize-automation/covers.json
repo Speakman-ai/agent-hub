@@ -1,0 +1,20 @@
+{
+  "files": [
+    "server/finalize/automation-runner.ts",
+    "server/finalize/auto-merge-ready-pr.ts",
+    "server/auto-merge.ts",
+    "server/native-pr/service.ts",
+    "server/native-pr/merge.ts",
+    "server/native-pr/auto-merge-armed.ts",
+    "server/finalize/trigger-run.ts",
+    "server/finalize/post-push-session-lock.ts",
+    "server/finalize/boot-recovery.ts",
+    "server/finalize/boot-retrigger.ts",
+    "server/finalize/stuck-run-reaper.ts",
+    "server/finalize/finalize-reaper.ts",
+    "server/finalize/infra-retry.ts",
+    "server/finalize/review-dispute.ts",
+    "server/finalize/card-lifecycle.ts"
+  ],
+  "lastVerifiedCommit": "2f6fbfbd3b8fe887c450591cc3d45f29713984ba"
+}

@@ -313,11 +313,21 @@ export interface NativePrService {
     project: Project;
     number: number;
   }): Promise<{ source: 'agenthub'; files: PrFileEntry[] }>;
+  /**
+   * Merges the head the branch-protection gate judged, never a later tip, and
+   * one merge per PR at a time in this process. `armOnMergeChecks: false`
+   * keeps a merge blocked on running merge checks from arming PR-level
+   * auto-merge; Finalize automation passes it so its own retry, which keeps
+   * the session gates, finishes the merge instead. `landGuard` runs right
+   * before the base ref moves; a reason refuses the merge with a 409.
+   */
   merge(args: {
     project: Project;
     number: number;
     mergeMethod: MergeMethod;
     actor: string;
+    armOnMergeChecks?: boolean;
+    landGuard?: () => string | null;
   }): Promise<
     | { ok: true; mergedSha: string }
     | { ok: false; status: number; error: string; mergeable?: false }
@@ -645,21 +655,43 @@ async function mergeBlockedReason(
   repoPath: string,
   opts: { startMergeCheck?: StartMergeCheck } = {},
 ): Promise<string | null> {
+  return (await mergeGate(stmts, project, row, repoPath, opts)).blocked;
+}
+
+/**
+ * {@link mergeBlockedReason} plus the head sha it judged (null when branch
+ * protection does not apply). A merge must land exactly that sha: the branch
+ * can move while the gate awaits git.
+ */
+async function mergeGate(
+  stmts: Stmts,
+  project: Project,
+  row: PullRequestRow,
+  repoPath: string,
+  opts: { startMergeCheck?: StartMergeCheck } = {},
+): Promise<{ blocked: string | null; headSha: string | null }> {
   const prot = project.branchProtection;
-  if (!prot || (!prot.requiredChecks && !prot.requiredReview)) return null;
+  if (!prot || (!prot.requiredChecks && !prot.requiredReview)) {
+    return { blocked: null, headSha: null };
+  }
   const defaultBranch = (await hostedRepoDefaultBranch(project.id)) ?? 'main';
-  if (row.base_branch !== defaultBranch) return null; // protection covers the default branch
+  if (row.base_branch !== defaultBranch) return { blocked: null, headSha: null };
 
   const headSha = (await revParse(repoPath, `refs/heads/${row.head_branch}`)) ?? row.head_sha;
+  const judged = (blocked: string | null) => ({ blocked, headSha });
   const validated = Boolean(stmts.getValidatedFinalizeRunForSha.get(project.id, headSha));
 
   if (prot.requiredReview && !validated) {
     const decision = reviewDecisionFor(stmts, project.id, row);
     if (decision === 'CHANGES_REQUESTED') {
-      return 'Branch protection: a reviewer requested changes — resolve the review before merging.';
+      return judged(
+        'Branch protection: a reviewer requested changes — resolve the review before merging.',
+      );
     }
     if (decision !== 'APPROVED') {
-      return 'Branch protection: an approving review (or Finalize validation) is required to merge.';
+      return judged(
+        'Branch protection: an approving review (or Finalize validation) is required to merge.',
+      );
     }
   }
 
@@ -676,7 +708,7 @@ async function mergeBlockedReason(
         checks,
         requiredJobsFromCiConfigText(ciConfigText),
       );
-      if (blocked) return blocked;
+      if (blocked) return judged(blocked);
     }
   }
 
@@ -692,7 +724,7 @@ async function mergeBlockedReason(
     });
     if (drift.kind === 'stale') {
       const jobs = drift.policy.mergeCheckJobs;
-      if (jobs.length === 0) return updateBranchBlockReason(row.base_branch, drift.overlap);
+      if (jobs.length === 0) return judged(updateBranchBlockReason(row.base_branch, drift.overlap));
 
       const keyPrefix = mergeCheckRunKey(project.id, headSha, drift.baseTip, jobs);
       const run = stmts.getLatestFinalizeRunByIdempotencyPrefix.get(
@@ -701,7 +733,7 @@ async function mergeBlockedReason(
         keyPrefix,
       ) as { status: string; failure_reason: string | null } | undefined;
       let state = mergeCheckStateFromRun(run);
-      if (state === 'passed') return null;
+      if (state === 'passed') return judged(null);
       if (state === 'none' && opts.startMergeCheck) {
         const started = await opts.startMergeCheck({
           project,
@@ -713,11 +745,27 @@ async function mergeBlockedReason(
         });
         if (started) state = 'running';
       }
-      return mergeCheckBlockReason(state, row.base_branch, drift.overlap, run?.failure_reason);
+      return judged(
+        mergeCheckBlockReason(state, row.base_branch, drift.overlap, run?.failure_reason),
+      );
     }
   }
 
-  return null;
+  return judged(null);
+}
+
+const prMergeTails = new Map<string, Promise<unknown>>();
+
+/** Runs `fn` after every earlier merge of the same PR row in this process has settled. */
+function withPrMergeLock<T>(prRowId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = prMergeTails.get(prRowId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => undefined);
+  prMergeTails.set(prRowId, tail);
+  void tail.then(() => {
+    if (prMergeTails.get(prRowId) === tail) prMergeTails.delete(prRowId);
+  });
+  return next;
 }
 
 /** Starts a merge-check run; resolves false when nothing could be started. */
@@ -894,6 +942,119 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
         }`,
       );
     });
+  };
+
+  type MergeArgs = Parameters<NativePrService['merge']>[0];
+  type MergeOutcome = Awaited<ReturnType<NativePrService['merge']>>;
+
+  const mergeOpenPr = async (
+    { project, number, mergeMethod, actor, armOnMergeChecks = true, landGuard }: MergeArgs,
+    repoPath: string,
+  ): Promise<MergeOutcome> => {
+    // Re-read under the lock: a merge that held it may have just closed the PR.
+    const row = requirePr(stmts, project, number);
+    if (row.status !== 'open') {
+      return { ok: false as const, status: 409, error: `PR #${number} is ${row.status}` };
+    }
+
+    const gate = await mergeGate(stmts, project, row, repoPath, {
+      startMergeCheck: deps.startMergeCheck,
+    });
+    const blocked = gate.blocked;
+    if (blocked) {
+      // A merge waiting on merge checks finishes on its own: arm auto-merge
+      // so the checks-passed hook completes it, like GitHub's merge queue.
+      if (armOnMergeChecks && blocked.includes(MERGE_CHECKS_RUNNING) && row.auto_merge !== 1) {
+        stmts.setPullRequestAutoMerge.run(1, Date.now(), row.id);
+        broadcast({
+          type: 'native_pr_update',
+          projectId: project.id,
+          prNumber: number,
+          action: 'auto_merge_enabled',
+        });
+      }
+      return { ok: false as const, status: 409, error: blocked };
+    }
+
+    const result = await mergePullRequest({
+      repoPath,
+      baseBranch: row.base_branch,
+      headBranch: row.head_branch,
+      prNumber: row.number,
+      prTitle: row.title,
+      prBody: row.body,
+      method: mergeMethod,
+      actor,
+      // Pinned to the sha the gate judged, not the row's head_sha, which
+      // can lag the branch. Without protection there is nothing to pin.
+      expectedHeadSha: gate.headSha,
+      // GitHub's "automatically delete head branches" — on unless the
+      // project opted out in Git hosting settings.
+      deleteHeadBranch: project.deleteBranchOnMerge !== false,
+      beforeLand: landGuard,
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'conflict') {
+        return {
+          ok: false as const,
+          status: 409,
+          error: `merge conflict: ${result.detail}`,
+          mergeable: false as const,
+        };
+      }
+      if (result.reason === 'missing_ref') {
+        return { ok: false as const, status: 404, error: result.detail };
+      }
+      if (result.reason === 'refused') {
+        return { ok: false as const, status: 409, error: result.detail };
+      }
+      if (result.reason === 'head_moved') {
+        return {
+          ok: false as const,
+          status: 409,
+          error: `the PR head moved after the merge checks ran; merge again to check the new head (${result.detail})`,
+        };
+      }
+      return { ok: false as const, status: 503, error: result.detail };
+    }
+
+    const updated = markMerged(stmts, row, {
+      mergedSha: result.mergedSha,
+      mergedBy: actor,
+      mergeMethod,
+    });
+    if (!updated) {
+      // DB row raced to a terminal state after the git merge landed —
+      // the git side is done, so report success but log loudly.
+      console.warn(
+        `[native-pr] merge landed in git but row ${row.id} was no longer open (project ${project.id} #${number})`,
+      );
+    }
+
+    broadcast({
+      type: 'native_pr_update',
+      projectId: project.id,
+      prNumber: number,
+      action: 'merged',
+    });
+    handleCardOnMerge({ stmts, broadcast }, project.id, updated ?? row, actor);
+
+    fireBaseBranchMoved(project, number, row.base_branch, result.mergedSha, 'merge');
+
+    if (deps.afterPrMerged) {
+      try {
+        deps.afterPrMerged({ project, row: updated ?? row });
+      } catch (err: unknown) {
+        console.warn(
+          `[native-pr] afterPrMerged hook failed for ${project.id}#${number}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    return { ok: true as const, mergedSha: result.mergedSha };
   };
 
   const service: NativePrService = {
@@ -1118,99 +1279,12 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       return { source: 'agenthub' as const, files: await prFiles(repoPath, baseSha, headSha) };
     },
 
-    async merge({ project, number, mergeMethod, actor }) {
-      const repoPath = requireHostedRepo(project);
-      const row = requirePr(stmts, project, number);
-      if (row.status !== 'open') {
-        return { ok: false as const, status: 409, error: `PR #${number} is ${row.status}` };
-      }
-
-      const blocked = await mergeBlockedReason(stmts, project, row, repoPath, {
-        startMergeCheck: deps.startMergeCheck,
-      });
-      if (blocked) {
-        // A merge waiting on merge checks finishes on its own: arm auto-merge
-        // so the checks-passed hook completes it, like GitHub's merge queue.
-        if (blocked.includes(MERGE_CHECKS_RUNNING) && row.auto_merge !== 1) {
-          stmts.setPullRequestAutoMerge.run(1, Date.now(), row.id);
-          broadcast({
-            type: 'native_pr_update',
-            projectId: project.id,
-            prNumber: number,
-            action: 'auto_merge_enabled',
-          });
-        }
-        return { ok: false as const, status: 409, error: blocked };
-      }
-
-      const result = await mergePullRequest({
-        repoPath,
-        baseBranch: row.base_branch,
-        headBranch: row.head_branch,
-        prNumber: row.number,
-        prTitle: row.title,
-        prBody: row.body,
-        method: mergeMethod,
-        actor,
-        // The PR row's head_sha can lag the branch (sessions keep
-        // committing); merging the live branch tip is the GitHub-like
-        // behavior, so no expectedHeadSha pin here.
-        // GitHub's "automatically delete head branches" — on unless the
-        // project opted out in Git hosting settings.
-        deleteHeadBranch: project.deleteBranchOnMerge !== false,
-      });
-
-      if (!result.ok) {
-        if (result.reason === 'conflict') {
-          return {
-            ok: false as const,
-            status: 409,
-            error: `merge conflict: ${result.detail}`,
-            mergeable: false as const,
-          };
-        }
-        if (result.reason === 'missing_ref') {
-          return { ok: false as const, status: 404, error: result.detail };
-        }
-        return { ok: false as const, status: 503, error: result.detail };
-      }
-
-      const updated = markMerged(stmts, row, {
-        mergedSha: result.mergedSha,
-        mergedBy: actor,
-        mergeMethod,
-      });
-      if (!updated) {
-        // DB row raced to a terminal state after the git merge landed —
-        // the git side is done, so report success but log loudly.
-        console.warn(
-          `[native-pr] merge landed in git but row ${row.id} was no longer open (project ${project.id} #${number})`,
-        );
-      }
-
-      broadcast({
-        type: 'native_pr_update',
-        projectId: project.id,
-        prNumber: number,
-        action: 'merged',
-      });
-      handleCardOnMerge({ stmts, broadcast }, project.id, updated ?? row, actor);
-
-      fireBaseBranchMoved(project, number, row.base_branch, result.mergedSha, 'merge');
-
-      if (deps.afterPrMerged) {
-        try {
-          deps.afterPrMerged({ project, row: updated ?? row });
-        } catch (err: unknown) {
-          console.warn(
-            `[native-pr] afterPrMerged hook failed for ${project.id}#${number}: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      }
-
-      return { ok: true as const, mergedSha: result.mergedSha };
+    async merge(args) {
+      const repoPath = requireHostedRepo(args.project);
+      const row = requirePr(stmts, args.project, args.number);
+      // Two merges of one PR that both pass the gate would both land: the
+      // second squashes an empty commit onto a base that already has the PR.
+      return withPrMergeLock(row.id, () => mergeOpenPr(args, repoPath));
     },
 
     async updateBranch({ project, number, actor }) {

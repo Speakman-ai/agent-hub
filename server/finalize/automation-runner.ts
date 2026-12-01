@@ -74,6 +74,7 @@ async function autoMergeFinalizedPr(
   project: Project,
   override: boolean | undefined,
   cwd: string,
+  sessionId: string,
 ): Promise<void> {
   if (!routeDeps) return;
   const deps = routeDeps;
@@ -87,6 +88,14 @@ async function autoMergeFinalizedPr(
       prUrl,
       project,
       nativePr: deps.nativePr,
+      // The turn-error check before this call and the merge are separated by
+      // git awaits; a turn can error in between. Re-read it at the last moment.
+      landGuard: () => {
+        const s = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+        return s?.last_turn_error
+          ? "the session's last turn ended in an error; merge it by hand or after a clean turn"
+          : null;
+      },
       runGh: async (args) => {
         const token = await resolveOrgOwnerGithubToken(deps.config, project.githubRepo ?? null);
         const env = autoGitChildEnv(token);
@@ -180,11 +189,19 @@ export async function maybeAutoMergeAfterChecks(args: {
   const session = deps.stmts.getSession.get(pushRun.session_id) as SessionRow | undefined;
   if (!session) return;
   if (!shouldEnableAutoMergeForAutomation(resolveSessionFinalizeAutomation(session))) return;
+  // The push this merge finishes may predate an errored turn; same gate as auto-push.
+  if (sessionTurnErrorBlocksAutomation(session, session.id, 'auto-merge')) return;
 
   console.log(
     `[finalize-automation] checks passed for ${prUrl} — re-attempting deferred auto-merge`,
   );
-  await autoMergeFinalizedPr(prUrl, args.project, true, session.worktree_path ?? process.cwd());
+  await autoMergeFinalizedPr(
+    prUrl,
+    args.project,
+    true,
+    session.worktree_path ?? process.cwd(),
+    session.id,
+  );
 }
 
 /**
@@ -196,7 +213,7 @@ export async function maybeAutoMergeAfterChecks(args: {
 function sessionTurnErrorBlocksAutomation(
   session: SessionRow,
   sessionId: string,
-  action: 'auto-start' | 'auto-push',
+  action: 'auto-start' | 'auto-push' | 'auto-merge',
 ): boolean {
   const lastTurnError = session.last_turn_error;
   if (!lastTurnError) return false;
@@ -495,9 +512,22 @@ export async function autoPushReadyFinalizeRun(args: {
       };
     }
     if (outcome.prUrl && shouldEnableAutoMergeForAutomation(level)) {
+      // A turn can error while the push runs; the gate above read the session
+      // before it. Re-read so the merge never follows an errored turn. The PR
+      // stays open for a person or a later checks-passed retry to merge.
+      const fresh = routeDeps.stmts.getSession.get(args.sessionId) as SessionRow | undefined;
+      if (fresh && sessionTurnErrorBlocksAutomation(fresh, args.sessionId, 'auto-merge')) {
+        return { kind: 'pushed' };
+      }
       // Awaited, not fire-and-forget: the merge must complete inside the lock
       // hold. `autoMergeFinalizedPr` swallows its own failures.
-      await autoMergeFinalizedPr(outcome.prUrl, ctx.project, true, ctx.session.worktree_path!);
+      await autoMergeFinalizedPr(
+        outcome.prUrl,
+        ctx.project,
+        true,
+        ctx.session.worktree_path!,
+        args.sessionId,
+      );
     }
     return { kind: 'pushed' };
   } finally {
