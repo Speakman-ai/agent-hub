@@ -7,6 +7,7 @@
  *   npm run verify:formal
  *   npm run verify:formal -- --model _smoke
  *   npm run verify:formal -- --list
+ *   npm run verify:formal -- --report        # also print the line Finalize renders
  */
 
 import { dirname, resolve } from 'node:path';

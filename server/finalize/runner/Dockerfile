@@ -189,7 +189,10 @@ RUN set -e; \
     ./aws/install; \
     rm -rf /tmp/awscliv2.zip /tmp/aws
 
-# Headless Java runtime for the TLC model checker (`npm run verify:formal`).
+# Headless Java runtime for the TLC model checker (`npm run verify:formal`
+# here, and `formal-verify` jobs in any project that vendored the bundled
+# create-formal-verification skill: TLC needs Java 11+). Without it those jobs
+# fall back to the skill's install-jre.sh, a pinned Temurin download, so keep it.
 # Ubuntu's openjdk-21-jre-headless: the package name fixes the major line, and
 # RUNNER_JRE_VERSION soft-pins the upstream patch (apt versions look like
 # 21.0.13.1+2-1~24.04.1, so the pin matches as a prefix). Falls back to the

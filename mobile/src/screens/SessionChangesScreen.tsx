@@ -184,7 +184,12 @@ export default function SessionChangesScreen({ navigation, route }: any) {
   // on the chat TopBar via FinalizeBar — not duplicated here.
   const finalizeCards = projectId ? (
     <>
-      <FinalizeChecksCard steps={finalize.steps} selection={readTestSelection(finalize.run)} />
+      <FinalizeChecksCard
+        steps={finalize.steps}
+        selection={readTestSelection(finalize.run)}
+        projectId={projectId}
+        runId={finalize.run?.id ?? null}
+      />
       <ReviewerThreadsCard
         projectId={projectId}
         runId={finalize.run?.id}

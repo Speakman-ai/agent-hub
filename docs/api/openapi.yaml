@@ -1574,6 +1574,98 @@ components:
         - stream
         - text
         - created_at
+    FormalTraceChange:
+      type: object
+      properties:
+        name:
+          type: string
+        before:
+          type: string
+        after:
+          type: string
+      required:
+        - name
+        - after
+    FormalTraceStep:
+      type: object
+      properties:
+        step:
+          type: integer
+        action:
+          type: string
+        changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/FormalTraceChange"
+      required:
+        - step
+        - action
+        - changes
+    FormalTraceFailure:
+      type: object
+      properties:
+        model:
+          type: string
+        config:
+          type: string
+        spec:
+          type: string
+        state:
+          type: string
+          enum:
+            - violation
+            - mutation-passed
+            - error
+            - unexpected
+        kind:
+          type: string
+        rule:
+          type: string
+          nullable: true
+        ruleText:
+          type: string
+        message:
+          type: string
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/FormalTraceStep"
+        ending:
+          type: string
+          nullable: true
+        notes:
+          type: array
+          items:
+            type: string
+      required:
+        - model
+        - config
+        - spec
+        - state
+        - kind
+        - rule
+        - ruleText
+        - message
+        - steps
+        - ending
+        - notes
+    FormalTraceView:
+      type: object
+      properties:
+        schema:
+          type: integer
+        failures:
+          type: array
+          items:
+            $ref: "#/components/schemas/FormalTraceFailure"
+        problems:
+          type: array
+          items:
+            type: string
+      required:
+        - schema
+        - failures
+        - problems
     FinalizeStepOutputResponse:
       type: object
       properties:
@@ -1589,6 +1681,8 @@ components:
           type: boolean
         total_lines:
           type: integer
+        formal_trace:
+          $ref: "#/components/schemas/FormalTraceView"
       required:
         - run_id
         - step_index
@@ -26692,7 +26786,7 @@ paths:
       tags:
         - Finalize
       summary: CI step output log
-      description: Returns streamed stdout/stderr lines captured for one CI step. Project-level push and PR CI logs follow project visibility; session-owned Finalize logs also require session access.
+      description: "Returns streamed stdout/stderr lines captured for one CI step. Project-level push and PR CI logs follow project visibility; session-owned Finalize logs also require session access. When the log carries a `::formal-verify-report::` line from a formal-verify step, `formal_trace` holds each failed model check: the broken rule in plain words and the counterexample steps with only the changed variables."
       parameters:
         - schema:
             type: string

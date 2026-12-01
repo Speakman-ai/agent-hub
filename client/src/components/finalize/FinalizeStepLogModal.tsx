@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
+import { isFormalTraceView, type FormalTraceView as FormalTrace } from '@shared/utils/formalTrace';
 import { api } from '../../utils/api';
+import FormalTraceView from './FormalTraceView';
 
 export default function FinalizeStepLogModal({
   open,
@@ -12,6 +14,8 @@ export default function FinalizeStepLogModal({
   onClose,
 }: any) {
   const [lines, setLines] = useState<any[]>([]);
+  const [formalTrace, setFormalTrace] = useState<FormalTrace | null>(null);
+  const [showRaw, setShowRaw] = useState(false);
   const [loadError, setLoadError] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const scrollRef = useRef<any>(null);
@@ -21,16 +25,19 @@ export default function FinalizeStepLogModal({
     const controller = new AbortController();
     setLoading(true);
     setLoadError(null);
+    setShowRaw(false);
     api
       .getFinalizeStepOutput(projectId, runId, stepIndex, { signal: controller.signal })
       .then((data: any) => {
         if (controller.signal.aborted) return;
         setLines(Array.isArray(data?.lines) ? data.lines : []);
+        setFormalTrace(isFormalTraceView(data?.formal_trace) ? data.formal_trace : null);
       })
       .catch((err: any) => {
         if (controller.signal.aborted) return;
         setLoadError(err?.message || 'Failed to load step output');
         setLines([]);
+        setFormalTrace(null);
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -40,10 +47,13 @@ export default function FinalizeStepLogModal({
 
   useEffect(() => load(), [load]);
 
+  const traceView = formalTrace && !showRaw ? formalTrace : null;
+
+  // A raw log reads from the end; a trace reads from its first step.
   useEffect(() => {
     if (!open || !scrollRef.current) return;
-    scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [open, lines, loading]);
+    scrollRef.current.scrollTop = traceView ? 0 : scrollRef.current.scrollHeight;
+  }, [open, lines, loading, traceView]);
 
   if (!open) return null;
 
@@ -62,8 +72,8 @@ export default function FinalizeStepLogModal({
         className="w-full max-w-3xl max-h-[min(80vh,40rem)] rounded-xl border border-gray-700 bg-gray-950 shadow-2xl flex flex-col"
         onClick={(e: any) => e.stopPropagation()}
       >
-        <header className="flex items-center justify-between gap-3 px-4 py-3 border-b border-gray-800">
-          <div className="min-w-0">
+        <header className="flex items-center gap-3 px-4 py-3 border-b border-gray-800">
+          <div className="min-w-0 flex-1">
             <h2
               id="finalize-step-log-title"
               className="text-sm font-semibold text-gray-100 truncate"
@@ -74,6 +84,15 @@ export default function FinalizeStepLogModal({
               <p className="text-[11px] text-gray-500 capitalize">{stepState.replace(/_/g, ' ')}</p>
             ) : null}
           </div>
+          {formalTrace && showRaw ? (
+            <button
+              type="button"
+              onClick={() => setShowRaw(false)}
+              className="text-[11px] text-sky-400 hover:text-sky-300"
+            >
+              View trace
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onClose}
@@ -95,6 +114,10 @@ export default function FinalizeStepLogModal({
             </div>
           ) : loadError ? (
             <p className="text-amber-300">{loadError}</p>
+          ) : traceView ? (
+            <div className="font-sans">
+              <FormalTraceView trace={traceView} onShowRawLog={() => setShowRaw(true)} />
+            </div>
           ) : lines.length === 0 ? (
             <p className="text-gray-500">No output captured for this step yet.</p>
           ) : (

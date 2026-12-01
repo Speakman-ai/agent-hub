@@ -55,6 +55,9 @@ verify-formal: <f> of <t> check(s) failed (<s>s on <c> CPU(s)).
       "ok": true,
       "message": "violation found as expected (invariant OneWorkerPerJob)",
       "seconds": 1.4,
+      "descriptions": {
+        "OneWorkerPerJob": "a job never has more than one worker at a time."
+      },
       "result": {
         "kind": "invariant",
         "violated": "OneWorkerPerJob",
@@ -87,4 +90,39 @@ verify-formal: <f> of <t> check(s) failed (<s>s on <c> CPU(s)).
 `{ "kind": "stuttering", "step": n }`. `schema` increases only on an
 incompatible change.
 
+`descriptions`, present when the spec has any, maps the rules a run names
+(`result.violated` and `expectedViolation`) to their plain-words sentence (see
+below).
+
 `print-trace.mjs --json` prints the `result` object alone for raw TLC output.
+
+## Finalize report line
+
+`--report` prints the same object as `--json`, on one line, after the summary
+line:
+
+```
+::formal-verify-report::{"schema":1,"tlcVersion":"1.7.4","ok":false,...}
+```
+
+Agent Hub Finalize looks for the last line starting with
+`::formal-verify-report::` in a failed step's log, whatever the job is called.
+It shows each failed run: the rule in plain words, then the numbered steps with
+only the variables that changed, or "mutation check passed unexpectedly" for an
+expect-fail config TLC found no violation in. The line goes at the end, so it
+survives Finalize trimming a long log to its head and tail. Pass `--report`
+in the `formal-verify` CI job (see `ci-job.md`).
+
+## Rule descriptions
+
+Name each invariant or property in plain words with a comment in the spec that
+starts `\* <Name>:`. Following `\*` lines continue the sentence, up to a blank
+comment line or a non-comment line:
+
+```tla
+\* OneWorkerPerJob: a job never has more than one worker at a time.
+OneWorkerPerJob == \A j \in Jobs : Cardinality(workers[j]) <= 1
+```
+
+Write the rule as the property that must hold, not as what went wrong. Finalize
+prints it under "Rule broken". A rule with no such comment shows by name.

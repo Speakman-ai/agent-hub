@@ -6,14 +6,26 @@
  * `ChecksPanel` step list. Step data comes from the screen's
  * `useFinalizeRunPoll` (no separate fetch).
  */
-import React from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ActivityIndicator,
+  Platform,
+  TouchableOpacity,
+} from 'react-native';
 import AppIcon from './AppIcon';
+import FormalTraceView from './FormalTraceView';
 import { colors } from '../theme/colors';
+import { api } from '../utils/api';
 import { summarizeChecks } from '../utils/finalizeView';
+import { isFormalTraceView, type FormalTraceView as FormalTrace } from '@shared/utils/formalTrace';
 import { notSelectedStepReason, type TestSelectionWire } from '@shared/utils/testSelectionDisplay';
 import { TestSelectionManifestView } from './TestSelectionViews';
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
+/** How much of a raw step log the card shows: the end, where failures land. */
+const RAW_TAIL_LINES = 80;
 const STATE_ICON: Record<string, any> = {
   passed: { name: 'checkmark-circle', color: colors.emerald400 },
   failed: { name: 'close-circle', color: colors.red400 },
@@ -27,15 +39,77 @@ function StepIcon({ state }: any) {
   const meta = STATE_ICON[state] || { name: 'ellipse-outline', color: colors.gray500 };
   return <AppIcon name={meta.name} size={16} color={meta.color} />;
 }
+type StepOutput = { lines: string[]; trace: FormalTrace | null } | { error: string };
+
+/**
+ * A failed step's details: the formal counterexample when the step printed
+ * one, otherwise (or on request) the end of the raw log.
+ */
+export function FailedStepDetails({
+  projectId,
+  runId,
+  stepIndex,
+}: {
+  projectId: string;
+  runId: string;
+  stepIndex: number;
+}) {
+  const [output, setOutput] = useState<StepOutput | null>(null);
+  const [showRaw, setShowRaw] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getFinalizeStepOutput(projectId, runId, stepIndex)
+      .then((d: any) => {
+        if (cancelled) return;
+        const lines = Array.isArray(d?.lines)
+          ? d.lines.map((l: any) => (typeof l?.text === 'string' ? l.text : String(l ?? '')))
+          : [];
+        setOutput({ lines, trace: isFormalTraceView(d?.formal_trace) ? d.formal_trace : null });
+      })
+      .catch((err: any) => {
+        if (!cancelled) setOutput({ error: err?.message || 'Failed to load step output' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, runId, stepIndex]);
+  if (!output) return <ActivityIndicator size="small" color={colors.gray400} />;
+  if ('error' in output) return <Text style={styles.detailError}>{output.error}</Text>;
+  if (output.trace && !showRaw) {
+    return <FormalTraceView trace={output.trace} onShowRawLog={() => setShowRaw(true)} />;
+  }
+  return (
+    <View testID="finalize-step-raw-log">
+      {output.trace ? (
+        <TouchableOpacity onPress={() => setShowRaw(false)} accessibilityRole="button">
+          <Text style={styles.detailLink}>View trace</Text>
+        </TouchableOpacity>
+      ) : null}
+      <Text style={styles.rawLog}>
+        {output.lines.length === 0
+          ? 'No output captured for this step.'
+          : output.lines.slice(-RAW_TAIL_LINES).join('\n')}
+      </Text>
+    </View>
+  );
+}
+
 export default function FinalizeChecksCard({
   steps,
   round,
   selection = null,
+  projectId = null,
+  runId = null,
 }: {
   steps: any;
   round?: number;
   selection?: TestSelectionWire | null;
+  /** With `runId`, a failed step can be opened to show its trace or log. */
+  projectId?: string | null;
+  runId?: string | null;
 }) {
+  const [openStep, setOpenStep] = useState<number | null>(null);
   const list = Array.isArray(steps) ? steps : [];
   if (list.length === 0) return null;
   const sum = summarizeChecks(list);
@@ -52,24 +126,41 @@ export default function FinalizeChecksCard({
       <View style={styles.steps}>
         {list.map((s: any, i: any) => {
           const reason = notSelectedStepReason(s, selection);
+          const stepIndex = typeof s.step_index === 'number' ? s.step_index : s.index;
+          const openable =
+            s.state === 'failed' && !!projectId && !!runId && typeof stepIndex === 'number';
+          const isOpen = openable && openStep === stepIndex;
           return (
-            <View
-              key={`${s.name || 'step'}-${i}`}
-              style={[styles.stepRow, reason ? styles.stepDim : null]}
-            >
-              <StepIcon state={s.state} />
-              <View style={styles.stepText}>
-                <Text style={styles.stepName} numberOfLines={1}>
-                  {s.name || `Step ${i + 1}`}
-                </Text>
-                {reason ? (
-                  <Text style={styles.stepReason} testID="finalize-step-not-selected-reason">
-                    not selected · {reason}
+            <View key={`${s.name || 'step'}-${i}`}>
+              <View style={[styles.stepRow, reason ? styles.stepDim : null]}>
+                <StepIcon state={s.state} />
+                <View style={styles.stepText}>
+                  <Text style={styles.stepName} numberOfLines={1}>
+                    {s.name || `Step ${i + 1}`}
                   </Text>
+                  {reason ? (
+                    <Text style={styles.stepReason} testID="finalize-step-not-selected-reason">
+                      not selected · {reason}
+                    </Text>
+                  ) : null}
+                </View>
+                {typeof s.exitCode === 'number' && s.state === 'failed' ? (
+                  <Text style={styles.exit}>exit {s.exitCode}</Text>
+                ) : null}
+                {openable ? (
+                  <TouchableOpacity
+                    onPress={() => setOpenStep(isOpen ? null : stepIndex)}
+                    accessibilityRole="button"
+                    testID="finalize-step-details-toggle"
+                  >
+                    <Text style={styles.detailLink}>{isOpen ? 'Hide' : 'Details'}</Text>
+                  </TouchableOpacity>
                 ) : null}
               </View>
-              {typeof s.exitCode === 'number' && s.state === 'failed' ? (
-                <Text style={styles.exit}>exit {s.exitCode}</Text>
+              {isOpen ? (
+                <View style={styles.details}>
+                  <FailedStepDetails projectId={projectId!} runId={runId!} stepIndex={stepIndex} />
+                </View>
               ) : null}
             </View>
           );
@@ -135,6 +226,10 @@ const styles = StyleSheet.create({
     color: colors.gray300,
     fontFamily: MONO,
   },
+  details: { paddingHorizontal: 12, paddingBottom: 10 },
+  detailLink: { fontSize: 11, color: colors.sky400 },
+  detailError: { fontSize: 11, color: colors.amber400 },
+  rawLog: { fontSize: 10, color: colors.gray400, fontFamily: MONO, marginTop: 4 },
   exit: {
     fontSize: 11,
     color: colors.red400,

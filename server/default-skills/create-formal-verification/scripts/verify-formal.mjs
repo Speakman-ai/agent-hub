@@ -8,6 +8,7 @@
 //   node verify-formal.mjs --changed --base <ref>
 //   node verify-formal.mjs --all               with --changed: run every model anyway
 //   node verify-formal.mjs --json <file>       also write machine-readable results
+//   node verify-formal.mjs --report            also print the report line Finalize renders
 //   node verify-formal.mjs --root <dir>        repo root (default: git toplevel, else cwd)
 //
 // Layout per model: <Spec>.tla; <Spec>.cfg and <Spec>.<variant>.cfg must pass;
@@ -27,6 +28,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  REPORT_MARKER,
   SetupError,
   TLA2TOOLS_PIN,
   buildTlcArgs,
@@ -39,6 +41,7 @@ import {
   parseNameStatusZ,
   parseTlcOutput,
   resolveCpuBudget,
+  ruleDescriptions,
   runScheduled,
   selectModels,
 } from './formal-lib.mjs';
@@ -62,6 +65,7 @@ function parseArgs(argv) {
     all: false,
     base: null,
     json: null,
+    report: false,
     root: null,
   };
   const value = (i, flag) => {
@@ -74,6 +78,7 @@ function parseArgs(argv) {
     if (a === '--list') out.list = true;
     else if (a === '--changed') out.changed = true;
     else if (a === '--all') out.all = true;
+    else if (a === '--report') out.report = true;
     else if (a === '--model') out.models.push(value(i++, a));
     else if (a === '--base') out.base = value(i++, a);
     else if (a === '--json') out.json = value(i++, a);
@@ -341,6 +346,13 @@ export async function main(
       }
       for (const e of result.errors) log(e.replace(/^/gm, '  '));
     }
+    let specText = '';
+    try {
+      specText = readFileSync(join(run.dir, run.specFile), 'utf8');
+    } catch {
+      // A missing spec already failed the run; the record just has no descriptions.
+    }
+    const descriptions = ruleDescriptions(specText, [result.violated, run.expectedViolation]);
     records.push({
       model: run.model,
       config: run.configFile,
@@ -350,6 +362,7 @@ export async function main(
       ok: verdict.ok,
       message: verdict.message,
       seconds: Number(seconds.toFixed(1)),
+      ...(descriptions ? { descriptions } : {}),
       result: {
         kind: result.kind,
         ...(result.violated ? { violated: result.violated } : {}),
@@ -369,12 +382,15 @@ export async function main(
       ? `verify-formal: ${runs.length} run(s) across ${models.length} model(s) behaved as expected in ${elapsed}s on ${budget} CPU(s) (TLC v${TLA2TOOLS_PIN.version}).`
       : `verify-formal: ${failed} of ${total} check(s) failed (${elapsed}s on ${budget} CPU(s)).`,
   );
-  if (args.json) {
-    writeFileSync(
-      args.json,
-      `${JSON.stringify({ schema: RESULTS_SCHEMA, tlcVersion: TLA2TOOLS_PIN.version, ok: failed === 0, problems, runs: records }, null, 2)}\n`,
-    );
-  }
+  const results = {
+    schema: RESULTS_SCHEMA,
+    tlcVersion: TLA2TOOLS_PIN.version,
+    ok: failed === 0,
+    problems,
+    runs: records,
+  };
+  if (args.json) writeFileSync(args.json, `${JSON.stringify(results, null, 2)}\n`);
+  if (args.report) log(`${REPORT_MARKER}${JSON.stringify(results)}`);
   return failed === 0 ? 0 : 1;
 }
 

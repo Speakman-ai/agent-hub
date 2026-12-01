@@ -631,6 +631,7 @@ Spec == Init /\ [][Next]_vars
 ----------------------------------------------------------------------------
 \* Invariants. The conformance test checks the real code against these names.
 
+\* TypeOK: every variable holds a value of its declared type.
 TypeOK ==
     /\ head \in Heads
     /\ turnErr \in BOOLEAN
@@ -649,30 +650,39 @@ TypeOK ==
     /\ rapc \in {"idle", "pushed"}
     /\ zombies \subseteq RunIds /\ revived \subseteq RunIds /\ reapPush \in BOOLEAN
 
+\* NoMergeWithFailedOrPendingChecks: an automated merge never lands while
+\* checks on the head it merges are failed or still pending.
+\*
 \* Judged on the head the merge actually lands, at the moment it lands.
 NoMergeWithFailedOrPendingChecks == ~badMerge
 
-\* No automated merge lands while the session's last turn is errored.
+\* NoMergeAfterErroredTurn: no automated merge lands while the session's last
+\* turn is errored.
 NoMergeAfterErroredTurn == ~errMerge
 
+\* AtMostOneMergePerHead: a head is merged at most once.
 AtMostOneMergePerHead == \A h \in AllHeads : mergeCount[h] <= 1
 
-\* A card In Progress with nothing live or parked always says why its last
-\* run ended.
+\* ReapedRunNeverStrandsCard: a card In Progress with nothing live or parked
+\* always says why its last run ended.
 ReapedRunNeverStrandsCard == ~(col = "inprogress" /\ nRuns > 0 /\ ~LiveOrParked /\ silent)
 
-\* Automation never pushes a head whose review ended in an upheld dispute;
-\* only a person's re-run of that head may.
+\* NoAutoPushPastDispute: automation never pushes a head whose review ended
+\* in an upheld dispute; only a person's re-run of that head may.
 NoAutoPushPastDispute == ~disputePush
 
-\* Automation never pushes a run the stuck-run reaper ended. The reap already
-\* re-triggered the head; the reaped run's own orchestrator waking up later
-\* must not park it again for auto-push.
+\* NoAutoPushOfReapedRun: automation never pushes a run the stuck-run reaper
+\* ended.
+\*
+\* The reap already re-triggered the head; the reaped run's own orchestrator
+\* waking up later must not park it again for auto-push.
 NoAutoPushOfReapedRun == ~reapPush
 
-\* An automated merge an Auto Merge PR is owed is never dropped: a resolve
-\* push always leaves one to follow, and so does a Hub restart while one is
-\* queued or in flight or waiting on the PR head's checks. It still goes
+\* MergeIntentPreserved: an automated merge an Auto Merge PR is owed is
+\* never dropped.
+\*
+\* A resolve push always leaves one to follow, and so does a Hub restart while
+\* one is queued or in flight or waiting on the PR head's checks. It still goes
 \* through the same gates as any other.
 MergeIntentPreserved == ~dropped
 

@@ -373,6 +373,7 @@ export default function ChatScreen({
               onOpenSession={onOpenSession ?? handleOpenHandoffSession}
               hosted={activeProject?.gitHost === 'agenthub'}
               onOpenPrDetail={openNativePrDetail}
+              projectId={activeProject?.id ?? null}
             />
             {msg.role === 'assistant' && (
               <SessionTail

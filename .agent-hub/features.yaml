@@ -86,8 +86,13 @@ features:
       - The checks panel lists each phase and step with its status
       - The button reads "Finalized" when every check passes
       - The Changes pane shows "Verification evidence" above the diff, with each changed feature's proof and result
+      - Opening a failed formal-verify step's log shows "Rule broken" with the rule in words and the numbered counterexample steps, with "View raw log" to see the full output
     paths:
       - client/src/components/finalize/**
+      - mobile/src/components/FinalizeChecksCard.tsx
+      - mobile/src/components/FormalTraceView.tsx
+      - server/formal/finalize-trace.ts
+      - shared/utils/formalTrace.ts
       - client/src/components/SessionChangesPane.tsx
       - server/finalize/**
       - server/routes/finalize*.ts

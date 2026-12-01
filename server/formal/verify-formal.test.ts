@@ -517,6 +517,42 @@ describe('verifyFormal', () => {
     expect(out).toContain('  Step 4: stutters forever (no further action is taken)');
   });
 
+  it('--report prints one report line after the summary, with rule descriptions', async () => {
+    writeFileSync(
+      join(root, 'formal', 'counter', 'Counter.tla'),
+      '---- MODULE Counter ----\n\\* Small: the counter stays below 2.\nSmall == count < 2\n====\n',
+    );
+    javaPresent();
+    queueTlc([fixture('invariant-violation'), 12], [fixture('pass'), 0]);
+    const code = await verifyFormal({
+      repoRoot: root,
+      argv: ['--report'],
+      log,
+      ensureJar: fakeJar,
+      env: {},
+    });
+    expect(code).toBe(1);
+    const last = lines.at(-1)!;
+    expect(lines.at(-2)).toMatch(/^verify:formal: 2 of 2 check\(s\) failed/);
+    expect(last.startsWith('::formal-verify-report::')).toBe(true);
+    const report = JSON.parse(last.slice('::formal-verify-report::'.length));
+    expect(report).toMatchObject({ schema: 1, ok: false, problems: [] });
+    expect(report.runs.map((r: { config: string; ok: boolean }) => [r.config, r.ok])).toEqual([
+      ['Counter.cfg', false],
+      ['Counter.bad.expect-fail.cfg', false],
+    ]);
+    expect(report.runs[0].descriptions).toEqual({ Small: 'the counter stays below 2.' });
+    expect(report.runs[0].result.trace).toHaveLength(3);
+    expect(report.runs[1]).toMatchObject({ expectedViolation: 'Small', result: { kind: 'pass' } });
+  });
+
+  it('prints no report line without --report', async () => {
+    javaPresent();
+    queueTlc([fixture('invariant-violation'), 12], [fixture('pass'), 0]);
+    await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} });
+    expect(lines.some((l) => l.includes('::formal-verify-report::'))).toBe(false);
+  });
+
   it('exits 1 when an expect-fail config passes', async () => {
     javaPresent();
     queueTlc([fixture('pass'), 0], [fixture('pass'), 0]);

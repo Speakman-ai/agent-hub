@@ -25,7 +25,9 @@ import {
   BarChart3,
   Cloud,
 } from 'lucide-react';
+import { isFormalTraceView, type FormalTraceView as FormalTrace } from '@shared/utils/formalTrace';
 import { api } from '../utils/api';
+import FormalTraceView from './finalize/FormalTraceView';
 import { relativePrTime } from '../utils/prFormatting';
 import { resourceBadgeText, jobResourceKey } from '../utils/formatResources';
 import { describeFinalizeFailureReason } from '../utils/finalizeFailureReason';
@@ -401,14 +403,26 @@ export function formatCiStepLogLine(line: any) {
 
 function StepLog({ projectId, runId, step }: any) {
   const [lines, setLines] = useState<any>(null);
+  const [formalTrace, setFormalTrace] = useState<FormalTrace | null>(null);
+  const [showRaw, setShowRaw] = useState(false);
   useEffect(() => {
     api
       .getFinalizeStepOutput(projectId, runId, step.step_index)
-      .then((d: any) => setLines(Array.isArray(d?.lines) ? d.lines : []))
+      .then((d: any) => {
+        setLines(Array.isArray(d?.lines) ? d.lines : []);
+        setFormalTrace(isFormalTraceView(d?.formal_trace) ? d.formal_trace : null);
+      })
       .catch(() => setLines([]));
   }, [projectId, runId, step.step_index]);
   if (lines === null) {
     return <p className="text-[11px] text-gray-500 py-1 pl-6">Loading log…</p>;
+  }
+  if (formalTrace && !showRaw) {
+    return (
+      <div className="ml-6 py-1">
+        <FormalTraceView trace={formalTrace} onShowRawLog={() => setShowRaw(true)} />
+      </div>
+    );
   }
   if (lines.length === 0) {
     return <p className="text-[11px] text-gray-600 italic py-1 pl-6">No output captured.</p>;
