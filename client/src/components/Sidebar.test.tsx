@@ -279,10 +279,76 @@ describe('Sidebar — no Sheets/Drive pages', () => {
   });
 });
 
+describe('Sidebar — session action icon row', () => {
+  it('renders icon buttons whose accessible names match their tooltips', () => {
+    render(<Sidebar {...buildProps({ onCreateSessionFolder: vi.fn() })} />);
+    const expected: Array<[string, string]> = [
+      [`session-new-${AGENT_ID}`, 'New session'],
+      [`session-folder-new-${AGENT_ID}`, 'New folder'],
+      [`session-clear-pushed-${AGENT_ID}`, 'Clear pushed sessions'],
+      [`session-clear-all-${AGENT_ID}`, 'Clear all sessions'],
+    ];
+    for (const [testId, label] of expected) {
+      const btn = screen.getByTestId(testId);
+      expect(btn).toHaveAttribute('aria-label', label);
+      expect(btn.textContent).toBe('');
+    }
+  });
+
+  it('gives each button exactly one hover text colour, amber and red for the clear actions', () => {
+    render(<Sidebar {...buildProps({ onCreateSessionFolder: vi.fn() })} />);
+    const hoverColour = (testId: string) =>
+      screen
+        .getByTestId(testId)
+        .className.split(/\s+/)
+        .filter((c) => c.startsWith('hover:text-'));
+    expect(hoverColour(`session-new-${AGENT_ID}`)).toEqual(['hover:text-gray-300']);
+    expect(hoverColour(`session-folder-new-${AGENT_ID}`)).toEqual(['hover:text-gray-300']);
+    expect(hoverColour(`session-clear-pushed-${AGENT_ID}`)).toEqual(['hover:text-amber-400']);
+    expect(hoverColour(`session-clear-all-${AGENT_ID}`)).toEqual(['hover:text-red-400']);
+  });
+
+  it('New session calls onNewSession for the agent', () => {
+    const onNewSession = vi.fn();
+    render(<Sidebar {...buildProps({ onNewSession })} />);
+    fireEvent.click(screen.getByTestId(`session-new-${AGENT_ID}`));
+    expect(onNewSession).toHaveBeenCalledWith(AGENT_ID);
+  });
+
+  it('Clear all sessions still asks for confirmation before clearing', async () => {
+    const onClearAllSessions = vi.fn();
+    render(<Sidebar {...buildProps({ onClearAllSessions })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all sessions' }));
+    expect(onClearAllSessions).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete All' }));
+    await waitFor(() => expect(onClearAllSessions).toHaveBeenCalledWith(AGENT_ID));
+  });
+
+  it('keeps a fixed slot after New session and renders the optional action into it', () => {
+    const { unmount } = render(<Sidebar {...buildProps()} />);
+    const empty = screen.getByTestId(`session-action-slot-${AGENT_ID}`);
+    expect(empty).toBeEmptyDOMElement();
+    expect(empty.className).toMatch(/w-6/);
+    unmount();
+
+    const renderLocalSessionAction = vi.fn((agentId: string) => (
+      <button type="button" aria-label="New local session" data-agent={agentId} />
+    ));
+    render(<Sidebar {...buildProps({ renderLocalSessionAction })} />);
+    const slot = screen.getByTestId(`session-action-slot-${AGENT_ID}`);
+    expect(slot.className).toBe(empty.className);
+    expect(slot.previousElementSibling).toBe(screen.getByTestId(`session-new-${AGENT_ID}`));
+    expect(within(slot).getByRole('button', { name: 'New local session' })).toHaveAttribute(
+      'data-agent',
+      AGENT_ID,
+    );
+  });
+});
+
 describe('Sidebar — bulk clear affordance', () => {
-  it('renders a single "Clear pushed" button and no "Clear merged" button', () => {
+  it('renders a single "Clear pushed sessions" button and no "Clear merged" button', () => {
     render(<Sidebar {...buildProps()} />);
-    expect(screen.getByRole('button', { name: 'Clear pushed' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clear pushed sessions' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Clear merged' })).not.toBeInTheDocument();
   });
 
@@ -291,7 +357,7 @@ describe('Sidebar — bulk clear affordance', () => {
     const onClearPushedSessions = vi.fn();
     render(<Sidebar {...buildProps({ onClearMergedSessions, onClearPushedSessions })} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Clear pushed' } as any) as any);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear pushed sessions' } as any) as any);
     // Confirmation dialog uses pushed wording.
     expect(screen.getByText(/Delete all sessions with pushed changes\?/i)).toBeInTheDocument();
 
@@ -325,7 +391,7 @@ describe('Sidebar — bulk clear affordance', () => {
     );
 
     // Both expanded agents now offer a "Clear pushed" button.
-    const clearButtons = screen.getAllByRole('button', { name: 'Clear pushed' });
+    const clearButtons = screen.getAllByRole('button', { name: 'Clear pushed sessions' });
     expect(clearButtons.length).toBe(2);
 
     // Trigger the bulk-clear under agent A (first in DOM order).
@@ -457,8 +523,8 @@ describe('Sidebar — actionable session visibility', () => {
     expect(screen.getByText('PR ready session')).toBeInTheDocument();
     // Idle session is hidden.
     expect(screen.queryByText('Idle session')).not.toBeInTheDocument();
-    // "New Session" utility row is also hidden.
-    expect(screen.queryByText('+ New Session')).not.toBeInTheDocument();
+    // "New session" utility row is also hidden.
+    expect(screen.queryByRole('button', { name: 'New session' })).not.toBeInTheDocument();
   });
 
   it('hides the session panel entirely when the agent is collapsed and no sessions are actionable', () => {
@@ -993,7 +1059,7 @@ describe('Sidebar — reviewer agents are hidden from the agent list', () => {
     expect(screen.queryByText('Reviewer')).not.toBeInTheDocument();
   });
 
-  it('still shows "+ New Session" for a non-reviewer agent in the same project', () => {
+  it('still shows "New session" for a non-reviewer agent in the same project', () => {
     const props = buildProps({
       projects: [
         {
@@ -1007,7 +1073,7 @@ describe('Sidebar — reviewer agents are hidden from the agent list', () => {
       ],
     });
     render(<Sidebar {...props} />);
-    expect(screen.getByText('+ New Session')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New session' })).toBeInTheDocument();
   });
 });
 

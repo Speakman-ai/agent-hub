@@ -88,10 +88,7 @@ test.describe('Session management', () => {
     await page.getByText(project.name).click();
     await page.getByText(agent.name).first().click();
 
-    // Look for "New Session" or "+" button
-    const newSessionBtn = page
-      .locator('button[title="New session"], button[title="New chat"]')
-      .first();
+    const newSessionBtn = page.getByTestId(`session-new-${agent.id}`);
     await expect(newSessionBtn).toBeVisible({ timeout: 5000 });
     await newSessionBtn.click();
     // Should show empty chat state
