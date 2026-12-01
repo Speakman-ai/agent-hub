@@ -103,3 +103,66 @@ and either put `java` on `PATH` or set `JAVA_HOME`:
 
 Unit tests for the runner (`server/formal/*.test.ts`) replay recorded TLC output in
 `server/formal/fixtures/` and never start Java.
+
+## Suite time on 2 CPUs
+
+On 2 pinned CPUs (`taskset -c 0,1`, `FORMAL_TLC_WORKERS=2`, Temurin 21, 30 configs) the suite
+takes about 92s (90.5s to 92.9s over three runs). The runner before the scheduler took about
+105s in the same runs, alternated with these on the same host (load average 3 to 4 on 16 CPUs).
+
+| Phase                         | Before | Now   |
+| ----------------------------- | ------ | ----- |
+| 7 must-pass configs           | 76.4s  | 76.8s |
+| 23 expect-fail configs (wall) | 28.1s  | 14.8s |
+| Suite                         | 105.1s | 92.0s |
+
+Per config, median of the three runs each (all six runs per config, with load averages, are in
+comment `25ef8788` on card `6dcc23ac`):
+
+| Config                                                                            | Before | Now   |
+| --------------------------------------------------------------------------------- | ------ | ----- |
+| `_smoke/Counter.unbounded.expect-fail`                                            | 0.8s   | 0.9s  |
+| `_smoke/Counter`                                                                  | 0.8s   | 0.7s  |
+| `autonomous-dispatch/AutonomousDispatch.integration`                              | 6.5s   | 6.9s  |
+| `autonomous-dispatch/AutonomousDispatch.mixed`                                    | 15.3s  | 15.4s |
+| `autonomous-dispatch/AutonomousDispatch.no-phase-gate.expect-fail`                | 0.9s   | 1.0s  |
+| `autonomous-dispatch/AutonomousDispatch.no-reread.expect-fail`                    | 1.5s   | 1.2s  |
+| `autonomous-dispatch/AutonomousDispatch.phase-cap-above-epic.expect-fail`         | 0.9s   | 1.1s  |
+| `autonomous-dispatch/AutonomousDispatch.phase-cap`                                | 10.9s  | 10.5s |
+| `autonomous-dispatch/AutonomousDispatch.phases`                                   | 9.8s   | 10.1s |
+| `autonomous-dispatch/AutonomousDispatch.unassign-while-running.expect-fail`       | 1.0s   | 1.1s  |
+| `autonomous-dispatch/AutonomousDispatch.unguarded-rollback.expect-fail`           | 0.9s   | 1.0s  |
+| `autonomous-dispatch/AutonomousDispatch`                                          | 8.5s   | 8.3s  |
+| `finalize-automation/FinalizeAutomation.auto-push-merges-after-error.expect-fail` | 1.3s   | 1.2s  |
+| `finalize-automation/FinalizeAutomation.auto-start-past-dispute.expect-fail`      | 1.0s   | 1.1s  |
+| `finalize-automation/FinalizeAutomation.automation-arms-pr.expect-fail`           | 3.8s   | 5.0s  |
+| `finalize-automation/FinalizeAutomation.hook-guards-origin-session.expect-fail`   | 1.8s   | 1.9s  |
+| `finalize-automation/FinalizeAutomation.hook-ignores-turn-error.expect-fail`      | 1.2s   | 1.3s  |
+| `finalize-automation/FinalizeAutomation.no-checks-gate.expect-fail`               | 1.1s   | 1.3s  |
+| `finalize-automation/FinalizeAutomation.no-merge-mutex.expect-fail`               | 1.5s   | 1.3s  |
+| `finalize-automation/FinalizeAutomation.no-turn-error-gate.expect-fail`           | 1.2s   | 1.1s  |
+| `finalize-automation/FinalizeAutomation.reaped-run-revives.expect-fail`           | 1.1s   | 0.9s  |
+| `finalize-automation/FinalizeAutomation.resolve-drops-intent.expect-fail`         | 1.0s   | 0.9s  |
+| `finalize-automation/FinalizeAutomation.resolve`                                  | 7.7s   | 7.7s  |
+| `finalize-automation/FinalizeAutomation.restart-drops-merge.expect-fail`          | 0.9s   | 0.8s  |
+| `finalize-automation/FinalizeAutomation.restart-mid-merge.expect-fail`            | 1.6s   | 1.4s  |
+| `finalize-automation/FinalizeAutomation.restart-strands-checks.expect-fail`       | 1.0s   | 1.0s  |
+| `finalize-automation/FinalizeAutomation.session-check-to-land.expect-fail`        | 1.2s   | 1.1s  |
+| `finalize-automation/FinalizeAutomation.silent-boot-skip.expect-fail`             | 0.9s   | 1.0s  |
+| `finalize-automation/FinalizeAutomation.unpinned-merge.expect-fail`               | 1.2s   | 0.9s  |
+| `finalize-automation/FinalizeAutomation`                                          | 16.8s  | 17.2s |
+
+It misses 90s because of the must-pass configs, not overhead. They spend 76s exploring their
+state spaces on both TLC workers, 83% of the suite: `FinalizeAutomation.cfg` about 17s,
+`AutonomousDispatch.mixed.cfg` about 15s, then `phase-cap` 11s, `phases` 10s, the base
+dispatch config 8.5s, `resolve` 8s and `integration` 7s. That time only falls with faster CPUs
+or more of them, or with smaller bounds, and the bounds stay. The expect-fail phase already
+sits at its 2-slot floor (28s of single-worker runs in two lanes). JVM startup is about 0.7s
+per launch. `automation-arms-pr` is the one expect-fail config that got slower: it explores
+before it trips, so with one worker and C1 it takes 5s, against 3.6s with two workers and C2.
+
+The smallest safe next step is a class-data-sharing archive for the TLC jar
+(`-XX:+AutoCreateSharedArchive -XX:SharedArchiveFile=...`, cached next to the jar): measured
+on one expect-fail config it cuts a launch from 1.23s to 1.10s, roughly 2 to 3s across 30
+launches. Running `automation-arms-pr` with the must-pass JVM settings would save about 1s
+more. Neither touches an invariant, bound or config.
