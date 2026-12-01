@@ -29,6 +29,7 @@ import {
 } from '@shared/utils/skillAuthentication';
 import { colors } from '../theme/colors';
 import ReflectorEvidence from '../components/ReflectorEvidence';
+import LessonEvalEvidence from '../components/LessonEvalEvidence';
 import SkillEvalHistory from '../components/SkillEvalHistory';
 
 /**
@@ -109,7 +110,13 @@ function CategoryBadge({ category }: any) {
  * (server-enforced; the client gate is a UX hint — local/bundled installs
  * have no cached role and are treated as admin-equivalent, matching web).
  */
-export function PendingLessonsSection({ projectId, improvements, onReviewed, onOpenSession }: any) {
+export function PendingLessonsSection({
+  projectId,
+  improvements,
+  onReviewed,
+  onOpenSession,
+  onAddEvals,
+}: any) {
   const canReview = hasRole('Admin') || !getUserRole();
   const [busyId, setBusyId] = useState<any>(null);
   const [error, setError] = useState<any>(null);
@@ -253,6 +260,13 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
               ))}
             </View>
           ) : null}
+          <LessonEvalEvidence
+            projectId={projectId}
+            imp={imp}
+            canReview={canReview}
+            onAddEvals={onAddEvals}
+            onChanged={onReviewed}
+          />
           {canReview ? (
             <View style={styles.lessonActions}>
               <TouchableOpacity
@@ -1355,6 +1369,7 @@ export default function SkillsScreen() {
                 loadLessons();
               }}
               onOpenSession={openLessonSession}
+              onAddEvals={handleStartSkillBuilderMode ? startSkillBuilder : undefined}
             />
             <LearnedLessonsSection
               projectId={activeProjectId}

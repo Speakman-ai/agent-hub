@@ -34,7 +34,10 @@ import { MUSE_DEFAULT_MODEL, MUSE_MODELS, applyMuseSpawnEnv } from './muse-cli.j
 import { sanitizeSpawnPythonEnv } from './spawn-python-env.js';
 import { resolveDedupThreshold } from './skill-lessons.js';
 import { resolveMaxRetireShare } from './memory-entries.js';
-import { resolveSkillEvalHistoryLimit } from './skill-eval-history-schema.js';
+import {
+  resolveLessonEvalDailyCap,
+  resolveSkillEvalHistoryLimit,
+} from './skill-eval-history-schema.js';
 import { deriveLocalDockerPreviewSubdomainBase } from './preview/preview-routing-mode.js';
 
 export { refreshShellPath, getCachedShellPath };
@@ -726,6 +729,9 @@ const config: AppConfig = {
   ),
   skillEvalHistoryLimit: resolveSkillEvalHistoryLimit(
     process.env.AGENT_HUB_SKILL_EVAL_HISTORY_LIMIT ?? fileConfig.skillEvalHistoryLimit,
+  ),
+  lessonEvalDailyCap: resolveLessonEvalDailyCap(
+    process.env.AGENT_HUB_LESSON_EVAL_DAILY_CAP ?? fileConfig.lessonEvalDailyCap,
   ),
 
   // DB statement instrumentation (Phase 1 async-DB epic)

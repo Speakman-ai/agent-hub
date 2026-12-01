@@ -33,6 +33,7 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import ReflectorEvidence from './ReflectorEvidence';
+import LessonEvalEvidence from './LessonEvalEvidence';
 import SkillEvalHistory from './SkillEvalHistory';
 
 /**
@@ -334,7 +335,13 @@ export function SkillEditor({
  *     when promoting text into standing instructions.
  */
 
-export function PendingLessonsSection({ projectId, improvements, onReviewed, onOpenSession }: any) {
+export function PendingLessonsSection({
+  projectId,
+  improvements,
+  onReviewed,
+  onOpenSession,
+  onAddEvals,
+}: any) {
   const canReview = hasRole('Admin') || isLocalBundledDeployment();
   const [busyId, setBusyId] = useState<any>(null);
   const [error, setError] = useState<any>(null);
@@ -510,6 +517,13 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
                 ))}
               </div>
             ) : null}
+            <LessonEvalEvidence
+              projectId={projectId}
+              imp={imp}
+              canReview={canReview}
+              onAddEvals={onAddEvals}
+              onChanged={onReviewed}
+            />
             {canReview ? (
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <button
@@ -1641,6 +1655,11 @@ export default function SkillsPage({
                   loadLessons();
                 }}
                 onOpenSession={onOpenSession}
+                onAddEvals={
+                  onStartSkillBuilderMode && hasDevAgent
+                    ? () => onStartSkillBuilderMode(activeProjectId)
+                    : undefined
+                }
               />
               <LearnedLessonsSection
                 projectId={activeProjectId}

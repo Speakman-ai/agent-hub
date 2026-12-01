@@ -6,6 +6,7 @@
  */
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { EVAL_ASSERTION_TYPES } from '../skill-evals.js';
+import { LessonEvalEvidenceSchema } from './skills.openapi.js';
 
 const AssertionSchema = z
   .object({
@@ -398,5 +399,55 @@ registerPath({
     },
     400: errorResponse('Invalid skill id.'),
     404: errorResponse('Project or run not found.'),
+  },
+});
+
+const LessonEvalRunBodySchema = z
+  .object({
+    mergeIntoLessonId: z
+      .string()
+      .regex(/^lesson-[0-9a-f]{8}$/)
+      .nullable()
+      .optional()
+      .openapi({
+        description:
+          'Merge target picked on the pending item. The candidate skill text is built the way approving with this choice would build it.',
+      }),
+  })
+  .strict();
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/skills/{skillId}/improvements/{improvementId}/evals/run',
+  tags: ['Skills'],
+  summary: 'Run evals with and without a pending lesson',
+  description:
+    "Runs the skill's evals on the skill as it is and on the skill with the pending lesson applied (the way approving with the given merge target would apply it), with no tools, and stores the comparison on the pending item as `evidence.evals`. Starts in the background and broadcasts `skill_improvement_update` when it ends (action `evidence`, or `evidence_failed` with `error` when the evidence could not be stored; the pending list then shows `evalStatus.lastRunError`); a call while a run for the same item is in flight is a no-op. Never changes the item's status. Counts against a per-project daily cap (`lessonEvalDailyCap`, default 10).",
+  request: {
+    params: params.extend({
+      improvementId: z.string().openapi({ description: 'Pending improvement id (UUID).' }),
+    }),
+    body: { content: jsonContent(LessonEvalRunBodySchema) },
+  },
+  responses: {
+    200: {
+      description: 'The run could not start (for example no AI account); stored as evidence.',
+      content: jsonContent(
+        z.object({ status: z.literal('failed'), evidence: LessonEvalEvidenceSchema }),
+      ),
+    },
+    202: {
+      description: 'Running. `alreadyRunning` is true when this call was a no-op.',
+      content: jsonContent(z.object({ status: z.literal('running'), alreadyRunning: z.boolean() })),
+    },
+    400: errorResponse('Invalid skill id or body.'),
+    401: errorResponse('Authentication required.'),
+    403: errorResponse('Requires the Admin role or higher, same as approve.'),
+    404: errorResponse('Project, skill or pending item not found.'),
+    409: errorResponse(
+      'Default skill, item already reviewed, merge target not an active lesson, or the skill has no evals (`code: no_evals`).',
+    ),
+    429: errorResponse("The project's daily lesson eval cap is used up (`code: daily_cap`)."),
+    500: errorResponse('Runtime error.'),
   },
 });
