@@ -512,7 +512,10 @@ function normalizeClaudeFrame(
         }
       }
       const contextTokens = contextTokensFromClaudeUsage(msg?.usage);
-      if (contextTokens != null) out.push({ type: 'context_usage', contextTokens });
+      if (contextTokens != null) {
+        const stepId = typeof msg?.id === 'string' && msg.id ? msg.id : undefined;
+        out.push({ type: 'context_usage', contextTokens, ...(stepId ? { stepId } : {}) });
+      }
       return out;
     }
 

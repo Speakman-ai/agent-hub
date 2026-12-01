@@ -17,6 +17,16 @@ vi.mock('../utils/api', () => ({
     setQaEnvironmentDefault: (...a: unknown[]) => setQaEnvironmentDefault(...a),
     getQaSettings: (...a: unknown[]) => getQaSettings(...a),
     updateQaSettings: (...a: unknown[]) => updateQaSettings(...a),
+    getQaReleaseSweepSettings: () =>
+      Promise.resolve({
+        settings: {
+          autoFix: false,
+          featureCap: 20,
+          tokenBudget: 3_000_000,
+          targets: [],
+          environments: [],
+        },
+      }),
   },
 }));
 

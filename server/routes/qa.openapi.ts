@@ -104,6 +104,10 @@ export const QaPlanComponent = registerComponent(
       authoringSessionId: z.string().nullable().openapi({
         description: 'QA session where the cases were drafted. Null until one is opened.',
       }),
+      kind: z.enum(['manual', 'release_sweep']).openapi({
+        description:
+          '`release_sweep` plans are generated and approved by the server after a deploy; they are hidden from the plan list and refuse edits, approval, sign-off, and reruns (409 `release_sweep_plan`).',
+      }),
       createdAt: z.string(),
       updatedAt: z.string(),
     })
@@ -132,6 +136,9 @@ export const QaCaseComponent = registerComponent(
     steps: z.string(),
     expected: z.string(),
     version: z.number().int(),
+    featureId: z.string().nullable().openapi({
+      description: 'Feature-map entry a release-sweep case checks; null on cases people wrote.',
+    }),
     createdAt: z.string(),
     updatedAt: z.string(),
     latestVerdict: LatestVerdict.optional().openapi({

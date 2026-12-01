@@ -226,6 +226,8 @@ export function buildQaRunSeed(args: {
   routing: Exclude<QaTargetResolution, { tool: 'unreachable' }>;
   /** The project's QA environments (server notes + test accounts). */
   environments?: readonly QaEnvironmentView[];
+  /** Extra run-specific instructions, placed before "What to do". */
+  note?: string;
 }): string {
   const { project, plan, run, cases, routing } = args;
   const envBlock = buildQaEnvironmentsBlock(args.environments ?? [], plan.target_url);
@@ -252,6 +254,7 @@ export function buildQaRunSeed(args: {
     cases.map((c, i) => caseBlock(c, i + 1)).join('\n\n'),
     '',
     ...(envBlock ? [envBlock, ''] : []),
+    ...(args.note?.trim() ? [args.note.trim(), ''] : []),
     '### What to do',
     '',
     '1. The run is already **running**; do not call `qa.sh run begin`.',

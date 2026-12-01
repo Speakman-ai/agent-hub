@@ -8,6 +8,7 @@ import {
   estimateTokens,
   getContextUsageSnapshot,
   recordContextTurn,
+  onSessionStepTokens,
   recordReportedContext,
   recordReportedContextWindow,
   contextWindowFromClaudeModelUsage,
@@ -125,7 +126,10 @@ describe('contextTokensFromClaudeUsage', () => {
     const parser = createStreamParser('claude-code');
     const usage = { input_tokens: 5, cache_read_input_tokens: 995, output_tokens: 0 };
     const lines = [
-      { type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }], usage } },
+      {
+        type: 'assistant',
+        message: { id: 'msg_1', content: [{ type: 'text', text: 'hi' }], usage },
+      },
       {
         type: 'assistant',
         parent_tool_use_id: 'toolu_1',
@@ -135,7 +139,7 @@ describe('contextTokensFromClaudeUsage', () => {
     const events = parser.feed(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
     const usageEvents = events.filter((e) => e.type === 'context_usage');
     expect(usageEvents).toEqual([
-      { type: 'context_usage', contextTokens: 1000 },
+      { type: 'context_usage', contextTokens: 1000, stepId: 'msg_1' },
       { type: 'context_usage', contextTokens: 7, parentToolUseId: 'toolu_1' },
     ]);
   });
@@ -180,6 +184,53 @@ describe('snapshot + report', () => {
     expect(report.categories.find((c) => c.key === 'conversation')?.tokens).toBe(40_000);
     expect(report.categories.find((c) => c.key === 'rules')?.tokens).toBeGreaterThan(900);
     expect(report.percent).toBeCloseTo(((hub + 55_000) / 200_000) * 100, 0);
+  });
+
+  it('counts every report without a step id, including equal-sized ones, across turns', () => {
+    const turn = (fresh: boolean) =>
+      recordContextTurn(db, 's-steps', {
+        engine: 'claude-code',
+        model: 'opus',
+        systemPrompt,
+        userTurn: 'hi',
+        freshEngineSession: fresh,
+      });
+    expect(turn(true).stepTokensTotal).toBe(0);
+    // Two distinct requests of the same size, with no id to tell them apart.
+    recordReportedContext(db, 's-steps', 10_000);
+    recordReportedContext(db, 's-steps', 10_000);
+    recordReportedContext(db, 's-steps', 12_000);
+    expect(getContextUsageSnapshot(db, 's-steps')!.stepTokensTotal).toBe(32_000);
+    expect(turn(false).stepTokensTotal).toBe(32_000);
+    recordReportedContext(db, 's-steps', 12_000);
+    expect(getContextUsageSnapshot(db, 's-steps')!.stepTokensTotal).toBe(44_000);
+  });
+
+  it('counts distinct requests with the same size by step id, and a repeated id once', () => {
+    recordContextTurn(db, 's-ids', {
+      engine: 'claude-code',
+      model: 'opus',
+      systemPrompt,
+      userTurn: 'hi',
+      freshEngineSession: true,
+    });
+    const seen: number[] = [];
+    const stop = onSessionStepTokens((sid, total) => sid === 's-ids' && seen.push(total));
+    const now = new Date();
+    recordReportedContext(db, 's-ids', 10_000, now, 'msg_a');
+    recordReportedContext(db, 's-ids', 10_000, now, 'msg_a');
+    recordReportedContext(db, 's-ids', 10_000, now, 'msg_b');
+    recordContextTurn(db, 's-ids', {
+      engine: 'claude-code',
+      model: 'opus',
+      systemPrompt,
+      userTurn: 'resume',
+      freshEngineSession: false,
+    });
+    recordReportedContext(db, 's-ids', 10_000, now, 'msg_c');
+    stop();
+    expect(getContextUsageSnapshot(db, 's-ids')!.stepTokensTotal).toBe(30_000);
+    expect(seen).toEqual([10_000, 20_000, 30_000]);
   });
 
   it('keeps the engine share across resumed turns and resets it on a fresh session', () => {

@@ -14,6 +14,7 @@ import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import NewQaPlanModal from '../components/NewQaPlanModal';
 import QaEnvironmentsSettings from '../components/QaEnvironmentsSettings';
 import QaPlanDetailView, { QaLinkChips, type QaLinkHandlers } from '../components/QaPlanDetailView';
+import QaReleaseSweepPanel from '../components/QaReleaseSweepPanel';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import {
@@ -311,6 +312,13 @@ export default function QaScreen({ route, navigation }: any) {
           projectId={projectId}
           onClose={() => setCreating(false)}
           onCreated={handlePlanCreated}
+        />
+      ) : null}
+      {projectId ? (
+        <QaReleaseSweepPanel
+          projectId={projectId}
+          onOpenPlan={setSelectedPlanId}
+          onOpenCard={links.onOpenCard}
         />
       ) : null}
       {viewMode === 'list' ? (

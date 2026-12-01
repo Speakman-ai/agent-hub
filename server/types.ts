@@ -2112,6 +2112,8 @@ export interface QaPlanRow {
   created_by: string | null;
   /** QA session where the cases were drafted. Null until one is opened. */
   authoring_session_id: string | null;
+  /** `release_sweep` plans are generated and approved by the server after a deploy. */
+  kind: 'manual' | 'release_sweep';
   created_at: string;
   updated_at: string;
 }
@@ -2124,6 +2126,8 @@ export interface QaCaseRow {
   steps: string;
   expected: string;
   version: number;
+  /** Feature-map entry a release-sweep case checks; null on cases people wrote. */
+  feature_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -4706,6 +4710,8 @@ export interface ContextUsageEvent extends BaseStreamEvent {
   type: 'context_usage';
   /** Set on per-step frames. */
   contextTokens?: number;
+  /** Model request id of a per-step frame (Claude message id), when known. */
+  stepId?: string;
   /** Set on the turn's terminal result, from `modelUsage[*].contextWindow`. */
   contextWindow?: number;
 }

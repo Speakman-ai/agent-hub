@@ -15963,6 +15963,199 @@ components:
       required:
         - projectId
         - autoQaDelayMinutes
+    QaReleaseSweepSettings:
+      type: object
+      properties:
+        autoFix:
+          type: boolean
+        featureCap:
+          type: integer
+        tokenBudget:
+          type: integer
+        targets:
+          type: array
+          items:
+            type: object
+            properties:
+              environment:
+                type: string
+                minLength: 1
+                maxLength: 100
+                description: Deploy environment name, as in .agent-hub/deploy.yaml.
+              enabled:
+                type: boolean
+                description: Start a sweep after every successful deploy to this environment.
+              targetUrl:
+                type: string
+                maxLength: 2000
+                description: http(s) URL of the deployed app the sweep walks. Required to enable.
+            required:
+              - environment
+              - enabled
+              - targetUrl
+        environments:
+          type: array
+          items:
+            type: string
+          description: Deploy environments the project knows, for the settings picker.
+      required:
+        - autoFix
+        - featureCap
+        - tokenBudget
+        - targets
+        - environments
+      description: A project's release sweep settings.
+    QaReleaseSweep:
+      type: object
+      properties:
+        id:
+          type: string
+        projectId:
+          type: string
+        environment:
+          type: string
+        deploymentId:
+          type: string
+        deploymentRef:
+          type: string
+          nullable: true
+        targetUrl:
+          type: string
+        status:
+          type: string
+          enum:
+            - running
+            - finished
+            - cancelled
+            - failed
+        planId:
+          type: string
+          nullable: true
+        runId:
+          type: string
+          nullable: true
+        sessionId:
+          type: string
+          nullable: true
+          description: The run session; screenshot ids are this session's artifacts.
+        featureTotal:
+          type: integer
+        featureCap:
+          type: integer
+        tokenBudget:
+          type: integer
+        tokensUsed:
+          type: integer
+        budgetExhausted:
+          type: boolean
+        error:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+        finishedAt:
+          type: string
+          nullable: true
+        counts:
+          type: object
+          properties:
+            checked:
+              type: integer
+            passed:
+              type: integer
+            failed:
+              type: integer
+            skipped:
+              type: integer
+          required:
+            - checked
+            - passed
+            - failed
+            - skipped
+        features:
+          type: array
+          items:
+            type: object
+            properties:
+              featureId:
+                type: string
+              name:
+                type: string
+              caseId:
+                type: string
+              verdict:
+                type: string
+                nullable: true
+                enum:
+                  - pass
+                  - fail
+                  - needs_change
+                  - blocked
+                  - null
+              actual:
+                type: string
+              screenshotArtifactIds:
+                type: array
+                items:
+                  type: string
+              findingCardId:
+                type: string
+                nullable: true
+            required:
+              - featureId
+              - name
+              - caseId
+              - verdict
+              - actual
+              - screenshotArtifactIds
+              - findingCardId
+        skipped:
+          type: array
+          items:
+            type: object
+            properties:
+              featureId:
+                type: string
+              name:
+                type: string
+              reason:
+                type: string
+                enum:
+                  - feature_cap
+                  - no_proof
+                  - blocked
+                  - token_budget
+                  - cancelled
+                  - not_reached
+              detail:
+                type: string
+            required:
+              - featureId
+              - name
+              - reason
+      required:
+        - id
+        - projectId
+        - environment
+        - deploymentId
+        - deploymentRef
+        - targetUrl
+        - status
+        - planId
+        - runId
+        - sessionId
+        - featureTotal
+        - featureCap
+        - tokenBudget
+        - tokensUsed
+        - budgetExhausted
+        - error
+        - createdAt
+        - finishedAt
+        - counts
+        - features
+        - skipped
+      description: "One release sweep: the QA agent walking the feature map after a deploy, with per-feature verdicts and every feature it skipped."
     QaSessionRequest:
       type: object
       properties:
@@ -16133,6 +16326,12 @@ components:
           type: string
           nullable: true
           description: QA session where the cases were drafted. Null until one is opened.
+        kind:
+          type: string
+          enum:
+            - manual
+            - release_sweep
+          description: "`release_sweep` plans are generated and approved by the server after a deploy; they are hidden from the plan list and refuse edits, approval, sign-off, and reruns (409 `release_sweep_plan`)."
         createdAt:
           type: string
         updatedAt:
@@ -16161,6 +16360,7 @@ components:
         - maxIterations
         - createdBy
         - authoringSessionId
+        - kind
         - createdAt
         - updatedAt
       description: A QA validation plan for one target.
@@ -16181,6 +16381,10 @@ components:
           type: string
         version:
           type: integer
+        featureId:
+          type: string
+          nullable: true
+          description: Feature-map entry a release-sweep case checks; null on cases people wrote.
         createdAt:
           type: string
         updatedAt:
@@ -16220,6 +16424,7 @@ components:
         - steps
         - expected
         - version
+        - featureId
         - createdAt
         - updatedAt
     QaRun:
@@ -62863,9 +63068,317 @@ paths:
                         - message
                 required:
                   - error
-  /api/sessions/{sessionId}/qa-request:
+  /api/projects/{projectId}/qa/release-sweeps:
     get:
       tags: &a9
+        - QA
+      summary: List the project's recent release sweeps, newest first
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+          required: false
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Recent sweeps.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sweeps:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/QaReleaseSweep"
+                required:
+                  - sweeps
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    post:
+      tags: *a9
+      summary: Start a release sweep of an environment now
+      description: Walks the feature map against the environment's target URL, labelled with its latest successful deploy. The environment must be opted in.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                environment:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+              required:
+                - environment
+      responses:
+        "201":
+          description: The sweep (failed with an error when it could not run).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sweep:
+                    $ref: "#/components/schemas/QaReleaseSweep"
+                required:
+                  - sweep
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Requires the Admin role.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The environment is not opted in, has no target URL, or a sweep of it is already running.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/release-sweeps/settings:
+    get:
+      tags: *a9
+      summary: Get the project's release sweep settings
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  settings:
+                    $ref: "#/components/schemas/QaReleaseSweepSettings"
+                required:
+                  - settings
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    put:
+      tags: *a9
+      summary: Update the project's release sweep settings
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                autoFix:
+                  type: boolean
+                  description: Assign sweep finding cards to the dev agent so a fix session starts. Off by default. Fixes ship through Finalize; the sweep never merges.
+                featureCap:
+                  type: integer
+                  minimum: 1
+                  maximum: 200
+                  description: Most features one sweep checks; the rest are reported as skipped.
+                tokenBudget:
+                  type: integer
+                  minimum: 50000
+                  maximum: 100000000
+                  description: Tokens one sweep may spend before the server stops it.
+                targets:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      environment:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                        description: Deploy environment name, as in .agent-hub/deploy.yaml.
+                      enabled:
+                        type: boolean
+                        description: Start a sweep after every successful deploy to this environment.
+                      targetUrl:
+                        type: string
+                        maxLength: 2000
+                        description: http(s) URL of the deployed app the sweep walks. Required to enable.
+                    required:
+                      - environment
+                      - enabled
+                      - targetUrl
+                  maxItems: 50
+                  description: Per-environment opt-in and target URL. Upserts by environment.
+      responses:
+        "200":
+          description: Updated settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  settings:
+                    $ref: "#/components/schemas/QaReleaseSweepSettings"
+                required:
+                  - settings
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Requires the Admin role.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/release-sweeps/{sweepId}:
+    get:
+      tags: *a9
+      summary: Get one release sweep
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: sweepId
+          in: path
+      responses:
+        "200":
+          description: The sweep.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sweep:
+                    $ref: "#/components/schemas/QaReleaseSweep"
+                required:
+                  - sweep
+        "404":
+          description: Project or sweep not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/sessions/{sessionId}/qa-request:
+    get:
+      tags: &a10
         - QA
       summary: Read the session's "Run QA Tests" state
       parameters:
@@ -62927,7 +63440,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a9
+      tags: *a10
       summary: Tick or untick "Run QA Tests" before the session merges
       parameters:
         - schema:
@@ -63026,7 +63539,7 @@ paths:
                   - error
   /api/sessions/{sessionId}/qa-request/run:
     post:
-      tags: *a9
+      tags: *a10
       summary: Run QA tests for the session now
       description: Creates a plan from the session's context, lets the QA agent draft its cases, approves it, and runs it on the default QA environment once the project's delay after the merge has passed. Auto-rerun and auto-fix stay off.
       parameters:
@@ -63102,7 +63615,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/plans:
     get:
-      tags: &a10
+      tags: &a11
         - QA
       summary: List the project's QA plans
       parameters:
@@ -63161,7 +63674,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     post:
-      tags: *a10
+      tags: *a11
       summary: Create a draft QA plan
       parameters:
         - schema:
@@ -63245,7 +63758,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}:
     get:
-      tags: *a10
+      tags: *a11
       summary: Get a QA plan with cases, latest verdicts, and runs
       parameters:
         - schema:
@@ -63352,7 +63865,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     patch:
-      tags: *a10
+      tags: *a11
       summary: Update a QA plan
       parameters:
         - schema:
@@ -63444,7 +63957,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a10
+      tags: *a11
       summary: Delete a QA plan and its history
       description: A queued or running run is cancelled and its session stopped first.
       parameters:
@@ -63478,7 +63991,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases:
     post:
-      tags: *a10
+      tags: *a11
       summary: Append a case (revokes approval)
       parameters:
         - schema:
@@ -63541,7 +64054,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/{caseId}:
     patch:
-      tags: *a10
+      tags: *a11
       summary: Edit a case (bumps its version, revokes approval)
       parameters:
         - schema:
@@ -63616,7 +64129,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a10
+      tags: *a11
       summary: Remove a case (revokes approval)
       parameters:
         - schema:
@@ -63663,7 +64176,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/reorder:
     post:
-      tags: *a10
+      tags: *a11
       summary: Reorder the case list (keeps approval)
       parameters:
         - schema:
@@ -63723,7 +64236,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/approve:
     post:
-      tags: *a10
+      tags: *a11
       summary: Approve the case list
       parameters:
         - schema:
@@ -63762,7 +64275,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/authoring-session:
     post:
-      tags: *a10
+      tags: *a11
       summary: Open the plan's authoring session with the project's QA agent
       description: "The first call creates a QA-mode session seeded with the plan id, target URL, goal, and the linked epic / card descriptions, and records it on the plan. Later calls return that session while it is live (200, `created: false`)."
       parameters:
@@ -63831,7 +64344,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/revoke-approval:
     post:
-      tags: *a10
+      tags: *a11
       summary: Return the plan to draft
       parameters:
         - schema:
@@ -63870,7 +64383,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/sign-off:
     post:
-      tags: *a10
+      tags: *a11
       summary: "Human sign-off: moves an all-pass plan to done"
       parameters:
         - schema:
@@ -63909,7 +64422,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs:
     post:
-      tags: *a10
+      tags: *a11
       summary: Start a run in a new QA agent session
       description: Queues the run, opens a QA session seeded with the in-scope cases, target URL, and the tool to drive it with (`preview` for loopback, private, or session-preview targets, `browser` otherwise), and marks it running. 409 when unapproved, a run is active, the project has no QA agent (`no_qa_agent`), a preview-routed target is not served by a session preview in this project (`target_unreachable`), or a failed_only run has nothing to rerun (`nothing_to_rerun`). If the session cannot start, the run is cancelled and the route answers 502.
       parameters:
@@ -63988,7 +64501,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
     get:
-      tags: *a10
+      tags: *a11
       summary: Get a run with its results
       parameters:
         - schema:
@@ -64031,7 +64544,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/begin:
     post:
-      tags: *a10
+      tags: *a11
       summary: Mark a queued run as running (no-op when already running)
       parameters:
         - schema:
@@ -64075,7 +64588,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
     post:
-      tags: *a10
+      tags: *a11
       summary: Finish a running run; passed/failed is derived from the verdicts
       parameters:
         - schema:
@@ -64119,7 +64632,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/cancel:
     post:
-      tags: *a10
+      tags: *a11
       summary: Cancel a queued or running run and stop its session
       parameters:
         - schema:
@@ -64163,7 +64676,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
     post:
-      tags: *a10
+      tags: *a11
       summary: Record or replace the verdict for one case in a running run
       description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session.
       parameters:
@@ -64248,7 +64761,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/override:
     post:
-      tags: *a10
+      tags: *a11
       summary: Override the verdict of one result in a finished run
       description: For a person who judges the agent's verdict wrong. The agent's verdict is kept in `override.originalVerdict`; overriding back to it clears the override. The run's passed/failed status is re-derived, so overriding a run's only failure to `pass` makes the run passed. Overriding to `fail` or `needs_change` files a finding card; overriding to `pass` comments on an existing finding card. 409 `run_not_finished` for a queued, running, or cancelled run; 409 `plan_done` on a signed-off plan.
       parameters:
@@ -64322,7 +64835,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/troubleshoot:
     post:
-      tags: *a10
+      tags: *a11
       summary: Open a dev-agent session to troubleshoot one failed or blocked result
       description: Creates a session on the project's main dev agent seeded with the case steps, expected and actual results, QA notes, screenshot artifact ids, the run session to read, and any finding card. Only `fail`, `needs_change`, and `blocked` results qualify. Every call opens a new session.
       parameters:

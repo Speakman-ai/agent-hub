@@ -6,6 +6,7 @@ import { LinkChips, type LinkProps } from './QaLinkChips';
 import NewQaPlanDialog from './NewQaPlanDialog';
 import QaEnvironmentsSettings from './QaEnvironmentsSettings';
 import QaPlanDetail from './QaPlanDetail';
+import QaReleaseSweepPanel from './QaReleaseSweepPanel';
 
 export { QA_STATUSES };
 
@@ -328,6 +329,12 @@ export default function QaPage({
           {error}
         </div>
       )}
+
+      <QaReleaseSweepPanel
+        projectId={projectId}
+        onOpenPlan={setSelectedPlanId}
+        onOpenCard={onOpenCard}
+      />
 
       {viewMode === 'list' ? (
         <>

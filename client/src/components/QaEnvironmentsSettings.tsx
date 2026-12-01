@@ -13,6 +13,7 @@ import {
   type QaAccountDraft,
   type QaEnvironmentDraft,
 } from '@shared/utils/qaEnvironments';
+import QaReleaseSweepSettings from './QaReleaseSweepSettings';
 
 const inputClass =
   'w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1.5 text-sm text-gray-100 focus:border-blue-500 focus:outline-none';
@@ -393,6 +394,7 @@ export default function QaEnvironmentsSettings({
         never shown to the QA agent: it types them through a placeholder.
       </p>
       <AutomatedQaSettings projectId={projectId} />
+      <QaReleaseSweepSettings projectId={projectId} />
       {error && (
         <div className="rounded-md border border-red-900 bg-red-950/40 px-3 py-2 text-sm text-red-300">
           {error}

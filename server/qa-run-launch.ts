@@ -56,7 +56,19 @@ export function isQaRunLaunchInFlight(runId: string): boolean {
 export async function launchQaRun(
   deps: QaRunLaunchDeps,
   plan: QaPlanRow,
-  opts: { scope?: QaRunScope; startedBy: string | null; ownerUserId: string | null },
+  opts: {
+    scope?: QaRunScope;
+    startedBy: string | null;
+    ownerUserId: string | null;
+    /** Extra instructions for the seed (see `buildQaRunSeed`). */
+    seedNote?: string;
+    /**
+     * Called synchronously once the run row exists, before its agent is
+     * dispatched, so a caller can link the run before any result, turn end,
+     * or finish for it can arrive.
+     */
+    onRunCreated?: (run: QaRunRow) => void;
+  },
 ): Promise<QaRunLaunchResult> {
   const project = deps.findProject(plan.project_id);
   if (!project) {
@@ -109,6 +121,7 @@ export async function launchQaRun(
   // sees this run without also seeing it in flight.
   inFlightLaunches.add(run.id);
   try {
+    opts.onRunCreated?.(run);
     const inScope = new Set(qaRunCaseIds(run));
     const seed = buildQaRunSeed({
       project,
@@ -117,6 +130,7 @@ export async function launchQaRun(
       cases: s.listQaCasesByPlan.all(plan.id).filter((c) => inScope.has(c.id)),
       routing,
       environments: listQaEnvironments(project.id),
+      note: opts.seedNote,
     });
     const sessionId = randomUUID();
     try {

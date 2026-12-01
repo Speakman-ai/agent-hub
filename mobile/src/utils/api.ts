@@ -21,6 +21,11 @@ import type {
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
+import type {
+  QaReleaseSweepSettingsInput,
+  QaReleaseSweepSettingsWire,
+  QaReleaseSweepWire,
+} from '@shared/utils/qaReleaseSweep';
 import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
 import type { RoutineDraftWire } from '@shared/utils/routineFromRecording';
 import { getApiBaseUrl, getAuthHeaders } from './config';
@@ -1005,6 +1010,28 @@ export const api = {
     input: { autoQaDelayMinutes: number },
   ): Promise<{ settings: QaProjectSettingsWire }> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/settings`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  listQaReleaseSweeps: (projectId: string, limit = 5): Promise<{ sweeps: QaReleaseSweepWire[] }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/release-sweeps?limit=${limit}`),
+  startQaReleaseSweep: (
+    projectId: string,
+    environment: string,
+  ): Promise<{ sweep: QaReleaseSweepWire }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/release-sweeps`, {
+      method: 'POST',
+      body: JSON.stringify({ environment }),
+    }),
+  getQaReleaseSweepSettings: (
+    projectId: string,
+  ): Promise<{ settings: QaReleaseSweepSettingsWire }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/release-sweeps/settings`),
+  updateQaReleaseSweepSettings: (
+    projectId: string,
+    input: QaReleaseSweepSettingsInput,
+  ): Promise<{ settings: QaReleaseSweepSettingsWire }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/release-sweeps/settings`, {
       method: 'PUT',
       body: JSON.stringify(input),
     }),

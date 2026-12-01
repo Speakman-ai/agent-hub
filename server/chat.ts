@@ -5552,7 +5552,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           if (!incoming.parentToolUseId) {
             try {
               if (incoming.contextTokens != null) {
-                recordReportedContext(getDb(), sessionId, incoming.contextTokens);
+                recordReportedContext(
+                  getDb(),
+                  sessionId,
+                  incoming.contextTokens,
+                  new Date(),
+                  incoming.stepId,
+                );
               }
               if (incoming.contextWindow != null) {
                 recordReportedContextWindow(getDb(), sessionId, incoming.contextWindow);
