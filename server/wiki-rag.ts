@@ -1,6 +1,11 @@
 import { searchWiki, type SearchResultRow } from './wiki-embeddings.js';
 import { MAX_AGENTHUB_CONTROL_BLOCK_JSON_BYTES } from './agenthub-control-limits.js';
 import { stripFencedCodeBlockBodies } from './action-block-parsing.js';
+import {
+  linkedRemoteForProjectId,
+  RemoteBoardError,
+  searchRemoteWiki,
+} from './remote-wiki-context.js';
 
 const MAX_QUERY_CHARS = 600;
 const MAX_RESULTS = 6;
@@ -190,6 +195,9 @@ export async function retrieveWikiRows(
   query: string,
 ): Promise<SearchResultRow[]> {
   if (!projectId || !query) return [];
+  // A local project linked to a remote Hub reads the team's wiki there.
+  const remote = linkedRemoteForProjectId(projectId);
+  if (remote) return searchRemoteWiki(remote, query, MAX_RESULTS);
   return searchWiki(projectId, query, { mode: 'hybrid', limit: MAX_RESULTS });
 }
 
@@ -350,7 +358,11 @@ export async function runWikiHybridRagForUserTurn(
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return {
-      promptSuffix: '',
+      // One line instead of the block, so the agent knows the wiki was not checked.
+      promptSuffix:
+        err instanceof RemoteBoardError
+          ? `\n\n## Retrieved Wiki Context\nWiki search skipped: ${message}.`
+          : '',
       shouldIncrementWikiHybridRagUsage: false,
       logWarning: message,
       indicator: null,
@@ -409,7 +421,10 @@ export async function runWikiHybridRagForAssistantRequest(
       promptSuffix: '',
       shouldIncrementWikiHybridRagUsage: false,
       logWarning: message,
-      errorSuffix: '## Wiki Load Error\nFailed to retrieve wiki context for this request.',
+      errorSuffix:
+        err instanceof RemoteBoardError
+          ? `## Wiki Load Error\n${message}`
+          : '## Wiki Load Error\nFailed to retrieve wiki context for this request.',
     };
   }
 }

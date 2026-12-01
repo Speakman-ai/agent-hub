@@ -12105,6 +12105,18 @@ components:
         - status
         - statusMessage
       description: A remote Hub this desktop install can call as the user. Never includes the key.
+    RemoteProxyErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          description: "Machine-readable reason: `not_found` (not a local desktop server), `not_linked`, `not_proxied`, `signed_out`, `remote_unreachable`, `unavailable`."
+      required:
+        - error
+        - code
+      description: Error envelope.
     LogIngestBatch:
       type: object
       properties:
@@ -27242,6 +27254,10 @@ paths:
                 prBaseBranch:
                   type: string
                   nullable: true
+                expectedSessionId:
+                  type: string
+                  nullable: true
+                  description: "Precondition: apply the update only if the card's `session_id` is this value (`null` for no session). Otherwise nothing is written and the answer is 409 `session_changed`. Lets a caller relink a card without overwriting an owner that changed since it last read the card."
       responses:
         "200":
           description: Updated card.
@@ -27257,6 +27273,12 @@ paths:
                 $ref: "#/components/schemas/BoardErrorResponse"
         "404":
           description: Card, project, or referenced epic not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "409":
+          description: "`session_changed`: `expectedSessionId` did not match the card's `session_id`. Nothing was written."
           content:
             application/json:
               schema:
@@ -49461,6 +49483,285 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RemoteHubErrorResponse"
+  /api/local/remote-proxy/api/projects/{projectId}/{rest}:
+    get:
+      tags:
+        - Local
+      summary: Proxy a GET board or wiki request to the linked remote project
+      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      parameters:
+        - schema:
+            type: string
+            description: Local project id. Rewritten to the linked remote project id.
+          required: true
+          description: Local project id. Rewritten to the linked remote project id.
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          required: true
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          name: rest
+          in: path
+      responses:
+        "200":
+          description: The remote response, passed through.
+          content:
+            application/json:
+              schema:
+                nullable: true
+                description: Body of the matching remote route.
+        "404":
+          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key, or there is none (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "502":
+          description: "The remote Hub could not be reached (`code: remote_unreachable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "503":
+          description: "Not running inside the desktop app (`code: unavailable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+    post:
+      tags:
+        - Local
+      summary: Proxy a POST board or wiki request to the linked remote project
+      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      parameters:
+        - schema:
+            type: string
+            description: Local project id. Rewritten to the linked remote project id.
+          required: true
+          description: Local project id. Rewritten to the linked remote project id.
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          required: true
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          name: rest
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              nullable: true
+              description: Body of the matching remote route.
+      responses:
+        "200":
+          description: The remote response, passed through.
+          content:
+            application/json:
+              schema:
+                nullable: true
+                description: Body of the matching remote route.
+        "404":
+          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key, or there is none (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "502":
+          description: "The remote Hub could not be reached (`code: remote_unreachable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "503":
+          description: "Not running inside the desktop app (`code: unavailable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+    put:
+      tags:
+        - Local
+      summary: Proxy a PUT board or wiki request to the linked remote project
+      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      parameters:
+        - schema:
+            type: string
+            description: Local project id. Rewritten to the linked remote project id.
+          required: true
+          description: Local project id. Rewritten to the linked remote project id.
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          required: true
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          name: rest
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              nullable: true
+              description: Body of the matching remote route.
+      responses:
+        "200":
+          description: The remote response, passed through.
+          content:
+            application/json:
+              schema:
+                nullable: true
+                description: Body of the matching remote route.
+        "404":
+          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key, or there is none (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "502":
+          description: "The remote Hub could not be reached (`code: remote_unreachable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "503":
+          description: "Not running inside the desktop app (`code: unavailable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+    patch:
+      tags:
+        - Local
+      summary: Proxy a PATCH board or wiki request to the linked remote project
+      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      parameters:
+        - schema:
+            type: string
+            description: Local project id. Rewritten to the linked remote project id.
+          required: true
+          description: Local project id. Rewritten to the linked remote project id.
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          required: true
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          name: rest
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              nullable: true
+              description: Body of the matching remote route.
+      responses:
+        "200":
+          description: The remote response, passed through.
+          content:
+            application/json:
+              schema:
+                nullable: true
+                description: Body of the matching remote route.
+        "404":
+          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key, or there is none (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "502":
+          description: "The remote Hub could not be reached (`code: remote_unreachable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "503":
+          description: "Not running inside the desktop app (`code: unavailable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+    delete:
+      tags:
+        - Local
+      summary: Proxy a DELETE board or wiki request to the linked remote project
+      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      parameters:
+        - schema:
+            type: string
+            description: Local project id. Rewritten to the linked remote project id.
+          required: true
+          description: Local project id. Rewritten to the linked remote project id.
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          required: true
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          name: rest
+          in: path
+      responses:
+        "200":
+          description: The remote response, passed through.
+          content:
+            application/json:
+              schema:
+                nullable: true
+                description: Body of the matching remote route.
+        "404":
+          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key, or there is none (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "502":
+          description: "The remote Hub could not be reached (`code: remote_unreachable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
+        "503":
+          description: "Not running inside the desktop app (`code: unavailable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteProxyErrorResponse"
   /api/otel/v1/logs:
     post:
       tags:

@@ -1382,6 +1382,18 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     if (!project) return res.status(404).json({ error: 'Project not found' });
     const parsed = parseBody(UpdateCardRequestSchema, req, res);
     if (!parsed) return;
+    // Checked in the same synchronous handler as the write below, so the
+    // owner cannot change between the check and the update.
+    if (
+      parsed.expectedSessionId !== undefined &&
+      (card.session_id ?? null) !== parsed.expectedSessionId
+    ) {
+      return res.status(409).json({
+        error: "The card's session changed.",
+        code: 'session_changed',
+        sessionId: card.session_id ?? null,
+      });
+    }
 
     // After Zod parsing + snake_case alias preprocess, key presence is
     // signalled by `field !== undefined`. The handler downstream uses the

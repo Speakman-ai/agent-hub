@@ -233,24 +233,29 @@ export async function remoteHubFetch(
     headers,
     redirect: 'error',
   });
-  if (res.status === 401 || res.status === 403) {
-    // A 403 can also mean "not allowed on this resource"; only the auth
-    // middleware's dead-key codes mean the key itself is gone.
-    const body = (await res
-      .clone()
-      .json()
-      .catch(() => null)) as { code?: unknown } | null;
-    const deadKey =
-      res.status === 401 ||
-      body?.code === AUTH_CODE_INVALID_SESSION ||
-      body?.code === AUTH_CODE_NO_ACTIVE_ORG_MEMBERSHIP;
-    if (deadKey) {
-      await markRemoteHubSignedOut(
-        base,
-        `The Hub answered HTTP ${res.status} to the saved key.`,
-        hubId,
-      ).catch(() => {});
-    }
+  if (await remoteKeyRejected(res)) {
+    await markRemoteHubSignedOut(
+      base,
+      `The Hub answered HTTP ${res.status} to the saved key.`,
+      hubId,
+    ).catch(() => {});
   }
   return res;
+}
+
+/**
+ * True when a remote answer means the saved key itself is dead. A 403 can also
+ * mean "not allowed on this resource"; only the auth middleware's dead-key
+ * codes count. Reads a clone, so the body stays available to the caller.
+ */
+export async function remoteKeyRejected(res: Response): Promise<boolean> {
+  if (res.status === 401) return true;
+  if (res.status !== 403) return false;
+  const body = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as { code?: unknown } | null;
+  return (
+    body?.code === AUTH_CODE_INVALID_SESSION || body?.code === AUTH_CODE_NO_ACTIVE_ORG_MEMBERSHIP
+  );
 }
