@@ -3653,6 +3653,17 @@ function initDb(dataDir: string): void {
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_sessions_spawned_from ON sessions(spawned_from_session_id) WHERE spawned_from_session_id IS NOT NULL',
   );
+  // The card an autonomous worker session was started for. Unlike the card's
+  // own `session_id`, unassigning the card does not clear it, so the dispatch
+  // live-worker check still finds a worker that outlived a Hub restart.
+  try {
+    db.prepare('SELECT worker_card_id FROM sessions LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE sessions ADD COLUMN worker_card_id TEXT DEFAULT NULL');
+  }
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_sessions_worker_card ON sessions(worker_card_id) WHERE worker_card_id IS NOT NULL',
+  );
   // One session per (owner, idempotency key) for POST .../sessions/dispatch.
   // A session forward card sends a key derived from the chat, message and
   // card, so two tabs or devices pressing (or auto-starting) the same card
@@ -5843,6 +5854,10 @@ function initDb(dataDir: string): void {
     ),
     updateSessionSpikeCard: db.prepare(
       "UPDATE sessions SET spike_card_id = ?, updated_at = datetime('now') WHERE id = ?",
+    ),
+    setSessionWorkerCard: db.prepare('UPDATE sessions SET worker_card_id = ? WHERE id = ?'),
+    getWorkerSessionIdsForCard: db.prepare(
+      'SELECT id FROM sessions WHERE worker_card_id = ? AND deleted_at IS NULL',
     ),
     deleteSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
     // Soft-delete: mark the row archived. Worktree is intentionally preserved
