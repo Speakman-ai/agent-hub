@@ -332,7 +332,7 @@ export interface NativePrService {
     mergeMethod: MergeMethod;
     actor: string;
     armOnMergeChecks?: boolean;
-    landGuard?: () => string | null;
+    landGuard?: (land: { headSha: string }) => string | null;
   }): Promise<
     | { ok: true; mergedSha: string }
     | { ok: false; status: number; error: string; mergeable?: false }

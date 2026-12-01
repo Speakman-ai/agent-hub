@@ -38,6 +38,13 @@ import {
   shouldEnableAutoMergeForAutomation,
 } from './automation.js';
 import { getSessionCommittableChanges } from './worktree-changes.js';
+import {
+  headPushRefusal,
+  readPrMergeIntent,
+  writePrAwaitingMergeTimeline,
+  type PrMergeIntent,
+  type PrWaitReason,
+} from './pr-merge-intent.js';
 import { enforceAutopilotExpiry } from '../session-autopilot.js';
 import { sessionWorktreeIoFor } from '../session-worktree-io.js';
 import { resolveFinalizeGateBase } from './resolve-base-branch.js';
@@ -69,16 +76,22 @@ function prNumberFromUrl(prUrl: string): number | undefined {
  * auto-merge-ready-pr.ts — `gh pr merge` cannot touch a Hub-hosted repo, so
  * routing every PR through it left native PRs open with all checks green.
  */
+type AutoMergeAttempt =
+  | { kind: 'merged' }
+  | { kind: 'pending' }
+  | { kind: 'checks_pending' }
+  | { kind: 'blocked'; detail: string }
+  | { kind: 'skipped' };
+
 async function autoMergeFinalizedPr(
   prUrl: string,
   project: Project,
   override: boolean | undefined,
   cwd: string,
-  sessionId: string,
-): Promise<void> {
-  if (!routeDeps) return;
+): Promise<AutoMergeAttempt> {
+  if (!routeDeps) return { kind: 'skipped' };
   const deps = routeDeps;
-  if (!resolveShouldAutoMerge(override, project.githubWorkflow)) return;
+  if (!resolveShouldAutoMerge(override, project.githubWorkflow)) return { kind: 'skipped' };
   try {
     // Resolve the GitHub token lazily — only when the dispatcher actually
     // runs `gh` (the github.com branch). Native Hub PRs merge in-process and
@@ -88,14 +101,11 @@ async function autoMergeFinalizedPr(
       prUrl,
       project,
       nativePr: deps.nativePr,
-      // The turn-error check before this call and the merge are separated by
-      // git awaits; a turn can error in between. Re-read it at the last moment.
-      landGuard: () => {
-        const s = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
-        return s?.last_turn_error
-          ? "the session's last turn ended in an error; merge it by hand or after a clean turn"
-          : null;
-      },
+      // The turn-error checks before this call and the merge are separated by
+      // git awaits: a turn can error, or another session can push a new head.
+      // Judge the session that published the exact commit landing, at the
+      // last moment.
+      landGuard: (land) => headPushRefusal(deps.stmts, project.id, land?.headSha),
       runGh: async (args) => {
         const token = await resolveOrgOwnerGithubToken(deps.config, project.githubRepo ?? null);
         const env = autoGitChildEnv(token);
@@ -115,6 +125,9 @@ async function autoMergeFinalizedPr(
         },
       );
     }
+    if (outcome.merged) return { kind: 'merged' };
+    // GitHub finishes the merge itself once its checks pass.
+    return outcome.autoEnabled ? { kind: 'pending' } : { kind: 'blocked', detail: outcome.note };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // A "checks still running" block is NOT a failure — native PRs have no
@@ -127,10 +140,17 @@ async function autoMergeFinalizedPr(
         `[finalize-automation] Auto-merge deferred for ${prUrl}: ${msg} — ` +
           `will retry when checks pass`,
       );
-    } else {
-      console.warn(`[finalize-automation] Auto-merge failed for ${prUrl}: ${msg}`);
+      return { kind: 'checks_pending' };
     }
+    console.warn(`[finalize-automation] Auto-merge failed for ${prUrl}: ${msg}`);
+    return { kind: 'blocked', detail: mergeBlockDetail(msg) };
   }
+}
+
+/** `native merge failed for <url> (status 409): <reason>` → `<reason>`. */
+function mergeBlockDetail(msg: string): string {
+  const m = /\(status \d+\):\s*(.+)$/s.exec(msg);
+  return (m ? m[1] : msg).split('\n')[0].trim().slice(0, 200);
 }
 
 /**
@@ -183,25 +203,21 @@ export async function maybeAutoMergeAfterChecks(args: {
     return;
   }
 
-  const pushRun = deps.stmts.getFinalizeRunByPrUrl.get(prUrl) as FinalizeRunRow | undefined;
-  if (!pushRun?.session_id) return;
+  // The pushing session's own level was reset to manual by the post-push
+  // lock, so read the level each push recorded instead.
+  const intent = readPrMergeIntent(deps.stmts, prUrl);
+  if (!intent.merge || !intent.headSessionId) return;
 
-  const session = deps.stmts.getSession.get(pushRun.session_id) as SessionRow | undefined;
+  // The session that produced the current head owns the turn-error gate.
+  const session = deps.stmts.getSession.get(intent.headSessionId) as SessionRow | undefined;
   if (!session) return;
-  if (!shouldEnableAutoMergeForAutomation(resolveSessionFinalizeAutomation(session))) return;
   // The push this merge finishes may predate an errored turn; same gate as auto-push.
   if (sessionTurnErrorBlocksAutomation(session, session.id, 'auto-merge')) return;
 
   console.log(
     `[finalize-automation] checks passed for ${prUrl} — re-attempting deferred auto-merge`,
   );
-  await autoMergeFinalizedPr(
-    prUrl,
-    args.project,
-    true,
-    session.worktree_path ?? process.cwd(),
-    session.id,
-  );
+  await autoMergeFinalizedPr(prUrl, args.project, true, session.worktree_path ?? process.cwd());
 }
 
 /**
@@ -511,27 +527,46 @@ export async function autoPushReadyFinalizeRun(args: {
         stillParked: runIsParked(run.id),
       };
     }
-    if (outcome.prUrl && shouldEnableAutoMergeForAutomation(level)) {
-      // A turn can error while the push runs; the gate above read the session
-      // before it. Re-read so the merge never follows an errored turn. The PR
-      // stays open for a person or a later checks-passed retry to merge.
-      const fresh = routeDeps.stmts.getSession.get(args.sessionId) as SessionRow | undefined;
-      if (fresh && sessionTurnErrorBlocksAutomation(fresh, args.sessionId, 'auto-merge')) {
-        return { kind: 'pushed' };
-      }
-      // Awaited, not fire-and-forget: the merge must complete inside the lock
-      // hold. `autoMergeFinalizedPr` swallows its own failures.
-      await autoMergeFinalizedPr(
-        outcome.prUrl,
-        ctx.project,
-        true,
-        ctx.session.worktree_path!,
-        args.sessionId,
+    if (!outcome.prUrl) return { kind: 'pushed' };
+    const prUrl = outcome.prUrl;
+    // A resolve session pushing to a PR an Auto Merge session opened carries
+    // that PR's merge intent, so the PR doesn't wait on a human.
+    const intent = safeReadPrMergeIntent(prUrl);
+    const notify = (reason: PrWaitReason): void =>
+      writePrAwaitingMergeTimeline(
+        { stmts: routeDeps!.stmts, broadcast: routeDeps!.broadcast },
+        { sessionIds: [args.sessionId, intent?.originSessionId], prUrl, reason },
       );
+    if (!shouldEnableAutoMergeForAutomation(level) && !intent?.merge) {
+      notify({ kind: 'manual_merge' });
+      return { kind: 'pushed' };
     }
+    // A turn can error while the push runs; the gate above read the session
+    // before it. Re-read so the merge never follows an errored turn. The PR
+    // stays open for a person or a later checks-passed retry to merge.
+    const fresh = routeDeps.stmts.getSession.get(args.sessionId) as SessionRow | undefined;
+    if (fresh && sessionTurnErrorBlocksAutomation(fresh, args.sessionId, 'auto-merge')) {
+      notify({ kind: 'turn_error' });
+      return { kind: 'pushed' };
+    }
+    // Awaited, not fire-and-forget: the merge must complete inside the lock
+    // hold. `autoMergeFinalizedPr` swallows its own failures.
+    const merge = await autoMergeFinalizedPr(prUrl, ctx.project, true, ctx.session.worktree_path!);
+    if (merge.kind === 'checks_pending') notify({ kind: 'checks_pending' });
+    else if (merge.kind === 'blocked') notify({ kind: 'blocked', detail: merge.detail });
     return { kind: 'pushed' };
   } finally {
     lock.handle.release();
+  }
+}
+
+function safeReadPrMergeIntent(prUrl: string): PrMergeIntent | null {
+  if (!routeDeps) return null;
+  try {
+    return readPrMergeIntent(routeDeps.stmts, prUrl);
+  } catch (err) {
+    console.warn(`[finalize-automation] could not read merge intent for ${prUrl}: ${errText(err)}`);
+    return null;
   }
 }
 

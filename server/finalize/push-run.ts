@@ -41,6 +41,7 @@ import {
   resolveFinalizeGateBase,
 } from './resolve-base-branch.js';
 import { readFinalizeLoopRound, writeFinalizeRunTerminalTimeline } from './timeline-message.js';
+import { stampPushedAutomationLevel } from './pr-merge-intent.js';
 import type { ReviewerVerdict } from './reviewer-dispatch.js';
 import { resolveNativePrAuthorUserId } from '../native-pr/author-user.js';
 import { postFinalizeApprovalReview } from './post-finalize-approval-review.js';
@@ -751,6 +752,9 @@ async function executePush(args: {
             triggeredByUserId: run.triggered_by_user_id,
           })
         : null;
+    // Record the commit before it reaches the remote: an automated merge
+    // lands a PR head only when the session that pushed it is on record.
+    stmts.setFinalizeRunPushedHeadSha?.run(validatedHeadSha, run.id);
     pushResult = await pushFn({
       runId: run.id,
       worktreePath: sourcePath,
@@ -814,6 +818,7 @@ async function executePush(args: {
   try {
     writeFinalizeRunPrUrl({ stmts: stmts as Stmts }, { runId: run.id, prUrl: pushResult.prUrl });
     stmts.markFinalizeRunPushed.run(run.id);
+    stampPushedAutomationLevel(stmts as Stmts, run.id, session);
     lockSessionAfterFinalizePush(stmts as Stmts, session.id, session);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1217,6 +1222,7 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
               { runId: run.id, prUrl: peer.pr_url },
             );
             deps.stmts.markFinalizeRunPushed.run(run.id);
+            stampPushedAutomationLevel(deps.stmts as Stmts, run.id, session);
             lockSessionAfterFinalizePush(deps.stmts as Stmts, session.id, session);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);

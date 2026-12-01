@@ -162,7 +162,15 @@ describe('formal/finalize-automation conformance: session gates', () => {
                   get: () => (pr.status === 'open' ? pr : undefined),
                 },
                 getPullRequestByNumber: { get: () => pr },
-                getFinalizeRunByPrUrl: { get: () => ({ ...run, session_id: 's1' }) },
+                listPushedFinalizeRunsByPrUrl: {
+                  all: () =>
+                    run.status === 'pushed'
+                      ? [{ ...run, session_id: 's1', pushed_automation_level: 'merge' }]
+                      : [],
+                },
+                addMessage: { run: () => undefined },
+                touchSession: { run: () => undefined },
+                getMessageById: { get: () => undefined },
               },
               findAgent: () => ({ project: PROJECT }),
               nativePr: { merge },

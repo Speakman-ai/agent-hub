@@ -44,7 +44,7 @@ function wire(opts: {
     stmts: {
       getOpenPullRequestByHeadBranch: { get: () => opts.pr },
       getPullRequestByNumber: { get: () => opts.prByNumber ?? opts.pr },
-      getFinalizeRunByPrUrl: { get: () => opts.pushRun },
+      listPushedFinalizeRunsByPrUrl: { all: () => (opts.pushRun ? [opts.pushRun] : []) },
       getSession: { get: () => opts.session },
     },
     nativePr: { merge },

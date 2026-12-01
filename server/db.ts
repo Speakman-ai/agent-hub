@@ -2038,6 +2038,33 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN test_selection TEXT');
   }
 
+  // pushed_automation_level: the session's Finalize automation level when the
+  // run pushed. The post-push lock resets the session to `manual`, so this is
+  // the only durable record that a PR was pushed with merge intent (a later
+  // resolve push or a checks-passed retry reads it). NULL on rows pushed
+  // before the column existed and on runs that never pushed.
+  try {
+    db.prepare('SELECT pushed_automation_level FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN pushed_automation_level TEXT');
+  }
+  // pushed_seq: global push order, assigned with the level stamp. Timestamps
+  // can tie, so this is what says which push produced a PR's current head.
+  try {
+    db.prepare('SELECT pushed_seq FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN pushed_seq INTEGER');
+  }
+  // pushed_head_sha: the commit this run is about to publish, written before
+  // the push so the PR head is never on the remote without a recorded owner.
+  // An automated merge lands a head only when the session that pushed it is
+  // known and its last turn is clean.
+  try {
+    db.prepare('SELECT pushed_head_sha FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN pushed_head_sha TEXT');
+  }
+
   try {
     db.prepare('SELECT next_run_at FROM crons LIMIT 1').get();
   } catch {
@@ -8362,6 +8389,24 @@ function initDb(dataDir: string): void {
     // Presence = orchestrator-pushed (internal); absence triggers the
     // PR-body-marker fallback. See `server/finalize/provenance.ts`.
     getFinalizeRunByPrUrl: db.prepare('SELECT * FROM finalize_runs WHERE pr_url = ? LIMIT 1'),
+    listPushedFinalizeRunsByPrUrl: db.prepare(
+      `SELECT * FROM finalize_runs
+        WHERE pr_url = ? AND status = 'pushed'
+        ORDER BY pushed_seq IS NOT NULL, pushed_seq ASC, ended_at ASC, started_at ASC, rowid ASC`,
+    ),
+    setFinalizeRunPushedHeadSha: db.prepare(
+      'UPDATE finalize_runs SET pushed_head_sha = ? WHERE id = ?',
+    ),
+    listSessionsByPushedHeadSha: db.prepare(
+      `SELECT DISTINCT session_id FROM finalize_runs
+        WHERE project_id = ? AND pushed_head_sha = ? AND session_id IS NOT NULL`,
+    ),
+    setFinalizeRunPushedAutomationLevel: db.prepare(
+      `UPDATE finalize_runs
+          SET pushed_automation_level = ?,
+              pushed_seq = (SELECT COALESCE(MAX(pushed_seq), 0) + 1 FROM finalize_runs)
+        WHERE id = ?`,
+    ),
     // NOTE: the log-location columns (log_storage_*, log_key, log_lines,
     // log_truncated, log_attempt) are deliberately NOT written here. Their
     // lifecycle is owned exclusively by `beginFinalizeRunStepAttempt` (clears
