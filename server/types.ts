@@ -3746,6 +3746,19 @@ export interface ProjectEmailLogo {
 /** Push-retriggered work policy; see `Project.pushConcurrency`. */
 export type PushConcurrencyMode = 'queue' | 'cancel';
 
+/** A local project's link to a project on a remote Hub. */
+export interface ProjectRemoteLink {
+  hubId: string;
+  /** Hub base URL at link time. */
+  hubUrl: string;
+  /** Project id on the remote Hub. */
+  projectId: string;
+  projectName: string;
+  /** Git remote in the folder that points at the remote project's hosted repo. */
+  gitRemoteName: string;
+  linkedAt: string;
+}
+
 export interface Project {
   /** Optional emoji or symbol used instead of the project color marker. */
   icon?: string | null;
@@ -3776,6 +3789,11 @@ export interface Project {
    * `server/ask-before-commands.ts`.
    */
   askBeforeCommands?: boolean;
+  /**
+   * Local work-in-place projects only: the remote Hub project this folder is
+   * linked to. Set and cleared by `server/remote-project-link.ts`.
+   */
+  remoteLink?: ProjectRemoteLink;
   /**
    * Project visibility. `'shared'` (default when omitted) makes the project
    * visible to every member of its org. `'private'` restricts visibility to

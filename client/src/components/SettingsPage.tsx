@@ -5,6 +5,7 @@ import DesktopUpdateHint from './DesktopUpdateHint';
 import DesktopUpdateCard, { type DesktopUpdateInfo } from './DesktopUpdateCard';
 import { useState, useEffect, useRef, useMemo, Component } from 'react';
 import ProjectWorkInPlaceToggle from './ProjectWorkInPlaceToggle';
+import ProjectRemoteLinkSection from './ProjectRemoteLinkSection';
 import ProjectAskBeforeCommandsToggle from './ProjectAskBeforeCommandsToggle';
 import ProjectSetupFollowups from './ProjectSetupFollowups';
 import { api } from '../utils/api';
@@ -1559,6 +1560,12 @@ export function ProjectsSection({
       />
 
       <ProjectAskBeforeCommandsToggle
+        project={p}
+        onProjectsChange={onProjectsChange}
+        showToast={showToast}
+      />
+
+      <ProjectRemoteLinkSection
         project={p}
         onProjectsChange={onProjectsChange}
         showToast={showToast}

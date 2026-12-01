@@ -4882,6 +4882,17 @@ export default function App({ initialView }: any = {}) {
     [applyNavigationState, focusAgentSession, openBrowserPaneForSession],
   );
 
+  // Components outside the navigation props (e.g. project settings cards)
+  // ask App to switch views with this event.
+  useEffect(() => {
+    const onOpenView = (e: Event) => {
+      const view = (e as CustomEvent<{ view?: unknown }>).detail?.view;
+      if (typeof view === 'string' && view) setCurrentView(view);
+    };
+    window.addEventListener('agenthub:open-view', onOpenView);
+    return () => window.removeEventListener('agenthub:open-view', onOpenView);
+  }, []);
+
   const openNotificationSettings = useCallback(() => {
     setCurrentView('settings:notifications');
     setSidebarOpen(false);
@@ -7770,6 +7781,11 @@ export default function App({ initialView }: any = {}) {
                         projects.find((p: any) =>
                           p.agents?.some((a: any) => a.id === activeAgentId),
                         )?.id
+                      }
+                      remoteLink={
+                        projects.find((p: any) =>
+                          p.agents?.some((a: any) => a.id === activeAgentId),
+                        )?.remoteLink ?? null
                       }
                       showToast={showToast}
                       onOpenForward={() => setShowForward(true)}

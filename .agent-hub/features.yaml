@@ -453,6 +453,28 @@ features:
       - server/routes/local-remote-hubs.openapi.ts
       - client/src/components/RemoteHubsSection.tsx
 
+  - id: project-remote-link
+    name: Link a local project to a remote Hub project
+    aliases: [remote link, link to remote hub, linked project, unlink remote project, hub git remote]
+    description: Desktop app in local mode, work-in-place projects only. Project settings has a Remote Hub section that picks a signed-in remote Hub and one of its projects, checks the folder's git remotes for the project's hosted repo (<hub>/git/<projectId>.git, compared without scheme, userinfo, default port or .git), and links. When no remote matches it offers to add one (default name agenthub) or repoint an existing remote; only the plain URL is written, never the key. A folder that is not a git repo, or a remote project with no hosted repo, cannot be linked. The session header shows "Linked to <project> on <host>", or "Signed out of <host>". Unlink clears the link and leaves the git remote.
+    route: /#/project-settings%3A<project-id>
+    steps:
+      - Run the desktop app in local mode, sign in to a remote Hub under Settings, Remote Hubs, and open a git folder as a project
+      - In project settings, under Remote Hub, pick the Hub and a project
+      - Click "Add remote and link" (or "Link" when a remote already matches)
+      - Open a session in the project, then click Unlink in project settings
+    proof:
+      - git remote -v in the folder lists agenthub pointing at <hub>/git/<projectId>.git with no credentials in the URL or .git/config
+      - The session header shows "Linked to <project> on <host>"
+      - After Unlink the header chip is gone and the git remote is still there
+      - On a hosted Hub /api/local/projects/<id>/remote-link answers 400 project_link_requires_local_mode
+    paths:
+      - server/remote-project-link.ts
+      - server/routes/local-project-link.ts
+      - server/routes/local-project-link.openapi.ts
+      - client/src/components/ProjectRemoteLinkSection.tsx
+      - client/src/components/RemoteLinkBadge.tsx
+
   - id: ask-before-commands
     name: Ask before commands (local work-in-place projects)
     aliases: [ask before commands, command approvals, tool approvals, permission prompts, local approvals]

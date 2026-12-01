@@ -705,6 +705,27 @@ export interface RemoteHubsListWire {
   reuseCandidates: RemoteHubReuseCandidateWire[];
 }
 
+export interface ProjectRemoteLinkWire {
+  hubId: string;
+  hubUrl: string;
+  projectId: string;
+  projectName: string;
+  gitRemoteName: string;
+  linkedAt: string;
+}
+
+export interface ProjectLinkCheckWire {
+  verdict: 'matched' | 'missing' | 'not_git_repo' | 'not_hosted';
+  hubId: string;
+  hubUrl: string;
+  remoteProject: { id: string; name: string };
+  expectedUrl: string;
+  matchedRemote: string | null;
+  remotes: { name: string; url: string }[];
+  suggestedRemoteName: string;
+  message: string;
+}
+
 export type RemoteRevokeWire =
   | { status: 'revoked' }
   | { status: 'skipped' }
@@ -1479,6 +1500,32 @@ export const api = {
       `/local/remote-hubs/${encodeURIComponent(hubId)}`,
       { method: 'DELETE', timeout: 130_000 },
     ),
+  listRemoteHubProjects: (hubId: string) =>
+    fetchJSON<{ projects: { id: string; name: string }[] }>(
+      `/local/remote-hubs/${encodeURIComponent(hubId)}/projects`,
+      { timeout: 30_000 },
+    ),
+  checkProjectRemoteLink: (projectId: string, hubId: string, remoteProjectId: string) =>
+    fetchJSON<ProjectLinkCheckWire>(
+      `/local/projects/${encodeURIComponent(projectId)}/remote-link/check?hubId=${encodeURIComponent(hubId)}&remoteProjectId=${encodeURIComponent(remoteProjectId)}`,
+      { timeout: 45_000 },
+    ),
+  linkProjectRemote: (
+    projectId: string,
+    body: {
+      hubId: string;
+      remoteProjectId: string;
+      gitRemote?: { action: 'add' | 'set-url'; name: string };
+    },
+  ) =>
+    fetchJSON<{ remoteLink: ProjectRemoteLinkWire; check: ProjectLinkCheckWire }>(
+      `/local/projects/${encodeURIComponent(projectId)}/remote-link`,
+      { method: 'PUT', body: JSON.stringify(body), timeout: 60_000 },
+    ),
+  unlinkProjectRemote: (projectId: string) =>
+    fetchJSON<{ ok: true }>(`/local/projects/${encodeURIComponent(projectId)}/remote-link`, {
+      method: 'DELETE',
+    }),
   listApprovalRules: () => fetchJSON<{ rules: ApprovalRuleWire[] }>('/me/approval-rules'),
   deleteApprovalRule: (ruleId: string) =>
     fetchJSON<{ ok: true }>(`/me/approval-rules/${encodeURIComponent(ruleId)}`, {
