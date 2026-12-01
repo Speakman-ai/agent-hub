@@ -3770,6 +3770,13 @@ export interface Project {
    */
   workInPlace?: boolean;
   /**
+   * Local work-in-place projects only: Claude asks the person in chat before
+   * each command, edit, or read outside the folder instead of running with
+   * full access. Other engines refuse to run while it is on. See
+   * `server/ask-before-commands.ts`.
+   */
+  askBeforeCommands?: boolean;
+  /**
    * Project visibility. `'shared'` (default when omitted) makes the project
    * visible to every member of its org. `'private'` restricts visibility to
    * `ownerUserId`; org Owners can still see + delete it from the admin list

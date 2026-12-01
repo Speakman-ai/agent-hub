@@ -17,6 +17,8 @@ export interface ApprovalWire {
   target: string;
   domain: string | null;
   details: string;
+  /** Claude tool name when the request came from "Ask before commands". */
+  commandTool?: string | null;
   status: ApprovalStatusWire;
   resolution: string | null;
   ruleId: string | null;
@@ -129,10 +131,23 @@ export function formatApprovalExpiry(expiresAt: number, now: number = Date.now()
   return `expires in ${Math.floor(minutes / 60)}h`;
 }
 
+/** Verbs for the actions an "Ask before commands" hook raises. */
+const COMMAND_ACTION_LABELS: Record<string, string> = {
+  run_command: 'run',
+  edit_file: 'edit',
+  edit_outside_project: 'edit outside the project folder:',
+  read_outside_project: 'read outside the project folder:',
+  fetch_url: 'fetch',
+  use_tool: 'use tool',
+};
+
 /** Short headline for a request: "send email to ann@example.com". */
-export function describeApproval(a: Pick<ApprovalWire, 'action' | 'target'>): string {
+export function describeApproval(
+  a: Pick<ApprovalWire, 'action' | 'target'> & { commandTool?: string | null },
+): string {
   const target = a.target.length > 140 ? `${a.target.slice(0, 137)}...` : a.target;
-  return target ? `${a.action} ${target}` : a.action;
+  const action = (a.commandTool && COMMAND_ACTION_LABELS[a.action]) || a.action;
+  return target ? `${action} ${target}` : action;
 }
 
 /** Confirmation copy after a decision lands. */

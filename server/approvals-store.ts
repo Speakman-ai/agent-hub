@@ -27,6 +27,10 @@ export interface ApprovalRequest {
   target: string;
   domain: string | null;
   details: string;
+  /** Claude tool name when an "Ask before commands" hook raised the request. */
+  commandTool: string | null;
+  /** What Always allow would remember for that tool; null when it cannot. */
+  commandKey: string | null;
   status: ApprovalStatus;
   resolution: ApprovalResolution | null;
   ruleId: string | null;
@@ -58,6 +62,8 @@ interface RequestRow {
   target: string;
   domain: string | null;
   details: string;
+  command_tool?: string | null;
+  command_key?: string | null;
   status: ApprovalStatus;
   resolution: ApprovalResolution | null;
   rule_id: string | null;
@@ -90,6 +96,8 @@ function toRequest(r: RequestRow): ApprovalRequest {
     target: r.target,
     domain: r.domain,
     details: r.details,
+    commandTool: r.command_tool ?? null,
+    commandKey: r.command_key ?? null,
     status: r.status,
     resolution: r.resolution,
     ruleId: r.rule_id,
@@ -125,6 +133,8 @@ export interface InsertApprovalRequestInput {
   details: string;
   requestedAt: number;
   expiresAt: number;
+  commandTool?: string | null;
+  commandKey?: string | null;
   /** Insert already settled (a matching allow rule). */
   autoAllowedByRuleId?: string;
 }
@@ -136,8 +146,9 @@ export function insertApprovalRequest(input: InsertApprovalRequestInput): Approv
     .prepare(
       `INSERT INTO approval_requests
          (id, session_id, user_id, agent_id, project_id, profile_id, action, target, domain,
-          details, status, resolution, rule_id, requested_at, expires_at, resolved_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          details, status, resolution, rule_id, requested_at, expires_at, resolved_at,
+          command_tool, command_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -156,6 +167,8 @@ export function insertApprovalRequest(input: InsertApprovalRequestInput): Approv
       input.requestedAt,
       input.expiresAt,
       auto ? input.requestedAt : null,
+      input.commandTool ?? null,
+      input.commandKey ?? null,
     );
   return getApprovalRequest(id)!;
 }
@@ -326,6 +339,94 @@ export function deleteApprovalRuleForUser(userId: string, ruleId: string): boole
   return (
     getOrgsDb()
       .prepare(`DELETE FROM approval_rules WHERE id = ? AND user_id = ?`)
+      .run(ruleId, userId).changes === 1
+  );
+}
+
+export interface CommandApprovalRule {
+  id: string;
+  userId: string;
+  projectId: string;
+  tool: string;
+  ruleKey: string;
+  sourceRequestId: string | null;
+  createdAt: string;
+}
+
+interface CommandRuleRow {
+  id: string;
+  user_id: string;
+  project_id: string;
+  tool: string;
+  rule_key: string;
+  source_request_id: string | null;
+  created_at: string;
+}
+
+function toCommandRule(r: CommandRuleRow): CommandApprovalRule {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    projectId: r.project_id,
+    tool: r.tool,
+    ruleKey: r.rule_key,
+    sourceRequestId: r.source_request_id,
+    createdAt: r.created_at,
+  };
+}
+
+/** The Always allow rule covering exactly this (user, project, tool, key). */
+export function findCommandApprovalRule(key: {
+  userId: string;
+  projectId: string;
+  tool: string;
+  ruleKey: string;
+}): CommandApprovalRule | null {
+  const row = getOrgsDb()
+    .prepare(
+      `SELECT * FROM command_approval_rules
+        WHERE user_id = ? AND project_id = ? AND tool = ? AND rule_key = ?`,
+    )
+    .get(key.userId, key.projectId, key.tool, key.ruleKey) as CommandRuleRow | undefined;
+  return row ? toCommandRule(row) : null;
+}
+
+export function saveCommandApprovalRule(input: {
+  userId: string;
+  projectId: string;
+  tool: string;
+  ruleKey: string;
+  sourceRequestId?: string | null;
+}): CommandApprovalRule {
+  const db = getOrgsDb();
+  db.prepare(
+    `INSERT INTO command_approval_rules (id, user_id, project_id, tool, rule_key, source_request_id)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, project_id, tool, rule_key) DO NOTHING`,
+  ).run(
+    uuidv4(),
+    input.userId,
+    input.projectId,
+    input.tool,
+    input.ruleKey,
+    input.sourceRequestId ?? null,
+  );
+  return findCommandApprovalRule(input)!;
+}
+
+export function listCommandApprovalRulesForUser(userId: string): CommandApprovalRule[] {
+  const rows = getOrgsDb()
+    .prepare(
+      `SELECT * FROM command_approval_rules WHERE user_id = ? ORDER BY project_id, tool, rule_key`,
+    )
+    .all(userId) as CommandRuleRow[];
+  return rows.map(toCommandRule);
+}
+
+export function deleteCommandApprovalRuleForUser(userId: string, ruleId: string): boolean {
+  return (
+    getOrgsDb()
+      .prepare(`DELETE FROM command_approval_rules WHERE id = ? AND user_id = ?`)
       .run(ruleId, userId).changes === 1
   );
 }

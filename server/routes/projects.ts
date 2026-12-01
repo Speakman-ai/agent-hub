@@ -105,6 +105,7 @@ import {
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { parseBaseDriftPatch } from '../finalize/base-drift-policy.js';
 import { parsePrePushHookPatch } from '../finalize/pre-push-hook.js';
+import { isAgentCaller } from './approvals.js';
 
 const ANALYZE_SYSTEM_PROMPT = `You are a project analyzer for Agent Hub, an AI-powered workspace manager. Analyze the code repository at your current working directory and return structured JSON.
 
@@ -2205,6 +2206,31 @@ This workspace has no git repo and no PR automation — your job is planning, or
       pendingWorkInPlace = raw;
     }
 
+    // Ask before commands is the gate on the agent's own tool calls, so an
+    // agent may turn it on but never off. Agent requests carry an API key or
+    // the wrapper session header even on a local server, where the auth
+    // bypass otherwise admits every caller.
+    let pendingAskBeforeCommands: boolean | null | undefined;
+    if (Object.prototype.hasOwnProperty.call(req.body as object, 'askBeforeCommands')) {
+      const raw = (req.body as Record<string, unknown>).askBeforeCommands;
+      if (raw !== null && typeof raw !== 'boolean') {
+        return res.status(400).json({ error: 'askBeforeCommands must be a boolean or null' });
+      }
+      if (raw === true && !isLocalBundledServer()) {
+        return res.status(400).json({
+          error: 'Ask before commands is only available on the local desktop app.',
+          code: 'ask_before_commands_requires_local_mode',
+        });
+      }
+      if (raw !== true && (isAgentCaller(req) || req.get('x-api-key'))) {
+        return res.status(403).json({
+          error: 'Ask before commands must be turned off by a person in project settings.',
+          code: 'ask_before_commands_requires_person',
+        });
+      }
+      pendingAskBeforeCommands = raw;
+    }
+
     // Checked before any in-place mutation so a refused toggle cannot leave
     // other fields of the same PATCH half-applied.
     let pendingNoGuardrails: { enabled?: boolean } | null | undefined;
@@ -2515,6 +2541,11 @@ This workspace has no git repo and no PR automation — your job is planning, or
       delete (project as Record<string, unknown>).prePushHook;
     } else if (pendingPrePushHook) {
       project.prePushHook = { ...(project.prePushHook ?? {}), ...pendingPrePushHook };
+    }
+    if (pendingAskBeforeCommands === null) {
+      delete (project as Record<string, unknown>).askBeforeCommands;
+    } else if (pendingAskBeforeCommands !== undefined) {
+      project.askBeforeCommands = pendingAskBeforeCommands;
     }
     if (pendingWorkInPlace === null) {
       delete (project as Record<string, unknown>).workInPlace;
