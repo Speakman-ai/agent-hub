@@ -171,5 +171,8 @@
     "typescript-eslint": "^8.58.2",
     "vitest": "^4.1.12",
     "yaml": "^2.9.0"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.0"
   }
 }
