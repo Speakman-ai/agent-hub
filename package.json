@@ -61,7 +61,8 @@
     "check:added-lines": "npx tsx scripts/check-added-lines.mjs",
     "bench:preview-burst": "node scripts/preview-burst-bench.mjs",
     "formal:fetch": "npx tsx scripts/formal/fetch-tla2tools.ts",
-    "verify:formal": "npx tsx scripts/formal/verify-formal.ts"
+    "verify:formal": "npx tsx scripts/formal/verify-formal.ts",
+    "verify:formal:ci": "npx tsx scripts/formal/verify-formal-ci.ts"
   },
   "engines": {
     "node": ">=22.14.0 <23.0.0"

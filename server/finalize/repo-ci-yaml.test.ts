@@ -94,7 +94,7 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
     expect(result.config.on).toContain('manual');
   });
 
-  it('fans onto the GHA-parity jobs (build, test, lint, secret-scan) plus the finalize-only openapi gate, with a 13-way test matrix', async () => {
+  it('fans onto the GHA-parity jobs (build, test, lint, secret-scan) plus the finalize-only openapi and formal-verify gates, with a 13-way test matrix', async () => {
     const result = await loadCiConfigFromFile(CI_YAML_PATH);
     expect(result.ok).toBe(true);
     if (!result.ok || result.config.version !== 2) return;
@@ -105,9 +105,10 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
     // runner) fails the test rather than silently undoing the parity.
     // `openapi` is a finalize-only job (no GHA PR-gate counterpart; mapped
     // `finalize-only` in .agent-hub/ci-mirror.yaml) that runs the required
-    // OpenAPI coverage + freshness checks as a Finalize gate.
+    // OpenAPI coverage + freshness checks as a Finalize gate. `formal-verify`
+    // is finalize-only too: it model-checks the TLA+ models under formal/.
     const jobIds = Object.keys(result.config.jobs).sort();
-    expect(jobIds).toEqual(['build', 'lint', 'openapi', 'secret-scan', 'test']);
+    expect(jobIds).toEqual(['build', 'formal-verify', 'lint', 'openapi', 'secret-scan', 'test']);
 
     // Every job runs on `ubuntu-24.04` — same image GitHub Actions uses
     // for the canonical workflows. Drift here means the runner image
@@ -157,11 +158,11 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
     expect(mobileShards).toEqual(['1', '2']);
 
     // The full expansion is what the orchestrator actually fans out.
-    // Single-instance jobs (build, lint, openapi, secret-scan) + 13 test shards
-    // = 17 concurrent runners. Pin it so a future "single global runner"
+    // Single-instance jobs (build, formal-verify, lint, openapi, secret-scan)
+    // + 13 test shards = 18 concurrent runners. Pin it so a future "single global runner"
     // refactor surfaces here.
     const instances = expandJobInstances(result.config, {});
-    expect(instances).toHaveLength(17);
+    expect(instances).toHaveLength(18);
   });
 
   it('passes the matrix shard flag into sharded Vitest suites', async () => {

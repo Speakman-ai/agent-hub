@@ -31,6 +31,38 @@ config to also require which invariant or property trips (use `deadlock` for dea
 TLC configs can swap a definition for a mutated one, for example `NEXT BuggyNext`, so a
 mutation usually needs no copy of the spec. `_smoke/` shows both kinds.
 
+## CI
+
+The Finalize `formal-verify` job (`.agent-hub/ci.yaml`) runs `npm run verify:formal:ci`.
+It diffs the change against `FINALIZE_BASE_SHA` (locally: the merge base with
+`origin/main`) and re-checks a model only when the diff touches:
+
+- the model's directory, `formal/<model>/`;
+- a file listed in its `covers.json` (exact paths, directories ending in `/`, or globs);
+- the shared tooling: `server/formal/**`, `scripts/formal/**`, or the `formal:fetch`,
+  `verify:formal` and `verify:formal:ci` scripts in `package.json`, which re-checks every model.
+
+Otherwise it prints one line naming the skipped models and exits 0. A re-checked model runs
+all its configs, expect-fail ones included, through `verify:formal`, so a broken invariant
+fails the job with the counterexample in the step log. If the base can't be read (a shallow
+checkout it can't fetch from `origin`, or `FINALIZE_BASE_SHA=unresolved`), every model runs.
+`FORMAL_VERIFY_ALL=1` or `--all` forces a full run. On a runner image without Java, the job downloads a
+pinned, sha256-checked Temurin JRE and logs a warning; republishing the runner image removes
+that download. The selection logic is
+`server/formal/change-detection.ts`.
+
+### `lastVerifiedCommit`
+
+`covers.json`'s `lastVerifiedCommit` is the commit whose covered files the model was last
+checked against. The CI job prints it and warns, without failing, when a covered file differs
+from that commit. A commit can't name its own sha, so it is never required to equal `HEAD`.
+
+To bump it, review the model against the covered code as it now stands, run
+`npm run verify:formal -- --model <model>`, and set `lastVerifiedCommit` to any commit
+whose covered files match what you checked. After a change to covered files has merged, that
+is `git log -1 --format=%H origin/main -- <covered files>`. A bump is a separate commit when
+the same change edits the covered files.
+
 ## Toolchain
 
 The TLC jar is pinned in `server/formal/tla2tools.ts` (release version and sha256). It is
