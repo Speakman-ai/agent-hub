@@ -11837,6 +11837,81 @@ components:
         - alarmSegments
         - alerts
       description: A bounded, bucketed metric range plus the alert timeline over the same window. Read by REST polling — there is no metric WebSocket (decision INFRA-UI).
+    RemoteHubErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          description: "Machine-readable reason: `remote_hubs_require_local_mode`, `agent_caller`, `invalid_url`, `invalid_request`, `not_personal_key`, `no_reusable_sign_in`, `signed_out`, `unknown_hub`, `busy`, `unreachable`, `mint_failed`, `keystore_unavailable`, `unavailable`, `timeout`, `internal`."
+      required:
+        - error
+        - code
+      description: Error envelope.
+    RemoteHub:
+      type: object
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          description: Hub base URL, e.g. `https://hub.example.com`.
+        label:
+          type: string
+        keyId:
+          type: string
+          nullable: true
+          description: Remote key id, known when this app minted the key.
+        keyPrefix:
+          type: string
+          description: First characters of the key, as listed on the Hub.
+        mintedByUs:
+          type: boolean
+          description: True when this app created the key from a saved sign-in.
+        user:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            email:
+              type: string
+              nullable: true
+            username:
+              type: string
+              nullable: true
+          required:
+            - id
+            - email
+            - username
+        addedAt:
+          type: string
+        lastVerifiedAt:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum:
+            - ok
+            - signed_out
+            - unreachable
+        statusMessage:
+          type: string
+          nullable: true
+      required:
+        - id
+        - url
+        - label
+        - keyId
+        - keyPrefix
+        - mintedByUs
+        - user
+        - addedAt
+        - lastVerifiedAt
+        - status
+        - statusMessage
+      description: A remote Hub this desktop install can call as the user. Never includes the key.
     LogIngestBatch:
       type: object
       properties:
@@ -48488,6 +48563,487 @@ paths:
                     type: string
                 required:
                   - error
+  /api/local/remote-hubs:
+    get:
+      tags:
+        - Local
+      summary: List remote Hubs this desktop install can call (local desktop app only)
+      description: "`available: false` when the server is not running inside the desktop app; the UI hides the section then."
+      responses:
+        "200":
+          description: Remote Hubs and Hubs the app can sign in to with credentials it already holds.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available:
+                    type: boolean
+                  hubs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RemoteHub"
+                  reuseCandidates:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        url:
+                          type: string
+                        kind:
+                          type: string
+                          enum:
+                            - session
+                            - api_key
+                          description: "`session`: the app holds a sign-in for this Hub and will mint a dedicated key. `api_key`: the app holds a personal key for it."
+                      required:
+                        - url
+                        - kind
+                required:
+                  - available
+                  - hubs
+                  - reuseCandidates
+        "400":
+          description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "404":
+          description: No remote Hub with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "409":
+          description: "Another change to the same Hub is still running (`code: busy`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "422":
+          description: "The Hub rejected the key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "502":
+          description: The Hub could not be reached or did not create a key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "503":
+          description: Not running inside the desktop app, or no secure storage on this computer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "504":
+          description: The desktop app did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+    post:
+      tags:
+        - Local
+      summary: Add a remote Hub by personal API key or by reusing a saved sign-in
+      description: The key is checked with the connection probe and `/api/auth/me` on the Hub, then stored encrypted by the desktop app. `reuse` with a saved sign-in mints a dedicated key named `Agent Hub desktop (<hostname>)`. Adding a URL that is already stored replaces it.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    source:
+                      type: string
+                      enum:
+                        - manual
+                    url:
+                      type: string
+                      minLength: 1
+                    apiKey:
+                      type: string
+                      minLength: 1
+                      description: Personal API key (`ahub_...`). The global key is refused.
+                    label:
+                      type: string
+                      maxLength: 100
+                  required:
+                    - source
+                    - url
+                    - apiKey
+                - type: object
+                  properties:
+                    source:
+                      type: string
+                      enum:
+                        - reuse
+                    url:
+                      type: string
+                      minLength: 1
+                    label:
+                      type: string
+                      maxLength: 100
+                  required:
+                    - source
+                    - url
+              description: Body for POST /api/local/remote-hubs.
+      responses:
+        "201":
+          description: Stored. `replacedKeyRevoke` reports the revoke of a different key this app had minted for the same Hub (`skipped` when there was none); on `failed` the user should revoke it on the Hub.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hub:
+                    $ref: "#/components/schemas/RemoteHub"
+                  replacedKeyRevoke:
+                    oneOf:
+                      - type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - revoked
+                        required:
+                          - status
+                      - type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - skipped
+                        required:
+                          - status
+                      - type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - failed
+                          message:
+                            type: string
+                        required:
+                          - status
+                          - message
+                required:
+                  - hub
+                  - replacedKeyRevoke
+        "400":
+          description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "404":
+          description: No remote Hub with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "409":
+          description: "Another change to the same Hub is still running (`code: busy`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "422":
+          description: "The Hub rejected the key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "502":
+          description: The Hub could not be reached or did not create a key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "503":
+          description: Not running inside the desktop app, or no secure storage on this computer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "504":
+          description: The desktop app did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+  /api/local/remote-hubs/{hubId}/verify:
+    post:
+      tags:
+        - Local
+      summary: Re-check a remote Hub key and update its status
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: hubId
+          in: path
+      responses:
+        "200":
+          description: The Hub with its new status (`ok`, `signed_out` or `unreachable`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hub:
+                    $ref: "#/components/schemas/RemoteHub"
+                required:
+                  - hub
+        "400":
+          description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "404":
+          description: No remote Hub with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "409":
+          description: "Another change to the same Hub is still running (`code: busy`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "422":
+          description: "The Hub rejected the key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "502":
+          description: The Hub could not be reached or did not create a key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "503":
+          description: Not running inside the desktop app, or no secure storage on this computer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "504":
+          description: The desktop app did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+  /api/local/remote-hubs/{hubId}/projects:
+    get:
+      tags:
+        - Local
+      summary: List the caller projects on a remote Hub, using the stored key
+      description: Calls `/api/projects` on the Hub with the stored personal key. When the Hub rejects the key, the Hub is marked signed out and this answers 422 `signed_out`.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: hubId
+          in: path
+      responses:
+        "200":
+          description: Projects visible to the key owner.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                      required:
+                        - id
+                        - name
+                required:
+                  - projects
+        "400":
+          description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "404":
+          description: No remote Hub with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "409":
+          description: "Another change to the same Hub is still running (`code: busy`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "422":
+          description: "The Hub rejected the key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "502":
+          description: The Hub could not be reached or did not create a key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "503":
+          description: Not running inside the desktop app, or no secure storage on this computer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "504":
+          description: The desktop app did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+  /api/local/remote-hubs/{hubId}:
+    delete:
+      tags:
+        - Local
+      summary: Remove a remote Hub and its stored key
+      description: When this app minted the key, it also tries to revoke it on the Hub; `remoteRevoke` reports the outcome. The local copy is removed either way.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: hubId
+          in: path
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  remoteRevoke:
+                    oneOf:
+                      - type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - revoked
+                        required:
+                          - status
+                      - type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - skipped
+                        required:
+                          - status
+                      - type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - failed
+                          message:
+                            type: string
+                        required:
+                          - status
+                          - message
+                required:
+                  - ok
+                  - remoteRevoke
+        "400":
+          description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "404":
+          description: No remote Hub with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "409":
+          description: "Another change to the same Hub is still running (`code: busy`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "422":
+          description: "The Hub rejected the key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "502":
+          description: The Hub could not be reached or did not create a key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "503":
+          description: Not running inside the desktop app, or no secure storage on this computer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "504":
+          description: The desktop app did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
   /api/otel/v1/logs:
     post:
       tags:

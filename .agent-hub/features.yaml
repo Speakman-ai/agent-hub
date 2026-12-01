@@ -429,6 +429,30 @@ features:
       - server/project-mode.ts
       - server/test/projects-open-folder.test.ts
 
+  - id: remote-hubs
+    name: Remote Hubs (local desktop app sign-in)
+    aliases: [remote hubs, sign in to remote hub, link remote hub, personal api key, desktop keychain]
+    description: Desktop app in local mode only. Settings, Remote Hubs lists the remote Hubs the local server can call as the user, each with a personal ahub_ key encrypted with Electron safeStorage in the main process (never in plain JSON or the local DB). Add reuses a sign-in the app already holds (mints a key named "Agent Hub desktop (<hostname>)") or takes a URL plus a pasted personal key; both are checked with the connection probe and /api/auth/me. Re-verify and Remove (which revokes keys the app minted) are per row. A key the Hub rejects shows as Signed out.
+    route: /#/settings
+    steps:
+      - Run the desktop app (Electron, local mode) and open Settings, Remote Hubs
+      - Click "Add Hub", then "Use this sign-in" for a Hub the app is signed in to, or enter a Hub URL and a personal API key and click "Add Hub"
+      - Revoke the key on the Hub (Settings, Account, API Keys), then click "Re-verify"
+      - Click "Remove" on the row
+    proof:
+      - The row shows the Hub URL, the user's email, "Signed in" and when it was last verified
+      - After revoking on the Hub, Re-verify turns the row to "Signed out" with the reason
+      - GET /api/local/remote-hubs never includes the key; remote-hub-keys.json in the data dir holds only ciphertext
+      - Remove of a minted key deletes it on the Hub (its API Keys list no longer shows "Agent Hub desktop (...)")
+      - On a hosted Hub the tab is absent and /api/local/remote-hubs answers 400 remote_hubs_require_local_mode
+    paths:
+      - electron/remote-hub-keystore.ts
+      - electron/remote-hub-service.ts
+      - server/remote-hubs.ts
+      - server/routes/local-remote-hubs.ts
+      - server/routes/local-remote-hubs.openapi.ts
+      - client/src/components/RemoteHubsSection.tsx
+
   - id: ask-before-commands
     name: Ask before commands (local work-in-place projects)
     aliases: [ask before commands, command approvals, tool approvals, permission prompts, local approvals]

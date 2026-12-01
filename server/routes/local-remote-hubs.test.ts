@@ -1,0 +1,257 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import createLocalRemoteHubsRoutes from './local-remote-hubs.js';
+import {
+  RemoteHubBridgeError,
+  setRemoteHubBridge,
+  type RemoteHub,
+  type RemoteHubBridge,
+} from '../remote-hubs.js';
+
+const SECRET = 'ahub_thisshouldneverleave000';
+
+const hub: RemoteHub = {
+  id: 'h1',
+  url: 'https://hub.example.com',
+  label: 'hub.example.com',
+  keyId: 'k1',
+  keyPrefix: SECRET.slice(0, 12),
+  mintedByUs: true,
+  user: { id: 'u1', email: 'dev@example.com', username: null },
+  addedAt: '2026-12-01T00:00:00.000Z',
+  lastVerifiedAt: '2026-12-01T00:00:00.000Z',
+  status: 'ok',
+  statusMessage: null,
+};
+
+let requestMock: ReturnType<typeof vi.fn>;
+let available = true;
+let prevBridge: RemoteHubBridge;
+let prevMode: string | undefined;
+const broadcast = vi.fn();
+
+function makeApp() {
+  const app = express();
+  app.use(express.json());
+  app.use(createLocalRemoteHubsRoutes({ broadcast }));
+  return app;
+}
+
+beforeEach(() => {
+  prevMode = process.env.AGENT_HUB_MODE;
+  process.env.AGENT_HUB_MODE = 'local';
+  available = true;
+  broadcast.mockReset();
+  requestMock = vi.fn(async (op: string) => {
+    if (op === 'list') return [hub];
+    if (op === 'candidates') return [{ url: 'https://other.example.com', kind: 'session' }];
+    if (op === 'addManual' || op === 'addReuse') {
+      return { hub, replacedKeyRevoke: { status: 'skipped' } };
+    }
+    if (op === 'verify') return hub;
+    if (op === 'remove') return { hub, remoteRevoke: { status: 'revoked' } };
+    throw new Error(`unexpected op ${op}`);
+  });
+  prevBridge = setRemoteHubBridge({
+    available: () => available,
+    request: requestMock as unknown as RemoteHubBridge['request'],
+  });
+});
+
+afterEach(() => {
+  setRemoteHubBridge(prevBridge);
+  if (prevMode === undefined) delete process.env.AGENT_HUB_MODE;
+  else process.env.AGENT_HUB_MODE = prevMode;
+});
+
+describe('local remote hubs routes', () => {
+  it('refuses outside local mode', async () => {
+    delete process.env.AGENT_HUB_MODE;
+    const res = await request(makeApp()).get('/api/local/remote-hubs');
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('remote_hubs_require_local_mode');
+    const add = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'manual', url: 'https://hub.example.com', apiKey: SECRET });
+    expect(add.status).toBe(400);
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses agent callers', async () => {
+    const res = await request(makeApp())
+      .get('/api/local/remote-hubs')
+      .set('X-Agent-Hub-Session-Id', 'sess-1');
+    expect(res.status).toBe(403);
+  });
+
+  it('reports unavailable outside Electron so the UI hides the section', async () => {
+    available = false;
+    const res = await request(makeApp()).get('/api/local/remote-hubs');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ available: false, hubs: [], reuseCandidates: [] });
+    const add = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'reuse', url: 'https://hub.example.com' });
+    expect(add.status).toBe(503);
+  });
+
+  it('lists hubs and reuse candidates', async () => {
+    const res = await request(makeApp()).get('/api/local/remote-hubs');
+    expect(res.status).toBe(200);
+    expect(res.body.available).toBe(true);
+    expect(res.body.hubs).toEqual([hub]);
+    expect(res.body.reuseCandidates).toHaveLength(1);
+  });
+
+  it('adds by pasted key without echoing the key back', async () => {
+    const res = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'manual', url: 'https://hub.example.com', apiKey: SECRET });
+    expect(res.status).toBe(201);
+    expect(JSON.stringify(res.body)).not.toContain(SECRET);
+    expect(requestMock).toHaveBeenCalledWith('addManual', {
+      url: 'https://hub.example.com',
+      apiKey: SECRET,
+      label: undefined,
+    });
+    expect(broadcast).toHaveBeenCalledWith({ type: 'remote_hubs_updated' });
+  });
+
+  it('adds by reusing a saved sign-in', async () => {
+    const res = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'reuse', url: 'https://hub.example.com' });
+    expect(res.status).toBe(201);
+    expect(requestMock).toHaveBeenCalledWith('addReuse', {
+      url: 'https://hub.example.com',
+      label: undefined,
+    });
+  });
+
+  it('passes through a failed revoke of the key the add replaced', async () => {
+    requestMock.mockResolvedValueOnce({
+      hub,
+      replacedKeyRevoke: { status: 'failed', message: 'fetch failed' },
+    });
+    const res = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'manual', url: 'https://hub.example.com', apiKey: SECRET });
+    expect(res.status).toBe(201);
+    expect(res.body.replacedKeyRevoke).toEqual({ status: 'failed', message: 'fetch failed' });
+  });
+
+  it('validates the body', async () => {
+    const res = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'manual', url: 'https://hub.example.com' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_request');
+  });
+
+  it('maps a rejected key to 422 signed_out, never 401', async () => {
+    requestMock.mockRejectedValueOnce(
+      new RemoteHubBridgeError('signed_out', 'The Hub rejected this key.'),
+    );
+    const res = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'manual', url: 'https://hub.example.com', apiKey: SECRET });
+    expect(res.status).toBe(422);
+    expect(res.body).toEqual({ error: 'The Hub rejected this key.', code: 'signed_out' });
+  });
+
+  it('maps unavailable secure storage to 503', async () => {
+    requestMock.mockRejectedValueOnce(
+      new RemoteHubBridgeError('keystore_unavailable', 'no keyring'),
+    );
+    const res = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'manual', url: 'https://hub.example.com', apiKey: SECRET });
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('keystore_unavailable');
+  });
+
+  it('re-verifies and removes, reporting the remote revoke', async () => {
+    const verify = await request(makeApp()).post('/api/local/remote-hubs/h1/verify');
+    expect(verify.status).toBe(200);
+    expect(requestMock).toHaveBeenCalledWith('verify', { id: 'h1' });
+    const del = await request(makeApp()).delete('/api/local/remote-hubs/h1');
+    expect(del.status).toBe(200);
+    expect(del.body).toEqual({ ok: true, remoteRevoke: { status: 'revoked' } });
+  });
+
+  describe('remote projects (uses the stored key)', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    function bridgeWithKey() {
+      requestMock.mockImplementation(async (op: string) => {
+        if (op === 'list') return [hub];
+        if (op === 'getKey') return { url: hub.url, key: SECRET };
+        if (op === 'markSignedOut') return { ...hub, status: 'signed_out' };
+        throw new Error(`unexpected op ${op}`);
+      });
+    }
+
+    it('lists projects on the Hub without exposing the key', async () => {
+      bridgeWithKey();
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(JSON.stringify([{ id: 'p1', name: 'Proj', cwd: '/x' }]), { status: 200 }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const res = await request(makeApp()).get('/api/local/remote-hubs/h1/projects');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ projects: [{ id: 'p1', name: 'Proj' }] });
+      expect(JSON.stringify(res.body)).not.toContain(SECRET);
+      const [url] = fetchMock.mock.calls[0] as unknown as [string];
+      expect(url).toBe('https://hub.example.com/api/projects');
+    });
+
+    it('marks the Hub signed out when the Hub rejects a revoked key', async () => {
+      bridgeWithKey();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify({ error: 'Invalid API key.', code: 'invalid_session' }), {
+              status: 401,
+            }),
+        ),
+      );
+      const res = await request(makeApp()).get('/api/local/remote-hubs/h1/projects');
+      expect(res.status).toBe(422);
+      expect(res.body.code).toBe('signed_out');
+      expect(requestMock).toHaveBeenCalledWith('markSignedOut', {
+        url: 'https://hub.example.com',
+        message: 'The Hub answered HTTP 401 to the saved key.',
+      });
+    });
+
+    it('reports an already signed-out Hub without calling it', async () => {
+      requestMock.mockImplementation(async (op: string) => {
+        if (op === 'list') return [hub];
+        throw new RemoteHubBridgeError('signed_out', 'Signed out of https://hub.example.com.');
+      });
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const res = await request(makeApp()).get('/api/local/remote-hubs/h1/projects');
+      expect(res.status).toBe(422);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it('answers 409 while another change to the same Hub runs', async () => {
+    requestMock.mockRejectedValueOnce(
+      new RemoteHubBridgeError('busy', 'Another change is running.'),
+    );
+    const res = await request(makeApp()).post('/api/local/remote-hubs/h1/verify');
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('busy');
+  });
+
+  it('returns 404 for an unknown hub', async () => {
+    requestMock.mockRejectedValueOnce(new RemoteHubBridgeError('unknown_hub', 'No remote Hub'));
+    const res = await request(makeApp()).delete('/api/local/remote-hubs/nope');
+    expect(res.status).toBe(404);
+  });
+});

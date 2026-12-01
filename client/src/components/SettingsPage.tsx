@@ -21,6 +21,7 @@ import JobQueueSection from './JobQueueSection';
 import NotificationPreferencesSection from './NotificationPreferencesSection';
 import BrowserProfilesSection from './BrowserProfilesSection';
 import ApprovalRulesSection from './ApprovalRulesSection';
+import RemoteHubsSection from './RemoteHubsSection';
 import ConnectionsSection from './ConnectionsSection';
 import PersonalOAuthConfigSection from './PersonalOAuthConfigSection';
 import GithubAppConfigSection from './GithubAppConfigSection';
@@ -4706,6 +4707,8 @@ const SETTINGS_TABS = [
   { id: 'approvals', iconName: 'ShieldCheck', text: 'Approvals' },
   { id: 'organization', iconName: 'Users', text: 'Server Members' },
   { id: 'orgs', iconName: 'Building2', text: 'Servers' },
+  // Desktop app in local mode: the remote Hubs it calls as the user.
+  { id: 'remote-hubs', iconName: 'Cloud', text: 'Remote Hubs' },
   // Opens the Organizations page rather than a settings section.
   {
     id: 'organizations',
@@ -4751,6 +4754,7 @@ const SETTINGS_ICONS = {
   Bell,
   Cookie,
   ShieldCheck,
+  Cloud,
 } as Record<string, any>;
 
 function SettingsNavItem({ tab, active, onSelect }: any) {
@@ -4844,6 +4848,7 @@ export default function SettingsPage({
   const visibleSettingsTabs = useMemo(() => {
     return SETTINGS_TABS.filter((t: any) => {
       if (t.id === 'orgs' && !electronShell) return false;
+      if (t.id === 'remote-hubs' && !(electronShell && isLocalBundledDeployment())) return false;
       if (t.id === 'claude-auth' && !isAdminPlus) return false;
       // Org administration (members, invites, SMTP) is Admin/Owner-only.
       if (t.id === 'organization' && !isAdminPlus) return false;
@@ -4998,6 +5003,9 @@ export default function SettingsPage({
               {tab === 'notifications' && <NotificationPreferencesSection />}
               {tab === 'browser-profiles' && <BrowserProfilesSection />}
               {tab === 'approvals' && <ApprovalRulesSection />}
+              {tab === 'remote-hubs' && electronShell && isLocalBundledDeployment() && (
+                <RemoteHubsSection wsRef={wsRef} />
+              )}
               {tab === 'organization' && isAdminPlus && <OrganizationSection />}
               {tab === 'claude-auth' && isAdminPlus && <GeminiAuthSection />}
               {tab === 'global-skills' && (

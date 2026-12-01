@@ -679,6 +679,37 @@ export const DIGEST_RUN_TIMEOUT_MS = 15 * 60_000;
  */
 export const FULL_BOARD_TIMEOUT_MS = 60_000;
 
+/** A remote Hub the local desktop server can call as the user (never carries the key). */
+export interface RemoteHubWire {
+  id: string;
+  url: string;
+  label: string;
+  keyId: string | null;
+  keyPrefix: string;
+  mintedByUs: boolean;
+  user: { id: string; email: string | null; username: string | null } | null;
+  addedAt: string;
+  lastVerifiedAt: string | null;
+  status: 'ok' | 'signed_out' | 'unreachable';
+  statusMessage: string | null;
+}
+
+export interface RemoteHubReuseCandidateWire {
+  url: string;
+  kind: 'session' | 'api_key';
+}
+
+export interface RemoteHubsListWire {
+  available: boolean;
+  hubs: RemoteHubWire[];
+  reuseCandidates: RemoteHubReuseCandidateWire[];
+}
+
+export type RemoteRevokeWire =
+  | { status: 'revoked' }
+  | { status: 'skipped' }
+  | { status: 'failed'; message: string };
+
 async function fetchJSON<T = any>(url: string, options: FetchJsonOptions = {}): Promise<T> {
   const base = getApiBase();
   const authHeaders = getAuthHeaders();
@@ -1426,6 +1457,27 @@ export const api = {
     fetchJSON<{ approval: ApprovalWire; ruleId: string | null }>(
       `/me/approvals/${encodeURIComponent(approvalId)}/answer`,
       { method: 'POST', body: JSON.stringify({ decision }) },
+    ),
+  listRemoteHubs: () => fetchJSON<RemoteHubsListWire>('/local/remote-hubs'),
+  addRemoteHub: (
+    body:
+      | { source: 'manual'; url: string; apiKey: string; label?: string }
+      | { source: 'reuse'; url: string; label?: string },
+  ) =>
+    fetchJSON<{ hub: RemoteHubWire; replacedKeyRevoke: RemoteRevokeWire }>('/local/remote-hubs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      timeout: 130_000,
+    }),
+  verifyRemoteHub: (hubId: string) =>
+    fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/verify`, {
+      method: 'POST',
+      timeout: 130_000,
+    }),
+  removeRemoteHub: (hubId: string) =>
+    fetchJSON<{ ok: true; remoteRevoke: RemoteRevokeWire }>(
+      `/local/remote-hubs/${encodeURIComponent(hubId)}`,
+      { method: 'DELETE', timeout: 130_000 },
     ),
   listApprovalRules: () => fetchJSON<{ rules: ApprovalRuleWire[] }>('/me/approval-rules'),
   deleteApprovalRule: (ruleId: string) =>

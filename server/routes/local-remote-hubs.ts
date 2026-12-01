@@ -1,0 +1,209 @@
+/**
+ * /api/local/remote-hubs: the remote Hubs this desktop install can call as
+ * the user. Local mode only; the keys live in Electron main (see
+ * `server/remote-hubs.ts`) and no response ever carries one.
+ */
+import { Router, type Request, type Response } from 'express';
+import { isLocalBundledServer } from '../local-mode.js';
+import { isAgentCaller } from './approvals.js';
+import {
+  getRemoteHubBridge,
+  remoteHubFetch,
+  RemoteHubBridgeError,
+  type RemoteHub,
+  type RemoteRevokeOutcome,
+  type ReuseCandidate,
+} from '../remote-hubs.js';
+import { AddRemoteHubBody } from './local-remote-hubs.openapi.js';
+
+const STATUS_BY_CODE: Record<string, number> = {
+  invalid_url: 400,
+  invalid_request: 400,
+  not_personal_key: 400,
+  no_reusable_sign_in: 400,
+  // Not 401: the web client treats a 401 from its own server as a dead session.
+  signed_out: 422,
+  unknown_hub: 404,
+  // Another add, re-verify or remove on the same Hub is still running.
+  busy: 409,
+  unreachable: 502,
+  mint_failed: 502,
+  keystore_unavailable: 503,
+  unavailable: 503,
+  timeout: 504,
+};
+
+function sendBridgeError(res: Response, err: unknown) {
+  if (err instanceof RemoteHubBridgeError) {
+    res.status(STATUS_BY_CODE[err.code] ?? 500).json({ error: err.message, code: err.code });
+    return;
+  }
+  res.status(500).json({ error: 'Remote Hub request failed', code: 'internal' });
+}
+
+export interface LocalRemoteHubsDeps {
+  broadcast?: (data: Record<string, unknown>) => void;
+}
+
+/** What main returns for an add: the stored Hub and the fate of a key it replaced. */
+interface AddResult {
+  hub: RemoteHub;
+  replacedKeyRevoke: RemoteRevokeOutcome;
+}
+
+export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = {}): Router {
+  const router = Router();
+
+  function guard(req: Request, res: Response): boolean {
+    if (!isLocalBundledServer()) {
+      res.status(400).json({
+        error: 'Remote Hubs are only available on the local desktop app.',
+        code: 'remote_hubs_require_local_mode',
+      });
+      return false;
+    }
+    if (isAgentCaller(req)) {
+      res.status(403).json({
+        error: 'Remote Hub sign-in is managed by a person, not an agent.',
+        code: 'agent_caller',
+      });
+      return false;
+    }
+    return true;
+  }
+
+  function requireBridge(res: Response): boolean {
+    if (getRemoteHubBridge().available()) return true;
+    res.status(503).json({
+      error: 'Remote Hubs need the Agent Hub desktop app.',
+      code: 'unavailable',
+    });
+    return false;
+  }
+
+  const changed = () => deps.broadcast?.({ type: 'remote_hubs_updated' });
+
+  router.get('/api/local/remote-hubs', async (req: Request, res: Response) => {
+    if (!guard(req, res)) return;
+    const bridge = getRemoteHubBridge();
+    if (!bridge.available()) {
+      res.json({ available: false, hubs: [], reuseCandidates: [] });
+      return;
+    }
+    try {
+      const [hubs, reuseCandidates] = await Promise.all([
+        bridge.request<RemoteHub[]>('list'),
+        bridge.request<ReuseCandidate[]>('candidates'),
+      ]);
+      res.json({ available: true, hubs, reuseCandidates });
+    } catch (err) {
+      sendBridgeError(res, err);
+    }
+  });
+
+  router.post('/api/local/remote-hubs', async (req: Request, res: Response) => {
+    if (!guard(req, res) || !requireBridge(res)) return;
+    const parsed = AddRemoteHubBody.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid body',
+        code: 'invalid_request',
+      });
+      return;
+    }
+    const body = parsed.data;
+    try {
+      const result =
+        body.source === 'manual'
+          ? await getRemoteHubBridge().request<AddResult>('addManual', {
+              url: body.url,
+              apiKey: body.apiKey,
+              label: body.label,
+            })
+          : await getRemoteHubBridge().request<AddResult>('addReuse', {
+              url: body.url,
+              label: body.label,
+            });
+      changed();
+      res.status(201).json({ hub: result.hub, replacedKeyRevoke: result.replacedKeyRevoke });
+    } catch (err) {
+      sendBridgeError(res, err);
+    }
+  });
+
+  router.post('/api/local/remote-hubs/:hubId/verify', async (req: Request, res: Response) => {
+    if (!guard(req, res) || !requireBridge(res)) return;
+    try {
+      const hub = await getRemoteHubBridge().request<RemoteHub>('verify', {
+        id: req.params.hubId,
+      });
+      changed();
+      res.json({ hub });
+    } catch (err) {
+      sendBridgeError(res, err);
+    }
+  });
+
+  // Projects the user can see on a remote Hub, read with the stored key. A
+  // revoked key marks the Hub signed out here, on use.
+  router.get('/api/local/remote-hubs/:hubId/projects', async (req: Request, res: Response) => {
+    if (!guard(req, res) || !requireBridge(res)) return;
+    try {
+      const hubs = await getRemoteHubBridge().request<RemoteHub[]>('list');
+      const hub = hubs.find((h) => h.id === req.params.hubId);
+      if (!hub) {
+        res.status(404).json({ error: 'No remote Hub with that id.', code: 'unknown_hub' });
+        return;
+      }
+      const remote = await remoteHubFetch(hub.url, '/api/projects', {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (remote.status === 401 || remote.status === 403) {
+        res.status(422).json({
+          error: `The Hub rejected the saved key (HTTP ${remote.status}).`,
+          code: 'signed_out',
+        });
+        return;
+      }
+      if (!remote.ok) {
+        res
+          .status(502)
+          .json({ error: `The Hub answered HTTP ${remote.status}.`, code: 'unreachable' });
+        return;
+      }
+      const body = (await remote.json().catch(() => null)) as unknown;
+      const projects = (Array.isArray(body) ? body : [])
+        .filter(
+          (p): p is { id: string; name?: unknown } =>
+            !!p && typeof (p as { id?: unknown }).id === 'string',
+        )
+        .map((p) => ({ id: p.id, name: typeof p.name === 'string' ? p.name : p.id }));
+      res.json({ projects });
+    } catch (err) {
+      if (err instanceof RemoteHubBridgeError) {
+        sendBridgeError(res, err);
+        return;
+      }
+      res
+        .status(502)
+        .json({ error: (err as Error)?.message || 'network error', code: 'unreachable' });
+    }
+  });
+
+  router.delete('/api/local/remote-hubs/:hubId', async (req: Request, res: Response) => {
+    if (!guard(req, res) || !requireBridge(res)) return;
+    try {
+      const result = await getRemoteHubBridge().request<{
+        hub: RemoteHub;
+        remoteRevoke: RemoteRevokeOutcome;
+      }>('remove', { id: req.params.hubId });
+      changed();
+      res.json({ ok: true, remoteRevoke: result.remoteRevoke });
+    } catch (err) {
+      sendBridgeError(res, err);
+    }
+  });
+
+  return router;
+}
