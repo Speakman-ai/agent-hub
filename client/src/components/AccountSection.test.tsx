@@ -365,6 +365,27 @@ describe('AccountSection — Grok personal credentials', () => {
   });
 });
 
+describe('AccountSection — Google moved to Connections', () => {
+  it('renders neither the Google connection nor the Google OAuth app config, even for Owner', async () => {
+    (hasRole as any).mockReturnValue(true);
+    (getUserRole as any).mockReturnValue('Owner');
+    mockFetchByUrl([
+      {
+        match: (u: any, m: any) => m === 'GET' && u.endsWith('/auth/me'),
+        response: () => jsonResponse({ user: { id: 'u-own', username: 'own', role: 'Owner' } }),
+      },
+      { match: () => true, response: () => jsonResponse({}) },
+    ]);
+
+    render(<AccountSection />);
+    await screen.findByRole('button', { name: /log out/i });
+
+    expect(screen.queryByRole('heading', { name: /^Google$/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: /Google OAuth App/ })).toBeNull();
+    expect(screen.queryByText(/Connect Google/)).toBeNull();
+  });
+});
+
 describe('OrganizationSection — Add user button visibility', () => {
   it('hides the Add user button for role=User', async () => {
     (hasRole as any).mockReturnValue(false);

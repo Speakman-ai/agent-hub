@@ -74,6 +74,7 @@ import { buildCalendarTodoDraft } from '@shared/utils/captureTodo';
 import { buildCalendarCardDraft, type CaptureCardDraft } from '@shared/utils/captureCard';
 import CaptureToTicketModal from '../components/CaptureToTicketModal';
 import CalendarMonthView from '../components/CalendarMonthView';
+import { CONNECTIONS_SETTINGS_PARAMS } from '../utils/settingsTabs';
 
 export { defaultCalendarRange };
 
@@ -357,7 +358,7 @@ export function CalendarAgendaContent({
     empty = {
       title: 'Google is not configured',
       body: 'An Admin needs to add the Google OAuth app before Calendar can connect.',
-      action: 'Open Account settings',
+      action: 'Open Connections',
       onAction: onOpenSettings,
     };
   } else if (!connected) {
@@ -1197,7 +1198,7 @@ export default function CalendarScreen({ navigation }: any) {
         onShowOtherCalendars={(accountId: string) => connect(accountId || undefined)}
         filtersCollapsed={filtersCollapsed}
         onToggleFilters={toggleFilters}
-        onOpenSettings={() => navigation.navigate('Settings', { tab: 'account' })}
+        onOpenSettings={() => navigation.navigate('Settings', CONNECTIONS_SETTINGS_PARAMS)}
         onCreate={() => showModal(null)}
         onEdit={(event: any) => showModal(event)}
         onCapture={capture}

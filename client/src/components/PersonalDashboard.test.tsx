@@ -93,7 +93,7 @@ describe('PersonalDashboard', () => {
     vi.mocked(api.getMeDashboard).mockResolvedValue(payload());
 
     render(
-      <PersonalDashboard onNavigate={noop} onOpenAccountSettings={noop} onOpenKanban={noop} />,
+      <PersonalDashboard onNavigate={noop} onOpenConnectionsSettings={noop} onOpenKanban={noop} />,
     );
 
     // Non-Google panes render their data regardless of connection.
@@ -173,7 +173,7 @@ describe('PersonalDashboard', () => {
     );
 
     render(
-      <PersonalDashboard onNavigate={noop} onOpenAccountSettings={noop} onOpenKanban={noop} />,
+      <PersonalDashboard onNavigate={noop} onOpenConnectionsSettings={noop} onOpenKanban={noop} />,
     );
 
     await waitFor(() => expect(screen.getByText('Standup')).toBeInTheDocument());
@@ -211,7 +211,7 @@ describe('PersonalDashboard', () => {
     );
 
     render(
-      <PersonalDashboard onNavigate={noop} onOpenAccountSettings={noop} onOpenKanban={noop} />,
+      <PersonalDashboard onNavigate={noop} onOpenConnectionsSettings={noop} onOpenKanban={noop} />,
     );
 
     await waitFor(() =>
@@ -228,7 +228,7 @@ describe('PersonalDashboard', () => {
     vi.mocked(api.getMeDashboard).mockResolvedValue({} as unknown as MeDashboardWire);
 
     render(
-      <PersonalDashboard onNavigate={noop} onOpenAccountSettings={noop} onOpenKanban={noop} />,
+      <PersonalDashboard onNavigate={noop} onOpenConnectionsSettings={noop} onOpenKanban={noop} />,
     );
 
     // The Dashboard heading renders instead of a thrown error.
@@ -299,7 +299,7 @@ describe('PersonalDashboard', () => {
     );
 
     render(
-      <PersonalDashboard onNavigate={noop} onOpenAccountSettings={noop} onOpenKanban={noop} />,
+      <PersonalDashboard onNavigate={noop} onOpenConnectionsSettings={noop} onOpenKanban={noop} />,
     );
 
     await waitFor(() => expect(screen.getByText('Work standup')).toBeInTheDocument());

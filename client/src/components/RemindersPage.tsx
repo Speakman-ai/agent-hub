@@ -26,7 +26,7 @@ import {
 
 export interface RemindersPageProps {
   onOpenSession?: (target: { sessionId: string; agentId: string | null }) => void;
-  onOpenAccountSettings?: () => void;
+  onOpenConnectionsSettings?: () => void;
 }
 
 function errorText(err: unknown): string {
@@ -40,7 +40,7 @@ function errorText(err: unknown): string {
  */
 export default function RemindersPage({
   onOpenSession,
-  onOpenAccountSettings,
+  onOpenConnectionsSettings,
 }: RemindersPageProps) {
   const [reminders, setReminders] = useState<ReminderWire[]>([]);
   const [loading, setLoading] = useState(true);
@@ -367,15 +367,15 @@ export default function RemindersPage({
           </div>
         )}
 
-        {calendarIssue && onOpenAccountSettings && (
+        {calendarIssue && onOpenConnectionsSettings && (
           <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-gray-800 bg-gray-900 px-4 py-2.5 text-xs text-gray-400">
             <span>Connect Google Calendar to also put reminders on your calendar.</span>
             <button
               type="button"
-              onClick={onOpenAccountSettings}
+              onClick={onOpenConnectionsSettings}
               className="shrink-0 text-blue-400 hover:text-blue-300"
             >
-              Account settings
+              Connections settings
             </button>
           </div>
         )}

@@ -398,17 +398,19 @@ features:
 
   - id: app-settings
     name: App settings
-    aliases: [settings, account, api keys, global skills]
+    aliases: [settings, account, connections, google connection, github account, api keys, global skills]
     description: User and instance settings outside any one project.
     route: /#/settings
     steps:
       - Click Settings at the bottom of the sidebar
-      - Switch between tabs such as General, Account and Global Skills
+      - Switch between tabs such as General, Account, Connections and Global Skills
+      - On Connections, the Google and GitHub account cards show their connect buttons
     proof:
       - The tabs render and each shows its form
       - A saved change persists after a reload
     paths:
       - client/src/components/SettingsPage.tsx
+      - client/src/components/ConnectionsSection.tsx
       - server/routes/config.ts
 
   - id: logs

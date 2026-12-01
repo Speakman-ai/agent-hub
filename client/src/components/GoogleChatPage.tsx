@@ -352,11 +352,11 @@ function toggleSetMember<T>(set: (fn: (prev: Set<T>) => Set<T>) => void, key: T)
 }
 
 export default function GoogleChatPage({
-  onOpenAccountSettings,
+  onOpenConnectionsSettings,
   onSessionStarted,
   onOpenSession,
 }: {
-  onOpenAccountSettings?: () => void;
+  onOpenConnectionsSettings?: () => void;
   onSessionStarted?: (session: SessionWire) => void;
   onOpenSession?: (target: { sessionId: string; agentId: string }) => void;
 }) {
@@ -1513,8 +1513,8 @@ export default function GoogleChatPage({
     emptyState = {
       title: 'Google is not configured',
       body: 'An Admin needs to add the Google OAuth app before Google Chat can connect.',
-      action: onOpenAccountSettings ? 'Open Account settings' : null,
-      onAction: onOpenAccountSettings,
+      action: onOpenConnectionsSettings ? 'Open Connections' : null,
+      onAction: onOpenConnectionsSettings,
     };
   } else if (!connected) {
     emptyState = {

@@ -23,8 +23,6 @@ import MyCursorAuthSection from './MyCursorAuthSection';
 import MyCodexAuthSection from './MyCodexAuthSection';
 import MyGrokAuthSection from './MyGrokAuthSection';
 import MyMuseAuthSection from './MyMuseAuthSection';
-import GoogleConnectionSection from './GoogleConnectionSection';
-import GoogleOAuthConfigSection from './GoogleOAuthConfigSection';
 import MfaSettingsPanel from './MfaSettingsPanel';
 import { api } from '../utils/api';
 import { getAuthHeaders, getApiBase } from '../utils/connection';
@@ -218,30 +216,6 @@ export default function AccountSection() {
               </>
             }
           />
-        </div>
-      )}
-
-      {me && (
-        <div className="bg-gray-800 rounded-xl p-4 space-y-6">
-          <div>
-            <h4 className="text-sm font-medium text-gray-300 flex items-center gap-2">
-              <Mail size={14} /> Google
-            </h4>
-            <p className="text-[11px] text-gray-500 mt-1 leading-relaxed">
-              Connect your personal Google account and, for admins, configure the server-wide Google
-              OAuth app that powers it.
-            </p>
-          </div>
-
-          <div className="h-px bg-gray-700/50" />
-          <GoogleConnectionSection bare />
-
-          {isAdminPlus && (
-            <>
-              <div className="h-px bg-gray-700/50" />
-              <GoogleOAuthConfigSection bare />
-            </>
-          )}
         </div>
       )}
 
