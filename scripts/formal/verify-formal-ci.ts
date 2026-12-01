@@ -29,6 +29,7 @@ import {
   isForced,
   parseNameOnlyZ,
   parseNameStatusZ,
+  resolveDriftBase,
   selectFormalModels,
 } from '../../server/formal/change-detection.js';
 import { discoverModels, javaBinary, verifyFormal } from '../../server/formal/verify-formal.js';
@@ -111,16 +112,29 @@ function main(): Promise<number> | number {
       continue;
     }
     console.log(`  ${m.name}: last verified against ${lv.slice(0, 12)}`);
-    const sha = ensureCommit(lv);
-    const since = sha ? changedSince(sha) : null;
-    if (since === null) {
-      console.log(`  ${m.name}: could not read ${lv.slice(0, 12)}, drift since then not checked`);
-      continue;
-    }
+    const readableSha = ensureCommit(lv);
+    const ancestorSha =
+      readableSha && git(['merge-base', '--is-ancestor', readableSha, 'HEAD']) !== null
+        ? readableSha
+        : null;
+    const coversPath = `formal/${m.name}/covers.json`;
+    const coversCommit = ancestorSha
+      ? null
+      : git(['log', '-1', '--format=%H', 'HEAD', '--', coversPath])?.trim() || null;
+    const driftBase = resolveDriftBase({
+      lastVerifiedCommit: lv,
+      ancestorSha,
+      readableSha,
+      coversCommit,
+    });
+    if (driftBase.note) console.log(`  ${m.name}: ${driftBase.note}`);
+    const base = driftBase.sha;
+    const since = base ? changedSince(base) : null;
+    if (!base || since === null) continue;
     const drifted = coveredFilesChanged(m.covers, since);
     if (drifted.length > 0) {
       console.log(
-        `warning: ${m.name}: covered files changed since lastVerifiedCommit ${lv.slice(0, 12)}: ` +
+        `warning: ${m.name}: covered files changed since ${base.slice(0, 12)}: ` +
           `${drifted.join(', ')}. Once the model is checked against them, bump ` +
           'lastVerifiedCommit (see formal/README.md).',
       );

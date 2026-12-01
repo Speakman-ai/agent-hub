@@ -166,3 +166,47 @@ export function parseNameStatusZ(out: string): string[] {
   }
   return paths;
 }
+
+export interface DriftBaseInput {
+  lastVerifiedCommit: string;
+  /** Full sha of lastVerifiedCommit when it is readable and an ancestor of HEAD. */
+  ancestorSha: string | null;
+  /** Full sha of lastVerifiedCommit when the object is readable at all. */
+  readableSha: string | null;
+  /** Latest commit in HEAD's history that changed the model's covers.json. */
+  coversCommit: string | null;
+}
+
+export interface DriftBase {
+  /** Commit to diff covered files against, or null when drift can't be checked. */
+  sha: string | null;
+  /** Printed once when the base is not lastVerifiedCommit itself. */
+  note?: string;
+}
+
+/**
+ * Pick the commit the drift warning diffs against. lastVerifiedCommit is used
+ * when it is in HEAD's history. A squash merge drops branch commits, so a sha
+ * recorded on a session branch is never in main's history; the commit that last
+ * changed covers.json then stands in, since bumping lastVerifiedCommit edits
+ * that file and the squash commit carries the bump.
+ */
+export function resolveDriftBase(input: DriftBaseInput): DriftBase {
+  const lv = input.lastVerifiedCommit.slice(0, 12);
+  if (input.ancestorSha) return { sha: input.ancestorSha };
+  if (input.coversCommit) {
+    return {
+      sha: input.coversCommit,
+      note:
+        `lastVerifiedCommit ${lv} is not in this branch's history (squash merge?); ` +
+        `comparing from ${input.coversCommit.slice(0, 12)}, the last commit that changed covers.json`,
+    };
+  }
+  if (input.readableSha) {
+    return {
+      sha: input.readableSha,
+      note: `lastVerifiedCommit ${lv} is not an ancestor of HEAD; comparing from it anyway`,
+    };
+  }
+  return { sha: null, note: `could not read ${lv}, drift since then not checked` };
+}

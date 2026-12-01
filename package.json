@@ -60,9 +60,9 @@
     "check:deferral-comments": "npx tsx scripts/check-deferral-comments.ts",
     "check:added-lines": "npx tsx scripts/check-added-lines.mjs",
     "bench:preview-burst": "node scripts/preview-burst-bench.mjs",
-    "formal:fetch": "npx tsx scripts/formal/fetch-tla2tools.ts",
-    "verify:formal": "npx tsx scripts/formal/verify-formal.ts",
-    "verify:formal:ci": "npx tsx scripts/formal/verify-formal-ci.ts"
+    "formal:fetch": "tsx scripts/formal/fetch-tla2tools.ts",
+    "verify:formal": "tsx scripts/formal/verify-formal.ts",
+    "verify:formal:ci": "tsx scripts/formal/verify-formal-ci.ts"
   },
   "engines": {
     "node": ">=22.14.0 <23.0.0"
@@ -166,6 +166,7 @@
     "lint-staged": "^16.4.0",
     "prettier": "^3.8.3",
     "supertest": "^7.2.2",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.58.2",
     "vitest": "^4.1.12",

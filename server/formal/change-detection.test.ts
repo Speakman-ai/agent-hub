@@ -8,6 +8,7 @@ import {
   matchesPattern,
   parseNameOnlyZ,
   parseNameStatusZ,
+  resolveDriftBase,
   selectFormalModels,
 } from './change-detection.js';
 
@@ -145,5 +146,65 @@ describe('path helpers', () => {
     const changedFiles = parseNameStatusZ(renameOutput);
     expect(ran(changedFiles)).toEqual(['autonomous-dispatch']);
     expect(coveredFilesChanged(models[1].covers, changedFiles)).toEqual(['server/autonomous.ts']);
+  });
+});
+
+describe('resolveDriftBase', () => {
+  const lv = 'e22b06804d9d0743e3bd677b22ea24c18a18172a';
+  const squash = '33924a0b710b1879f8d4d6fc363d84ea21e7c2cc';
+
+  it('diffs from lastVerifiedCommit when it is in the branch history', () => {
+    expect(
+      resolveDriftBase({
+        lastVerifiedCommit: lv,
+        ancestorSha: lv,
+        readableSha: lv,
+        coversCommit: null,
+      }),
+    ).toEqual({ sha: lv });
+  });
+
+  it('falls back to the commit that last changed covers.json after a squash merge', () => {
+    const base = resolveDriftBase({
+      lastVerifiedCommit: lv,
+      ancestorSha: null,
+      readableSha: null,
+      coversCommit: squash,
+    });
+    expect(base.sha).toBe(squash);
+    expect(base.note).toMatch(/not in this branch's history/);
+  });
+
+  it('prefers the covers.json commit over a readable sha from another branch', () => {
+    expect(
+      resolveDriftBase({
+        lastVerifiedCommit: lv,
+        ancestorSha: null,
+        readableSha: lv,
+        coversCommit: squash,
+      }).sha,
+    ).toBe(squash);
+  });
+
+  it('uses a readable non-ancestor sha when covers.json history is missing', () => {
+    const base = resolveDriftBase({
+      lastVerifiedCommit: lv,
+      ancestorSha: null,
+      readableSha: lv,
+      coversCommit: null,
+    });
+    expect(base.sha).toBe(lv);
+    expect(base.note).toMatch(/not an ancestor/);
+  });
+
+  it('skips the drift check when nothing can be read', () => {
+    const base = resolveDriftBase({
+      lastVerifiedCommit: lv,
+      ancestorSha: null,
+      readableSha: null,
+      coversCommit: null,
+    });
+    expect(base.sha).toBeNull();
+    expect(base.note).toMatch(/drift since then not checked/);
   });
 });
