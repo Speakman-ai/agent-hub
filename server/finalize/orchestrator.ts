@@ -39,6 +39,7 @@
  * promise — phase runners that throw are caught here and surfaced as
  * `infra_error` for the trigger to log + present.
  */
+import { makeOutcomeCreditor } from '../lesson-credit.js';
 import {
   attachDisputesToFindings,
   buildDisputedNotice,
@@ -491,7 +492,20 @@ export interface OrchestratorDeps {
     // Rewrites a round's rebase timeline row once base-drift job reuse is confirmed.
     | 'updateMessageContentAndMetadata'
   > &
-    Partial<Pick<Stmts, 'setFinalizeRunTestSelection' | ReviewHistoryStmtKey>>;
+    Partial<
+      Pick<
+        Stmts,
+        | 'setFinalizeRunTestSelection'
+        | ReviewHistoryStmtKey
+        // Lesson crediting at the terminal outcome write (see lesson-credit.ts).
+        | 'listFinalizeReviewFindingsForRun'
+        | 'listSessionInjectedLessons'
+        | 'insertLessonCredit'
+        | 'listPendingLessonCredits'
+        | 'markLessonCreditApplied'
+        | 'isLessonCreditPending'
+      >
+    >;
   broadcast: BroadcastFn;
   /**
    * Store for per-step CI output blobs (S3 or local dir). Forwarded into the
@@ -949,12 +963,16 @@ export async function runFinalize(
       );
     }
     const metricDeps = { stmts: deps.stmts, now, log };
-    recordRunCompleted(metricDeps, {
-      projectId: opts.project.id,
-      runId: attemptRunId,
-      triggerSource: opts.triggerSource,
-      fixRoundCount: fixDispatchesByRun.get(attemptRunId) ?? 0,
-    });
+    recordRunCompleted(
+      { ...metricDeps, creditOutcome: makeOutcomeCreditor(deps.stmts, log) },
+      {
+        projectId: opts.project.id,
+        runId: attemptRunId,
+        triggerSource: opts.triggerSource,
+        fixRoundCount: fixDispatchesByRun.get(attemptRunId) ?? 0,
+        memoryWorkspace: opts.project.ahw ?? null,
+      },
+    );
     recordRunActiveSeconds(metricDeps, {
       projectId: opts.project.id,
       runId: attemptRunId,

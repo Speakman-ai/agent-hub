@@ -165,6 +165,22 @@ describe('SkillsScreen — LearnedLessonsSection mobile parity', () => {
     expect(html).not.toContain('>Retire<');
   });
 
+  it('flags a lesson for review with its counts, and never a retired one', () => {
+    authMock.role = 'User';
+    const review = { flagged: true, samples: 6, minSamples: 5 };
+    const flagged = { ...LESSON, helpful: 1, harmful: 5, review };
+    const html = renderToStaticMarkup(
+      <LearnedLessonsSection projectId="agent-hub" lessons={[flagged]} />,
+    );
+    expect(html).toContain('6 credited runs');
+    expect(html).toContain('Review this lesson');
+    expect(html).toContain('correlation, not proof');
+    const quiet = renderToStaticMarkup(
+      <LearnedLessonsSection projectId="agent-hub" lessons={[LESSON]} />,
+    );
+    expect(quiet).not.toContain('Review this lesson');
+  });
+
   it('renders nothing without lessons', () => {
     expect(renderToStaticMarkup(<LearnedLessonsSection projectId="agent-hub" lessons={[]} />)).toBe(
       '',

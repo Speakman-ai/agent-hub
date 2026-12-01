@@ -19815,8 +19815,10 @@ components:
           description: Subsection heading (`###` or deeper) the lesson sits under in SKILL.md; restores return it there.
         helpful:
           type: integer
+          description: Sessions that loaded the skill while this lesson was active and whose Finalize run passed with zero fix rounds. Credited once per session.
         harmful:
           type: integer
+          description: Sessions whose Finalize run ended in `fix_no_progress` or had a review finding raised again in a later round. Infra errors and cancellations never count.
         history:
           type: array
           items:
@@ -69244,7 +69246,29 @@ paths:
                   lessons:
                     type: array
                     items:
-                      $ref: "#/components/schemas/SkillLesson"
+                      allOf:
+                        - $ref: "#/components/schemas/SkillLesson"
+                        - type: object
+                          properties:
+                            review:
+                              type: object
+                              properties:
+                                flagged:
+                                  type: boolean
+                                  description: "Advisory: at least `minSamples` credited runs and harmful ones a clear majority. Nothing is retired automatically."
+                                samples:
+                                  type: integer
+                                  description: Credited runs (helpful + harmful).
+                                minSamples:
+                                  type: integer
+                              required:
+                                - flagged
+                                - samples
+                                - minSamples
+                              description: "Review flag from the outcome counters. Correlation only: a person decides whether to retire the lesson."
+                          required:
+                            - review
+                      description: One stored skill lesson with counters and history.
                   errors:
                     type: array
                     items:
@@ -69353,8 +69377,10 @@ paths:
                         description: Subsection heading (`###` or deeper) the lesson sits under in SKILL.md; restores return it there.
                       helpful:
                         type: integer
+                        description: Sessions that loaded the skill while this lesson was active and whose Finalize run passed with zero fix rounds. Credited once per session.
                       harmful:
                         type: integer
+                        description: Sessions whose Finalize run ended in `fix_no_progress` or had a review finding raised again in a later round. Infra errors and cancellations never count.
                       history:
                         type: array
                         items:
@@ -69513,8 +69539,10 @@ paths:
                         description: Subsection heading (`###` or deeper) the lesson sits under in SKILL.md; restores return it there.
                       helpful:
                         type: integer
+                        description: Sessions that loaded the skill while this lesson was active and whose Finalize run passed with zero fix rounds. Credited once per session.
                       harmful:
                         type: integer
+                        description: Sessions whose Finalize run ended in `fix_no_progress` or had a review finding raised again in a later round. Infra errors and cancellations never count.
                       history:
                         type: array
                         items:

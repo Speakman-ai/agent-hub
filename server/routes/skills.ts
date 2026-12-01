@@ -53,6 +53,11 @@ import {
   type LessonSuggestion,
   type SkillLessonEntry,
 } from '../skill-lessons.js';
+import {
+  lessonReviewFlag,
+  resolveLessonReviewPolicy,
+  type LessonReviewFlag,
+} from '../lesson-credit.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import config from '../config.js';
 
@@ -1018,18 +1023,27 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
     try {
       const merged = listMergedSkills(resolveProjectSkillsDir(project));
       const lessons: Array<
-        SkillLessonEntry & { skillId: string; skillName: string; source: string }
+        SkillLessonEntry & {
+          skillId: string;
+          skillName: string;
+          source: string;
+          review: LessonReviewFlag;
+        }
       > = [];
+      const reviewPolicy = resolveLessonReviewPolicy();
       const errors: Array<{ skillId: string; error: string }> = [];
       for (const skill of merged) {
         if (skill.source === 'default') continue;
         try {
           for (const lesson of listSkillLessons(skill.path, skill.path.endsWith('.md'), skill.id)) {
+            // creditedSessions is a crediting dedup record, not for display.
+            const { creditedSessions: _credited, ...shown } = lesson;
             lessons.push({
-              ...lesson,
+              ...shown,
               skillId: skill.id,
               skillName: skill.name,
               source: skill.source,
+              review: lessonReviewFlag(lesson, reviewPolicy),
             });
           }
         } catch (err) {

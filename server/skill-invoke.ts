@@ -11,6 +11,7 @@ import {
   stripFencedCodeBlockBodies,
 } from './action-block-parsing.js';
 import { closeTagPatternSource } from '../shared/utils/controlTagPattern.js';
+import { recordInjectedSkillLessons } from './lesson-credit.js';
 
 const PER_REFERENCE_BYTE_CAP = 8 * 1024;
 const TOTAL_REFERENCES_BYTE_CAP = 32 * 1024;
@@ -534,6 +535,15 @@ export function loadSkillByName(args: LoadSkillByNameArgs): string {
   }
 
   const injection = buildSkillInjection(loaded);
+  if (stmts.insertSessionInjectedLesson) {
+    recordInjectedSkillLessons(stmts, {
+      sessionId,
+      skillId: name,
+      skillDir: loaded.skillDir,
+      isFlat: Boolean(loaded.skillTitle),
+      source: loaded.source,
+    });
+  }
   try {
     stmts.insertSkillInvocation.run(
       uuidv4(),

@@ -785,6 +785,36 @@ function initDb(dataDir: string): void {
     );
     CREATE INDEX IF NOT EXISTS idx_skill_invocations_session ON skill_invocations(session_id);
 
+    -- Lesson ids that were active in a skill when a session loaded it. Kept
+    -- with the skill's directory so crediting can find the lesson store
+    -- later without re-resolving the session's skill paths.
+    CREATE TABLE IF NOT EXISTS session_injected_lessons (
+      session_id TEXT NOT NULL,
+      skill_id TEXT NOT NULL,
+      lesson_id TEXT NOT NULL,
+      skill_dir TEXT NOT NULL,
+      is_flat INTEGER NOT NULL DEFAULT 0,
+      injected_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, skill_id, lesson_id),
+      FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+    );
+
+    -- One counter credit per (session, entry). The key makes crediting
+    -- idempotent across Finalize retries of the same session. applied_at
+    -- stays NULL until the entry's counter was written, so a failed write
+    -- is applied by the next credit pass instead of being lost.
+    CREATE TABLE IF NOT EXISTS lesson_credits (
+      session_id TEXT NOT NULL,
+      entry_kind TEXT NOT NULL CHECK(entry_kind IN ('lesson','memory')),
+      scope TEXT NOT NULL,
+      entry_id TEXT NOT NULL,
+      verdict TEXT NOT NULL CHECK(verdict IN ('helpful','harmful')),
+      run_id TEXT,
+      credited_at TEXT NOT NULL,
+      applied_at TEXT,
+      PRIMARY KEY (session_id, entry_kind, scope, entry_id)
+    );
+
     CREATE TABLE IF NOT EXISTS background_tasks (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -6449,6 +6479,35 @@ function initDb(dataDir: string): void {
     ),
     listSkillInvocationsForSession: db.prepare(
       'SELECT * FROM skill_invocations WHERE session_id = ? ORDER BY created_at DESC',
+    ),
+    insertSessionInjectedLesson: db.prepare(
+      `INSERT INTO session_injected_lessons
+       (session_id, skill_id, lesson_id, skill_dir, is_flat, injected_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (session_id, skill_id, lesson_id) DO NOTHING`,
+    ),
+    listSessionInjectedLessons: db.prepare(
+      `SELECT * FROM session_injected_lessons WHERE session_id = ?
+       ORDER BY injected_at ASC, skill_id ASC, lesson_id ASC`,
+    ),
+    insertLessonCredit: db.prepare(
+      `INSERT INTO lesson_credits
+       (session_id, entry_kind, scope, entry_id, verdict, run_id, credited_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (session_id, entry_kind, scope, entry_id) DO NOTHING`,
+    ),
+    listPendingLessonCredits: db.prepare(
+      `SELECT * FROM lesson_credits WHERE session_id = ? AND applied_at IS NULL
+       ORDER BY credited_at ASC, entry_kind ASC, scope ASC, entry_id ASC`,
+    ),
+    isLessonCreditPending: db.prepare(
+      `SELECT 1 AS pending FROM lesson_credits
+       WHERE session_id = ? AND entry_kind = ? AND scope = ? AND entry_id = ?
+         AND applied_at IS NULL`,
+    ),
+    markLessonCreditApplied: db.prepare(
+      `UPDATE lesson_credits SET applied_at = ?
+       WHERE session_id = ? AND entry_kind = ? AND scope = ? AND entry_id = ?`,
     ),
 
     // Message queue

@@ -220,6 +220,11 @@ describe('skill improvement review routes', () => {
       ['Old dated lesson.', 'migrated', SKILL_ID],
       ['Brand new lesson about pollers.', 'approved', SKILL_ID],
     ]);
+    // No credited runs yet: counters at zero and no review flag.
+    for (const l of list.body.lessons) {
+      expect(l.review).toEqual({ flagged: false, samples: 0, minSamples: 5 });
+      expect(l).not.toHaveProperty('creditedSessions');
+    }
 
     const retired = await supertest(app).post(lessonUrl(lessonId, 'retire'));
     expect(retired.status).toBe(200);

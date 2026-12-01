@@ -71,6 +71,11 @@ export interface SkillLessonEntry {
   subsection?: string | null;
   helpful: number;
   harmful: number;
+  /**
+   * Sessions whose outcome is already counted in `helpful`/`harmful`, so
+   * re-applying a credit after a partial failure never counts it twice.
+   */
+  creditedSessions?: string[];
   history: SkillLessonHistoryEvent[];
 }
 
