@@ -14,6 +14,16 @@ interface ElectronAPI {
     url: string,
     apiKey: string,
   ) => Promise<import('./utils/connection').RemoteProbeResult>;
+  /** Desktop only: open a local session for a project on the remote Hub this page is served by. */
+  startLocalSession?: (payload: {
+    hubUrl: string;
+    projectId: string;
+    agentId?: string;
+    projectName?: string;
+  }) => Promise<
+    | { ok: true; sessionId: string; windowReused: boolean }
+    | { ok: false; error: string; cancelled?: boolean }
+  >;
   [key: string]: any;
 }
 

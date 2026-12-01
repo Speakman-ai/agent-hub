@@ -3,11 +3,13 @@ import {
   DEFAULT_VIEW,
   buildNavigationHash,
   consumeChatFocusRoute,
+  consumeSessionDeepLink,
   getInitialNavigation,
   getInitialView,
   parseNavigationHash,
   parseNavigationPath,
   readNavigationStateFromLocation,
+  seedSessionDeepLink,
 } from './navigation';
 
 describe('navigation defaults', () => {
@@ -397,5 +399,45 @@ describe('Hub Chat message links', () => {
     window.history.replaceState(null, '', '/#/hub/summary');
     consumeChatFocusRoute();
     expect(window.location.hash).toBe('#/hub/chat');
+  });
+});
+
+describe('session deep link', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('reads the session and agent from a chat hash', () => {
+    expect(parseNavigationHash('#/chat?session=s-1&agent=app-dev')).toMatchObject({
+      view: 'chat',
+      sessionId: 's-1',
+      agentId: 'app-dev',
+    });
+  });
+
+  it('ignores a session without its agent or on another view', () => {
+    expect(parseNavigationHash('#/chat?session=s-1')?.sessionId).toBeUndefined();
+    expect(parseNavigationHash('#/wiki/p?session=s-1&agent=a')?.sessionId).toBeUndefined();
+  });
+
+  it('is one-shot: never written back to the hash', () => {
+    expect(buildNavigationHash({ view: 'chat', sessionId: 's-1', agentId: 'a' })).toBe('#/chat');
+  });
+
+  it('seeds the stored selection the normal restore reads', () => {
+    const store = new Map<string, string>();
+    const storage = { setItem: (k: string, v: string) => void store.set(k, v) };
+    const route = parseNavigationHash('#/chat?session=s-1&agent=app-dev');
+    expect(seedSessionDeepLink(route, storage)).toBe(true);
+    expect(store.get('activeAgentId')).toBe('app-dev');
+    expect(store.get('activeSessionId:app-dev')).toBe('s-1');
+    expect(seedSessionDeepLink(parseNavigationHash('#/chat'), storage)).toBe(false);
+  });
+
+  it('drops the parameters from the address bar once applied', () => {
+    window.history.replaceState(null, '', '/#/chat?session=s-1&agent=app-dev');
+    expect(getInitialNavigation()).toMatchObject({ sessionId: 's-1', agentId: 'app-dev' });
+    consumeSessionDeepLink();
+    expect(window.location.hash).toBe('#/chat');
   });
 });

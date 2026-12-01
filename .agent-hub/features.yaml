@@ -480,6 +480,26 @@ features:
       - client/src/components/ProjectRemoteLinkSection.tsx
       - client/src/components/RemoteLinkBadge.tsx
 
+  - id: local-session-from-remote-hub
+    name: Start a local session from the remote Hub UI (desktop bridge)
+    aliases: [start local session, local session window, electron bridge, startLocalSession]
+    description: Desktop app only. A remote Hub page loaded in Electron calls window.electronAPI.startLocalSession({hubUrl, projectId, agentId?, projectName?}). Main answers only for pages served by a configured remote Hub (remote-mode URL, saved servers, Remote Hubs keystore) and only for that Hub's own projects; the local UI and other pages get ok false. It finds the local project linked to that remote project, or (signing in with a saved sign-in when the Hub is not in Remote Hubs yet) asks for a folder, opens it as a work-in-place project and links it, confirming before it adds the agenthub git remote. A folder that is not a git repo or a project with no hosted repo aborts and removes a project it just created. The session starts on the bundled server with the requested agent (by id or role) or the dev agent, in a window titled with the folder name; the next session for the same folder reuses that window. The window always talks to the local server, whatever the main window is connected to. The UI button that calls it is a separate feature.
+    route: /#/chat?session=<session-id>&agent=<agent-id>
+    steps:
+      - Run the desktop app in remote mode against a Hub that is also added under Remote Hubs
+      - From the remote page's devtools console, call window.electronAPI.startLocalSession({hubUrl:location.origin, projectId:'<remote project id>'})
+      - Pick a git folder when asked, and confirm adding the remote if offered
+      - Call it again for the same project
+    proof:
+      - The call resolves ok true with a sessionId, and a window titled with the folder name opens on that session
+      - The second call resolves windowReused true and the same window shows the new session
+      - Calling it from the local UI window resolves ok false
+    paths:
+      - electron/local-session-bridge.ts
+      - electron/main.ts
+      - electron/preload.cjs
+      - client/src/utils/navigation.ts
+
   - id: ask-before-commands
     name: Ask before commands (local work-in-place projects)
     aliases: [ask before commands, command approvals, tool approvals, permission prompts, local approvals]

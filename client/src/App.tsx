@@ -339,7 +339,9 @@ import { getDefaultShortcuts } from './utils/shortcuts';
 import {
   buildNavigationHash,
   consumeChatFocusRoute,
+  consumeSessionDeepLink,
   getInitialNavigation,
+  seedSessionDeepLink,
   parseNavigationPath,
 } from './utils/navigation';
 import { isSessionOwnedByOtherUser } from './utils/sessionNotificationOwnership';
@@ -407,6 +409,11 @@ export default function App({ initialView }: any = {}) {
   const initialNavigationRef = useRef<any>(null);
   if (!initialNavigationRef.current) {
     initialNavigationRef.current = getInitialNavigation(initialView);
+    // Before the agent selection below reads storage, so a desktop session
+    // window opens on its session.
+    if (!initialView && seedSessionDeepLink(initialNavigationRef.current)) {
+      consumeSessionDeepLink();
+    }
   }
   const initialNavigation = initialNavigationRef.current;
   const [projects, setProjects] = useState<any[]>([]);
@@ -1284,6 +1291,16 @@ export default function App({ initialView }: any = {}) {
     const onRouteChange = () => {
       bumpNavGeneration();
       const route = getInitialNavigation();
+      // The desktop app reuses a folder's window for its next session.
+      if (route.sessionId && route.agentId) {
+        consumeSessionDeepLink();
+        pendingSessionIdRef.current = route.sessionId;
+        setActiveAgentId(route.agentId);
+        setActiveSessionId(route.sessionId);
+        setCurrentView('chat');
+        setShellMode('hub');
+        return;
+      }
       if (route.shell === 'simple') captureShellReturnTarget();
       applyNavigationState(route);
       // History entries name the shell. A URL with no shell is the full Hub.
@@ -1295,7 +1312,13 @@ export default function App({ initialView }: any = {}) {
       window.removeEventListener('hashchange', onRouteChange);
       window.removeEventListener('popstate', onRouteChange);
     };
-  }, [applyNavigationState, initialView, bumpNavGeneration, captureShellReturnTarget]);
+  }, [
+    applyNavigationState,
+    initialView,
+    bumpNavGeneration,
+    captureShellReturnTarget,
+    setActiveAgentId,
+  ]);
 
   // A path deep-link (`/projects/acme/pulls/306`) has already been folded into
   // the initial navigation state, so collapse the path back to the app root

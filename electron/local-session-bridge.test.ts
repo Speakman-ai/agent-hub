@@ -1,0 +1,488 @@
+import { readFileSync } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  LOCAL_SESSION_ALLOWED_CHANNEL,
+  START_LOCAL_SESSION_CHANNEL,
+  authorizeStartLocalSession,
+  chooseLocalAgent,
+  createLocalServerApi,
+  createLocalSessionWindows,
+  isAllowedBridgeOrigin,
+  isLocalUiUrl,
+  sessionDeepLinkHash,
+  startLocalSession,
+  type BridgeDeps,
+  type LinkCheckResult,
+  type LocalProject,
+  type WindowLike,
+} from './local-session-bridge.js';
+
+const HUB = 'https://hub.example.com';
+const LOCAL = ['http://localhost:3051', 'http://127.0.0.1:3051', 'http://localhost:3050'];
+const gate = { remoteBases: [HUB, 'https://other.example.com/prefix'], localOrigins: LOCAL };
+
+describe('origin gating', () => {
+  it('allows a configured remote Hub', () => {
+    expect(isAllowedBridgeOrigin(HUB, gate)).toBe(true);
+    expect(isAllowedBridgeOrigin('https://other.example.com', gate)).toBe(true);
+  });
+
+  it('rejects the local UI, unknown origins and non-http pages', () => {
+    expect(isAllowedBridgeOrigin('http://localhost:3051', gate)).toBe(false);
+    expect(
+      isAllowedBridgeOrigin('http://localhost:3051', {
+        ...gate,
+        remoteBases: ['http://localhost:3051'],
+      }),
+    ).toBe(false);
+    expect(isAllowedBridgeOrigin('https://evil.example.com', gate)).toBe(false);
+    expect(isAllowedBridgeOrigin('file://', gate)).toBe(false);
+    expect(isAllowedBridgeOrigin('null', gate)).toBe(false);
+    expect(isAllowedBridgeOrigin(undefined, gate)).toBe(false);
+  });
+
+  it('only lets a Hub ask about its own projects', () => {
+    expect(
+      authorizeStartLocalSession(
+        HUB,
+        { hubUrl: 'https://other.example.com/prefix', projectId: 'p' },
+        gate,
+      ),
+    ).toEqual({ ok: false, error: expect.stringContaining('its own projects') });
+    expect(authorizeStartLocalSession(HUB, { hubUrl: `${HUB}/`, projectId: 'p' }, gate)).toEqual({
+      ok: true,
+      value: { hubUrl: HUB, projectId: 'p', agentId: null, projectName: null },
+    });
+  });
+
+  it('validates the inputs', () => {
+    expect(authorizeStartLocalSession(HUB, null, gate).ok).toBe(false);
+    expect(
+      authorizeStartLocalSession(HUB, { hubUrl: 'javascript:1', projectId: 'p' }, gate).ok,
+    ).toBe(false);
+    expect(authorizeStartLocalSession(HUB, { hubUrl: HUB, projectId: '../x' }, gate).ok).toBe(
+      false,
+    );
+    expect(
+      authorizeStartLocalSession(HUB, { hubUrl: HUB, projectId: 'p', agentId: 3 }, gate).ok,
+    ).toBe(false);
+  });
+
+  it('preload exposes startLocalSession only when main allows the page', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const src = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
+    const run = (allowed: boolean) => {
+      let api: Record<string, unknown> = {};
+      const invoke = vi.fn();
+      const electron = {
+        contextBridge: {
+          exposeInMainWorld: (_k: string, v: Record<string, unknown>) => {
+            api = v;
+          },
+        },
+        ipcRenderer: {
+          invoke,
+          on: vi.fn(),
+          send: vi.fn(),
+          removeListener: vi.fn(),
+          sendSync: (channel: string) =>
+            channel === LOCAL_SESSION_ALLOWED_CHANNEL ? allowed : null,
+        },
+      };
+      new Function('require', 'process', src)(() => electron, { platform: 'darwin' });
+      return { api, invoke };
+    };
+
+    expect('startLocalSession' in run(false).api).toBe(false);
+    const { api, invoke } = run(true);
+    (api.startLocalSession as (p: unknown) => void)({ hubUrl: HUB, projectId: 'p' });
+    expect(invoke).toHaveBeenCalledWith(START_LOCAL_SESSION_CHANNEL, {
+      hubUrl: HUB,
+      projectId: 'p',
+    });
+  });
+
+  it('keeps session windows on the exact local UI origins', () => {
+    expect(isLocalUiUrl('http://localhost:3051/#/chat', LOCAL)).toBe(true);
+    expect(isLocalUiUrl('http://127.0.0.1:3051/x', LOCAL)).toBe(true);
+    expect(isLocalUiUrl('http://localhost:3051@evil.example/', LOCAL)).toBe(false);
+    expect(isLocalUiUrl('http://user:pw@localhost:3051/', LOCAL)).toBe(false);
+    expect(isLocalUiUrl('http://localhost:30510/', LOCAL)).toBe(false);
+    expect(isLocalUiUrl('https://localhost:3051/', LOCAL)).toBe(false);
+    expect(isLocalUiUrl('http://localhost.evil.example:3051/', LOCAL)).toBe(false);
+    expect(isLocalUiUrl('not a url', LOCAL)).toBe(false);
+  });
+});
+
+const REQ = { hubUrl: HUB, projectId: 'remote-app', agentId: null, projectName: 'Remote App' };
+
+function check(verdict: LinkCheckResult['verdict']): LinkCheckResult {
+  return {
+    verdict,
+    expectedUrl: `${HUB}/git/remote-app.git`,
+    suggestedRemoteName: 'agenthub',
+    remoteProject: { id: 'remote-app', name: 'Remote App' },
+    message: `verdict ${verdict}`,
+  };
+}
+
+function project(over: Partial<LocalProject> = {}): LocalProject {
+  return {
+    id: 'app',
+    cwd: '/work/app',
+    agents: [
+      { id: 'app-dev', role: 'dev' },
+      { id: 'app-qa', role: 'qa' },
+    ],
+    ...over,
+  };
+}
+
+function makeDeps(
+  over: { projects?: LocalProject[]; created?: boolean; verdict?: LinkCheckResult['verdict'] } = {},
+) {
+  const opened = project();
+  const deps = {
+    api: {
+      listProjects: vi.fn(async () => over.projects ?? []),
+      openFolder: vi.fn(async () => ({ project: opened, created: over.created ?? true })),
+      deleteProject: vi.fn(async () => {}),
+      checkLink: vi.fn(async () => check(over.verdict ?? 'matched')),
+      link: vi.fn(async () => {}),
+      createSession: vi.fn(async () => ({ id: 'sess-1' })),
+    },
+    hubs: {
+      list: vi.fn(() => [{ id: 'hub-1', url: HUB, status: 'ok' }]),
+      candidates: vi.fn(() => [] as Array<{ url: string }>),
+      addReuse: vi.fn(async () => ({ hub: { id: 'hub-2', url: HUB, status: 'ok' } })),
+    },
+    dialogs: {
+      pickFolder: vi.fn(async () => '/work/app' as string | null),
+      confirmAddRemote: vi.fn(async () => true),
+    },
+    openWindow: vi.fn(async () => ({ reused: false })),
+  } satisfies BridgeDeps;
+  return deps;
+}
+
+describe('link resolution', () => {
+  it('uses an existing link without asking for a folder', async () => {
+    const linked = project({
+      remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'remote-app' },
+    });
+    const deps = makeDeps({ projects: [project({ id: 'x', cwd: '/x' }), linked] });
+    const result = await startLocalSession(deps, REQ);
+    expect(result).toEqual({ ok: true, sessionId: 'sess-1', windowReused: false });
+    expect(deps.dialogs.pickFolder).not.toHaveBeenCalled();
+    expect(deps.api.createSession).toHaveBeenCalledWith('app-dev');
+    expect(deps.openWindow).toHaveBeenCalledWith({
+      folder: '/work/app',
+      sessionId: 'sess-1',
+      agentId: 'app-dev',
+    });
+  });
+
+  it('does not match a link to the same project id on another Hub', async () => {
+    const OTHER = 'https://other.example.com';
+    const onOther = project({
+      id: 'b-app',
+      cwd: '/work/b-app',
+      remoteLink: { hubId: 'hub-b', hubUrl: OTHER, projectId: 'remote-app' },
+    });
+    const deps = makeDeps({ projects: [onOther] });
+    deps.hubs.list.mockReturnValue([
+      { id: 'hub-1', url: HUB, status: 'ok' },
+      { id: 'hub-b', url: OTHER, status: 'ok' },
+    ]);
+    expect((await startLocalSession(deps, REQ)).ok).toBe(true);
+    expect(deps.dialogs.pickFolder).toHaveBeenCalled();
+    expect(deps.openWindow).toHaveBeenCalledWith(expect.objectContaining({ folder: '/work/app' }));
+  });
+
+  it('matches a link by Hub URL when the keystore id changed', async () => {
+    const linked = project({
+      remoteLink: { hubId: 'gone', hubUrl: `${HUB}/`, projectId: 'remote-app' },
+    });
+    const deps = makeDeps({ projects: [linked] });
+    expect((await startLocalSession(deps, REQ)).ok).toBe(true);
+    expect(deps.dialogs.pickFolder).not.toHaveBeenCalled();
+  });
+
+  it('with no link, picks a folder and links it', async () => {
+    const deps = makeDeps();
+    const result = await startLocalSession(deps, REQ);
+    expect(result.ok).toBe(true);
+    expect(deps.dialogs.pickFolder).toHaveBeenCalledWith(expect.stringContaining('Remote App'));
+    expect(deps.api.openFolder).toHaveBeenCalledWith('/work/app');
+    expect(deps.api.checkLink).toHaveBeenCalledWith('app', 'hub-1', 'remote-app');
+    expect(deps.api.link).toHaveBeenCalledWith('app', {
+      hubId: 'hub-1',
+      remoteProjectId: 'remote-app',
+    });
+    expect(deps.api.deleteProject).not.toHaveBeenCalled();
+  });
+
+  it('stops quietly when the picker is cancelled', async () => {
+    const deps = makeDeps();
+    deps.dialogs.pickFolder.mockResolvedValueOnce(null);
+    expect(await startLocalSession(deps, REQ)).toMatchObject({ ok: false, cancelled: true });
+    expect(deps.api.openFolder).not.toHaveBeenCalled();
+    expect(deps.api.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['not_git_repo', 'not_hosted'] as const)(
+    'aborts on %s and removes the new project',
+    async (verdict) => {
+      const deps = makeDeps({ verdict });
+      expect(await startLocalSession(deps, REQ)).toEqual({
+        ok: false,
+        error: `verdict ${verdict}`,
+      });
+      expect(deps.api.link).not.toHaveBeenCalled();
+      expect(deps.api.deleteProject).toHaveBeenCalledWith('app');
+      expect(deps.api.createSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a project that existed before when aborting', async () => {
+    const deps = makeDeps({ verdict: 'not_git_repo', created: false });
+    expect((await startLocalSession(deps, REQ)).ok).toBe(false);
+    expect(deps.api.deleteProject).not.toHaveBeenCalled();
+  });
+
+  it('adds the git remote only after the user confirms', async () => {
+    const deps = makeDeps({ verdict: 'missing' });
+    expect((await startLocalSession(deps, REQ)).ok).toBe(true);
+    expect(deps.dialogs.confirmAddRemote).toHaveBeenCalledWith({
+      projectName: 'Remote App',
+      remoteName: 'agenthub',
+      url: `${HUB}/git/remote-app.git`,
+      folder: '/work/app',
+    });
+    expect(deps.api.link).toHaveBeenCalledWith('app', {
+      hubId: 'hub-1',
+      remoteProjectId: 'remote-app',
+      gitRemote: { action: 'add', name: 'agenthub' },
+    });
+  });
+
+  it('declining the remote leaves nothing linked', async () => {
+    const deps = makeDeps({ verdict: 'missing' });
+    deps.dialogs.confirmAddRemote.mockResolvedValueOnce(false);
+    expect(await startLocalSession(deps, REQ)).toMatchObject({ ok: false, cancelled: true });
+    expect(deps.api.link).not.toHaveBeenCalled();
+    expect(deps.api.deleteProject).toHaveBeenCalledWith('app');
+  });
+
+  it('removes the new project when linking fails', async () => {
+    const deps = makeDeps();
+    deps.api.link.mockRejectedValueOnce(new Error('git remote add failed'));
+    expect(await startLocalSession(deps, REQ)).toEqual({
+      ok: false,
+      error: 'git remote add failed',
+    });
+    expect(deps.api.deleteProject).toHaveBeenCalledWith('app');
+  });
+
+  it('refuses a folder already linked to another remote project', async () => {
+    const deps = makeDeps({ created: false });
+    deps.api.openFolder.mockResolvedValueOnce({
+      project: project({ remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'elsewhere' } }),
+      created: false,
+    });
+    const result = await startLocalSession(deps, REQ);
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('already linked to elsewhere'),
+    });
+    expect(deps.api.checkLink).not.toHaveBeenCalled();
+  });
+
+  it('signs in with a saved remote sign-in when the Hub is not in the keystore', async () => {
+    const deps = makeDeps();
+    deps.hubs.list.mockReturnValue([]);
+    deps.hubs.candidates.mockReturnValue([{ url: HUB }]);
+    expect((await startLocalSession(deps, REQ)).ok).toBe(true);
+    expect(deps.hubs.addReuse).toHaveBeenCalledWith({ url: HUB });
+    expect(deps.api.checkLink).toHaveBeenCalledWith('app', 'hub-2', 'remote-app');
+  });
+
+  it('asks the user to add the Hub when there is no sign-in to reuse', async () => {
+    const deps = makeDeps();
+    deps.hubs.list.mockReturnValue([]);
+    const result = await startLocalSession(deps, REQ);
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Settings, Remote Hubs'),
+    });
+    expect(deps.dialogs.pickFolder).not.toHaveBeenCalled();
+  });
+
+  it('never throws: local server failures come back as errors', async () => {
+    const deps = makeDeps();
+    deps.api.listProjects.mockRejectedValueOnce(
+      new Error('The local Agent Hub server did not answer'),
+    );
+    expect(await startLocalSession(deps, REQ)).toEqual({
+      ok: false,
+      error: 'The local Agent Hub server did not answer',
+    });
+  });
+});
+
+describe('agent choice', () => {
+  it('uses the requested agent by id or role, else the dev agent', () => {
+    const p = project();
+    expect(chooseLocalAgent(p, 'app-qa')).toBe('app-qa');
+    expect(chooseLocalAgent(p, 'qa')).toBe('app-qa');
+    expect(chooseLocalAgent(p, 'remote-reviewer')).toBe('app-dev');
+    expect(chooseLocalAgent(p, null)).toBe('app-dev');
+    expect(chooseLocalAgent(project({ agents: [] }), null)).toBeNull();
+  });
+});
+
+class FakeWindow implements WindowLike {
+  static nextId = 1;
+  webContents = { id: FakeWindow.nextId++ };
+  destroyed = false;
+  closed: (() => void) | null = null;
+  loadURL = vi.fn(async (_url: string) => {});
+  focus = vi.fn();
+  constructor(readonly title: string) {}
+  isDestroyed() {
+    return this.destroyed;
+  }
+  once(_event: 'closed', listener: () => void) {
+    this.closed = listener;
+  }
+  close() {
+    this.destroyed = true;
+    this.closed?.();
+  }
+}
+
+function windows(realpaths: Record<string, string> = {}) {
+  const created: FakeWindow[] = [];
+  const reg = createLocalSessionWindows<FakeWindow>({
+    realpath: (f) => realpaths[f] ?? f,
+    basename: (f) => f.split('/').pop() ?? f,
+    sessionUrl: (s, a) => `http://localhost:3051/${sessionDeepLinkHash(s, a)}`,
+    createWindow: (title) => {
+      const w = new FakeWindow(title);
+      created.push(w);
+      return w;
+    },
+  });
+  return { reg, created };
+}
+
+describe('session windows', () => {
+  it('opens a window titled with the folder name on the session', async () => {
+    const { reg, created } = windows();
+    expect(
+      (await reg.open({ folder: '/work/app', sessionId: 's1', agentId: 'app-dev' })).reused,
+    ).toBe(false);
+    expect(created[0].title).toBe('app');
+    expect(created[0].loadURL).toHaveBeenCalledWith(
+      'http://localhost:3051/#/chat?session=s1&agent=app-dev',
+    );
+    expect(reg.ownsWebContents(created[0].webContents.id)).toBe(true);
+    expect(reg.ownsWebContents(9999)).toBe(false);
+  });
+
+  it('reuses the window for the same folder by real path', async () => {
+    const { reg, created } = windows({ '/link/app': '/work/app' });
+    await reg.open({ folder: '/work/app', sessionId: 's1', agentId: 'a' });
+    const second = await reg.open({ folder: '/link/app', sessionId: 's2', agentId: 'a' });
+    expect(second.reused).toBe(true);
+    expect(created).toHaveLength(1);
+    expect(created[0].focus).toHaveBeenCalled();
+    expect(created[0].loadURL).toHaveBeenLastCalledWith(expect.stringContaining('session=s2'));
+  });
+
+  it('opens separate windows for different folders', async () => {
+    const { reg, created } = windows();
+    await reg.open({ folder: '/work/a', sessionId: 's1', agentId: 'x' });
+    await reg.open({ folder: '/work/b', sessionId: 's2', agentId: 'x' });
+    expect(created).toHaveLength(2);
+    expect(reg.size()).toBe(2);
+  });
+
+  it('forgets a window once it closes', async () => {
+    const { reg, created } = windows();
+    await reg.open({ folder: '/work/app', sessionId: 's1', agentId: 'a' });
+    created[0].close();
+    expect(reg.size()).toBe(0);
+    expect(reg.ownsWebContents(created[0].webContents.id)).toBe(false);
+    expect((await reg.open({ folder: '/work/app', sessionId: 's2', agentId: 'a' })).reused).toBe(
+      false,
+    );
+    expect(created).toHaveLength(2);
+  });
+
+  it('still reports success when the page fails to load', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const reg = createLocalSessionWindows<FakeWindow>({
+      realpath: (f) => f,
+      basename: (f) => f,
+      sessionUrl: () => 'http://localhost:3051/',
+      createWindow: (title) => {
+        const w = new FakeWindow(title);
+        w.loadURL.mockRejectedValueOnce(new Error('ERR_CONNECTION_REFUSED'));
+        return w;
+      },
+    });
+    await expect(
+      reg.open({ folder: '/work/app', sessionId: 's1', agentId: 'a' }),
+    ).resolves.toMatchObject({
+      reused: false,
+    });
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+describe('local server API', () => {
+  it('tells a new project from an existing one and surfaces server errors', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(project()), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(project()), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'Not a folder: /nope' }), { status: 400 }),
+      );
+    const api = createLocalServerApi(
+      'http://127.0.0.1:3051/api',
+      fetchImpl as unknown as typeof fetch,
+    );
+    expect((await api.openFolder('/work/app')).created).toBe(true);
+    expect((await api.openFolder('/work/app')).created).toBe(false);
+    await expect(api.openFolder('/nope')).rejects.toThrow('Not a folder: /nope');
+    expect(fetchImpl.mock.calls[0][0]).toBe('http://127.0.0.1:3051/api/projects/open-folder');
+  });
+
+  it('sends the link check query and session create to the right routes', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(check('matched'))))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 's' }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const api = createLocalServerApi(
+      'http://127.0.0.1:3051/api/',
+      fetchImpl as unknown as typeof fetch,
+    );
+    await api.checkLink('app', 'hub-1', 'remote-app');
+    await api.createSession('app-dev');
+    await api.deleteProject('app');
+    expect(fetchImpl.mock.calls.map((c) => [c[1].method, c[0]])).toEqual([
+      [
+        'GET',
+        'http://127.0.0.1:3051/api/local/projects/app/remote-link/check?hubId=hub-1&remoteProjectId=remote-app',
+      ],
+      ['POST', 'http://127.0.0.1:3051/api/agents/app-dev/sessions'],
+      ['DELETE', 'http://127.0.0.1:3051/api/projects/app'],
+    ]);
+  });
+});
