@@ -788,31 +788,36 @@ describe('EpicManager worker events', () => {
     expect(content).toContain('fix_no_progress');
     expect(content).toContain(`error: \`${a.card.id}\``);
     expect(content).toContain('CLI exited 1');
-    // The turn end hides behind the sharper error for the same worker.
     expect(content).not.toContain('turn finished');
   });
 
-  it('wakes when a worker turn ends, and stays quiet while Finalize is running', async () => {
+  it('does not wake when a worker turn ends', async () => {
     const h = setup();
     const manager = await briefed(h);
     const a = worker(h, manager);
-    const b = worker(h, manager);
-    getDb()
-      .prepare(
-        `INSERT INTO finalize_runs (id, card_id, session_id, project_id, branch, head_sha,
-           idempotency_key, status, trigger_source, triggered_by_user_id, author_name, author_email,
-           started_at)
-         VALUES ('run-a', ?, ?, ?, 'branch', 'abc', 'idem-a', 'running', 'auto', 'system', 'Hub', 'h@x', 1)`,
-      )
-      .run(a.card.id, a.sessionId, h.projectId);
     h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
     expect(h.timers.filter((t) => t.live)).toHaveLength(0);
-    h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: b.sessionId });
     await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+  });
+
+  it('drops a queued turn-end row instead of waking with it', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const a = worker(h, manager);
+    getDb()
+      .prepare(
+        `INSERT INTO epic_manager_wake_queue (epic_id, kind, card_id, session_id, created_at)
+         VALUES (?, 'turn_finished', ?, ?, 1)`,
+      )
+      .run(h.epic().id, a.card.id, a.sessionId);
+    h.manager.noteBroadcast({ type: 'error', sessionId: a.sessionId, error: 'CLI exited 1' });
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
     const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
-    expect(content).toContain(`turn finished: \`${b.card.id}\``);
-    expect(content).not.toContain(a.card.id);
-    expect(manager.id).toBeTruthy();
+    expect(content).toContain(`error: \`${a.card.id}\``);
+    expect(content).not.toContain('turn finished');
+    expect(content).not.toContain('undefined');
   });
 
   it('queues the wake while the manager turn runs and sends it when the turn ends', async () => {
@@ -977,7 +982,7 @@ describe('EpicManager inactivity fallback', () => {
     getDb().prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(workerId, card.id);
     h.manager.noteBroadcast({ type: 'stream', sessionId: workerId });
     h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: workerId });
-    expect(h.timers.filter((t) => t.live).map((t) => t.ms)).toEqual([3_000]);
+    expect(h.timers.filter((t) => t.live)).toHaveLength(0);
     h.manager.noteBroadcast({ type: 'error', sessionId: workerId, error: 'CLI exited 1' });
     expect(h.timers.filter((t) => t.live).map((t) => t.ms)).toEqual([3_000]);
     await h.runTimers();

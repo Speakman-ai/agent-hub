@@ -419,7 +419,6 @@ export type EpicWorkerEventKind =
   | 'done'
   | 'cancelled'
   | 'requeued'
-  | 'turn_finished'
   | 'needs_input'
   | 'finalize_failed'
   | 'review_disputed'
