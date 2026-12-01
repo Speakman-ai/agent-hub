@@ -64,6 +64,12 @@ export interface OneShotSpawnInput {
    * prompts always need it.
    */
   claudePermissionMode?: 'bypassPermissions' | 'default';
+  /**
+   * Claude only: start with no built-in tools at all (`--tools ""`), so the
+   * run can only answer in text. Used where the reply is untrusted structured
+   * output that must not touch the filesystem, shell or git.
+   */
+  noTools?: boolean;
 }
 
 export interface OneShotDetailed {
@@ -89,7 +95,7 @@ export function buildOneShotSpawnArgs(
   input: Omit<OneShotSpawnInput, 'env' | 'cwd' | 'timeoutMs'> & { env?: NodeJS.ProcessEnv },
   cfg: AppConfig,
 ): { bin: string; args: string[] } {
-  const { engine, model, prompt, systemPrompt, claudePermissionMode } = input;
+  const { engine, model, prompt, systemPrompt, claudePermissionMode, noTools } = input;
   const trimmedModel = (model || '').trim();
 
   if (engine === 'cursor-agent') {
@@ -182,6 +188,8 @@ export function buildOneShotSpawnArgs(
   );
   if (trimmedModel) args.push('--model', trimmedModel);
   if (systemPrompt) args.push('--system-prompt', systemPrompt);
+  // Variadic like --disallowed-tools; the next flag ends it.
+  if (noTools) args.push('--tools', '');
   args.push(...disableNativeSkillToolArgs());
   // `--` terminates option parsing so the variadic `--disallowed-tools`
   // doesn't swallow the trailing positional prompt (Claude CLI 2.x).

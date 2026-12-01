@@ -28,6 +28,7 @@ import {
   type SkillAuthenticationPreset,
 } from '@shared/utils/skillAuthentication';
 import { colors } from '../theme/colors';
+import ReflectorEvidence from '../components/ReflectorEvidence';
 
 /**
  * Ref that always holds the latest rendered `value` (set during render). Root-
@@ -188,9 +189,19 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
                 <Text style={[styles.categoryBadgeText, { color: colors.blue400 }]}>shared</Text>
               </View>
             ) : null}
+            {imp.origin === 'reflector' ? (
+              <View style={[styles.categoryBadge, { backgroundColor: colors.purple900_40 }]}>
+                <Text style={[styles.categoryBadgeText, { color: colors.purple400 }]}>
+                  reflector
+                </Text>
+              </View>
+            ) : null}
           </View>
           {/* Untrusted agent output — plain text on purpose. */}
           <Text style={styles.lessonEntry}>{imp.entry}</Text>
+          {imp.origin === 'reflector' && imp.evidence ? (
+            <ReflectorEvidence id={imp.id} evidence={imp.evidence} />
+          ) : null}
           <View style={styles.lessonMetaRow}>
             {imp.agentId ? <Text style={styles.lessonMeta}>🤖 {imp.agentId}</Text> : null}
             <Text style={styles.lessonMeta}>{imp.createdAt}</Text>

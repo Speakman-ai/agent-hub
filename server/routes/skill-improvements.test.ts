@@ -23,9 +23,10 @@ vi.mock('../global-skills-dir.js', () => ({
 }));
 
 const { default: createSkillRoutes } = await import('./skills.js');
+const { authMiddleware } = await import('../auth.js');
 const { setProjectSkillsDataDir, resolveProjectSkillsDir } =
   await import('../project-skill-paths.js');
-const { handleSkillImprovement } = await import('../skill-improvement.js');
+const { handleSkillImprovement, recordReflectorProposal } = await import('../skill-improvement.js');
 
 const PROJECT_ID = 'proj';
 const SKILL_ID = 'kanban-helper';
@@ -33,14 +34,27 @@ const SKILL_ID = 'kanban-helper';
 // `authRole` stands in for what authMiddleware sets in production (this
 // standalone app has no auth middleware). Approve/reject are gated by
 // requireRole('Admin'); pass 'User' to exercise the 403 path.
-function buildApp(authRole: Role = 'Admin') {
+function buildApp(
+  authRole: Role = 'Admin',
+  opts: { personLogin?: boolean; realAuth?: boolean } = {},
+) {
   const app = express();
   app.use(express.json());
-  app.use((req, _res, next) => {
-    (req as unknown as { authRole?: Role; authUserId?: string }).authRole = authRole;
-    (req as unknown as { authRole?: Role; authUserId?: string }).authUserId = 'test-user';
-    next();
-  });
+  if (opts.realAuth) {
+    app.use(authMiddleware);
+  } else {
+    app.use((req, _res, next) => {
+      const r = req as unknown as {
+        authRole?: Role;
+        authUserId?: string;
+        authViaPersonLogin?: boolean;
+      };
+      r.authRole = authRole;
+      r.authUserId = 'test-user';
+      if (opts.personLogin) r.authViaPersonLogin = true;
+      next();
+    });
+  }
   const project = { id: PROJECT_ID, name: 'Proj', cwd: '/tmp' };
   const broadcast = vi.fn();
   const deps = {
@@ -79,6 +93,30 @@ describe('skill improvement review routes', () => {
     return res.record!;
   };
 
+  const seedReflectorProposal = (): string => {
+    const seeded = recordReflectorProposal({
+      skillId: SKILL_ID,
+      entry: 'Read the board before moving a card.',
+      sessionId: 'sess-9',
+      evidence: {
+        triggerKind: 'repeated_review_finding',
+        triggerRef: 'run-1',
+        summary: 'Finding repeated',
+        fixRoundCount: 2,
+        injectedLessonIds: [],
+        traceExcerpt: 'moved the wrong card',
+        traceExcerptFound: true,
+        enforceable: false,
+        checkSuggestion: null,
+        reflectorRunId: 'refl-1',
+      },
+      paths: { skillsDir: projectSkillsDir },
+    });
+    expect(seeded.ok).toBe(true);
+    if (!seeded.ok) throw new Error(seeded.error);
+    return seeded.record.id;
+  };
+
   beforeEach(() => {
     tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'skill-improvement-routes-'));
     globalDirMock.dir = path.join(tmpRoot, 'global-skills');
@@ -114,6 +152,56 @@ describe('skill improvement review routes', () => {
       sessionId: 'sess-42',
       agentId: 'agent-dev',
     });
+  });
+
+  it('a reflector proposal lists its evidence and needs a person to approve', async () => {
+    const mdPath = seedSkill();
+    const id = seedReflectorProposal();
+    const { app } = buildApp();
+
+    const list = await supertest(app).get(listUrl);
+    expect(list.body.improvements[0]).toMatchObject({
+      origin: 'reflector',
+      sessionId: 'sess-9',
+      evidence: { triggerKind: 'repeated_review_finding', traceExcerpt: 'moved the wrong card' },
+    });
+
+    // An agent run authenticates with an API key; that cannot approve.
+    const byKey = await supertest(app).post(reviewUrl(id, 'approve')).set('x-api-key', 'k');
+    expect(byKey.status).toBe(403);
+    expect(byKey.body.code).toBe('requires_person');
+    expect(readFileSync(mdPath, 'utf-8')).not.toContain('## Learned Lessons');
+
+    // No credentials at all is not a person either (the regression the review caught).
+    const bare = await supertest(app).post(reviewUrl(id, 'approve'));
+    expect(bare.status).toBe(403);
+    expect(bare.body.code).toBe('requires_person');
+
+    const byPerson = await supertest(buildApp('Admin', { personLogin: true }).app).post(
+      reviewUrl(id, 'approve'),
+    );
+    expect(byPerson.status).toBe(200);
+    expect(readFileSync(mdPath, 'utf-8')).toContain('Read the board before moving a card.');
+  });
+
+  it('in local single-tenant mode a credential-free request cannot approve a reflector proposal', async () => {
+    const mdPath = seedSkill();
+    const seeded = seedReflectorProposal();
+    const prevMode = process.env.AGENT_HUB_MODE;
+    process.env.AGENT_HUB_MODE = 'local';
+    try {
+      const { app } = buildApp('Admin', { realAuth: true });
+      const res = await supertest(app).post(reviewUrl(seeded, 'approve'));
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('requires_person');
+      // Agent-suggested lessons keep the existing local behavior.
+      const agentRecord = seedImprovement('Agent lesson in local mode.');
+      expect((await supertest(app).post(reviewUrl(agentRecord.id, 'approve'))).status).toBe(200);
+    } finally {
+      if (prevMode === undefined) delete process.env.AGENT_HUB_MODE;
+      else process.env.AGENT_HUB_MODE = prevMode;
+    }
+    expect(readFileSync(mdPath, 'utf-8')).not.toContain('Read the board before moving a card.');
   });
 
   it('rejects an invalid status filter and unknown project', async () => {

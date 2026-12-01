@@ -32,6 +32,7 @@ import {
   Check,
   MessageSquare,
 } from 'lucide-react';
+import ReflectorEvidence from './ReflectorEvidence';
 
 /**
  * Returns a ref that always holds the latest rendered `value` (updated during
@@ -331,6 +332,7 @@ export function SkillEditor({
  *     hint). There is deliberately no bulk-approve: friction is the feature
  *     when promoting text into standing instructions.
  */
+
 export function PendingLessonsSection({ projectId, improvements, onReviewed, onOpenSession }: any) {
   const canReview = hasRole('Admin') || isLocalBundledDeployment();
   const [busyId, setBusyId] = useState<any>(null);
@@ -436,9 +438,20 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
                   <Globe size={9} /> shared
                 </span>
               )}
+              {imp.origin === 'reflector' && (
+                <span
+                  className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-violet-900/40 text-violet-300"
+                  title="Proposed by the reflector after a failed session. Only a signed-in person can approve it."
+                >
+                  reflector
+                </span>
+              )}
             </div>
             {/* Untrusted agent output — plain text on purpose. */}
             <p className="text-xs text-gray-200 whitespace-pre-wrap break-words">{imp.entry}</p>
+            {imp.origin === 'reflector' && imp.evidence ? (
+              <ReflectorEvidence id={imp.id} evidence={imp.evidence} />
+            ) : null}
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-gray-500">
               {imp.agentId ? <span>🤖 {imp.agentId}</span> : null}
               <span>

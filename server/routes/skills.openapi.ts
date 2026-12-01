@@ -472,6 +472,39 @@ const SkillImprovementRecordSchema = registerComponent(
         description:
           'Set when approval merged this suggestion into an existing lesson (same text, or the lesson the reviewer chose) instead of appending.',
       }),
+      origin: z.enum(['agent', 'reflector']).optional().openapi({
+        description:
+          '`agent` when the working agent suggested it, `reflector` when the reflector proposed it after a failed session. Absent on older records (agent). Only a request with a verified sign-in token can approve a reflector proposal.',
+      }),
+      evidence: z
+        .object({
+          triggerKind: z.enum(['fix_no_progress', 'repeated_review_finding', 'qa_finding']),
+          triggerRef: z.string().nullable().openapi({
+            description: 'Finalize run id, or the QA run id for a QA finding.',
+          }),
+          summary: z.string().openapi({ description: 'The failure or finding (redacted).' }),
+          fixRoundCount: z.number().int().nullable(),
+          injectedLessonIds: z.array(z.string()).openapi({
+            description: 'Lesson ids that were injected into the triggering session.',
+          }),
+          traceExcerpt: z.string().openapi({
+            description:
+              'Session trace text the proposal is based on, as quoted by the reflector (redacted). Untrusted; render as plain text.',
+          }),
+          traceExcerptFound: z.boolean().openapi({
+            description: 'False when the quote was not found in what the reflector was shown.',
+          }),
+          enforceable: z.boolean().openapi({
+            description:
+              'The reflector thinks a lint rule, type or test could catch this; prefer adding that check over approving a lesson.',
+          }),
+          checkSuggestion: z.string().nullable(),
+          reflectorRunId: z.string(),
+        })
+        .passthrough()
+        .nullable()
+        .optional()
+        .openapi({ description: 'Reflector proposals only: why it was proposed.' }),
       similarLessons: z
         .array(
           z.object({
@@ -558,7 +591,9 @@ registerPath({
       content: jsonContent(ReviewImprovementResultSchema),
     },
     400: errorResponse('Invalid skill or improvement id.'),
-    403: errorResponse('Caller is below Admin.'),
+    403: errorResponse(
+      'Caller is below Admin, or the record is a reflector proposal and the request did not carry a verified sign-in token (`requires_person`): API keys, session spawn keys, and the no-login local mode cannot approve it.',
+    ),
     404: errorResponse('Project, skill, or improvement not found.'),
     409: errorResponse(
       'Already reviewed, bundled default skill, or `mergeIntoLessonId` is not an active lesson of the skill (`merge_target_invalid`; nothing is written).',

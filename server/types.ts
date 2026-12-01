@@ -3866,6 +3866,14 @@ export interface Project {
    */
   commitAsOwner?: { enabled?: boolean };
   /**
+   * Reflector: after a Finalize run ends in `fix_no_progress`, a review
+   * finding repeats across rounds, or QA files a finding card, a separate
+   * tool-less model run may propose one skill lesson for a person to review.
+   * Default off. `dailyCap` limits reflector model runs per project per UTC
+   * day (default 3). See `server/reflector.ts`.
+   */
+  reflector?: { enabled?: boolean; dailyCap?: number };
+  /**
    * Shell command Finalize runs in the checkout right before it pushes to
    * GitHub (ignored for `gitHost: 'agenthub'`). It may rename the branch or
    * append to the PR body; a non-zero exit fails the push. Only an Admin or

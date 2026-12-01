@@ -152,6 +152,12 @@ export interface AuthenticatedRequest extends Request {
   /** True when the caller used the apiKey fallback. */
   authViaApiKey?: boolean;
   /**
+   * True only when the request carried a verified login JWT. JWTs are minted
+   * solely by the interactive sign-in route, so this is positive proof that
+   * a person signed in; agents authenticate with API or spawn keys instead.
+   */
+  authViaPersonLogin?: boolean;
+  /**
    * True when `isLocalBundledServer()` bypassed JWT/apiKey — the server
    * was launched in single-tenant local mode (Electron / dev box).
    * Downstream membership gates that normally require `authUserId` must
@@ -208,6 +214,32 @@ function extractApiKey(req: Request): string | null {
   const query = req.query.apiKey;
   if (typeof query === 'string' && query.length > 0) return query;
   return null;
+}
+
+/**
+ * Sign-in tokens carry no `purpose`; OAuth state tokens signed with the same
+ * secret do, and are not a login.
+ */
+function isLoginTokenPayload(payload: unknown): boolean {
+  return (
+    !!payload &&
+    typeof payload === 'object' &&
+    (payload as { purpose?: unknown }).purpose === undefined
+  );
+}
+
+/**
+ * True only when a person signed in made the request: a verified login JWT
+ * and no agent credential alongside it. Missing credentials are never proof:
+ * the local single-tenant bypass and the dev email user admit any request,
+ * agents included, so those paths are not a person here.
+ */
+export function isPersonRequest(req: Request): boolean {
+  const r = req as AuthenticatedRequest;
+  if (r.authViaPersonLogin !== true) return false;
+  if (r.authViaApiKey || r.authViaUserApiKey || r.authSpawnSessionId) return false;
+  if (extractApiKey(req)) return false;
+  return true;
 }
 
 /**
@@ -462,6 +494,12 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
     } catch {
       /* orgs.db / users table not ready — keep synthetic local identity */
     }
+    // The bypass admits everyone, so only a verified login token marks a person.
+    const localToken = extractBearerToken(req);
+    if (authRecord && localToken) {
+      const verified = verifyJwt(localToken, authRecord.jwtSecret);
+      if (verified.ok && isLoginTokenPayload(verified.payload)) r.authViaPersonLogin = true;
+    }
     return next();
   }
 
@@ -493,6 +531,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
           // request through — this matches Phase 2 behavior.
           authedReq.authUser = verified.payload!.sub;
           authedReq.authRole = authRecord.role;
+          authedReq.authViaPersonLogin = isLoginTokenPayload(verified.payload);
           next();
           return;
         }
@@ -528,6 +567,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
         authedReq.authUserId = resolved.userId;
         authedReq.authOrgId = resolved.orgId;
         authedReq.authRole = resolved.role;
+        authedReq.authViaPersonLogin = isLoginTokenPayload(verified.payload);
         next();
         return;
       }

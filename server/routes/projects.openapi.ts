@@ -853,6 +853,17 @@ export const ProjectUpdateRequestSchema = z
       description:
         "When enabled, session commits are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.",
     }),
+    reflector: z
+      .object({
+        enabled: z.boolean().optional(),
+        dailyCap: z.number().int().min(1).max(50).optional(),
+      })
+      .nullable()
+      .optional()
+      .openapi({
+        description:
+          'Reflector: after a Finalize run ends in `fix_no_progress`, a review finding repeats across rounds, or QA files a finding card, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it.',
+      }),
     prePushHook: z
       .object({
         enabled: z.boolean().optional(),
