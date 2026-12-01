@@ -2990,6 +2990,7 @@ components:
             - pending_push
             - pushed
             - merged
+            - epic_complete
           description: Always-on lifecycle state of the session — exactly one value, surfaced as a single status icon in the clients. Resolved server-side at read time from active-task / Finalize-run / Done-column signals (see `server/session-state.ts`) and present on enriched session payloads (list, detail, `session_created`). The server also backfills the persisted `sessions.state` cache and emits a dedicated `session_state` WebSocket push at production signal boundaries (chat turn start/end, linked-card auto-close, kanban move to Done). Clients keep Finalize phases live from `finalize_run_phase_changed` and use `session_state` for persisted seed / terminal updates such as `merged`.
         has_active_poller:
           type: boolean
@@ -4484,6 +4485,7 @@ components:
                   - pending_push
                   - pushed
                   - merged
+                  - epic_complete
               ownerUserId:
                 type: string
                 nullable: true

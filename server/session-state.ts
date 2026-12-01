@@ -1,6 +1,8 @@
 import type { Stmts } from './types.js';
 import { lookupFinalizeStatusForSession } from './session-checkpoint-rewind.js';
 import { isColumnDone } from './kanban-blockers.js';
+import { computeEpicState } from './epic-state.js';
+import type { KanbanCardRow, KanbanColumnRow, KanbanEpicRow } from './types.js';
 import { computeSessionNeedsInput } from './session-needs-input.js';
 import {
   SESSION_STATES,
@@ -67,6 +69,23 @@ function lookupMergedForSession(stmts: Stmts, sessionId: string): boolean {
   }
 }
 
+/**
+ * Best-effort: does this session manage an epic whose every live card is Done?
+ * Cancelled cards are ignored, the same as the epic's own lifecycle state, and
+ * an epic with no live cards is not complete.
+ */
+export function lookupEpicCompleteForSession(stmts: Stmts, sessionId: string): boolean {
+  try {
+    const epic = stmts.getEpicByManagerSession.get(sessionId) as KanbanEpicRow | undefined;
+    if (!epic) return false;
+    const cards = stmts.getKanbanCardsByEpic.all(epic.id) as KanbanCardRow[];
+    const columns = stmts.getKanbanColumns.all(epic.board_id) as KanbanColumnRow[];
+    return computeEpicState(cards, columns) === 'done';
+  } catch {
+    return false;
+  }
+}
+
 type RunningShellLookup = (sessionId: string) => boolean;
 let runningShellLookup: RunningShellLookup | null = null;
 
@@ -115,6 +134,7 @@ export function gatherSessionStateSignals(stmts: Stmts, sessionId: string): Sess
     hasRunningBackgroundShell: lookupHasRunningBackgroundShell(sessionId),
     hasActivePoller: lookupActivePoller(sessionId).hasActivePoller,
     merged: lookupMergedForSession(stmts, sessionId),
+    epicComplete: lookupEpicCompleteForSession(stmts, sessionId),
   };
 }
 
@@ -162,7 +182,43 @@ export function recomputeSessionState(
     recomputeOne(stmts, parentId, { agentId: parent.agent_id ?? null, broadcast: opts.broadcast });
     parentId = parent.spawned_from_session_id ?? null;
   }
+  // The session's card moving can complete its epic, which flips the epic's
+  // manager to `epic_complete` even when the worker is not its spawned child.
+  try {
+    const card = stmts.getKanbanCardBySession.get(sessionId) as
+      | { epic_id?: string | null }
+      | undefined;
+    recomputeEpicManagerState(stmts, card?.epic_id, { broadcast: opts.broadcast, skip: seen });
+  } catch {
+    // best-effort.
+  }
   return state;
+}
+
+/**
+ * Recompute the state of an epic's manager session, if it has a live one.
+ * Call after a card in the epic changes column. `skip` holds sessions the
+ * caller already refreshed.
+ */
+export function recomputeEpicManagerState(
+  stmts: Stmts,
+  epicId: string | null | undefined,
+  opts: { broadcast?: Broadcast; skip?: ReadonlySet<string> } = {},
+): void {
+  if (!epicId) return;
+  try {
+    const epic = stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
+    const managerId = epic?.manager_session_id;
+    if (!managerId || opts.skip?.has(managerId)) return;
+    const manager = sessionRow(stmts, managerId);
+    if (!manager || manager.deleted_at) return;
+    recomputeOne(stmts, managerId, {
+      agentId: manager.agent_id ?? null,
+      broadcast: opts.broadcast,
+    });
+  } catch {
+    // best-effort.
+  }
 }
 
 type ParentLink = {

@@ -14,6 +14,7 @@ const ICONS: Record<string, any> = {
   CloudUpload: 'cloud-upload-outline',
   GitMerge: 'git-merge-outline',
   CircleAlert: 'alert-circle',
+  CircleCheck: 'checkmark-circle',
   Radio: 'radio-outline',
   Timer: 'timer-outline',
 };

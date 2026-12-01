@@ -10,7 +10,8 @@ export type SessionState =
   | 'pending_checks'
   | 'pending_push'
   | 'pushed'
-  | 'merged';
+  | 'merged'
+  | 'epic_complete';
 
 export interface SessionStateMeta {
   label: string;
@@ -38,6 +39,8 @@ export interface SessionStateSignals {
   /** The session has a running (not stopped, not past its end) session poller. */
   hasActivePoller?: boolean;
   merged?: boolean;
+  /** The session manages an epic and every live card in it is Done. */
+  epicComplete?: boolean;
 }
 
 /** Minimal session fields returned by list/detail API routes. */

@@ -19,6 +19,7 @@ export const SESSION_STATES: readonly SessionState[] = [
   'pending_push',
   'pushed',
   'merged',
+  'epic_complete',
 ];
 
 export const DEFAULT_SESSION_STATE: SessionState = 'waiting_for_user_input';
@@ -86,6 +87,7 @@ export function resolveSessionState(signals: SessionStateSignals): SessionState 
   // A poller will wake the session on its own, so it outranks the settled
   // states too: a merged session that is still polling shows that it is.
   if (signals?.hasActivePoller) return 'polling';
+  if (signals?.epicComplete) return 'epic_complete';
   if (signals?.merged) return 'merged';
   if (fromFinalize) return fromFinalize;
   return DEFAULT_SESSION_STATE;
@@ -169,6 +171,13 @@ export const SESSION_STATE_META: Record<SessionState, SessionStateMeta> = {
     color: 'emerald',
     anim: 'none',
   },
+  epic_complete: {
+    label: 'Epic complete: every ticket merged',
+    short: 'Complete',
+    icon: 'CircleCheck',
+    color: 'emerald',
+    anim: 'none',
+  },
 };
 
 const NEEDS_INPUT_LABELS: Record<NeedsInputKind, string> = {
@@ -223,7 +232,7 @@ export function isSessionsViewMode(v: unknown): v is SessionsViewMode {
  * Kanban columns for the dashboard's board view. Unlike
  * {@link groupSessionsByState}, every in-flight state gets a column even when
  * empty, so the board layout stays stable as sessions move between states.
- * `needs_input`, `waiting_on_background`, `polling`, `pushed` and `merged` only appear when a session is actually
+ * `needs_input`, `waiting_on_background`, `polling`, `pushed`, `merged` and `epic_complete` only appear when a session is actually
  * in them: blocked sessions are rare, and a pushed session normally resolves to `merged` or
  * back to an active state, so always-empty columns are noise. Renderers collapse empty columns.
  */
@@ -233,6 +242,7 @@ const BOARD_COLUMNS_SHOWN_ONLY_WHEN_POPULATED: readonly SessionState[] = [
   'polling',
   'pushed',
   'merged',
+  'epic_complete',
 ];
 
 export function buildSessionBoardColumns<T extends { state?: string | null }>(

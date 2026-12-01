@@ -347,7 +347,7 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
       // any finalize-phase nuance the SQL pre-filter can't express). Everything
       // earlier in the pipeline (waiting → working → tests → review → checks →
       // push → pushed) stays visible until it lands.
-      .filter(({ state }) => state !== 'merged');
+      .filter(({ state }) => state !== 'merged' && state !== 'epic_complete');
 
     // Cap is applied AFTER filtering, so a merged session can never displace an
     // in-flight one. Count and list stay the same scoped set, so they can never
