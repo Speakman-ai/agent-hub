@@ -1573,6 +1573,10 @@ export const api = {
   getMyAuth: (provider: any) => fetchJSON(`/auth/me/${provider}-auth`),
   putMyAuth: (provider: any, data: any) =>
     fetchJSON(`/auth/me/${provider}-auth`, { method: 'PUT', body: JSON.stringify(data) }),
+  getMyOnePassword: () => fetchJSON('/auth/me/onepassword'),
+  putMyOnePassword: (token: string) =>
+    fetchJSON('/auth/me/onepassword', { method: 'PUT', body: JSON.stringify({ token }) }),
+  deleteMyOnePassword: () => fetchJSON('/auth/me/onepassword', { method: 'DELETE' }),
   getMyClaudeAuth: () => fetchJSON('/auth/me/claude-auth'),
   putMyClaudeAuth: (body: any) =>
     fetchJSON('/auth/me/claude-auth', { method: 'PUT', body: JSON.stringify(body) }),

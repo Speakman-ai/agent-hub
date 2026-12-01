@@ -9,6 +9,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('./GoogleConnectionSection', () => ({ default: () => 'google-connection' }));
 vi.mock('./GitHubSettingsSection', () => ({ default: () => 'github-connection' }));
+vi.mock('./OnePasswordConnectionSection', () => ({ default: () => 'onepassword-connection' }));
 
 import ConnectionsSection from './ConnectionsSection';
 
@@ -21,9 +22,10 @@ describe('mobile ConnectionsSection', () => {
     expect(html.indexOf('google-connection')).toBeLessThan(html.indexOf('github-connection'));
   });
 
-  it('reserves a 1Password card after GitHub', () => {
+  it('renders the 1Password card after GitHub', () => {
     const html = renderToStaticMarkup(<ConnectionsSection />);
     expect(html).toContain('accessibilityLabel="1Password"');
-    expect(html.indexOf('github-connection')).toBeLessThan(html.indexOf('1Password'));
+    expect(html).toContain('onepassword-connection');
+    expect(html.indexOf('github-connection')).toBeLessThan(html.indexOf('onepassword-connection'));
   });
 });

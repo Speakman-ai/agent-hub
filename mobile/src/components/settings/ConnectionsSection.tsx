@@ -3,6 +3,7 @@ import { View, Text, StyleSheet } from 'react-native';
 import { colors } from '../../theme/colors';
 import GoogleConnectionSection from './GoogleConnectionSection';
 import GitHubSettingsSection from './GitHubSettingsSection';
+import OnePasswordConnectionSection from './OnePasswordConnectionSection';
 
 /**
  * Settings → Connections: one card per personal account provider, mirroring
@@ -23,25 +24,13 @@ export default function ConnectionsSection() {
         <GitHubSettingsSection />
       </View>
       <View style={styles.card} accessibilityLabel="1Password">
-        <OnePasswordConnectionSlot />
+        <OnePasswordConnectionSection />
       </View>
     </View>
   );
 }
 
-/** 1Password card body. Holds the status line until the connect UI lands here. */
-function OnePasswordConnectionSlot() {
-  return (
-    <View>
-      <Text style={styles.providerTitle}>1Password</Text>
-      <Text style={styles.hint}>Connecting a 1Password account is coming soon.</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  providerTitle: { fontSize: 16, fontWeight: '600', color: colors.white },
-  hint: { fontSize: 12, color: colors.gray500, marginTop: 4 },
   title: { fontSize: 18, fontWeight: '600', color: colors.white, marginBottom: 12 },
   desc: { fontSize: 13, color: colors.gray500, marginBottom: 16 },
   card: { marginBottom: 20 },

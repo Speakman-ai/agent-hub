@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, Loader2, Mail } from 'lucide-react';
+import { Loader2, Mail } from 'lucide-react';
 import GoogleConnectionSection from './GoogleConnectionSection';
 import GoogleOAuthConfigSection from './GoogleOAuthConfigSection';
 import GithubConnectionSection from './GithubConnectionSection';
+import OnePasswordConnectionSection from './OnePasswordConnectionSection';
 import { getAuthHeaders, getApiBase } from '../utils/connection';
 import { getUserRole } from '../utils/auth';
 
@@ -86,22 +87,8 @@ export default function ConnectionsSection() {
       </section>
 
       <section className="bg-gray-800 rounded-xl p-4" aria-label="1Password">
-        <OnePasswordConnectionSlot />
+        <OnePasswordConnectionSection />
       </section>
-    </div>
-  );
-}
-
-/** 1Password card body. Holds the status line until the connect UI lands here. */
-function OnePasswordConnectionSlot() {
-  return (
-    <div>
-      <h4 className="text-sm font-medium text-gray-300 flex items-center gap-2">
-        <KeyRound size={14} /> 1Password
-      </h4>
-      <p className="text-[11px] text-gray-500 mt-1 leading-relaxed">
-        Connecting a 1Password account is coming soon.
-      </p>
     </div>
   );
 }
