@@ -12,6 +12,16 @@
  */
 
 import { gradeOutput, type GradeResult, type SkillEval } from './skill-evals.js';
+import { buildSkillInjection, type LoadedSkillBody } from './skill-invoke.js';
+
+/**
+ * The injection for a skill text that is not on disk, such as the saved skill
+ * with a pending lesson applied. Same wrapper as the saved skill, so its hash
+ * differs from the saved skill's only by the SKILL.md change.
+ */
+export function buildCandidateSkillInjection(loaded: LoadedSkillBody, skillMd: string): string {
+  return buildSkillInjection({ ...loaded, skillMd });
+}
 
 /**
  * Runs a single prompt and resolves the model's final text. `systemPrompt` is

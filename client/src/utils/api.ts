@@ -3632,6 +3632,15 @@ export const api = {
   // Stored learned lessons (active + retired) with counters. Retire/restore
   // require Admin+; a retired lesson leaves SKILL.md but stays recoverable.
   getSkillLessons: (projectId: any) => fetchJSON(`/projects/${projectId}/skill-lessons`),
+  // Stored skill eval runs, newest first, and a run compared with the previous one.
+  getSkillEvalRuns: (projectId: string, skillId: string, limit = 10, offset = 0) =>
+    fetchJSON(
+      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/evals/runs?limit=${limit}&offset=${offset}`,
+    ),
+  compareSkillEvalRun: (projectId: string, skillId: string, runId: string) =>
+    fetchJSON(
+      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/evals/runs/${encodeURIComponent(runId)}/compare`,
+    ),
   retireSkillLesson: (projectId: any, skillId: any, lessonId: any) =>
     fetchJSON(
       `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/lessons/${encodeURIComponent(lessonId)}/retire`,

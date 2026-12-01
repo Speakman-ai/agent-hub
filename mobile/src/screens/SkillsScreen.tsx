@@ -29,6 +29,7 @@ import {
 } from '@shared/utils/skillAuthentication';
 import { colors } from '../theme/colors';
 import ReflectorEvidence from '../components/ReflectorEvidence';
+import SkillEvalHistory from '../components/SkillEvalHistory';
 
 /**
  * Ref that always holds the latest rendered `value` (set during render). Root-
@@ -908,6 +909,9 @@ export function SkillCard({
               <ScrollView style={styles.cardScroll} nestedScrollEnabled>
                 <Markdown style={markdownStyles as any}>{fullContent || ''}</Markdown>
               </ScrollView>
+              {skill.source === 'project' && projectId ? (
+                <SkillEvalHistory projectId={projectId} skillId={skill.id} />
+              ) : null}
               {onToggleDefault && skill.source === 'project' ? (
                 <TouchableOpacity
                   style={styles.defaultToggleRow}

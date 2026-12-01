@@ -4581,6 +4581,12 @@ export interface AppConfig {
    */
   memoryMaxRetireShare?: number;
   /**
+   * Skill eval runs kept per skill (and, separately, candidate runs per skill).
+   * Env: `AGENT_HUB_SKILL_EVAL_HISTORY_LIMIT`; config.json:
+   * `skillEvalHistoryLimit`. Default 50.
+   */
+  skillEvalHistoryLimit?: number;
+  /**
    * Phase-1 async-DB instrumentation. When `enabled` is true at boot, every
    * prepared statement is wrapped to time its `run`/`get`/`all` calls
    * (`iterate` is intentionally not timed — it returns a lazy iterator);

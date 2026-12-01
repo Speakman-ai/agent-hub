@@ -18896,6 +18896,10 @@ components:
           type: string
         model:
           type: string
+        runId:
+          type: string
+          nullable: true
+          description: Id of the stored history row for this run. Null when storing it failed; the run itself still succeeded.
       required:
         - skillId
         - total
@@ -18907,6 +18911,7 @@ components:
         - markdown
         - engine
         - model
+        - runId
       description: With-skill vs baseline run summary plus a Markdown report.
     SkillEvalRunBody:
       type: object
@@ -18982,6 +18987,347 @@ components:
           type: string
       required:
         - error
+    SkillEvalHistoryItem:
+      type: object
+      properties:
+        id:
+          type: string
+        projectId:
+          type: string
+        skillId:
+          type: string
+        kind:
+          type: string
+          enum:
+            - run
+            - candidate
+          description: "`run` is normal history. `candidate` is a run of a skill text not on disk (a pending lesson applied), linked by `candidateFor`."
+        candidateFor:
+          type: string
+          nullable: true
+        skillHash:
+          type: string
+          description: sha256 of the exact skill injection the with-skill variant was given, lessons included. Equal hashes mean the same skill.
+        evalsHash:
+          type: string
+          description: sha256 of the eval definitions that ran.
+        triggeredBy:
+          type: string
+          nullable: true
+        engine:
+          type: string
+          nullable: true
+        model:
+          type: string
+          nullable: true
+        total:
+          type: integer
+        graded:
+          type: integer
+        withSkillPassed:
+          type: integer
+        baselinePassed:
+          type: integer
+        createdAt:
+          type: string
+          description: ISO 8601.
+      required:
+        - id
+        - projectId
+        - skillId
+        - kind
+        - candidateFor
+        - skillHash
+        - evalsHash
+        - triggeredBy
+        - engine
+        - model
+        - total
+        - graded
+        - withSkillPassed
+        - baselinePassed
+        - createdAt
+      description: A stored eval run without per-case results.
+    SkillEvalHistoryRun:
+      type: object
+      properties:
+        id:
+          type: string
+        projectId:
+          type: string
+        skillId:
+          type: string
+        kind:
+          type: string
+          enum:
+            - run
+            - candidate
+          description: "`run` is normal history. `candidate` is a run of a skill text not on disk (a pending lesson applied), linked by `candidateFor`."
+        candidateFor:
+          type: string
+          nullable: true
+        skillHash:
+          type: string
+          description: sha256 of the exact skill injection the with-skill variant was given, lessons included. Equal hashes mean the same skill.
+        evalsHash:
+          type: string
+          description: sha256 of the eval definitions that ran.
+        triggeredBy:
+          type: string
+          nullable: true
+        engine:
+          type: string
+          nullable: true
+        model:
+          type: string
+          nullable: true
+        total:
+          type: integer
+        graded:
+          type: integer
+        withSkillPassed:
+          type: integer
+        baselinePassed:
+          type: integer
+        createdAt:
+          type: string
+          description: ISO 8601.
+        cases:
+          type: array
+          items:
+            type: object
+            properties:
+              evalId:
+                type: string
+              definitionHash:
+                type: string
+                description: Hash of this eval's prompt and assertions at run time.
+              graded:
+                type: boolean
+              withSkill:
+                type: object
+                properties:
+                  passed:
+                    type: boolean
+                    description: All assertions passed. False for an ungraded case.
+                  assertions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type:
+                          type: string
+                          enum:
+                            - contains
+                            - icontains
+                            - not_contains
+                            - regex
+                        value:
+                          type: string
+                        passed:
+                          type: boolean
+                        timedOut:
+                          type: boolean
+                      required:
+                        - type
+                        - value
+                        - passed
+                  excerpt:
+                    type: string
+                    description: Redacted start of the model reply (at most 400 characters). The full reply is not stored.
+                  error:
+                    type: string
+                required:
+                  - passed
+                  - assertions
+                  - excerpt
+              baseline:
+                type: object
+                properties:
+                  passed:
+                    type: boolean
+                    description: All assertions passed. False for an ungraded case.
+                  assertions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type:
+                          type: string
+                          enum:
+                            - contains
+                            - icontains
+                            - not_contains
+                            - regex
+                        value:
+                          type: string
+                        passed:
+                          type: boolean
+                        timedOut:
+                          type: boolean
+                      required:
+                        - type
+                        - value
+                        - passed
+                  excerpt:
+                    type: string
+                    description: Redacted start of the model reply (at most 400 characters). The full reply is not stored.
+                  error:
+                    type: string
+                required:
+                  - passed
+                  - assertions
+                  - excerpt
+            required:
+              - evalId
+              - definitionHash
+              - graded
+              - withSkill
+              - baseline
+      required:
+        - id
+        - projectId
+        - skillId
+        - kind
+        - candidateFor
+        - skillHash
+        - evalsHash
+        - triggeredBy
+        - engine
+        - model
+        - total
+        - graded
+        - withSkillPassed
+        - baselinePassed
+        - createdAt
+        - cases
+      description: A stored eval run with per-case, per-assertion results.
+    SkillEvalRunComparison:
+      type: object
+      properties:
+        previousRunId:
+          type: string
+        currentRunId:
+          type: string
+        skillChanged:
+          type: boolean
+        evalsChanged:
+          type: boolean
+        cases:
+          type: array
+          items:
+            type: object
+            properties:
+              evalId:
+                type: string
+              change:
+                type: string
+                enum:
+                  - newly_passing
+                  - newly_failing
+                  - unchanged
+                  - added
+                  - removed
+                  - ungraded
+                description: Judged on the with-skill variant. `ungraded` means one side had no assertions.
+              previous:
+                type: object
+                nullable: true
+                properties:
+                  withSkill:
+                    type: string
+                    enum:
+                      - pass
+                      - fail
+                      - ungraded
+                  baseline:
+                    type: string
+                    enum:
+                      - pass
+                      - fail
+                      - ungraded
+                required:
+                  - withSkill
+                  - baseline
+              current:
+                type: object
+                nullable: true
+                properties:
+                  withSkill:
+                    type: string
+                    enum:
+                      - pass
+                      - fail
+                      - ungraded
+                  baseline:
+                    type: string
+                    enum:
+                      - pass
+                      - fail
+                      - ungraded
+                required:
+                  - withSkill
+                  - baseline
+              definitionChanged:
+                type: boolean
+            required:
+              - evalId
+              - change
+              - previous
+              - current
+              - definitionChanged
+        counts:
+          type: object
+          properties:
+            newly_passing: &a4
+              type: integer
+            newly_failing: *a4
+            unchanged: *a4
+            added: *a4
+            removed: *a4
+            ungraded: *a4
+        previous:
+          type: object
+          properties:
+            total:
+              type: integer
+            graded:
+              type: integer
+            withSkillPassed:
+              type: integer
+            baselinePassed:
+              type: integer
+          required:
+            - total
+            - graded
+            - withSkillPassed
+            - baselinePassed
+        current:
+          type: object
+          properties:
+            total:
+              type: integer
+            graded:
+              type: integer
+            withSkillPassed:
+              type: integer
+            baselinePassed:
+              type: integer
+          required:
+            - total
+            - graded
+            - withSkillPassed
+            - baselinePassed
+      required:
+        - previousRunId
+        - currentRunId
+        - skillChanged
+        - evalsChanged
+        - cases
+        - counts
+        - previous
+        - current
+      description: Per-case differences between two runs of the same skill, matched by eval id.
     CreateSkillBody:
       anyOf:
         - type: object
@@ -42422,7 +42768,7 @@ paths:
                         - nullable: true
                   minItems: 1
                   description: Row-major matrix of cell values to write.
-                  example: &a4
+                  example: &a5
                     - - Name
                       - Score
                     - - Alice
@@ -42557,7 +42903,7 @@ paths:
                         - nullable: true
                   minItems: 1
                   description: Row-major matrix of cell values to write.
-                  example: *a4
+                  example: *a5
                 valueInputOption:
                   type: string
                   enum:
@@ -48020,7 +48366,7 @@ paths:
         - Log Ingest
       summary: OTLP/HTTP logs ingest
       description: "OpenTelemetry OTLP/HTTP logs endpoint. Accepts `application/json` and binary `application/x-protobuf` `ExportLogsServiceRequest` bodies, each optionally gzip-compressed (`Content-Encoding: gzip` or a raw gzip-framed body). Requests are capped at 1 MiB on the wire; batches at 1,000 records; single records at 256 KiB. Rejected records are reported via `partialSuccess` — the HTTP status stays 200 so the source app is never blocked. Fields (severity, timestamps, resource, attributes, scope, trace_id, span_id) are preserved and redacted before persistence."
-      security: &a5
+      security: &a6
         - logIngestToken: []
       requestBody:
         content:
@@ -48083,7 +48429,7 @@ paths:
         - Log Ingest
       summary: Agent Hub JSON log batch ingest
       description: "Simple JSON batch endpoint mapped to the same canonical OTel LogRecord model. Body is `{ resource?, records: [...] }`, optionally gzip-compressed. Same 1 MiB request / 1,000-record batch / 256 KiB record caps, source-token auth, and pre-persistence redaction as the OTLP endpoint."
-      security: *a5
+      security: *a6
       requestBody:
         content:
           application/json:
@@ -55073,7 +55419,7 @@ paths:
           description: Organization agent or session unavailable.
   /api/orgs:
     get:
-      tags: &a6
+      tags: &a7
         - Legacy Server Connections
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: List saved Server connections
@@ -55131,7 +55477,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Create a Server connection (Owner)
       requestBody:
@@ -55210,7 +55556,7 @@ paths:
                   - error
   /api/orgs/{id}:
     get:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Get a Server connection
       parameters:
@@ -55271,7 +55617,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Update a Server connection
       parameters:
@@ -55351,7 +55697,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Delete a Server connection (target Owner)
       parameters:
@@ -55418,7 +55764,7 @@ paths:
                   - error
   /api/orgs/{id}/members:
     get:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: List Server members (target Admin or Owner)
       parameters:
@@ -55508,7 +55854,7 @@ paths:
                   - error
   /api/orgs/{id}/switch:
     post:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Activate an existing Server partition (target member)
       parameters:
@@ -55595,7 +55941,7 @@ paths:
                   - error
   /api/org/switch:
     post:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Activate a Server partition using a body ID
       requestBody:
@@ -55688,7 +56034,7 @@ paths:
                   - error
   /api/servers:
     get:
-      tags: &a7
+      tags: &a8
         - Servers
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: List saved Server connections
@@ -55746,7 +56092,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Create a Server connection (Owner)
       requestBody:
@@ -55828,7 +56174,7 @@ paths:
                   - error
   /api/servers/{id}:
     get:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Get a Server connection
       parameters:
@@ -55889,7 +56235,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Update a Server connection
       parameters:
@@ -55972,7 +56318,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Delete a Server connection (target Owner)
       parameters:
@@ -56039,7 +56385,7 @@ paths:
                   - error
   /api/servers/{id}/members:
     get:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: List Server members (target Admin or Owner)
       parameters:
@@ -56129,7 +56475,7 @@ paths:
                   - error
   /api/servers/{id}/switch:
     post:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Activate an existing Server partition (target member)
       parameters:
@@ -56216,7 +56562,7 @@ paths:
                   - error
   /api/server/switch:
     post:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.
       summary: Activate a Server partition using a body ID
       requestBody:
@@ -62810,7 +63156,7 @@ paths:
           description: Model invocation failed.
   /api/projects/{projectId}/qa/environments:
     get:
-      tags: &a8
+      tags: &a9
         - QA
       summary: List the project's QA environments
       parameters:
@@ -62859,7 +63205,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a8
+      tags: *a9
       summary: Create a QA environment
       parameters:
         - schema:
@@ -63030,7 +63376,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/environments/{environmentId}:
     patch:
-      tags: *a8
+      tags: *a9
       summary: Update a QA environment
       parameters:
         - schema:
@@ -63203,7 +63549,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a8
+      tags: *a9
       summary: Delete a QA environment and its test accounts
       parameters:
         - schema:
@@ -63282,7 +63628,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/settings:
     get:
-      tags: *a8
+      tags: *a9
       summary: Read the project's QA settings
       parameters:
         - schema:
@@ -63328,7 +63674,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a8
+      tags: *a9
       summary: Update the project's QA settings
       parameters:
         - schema:
@@ -63436,7 +63782,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/release-sweeps:
     get:
-      tags: &a9
+      tags: &a10
         - QA
       summary: List the project's recent release sweeps, newest first
       parameters:
@@ -63480,7 +63826,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a9
+      tags: *a10
       summary: Start a release sweep of an environment now
       description: Walks the feature map against the environment's target URL, labelled with its latest successful deploy. The environment must be opted in.
       parameters:
@@ -63567,7 +63913,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/release-sweeps/settings:
     get:
-      tags: *a9
+      tags: *a10
       summary: Get the project's release sweep settings
       parameters:
         - schema:
@@ -63601,7 +63947,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a9
+      tags: *a10
       summary: Update the project's release sweep settings
       parameters:
         - schema:
@@ -63704,7 +64050,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/release-sweeps/{sweepId}:
     get:
-      tags: *a9
+      tags: *a10
       summary: Get one release sweep
       parameters:
         - schema:
@@ -63744,7 +64090,7 @@ paths:
                   - error
   /api/sessions/{sessionId}/qa-request:
     get:
-      tags: &a10
+      tags: &a11
         - QA
       summary: Read the session's "Run QA Tests" state
       parameters:
@@ -63806,7 +64152,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a10
+      tags: *a11
       summary: Tick or untick "Run QA Tests" before the session merges
       parameters:
         - schema:
@@ -63905,7 +64251,7 @@ paths:
                   - error
   /api/sessions/{sessionId}/qa-request/run:
     post:
-      tags: *a10
+      tags: *a11
       summary: Run QA tests for the session now
       description: Creates a plan from the session's context, lets the QA agent draft its cases, approves it, and runs it on the default QA environment once the project's delay after the merge has passed. Auto-rerun and auto-fix stay off.
       parameters:
@@ -63981,7 +64327,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/plans:
     get:
-      tags: &a11
+      tags: &a12
         - QA
       summary: List the project's QA plans
       parameters:
@@ -64040,7 +64386,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     post:
-      tags: *a11
+      tags: *a12
       summary: Create a draft QA plan
       parameters:
         - schema:
@@ -64124,7 +64470,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}:
     get:
-      tags: *a11
+      tags: *a12
       summary: Get a QA plan with cases, latest verdicts, and runs
       parameters:
         - schema:
@@ -64231,7 +64577,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     patch:
-      tags: *a11
+      tags: *a12
       summary: Update a QA plan
       parameters:
         - schema:
@@ -64323,7 +64669,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a11
+      tags: *a12
       summary: Delete a QA plan and its history
       description: A queued or running run is cancelled and its session stopped first.
       parameters:
@@ -64357,7 +64703,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases:
     post:
-      tags: *a11
+      tags: *a12
       summary: Append a case (revokes approval)
       parameters:
         - schema:
@@ -64420,7 +64766,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/{caseId}:
     patch:
-      tags: *a11
+      tags: *a12
       summary: Edit a case (bumps its version, revokes approval)
       parameters:
         - schema:
@@ -64495,7 +64841,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a11
+      tags: *a12
       summary: Remove a case (revokes approval)
       parameters:
         - schema:
@@ -64542,7 +64888,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/reorder:
     post:
-      tags: *a11
+      tags: *a12
       summary: Reorder the case list (keeps approval)
       parameters:
         - schema:
@@ -64602,7 +64948,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/approve:
     post:
-      tags: *a11
+      tags: *a12
       summary: Approve the case list
       parameters:
         - schema:
@@ -64641,7 +64987,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/authoring-session:
     post:
-      tags: *a11
+      tags: *a12
       summary: Open the plan's authoring session with the project's QA agent
       description: "The first call creates a QA-mode session seeded with the plan id, target URL, goal, and the linked epic / card descriptions, and records it on the plan. Later calls return that session while it is live (200, `created: false`)."
       parameters:
@@ -64710,7 +65056,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/revoke-approval:
     post:
-      tags: *a11
+      tags: *a12
       summary: Return the plan to draft
       parameters:
         - schema:
@@ -64749,7 +65095,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/sign-off:
     post:
-      tags: *a11
+      tags: *a12
       summary: "Human sign-off: moves an all-pass plan to done"
       parameters:
         - schema:
@@ -64788,7 +65134,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs:
     post:
-      tags: *a11
+      tags: *a12
       summary: Start a run in a new QA agent session
       description: Queues the run, opens a QA session seeded with the in-scope cases, target URL, and the tool to drive it with (`preview` for loopback, private, or session-preview targets, `browser` otherwise), and marks it running. 409 when unapproved, a run is active, the project has no QA agent (`no_qa_agent`), a preview-routed target is not served by a session preview in this project (`target_unreachable`), or a failed_only run has nothing to rerun (`nothing_to_rerun`). If the session cannot start, the run is cancelled and the route answers 502.
       parameters:
@@ -64867,7 +65213,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
     get:
-      tags: *a11
+      tags: *a12
       summary: Get a run with its results
       parameters:
         - schema:
@@ -64910,7 +65256,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/begin:
     post:
-      tags: *a11
+      tags: *a12
       summary: Mark a queued run as running (no-op when already running)
       parameters:
         - schema:
@@ -64954,7 +65300,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
     post:
-      tags: *a11
+      tags: *a12
       summary: Finish a running run; passed/failed is derived from the verdicts
       parameters:
         - schema:
@@ -64998,7 +65344,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/cancel:
     post:
-      tags: *a11
+      tags: *a12
       summary: Cancel a queued or running run and stop its session
       parameters:
         - schema:
@@ -65042,7 +65388,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
     post:
-      tags: *a11
+      tags: *a12
       summary: Record or replace the verdict for one case in a running run
       description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session.
       parameters:
@@ -65127,7 +65473,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/override:
     post:
-      tags: *a11
+      tags: *a12
       summary: Override the verdict of one result in a finished run
       description: For a person who judges the agent's verdict wrong. The agent's verdict is kept in `override.originalVerdict`; overriding back to it clears the override. The run's passed/failed status is re-derived, so overriding a run's only failure to `pass` makes the run passed. Overriding to `fail` or `needs_change` files a finding card; overriding to `pass` comments on an existing finding card. 409 `run_not_finished` for a queued, running, or cancelled run; 409 `plan_done` on a signed-off plan.
       parameters:
@@ -65201,7 +65547,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/troubleshoot:
     post:
-      tags: *a11
+      tags: *a12
       summary: Open a dev-agent session to troubleshoot one failed or blocked result
       description: Creates a session on the project's main dev agent seeded with the case steps, expected and actual results, QA notes, screenshot artifact ids, the run session to read, and any finding card. Only `fail`, `needs_change`, and `blocked` results qualify. Every call opens a new session.
       parameters:
@@ -68699,6 +69045,195 @@ paths:
                 $ref: "#/components/schemas/SkillEvalsError"
         "500":
           description: Spawn / runtime error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillEvalsError"
+  /api/projects/{projectId}/skills/{skillId}/evals/runs:
+    get:
+      tags:
+        - Skills
+      summary: List stored eval runs for a skill
+      description: Normal eval runs for the skill, newest first. Candidate runs are not listed. Only the last N runs per skill are kept (`skillEvalHistoryLimit`, default 50).
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Project skill slug (folder id).
+          required: true
+          description: Project skill slug (folder id).
+          name: skillId
+          in: path
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            example: 20
+          required: false
+          name: limit
+          in: query
+        - schema:
+            type: integer
+            nullable: true
+            minimum: 0
+            example: 0
+          required: false
+          name: offset
+          in: query
+      responses:
+        "200":
+          description: A page of runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SkillEvalHistoryItem"
+                  total:
+                    type: integer
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                required:
+                  - runs
+                  - total
+                  - limit
+                  - offset
+        "400":
+          description: Invalid skill id or query.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillEvalsError"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillEvalsError"
+  /api/projects/{projectId}/skills/{skillId}/evals/runs/{runId}:
+    get:
+      tags:
+        - Skills
+      summary: Read one stored eval run
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Project skill slug (folder id).
+          required: true
+          description: Project skill slug (folder id).
+          name: skillId
+          in: path
+        - schema:
+            type: string
+            description: Eval run id.
+          required: true
+          description: Eval run id.
+          name: runId
+          in: path
+      responses:
+        "200":
+          description: The run and the id of the previous normal run for the same skill.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run:
+                    $ref: "#/components/schemas/SkillEvalHistoryRun"
+                  previousRunId:
+                    type: string
+                    nullable: true
+                required:
+                  - run
+                  - previousRunId
+        "400":
+          description: Invalid skill id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillEvalsError"
+        "404":
+          description: Project or run not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillEvalsError"
+  /api/projects/{projectId}/skills/{skillId}/evals/runs/{runId}/compare:
+    get:
+      tags:
+        - Skills
+      summary: Compare an eval run with the previous run
+      description: Compares the run with the previous normal run for the same skill. `previous` and `comparison` are null for the first run.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Project skill slug (folder id).
+          required: true
+          description: Project skill slug (folder id).
+          name: skillId
+          in: path
+        - schema:
+            type: string
+            description: Eval run id.
+          required: true
+          description: Eval run id.
+          name: runId
+          in: path
+      responses:
+        "200":
+          description: The two runs and their comparison.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run:
+                    $ref: "#/components/schemas/SkillEvalHistoryRun"
+                  previous:
+                    allOf:
+                      - $ref: "#/components/schemas/SkillEvalHistoryRun"
+                      - nullable: true
+                  comparison:
+                    allOf:
+                      - $ref: "#/components/schemas/SkillEvalRunComparison"
+                      - nullable: true
+                required:
+                  - run
+                  - previous
+                  - comparison
+        "400":
+          description: Invalid skill id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillEvalsError"
+        "404":
+          description: Project or run not found.
           content:
             application/json:
               schema:

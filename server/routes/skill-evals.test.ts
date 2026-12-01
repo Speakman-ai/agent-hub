@@ -15,6 +15,7 @@ import { tmpdir } from 'os';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'fs';
 import path from 'path';
 import type { Role } from '../roles.js';
+import Database from 'better-sqlite3';
 
 vi.mock('../one-shot-spawn.js', () => ({ runOneShotPrompt: vi.fn() }));
 vi.mock('../engine-resolver.js', async (importOriginal) => {
@@ -26,6 +27,7 @@ const { runOneShotPrompt } = await import('../one-shot-spawn.js');
 const { resolveOneShotEngine, NoEnginesAvailableError } = await import('../engine-resolver.js');
 const { default: createSkillEvalRoutes } = await import('./skill-evals.js');
 const { resolveProjectSkillsDir } = await import('../project-model.js');
+const { ensureSkillEvalRunsSchema } = await import('../skill-eval-history.js');
 
 const spawnMock = runOneShotPrompt as unknown as ReturnType<typeof vi.fn>;
 const resolveMock = resolveOneShotEngine as unknown as ReturnType<typeof vi.fn>;
@@ -49,6 +51,8 @@ function makeWorkspace(): string {
 // `authRole` stands in for what authMiddleware sets in production (this
 // standalone app has no auth middleware). The mutating routes are gated by
 // requireRole('Admin'); pass a lower role to exercise the 403 path.
+let historyDb: Database.Database;
+
 function buildApp(ahw: string, authRole: Role = 'Admin') {
   const app = express();
   app.use(express.json());
@@ -63,7 +67,11 @@ function buildApp(ahw: string, authRole: Role = 'Admin') {
     broadcast: vi.fn(),
     findProject: (id: string) => (id === PROJECT_ID ? project : null),
   };
-  app.use(createSkillEvalRoutes(deps as unknown as Parameters<typeof createSkillEvalRoutes>[0]));
+  app.use(
+    createSkillEvalRoutes(deps as unknown as Parameters<typeof createSkillEvalRoutes>[0], {
+      getDb: () => historyDb,
+    }),
+  );
   return app;
 }
 
@@ -78,6 +86,8 @@ describe('skill eval routes', () => {
     spawnMock.mockReset();
     resolveMock.mockReset();
     resolveMock.mockResolvedValue({ engine: 'claude-code', model: 'sonnet' });
+    historyDb = new Database(':memory:');
+    ensureSkillEvalRunsSchema(historyDb);
     ahw = makeWorkspace();
     skillsDir = resolveProjectSkillsDir({ id: PROJECT_ID, ahw });
     app = buildApp(ahw);
@@ -326,6 +336,79 @@ describe('skill eval routes', () => {
         .post(`/api/projects/${PROJECT_ID}/skills/nope/evals/run`)
         .send({ evals });
       expect(res.status).toBe(404);
+    });
+  });
+
+  describe('eval history', () => {
+    const evals = [
+      {
+        id: 'happy',
+        prompt: 'how to test?',
+        assertions: [{ type: 'contains', value: 'npx vitest' }],
+      },
+    ];
+
+    it('records every run and compares it with the previous run', async () => {
+      spawnMock.mockImplementation((input: { systemPrompt?: string }) =>
+        Promise.resolve(input.systemPrompt ? 'run npm test' : 'run npm test'),
+      );
+      const first = await supertest(app).post(`${base}/run`).send({ evals });
+      expect(first.status).toBe(200);
+      expect(first.body.runId).toEqual(expect.any(String));
+
+      // Edit the skill so the second run sees a different skill text.
+      const skillMd = path.join(skillsDir, SKILL_ID, 'SKILL.md');
+      writeFileSync(skillMd, readFileSync(skillMd, 'utf-8') + '\nAlways say npx vitest.\n');
+      spawnMock.mockImplementation((input: { systemPrompt?: string }) =>
+        Promise.resolve(input.systemPrompt ? 'run npx vitest' : 'run npm test'),
+      );
+      const second = await supertest(app).post(`${base}/run`).send({ evals });
+      expect(second.status).toBe(200);
+
+      const list = await supertest(app).get(`${base}/runs?limit=10`);
+      expect(list.status).toBe(200);
+      expect(list.body.total).toBe(2);
+      expect(list.body.runs.map((r: { id: string }) => r.id)).toEqual([
+        second.body.runId,
+        first.body.runId,
+      ]);
+      expect(list.body.runs[0].triggeredBy).toBe('test-user');
+      expect(list.body.runs[0].skillHash).not.toBe(list.body.runs[1].skillHash);
+
+      const cmp = await supertest(app).get(`${base}/runs/${second.body.runId}/compare`);
+      expect(cmp.status).toBe(200);
+      expect(cmp.body.previous.id).toBe(first.body.runId);
+      expect(cmp.body.comparison.skillChanged).toBe(true);
+      expect(cmp.body.comparison.evalsChanged).toBe(false);
+      expect(cmp.body.comparison.cases).toEqual([
+        expect.objectContaining({ evalId: 'happy', change: 'newly_passing' }),
+      ]);
+
+      const firstCmp = await supertest(app).get(`${base}/runs/${first.body.runId}/compare`);
+      expect(firstCmp.body.previous).toBeNull();
+      expect(firstCmp.body.comparison).toBeNull();
+
+      const one = await supertest(app).get(`${base}/runs/${second.body.runId}`);
+      expect(one.body.previousRunId).toBe(first.body.runId);
+      expect(one.body.run.cases[0].withSkill.assertions[0].passed).toBe(true);
+    });
+
+    it('still returns the run when the history store fails', async () => {
+      spawnMock.mockResolvedValue('npx vitest');
+      historyDb.close();
+      const res = await supertest(app).post(`${base}/run`).send({ evals });
+      expect(res.status).toBe(200);
+      expect(res.body.runId).toBeNull();
+      expect(res.body.withSkillPassed).toBe(1);
+    });
+
+    it('404s for an unknown run and project, 400s for a bad query', async () => {
+      expect((await supertest(app).get(`${base}/runs/nope`)).status).toBe(404);
+      expect((await supertest(app).get(`${base}/runs/nope/compare`)).status).toBe(404);
+      expect(
+        (await supertest(app).get(`/api/projects/other/skills/${SKILL_ID}/evals/runs`)).status,
+      ).toBe(404);
+      expect((await supertest(app).get(`${base}/runs?limit=0`)).status).toBe(400);
     });
   });
 });
