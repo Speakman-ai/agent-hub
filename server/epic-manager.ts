@@ -887,9 +887,41 @@ export class EpicManager implements EpicManagerPort {
    * the worker as soon as the turn ends; any other chat waits out Auto start.
    * The Done wake from that same turn arrives first either way. Those cards
    * stay off the ready list until that wait (plus one wake debounce) has
-   * passed, so a missed start can be offered again.
+   * passed, so a missed start can be offered again. A card Auto start is
+   * still retrying (waiting for a worker slot) stays off too; once it gives
+   * up, the card is offered again.
    */
   private cardsAwaitingAutoStart(session: SessionRow): Set<string> {
+    const pending = this.cardsRecentlyForwarded(session);
+    for (const cardId of this.cardsWithPendingAutoStart(session.id)) pending.add(cardId);
+    return pending;
+  }
+
+  /** Cards named by the chat's scheduled or retrying Auto start countdowns. */
+  private cardsWithPendingAutoStart(sessionId: string): string[] {
+    let rows: Array<{ card_json: string }>;
+    try {
+      rows = this.deps.db
+        .prepare('SELECT card_json FROM orchestrate_auto_start_pending WHERE session_id = ?')
+        .all(sessionId) as Array<{ card_json: string }>;
+    } catch {
+      // The table belongs to the Auto start store; without it nothing is pending.
+      return [];
+    }
+    const cardIds: string[] = [];
+    for (const row of rows) {
+      try {
+        const cardId = (JSON.parse(row.card_json) as { forward?: { cardId?: unknown } }).forward
+          ?.cardId;
+        if (typeof cardId === 'string' && cardId) cardIds.push(cardId);
+      } catch {
+        // An unreadable saved countdown names no card.
+      }
+    }
+    return cardIds;
+  }
+
+  private cardsRecentlyForwarded(session: SessionRow): Set<string> {
     const waitMs = sessionHostsSpawnedWorkers(session) ? 0 : ORCHESTRATE_AUTO_START_MS;
     const slackSec = Math.ceil((waitMs + this.debounceMs) / 1000) + 15;
     const rows = this.deps.db

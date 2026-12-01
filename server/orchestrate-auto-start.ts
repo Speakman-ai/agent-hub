@@ -55,6 +55,31 @@ export function autoStartDelayMs(
 }
 /** Wait before retrying a card whose dispatch claim someone else holds. */
 export const CLAIM_RETRY_MS = 60_000;
+/**
+ * How long a card refused for lack of room keeps retrying. The epic manager
+ * re-offers an unstarted card after its offer lapses (30 minutes), so the
+ * two hand over rather than overlap.
+ */
+export const BUSY_RETRY_WINDOW_MS = 30 * 60_000;
+
+/**
+ * One more scan this long after a turn ends, for a forward event that is
+ * saved after the turn-end scan ran (a late flush). Idempotent: cards already
+ * counting down or started are skipped.
+ */
+export const TURN_END_RESCAN_MS = 5_000;
+
+/**
+ * Refusals that clear on their own: a claim someone else holds, or an epic
+ * card waiting for a worker slot (the scope's cap, or the agent's own slots
+ * while an earlier worker finishes its last turn). Anything else ends the
+ * countdown.
+ */
+const RETRYABLE_REFUSAL_CODES = new Set([
+  'dispatch_in_progress',
+  'epic_card_cap',
+  'epic_card_agent_busy',
+]);
 
 export interface AutoStartRefusal {
   error: string;
@@ -85,6 +110,9 @@ export function automaticStartRefusal(
   }
   return null;
 }
+
+/** An unstripped forward block left in a saved reply (fenced or tag form). */
+const FORWARD_BLOCK_RE = /```agenthub:forward|<agenthub:forward>/;
 
 /** How far back a chat's forward cards are considered for Auto start. */
 const RECENT_MESSAGE_WINDOW = 25;
@@ -202,6 +230,9 @@ function restoreCard(raw: unknown): ForwardCard | null {
 export class OrchestrateAutoStarter {
   // The authoritative countdowns: clients count down to these deadlines.
   private readonly timers = new Map<string, { handle: unknown; deadline: number }>();
+  // When each card was first refused for lack of room, to bound its retries.
+  private readonly refusedSince = new Map<string, number>();
+  private readonly rescans = new Map<string, unknown>();
   private readonly now: () => number;
   private readonly messageOrder: (messageId: string) => number | null;
   private readonly delayMs: number;
@@ -265,10 +296,15 @@ export class OrchestrateAutoStarter {
       const boundary = this.deps.store.activationBoundary(sessionId);
       if (boundary === null) return;
       const delayMs = autoStartDelayMs(session, this.delayMs, this.managesEpic(sessionId));
-      for (const message of this.recentAssistantMessages(sessionId)) {
+      const messages = this.recentAssistantMessages(sessionId);
+      for (const message of messages) {
         const order = this.messageOrder(String(message.id));
         if (order === null || order <= boundary) continue;
-        for (const card of forwardCardsForMessage(this.deps.stmts, sessionId, message)) {
+        const cards = forwardCardsForMessage(this.deps.stmts, sessionId, message);
+        if (cards.length === 0 && message === messages[messages.length - 1]) {
+          this.warnIfForwardUnreadable(sessionId, message);
+        }
+        for (const card of cards) {
           if (this.timers.has(card.dispatchKey)) continue;
           if (this.isSettled(session, card.dispatchKey)) continue;
           this.arm(session, card, this.now() + delayMs);
@@ -280,6 +316,34 @@ export class OrchestrateAutoStarter {
         err instanceof Error ? err.message : err,
       );
     }
+  }
+
+  /**
+   * A turn ended: scan now, and once more shortly after so a forward event
+   * saved after this scan still starts without waiting for the next turn.
+   */
+  noteTurnEndedWithRescan(sessionId: string): void {
+    this.noteTurnEnded(sessionId);
+    const previous = this.rescans.get(sessionId);
+    if (previous !== undefined) this.clearTimer(previous);
+    const handle = this.setTimer(() => {
+      this.rescans.delete(sessionId);
+      this.noteTurnEnded(sessionId);
+    }, TURN_END_RESCAN_MS);
+    this.rescans.set(sessionId, handle);
+  }
+
+  /**
+   * The turn's last message posted a forward card, yet none can start: every
+   * payload was clamped or malformed. Nothing will start it but a press.
+   */
+  private warnIfForwardUnreadable(sessionId: string, message: MessageRow): void {
+    const events = this.deps.stmts.getMessageSessionForwardEvents.all(message.id) as unknown[];
+    const content = message.content ?? '';
+    if (events.length === 0 && !FORWARD_BLOCK_RE.test(content)) return;
+    console.warn(
+      `[orchestrate-auto-start] turn ended in ${sessionId} with a forward block in message ${message.id} but no card Auto start can start (${events.length} forward event(s))`,
+    );
   }
 
   /**
@@ -360,12 +424,15 @@ export class OrchestrateAutoStarter {
   stopAll(): void {
     for (const timer of this.timers.values()) this.clearTimer(timer.handle);
     this.timers.clear();
+    for (const handle of this.rescans.values()) this.clearTimer(handle);
+    this.rescans.clear();
   }
 
   private clear(dispatchKey: string): void {
     const timer = this.timers.get(dispatchKey);
     if (timer !== undefined) this.clearTimer(timer.handle);
     this.timers.delete(dispatchKey);
+    this.refusedSince.delete(dispatchKey);
     this.deps.store.deletePending(dispatchKey);
   }
 
@@ -405,6 +472,8 @@ export class OrchestrateAutoStarter {
 
   private fire(sessionId: string, card: ForwardCard): void {
     this.timers.delete(card.dispatchKey);
+    const refusedSince = this.refusedSince.get(card.dispatchKey);
+    this.refusedSince.delete(card.dispatchKey);
     // Gone from the saved countdowns means it was ended elsewhere (the chat
     // left Orchestrate): the timer is stale even if the chat is back.
     const stillPending = this.deps.store.hasPending(card.dispatchKey);
@@ -444,16 +513,24 @@ export class OrchestrateAutoStarter {
           idempotencyKey: card.dispatchKey,
         },
       });
-      if (outcome.status === 409 && outcome.body.code === 'dispatch_in_progress') {
-        // Someone holds the claim: another client finishing the start, or a
-        // claim a crash left behind (cleared after a few minutes). Check
+      const code = typeof outcome.body.code === 'string' ? outcome.body.code : '';
+      if (outcome.status === 409 && RETRYABLE_REFUSAL_CODES.has(code)) {
+        // Someone holds the claim (a client finishing the start, or a claim a
+        // crash left behind), or the card waits for a worker slot. Check
         // again later; a finished start then reads as already started.
-        this.arm(session, card, this.now() + CLAIM_RETRY_MS);
-        return;
+        const since = refusedSince ?? this.now();
+        if (this.now() - since < BUSY_RETRY_WINDOW_MS) {
+          this.refusedSince.set(card.dispatchKey, since);
+          console.info(
+            `[orchestrate-auto-start] card ${card.dispatchKey} waits (${code}): ${String(outcome.body.error ?? '')}; retrying in ${CLAIM_RETRY_MS / 1000}s`,
+          );
+          this.arm(session, card, this.now() + CLAIM_RETRY_MS);
+          return;
+        }
       }
       if (outcome.status !== 200 && outcome.status !== 201) {
         console.warn(
-          `[orchestrate-auto-start] card ${card.dispatchKey} did not start (${outcome.status}): ${String(outcome.body.error ?? '')}`,
+          `[orchestrate-auto-start] card ${card.dispatchKey} did not start (${outcome.status}${code ? ` ${code}` : ''}): ${String(outcome.body.error ?? '')}`,
         );
         this.publishEnded(sessionId, ownerUserId, card.dispatchKey);
       }
@@ -476,13 +553,17 @@ export function setOrchestrateAutoStarter(starter: OrchestrateAutoStarter | null
 }
 
 /**
- * Broadcast tap. The chat `done` path emits `awaiting_input`, so every turn
- * end passes here. Deferred so the turn's rows have settled.
+ * Broadcast tap. The chat `done` path emits `awaiting_input` and a stopped or
+ * interrupted run emits `interrupted` once its partial reply is saved, so
+ * every turn end passes here. Deferred so the turn's rows have settled.
  */
+const TURN_END_BROADCASTS = new Set(['awaiting_input', 'interrupted']);
+
 export function noteBroadcastForOrchestrateAutoStart(data: Record<string, unknown>): void {
-  if (!activeStarter || data?.type !== 'awaiting_input') return;
+  if (!activeStarter || typeof data?.type !== 'string' || !TURN_END_BROADCASTS.has(data.type))
+    return;
   const sessionId = data.sessionId;
   if (typeof sessionId !== 'string' || !sessionId) return;
   const starter = activeStarter;
-  queueMicrotask(() => starter.noteTurnEnded(sessionId));
+  queueMicrotask(() => starter.noteTurnEndedWithRescan(sessionId));
 }

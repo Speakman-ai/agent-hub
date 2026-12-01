@@ -8,7 +8,10 @@ import Database from 'better-sqlite3';
 import type { Project, SessionRow } from './types.js';
 import { OrchestrateLaunchStore } from './orchestrate-launch-store.js';
 import {
+  BUSY_RETRY_WINDOW_MS,
+  CLAIM_RETRY_MS,
   OrchestrateAutoStarter,
+  TURN_END_RESCAN_MS,
   autoStartDelayMs,
   automaticStartRefusal,
   forwardCardsForMessage,
@@ -289,6 +292,125 @@ describe('OrchestrateAutoStarter', () => {
     expect(dispatchKeys.get('session-forward:orch:7:a:0')).toEqual({ session_id: 'child' });
   });
 
+  it('retries an epic card refused for lack of a worker slot instead of dropping it', () => {
+    // Seen live: the manager forwarded a card while the agent's previous
+    // worker was still finishing its post-merge turn. The start was refused
+    // (agent_busy), the countdown ended, and nothing started the card until a
+    // later turn happened to end.
+    managedEpicBy = 'orch';
+    forwardRows = [{ payload: forwardPayload('a', { cardId: 'card-1' }) }];
+    saveLaunch(store, 'orch', { autoStart: true, mode: 'merge' });
+    const realDispatch = dispatch.getMockImplementation()!;
+    dispatch.mockImplementationOnce(() => ({
+      status: 409,
+      body: { error: 'No agent has room right now', code: 'epic_card_agent_busy' },
+    }));
+    starter.noteTurnEnded('orch');
+    fireAll();
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(starter.pendingKeys()).toEqual(['session-forward:orch:7:a:0']);
+    expect(store.hasPending('session-forward:orch:7:a:0')).toBe(true);
+    expect(timers.map((t) => t.ms)).toEqual([60_000]);
+    expect(broadcast.mock.calls.map((c) => c[0].type)).not.toContain(
+      'orchestrate_auto_start_ended',
+    );
+
+    // The slot frees up; the retry starts the card, exactly once.
+    dispatch.mockImplementation(realDispatch);
+    clock += 60_000;
+    fireAll();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatchKeys.get('session-forward:orch:7:a:0')).toEqual({ session_id: 'child' });
+    starter.noteTurnEnded('orch');
+    fireAll();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a card refused at the concurrency cap, then gives up so the manager re-offers it', () => {
+    managedEpicBy = 'orch';
+    forwardRows = [{ payload: forwardPayload('a', { cardId: 'card-1' }) }];
+    saveLaunch(store, 'orch', { autoStart: true });
+    dispatch.mockImplementation(() => ({
+      status: 409,
+      body: { error: 'Epic is at its concurrency cap (2)', code: 'epic_card_cap' },
+    }));
+    starter.noteTurnEnded('orch');
+    fireAll();
+    const start = clock;
+    while (clock - start < BUSY_RETRY_WINDOW_MS) {
+      expect(starter.pendingKeys()).toEqual(['session-forward:orch:7:a:0']);
+      clock += CLAIM_RETRY_MS;
+      fireAll();
+    }
+    // Gave up: no countdown left, clients told, and the saved countdown gone
+    // (the epic manager's ready list offers cards with no pending start).
+    expect(starter.pendingKeys()).toEqual([]);
+    expect(store.hasPending('session-forward:orch:7:a:0')).toBe(false);
+    expect(broadcast.mock.calls.map((c) => c[0].type)).toContain('orchestrate_auto_start_ended');
+    // The settled refusal leaves the card startable: a later turn end tries again.
+    starter.noteTurnEnded('orch');
+    expect(starter.pendingKeys()).toEqual(['session-forward:orch:7:a:0']);
+  });
+
+  it('does not retry a refusal that will not clear on its own', () => {
+    managedEpicBy = 'orch';
+    saveLaunch(store, 'orch', { autoStart: true });
+    dispatch.mockImplementation(() => ({
+      status: 409,
+      body: { error: 'Card is not on this epic', code: 'epic_forward_invalid' },
+    }));
+    starter.noteTurnEnded('orch');
+    fireAll();
+    expect(starter.pendingKeys()).toEqual([]);
+    expect(timers).toHaveLength(0);
+  });
+
+  it('starts a card a manual press races with a retry exactly once', () => {
+    managedEpicBy = 'orch';
+    forwardRows = [{ payload: forwardPayload('a', { cardId: 'card-1' }) }];
+    saveLaunch(store, 'orch', { autoStart: true });
+    dispatch.mockImplementationOnce(() => ({
+      status: 409,
+      body: { error: 'No agent has room right now', code: 'epic_card_agent_busy' },
+    }));
+    starter.noteTurnEnded('orch');
+    fireAll();
+    // The person presses Session forward while the retry waits.
+    dispatchKeys.set('session-forward:orch:7:a:0', { session_id: 'pressed' });
+    fireAll();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatchKeys.get('session-forward:orch:7:a:0')).toEqual({ session_id: 'pressed' });
+  });
+
+  it('logs when a turn ends with a forward block no card can start from', () => {
+    saveLaunch(store, 'orch', { autoStart: true });
+    // A clamped payload: the event is saved, but its prompt cannot be read.
+    forwardRows = [{ payload: '{"type":"session_forward","forwardId":"a","prompt":"trunc' }];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      starter.noteTurnEnded('orch');
+      expect(timers).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('turn ended in orch with a forward block in message 7'),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('stays quiet when the turn posted no forward card', () => {
+    saveLaunch(store, 'orch', { autoStart: true });
+    forwardRows = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      starter.noteTurnEnded('orch');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('does nothing with Auto start off or outside Orchestrate', () => {
     starter.noteTurnEnded('orch');
     expect(timers).toHaveLength(0);
@@ -357,6 +479,59 @@ describe('OrchestrateAutoStarter', () => {
     try {
       noteBroadcastForOrchestrateAutoStart({ type: 'done', sessionId: 'orch' });
       noteBroadcastForOrchestrateAutoStart({ type: 'awaiting_input', sessionId: 'orch' });
+      await Promise.resolve();
+      expect(starter.pendingKeys()).toHaveLength(2);
+    } finally {
+      setOrchestrateAutoStarter(null);
+    }
+  });
+
+  it('starts a card whose forward event is saved after the turn-end scan', async () => {
+    managedEpicBy = 'orch';
+    saveLaunch(store, 'orch', { autoStart: true });
+    forwardRows = [];
+    setOrchestrateAutoStarter(starter);
+    try {
+      noteBroadcastForOrchestrateAutoStart({ type: 'awaiting_input', sessionId: 'orch' });
+      await Promise.resolve();
+      // The scan found nothing: the event was not saved yet.
+      expect(starter.pendingKeys()).toEqual([]);
+      const rescan = timers.splice(0);
+      expect(rescan.map((t) => t.ms)).toEqual([TURN_END_RESCAN_MS]);
+
+      // The forward event lands; the one rescan picks it up and starts it.
+      forwardRows = [{ payload: forwardPayload('a', { cardId: 'card-1' }) }];
+      rescan[0].fn();
+      fireAll();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.mock.calls[0][0].body.idempotencyKey).toBe('session-forward:orch:7:a:0');
+
+      // Another turn end and its rescan do not start it a second time.
+      noteBroadcastForOrchestrateAutoStart({ type: 'awaiting_input', sessionId: 'orch' });
+      await Promise.resolve();
+      fireAll();
+      fireAll();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      setOrchestrateAutoStarter(null);
+    }
+  });
+
+  it('keeps one pending rescan per chat across repeated turn ends', () => {
+    saveLaunch(store, 'orch', { autoStart: true });
+    forwardRows = [];
+    starter.noteTurnEndedWithRescan('orch');
+    starter.noteTurnEndedWithRescan('orch');
+    expect(timers.filter((t) => !t.cleared)).toHaveLength(1);
+  });
+
+  it('feeds a stopped or interrupted turn from the broadcast tap', async () => {
+    // A stopped run saves its partial reply and emits `interrupted`, never
+    // `awaiting_input`; its cards used to wait for some later turn to end.
+    saveLaunch(store, 'orch', { autoStart: true });
+    setOrchestrateAutoStarter(starter);
+    try {
+      noteBroadcastForOrchestrateAutoStart({ type: 'interrupted', sessionId: 'orch' });
       await Promise.resolve();
       expect(starter.pendingKeys()).toHaveLength(2);
     } finally {

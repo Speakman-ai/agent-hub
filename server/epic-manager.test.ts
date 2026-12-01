@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, getStmts } from './db.js';
 import { getOrCreateBoard } from './routes/board.js';
+import { OrchestrateLaunchStore } from './orchestrate-launch-store.js';
 import {
   EPIC_MANAGER_MAX_UNUSED_OFFERS,
   EPIC_MANAGER_MAX_WORKER_ATTEMPTS,
@@ -478,6 +479,41 @@ describe('EpicManager ready offers', () => {
     });
     await h.runTimers();
 
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain('### Ready to start');
+    expect(content).toContain(next.id);
+  });
+
+  it('keeps a card off the ready list while Auto start retries it, and offers it after', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const next = h.card('Next check');
+    // Old enough that the recent-forward window alone would offer it again.
+    const messageId = plantUnstartedForward(manager.id, next.id, 120);
+    const key = `session-forward:${manager.id}:${messageId}:fwd-1:0`;
+    const store = new OrchestrateLaunchStore(getDb());
+    store.savePending(
+      key,
+      manager.id,
+      { dispatchKey: key, messageId, forward: { cardId: next.id } },
+      0,
+    );
+    const offer = () =>
+      h.manager.offerReady({
+        projectId: h.projectId,
+        epic: h.epic(),
+        phase: null,
+        ready: [{ card: next, agentId: 'dev-1', phaseId: null }],
+        ownerUserId: OWNER,
+      });
+    offer();
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+
+    // Auto start gave up: the card is offered again.
+    store.deletePending(key);
+    offer();
+    await h.runTimers();
     const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
     expect(content).toContain('### Ready to start');
     expect(content).toContain(next.id);
