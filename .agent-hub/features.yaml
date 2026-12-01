@@ -450,6 +450,26 @@ features:
       - server/routes/tool-approval.ts
       - client/src/components/ProjectAskBeforeCommandsToggle.tsx
 
+  - id: session-changes-pane
+    name: Session Changes pane
+    aliases: [changes, changes pane, diff pane, uncommitted changes, working tree changes, git status]
+    description: Toolbar "Changes" button opens a file list with per-file diffs. A worktree session diffs against the merge-base with its base branch. A session that edits a local folder in place lists the folder's uncommitted changes (staged, unstaged, untracked, deleted) vs HEAD; a folder that is not a git repository shows a clear empty state. The pane refetches after each assistant turn and on Refresh. Read-only.
+    route: /#/chat
+    steps:
+      - Run the server in local mode and open a folder that is a git repository as a work-in-place project
+      - Ask the agent to edit a file, then click "Changes" in the session toolbar
+      - Click a file in the list
+    proof:
+      - The pane header reads "Uncommitted changes" with "<branch> vs HEAD" under it
+      - The edited file is listed and its diff renders; files committed earlier are not listed
+      - After the next assistant turn the list updates without clicking Refresh
+      - For a folder without git the pane reads "This folder is not a git repository"
+    paths:
+      - client/src/components/SessionChangesPane.tsx
+      - client/src/utils/diffFileCount.ts
+      - server/session-changes.ts
+      - server/routes/sessions.ts
+
   - id: project-settings
     name: Project settings
     aliases: [project configuration, project config]

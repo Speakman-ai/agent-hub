@@ -4,6 +4,7 @@ import {
   createDiffFileCountRefresher,
   fileCountFromChangesSummary,
   isWorktreeSession,
+  isChangesCountableSession,
   setSessionFileCount,
 } from './diffFileCount';
 
@@ -293,5 +294,33 @@ describe('applyDiffCountWsEffect', () => {
     expect(h.run({})).toBe(false);
     expect(h.run({ type: 'done' })).toBe(false);
     expect(h.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('Changes recount for a folder edited in place', () => {
+  const inPlace = { id: 'p1', use_worktree: 0 };
+
+  it('counts a session that works in place, never one that does not', () => {
+    expect(isChangesCountableSession(inPlace, true)).toBe(true);
+    expect(isChangesCountableSession(inPlace, false)).toBe(false);
+    expect(isChangesCountableSession({ id: 'w', use_worktree: 1 }, false)).toBe(true);
+    expect(isChangesCountableSession(null, true)).toBe(false);
+  });
+
+  it('re-tallies on done when the caller marks the session countable', () => {
+    const refresh = vi.fn();
+    const bumpReloadToken = vi.fn();
+    const fired = applyDiffCountWsEffect(
+      { type: 'done', sessionId: 'p1' },
+      {
+        sessions: [inPlace],
+        refresh,
+        bumpReloadToken,
+        isCountable: (s: any) => isChangesCountableSession(s, true),
+      },
+    );
+    expect(fired).toBe(true);
+    expect(refresh).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(bumpReloadToken).toHaveBeenCalledExactlyOnceWith('p1');
   });
 });

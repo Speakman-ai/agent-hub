@@ -102,7 +102,18 @@ export interface SessionChangeFile {
   untracked: boolean;
 }
 
+/**
+ * What the change set is measured against. `branch`: a session worktree vs the
+ * merge-base with its PR base branch (committed and uncommitted work).
+ * `working-tree`: a folder edited in place vs its own HEAD, so only uncommitted
+ * changes show and the user's existing commits never do.
+ */
+export type ChangesDiffBase = 'branch' | 'working-tree';
+
 export interface SessionChangesSummary {
+  diffBase: ChangesDiffBase;
+  /** True when the folder is not inside a git repository (working-tree only). */
+  notGitRepo: boolean;
   baseBranch: string | null;
   /** Merge-base SHA the diff is anchored to (null if unresolved). */
   baseSha: string | null;
@@ -163,6 +174,41 @@ export interface ComputeChangesOptions {
   baseBranch?: string | null;
   exec?: GitExec;
   resolveBaseBranch?: (io: SessionWorktreeIo) => Promise<string | null>;
+  /** Defaults to `branch`. `working-tree` ignores `baseBranch` and anchors at
+   * HEAD (or the empty tree on a repo with no commits yet), limited to the
+   * folder the io is rooted at. */
+  diffBase?: ChangesDiffBase;
+}
+
+interface ResolvedAnchor {
+  baseBranch: string | null;
+  baseSha: string;
+  /** Extra `git diff` flags: `--relative` keeps paths and scope relative to
+   * the folder when it is a subdirectory of a larger repo. */
+  diffFlags: string[];
+}
+
+async function resolveAnchor(exec: GitExec, opts: ComputeChangesOptions): Promise<ResolvedAnchor> {
+  if (opts.diffBase === 'working-tree') {
+    return {
+      baseBranch: null,
+      baseSha: (await revParse(exec, 'HEAD')) ?? EMPTY_TREE_SHA,
+      diffFlags: ['--relative'],
+    };
+  }
+  const resolveBase = opts.resolveBaseBranch ?? resolveDefaultBranchIn;
+  const baseBranch = opts.baseBranch ?? (await resolveBase(opts.io)) ?? null;
+  const baseSha = (await resolveBaseSha(exec, baseBranch)) ?? EMPTY_TREE_SHA;
+  return { baseBranch, baseSha, diffFlags: [] };
+}
+
+/**
+ * True when the io root sits inside a git work tree. A non-repo folder makes
+ * `rev-parse` exit 128; inside a `.git` dir it prints `false`.
+ */
+export async function isInsideGitWorkTree(io: SessionWorktreeIo, exec?: GitExec): Promise<boolean> {
+  const r = await (exec ?? gitExecForWorktree(io))(['rev-parse', '--is-inside-work-tree']);
+  return r.code === 0 && r.stdout.trim() === 'true';
 }
 
 /** Map a `git diff --name-status` letter to our status enum. */
@@ -384,13 +430,10 @@ export async function listSessionChangedPaths(
   opts: ComputeChangesOptions,
 ): Promise<Map<string, { untracked: boolean }>> {
   const exec = opts.exec ?? gitExecForWorktree(opts.io);
-  const resolveBase = opts.resolveBaseBranch ?? resolveDefaultBranchIn;
-
-  const baseBranch = opts.baseBranch ?? (await resolveBase(opts.io)) ?? null;
-  const baseSha = (await resolveBaseSha(exec, baseBranch)) ?? EMPTY_TREE_SHA;
+  const { baseSha, diffFlags } = await resolveAnchor(exec, opts);
 
   const [nameStatusRes, untrackedRes] = await Promise.all([
-    exec(['diff', '-M', '-z', '--name-status', baseSha]),
+    exec(['diff', '-M', ...diffFlags, '-z', '--name-status', baseSha]),
     exec(['ls-files', '--others', '--exclude-standard', '-z']),
   ]);
   assertGitOk('diff --name-status', nameStatusRes);
@@ -417,18 +460,16 @@ export async function computeSessionChanges(
   opts: ComputeChangesOptions,
 ): Promise<SessionChangesSummary> {
   const exec = opts.exec ?? gitExecForWorktree(opts.io);
-  const resolveBase = opts.resolveBaseBranch ?? resolveDefaultBranchIn;
-
-  const baseBranch = opts.baseBranch ?? (await resolveBase(opts.io)) ?? null;
-  const baseSha = (await resolveBaseSha(exec, baseBranch)) ?? EMPTY_TREE_SHA;
+  const { baseBranch, baseSha, diffFlags } = await resolveAnchor(exec, opts);
+  const workingTree = opts.diffBase === 'working-tree';
 
   const [branchRes, headRes, statusRes, nameStatusRes, numstatRes, untrackedRes] =
     await Promise.all([
       exec(['rev-parse', '--abbrev-ref', 'HEAD']),
       exec(['rev-parse', 'HEAD']),
-      exec(['status', '--porcelain']),
-      exec(['diff', '-M', '-z', '--name-status', baseSha]),
-      exec(['diff', '-M', '-z', '--numstat', baseSha]),
+      exec(workingTree ? ['status', '--porcelain', '--', '.'] : ['status', '--porcelain']),
+      exec(['diff', '-M', ...diffFlags, '-z', '--name-status', baseSha]),
+      exec(['diff', '-M', ...diffFlags, '-z', '--numstat', baseSha]),
       exec(['ls-files', '--others', '--exclude-standard', '-z']),
     ]);
 
@@ -504,6 +545,8 @@ export async function computeSessionChanges(
   const truncated = files.length > MAX_CHANGED_FILES;
 
   return {
+    diffBase: workingTree ? 'working-tree' : 'branch',
+    notGitRepo: false,
     baseBranch,
     baseSha: baseSha === EMPTY_TREE_SHA ? null : baseSha,
     headSha,
@@ -527,7 +570,6 @@ export interface ComputeFileDiffOptions extends ComputeChangesOptions {
  */
 export async function computeFileDiff(opts: ComputeFileDiffOptions): Promise<FileDiffResult> {
   const exec = opts.exec ?? gitExecForWorktree(opts.io);
-  const resolveBase = opts.resolveBaseBranch ?? resolveDefaultBranchIn;
 
   // Defense-in-depth: never hand an unvalidated path to git. Even though the
   // route also verifies membership in the changed-file set, this primitive
@@ -547,11 +589,10 @@ export async function computeFileDiff(opts: ComputeFileDiffOptions): Promise<Fil
     if (r.code !== 0 && r.code !== 1) throw new GitCommandError('diff --no-index', r);
     unifiedDiff = r.stdout;
   } else {
-    const baseBranch = opts.baseBranch ?? (await resolveBase(opts.io)) ?? null;
-    const baseSha = (await resolveBaseSha(exec, baseBranch)) ?? EMPTY_TREE_SHA;
+    const { baseSha, diffFlags } = await resolveAnchor(exec, opts);
     // Plain `git diff` (no --exit-code) returns 0 even with differences, so a
     // non-zero exit is always a real failure — don't return it as an empty diff.
-    const r = await exec(['diff', '-M', baseSha, '--', file]);
+    const r = await exec(['diff', '-M', ...diffFlags, baseSha, '--', file]);
     if (r.code !== 0) throw new GitCommandError('diff', r);
     unifiedDiff = r.stdout;
   }

@@ -266,4 +266,57 @@ describe('SessionChangesPane', () => {
       expect(after!).toBeGreaterThan(initialSummaryCalls);
     });
   });
+
+  function summaryFetch(body: Record<string, any>) {
+    (globalThis as any).fetch = vi.fn(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(body) }),
+    );
+  }
+
+  it('shows a not-a-git-repository empty state for a plain folder', async () => {
+    summaryFetch({
+      diffBase: 'working-tree',
+      notGitRepo: true,
+      baseBranch: null,
+      baseSha: null,
+      headSha: null,
+      branch: null,
+      dirty: false,
+      files: [],
+      truncated: false,
+    });
+    render(<SessionChangesPane sessionId="s1" />);
+    await waitFor(() =>
+      expect(screen.getByTestId('session-changes-pane-not-git')).toHaveTextContent(
+        'This folder is not a git repository',
+      ),
+    );
+    expect(screen.queryByTestId('session-changes-pane-empty')).toBeNull();
+  });
+
+  it('titles a working-tree summary as uncommitted changes vs HEAD', async () => {
+    summaryFetch({ ...SUMMARY, diffBase: 'working-tree', notGitRepo: false, branch: 'main' });
+    render(<SessionChangesPane sessionId="s1" />);
+    await waitFor(() => expect(screen.getByText('a.ts')).toBeInTheDocument());
+    expect(screen.getByTestId('session-changes-pane-title')).toHaveTextContent(
+      'Uncommitted changes',
+    );
+    expect(screen.getByText('main vs HEAD')).toBeInTheDocument();
+  });
+
+  it('says no uncommitted changes for a clean working-tree repo', async () => {
+    summaryFetch({ ...SUMMARY, diffBase: 'working-tree', notGitRepo: false, files: [] });
+    render(<SessionChangesPane sessionId="s1" />);
+    await waitFor(() =>
+      expect(screen.getByTestId('session-changes-pane-empty')).toHaveTextContent(
+        'No uncommitted changes',
+      ),
+    );
+  });
+
+  it('keeps the branch title for worktree summaries', async () => {
+    render(<SessionChangesPane sessionId="s1" />);
+    await waitFor(() => expect(screen.getByText('a.ts')).toBeInTheDocument());
+    expect(screen.getByTestId('session-changes-pane-title')).toHaveTextContent(/^Changes/);
+  });
 });

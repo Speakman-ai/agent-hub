@@ -284,6 +284,9 @@ export default function SessionChangesPane({
   }, []);
 
   const files = useMemo(() => summary?.files ?? [], [summary]);
+  // A folder edited in place is diffed against its own HEAD, not a base branch.
+  const workingTree = summary?.diffBase === 'working-tree';
+  const notGitRepo = workingTree && summary?.notGitRepo === true;
   const totals = useMemo(
     () =>
       files.reduce(
@@ -344,8 +347,11 @@ export default function SessionChangesPane({
       <div className="flex items-center gap-2 px-3 py-2 border-b border-gray-800 bg-gray-900/60">
         <GitBranch size={14} className="text-sky-300 shrink-0" />
         <div className="flex-1 min-w-0">
-          <div className="text-xs font-semibold text-gray-100 truncate">
-            Changes
+          <div
+            className="text-xs font-semibold text-gray-100 truncate"
+            data-testid="session-changes-pane-title"
+          >
+            {workingTree ? 'Uncommitted changes' : 'Changes'}
             {files.length > 0 && (
               <span className="ml-1 text-gray-400 font-normal">
                 · {files.length} file{files.length === 1 ? '' : 's'}
@@ -355,7 +361,7 @@ export default function SessionChangesPane({
           {summary?.branch && (
             <div className="text-[10px] font-mono text-gray-500 truncate" title={summary.branch}>
               {summary.branch}
-              {summary.baseBranch ? ` ← ${summary.baseBranch}` : ''}
+              {workingTree ? ' vs HEAD' : summary.baseBranch ? ` ← ${summary.baseBranch}` : ''}
             </div>
           )}
         </div>
@@ -416,16 +422,34 @@ export default function SessionChangesPane({
           className="shrink-0 max-h-[40%] overflow-y-auto"
         />
 
-        {!error && !loading && files.length === 0 && (
+        {!error && !loading && notGitRepo && (
+          <div
+            className="flex flex-col items-center justify-center flex-1 p-6 text-center text-gray-400"
+            data-testid="session-changes-pane-not-git"
+          >
+            <GitBranch size={26} className="text-gray-600 mb-2" />
+            <p className="text-sm font-medium text-gray-200 mb-1">
+              This folder is not a git repository
+            </p>
+            <p className="text-xs text-gray-500 max-w-xs">
+              Initialize git in this folder to see what the agent changes here.
+            </p>
+          </div>
+        )}
+
+        {!error && !loading && !notGitRepo && files.length === 0 && (
           <div
             className="flex flex-col items-center justify-center flex-1 p-6 text-center text-gray-400"
             data-testid="session-changes-pane-empty"
           >
             <GitBranch size={26} className="text-gray-600 mb-2" />
-            <p className="text-sm font-medium text-gray-200 mb-1">No changes yet</p>
+            <p className="text-sm font-medium text-gray-200 mb-1">
+              {workingTree ? 'No uncommitted changes' : 'No changes yet'}
+            </p>
             <p className="text-xs text-gray-500 max-w-xs">
-              Files the agent creates or edits in this session&rsquo;s worktree will show up here as
-              a diff against the base branch.
+              {workingTree
+                ? 'Files the agent creates or edits in this folder will show up here until they are committed.'
+                : 'Files the agent creates or edits in this session’s worktree will show up here as a diff against the base branch.'}
             </p>
           </div>
         )}

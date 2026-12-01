@@ -127,8 +127,10 @@ import { createCliTitleCompleter } from '../title-completer.js';
 import {
   computeSessionChanges,
   computeFileDiff,
+  isInsideGitWorkTree,
   listSessionChangedPaths,
   resolveWorktreeRelativePath,
+  type ChangesDiffBase,
 } from '../session-changes.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from '../session-env/worktree-io.js';
 import { closeBrowserSession } from '../browser.js';
@@ -141,6 +143,7 @@ import {
   defaultSessionUseWorktreeFlag,
   getProjectMode,
   sessionUsesWorktree,
+  sessionWorksInPlace,
 } from '../project-mode.js';
 import {
   resolveOwnerUserId,
@@ -1470,6 +1473,30 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     }
   }
 
+  /**
+   * Where a session's Changes pane reads from. A worktree session diffs its
+   * worktree against the PR base branch. A session that edits a local folder
+   * in place has no worktree, so it diffs the project folder against HEAD:
+   * only uncommitted work shows, never the user's own earlier commits.
+   */
+  type ChangesTarget =
+    | { kind: 'worktree'; io: SessionWorktreeIo; baseBranch: string | null }
+    | { kind: 'in-place'; io: SessionWorktreeIo }
+    | { kind: 'none' };
+
+  async function resolveChangesTarget(session: SessionRow): Promise<ChangesTarget> {
+    if (session.worktree_path) {
+      const io = await sessionWorktreeIo(session);
+      if (!io) return { kind: 'none' };
+      return { kind: 'worktree', io, baseBranch: await resolveSessionDiffBase(session) };
+    }
+    const project = findAgent(session.agent_id)?.project ?? null;
+    if (project?.cwd && sessionWorksInPlace(project, session)) {
+      return { kind: 'in-place', io: new HostWorktreeIo(project.cwd) };
+    }
+    return { kind: 'none' };
+  }
+
   router.get('/api/sessions/:sessionId/changes', async (req: Request, res: Response) => {
     const id = req.params.sessionId as string;
     if (!userOwnsSession(req as AuthenticatedRequest, id)) {
@@ -1477,22 +1504,30 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     }
     const session = stmts.getSession.get(id) as SessionRow | undefined;
     if (!session) return res.status(404).json({ error: 'Session not found' });
-    if (!session.worktree_path) {
-      return res.json({
-        baseBranch: null,
-        baseSha: null,
-        headSha: null,
-        branch: session.worktree_branch ?? null,
-        dirty: false,
-        files: [],
-        truncated: false,
-      });
-    }
+    const emptySummary = (diffBase: ChangesDiffBase, notGitRepo: boolean) => ({
+      diffBase,
+      notGitRepo,
+      baseBranch: null,
+      baseSha: null,
+      headSha: null,
+      branch: session.worktree_branch ?? null,
+      dirty: false,
+      files: [],
+      truncated: false,
+    });
     try {
-      const io = await sessionWorktreeIo(session);
-      if (!io) return res.status(404).json({ error: 'Session has no worktree' });
-      const baseBranch = await resolveSessionDiffBase(session);
-      const summary = await computeSessionChanges({ io, baseBranch });
+      const target = await resolveChangesTarget(session);
+      if (target.kind === 'none') return res.json(emptySummary('branch', false));
+      if (target.kind === 'in-place') {
+        if (!(await isInsideGitWorkTree(target.io))) {
+          return res.json(emptySummary('working-tree', true));
+        }
+        return res.json(await computeSessionChanges({ io: target.io, diffBase: 'working-tree' }));
+      }
+      const summary = await computeSessionChanges({
+        io: target.io,
+        baseBranch: target.baseBranch,
+      });
       res.json(summary);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1509,30 +1544,34 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     if (!file) return res.status(400).json({ error: 'file query parameter is required' });
     const session = stmts.getSession.get(id) as SessionRow | undefined;
     if (!session) return res.status(404).json({ error: 'Session not found' });
-    if (!session.worktree_path) {
-      return res.status(404).json({ error: 'Session has no worktree' });
-    }
-    // Reject absolute / out-of-worktree paths up front with a clear 400 — the
+    // Reject absolute / out-of-folder paths up front with a clear 400 — the
     // `git diff --no-index` path would otherwise be a server file-read oracle.
     const safeFile = resolveWorktreeRelativePath(file);
     if (!safeFile) return res.status(400).json({ error: 'invalid file path' });
     try {
-      const io = await sessionWorktreeIo(session);
-      if (!io) return res.status(404).json({ error: 'Session has no worktree' });
-      const baseBranch = await resolveSessionDiffBase(session);
+      const target = await resolveChangesTarget(session);
+      if (target.kind === 'none') {
+        return res.status(404).json({ error: 'Session has no worktree' });
+      }
+      if (target.kind === 'in-place' && !(await isInsideGitWorkTree(target.io))) {
+        return res.status(404).json({ error: 'Folder is not a git repository' });
+      }
+      const scope =
+        target.kind === 'worktree'
+          ? { io: target.io, baseBranch: target.baseBranch }
+          : { io: target.io, diffBase: 'working-tree' as const };
       // Authorization is membership-based: only diff a path git itself reports
       // as changed for this session. We gate against the UNTRUNCATED change set
       // (not the capped UI list) so a file past MAX_CHANGED_FILES is still
       // diffable. The `untracked` flag is derived server-side here — never
       // trusted from the client query string.
-      const membership = await listSessionChangedPaths({ io, baseBranch });
+      const membership = await listSessionChangedPaths(scope);
       const entry = membership.get(safeFile);
       if (!entry) {
         return res.status(404).json({ error: 'file is not part of this session’s changes' });
       }
       const result = await computeFileDiff({
-        io,
-        baseBranch,
+        ...scope,
         file: safeFile,
         untracked: entry.untracked,
       });
