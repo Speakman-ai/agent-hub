@@ -111,6 +111,8 @@ export interface SkillImprovementEvidence extends SkillImprovementEvidenceBase {
   fixRoundCount: number | null;
   /** Lesson ids that were injected into the triggering session. */
   injectedLessonIds: string[];
+  /** MEMORY.md entry ids that were injected into the triggering session. */
+  injectedMemoryIds?: string[];
   /** Trace text the proposal is based on, as quoted by the reflector (redacted). */
   traceExcerpt: string;
   /** False when the quoted excerpt was not found in what the reflector was shown. */

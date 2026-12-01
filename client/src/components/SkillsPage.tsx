@@ -33,6 +33,7 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import ReflectorEvidence from './ReflectorEvidence';
+import PendingMemoryChanges from './PendingMemoryChanges';
 import LessonEvalEvidence from './LessonEvalEvidence';
 import SkillEvalHistory from './SkillEvalHistory';
 
@@ -1660,6 +1661,11 @@ export default function SkillsPage({
                     ? () => onStartSkillBuilderMode(activeProjectId)
                     : undefined
                 }
+              />
+              <PendingMemoryChanges
+                projectId={activeProjectId}
+                reloadKey={reloadKey}
+                onOpenSession={onOpenSession}
               />
               <LearnedLessonsSection
                 projectId={activeProjectId}

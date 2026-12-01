@@ -13993,6 +13993,187 @@ components:
         - kind
         - label
         - createdAt
+    MemoryProposalError:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+        currentText:
+          type: string
+          description: "With code `stale`: the target entry text as it is now. Approve again with it as `confirmedTargetText` to apply against it."
+      required:
+        - error
+      description: Error envelope.
+    MemoryProposal:
+      type: object
+      properties:
+        id:
+          type: string
+        delta:
+          oneOf:
+            - type: object
+              properties:
+                op:
+                  type: string
+                  enum:
+                    - add
+                text:
+                  type: string
+                section:
+                  type: string
+              required:
+                - op
+                - text
+            - type: object
+              properties:
+                op:
+                  type: string
+                  enum:
+                    - update
+                id:
+                  type: string
+                text:
+                  type: string
+              required:
+                - op
+                - id
+                - text
+            - type: object
+              properties:
+                op:
+                  type: string
+                  enum:
+                    - retire
+                id:
+                  type: string
+                reason:
+                  type: string
+              required:
+                - op
+                - id
+                - reason
+          description: "The proposed change: add an entry, update one, or retire one."
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+        origin:
+          type: string
+          enum:
+            - reflector
+        createdAt:
+          type: string
+        sessionId:
+          type: string
+          nullable: true
+        baseText:
+          type: string
+          nullable: true
+          description: Target entry text when the change was proposed (update and retire).
+        shownIds:
+          type: array
+          items:
+            type: string
+          description: Memory entry ids the session was shown; the only valid targets.
+        evidence:
+          type: object
+          nullable: true
+          properties:
+            triggerKind:
+              type: string
+              enum:
+                - fix_no_progress
+                - repeated_review_finding
+                - qa_finding
+            triggerRef:
+              type: string
+              nullable: true
+            summary:
+              type: string
+            fixRoundCount:
+              type: integer
+              nullable: true
+            injectedLessonIds:
+              type: array
+              items:
+                type: string
+            injectedMemoryIds:
+              type: array
+              items:
+                type: string
+            traceExcerpt:
+              type: string
+              description: Untrusted; render as plain text.
+            traceExcerptFound:
+              type: boolean
+            enforceable:
+              type: boolean
+            checkSuggestion:
+              type: string
+              nullable: true
+            reflectorRunId:
+              type: string
+          required:
+            - triggerKind
+            - triggerRef
+            - summary
+            - fixRoundCount
+            - injectedLessonIds
+            - injectedMemoryIds
+            - traceExcerpt
+            - traceExcerptFound
+            - enforceable
+            - checkSuggestion
+            - reflectorRunId
+        reviewedAt:
+          type: string
+          nullable: true
+        rejectReason:
+          type: string
+          nullable: true
+        entryId:
+          type: string
+          nullable: true
+          description: Entry the approval added, updated, retired or confirmed.
+        approvedAgainstText:
+          type: string
+          nullable: true
+        target:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            text:
+              type: string
+            status:
+              type: string
+              enum:
+                - active
+                - retired
+          required:
+            - id
+            - text
+            - status
+          description: "List only: the target entry as it is now."
+        stale:
+          type: boolean
+          description: "List only: the target was edited, retired or removed since the proposal. Approval then needs `confirmedTargetText`."
+      required:
+        - id
+        - delta
+        - status
+        - origin
+        - createdAt
+        - sessionId
+        - baseText
+        - shownIds
+        - evidence
+      description: A MEMORY.md change proposed by the reflector, held for a person's review. Never applied until approved.
     MemoryErrorResponse:
       type: object
       properties:
@@ -19533,6 +19714,11 @@ components:
               items:
                 type: string
               description: Lesson ids that were injected into the triggering session.
+            injectedMemoryIds:
+              type: array
+              items:
+                type: string
+              description: MEMORY.md entry ids that were injected into the triggering session.
             traceExcerpt:
               type: string
               description: Session trace text the proposal is based on, as quoted by the reflector (redacted). Untrusted; render as plain text.
@@ -51334,6 +51520,211 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ServerAgentProactiveError"
+  /api/projects/{projectId}/memory-proposals:
+    get:
+      tags:
+        - Memory
+      summary: List proposed memory changes
+      description: Proposed MEMORY.md changes for the project's workspace, oldest first, each with its target entry's current text. Filter with `status` (default `pending`).
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            enum:
+              - pending
+              - approved
+              - rejected
+              - all
+          required: false
+          name: status
+          in: query
+      responses:
+        "200":
+          description: Proposals matching the filter.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  proposals:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MemoryProposal"
+                required:
+                  - proposals
+        "400":
+          description: Invalid status filter.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "500":
+          description: Unreadable store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+  /api/projects/{projectId}/memory-proposals/{proposalId}/approve:
+    post:
+      tags:
+        - Memory
+      summary: Approve a proposed memory change (Admin+, signed-in person)
+      description: Applies the change to MEMORY.md through the memory delta applier and its guards, then marks it `approved`. An update or retire must target an active entry the session was shown. When the target changed since the proposal, nothing is applied and 409 `stale` returns its current text; approve again with `confirmedTargetText` equal to that text to apply against it. If the applier refuses, 409 `refused` gives the reason and the proposal stays pending.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Proposal id (UUID).
+          required: true
+          description: Proposal id (UUID).
+          name: proposalId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirmedTargetText:
+                  type: string
+                  description: The target entry's current text, as shown to the reviewer.
+      responses:
+        "200":
+          description: Applied.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  proposal:
+                    $ref: "#/components/schemas/MemoryProposal"
+                required:
+                  - ok
+                  - proposal
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "403":
+          description: Caller is below Admin, or the request did not carry a verified sign-in (`requires_person`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "404":
+          description: Project, workspace or proposal not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "409":
+          description: Already reviewed, target gone or not shown to the session, target changed (`stale`), or refused by the applier.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "500":
+          description: Filesystem error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+  /api/projects/{projectId}/memory-proposals/{proposalId}/reject:
+    post:
+      tags:
+        - Memory
+      summary: Reject a proposed memory change (Admin+)
+      description: Marks the proposal `rejected` without touching MEMORY.md. `reason` is kept for audit.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Proposal id (UUID).
+          required: true
+          description: Proposal id (UUID).
+          name: proposalId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        "200":
+          description: Rejected.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  proposal:
+                    $ref: "#/components/schemas/MemoryProposal"
+                required:
+                  - ok
+                  - proposal
+        "403":
+          description: Caller is below Admin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "404":
+          description: Project, workspace or proposal not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "409":
+          description: Already reviewed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
+        "500":
+          description: Filesystem error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryProposalError"
   /api/memory/reconcile:
     post:
       tags:

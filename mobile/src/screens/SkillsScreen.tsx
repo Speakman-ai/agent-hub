@@ -29,6 +29,7 @@ import {
 } from '@shared/utils/skillAuthentication';
 import { colors } from '../theme/colors';
 import ReflectorEvidence from '../components/ReflectorEvidence';
+import PendingMemoryChanges from '../components/PendingMemoryChanges';
 import LessonEvalEvidence from '../components/LessonEvalEvidence';
 import SkillEvalHistory from '../components/SkillEvalHistory';
 
@@ -1370,6 +1371,11 @@ export default function SkillsScreen() {
               }}
               onOpenSession={openLessonSession}
               onAddEvals={handleStartSkillBuilderMode ? startSkillBuilder : undefined}
+            />
+            <PendingMemoryChanges
+              projectId={activeProjectId}
+              refreshKey={skillImprovementRefreshKey}
+              onOpenSession={openLessonSession}
             />
             <LearnedLessonsSection
               projectId={activeProjectId}
