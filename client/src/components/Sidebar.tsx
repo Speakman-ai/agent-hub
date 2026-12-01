@@ -49,6 +49,9 @@ import {
   ClipboardCheck,
   Pin,
   PinOff,
+  MessageSquarePlus,
+  FolderPlus,
+  CheckCheck,
 } from 'lucide-react';
 import { isSessionPinned, pinnedSessionsFirst } from '@shared/utils/sessionPins';
 import {
@@ -77,6 +80,7 @@ import {
 } from '../utils/backgroundShells';
 import { derivePreviewIndicator, previewIndicatorTitle } from '../utils/sessionPreviewState';
 import BugReportButton from './BugReportButton';
+import Tooltip from './Tooltip';
 import NotificationBell from './NotificationBell';
 import BrandLogo from './BrandLogo';
 import KanbanSidebarEpicsPanel from './KanbanSidebarEpicsPanel';
@@ -124,6 +128,9 @@ const putCollapsedProject = (projectId: string, collapsed: boolean) =>
 const FOOTER_LINK_CLASS =
   'w-full text-left px-3 py-2 rounded-lg flex items-center gap-2 text-sm transition-colors text-gray-400 hover:bg-gray-800/50 hover:text-gray-200';
 
+const SESSION_ACTION_BTN =
+  'inline-flex w-6 h-6 items-center justify-center rounded text-gray-600 hover:bg-gray-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed';
+
 export default function Sidebar({
   /** When true, shows a loading overlay on the nav body (org switcher stays usable). */
   isLoading = false,
@@ -164,6 +171,8 @@ export default function Sidebar({
   onRenameSessionFolder,
   onDeleteSessionFolder,
   onMoveSessionToFolder,
+  /** Optional extra action rendered in a reserved slot after New session (desktop only). */
+  renderLocalSessionAction,
   onNavigate,
   /** Open an organization agent's chat. Organization agents are not project agents. */
   onOpenOrganizationChat,
@@ -2032,13 +2041,30 @@ export default function Sidebar({
                                     {grouped.unfiled.map(renderSessionRow)}
                                     {!agentCollapsed && (
                                       <>
-                                        <div className="flex items-center gap-1 mt-1">
-                                          <button
-                                            onClick={() => onNewSession(agent.id)}
-                                            className="text-xs text-gray-600 hover:text-gray-400 px-2 py-1 transition-colors"
+                                        <div
+                                          className="flex items-center gap-0.5 mt-1 pl-1"
+                                          data-testid={`session-actions-${agent.id}`}
+                                        >
+                                          <Tooltip label="New session">
+                                            <button
+                                              type="button"
+                                              onClick={() => onNewSession(agent.id)}
+                                              aria-label="New session"
+                                              className={`${SESSION_ACTION_BTN} hover:text-gray-300`}
+                                              data-testid={`session-new-${agent.id}`}
+                                            >
+                                              <MessageSquarePlus size={14} />
+                                            </button>
+                                          </Tooltip>
+                                          {/* Fixed-width slot so an optional
+                                              desktop-only action does not shift
+                                              the row when it appears. */}
+                                          <span
+                                            className="inline-flex w-6 h-6 items-center justify-center"
+                                            data-testid={`session-action-slot-${agent.id}`}
                                           >
-                                            + New Session
-                                          </button>
+                                            {renderLocalSessionAction?.(agent.id)}
+                                          </span>
                                           {onCreateSessionFolder &&
                                             (creatingFolderAgentId === agent.id ? (
                                               <FolderNameInput
@@ -2050,52 +2076,61 @@ export default function Sidebar({
                                                 onCancel={() => setCreatingFolderAgentId(null)}
                                               />
                                             ) : (
-                                              <button
-                                                type="button"
-                                                onClick={() => setCreatingFolderAgentId(agent.id)}
-                                                className="text-xs text-gray-600 hover:text-gray-400 px-2 py-1 transition-colors"
-                                                data-testid={`session-folder-new-${agent.id}`}
-                                              >
-                                                + New Folder
-                                              </button>
+                                              <Tooltip label="New folder">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setCreatingFolderAgentId(agent.id)}
+                                                  aria-label="New folder"
+                                                  className={`${SESSION_ACTION_BTN} hover:text-gray-300`}
+                                                  data-testid={`session-folder-new-${agent.id}`}
+                                                >
+                                                  <FolderPlus size={14} />
+                                                </button>
+                                              </Tooltip>
                                             ))}
                                           {agentSessions.length > 0 && (
                                             <div className="ml-auto flex items-center gap-0.5 pr-1">
-                                              {/* Single bulk-clear affordance. The
-                                                  underlying action clears sessions whose
-                                                  work has merged (the settled terminal
-                                                  state once per-session auto-merge runs);
-                                                  it is labelled "Clear pushed" because that
-                                                  is the term users think in ("pushed =
-                                                  shipped"). */}
-                                              <button
-                                                onClick={() => {
-                                                  setConfirmAgentId(agent.id);
-                                                  setConfirmAction('clear-merged');
-                                                }}
-                                                disabled={!!deletingBulk}
-                                                className="text-[10px] text-gray-600 hover:text-amber-400 px-1.5 py-0.5 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                                                title="Clear sessions with pushed changes"
-                                              >
-                                                {deletingBulk === 'merged' ? '...' : 'Clear pushed'}
-                                              </button>
-                                              <button
-                                                onClick={() => {
-                                                  setConfirmAgentId(agent.id);
-                                                  setConfirmAction('clear-all');
-                                                }}
-                                                disabled={!!deletingBulk}
-                                                className="text-gray-600 hover:text-red-400 p-0.5 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                                                title="Clear all sessions"
-                                              >
-                                                {deletingBulk === 'all' ? (
-                                                  <span className="text-xs animate-spin inline-block">
-                                                    ⟳
-                                                  </span>
-                                                ) : (
-                                                  <Trash2 size={12} />
-                                                )}
-                                              </button>
+                                              {/* Clears sessions whose work has
+                                                  merged; users call that state
+                                                  "pushed". */}
+                                              <Tooltip label="Clear pushed sessions">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setConfirmAgentId(agent.id);
+                                                    setConfirmAction('clear-merged');
+                                                  }}
+                                                  disabled={!!deletingBulk}
+                                                  aria-label="Clear pushed sessions"
+                                                  className={`${SESSION_ACTION_BTN} hover:text-amber-400`}
+                                                  data-testid={`session-clear-pushed-${agent.id}`}
+                                                >
+                                                  {deletingBulk === 'merged' ? (
+                                                    <Loader2 size={14} className="animate-spin" />
+                                                  ) : (
+                                                    <CheckCheck size={14} />
+                                                  )}
+                                                </button>
+                                              </Tooltip>
+                                              <Tooltip label="Clear all sessions">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setConfirmAgentId(agent.id);
+                                                    setConfirmAction('clear-all');
+                                                  }}
+                                                  disabled={!!deletingBulk}
+                                                  aria-label="Clear all sessions"
+                                                  className={`${SESSION_ACTION_BTN} hover:text-red-400`}
+                                                  data-testid={`session-clear-all-${agent.id}`}
+                                                >
+                                                  {deletingBulk === 'all' ? (
+                                                    <Loader2 size={14} className="animate-spin" />
+                                                  ) : (
+                                                    <Trash2 size={14} />
+                                                  )}
+                                                </button>
+                                              </Tooltip>
                                             </div>
                                           )}
                                         </div>
