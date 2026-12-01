@@ -54,6 +54,12 @@ export type NavigationState = {
   /** Organizations view only: the selected organization and the Server it belongs to. */
   organizationId?: string | null;
   serverId?: string | null;
+  /**
+   * Chat view only: a session to open, with its agent. Set by the desktop app
+   * when it opens a local session window. Read once and never written back.
+   */
+  sessionId?: string | null;
+  agentId?: string | null;
   /** Messaging shell. Present only when the simple chat view is the location. */
   shell?: 'simple' | null;
 };
@@ -130,6 +136,8 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
     view === 'hub' && hubPane === 'chat' ? cleanSegment(params.get('channel')) : null;
   const organizationId = view === 'organizations' ? cleanSegment(params.get('organization')) : null;
   const shell = params.get('shell') === 'simple' ? ('simple' as const) : null;
+  const sessionId = view === 'chat' ? cleanSegment(params.get('session')) : null;
+  const agentId = sessionId ? cleanSegment(params.get('agent')) : null;
 
   return {
     view: view || DEFAULT_VIEW,
@@ -142,7 +150,40 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
     ...(openSummaries && !chatChannelId ? { openSummaries: true } : {}),
     ...(organizationId ? { organizationId, serverId: cleanSegment(params.get('server')) } : {}),
     ...(shell ? { shell } : {}),
+    ...(sessionId && agentId ? { sessionId, agentId } : {}),
   };
+}
+
+/**
+ * Point the stored chat selection at a deep-linked session, so the normal
+ * restore on load lands on it. Returns true when the route named one.
+ */
+export function seedSessionDeepLink(
+  route: NavigationState | null | undefined,
+  storage: Pick<Storage, 'setItem'> | null = typeof localStorage === 'undefined'
+    ? null
+    : localStorage,
+): boolean {
+  if (!route?.sessionId || !route.agentId) return false;
+  try {
+    storage?.setItem('activeAgentId', route.agentId);
+    storage?.setItem(`activeSessionId:${route.agentId}`, route.sessionId);
+  } catch {
+    /* storage disabled: the route still selects the chat view */
+  }
+  return true;
+}
+
+/** Drops a one-shot session deep link from the address bar once applied. */
+export function consumeSessionDeepLink(): void {
+  if (typeof window === 'undefined' || !window.history) return;
+  const route = parseNavigationHash(window.location.hash);
+  if (!route?.sessionId) return;
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${window.location.pathname}${window.location.search}${buildNavigationHash(route)}`,
+  );
 }
 
 /**

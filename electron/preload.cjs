@@ -126,4 +126,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
    */
   popOutPreview: (payload) => ipcRenderer.invoke('preview:pop-out', payload),
+
+  // ─── Local sessions from a remote Hub ───────────────────────────
+
+  /**
+   * Start a session on this app's bundled local server for a remote Hub
+   * project, in a window of its own for the linked folder. Present only on
+   * pages served by a configured remote Hub (main decides; the local UI and
+   * other pages never see it), and main checks every call again, including
+   * that `hubUrl` is the calling Hub. When no folder is linked yet, main asks
+   * the user to pick and link one.
+   *
+   * @param {{ hubUrl: string, projectId: string, agentId?: string, projectName?: string }} payload
+   * @returns {Promise<{ ok: true, sessionId: string, windowReused: boolean } | { ok: false, error: string, cancelled?: true }>}
+   */
+  ...(ipcRenderer.sendSync('local-session:allowed') === true
+    ? { startLocalSession: (payload) => ipcRenderer.invoke('local-session:start', payload) }
+    : {}),
 });
