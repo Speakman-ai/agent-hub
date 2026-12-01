@@ -18,6 +18,8 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./ah-api.sh
 source "$DIR/ah-api.sh"
+# Linked local project: go to the remote project's board and wiki.
+ah_use_board_target
 
 _usage() {
   cat <<'EOF'

@@ -539,6 +539,10 @@ export const UpdateCardRequestSchema = z.preprocess(
         'Optional engine override for the session spawn. One of "claude-code", "cursor-agent", "gemini-cli", or "codex-cli". When set, overrides the assignee agent\'s shared engine.',
     }),
     prBaseBranch: z.string().nullable().optional(),
+    expectedSessionId: z.string().nullable().optional().openapi({
+      description:
+        "Precondition: apply the update only if the card's `session_id` is this value (`null` for no session). Otherwise nothing is written and the answer is 409 `session_changed`. Lets a caller relink a card without overwriting an owner that changed since it last read the card.",
+    }),
   }),
 );
 
@@ -968,6 +972,9 @@ registerPath({
     200: { description: 'Updated card.', content: jsonContent(KanbanCardComponent) },
     400: errorResponse('Validation failed, or `sessionId` names more than one session.'),
     404: errorResponse('Card, project, or referenced epic not found.'),
+    409: errorResponse(
+      "`session_changed`: `expectedSessionId` did not match the card's `session_id`. Nothing was written.",
+    ),
   },
 });
 

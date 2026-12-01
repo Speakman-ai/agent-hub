@@ -15,6 +15,8 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./_common.sh
 source "$DIR/_common.sh"
+# Linked local project: go to the remote project's board and wiki.
+ah_use_board_target
 
 require_var PROJECT_ID
 
@@ -36,6 +38,11 @@ url_encode() {
   done
   printf '%s' "$out"
 }
+
+if [[ ( "$cmd" == files || "$cmd" == upload ) && "${AH_BOARD_PROXY:-}" == "1" ]]; then
+  echo "wiki.sh $cmd: uploaded files are not reachable from a session linked to a remote Hub. Use the remote Hub's web app." >&2
+  exit 2
+fi
 
 case "$cmd" in
   search)

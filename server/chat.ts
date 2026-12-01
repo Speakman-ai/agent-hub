@@ -57,6 +57,8 @@ import {
   resolveWorkspaceSkillsDir,
 } from './project-paths.js';
 import { getWikiContext } from './wiki.js';
+import { applyRemoteBoardSpawnEnv, loadRemoteBoardContext } from './remote-board-link.js';
+import { refreshRemoteWikiContext, remoteWikiContextFor } from './remote-wiki-context.js';
 import { WRITING_STYLE_BLOCK, WRITING_STYLE_FOLLOW_UP_BLOCK } from './writing-style-prompt.js';
 import { getMemoryContext, appendDailyNote, reconcileMemoryAfterSession } from './memory.js';
 import { listEnabledSkills } from './agent-skills-list.js';
@@ -1317,7 +1319,7 @@ Still available mid-answer: emit a naked \`<agenthub:react>{"actions":[${example
 
   {
     if (projectId) {
-      const wikiContext = getWikiContext(projectId);
+      const wikiContext = remoteWikiContextFor(projectId) ?? getWikiContext(projectId);
       if (wikiContext) {
         prompt += '\n\n' + wikiContext;
       }
@@ -3595,6 +3597,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       } catch {
         /* no-op — warning block simply omitted */
       }
+      // Linked local project: the session's card and epic live on the remote
+      // project, so the local board has nothing for this session.
+      const remoteBoard = await loadRemoteBoardContext(project as Project, sessionId).catch(
+        () => null,
+      );
+      if (remoteBoard) linkedCardForPr = remoteBoard.card;
       // Resolve the branch's open PR the same way the session header does:
       // linked card `pr_url`, else inferred from the session title (Resolve /
       // Review PR flows or a pasted PR URL). This keeps the "Active Pull
@@ -3641,6 +3649,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         epicSpecContext = null;
       }
 
+      if (remoteBoard) epicSpecContext = remoteBoard.epicSpecContext;
+
       // Scoping is planning-only unless the session is a spike: the build
       // lifecycle and "just build" sections would otherwise outweigh the
       // scoping preamble and the agent starts coding.
@@ -3649,6 +3659,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         Number(session!.use_worktree) === 1 &&
         isSpikeSession(stmts as Stmts, session!);
       const scopingPlanOnly = isScopingModeActive(session!) && !scopingSpikeSession;
+      // Linked local project: load the remote wiki listing the prompt reads.
+      await refreshRemoteWikiContext(project as Project).catch(() => {});
       let enrichedPrompt = buildEnrichedPrompt(
         project as ProjectWithCommands,
         agent as AgentWithModel,
@@ -5126,6 +5138,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // AGENT_HUB_PUBLIC_URL (config `publicUrl`). See resolveAgentHubApiBaseForSpawn.
         base.AGENT_HUB_URL = resolveAgentHubApiBaseForSpawn(config);
         base.PROJECT_ID = project.id;
+        // Linked local project: board and wiki wrappers go through the local
+        // proxy to the remote project. Everything else stays on this server.
+        applyRemoteBoardSpawnEnv(base, project as Project, base.AGENT_HUB_URL);
         {
           const setup = getSessionStartupStatus(sessionId);
           if (setup && setup.status !== 'skipped') {
