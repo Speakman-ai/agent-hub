@@ -1,7 +1,6 @@
 /**
  * DesktopRuntime: the seam between the `computer` tool and whatever actually
- * hosts the agent's Linux desktop. Two backends implement it (a container
- * and a Firecracker microVM); callers never branch on which one is active.
+ * hosts the agent's Linux desktop. The container backend implements it.
  *
  * One long-lived computer exists per (user, agent, project), not per
  * session. Its home directory lives on persistent storage, so stopping the
@@ -9,14 +8,10 @@
  * `ensureStarted` resumes it.
  */
 
-export type DesktopRuntimeKind = 'container' | 'firecracker';
+export type DesktopRuntimeKind = 'container';
 export type DesktopRuntimeMode = 'auto' | DesktopRuntimeKind;
 
-export const DESKTOP_RUNTIME_MODES: readonly DesktopRuntimeMode[] = [
-  'auto',
-  'container',
-  'firecracker',
-];
+export const DESKTOP_RUNTIME_MODES: readonly DesktopRuntimeMode[] = ['auto', 'container'];
 
 /** Both backends render the same fixed screen so coordinates mean the same thing. */
 export const DESKTOP_SCREEN = { width: 1280, height: 800 } as const;
@@ -123,6 +118,10 @@ export interface DesktopRuntime {
   status(key: DesktopComputerKey): Promise<DesktopComputerStatus>;
 }
 
+/**
+ * Unknown values, including a stale `firecracker` from before that backend was
+ * removed, fall back to `auto` (container) so an old config never breaks boot.
+ */
 export function coerceDesktopRuntimeMode(raw: unknown): DesktopRuntimeMode {
   const v = String(raw ?? '')
     .trim()

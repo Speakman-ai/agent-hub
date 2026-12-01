@@ -68,7 +68,7 @@ async function makeSessionRepo(branch = 'feature/x'): Promise<{ repo: string; or
 }
 
 /**
- * The shape every Firecracker session actually has on this host: a depth-1
+ * The shape an env-owned session tree has: a depth-1
  * clone of origin, with the session's commits on top. A full-branch
  * `git bundle create` of that tree is not self-contained — cloning it fails
  * with "remote did not send all necessary objects".
@@ -148,7 +148,7 @@ describe('acquireFinalizeSource', () => {
   });
 
   it('materializes a shallow session without needing its missing parents', async () => {
-    // Observed on the Firecracker dev sandbox: session clones are depth-1, so
+    // Session clones are depth-1, so
     // a full-branch bundle's pack is missing the shallow boundary's parents
     // and `git clone` of it fails with "remote did not send all necessary
     // objects". The thin-bundle path seeds from the host checkout (which has

@@ -23,7 +23,6 @@ const project = {
       env: {},
       secretKeys: [],
       portMap: [{ internalPort: 5173, label: 'web', primary: true }],
-      aptPackages: [],
     },
   },
 } as unknown as Project;

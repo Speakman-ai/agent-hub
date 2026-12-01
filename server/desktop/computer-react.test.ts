@@ -291,7 +291,7 @@ describe('runComputerReActStep against a fake control daemon', () => {
   it('reports an unavailable runtime', async () => {
     const r = await runComputerReActStep(parse({ op: 'screenshot' }), CTX, {
       resolveRuntime: () => {
-        throw new Error('desktopRuntime is set to firecracker, but the backend is not registered');
+        throw new Error('the desktop backend is not registered');
       },
       dataDir: dir,
     });

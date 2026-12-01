@@ -1,24 +1,12 @@
 /**
- * One DesktopRuntime contract, run against both backends.
- *
- * Agents must not be able to tell the container from the Firecracker VM, so
- * every case below runs twice, and each backend runs its real in-guest code
- * path against the same fake display:
- *
- *   - container: ops go through the real control daemon (parseOp/executeOp).
- *   - firecracker: screenshot and input go over a real Unix socket to the real
- *     guest vm-agent (`screenshot` / `input` requests); the live view reads a
- *     frame source standing in for the guest's VNC server.
- *
- * Only the display itself (scrot/xdotool/bash) and the machine lifecycle
- * (container host, microVM) are faked.
+ * DesktopRuntime contract for the container backend. Ops go through the real
+ * control daemon (parseOp/executeOp); only the display itself
+ * (scrot/xdotool/bash) and the container host are faked.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'fs';
-import { connect, type Server } from 'net';
 import os from 'os';
 import path from 'path';
-import Database from 'better-sqlite3';
 import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
 import {
   __resetSecretCryptoForTests,
@@ -41,35 +29,9 @@ import {
   type DesktopInputEvent,
   type DesktopRuntime,
 } from './desktop-runtime.js';
-import { DESKTOP_COMPUTERS_SCHEMA } from './desktop-computers-schema.js';
-import { createDesktopComputersStore } from './desktop-computers-store.js';
-import {
-  FirecrackerDesktopRuntime,
-  type FirecrackerDesktopVm,
-  type FirecrackerDesktopVmSpec,
-} from './firecracker-desktop-runtime.js';
-import { createFirecrackerSlotPool } from './register-firecracker-desktop-runtime.js';
-import type { DesktopFrameSource } from './vnc-frame-source.js';
-import {
-  createVmAgentServer,
-  type GuestDesktop,
-} from '../session-env/firecracker/guest/vm-agent.js';
-import {
-  VmAgentFrameDecoder,
-  decodeJsonPayload,
-  encodeJsonFrame,
-  type VmAgentReply,
-  type VmAgentRequest,
-} from '../session-env/firecracker/vm-agent-protocol.js';
-import type {
-  SessionEnvExit,
-  SessionEnvProcess,
-  SessionEnvSpawnOpts,
-} from '../session-env/session-env.js';
-
 const KEY: DesktopComputerKey = { userId: 'u1', agentId: 'a1', projectId: 'p1' };
 
-/** The X display both backends drive: records xdotool argv and shell commands. */
+/** The X display the backend drives: records xdotool argv and shell commands. */
 class FakeDisplay {
   png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
   readonly xdotool: string[][] = [];
@@ -103,23 +65,10 @@ class FakeDisplay {
       exec: async (command) => this.run(command),
     };
   }
-
-  /** The Firecracker guest vm-agent's display. */
-  guestDesktop(): GuestDesktop {
-    return {
-      screenshot: async () => {
-        this.captures++;
-        return this.png;
-      },
-      input: async (args) => {
-        this.xdotool.push(args);
-      },
-    };
-  }
 }
 
 interface Harness {
-  name: 'container' | 'firecracker';
+  name: 'container';
   runtime: DesktopRuntime;
   display: FakeDisplay;
   advance(ms: number): void;
@@ -202,155 +151,12 @@ function containerHarness(): Harness {
   };
 }
 
-// Firecracker backend
-
-/** One request/reply exchange with the real guest vm-agent over its Unix socket. */
-function agentRequest(socketPath: string, request: VmAgentRequest): Promise<VmAgentReply> {
-  return new Promise((resolve, reject) => {
-    const socket = connect(socketPath);
-    const decoder = new VmAgentFrameDecoder();
-    socket.on('error', reject);
-    socket.on('connect', () => socket.write(encodeJsonFrame('request', request)));
-    socket.on('data', (chunk: Buffer) => {
-      for (const frame of decoder.push(chunk)) {
-        if (frame.type === 'reply') resolve(decodeJsonPayload<VmAgentReply>(frame.payload));
-        if (frame.type === 'error') {
-          reject(new Error(decodeJsonPayload<{ message: string }>(frame.payload).message));
-        }
-      }
-    });
-    socket.on('close', () => reject(new Error('vm-agent closed the stream without replying')));
-  });
-}
-
-class ShellProc implements SessionEnvProcess {
-  readonly pid = 1;
-  readonly name = 'desktop-exec';
-  exited = false;
-  exitResult: SessionEnvExit | null = null;
-  #out: ((c: string) => void)[] = [];
-  #exit: ((r: SessionEnvExit) => void)[] = [];
-  constructor(result: ExecResult) {
-    setImmediate(() => {
-      for (const cb of this.#out) cb(result.stdout);
-      this.exited = true;
-      this.exitResult = { code: result.exitCode, signal: null };
-      for (const cb of this.#exit) cb(this.exitResult);
-    });
-  }
-  onStdout(cb: (c: string) => void) {
-    this.#out.push(cb);
-    return () => undefined;
-  }
-  onStderr() {
-    return () => undefined;
-  }
-  onExit(cb: (r: SessionEnvExit) => void) {
-    this.#exit.push(cb);
-    return () => undefined;
-  }
-  kill() {}
-}
-
-class AgentBackedVm implements FirecrackerDesktopVm {
-  disposed = false;
-  guestIp: string | null = null;
-  constructor(
-    readonly spec: FirecrackerDesktopVmSpec,
-    private readonly socketPath: string,
-    private readonly display: FakeDisplay,
-  ) {}
-  get vmId() {
-    return this.spec.vmId;
-  }
-  async ensureStarted() {
-    this.guestIp = `172.30.0.${this.spec.slot}`;
-  }
-  spawn(command: string, _opts?: SessionEnvSpawnOpts): SessionEnvProcess {
-    return new ShellProc(this.display.run(command));
-  }
-  liveProcessCount() {
-    return 0;
-  }
-  async dispose() {
-    this.disposed = true;
-  }
-  async suspend() {
-    this.disposed = true;
-    return null;
-  }
-  async desktopScreenshot() {
-    const reply = await agentRequest(this.socketPath, { kind: 'screenshot' });
-    if (reply.kind !== 'screenshot') throw new Error(`unexpected reply ${reply.kind}`);
-    return Buffer.from(reply.pngBase64, 'base64');
-  }
-  async desktopInput(event: DesktopInputEvent) {
-    const reply = await agentRequest(this.socketPath, { kind: 'input', event });
-    if (reply.kind !== 'input-done') throw new Error(`unexpected reply ${reply.kind}`);
-  }
-}
-
-async function firecrackerHarness(): Promise<Harness> {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'desktop-contract-fc-'));
-  const socketPath = path.join(dir, 'agent.sock');
-  const display = new FakeDisplay();
-  const me = os.userInfo();
-  const server: Server = createVmAgentServer({
-    workspaceUser: { uid: me.uid, gid: me.gid, home: me.homedir, name: me.username },
-    setClock: () => Promise.reject(new Error('not in this test')),
-    desktop: display.guestDesktop(),
-  });
-  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
-  const db = new Database(':memory:');
-  db.exec(DESKTOP_COMPUTERS_SCHEMA);
-  const store = createDesktopComputersStore(() => db);
-  let clock = 1_000_000;
-  const runtime = new FirecrackerDesktopRuntime({
-    store,
-    slots: createFirecrackerSlotPool(store),
-    now: () => clock,
-    logger: { warn: () => undefined },
-    createVm: (spec) => new AgentBackedVm(spec, socketPath, display),
-    // Stands in for x11vnc: the same framebuffer scrot would capture.
-    openDisplay: async () => {
-      const source: DesktopFrameSource = {
-        closed: false,
-        capture: async () => {
-          display.captures++;
-          return display.png;
-        },
-        close() {
-          (source as { closed: boolean }).closed = true;
-        },
-      };
-      return source;
-    },
-  });
-  return {
-    name: 'firecracker',
-    runtime,
-    display,
-    advance: (ms) => {
-      clock += ms;
-    },
-    sweepIdle: () => runtime.sweepIdle(),
-    async cleanup() {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      db.close();
-      rmSync(dir, { recursive: true, force: true });
-    },
-  };
-}
-
 // The contract
 
-describe.each([
-  ['container', async () => containerHarness()],
-  ['firecracker', firecrackerHarness],
-] as const)('DesktopRuntime contract: %s', (_name, make) => {
+describe('DesktopRuntime contract: container', () => {
   let h: Harness;
   beforeEach(async () => {
-    h = await make();
+    h = containerHarness();
   });
   afterEach(async () => {
     await h.cleanup();

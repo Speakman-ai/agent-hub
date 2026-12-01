@@ -120,8 +120,7 @@ export function buildPreviewServerConfig(env: any) {
   if (!isPreviewMode(env)) return null;
 
   // The dev-server runtime injects PORT from the PRIMARY portMap entry's
-  // mapping — a pool-allocated host port on the host session-env backend, the
-  // configured internal port under sysbox. Binding anything else leaves the
+  // mapping (a pool-allocated host port). Binding anything else leaves the
   // readiness probe dialling a dead port until the budget expires.
   const port = Number(env.PORT) || DEFAULT_PREVIEW_CLIENT_PORT;
   // `npm run dev` also starts the nested Agent Hub API in the same env, so the
@@ -138,9 +137,8 @@ export function buildPreviewServerConfig(env: any) {
     // dev server also proxies /api same-origin). See resolvePreviewAllowedHosts.
     allowedHosts: resolvePreviewAllowedHosts(env),
     ...buildPreviewHmrConfig(env),
-    // Under the sysbox session backend the worktree is bind-mounted into a
-    // per-session container, and inotify can miss events across the mount, so
-    // poll to keep HMR reliable on both backends.
+    // Poll rather than rely on inotify so HMR stays reliable when the worktree
+    // sits on a filesystem that drops change events.
     watch: { usePolling: true, interval: 300, ignored: PREVIEW_WATCH_IGNORED },
     proxy: {
       // `/api` includes the dedicated session-terminal WebSocket route, so it

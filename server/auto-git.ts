@@ -503,8 +503,7 @@ export function isEligibleCheckFailureForAutoHeal(err: Error): boolean {
  *
  * Pre-commit commands are formatters and linters: they need the project's
  * toolchain and they rewrite the tree they are checking. Both of those live
- * wherever the session's code lives, which under a microVM backend is inside
- * the guest and not on this filesystem. Naming the target explicitly keeps the
+ * wherever the session's code lives. Naming the target explicitly keeps the
  * decision at the call site instead of burying a `cwd` that only happens to be
  * right for host-shared sessions.
  */
@@ -1439,9 +1438,7 @@ export interface WorktreeChanges {
  * Detect uncommitted / unpushed work in a session worktree.
  *
  * Takes a {@link SessionWorktreeIo} rather than a path because under an
- * `env-owned` env the worktree lives inside the session's microVM: the host
- * directory is the boot-time seed, so host-side git would report a session
- * that has been committing all day as clean. Callers holding only a host path
+ * `env-owned` io the host directory is not authoritative. Callers holding only a host path
  * (a project checkout, say) can wrap it in `new HostWorktreeIo(cwd)`.
  */
 export async function checkWorktreeChanges(io: SessionWorktreeIo): Promise<WorktreeChanges> {
@@ -1672,8 +1669,7 @@ function sessionInstallCommand(project: Project): string | null {
  *
  * Dependency install is skipped rather than ported: the host version symlinks
  * `node_modules` from the project checkout into the session clone, which is a
- * host-filesystem trick with no meaning across the VM boundary. A microVM
- * session provisions its own dependencies when the env starts.
+ * host-filesystem trick with no meaning for an `env-owned` tree.
  */
 async function commitDirtyTreeInSessionEnv(args: {
   io: SessionWorktreeIo;
@@ -1724,15 +1720,11 @@ async function commitDirtyTreeInSessionEnv(args: {
  * Publish a session's work, from wherever that work lives.
  *
  * A `host-shared` session goes straight through — the directory it was handed
- * is the one holding the code. An `env-owned` (microVM) session does not: the
- * path on this filesystem is the seed the guest was built from, frozen at boot.
- * Publishing from it produced the quietest possible failure — a clean tree, so
- * "nothing to publish", on a session that had been committing all day.
- *
- * So for those we commit inside the guest first, then stage the resulting
+ * is the one holding the code. For an `env-owned` io the path on this
+ * filesystem is not authoritative, so we commit through the io first, then stage the resulting
  * history on the host and let the rest of the pipeline run unchanged against a
  * real checkout with a real `origin`. Afterwards the session is moved onto
- * whatever was pushed, so the guest and the remote agree.
+ * whatever was pushed, so the env and the remote agree.
  */
 async function commitPushAndCreatePR(
   sessionId: string,

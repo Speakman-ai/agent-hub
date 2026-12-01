@@ -97,7 +97,7 @@ async function pathExists(p: string): Promise<boolean> {
 /**
  * Directory holding the commits this run will push.
  *
- * Prefer the staging checkout recorded on the run (env-owned / Firecracker).
+ * Prefer the staging checkout recorded on the run (env-owned sources).
  * After a failed auto-push the source reaper may delete that directory while
  * the run row still points at it — rematerialise from the session rather than
  * failing `git rev-parse` with `spawn git ENOENT` (missing cwd).

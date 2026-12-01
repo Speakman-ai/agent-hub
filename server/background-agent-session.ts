@@ -34,7 +34,7 @@ import { agentAcceptsAutonomousTickets } from './agent-autonomy.js';
 /**
  * Session control values a background session may start in. Mirrors the
  * client's session-control picker minus Design (needs a ready worktree before
- * the mode can be entered) and VM (needs Firecracker on the host).
+ * the mode can be entered).
  */
 export const BACKGROUND_SESSION_MODES = [
   'manual',

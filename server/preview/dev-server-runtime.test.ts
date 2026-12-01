@@ -12,7 +12,6 @@ import type {
   SessionEnv,
   SessionEnvDisposeOpts,
   SessionEnvExit,
-  SessionEnvDialTarget,
   SessionEnvKind,
   SessionEnvPortMapping,
   SessionEnvProcess,
@@ -21,8 +20,7 @@ import type {
   SessionEnvSpawnOpts,
   SessionEnvWorktreeMount,
 } from '../session-env/session-env.js';
-import type { SessionEnvPortRouting } from '../session-env/container-routing.js';
-import type { SysboxRunFn, SysboxRunResult } from '../session-env/sysbox-session-env.js';
+import type { DockerRunFn, DockerRunResult } from './docker-run.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from '../session-env/worktree-io.js';
 import type { Clock } from './preview-runtime-primitives.js';
 import { resolveDevServerPortClientUrl } from './preview-public-url.js';
@@ -112,8 +110,7 @@ class FakeProcess implements SessionEnvProcess {
 
 class FakeSessionEnv implements SessionEnv {
   kind: SessionEnvKind = 'host';
-  portRouting: SessionEnvPortRouting = 'published-ports';
-  /** Overridden by container-env tests to assert per-session upstream hosts. */
+  /** Overridden by tests to assert per-session upstream hosts. */
   dialHost = '127.0.0.1';
   readonly sessionId: string;
   readonly createdAtMs = 0;
@@ -132,7 +129,6 @@ class FakeSessionEnv implements SessionEnv {
    * after the caller has attached its listeners.
    */
   scriptedSpawns: Array<{ stderr?: string; exit: SessionEnvExit }> = [];
-  readonly worktreeSharing = 'host-shared' as const;
   readonly worktreeIo: SessionWorktreeIo = new HostWorktreeIo('/fake/worktree');
   private readonly mappings = new Map<number, SessionEnvPortMapping>();
   private readonly disposeHooks = new Set<() => void>();
@@ -173,11 +169,6 @@ class FakeSessionEnv implements SessionEnv {
     throw new Error('not used by DevServerRuntime');
   }
 
-  async resolveDialTarget(internalPort: number): Promise<SessionEnvDialTarget> {
-    const mapping = await this.mapPort(internalPort);
-    return { host: mapping.host, port: mapping.hostPort, url: mapping.hostUrl };
-  }
-
   async mapPort(internalPort: number): Promise<SessionEnvPortMapping> {
     this.mapCalls.push(internalPort);
     const existing = this.mappings.get(internalPort);
@@ -205,19 +196,11 @@ class FakeSessionEnv implements SessionEnv {
 
   async mountWorktree(): Promise<SessionEnvWorktreeMount> {
     this.mountCalls++;
-    return { hostPath: '/worktree', envPath: '/worktree', sharing: this.worktreeSharing };
+    return { hostPath: '/worktree', envPath: '/worktree' };
   }
 
   liveProcessCount(): number {
     return this.proc && !this.proc.exited ? 1 : 0;
-  }
-
-  async hasDetachedWorkload(): Promise<boolean> {
-    return false;
-  }
-
-  retainAfterFailedEnsure(): boolean {
-    return false;
   }
 
   touch(): void {
@@ -291,7 +274,7 @@ function makeHarness(
     kill?: (pid: number, signal: NodeJS.Signals | 0) => void;
     resolveSharedEnv?: ResolveSharedSessionEnvFn;
     /** Fake `docker` runner for the Hub-owned compose stack reaper. */
-    runDocker?: SysboxRunFn;
+    runDocker?: DockerRunFn;
     /** Stands in for AGENT_HUB_PREVIEW_HEALTH_HOST on a dockerized Hub. */
     healthUrlBase?: (port: number) => string;
     /** Concurrency cap for the reaper's LRU eviction pass. */
@@ -358,7 +341,6 @@ describe('DevServerRuntime helpers', () => {
         env: { APP_MODE: 'development' },
         secretKeys: ['TOKEN', 'MISSING'],
         portMap: [],
-        aptPackages: [],
       },
       projectSecrets: { TOKEN: 'shh', UNUSED: 'not-selected' },
       envPort: 4510,
@@ -385,7 +367,6 @@ describe('DevServerRuntime helpers', () => {
         env: {},
         secretKeys: [],
         portMap: [],
-        aptPackages: [],
       },
       projectSecrets: {},
       envPort: 4200,
@@ -404,7 +385,6 @@ describe('DevServerRuntime helpers', () => {
         env: {},
         secretKeys: [],
         portMap: [],
-        aptPackages: [],
       },
       projectSecrets: {},
       envPort: 4300,
@@ -419,7 +399,6 @@ describe('DevServerRuntime helpers', () => {
         env: { NPM_CONFIG_INCLUDE: 'optional' },
         secretKeys: [],
         portMap: [],
-        aptPackages: [],
       },
       projectSecrets: {},
       envPort: 4600,
@@ -437,7 +416,6 @@ describe('DevServerRuntime helpers', () => {
       env: {} as Record<string, string>,
       secretKeys: [],
       portMap: [],
-      aptPackages: [],
     };
 
     it('names the host the proxy will send, so a host-gated dev server allows it', () => {
@@ -484,7 +462,6 @@ describe('DevServerRuntime helpers', () => {
       startCommand: 'npm run dev',
       env: {},
       secretKeys: [],
-      aptPackages: [],
       portMap: [
         { internalPort: 3000, label: 'web' },
         { internalPort: 3001, label: 'web' },
@@ -708,13 +685,8 @@ describe('DevServerRuntime lifecycle', () => {
       expect(shared.proc?.killCalls).toEqual(['SIGTERM']);
     });
 
-    it('reports the container address as the proxy upstream host', async () => {
-      // Loopback is only right when the env publishes ports onto the host.
-      // A container env answers on its own bridge address, and dialing
-      // loopback there reaches nothing — or an unrelated process holding
-      // that port, which is how a preview ends up serving another app.
+    it('reports a non-loopback env address as the proxy upstream host', async () => {
       const shared = new FakeSessionEnv('session-shared', (p) => p);
-      shared.kind = 'container';
       shared.dialHost = '172.17.0.9';
       const h = makeHarness({ resolveSharedEnv: async () => shared });
 
@@ -772,103 +744,6 @@ describe('DevServerRuntime lifecycle', () => {
       await flushMicrotasks();
 
       expect(h.runtime.getSessionUpstreamHost('session-shared')).toBeNull();
-    });
-  });
-
-  describe('container-IP routing', () => {
-    /** An env that answers on its own address and publishes nothing. */
-    function containerEnv(sessionId: string, ip = '172.17.0.9'): FakeSessionEnv {
-      const env = new FakeSessionEnv(sessionId, (internalPort) => internalPort);
-      env.kind = 'container';
-      env.portRouting = 'container-ip';
-      env.dialHost = ip;
-      return env;
-    }
-
-    /** Acme Tracker's real shape: an Angular dev server on 4200. */
-    const project = () =>
-      makeProject({ portMap: [{ internalPort: 4200, label: 'Frontend', primary: true }] });
-
-    it('reserves the port the process actually binds, not one from the host pool', async () => {
-      // The bug this pins: the row kept a pooled host port (4500) while the
-      // process bound 4200 inside the container, so both the proxy and the
-      // readiness probe dialed a number nothing was listening on and the
-      // preview failed after the full timeout.
-      const shared = containerEnv('session-c');
-      const h = makeHarness({ resolveSharedEnv: async () => shared });
-
-      await h.runtime.start('session-c', project(), '/worktree');
-
-      const row = h.db
-        .prepare(`SELECT port, internal_port, dial_scope FROM worktree_preview_processes`)
-        .get() as { port: number; internal_port: number; dial_scope: string };
-      expect(row).toEqual({ port: 4200, internal_port: 4200, dial_scope: 'env' });
-    });
-
-    it('tells the dev server which Host the proxy will send', async () => {
-      // Otherwise a Vite-based dev server allowlists only the static default
-      // and answers the proxied iframe request — and the HMR upgrade — with its
-      // blocked-host 403, while the readiness probe (Host: localhost) passes.
-      const shared = containerEnv('session-c', '172.17.0.9');
-      const h = makeHarness({ resolveSharedEnv: async () => shared });
-
-      await h.runtime.start('session-c', project(), '/worktree');
-
-      expect(shared.spawnCalls[0].opts.env).toMatchObject({
-        AGENT_HUB_PREVIEW_HEALTH_HOST: '172.17.0.9',
-      });
-    });
-
-    it('probes the container address, not the Hub-wide health host', async () => {
-      // healthUrlBase exists to translate loopback for a Hub inside Docker.
-      // Applying it to a container-routed env probes the docker-host gateway
-      // for a port nothing published.
-      const shared = containerEnv('session-c');
-      const h = makeHarness({
-        resolveSharedEnv: async () => shared,
-        healthUrlBase: (port) => `http://host.docker.internal:${port}`,
-      });
-
-      await h.runtime.start('session-c', project(), '/worktree');
-      await flushMicrotasks();
-
-      expect(h.fetch).toHaveBeenCalledWith('http://172.17.0.9:4200/');
-    });
-
-    it('does not draw from the host port pool', async () => {
-      // Two sessions serving 4200 is normal once ports are namespaced per
-      // container. A pool of exactly one port proves nothing was taken from
-      // it: under the old model the second start would have exhausted it.
-      const first = containerEnv('session-a', '172.17.0.4');
-      const second = containerEnv('session-b', '172.17.0.5');
-      const envs = new Map([
-        ['session-a', first],
-        ['session-b', second],
-      ]);
-      const h = makeHarness({
-        portRange: { min: 4500, max: 4500 },
-        resolveSharedEnv: async (sessionId) => envs.get(sessionId) ?? null,
-      });
-
-      await h.runtime.start('session-a', project(), '/worktree');
-      await h.runtime.start('session-b', project(), '/worktree');
-
-      const ports = h.db
-        .prepare(`SELECT port, dial_scope FROM worktree_preview_processes ORDER BY rowid`)
-        .all() as Array<{ port: number; dial_scope: string }>;
-      expect(ports).toEqual([
-        { port: 4200, dial_scope: 'env' },
-        { port: 4200, dial_scope: 'env' },
-      ]);
-    });
-
-    it('still disposes an env it created itself', async () => {
-      const h = makeHarness();
-      const started = await h.runtime.start('session-owned', makeProject(), '/worktree');
-
-      await h.runtime.stop(started.devServerId);
-
-      expect(h.envs[0].disposed).toBe(true);
     });
   });
 
@@ -1036,31 +911,6 @@ describe('DevServerRuntime lifecycle', () => {
     expect(groups.n).toBe(0);
   });
 
-  it('disposes the env (no orphaned sysbox container) when a system-dep apt install fails', async () => {
-    const h = makeHarness({
-      envSetup: (env) => {
-        env.kind = 'sysbox';
-        // The apt spawn is the FIRST spawn; make it exit non-zero.
-        env.preExitNextSpawn = { code: 100, signal: null };
-      },
-    });
-
-    await expect(
-      h.runtime.start('session-apt-fail', makeProject({ aptPackages: ['badpkg'] }), '/worktree'),
-    ).rejects.toThrow(/system dependency install failed/);
-
-    // Env torn down via rollbackStart — the container acquired earlier in
-    // start() must not survive a pre-`proc` failure.
-    expect(h.envs[0].disposed).toBe(true);
-    // apt was the only spawn; the app start command never ran.
-    expect(h.envs[0].spawnCalls).toHaveLength(1);
-    expect(h.envs[0].spawnCalls[0].command).toContain('apt-get');
-    const groups = h.db.prepare(`SELECT COUNT(*) AS n FROM worktree_preview_groups`).get() as {
-      n: number;
-    };
-    expect(groups.n).toBe(0);
-  });
-
   it('runs buildCommand to completion before startCommand', async () => {
     const h = makeHarness({
       envSetup: (env) => {
@@ -1138,7 +988,7 @@ describe('DevServerRuntime lifecycle', () => {
 
     function makePoolDocker(idle: string[]) {
       const calls: string[][] = [];
-      const run: SysboxRunFn = async (argv): Promise<SysboxRunResult> => {
+      const run: DockerRunFn = async (argv): Promise<DockerRunResult> => {
         calls.push(argv);
         if (argv[1] === 'network' && argv[2] === 'ls' && argv.includes('dangling=true')) {
           return {
@@ -2184,7 +2034,7 @@ describe('DevServerRuntime Hub-owned compose stack reaping', () => {
 
   function makeRunDocker() {
     const calls: string[][] = [];
-    const run: SysboxRunFn = async (argv): Promise<SysboxRunResult> => {
+    const run: DockerRunFn = async (argv): Promise<DockerRunResult> => {
       calls.push(argv);
       if (argv[1] === 'ps' && argv.includes(FILTER))
         return { ok: true, stdout: 'c1\n', stderr: '' };
@@ -2325,7 +2175,7 @@ describe('DevServerRuntime compose stack reaping on failed-start rollback', () =
     const SESSION_ID = 'dfcb608c-d8ba-479f-8d60-5b9bc6f34c86';
     const FILTER = 'label=com.docker.compose.project=session-dfcb608c';
     const calls: string[][] = [];
-    const run: SysboxRunFn = async (argv): Promise<SysboxRunResult> => {
+    const run: DockerRunFn = async (argv): Promise<DockerRunResult> => {
       calls.push(argv);
       if (argv[1] === 'ps' && argv.includes(FILTER))
         return { ok: true, stdout: 'db1\n', stderr: '' };

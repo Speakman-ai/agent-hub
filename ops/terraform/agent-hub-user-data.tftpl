@@ -150,15 +150,6 @@ maybe_fix_al2023_nginx_libprofiler
 systemctl enable nginx
 %{ endif }
 
-# Sysbox (SessionEnv per-session isolation) is an OPERATOR step, not part of
-# this boot script: the AL2023 source build takes minutes and pulls from
-# GitHub, both unacceptable in cloud-init. Run ops/scripts/setup-sysbox-host.sh
-# once per host (and again on any new AMI/instance); until then the Hub's boot
-# probe selects the host adapter and logs a warning. Budget disk for session
-# containers (~0.5-1 GB per concurrent session) — the agenthub-docker-gc timer
-# below reaps leaked containers/images daily. See
-# docs/deployment/SYSBOX-HOST-SETUP.md.
-
 # App user + docker group
 id -u ${app_user} &>/dev/null || useradd -m -s /bin/bash ${app_user}
 mkdir -p /home/${app_user}/app
@@ -232,12 +223,7 @@ DESKTOP_IMAGE_URI="${desktop_image_uri}"
 # project checkouts) lives under `data`/`projects` which are bind-mounted
 # already and are NOT affected.
 install -d -m 0755 -o 1000 -g 1000 \
-  "$DATA_ROOT/data" "$DATA_ROOT/uploads" "$DATA_ROOT/projects" "$DATA_ROOT/workspaces" \
-  "$DATA_ROOT/firecracker"
-# Hub-writable control plane for microVM config/pid/sockets. Lives under the
-# shared Firecracker data mount so agenthub-server and the privileged helper
-# see the same files (see AGENT_HUB_FIRECRACKER_CONTROL_DIR default).
-install -d -m 0750 -o 1000 -g 1000 "$DATA_ROOT/firecracker/control"
+  "$DATA_ROOT/data" "$DATA_ROOT/uploads" "$DATA_ROOT/projects" "$DATA_ROOT/workspaces"
 
 # Write the .env file — same contract as the docker-build path, same server
 # reads it, so switching bootstrap modes is transparent to the app.
@@ -434,14 +420,6 @@ fi
 # the daemon (the host) but not in the container's filesystem namespace.
 # Two -v flags for the same source are aliases for one inode; agents
 # keep using /home/node/... unchanged.
-#
-# \$DATA_ROOT/firecracker is mounted at the identical path on both sides for
-# the same reason: the Hub writes each microVM's config under
-# \$DATA_ROOT/firecracker/control and then dials the vsock socket the VMM
-# creates in that directory, so both must agree on the absolute path. The VMM
-# runs in a privileged sibling container (see
-# server/session-env/firecracker/firecracker-privileged-exec.ts); this
-# container stays unprivileged and gets no device access.
 # Cap the Hub container below host RAM. Agent sessions (and their tsc / npm /
 # vitest children) run inside this container, so a burst of concurrent
 # typechecks hits the cgroup limit and the kernel OOM-kills the largest of
@@ -465,7 +443,6 @@ exec docker run --rm --name agenthub-server \
   -v "\$DATA_ROOT/workspaces:/home/node/.agent-hub/workspaces" \
   -v "\$DATA_ROOT/projects:\$DATA_ROOT/projects" \
   -v "\$DATA_ROOT/workspaces:\$DATA_ROOT/workspaces" \
-  -v "\$DATA_ROOT/firecracker:\$DATA_ROOT/firecracker" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --add-host=host.docker.internal:host-gateway \
   \$DOCKER_GROUP_ARG \
@@ -474,9 +451,7 @@ exec docker run --rm --name agenthub-server \
   -e "AGENT_HUB_CONTAINER_PROJECTS_DIR=/home/node/projects" \
   -e "AGENT_HUB_CONTAINER_WORKSPACES_DIR=/home/node/.agent-hub/workspaces" \
   -e "AGENT_HUB_PREVIEW_HEALTH_HOST=host.docker.internal" \
-  -e "AGENT_HUB_FIRECRACKER_DIR=\$DATA_ROOT/firecracker" \
   \$${RUNNER_IMAGE_URI:+-e "FINALIZE_RUNNER_IMAGE_UBUNTU_24_04=\$RUNNER_IMAGE_URI"} \
-  \$${RUNNER_IMAGE_URI:+-e "AGENT_HUB_FIRECRACKER_PRIVILEGED_IMAGE=\$RUNNER_IMAGE_URI"} \
   \$${DESKTOP_IMAGE_URI:+-e "AGENT_HUB_DESKTOP_IMAGE=\$DESKTOP_IMAGE_URI"} \
   --env-file "\$REPO_DIR/.env" \
   "\$IMAGE_URI"
@@ -624,12 +599,7 @@ fi
 # the daemon resolves the bind mount against an empty dir on the host.
 # Card 9b868252; see the ECR-pull branch comment for the upgrade note.
 install -d -m 0755 -o 1000 -g 1000 \
-  "$DATA_ROOT/data" "$DATA_ROOT/uploads" "$DATA_ROOT/projects" "$DATA_ROOT/workspaces" \
-  "$DATA_ROOT/firecracker"
-# Hub-writable control plane for microVM config/pid/sockets. Lives under the
-# shared Firecracker data mount so agenthub-server and the privileged helper
-# see the same files (see AGENT_HUB_FIRECRACKER_CONTROL_DIR default).
-install -d -m 0750 -o 1000 -g 1000 "$DATA_ROOT/firecracker/control"
+  "$DATA_ROOT/data" "$DATA_ROOT/uploads" "$DATA_ROOT/projects" "$DATA_ROOT/workspaces"
 if [ -n "${docker_env_b64}" ]; then
   umask 077
   printf '%s' "${docker_env_b64}" | base64 -d > $REPO_DIR/.env
@@ -664,7 +634,6 @@ cd "$REPO_DIR" && docker run -d --name agenthub-server --restart unless-stopped 
   -v "$DATA_ROOT/workspaces:/home/node/.agent-hub/workspaces" \
   -v "$DATA_ROOT/projects:$DATA_ROOT/projects" \
   -v "$DATA_ROOT/workspaces:$DATA_ROOT/workspaces" \
-  -v "$DATA_ROOT/firecracker:$DATA_ROOT/firecracker" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --add-host=host.docker.internal:host-gateway \
   $DOCKER_GROUP_ARG \
@@ -672,7 +641,6 @@ cd "$REPO_DIR" && docker run -d --name agenthub-server --restart unless-stopped 
   -e "AGENT_HUB_HOST_WORKSPACES_DIR=$DATA_ROOT/workspaces" \
   -e "AGENT_HUB_CONTAINER_PROJECTS_DIR=/home/node/projects" \
   -e "AGENT_HUB_CONTAINER_WORKSPACES_DIR=/home/node/.agent-hub/workspaces" \
-  -e "AGENT_HUB_FIRECRACKER_DIR=$DATA_ROOT/firecracker" \
   --env-file "$REPO_DIR/.env" \
   agenthub:local
 %{ endif ~}

@@ -2,9 +2,8 @@
  * Reusable SessionEnv contract suite — behavior every adapter must honor,
  * expressed only through the `SessionEnv` interface plus a small harness.
  *
- * The host adapter runs it today (`host-session-env.test.ts`); the sysbox
- * adapter must import and pass the same suite when it ships. Import only
- * from `*.test.ts` files — this module pulls in vitest globals.
+ * The host adapter runs it (`host-session-env.test.ts`). Import only from
+ * `*.test.ts` files: this module pulls in vitest globals.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -26,7 +25,7 @@ export function describeSessionEnvContract(
   describe(`SessionEnv contract: ${adapterName}`, () => {
     it('exposes kind, sessionId and creation/activity timestamps', async () => {
       const env = await harness.createEnv();
-      expect(['host', 'sysbox']).toContain(env.kind);
+      expect(env.kind).toBe('host');
       expect(env.sessionId.length).toBeGreaterThan(0);
       expect(env.disposed).toBe(false);
       expect(env.lastActivityAtMs).toBeGreaterThanOrEqual(env.createdAtMs);
@@ -73,10 +72,7 @@ export function describeSessionEnvContract(
     });
 
     it('mapPortsOut resolves ports loopback-only and shares mapPort caching', async () => {
-      // 5173 is the single port every adapter harness declares up front —
-      // sysbox publishes are fixed at container start, so the contract can
-      // only exercise a pre-declared port. Multi-port ordering is covered in
-      // the host adapter's own suite.
+      // Multi-port ordering is covered in the host adapter's own suite.
       const env = await harness.createEnv();
       const [a] = await env.mapPortsOut([5173]);
       expect(a.internalPort).toBe(5173);
@@ -90,24 +86,17 @@ export function describeSessionEnvContract(
       expect(await env.mapPortsOut()).toEqual(env.listPortMappings());
     });
 
-    it('mountWorktree reports an in-env path and a host path only when shared', async () => {
+    it('mountWorktree reports the in-env path and the host path', async () => {
       const env = await harness.createEnv();
       const mount = await env.mountWorktree();
       expect(mount.envPath.length).toBeGreaterThan(0);
-      expect(mount.sharing).toBe(env.worktreeSharing);
-      // A host path must be offered exactly when it is authoritative.
-      // Advertising one under env-owned sharing is how stale reads start.
-      if (mount.sharing === 'host-shared') {
-        expect(mount.hostPath?.length ?? 0).toBeGreaterThan(0);
-      } else {
-        expect(mount.hostPath).toBeNull();
-      }
+      expect(mount.hostPath.length).toBeGreaterThan(0);
     });
 
-    it('worktreeIo agrees with the env about how the worktree is shared', async () => {
+    it('worktreeIo shares the worktree with the Hub', async () => {
       const env = await harness.createEnv();
-      expect(env.worktreeIo.sharing).toBe(env.worktreeSharing);
-      expect(env.worktreeIo.hostPath === null).toBe(env.worktreeSharing === 'env-owned');
+      expect(env.worktreeIo.sharing).toBe('host-shared');
+      expect(env.worktreeIo.hostPath).not.toBeNull();
     });
 
     it('touch bumps lastActivityAtMs', async () => {

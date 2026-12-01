@@ -60,7 +60,6 @@ import {
   isResolvePrSessionTitle,
   parseResolvePrNumberFromTitle,
 } from '@shared/utils/sessionTitlePr';
-import { latestSessionEnvLaunchStatus } from '@shared/utils/sessionEnvLaunch';
 import { resolveLiveStreamIdentity } from '@shared/utils/activeTaskSnapshot';
 import { HUB_ASSISTANT_AGENT_ID } from '@shared/utils/hub';
 import { needsAutopilotSetup } from '@shared/utils/sessionAutopilot';
@@ -399,20 +398,7 @@ export default function ChatScreen({
         );
       }
       case 'thinking':
-        return (
-          <ThinkingIndicator
-            agentColor={liveStream.agentColor}
-            statusText={
-              simple
-                ? undefined
-                : latestSessionEnvLaunchStatus(
-                      streamingMsgId ? eventsByMessage[streamingMsgId] : undefined,
-                    ) === 'started'
-                  ? 'Launching session VM…'
-                  : undefined
-            }
-          />
-        );
+        return <ThinkingIndicator agentColor={liveStream.agentColor} />;
       case 'streaming':
         return (
           <View>

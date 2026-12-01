@@ -64,10 +64,10 @@ real engineering work. It is **not** a bug, and it is **not** something to
 - **Only give access to people you trust to run code on the host.** Every user
   who can start a session can, transitively, run commands as the server user.
 - **Do not run a shared instance as a public multi-tenant service.** The
-  current architecture is not safe for mutually-distrusting tenants. True
-  multi-tenant isolation would require per-session microVM/Firecracker-grade
-  sandboxing (a separate guest kernel per session), which Agent Hub does not
-  provide today.
+  current architecture is not safe for mutually-distrusting tenants. Every
+  session runs directly on the host as the server user; there is no
+  per-session container or VM sandbox, and Agent Hub does not provide
+  multi-tenant isolation.
 - **Isolate the host.** Run the server as a dedicated, least-privileged OS user
   on a host (or VM/container) that contains only what that team is allowed to
   touch. Scope injected credentials to the minimum required. Segment the

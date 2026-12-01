@@ -702,8 +702,7 @@ export function createContainerDesktopRuntime(
       return parseScreenshotReply(await client.op(endpoint, token, { op: 'screenshot' }));
     },
     async input(key, event: DesktopInputEvent) {
-      // The Firecracker guest's rules, before any start: a bad coordinate
-      // must not cost a boot, and both backends refuse the same events.
+      // Validate before any start: a bad coordinate must not cost a boot.
       desktopInputArgv(event);
       const { body, timeoutMs } = inputEventToOp(event);
       await withComputer(key, (endpoint, token) => client.op(endpoint, token, body, timeoutMs));

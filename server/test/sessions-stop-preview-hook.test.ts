@@ -50,8 +50,7 @@ describe('session preview teardown', () => {
     await request.delete(`/api/sessions/${session.id}`).expect(200);
     await new Promise((resolve) => setImmediate(resolve));
     expect(stop).toHaveBeenCalledWith(session.id);
-    // Soft-delete archives keep the worktree; dispose must not forget disks.
-    expect(dispose).toHaveBeenCalledWith(session.id, { forgetWorkspace: false });
+    expect(dispose).toHaveBeenCalledWith(session.id);
   });
 
   it('purges the compose stack (volumes included) on archive, but not on a plain preview stop', async () => {

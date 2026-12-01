@@ -26,7 +26,6 @@ import { resolveGithubAppConfig } from './github-app-config.js';
 import { resolveGoogleOAuthConfig } from './google-oauth-config.js';
 import { resolveGoogleChatEventsConfig } from './google-chat-events-config.js';
 import { normalizeSmtpConfig } from './smtp-config.js';
-import { coerceSessionEnvAdapterMode } from './session-env/sysbox-capability.js';
 import { coerceDesktopRuntimeMode } from './desktop/desktop-runtime.js';
 import { coerceExecApprovalPatterns } from './desktop/computer-exec-patterns.js';
 import { CODEX_DEFAULT_MODEL } from './codex-model-capability.js';
@@ -619,18 +618,8 @@ const config: AppConfig = {
     return coerceConfigBooleanLoose(fileConfig.cursorSandboxBypass, true);
   })(),
 
-  // SessionEnv backend for per-session dev environments. 'auto' probes the
-  // host at boot and takes the strongest available boundary (sysbox, then
-  // container, then host); 'host' / 'sysbox' / 'container' force a backend.
-  // Unknown values fall back to 'auto' so a typo never forces a backend
-  // silently. See server/session-env/sysbox-capability.ts.
-  sessionEnvAdapter: coerceSessionEnvAdapterMode(
-    resolve('AGENT_HUB_SESSION_ENV_ADAPTER', 'sessionEnvAdapter', 'auto'),
-  ),
-
-  // Backend for agent desktops (the `computer` tool). 'auto' takes Firecracker
-  // when its backend is registered, else a container. See
-  // server/desktop/desktop-runtime-selection.ts.
+  // Backend for agent desktops (the `computer` tool). Desktops always run in
+  // containers; see server/desktop/desktop-runtime-selection.ts.
   desktopRuntime: coerceDesktopRuntimeMode(
     resolve('AGENT_HUB_DESKTOP_RUNTIME', 'desktopRuntime', 'auto'),
   ),

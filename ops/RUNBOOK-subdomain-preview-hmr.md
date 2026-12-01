@@ -115,15 +115,15 @@ file-watching sees agent edits without any `entryWorkdir`/`shadowDirs` wiring.
 Three constraints that are easy to get wrong:
 
 - **Bind `$PORT`, not the configured port.** The runtime announces the primary
-  entry's mapping as `PORT` — a pool-allocated host port on the host session-env
-  backend, the configured `internalPort` under sysbox. `client/vite.config.ts`
+  entry's mapping as `PORT`, a pool-allocated host port (sessions always run
+  on the host session env). `client/vite.config.ts`
   reads it through `buildPreviewServerConfig` (gated on `AGENT_HUB_PREVIEW=1`).
 - **Allow the upstream Host.** The proxy forwards
   `Host: $AGENT_HUB_PREVIEW_HEALTH_HOST`, which Vite 5 403s unless it is in
   `server.allowedHosts`. `resolvePreviewAllowedHosts` always appends it alongside
   the `.<subdomain-base>` entry.
-- **Keep the nested API off 3051.** On the host session-env backend the dev
-  server shares a network namespace with the Hub, which already owns 3051, so
+- **Keep the nested API off 3051.** The dev server runs on the host, so it
+  shares a network namespace with the Hub, which already owns 3051, so
   agent-hub pins `AGENT_HUB_PORT=3151` and points its data dir at
   `.agent-hub-preview/` — otherwise the nested Hub opens the host Hub's SQLite
   database.

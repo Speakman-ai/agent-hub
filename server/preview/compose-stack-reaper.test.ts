@@ -5,7 +5,7 @@
 
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import type { SysboxRunResult } from '../session-env/sysbox-session-env.js';
+import type { DockerRunResult } from './docker-run.js';
 import {
   composeProjectNameForSession,
   hubComposeProjectSessionPrefix,
@@ -14,10 +14,10 @@ import {
   sweepOrphanedComposeStacks,
 } from './compose-stack-reaper.js';
 
-const ok = (stdout = ''): SysboxRunResult => ({ ok: true, stdout, stderr: '' });
-const fail = (stderr: string): SysboxRunResult => ({ ok: false, stdout: '', stderr });
+const ok = (stdout = ''): DockerRunResult => ({ ok: true, stdout, stderr: '' });
+const fail = (stderr: string): DockerRunResult => ({ ok: false, stdout: '', stderr });
 
-function makeRun(respond: (argv: string[]) => SysboxRunResult) {
+function makeRun(respond: (argv: string[]) => DockerRunResult) {
   const calls: string[][] = [];
   const run = async (argv: string[]) => {
     calls.push(argv);
@@ -29,7 +29,7 @@ function makeRun(respond: (argv: string[]) => SysboxRunResult) {
 const FILTER = 'label=com.docker.compose.project=session-dfcb608c';
 
 /** Respond like a daemon holding a full stack for `session-dfcb608c`. */
-function fullStack(argv: string[]): SysboxRunResult {
+function fullStack(argv: string[]): DockerRunResult {
   const filtered = argv.includes(FILTER);
   if (argv[1] === 'ps' && filtered) return ok('c1\nc2\n');
   if (argv[1] === 'network' && argv[2] === 'ls' && filtered) return ok('n1\n');

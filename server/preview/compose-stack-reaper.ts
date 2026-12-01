@@ -33,7 +33,7 @@
  */
 
 import type { Database } from 'better-sqlite3';
-import type { SysboxRunFn } from '../session-env/sysbox-session-env.js';
+import type { DockerRunFn } from './docker-run.js';
 
 /** Label compose stamps on every container / network / volume it creates. */
 export const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
@@ -70,7 +70,7 @@ export interface ComposeStackReapResult {
 }
 
 export interface ReapComposeStackOpts {
-  run: SysboxRunFn;
+  run: DockerRunFn;
   projectName: string;
   /**
    * Also remove the stack's named volumes. False on a plain group stop so a
@@ -173,7 +173,7 @@ export async function reapComposeStack(
 }
 
 export interface SweepOrphanedComposeStacksOpts {
-  run: SysboxRunFn;
+  run: DockerRunFn;
   /**
    * True when a session whose id starts with `prefix` is still live (not
    * archived / soft-deleted). A live session's stack is never touched, even

@@ -714,12 +714,9 @@ describe('SettingsPage — sidebar navigation', () => {
     expect(await projectsView.findByText('Project Commands')).toBeTruthy();
     expect(projectsView.getByTestId('project-workflow-commands-p1')).toBeTruthy();
     expect(projectsView.getByText('Session startup')).toBeTruthy();
-    expect(projectsView.getByText('VM startup')).toBeTruthy();
+    expect(projectsView.queryByText('VM startup')).toBeNull();
     expect(
       projectsView.getByText('Commands that run at the start of every session. One per line.'),
-    ).toBeTruthy();
-    expect(
-      projectsView.getByText('Commands that run only when a session boots a VM. One per line.'),
     ).toBeTruthy();
     expect(projectsView.queryByText(/Session startup \(after env boot\)/)).toBeNull();
     projectsView.unmount();

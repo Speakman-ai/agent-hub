@@ -33,8 +33,8 @@ Cursor, Codex, Gemini, Grok) uses the same `<agenthub:react>` shape:
 - Debian + Xvfb + openbox + Chromium, screen fixed at **1280x800**, origin
   top-left. Coordinates are screenshot pixels.
 - Boots on first use (can take a minute), stops after 30 idle minutes, and
-  resumes on the next op. It runs in a container or a Firecracker microVM;
-  the ops behave the same on both.
+  resumes on the next op. It runs in a container, either on the Hub's Docker
+  or on the Finalize runner fleet; the ops behave the same on both.
 
 ## Ops
 
@@ -101,5 +101,5 @@ into few commands. Signing in with autofill is clicks and keystrokes, not
   Computer, or its access changed mid-turn. Do not retry; the remaining
   actions in the block were skipped.
 - **The desktop op failed: ...**: the runtime is unavailable on this host
-  (for example `desktopRuntime: firecracker` without KVM), the desktop could
+  (for example no Docker and no runner fleet), the desktop could
   not start, or the op itself failed. The message says which.

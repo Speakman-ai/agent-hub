@@ -1010,10 +1010,9 @@ export default function createPerUserEngineAuthRoutes(deps: RouteDeps): Router {
     const loginId = Date.now().toString(36);
     const proc = spawn(bin, ['login'], {
       cwd: home,
-      // Prefer file-backed credentials under the pinned per-user HOME so
-      // Firecracker guests can sync `$HOME/.cursor/auth.json` /
-      // `cli-config.json`. Keychain-only login looks "authenticated" on the
-      // Hub host probe but never reaches the session VM.
+      // Prefer file-backed credentials (`$HOME/.cursor/auth.json` /
+      // `cli-config.json`) under the pinned per-user HOME, which spawned
+      // sessions read.
       env: {
         ...process.env,
         HOME: home,

@@ -13,10 +13,7 @@ import path from 'path';
 import config from '../config.js';
 import { createHomeSpools, type HomeSpools } from './desktop-home-spool.js';
 import { getActiveOrgId } from '../orgs.js';
-import { isFirecrackerBackendRegistered } from '../session-env/firecracker/firecracker-backend-status.js';
-import { firecrackerDesktopRootfsStatus } from './desktop-rootfs-status.js';
 import {
-  DesktopRuntimeUnavailableError,
   describeDesktopRuntimeSelection,
   type DesktopRuntimeHostState,
   selectDesktopRuntime,
@@ -30,7 +27,7 @@ import {
   type ContainerDesktopRuntime,
 } from './container-desktop-runtime.js';
 import { resolveDesktopHomeStore, type DesktopHomeStore } from './desktop-home-store.js';
-import { hasDesktopContainers, hasTrackedDesktopHomeObjects } from './desktop-containers-store.js';
+import { hasTrackedDesktopHomeObjects } from './desktop-containers-store.js';
 import {
   getDesktopRuntime,
   getDesktopRuntimeForLiveView,
@@ -43,8 +40,6 @@ import type { DesktopRuntime } from './desktop-runtime.js';
 export function desktopHostState(): DesktopRuntimeHostState {
   return {
     configured: config.desktopRuntime,
-    firecrackerRegistered: isFirecrackerBackendRegistered(),
-    desktopRootfs: firecrackerDesktopRootfsStatus(),
     finalizeRunnerBackend: process.env.FINALIZE_RUNNER_BACKEND,
   };
 }
@@ -88,19 +83,13 @@ export function createDesktopContainerHost(
 
 /**
  * The container runtime, built and registered with the desktop runtime
- * registry on first use. Throws DesktopRuntimeUnavailableError when the
- * configured backend is firecracker and unavailable (fail closed).
+ * registry on first use.
  */
 export function getContainerDesktopRuntime(
   placement?: DesktopContainerPlacement,
 ): ContainerDesktopRuntime {
   if (runtime) return runtime;
   const resolved = placement ?? selectDesktopRuntime(desktopHostState()).containerPlacement;
-  if (!resolved) {
-    throw new DesktopRuntimeUnavailableError(
-      'Desktops on this host run in Firecracker microVMs, not containers.',
-    );
-  }
   const hosts = new Map<DesktopContainerPlacement, DesktopContainerHost>();
   const hostFor = (p: DesktopContainerPlacement) => {
     let h = hosts.get(p);
@@ -121,54 +110,25 @@ export function getContainerDesktopRuntime(
 /**
  * The runtime the `computer` tool drives on this host, per the selection
  * rules, tracked as agent ops (see getDesktopRuntime) so the Agent browser
- * pane follows the agent onto the desktop. Throws DesktopRuntimeUnavailableError when the selected backend is
- * not usable (an explicit firecracker that is not registered).
+ * pane follows the agent onto the desktop.
  */
 export function getActiveDesktopRuntime(): DesktopRuntime {
   const selection = selectDesktopRuntime(desktopHostState());
-  if (selection.kind === 'firecracker') {
-    const fc = getDesktopRuntime('firecracker');
-    if (!fc) {
-      throw new DesktopRuntimeUnavailableError(
-        'The Firecracker desktop backend is selected but did not start on this host.',
-      );
-    }
-    return fc;
-  }
-  const built = getContainerDesktopRuntime(selection.containerPlacement ?? undefined);
+  const built = getContainerDesktopRuntime(selection.containerPlacement);
   const container = getDesktopRuntime('container');
   if (container) return container;
   registerDesktopRuntime(built);
   return getDesktopRuntime('container') ?? built;
 }
 
-function placementForThisHost(): DesktopContainerPlacement {
-  return describeDesktopRuntimeSelection({
-    configured: 'container',
-    firecrackerRegistered: false,
-    desktopRootfs: { path: '', present: false },
-    finalizeRunnerBackend: process.env.FINALIZE_RUNNER_BACKEND,
-  }).containerPlacement!;
-}
-
 /**
- * Boot wiring. Registers the container runtime when containers are the
- * selected backend, and also whenever container desktops already exist, so
- * a profile delete can still remove their homes after the host switched to
- * Firecracker. Then re-attaches desktops left running by the previous
- * process, so idle stop still applies to them.
+ * Boot wiring. Registers the container runtime, then re-attaches desktops
+ * left running by the previous process, so idle stop still applies to them.
  */
 export async function registerContainerDesktopRuntimeOnBoot(): Promise<void> {
   try {
     const selection = describeDesktopRuntimeSelection(desktopHostState());
-    const placement =
-      selection.kind === 'container' && selection.containerPlacement
-        ? selection.containerPlacement
-        : hasDesktopContainers()
-          ? placementForThisHost()
-          : null;
-    if (!placement) return;
-    await getContainerDesktopRuntime(placement).adopt();
+    await getContainerDesktopRuntime(selection.containerPlacement).adopt();
   } catch (err) {
     console.warn(
       `[desktop] container runtime not registered: ${err instanceof Error ? err.message : String(err)}`,
@@ -229,5 +189,5 @@ export function __resetDesktopRuntimeForTests(): void {
  */
 export function getLiveViewDesktopRuntime(): DesktopRuntime | null {
   const selection = describeDesktopRuntimeSelection(desktopHostState());
-  return selection.kind ? getDesktopRuntimeForLiveView(selection.kind) : null;
+  return getDesktopRuntimeForLiveView(selection.kind);
 }

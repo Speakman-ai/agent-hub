@@ -9,7 +9,6 @@ import {
 } from './session-state.js';
 import type { NeedsInputKind } from './session-needs-input.js';
 import { isWorkflowProject, sessionCanUseDesignMode } from './project-mode-guards.js';
-import { isFirecrackerBackendRegistered } from './session-env/firecracker/firecracker-backend-status.js';
 import {
   parseAutopilotSessionConfig,
   type AutopilotSessionConfig,
@@ -85,14 +84,6 @@ export type SessionWireRow = SessionRow & {
    * degrade on stmts-less broadcast paths).
    */
   can_design_mode: boolean;
-  /**
-   * Whether this session can enter isolated / VM mode. True when Firecracker
-   * is registered on this host. False for workflow (no-code) projects when
-   * the caller passes `project`. When `project` is omitted (broadcasts,
-   * most session routes), still true if Firecracker is up so the mode picker
-   * does not hide VM after a `session-updated` overwrite.
-   */
-  can_isolated_mode: boolean;
   /**
    * Whether an Autopilot start may pick "Default branch + deploy" (`target:
    * mainline`). Mirrors the start route's gate so the setup forms enable the
@@ -226,15 +217,13 @@ function isSessionFinalizeFullyValidated(stmts: Stmts, sessionId: string): boole
  * Owning-project resolver for a session row. Most enrichment call sites —
  * WebSocket broadcasts (`session_created`, `session-updated`) and the routes
  * that reuse them — do not thread the `project` through, yet the client
- * capabilities below (`can_isolated_mode`, `can_design_mode`) are project-mode
+ * capabilities below (`can_design_mode`, `can_autopilot_mainline`) are project-mode
  * dependent. Rather than plumb `project` through ~40 call sites, `index.ts`
  * installs a resolver at boot (agent registry → project) so every path gets the
  * authoritative owning project. Mirrors `setSessionWorktreeIoResolver`.
  *
  * When no resolver is installed (unit tests, embedders) or the agent no longer
- * exists, the resolver returns null and the capabilities fail closed — an
- * unknown project is never treated as VM-eligible, so a workflow session can
- * never expose the VM picker just because its `project` was omitted.
+ * exists, the resolver returns null and the capabilities fail closed.
  */
 export type SessionProjectResolver = (row: SessionRow) => Project | null;
 
@@ -273,14 +262,6 @@ export function enrichSessionForClient(
     poller_next_run_at: poller?.nextRunAt ?? null,
     has_running_workers: signals?.hasRunningWorkers === true,
     can_design_mode: sessionCanUseDesignMode(row, resolvedProject),
-    // Fail closed on an unknown project: VM mode is offered only when we can
-    // positively confirm a non-workflow project. Workflow sessions (server-side
-    // guard rejects `isolated`) never expose the picker, even on a broadcast
-    // that omitted `project`.
-    can_isolated_mode:
-      isFirecrackerBackendRegistered() &&
-      resolvedProject != null &&
-      !isWorkflowProject(resolvedProject),
     // Same gate as the start route; workflow and unknown projects fail closed.
     can_autopilot_mainline:
       autopilotMainlineStartEnabled() &&

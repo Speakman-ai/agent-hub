@@ -16,7 +16,7 @@ features:
   - id: chat-session
     name: Chat session
     aliases: [chat, session, new session, send message]
-    description: Talk to a project agent; the reply streams in live over the WebSocket.
+    description: Talk to a project agent; the reply streams in live over the WebSocket. Sessions run on the Hub host.
     route: /#/chat
     steps:
       - In the sidebar, under a project agent, click "+ New Session"
@@ -30,6 +30,7 @@ features:
       - client/src/components/MessageInput.tsx
       - server/chat.ts
       - server/routes/sessions.ts
+      - server/session-mode.ts
       - server/websocket.ts
       - server/stream-parser.ts
 
@@ -238,6 +239,7 @@ features:
       - client/src/components/DevServerSection.tsx
       - server/preview/**
       - server/routes/preview-instances.ts
+      - server/session-env/**
 
   - id: session-artifacts
     name: Session artifacts
@@ -270,6 +272,7 @@ features:
     paths:
       - client/src/components/SessionTerminalPane.tsx
       - server/terminal/**
+      - server/session-env/**
 
   - id: agent-browser
     name: Agent browser

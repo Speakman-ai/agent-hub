@@ -144,15 +144,6 @@ describe('buildTerminalShellEnv', () => {
     expect(buildTerminalShellEnv(null, { envKind: 'host', ownerUserId: null })).toEqual({});
   });
 
-  it('skips a sysbox PTY, whose container cannot read Hub host paths', () => {
-    expect(
-      buildTerminalShellEnv(projectWith({ dev: SSO_PROFILE }), {
-        envKind: 'sysbox',
-        ownerUserId: null,
-      }),
-    ).toEqual({});
-  });
-
   it('returns an empty overlay when rendering the project files fails', () => {
     (configMod.default as { dataDir: string }).dataDir = '\0invalid';
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

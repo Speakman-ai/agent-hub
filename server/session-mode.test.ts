@@ -14,7 +14,6 @@ import {
   orchestrateSpawnParentId,
   isHubModeActive,
   isNonShippingSessionBehavior,
-  isIsolatedModeActive,
   isShippingCompatibleSessionMode,
   resolveCliWorkspaceAccess,
   defaultSessionModeForProject,
@@ -26,7 +25,6 @@ describe('session-mode helpers', () => {
   it('exposes the canonical mode list with chat as the default', () => {
     expect(SESSION_MODES).toEqual([
       'chat',
-      'isolated',
       'autopilot',
       'design',
       'scoping',
@@ -48,7 +46,6 @@ describe('session-mode helpers', () => {
       expect(isSessionMode('scoping')).toBe(true);
       expect(isSessionMode('skill-builder')).toBe(true);
       expect(isSessionMode('consult')).toBe(true);
-      expect(isSessionMode('isolated')).toBe(true);
       expect(isSessionMode('autopilot')).toBe(true);
     });
 
@@ -122,16 +119,15 @@ describe('session-mode helpers', () => {
     });
   });
 
-  describe('isIsolatedModeActive', () => {
-    it('is true only for isolated mode rows', () => {
-      expect(isIsolatedModeActive({ session_mode: 'isolated' })).toBe(true);
-      expect(isIsolatedModeActive({ session_mode: 'chat' })).toBe(false);
-      expect(isIsolatedModeActive({ session_mode: null })).toBe(false);
+  describe('removed isolated (VM) mode', () => {
+    it('is not a session mode, and a stale row normalizes to chat', () => {
+      expect(isSessionMode('isolated')).toBe(false);
+      expect(normalizeSessionMode('isolated')).toBe('chat');
     });
   });
 
   describe('isShippingCompatibleSessionMode', () => {
-    it('is true for chat, isolated, and autopilot only', () => {
+    it('is true for chat and autopilot only (a stale isolated row ships like chat)', () => {
       expect(isShippingCompatibleSessionMode('chat')).toBe(true);
       expect(isShippingCompatibleSessionMode('isolated')).toBe(true);
       expect(isShippingCompatibleSessionMode('autopilot')).toBe(true);

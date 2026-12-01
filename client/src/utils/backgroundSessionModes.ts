@@ -3,8 +3,7 @@ import { SESSION_CONTROL_OPTIONS } from './finalizeAutomation';
 /**
  * Modes a background agent's session may start in. Mirrors
  * `BACKGROUND_SESSION_MODES` in server/background-agent-session.ts: the
- * session-control picker minus Design (needs a ready worktree) and VM (needs
- * Firecracker).
+ * session-control picker minus Design (needs a ready worktree).
  */
 export const BACKGROUND_SESSION_MODE_VALUES = [
   'manual',

@@ -58,7 +58,6 @@ function resolveSessionModeFromRow(session: any) {
     m === 'skill-builder' ||
     m === 'consult' ||
     m === 'orchestrate' ||
-    m === 'isolated' ||
     m === 'autopilot' ||
     m === 'qa' ||
     m === 'no-guardrails'
@@ -147,9 +146,7 @@ export default function FinalizeBar({
     (sessionAgents || []).find((a: any) => a.id === session?.agent_id) ||
     (sessionAgents || [])[0] ||
     null;
-  const controlOptions = sessionControlOptionsForProject(project, sessionAgent, {
-    canUseVm: session?.can_isolated_mode === true,
-  });
+  const controlOptions = sessionControlOptionsForProject(project, sessionAgent);
   const fullyValidated = isFullyValidated(phases);
   const btn = deriveFinalizeButton({ status, fullyValidated, hasChanges });
   const navigation = useNavigation<any>();

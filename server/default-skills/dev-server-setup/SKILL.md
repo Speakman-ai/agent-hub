@@ -10,7 +10,7 @@ description: >-
   dev-server/setup-apply. Also checks the app itself is reachable from a remote
   browser (bind address, host allowlist, API base URL, trusted origins). The
   config lives in projects.json; only the reachability fixes touch the repo.
-version: 1.3.0
+version: 1.4.0
 keep-coding-instructions: true
 ---
 
@@ -65,16 +65,15 @@ Key fields:
 
 ## `prEnv.devServer` schema (mirror `server/dev-server-config.ts`)
 
-| Field | Contract |
-| --- | --- |
-| `startCommand` | Non-empty string, run via `sh -c` from `cwd`/worktree root. Default `npm run dev`. Run backing services first if needed, e.g. `docker compose up -d --wait db && npm run dev`. |
-| `env` | Map of **non-secret** `KEY: value`. POSIX key names. Reserved keys rejected: `PORT`, `AGENT_HUB_*`, `NODE_*`, `PATH`, `HOME`. |
-| `secretKeys` | Array of secret **names** only — references into the encrypted project-secrets store. Must be disjoint from `env`. Plaintext never goes here. |
-| `portMap` | Up to 16 `{ internalPort, label, primary? }`. Unique ports; exactly one `primary` (auto-promoted to the first if you omit it). Primary keeps `/preview/proxy/`; extras get `/preview/proxy/p/<port>/`. |
-| `healthPath` | Optional readiness path on the primary port. Must start with `/`. |
-| `readyTimeoutMs` | Optional int, 5000–3600000. Max wait for `healthPath` 2xx before the preview flips to failed. |
-| `cwd` | Optional worktree-relative subdir (monorepo). No leading `/`, no `..`. |
-| `aptPackages` | Optional array of OS-level (apt) package names the app needs at runtime but pip/npm can't supply — e.g. `imagemagick`, `libmagickwand-dev` (Python Wand / ImageMagick), `gdal-bin`, `libpq-dev`. Installed via `apt-get` **before** `startCommand`. Names are charset-validated (`a-z0-9`, `+.-`, optional `=version`); no shell metacharacters. **Only** installs when the Hub runs the **sysbox** session backend (isolated rootless per-session container). On the host backend the install is skipped with a loud warning in the preview logs — apt would need root and mutate the shared host. Up to 64 entries. |
+| Field            | Contract                                                                                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `startCommand`   | Non-empty string, run via `sh -c` from `cwd`/worktree root. Default `npm run dev`. Run backing services first if needed, e.g. `docker compose up -d --wait db && npm run dev`.                         |
+| `env`            | Map of **non-secret** `KEY: value`. POSIX key names. Reserved keys rejected: `PORT`, `AGENT_HUB_*`, `NODE_*`, `PATH`, `HOME`.                                                                          |
+| `secretKeys`     | Array of secret **names** only — references into the encrypted project-secrets store. Must be disjoint from `env`. Plaintext never goes here.                                                          |
+| `portMap`        | Up to 16 `{ internalPort, label, primary? }`. Unique ports; exactly one `primary` (auto-promoted to the first if you omit it). Primary keeps `/preview/proxy/`; extras get `/preview/proxy/p/<port>/`. |
+| `healthPath`     | Optional readiness path on the primary port. Must start with `/`.                                                                                                                                      |
+| `readyTimeoutMs` | Optional int, 5000–3600000. Max wait for `healthPath` 2xx before the preview flips to failed.                                                                                                          |
+| `cwd`            | Optional worktree-relative subdir (monorepo). No leading `/`, no `..`.                                                                                                                                 |
 
 ## Walkthrough
 
@@ -83,9 +82,8 @@ Key fields:
 3. **Port map** — ask for each internal port + short label; mark one primary. Seed defaults from `portGuesses`.
 4. **Health path** — ask (default `draft.healthPathGuess`); optional.
 5. **Env vs secrets** — scan `process.env` / `import.meta.env` usage (`Read`/`grep` the source). For each var, ask whether it is non-secret (→ `env`) or a secret (→ `secretKeys` + a value stored via `secrets.env`). Never echo secret values back.
-6. **System dependencies** — check whether the app needs native OS libraries that pip/npm can't install (a `MagickWand shared library not found` / `libGL.so` / `ImportError: lib*` crash at import is the tell). If so, add the apt package names to `aptPackages` (e.g. `imagemagick`, `libmagickwand-dev`). Tell the user these install only under the sysbox session backend; on the host backend they'll see a skip warning and must instead bake the libs into a compose image.
-7. **Reachability from a remote browser** — work the checklist below and edit the repo where it fails. Skipping this is how a preview goes green and still shows a blank page or an app whose every request fails.
-8. **Persist, then verify** — POST `setup-apply`, boot the preview, and fix until it comes up (see **Verify** below). Do not finish before that.
+6. **Reachability from a remote browser** — work the checklist below and edit the repo where it fails. Skipping this is how a preview goes green and still shows a blank page or an app whose every request fails.
+7. **Persist, then verify** — POST `setup-apply`, boot the preview, and fix until it comes up (see **Verify** below). Do not finish before that.
 
 ## Reachability from a remote browser
 
@@ -94,12 +92,12 @@ server in the session env through the Hub's authenticated proxy, so four
 assumptions that hold locally break, three of them silently. Check each against
 the repo and fix what fails — these are real code edits, so commit them.
 
-| # | Assumption that breaks | How it shows up | Fix |
-| --- | --- | --- | --- |
-| 1 | Server binds `127.0.0.1` | Preview never goes ready; health probe times out | Bind `0.0.0.0` (`vite --host 0.0.0.0`, `ng serve --host 0.0.0.0`, `manage.py runserver 0.0.0.0:8000`, `rails s -b 0.0.0.0`). Prefer a flag in `startCommand` over editing config. |
-| 2 | Host header is trusted | Blank page, or a 400/403 the dev server explains in its own log | Allow the proxied host. Vite `server.allowedHosts`, webpack-dev-server `allowedHosts`, Django `ALLOWED_HOSTS`, Rails `config.hosts`. The proxy sends a container address that is not knowable ahead of time. |
-| 3 | The API is at a loopback URL | **Page loads, every request fails.** The nastiest one — the preview looks fine | The client must not hardcode `http://127.0.0.1:<port>` / `localhost`. Derive it same-origin (see below) so extra ports resolve through their proxy mount. |
-| 4 | Cross-site POSTs are trusted | GETs fine, every form/login 403s | Trust the preview origin: Django `CSRF_TRUSTED_ORIGINS`, Rails `protect_from_forgery` origin check, any framework "trusted origins" list. |
+| #   | Assumption that breaks       | How it shows up                                                                | Fix                                                                                                                                                                                                          |
+| --- | ---------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | Server binds `127.0.0.1`     | Preview never goes ready; health probe times out                               | Bind `0.0.0.0` (`vite --host 0.0.0.0`, `ng serve --host 0.0.0.0`, `manage.py runserver 0.0.0.0:8000`, `rails s -b 0.0.0.0`). Prefer a flag in `startCommand` over editing config.                            |
+| 2   | Host header is trusted       | Blank page, or a 400/403 the dev server explains in its own log                | Allow the proxied host. Vite `server.allowedHosts`, webpack-dev-server `allowedHosts`, Django `ALLOWED_HOSTS`, Rails `config.hosts`. The proxy sends a container address that is not knowable ahead of time. |
+| 3   | The API is at a loopback URL | **Page loads, every request fails.** The nastiest one — the preview looks fine | The client must not hardcode `http://127.0.0.1:<port>` / `localhost`. Derive it same-origin (see below) so extra ports resolve through their proxy mount.                                                    |
+| 4   | Cross-site POSTs are trusted | GETs fine, every form/login 403s                                               | Trust the preview origin: Django `CSRF_TRUSTED_ORIGINS`, Rails `protect_from_forgery` origin check, any framework "trusted origins" list.                                                                    |
 
 **Deriving the API base URL (#3).** The primary port is served under a base href
 of `/api/sessions/<id>/preview/proxy/`, and every other port in `portMap` is
@@ -148,8 +146,7 @@ curl -s -X POST "$AGENT_HUB_URL/api/projects/$PROJECT_ID/dev-server/setup-apply"
       "env": { "API_BASE_URL": "http://localhost:4000" },
       "secretKeys": ["STRIPE_SECRET_KEY"],
       "portMap": [{ "internalPort": 3000, "label": "web", "primary": true }],
-      "healthPath": "/",
-      "aptPackages": ["imagemagick", "libmagickwand-dev"]
+      "healthPath": "/"
     },
     "secrets": { "env": "STRIPE_SECRET_KEY=sk_test_...", "defaultKind": "secret" }
   }'
@@ -197,6 +194,7 @@ exactly what is missing and do **not** call `wizard-complete`.
 
    The server answers **409** `{ "error": "preview_not_ready", "previewStatus", "message" }`
    unless this session's preview is `ready`. On 409, go back to Verify.
+
 2. After a 200, end with `<agenthub:close-card>`.
 
 Do **not** create a new branch and do **not** create or move any kanban card.

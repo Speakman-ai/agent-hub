@@ -128,13 +128,6 @@ export interface SessionRow {
    */
   autopilot_session_config?: string | null;
   /**
-   * Per-session session-env adapter override ('auto' | 'host' | 'sysbox' |
-   * 'container' | 'firecracker'). NULL/absent = use the global boot selection.
-   * Set on Autopilot worker sessions from the project's chosen isolation adapter
-   * so the worker runs under it even when the server's global adapter differs.
-   */
-  session_env_adapter?: string | null;
-  /**
    * Codex reasoning-effort preset for this session: `'high'` (default) or
    * `'pro'` (→ native `model_reasoning_effort=xhigh`). NULL/absent on legacy
    * rows and non-Codex sessions → treated as `'high'`. See
@@ -2500,7 +2493,6 @@ export interface Stmts {
   updateSessionPendingSkillContext: Stmt;
   updateSessionAutoShipOnComplete: Stmt;
   updateSessionFinalizeAutomation: Stmt;
-  updateSessionEnvAdapter: Stmt;
   getUserProjectSettings: Stmt;
   upsertUserProjectDefaultFinalizeAutomation: Stmt;
   updateSessionState: Stmt;
@@ -4065,17 +4057,7 @@ export interface Project {
    */
   preCommitCommands?: string[];
   /**
-   * Shell commands run inside the session environment after every isolated
-   * SessionEnv boot (Firecracker / container / sysbox), in the worktree cwd.
-   * The host adapter skips these — use {@link sessionStartupCommandsAll} for
-   * commands that should also run on host sessions. Started in the background
-   * so chat/terminal are not blocked. Scripts should be idempotent.
-   * Web client: Settings → Project Settings. Mobile does not expose this yet.
-   */
-  sessionStartupCommands?: string[];
-  /**
    * Shell commands run after every session boot, including host sessions.
-   * Combined with {@link sessionStartupCommands} on VM/container adapters.
    * Web client: Settings → Project Settings.
    */
   sessionStartupCommandsAll?: string[];
@@ -4519,30 +4501,11 @@ export interface AppConfig {
    */
   cursorSandboxBypass: boolean;
   /**
-   * Which SessionEnv backend runs per-session dev environments (dev server,
-   * PTY host, port mapping). `auto` (the default) probes the host at boot and
-   * picks `sysbox` when sysbox-runc is installed and registered with Docker,
-   * else `host`. MicroVM (`firecracker`) and privileged DinD (`container`) are
-   * never selected by `auto` — they require an explicit operator choice
-   * (agent CLIs still run host-side under `auto`, and privileged DinD is not
-   * a safe implicit fallback). Forced `sysbox` / `firecracker` fail closed
-   * when the probe fails (sessions error until the host is fixed or the mode
-   * is changed); forced `container` may degrade to `host` with a logged
-   * warning. Firecracker runs the VMM under the jailer by default. Configure
-   * via `sessionEnvAdapter` in config.json or env
-   * `AGENT_HUB_SESSION_ENV_ADAPTER`. Probe + selection:
-   * server/session-env/sysbox-capability.ts and
-   * server/session-env/firecracker/firecracker-capability.ts; host install:
-   * docs/deployment/SYSBOX-HOST-SETUP.md.
+   * Backend for agent desktops. Desktops always run in containers, so `auto`
+   * and `container` behave the same. Configure via `desktopRuntime` in
+   * config.json or env `AGENT_HUB_DESKTOP_RUNTIME`.
    */
-  sessionEnvAdapter: 'auto' | 'host' | 'sysbox' | 'container' | 'firecracker';
-  /**
-   * Backend for agent desktops. `auto` picks `firecracker` when its backend is
-   * registered, else `container`. An explicit `firecracker` fails closed when
-   * unavailable. Configure via `desktopRuntime` in config.json or env
-   * `AGENT_HUB_DESKTOP_RUNTIME`.
-   */
-  desktopRuntime: 'auto' | 'container' | 'firecracker';
+  desktopRuntime: 'auto' | 'container';
   /**
    * Regexes (case-insensitive) for computer-tool `exec` commands that always
    * need the session owner's approval. Null uses the built-in defaults; an
@@ -5228,32 +5191,20 @@ export interface RouteDeps {
    */
   getBackgroundShellWatcher?: () => { forgetSession: (sessionId: string) => void } | null;
   /**
-   * Tear down the session's environment (container, ports, processes). Called
+   * Tear down the session's environment (ports, processes). Called
    * when a session ends — the env deliberately survives an individual preview
    * or terminal exiting, so this is the only place it gets released.
    */
-  disposeSessionEnv?: (sessionId: string, opts?: { forgetWorkspace?: boolean }) => Promise<void>;
+  disposeSessionEnv?: (sessionId: string) => Promise<void>;
   /**
-   * Serialize a session-mode read/compare/persist decision while environment
-   * acquisition is blocked. The callback disposes through `disposeCurrent`
-   * only when its fresh comparison finds that the adapter changes.
-   */
-  transitionSessionEnv?: (
-    sessionId: string,
-    applyTransition: (disposeCurrent: () => Promise<void>) => void | Promise<void>,
-  ) => Promise<void>;
-  /**
-   * Read/write the session's worktree, wherever it physically lives. The only
-   * correct way to reach worktree contents: under a microVM env the worktree is
-   * on the guest's disk and `session.worktree_path` is the boot-time seed, so
-   * host `fs` / `git` would describe a session that has been committing all day
-   * as empty. Resolves to null when the session has no worktree.
+   * Read/write the session's worktree. Resolves to null when the session has
+   * no worktree.
    */
   getSessionWorktreeIo?: (sessionId: string) => Promise<SessionWorktreeIo | null>;
   /**
    * Clone or attach the session git worktree. Clone-only and shared: also
-   * called by Finalize/RUM setup apply and design import, which must NOT boot
-   * a VM. Wired from `index.ts` (`ensureWorktree`). Used by
+   * called by Finalize/RUM setup apply and design import, which must NOT
+   * start the session env. Wired from `index.ts` (`ensureWorktree`). Used by
    * `POST /api/sessions/:sessionId/workspace/ensure` before the environment
    * ensure below.
    */

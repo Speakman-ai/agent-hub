@@ -1,20 +1,14 @@
 /**
- * Host-side "Launching session VM" progress for env-owned (Firecracker) turns.
- *
- * Emitted before `ensureSessionEnv` so the chat tail and ProgressPanel can
- * show a spinner instead of a blank "Waiting for first event…" while disks
- * clone and the VMM boots.
+ * Host-side progress steps for session workspace provisioning and session
+ * startup hooks, shown in the chat tail and ProgressPanel.
  */
 import type { BroadcastFn, ProgressStepEvent, ProgressStepStatus } from '../types.js';
 import { buildSessionEventBroadcast } from '../session-event-broadcast.js';
 import { clampPayload } from '../session-events-store.js';
-import {
-  SESSION_ENV_LAUNCH_STEP,
-  SESSION_WORKSPACE_STEP,
-} from '../../shared/utils/sessionEnvLaunch.js';
+import { SESSION_WORKSPACE_STEP } from '../../shared/utils/sessionEnvLaunch.js';
 import { SESSION_STARTUP_STEP } from './session-startup-hooks.js';
 
-export { SESSION_ENV_LAUNCH_STEP, SESSION_STARTUP_STEP, SESSION_WORKSPACE_STEP };
+export { SESSION_STARTUP_STEP, SESSION_WORKSPACE_STEP };
 
 type StmtRun = { run: (...args: any[]) => unknown };
 
@@ -25,7 +19,6 @@ export type SessionEnvProgressStmts = {
 };
 
 const SESSION_STARTUP_MESSAGE_ID = '__session_startup__';
-const SESSION_ENV_LAUNCH_MESSAGE_ID = '__session_env_launch__';
 const SESSION_WORKSPACE_MESSAGE_ID = '__session_workspace__';
 
 function emitProgressStep(args: {
@@ -123,34 +116,6 @@ function emitProgressStep(args: {
     startedAt: event.startedAt,
     finishedAt: event.finishedAt ?? null,
     detail: event.detail ?? null,
-  });
-}
-
-export function emitSessionEnvLaunchProgress(args: {
-  stmts: SessionEnvProgressStmts;
-  broadcast: BroadcastFn;
-  sessionId: string;
-  /** Defaults to `__session_env_launch__` when omitted (manager / non-chat paths). */
-  messageId?: string;
-  nextSeq?: () => number;
-  status: ProgressStepStatus;
-  startedAt: number;
-  finishedAt?: number;
-  detail?: string;
-  log?: (msg: string) => void;
-}): void {
-  emitProgressStep({
-    stmts: args.stmts,
-    broadcast: args.broadcast,
-    sessionId: args.sessionId,
-    messageId: args.messageId ?? SESSION_ENV_LAUNCH_MESSAGE_ID,
-    step: SESSION_ENV_LAUNCH_STEP,
-    status: args.status,
-    startedAt: args.startedAt,
-    finishedAt: args.finishedAt,
-    detail: args.detail,
-    nextSeq: args.nextSeq,
-    log: args.log,
   });
 }
 

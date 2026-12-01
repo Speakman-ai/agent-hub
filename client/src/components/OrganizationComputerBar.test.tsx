@@ -110,12 +110,12 @@ describe('OrganizationComputerBar', () => {
       <Harness
         agent={assistant}
         put={vi.fn()}
-        runtime={() => Promise.resolve({ available: false, reason: 'Firecracker is missing.' })}
+        runtime={() => Promise.resolve({ available: false, reason: 'Docker is missing.' })}
       />,
     );
     await waitFor(() => expect(state()).toBe('unavailable'));
     expect(screen.getByTestId('organization-computer-detail').textContent).toMatch(
-      /Firecracker is missing\..*Chat still works/,
+      /Docker is missing\..*Chat still works/,
     );
   });
 

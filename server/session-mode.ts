@@ -27,7 +27,6 @@
 /** Canonical, ordered list of session modes. Order is display order. */
 export const SESSION_MODES = [
   'chat',
-  'isolated',
   'autopilot',
   'design',
   'scoping',
@@ -92,17 +91,6 @@ export function isSkillBuilderModeActive(
 }
 
 /**
- * Whether isolated / VM mode is active. Same ship surface as `chat` (Finalize
- * allowed), but the session env adapter is forced to Firecracker when that
- * backend is registered — see `resolveSessionEnvAdapterForSession`.
- */
-export function isIsolatedModeActive(
-  session: { session_mode?: string | null } | null | undefined,
-): boolean {
-  return normalizeSessionMode(session?.session_mode) === 'isolated';
-}
-
-/**
  * Whether Autopilot session mode is active. Same ship surface as `chat`
  * (Finalize push allowed, repeatedly), plus a startup card and a named
  * feature branch that a human merges.
@@ -123,12 +111,7 @@ export function isShippingCompatibleSessionMode(
   mode: SessionMode | string | null | undefined,
 ): boolean {
   const normalized = normalizeSessionMode(mode);
-  return (
-    normalized === 'chat' ||
-    normalized === 'isolated' ||
-    normalized === 'autopilot' ||
-    normalized === 'no-guardrails'
-  );
+  return normalized === 'chat' || normalized === 'autopilot' || normalized === 'no-guardrails';
 }
 
 /**

@@ -87,9 +87,6 @@ fi
 # the daemon (the host) but not in the container's filesystem namespace.
 # Two -v flags for the same source are aliases for one inode; agents
 # keep using /home/node/... unchanged.
-# Firecracker: mount host artifact/control dir at the same absolute path the
-# Hub and privileged VMM helper both dial. PRIVILEGED_IMAGE runs the VMM in a
-# sibling container (this Hub stays unprivileged; no /dev/kvm here).
 MEM_TOTAL_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
 HUB_MEM_PCT="${AGENT_HUB_CONTAINER_MEMORY_PCT:-75}"
 HUB_MEM_ARGS=""
@@ -106,7 +103,6 @@ exec docker run --rm --name agenthub-server \
   -v "$DATA_ROOT/workspaces:/home/node/.agent-hub/workspaces" \
   -v "$DATA_ROOT/projects:$DATA_ROOT/projects" \
   -v "$DATA_ROOT/workspaces:$DATA_ROOT/workspaces" \
-  -v "$DATA_ROOT/firecracker:$DATA_ROOT/firecracker" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --add-host=host.docker.internal:host-gateway \
   $DOCKER_GROUP_ARG \
@@ -115,9 +111,7 @@ exec docker run --rm --name agenthub-server \
   -e "AGENT_HUB_CONTAINER_PROJECTS_DIR=/home/node/projects" \
   -e "AGENT_HUB_CONTAINER_WORKSPACES_DIR=/home/node/.agent-hub/workspaces" \
   -e "AGENT_HUB_PREVIEW_HEALTH_HOST=host.docker.internal" \
-  -e "AGENT_HUB_FIRECRACKER_DIR=$DATA_ROOT/firecracker" \
   ${RUNNER_IMAGE_URI:+-e "FINALIZE_RUNNER_IMAGE_UBUNTU_24_04=$RUNNER_IMAGE_URI"} \
-  ${RUNNER_IMAGE_URI:+-e "AGENT_HUB_FIRECRACKER_PRIVILEGED_IMAGE=$RUNNER_IMAGE_URI"} \
   --env-file "$REPO_DIR/.env" \
   "$IMAGE_URI"
 

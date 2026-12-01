@@ -16,7 +16,7 @@ description: >-
   the Claude Code CLI / Agent SDK alone — coincidental vocabulary is not a
   trigger.
 category: platform
-version: 3.1.0
+version: 3.2.0
 keep-coding-instructions: true
 ---
 

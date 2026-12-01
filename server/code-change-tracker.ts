@@ -70,10 +70,8 @@ export interface CodeChangeTrackerDeps {
 /**
  * Does the session have uncommitted or unpushed work?
  *
- * Needs `sessionId`, not just a path: under a microVM env the worktree lives
- * on the guest's disk and the host directory is the boot-time seed, so a
- * host-side `git status` would call an active session clean and the
- * "changes ready" indicator would never fire.
+ * Needs `sessionId`, not just a path: the worktree is read through the
+ * session's {@link SessionWorktreeIo}.
  */
 export async function isWorktreeDirty(
   sessionId: string,

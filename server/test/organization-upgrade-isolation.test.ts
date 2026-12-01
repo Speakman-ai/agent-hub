@@ -78,8 +78,6 @@ import { initBackgroundAgentSessionHook } from '../background-agent-session.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import { organizationWorkspaceId } from '../organization-workspace-id.js';
 import { resolveDesktopComputerIdentity } from '../desktop/desktop-computer-identity.js';
-import { createDesktopComputersStore } from '../desktop/desktop-computers-store.js';
-import { desktopVmId } from '../desktop/firecracker-desktop-runtime.js';
 import { getBrowserProfile, getOrCreateBrowserProfile } from '../browser-profiles-store.js';
 import { withBrowserProfile } from '../browser-agent-settings.js';
 import { shouldDeliverBroadcast } from '../broadcast-filter.js';
@@ -255,14 +253,6 @@ describe('legacy upgrade', () => {
     const login = createApiKey('bob', 'Phone login').token;
     createOrgTodo({ orgId: 'default', title: 'Server-wide task', createdByUserId: 'ana' });
     createOrgTodo({ orgId: 'acme', title: 'Acme task', createdByUserId: 'ana' });
-    getOrgsDb()
-      .prepare(
-        `INSERT INTO desktop_computers (user_id, agent_id, project_id, kind, vm_id, slot)
-         VALUES ('ana', 'shared-dev', 'shared', 'firecracker', 'vm-legacy', 7),
-                ('ana', 'acme-only-dev', 'acme-only', 'container', 'vm-acme', NULL),
-                ('ana', 'acme-only-dev', 'acme-only', 'firecracker', 'vm-acme-fc', 8)`,
-      )
-      .run();
     // A saved browser login for a project that only the Acme Server has today. The row
     // records no Server, so nothing proves Acme created it.
     const acmeLogin = getOrCreateBrowserProfile({
@@ -308,7 +298,6 @@ describe('legacy upgrade', () => {
       'project_members',
       'project_member_restrictions',
       'org_todos',
-      'desktop_computers',
       'api_keys',
     ];
     const snapshot = () =>
@@ -348,8 +337,6 @@ describe('legacy upgrade', () => {
     expect(after.project_members).toEqual(before.project_members);
     expect(after.project_member_restrictions).toEqual(before.project_member_restrictions);
     expect(after.org_todos).toEqual(before.org_todos);
-    // Legacy Computers carry no Server provenance: none is moved, renamed or deleted.
-    expect(after.desktop_computers).toEqual(before.desktop_computers);
     expect(after.api_keys).toEqual(before.api_keys);
     expect(getActiveOrgId()).toBe('acme');
     expect(
@@ -407,21 +394,12 @@ describe('legacy upgrade', () => {
       if (!identity.ok) throw new Error(identity.reason);
       return identity.key;
     };
-    const computers = createDesktopComputersStore();
-    expect(
-      computers.listForKey(keyOn('default', 'shared-dev', 'shared')).map((r) => r.vmId),
-    ).toEqual(['vm-legacy']);
     // Unattributed legacy data stays in the default partition, retained and reachable there,
     // and is never handed to another Server because a project with that id exists there.
-    expect(
-      computers.listForKey(keyOn('default', 'acme-only-dev', 'acme-only')).map((r) => r.vmId),
-    ).toEqual(['vm-acme', 'vm-acme-fc']);
     expect(getBrowserProfile(keyOn('default', 'acme-only-dev', 'acme-only'))?.id).toBe(
       acmeLogin.id,
     );
-    expect(computers.listForKey(keyOn('acme', 'acme-only-dev', 'acme-only'))).toEqual([]);
     expect(getBrowserProfile(keyOn('acme', 'acme-only-dev', 'acme-only'))).toBeNull();
-    expect(computers.listForKey(keyOn('acme', 'shared-dev', 'shared'))).toEqual([]);
   });
 
   it("never transfers a deleted project's Computer or login to a reused id on another Server", () => {
@@ -437,14 +415,7 @@ describe('legacy upgrade', () => {
     });
     if (!legacy.ok) throw new Error(legacy.reason);
     const login = getOrCreateBrowserProfile(legacy.key);
-    getOrgsDb()
-      .prepare(
-        `INSERT INTO desktop_computers (user_id, agent_id, project_id, kind, vm_id)
-         VALUES (?, ?, ?, 'container', 'vm-default-p')`,
-      )
-      .run(legacy.key.userId, legacy.key.agentId, legacy.key.projectId);
     const rows = () => ({
-      computers: getOrgsDb().prepare('SELECT * FROM desktop_computers ORDER BY rowid').all(),
       profiles: getOrgsDb().prepare('SELECT * FROM browser_profiles ORDER BY rowid').all(),
     });
     const startup = () => {
@@ -474,7 +445,6 @@ describe('legacy upgrade', () => {
     if (!onAcme.ok) throw new Error(onAcme.reason);
     expect(onAcme.key.projectId).not.toBe(legacy.key.projectId);
     expect(getBrowserProfile(onAcme.key)).toBeNull();
-    expect(createDesktopComputersStore().listForKey(onAcme.key)).toEqual([]);
     expect(getBrowserProfile(legacy.key)?.id).toBe(login.id);
   });
 });
@@ -884,7 +854,6 @@ describe('two organizations sharing a project with live sessions', () => {
     if (!onDefault.ok || !onAcme.ok) throw new Error('identity refused');
     expect(onDefault.key).toEqual({ userId: 'ana', agentId: 'shared-dev', projectId: 'shared' });
     expect(onAcme.key.projectId).not.toBe('shared');
-    expect(desktopVmId(onAcme.key)).not.toBe(desktopVmId(onDefault.key));
     const defaultLogin = getOrCreateBrowserProfile(onDefault.key);
     const acmeLogin = getOrCreateBrowserProfile(onAcme.key);
     expect(acmeLogin.id).not.toBe(defaultLogin.id);

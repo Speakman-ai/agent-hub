@@ -249,6 +249,5 @@ describe('hidesShipControls', () => {
   });
   it('keeps them for build sessions', () => {
     expect(hidesShipControls('push', 'chat')).toBe(false);
-    expect(hidesShipControls('manual', 'isolated')).toBe(false);
   });
 });

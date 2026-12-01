@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'fs';
 
 vi.mock('./config.js', () => ({
-  default: { defaultCwd: '/tmp', sessionEnvAdapter: 'auto' },
+  default: { defaultCwd: '/tmp' },
 }));
 
 // Poison the environment before worktree.js evaluates `installChildEnv`.

@@ -734,7 +734,7 @@ export default function App({ initialView }: any = {}) {
   >({});
   /**
    * Sessions whose open-time ensure FAILED. Tracked separately from the
-   * settled (success) map so a failed VM boot keeps the composer gated instead
+   * settled (success) map so a failed environment boot keeps the composer gated instead
    * of enabling it — the value is the error message shown with a Retry action.
    */
   const [workspaceEnsureErrorBySession, setWorkspaceEnsureErrorBySession] = useState<
@@ -6309,13 +6309,11 @@ export default function App({ initialView }: any = {}) {
             ? 'consult'
             : activeSession?.session_mode === 'hub'
               ? 'hub'
-              : activeSession?.session_mode === 'isolated'
-                ? 'isolated'
-                : activeSession?.session_mode === 'autopilot'
-                  ? 'autopilot'
-                  : activeSession?.session_mode === 'no-guardrails'
-                    ? 'no-guardrails'
-                    : 'chat';
+              : activeSession?.session_mode === 'autopilot'
+                ? 'autopilot'
+                : activeSession?.session_mode === 'no-guardrails'
+                  ? 'no-guardrails'
+                  : 'chat';
   const designModeActive = sessionMode === 'design';
   const scopingModeActive = sessionMode === 'scoping';
   // The scoping pane consumes board updates while the main view is chat.
@@ -6339,7 +6337,6 @@ export default function App({ initialView }: any = {}) {
         setSessionConsultMode(true);
       } else if (
         patch.session_mode === 'chat' ||
-        patch.session_mode === 'isolated' ||
         patch.session_mode === 'autopilot' ||
         patch.session_mode === 'no-guardrails' ||
         patch.finalize_automation !== undefined
@@ -6445,14 +6442,14 @@ export default function App({ initialView }: any = {}) {
 
   // Fire an ensure for every opened worktree session, independent of the
   // persisted worktree_path. A persisted path proves the clone happened once,
-  // but the session VM/container is in-memory and can be gone after a Hub
+  // but the session environment is in-memory and can be gone after a Hub
   // restart or idle reap — reopening such a session must reboot it so the
   // first chat does not pay the boot delay.
   const activeSessionNeedsWorkspaceEnsure = shouldEnsureSessionWorkspaceOnOpen(activeSession);
 
   // Provision the git worktree and boot the environment for a session so Start
   // preview mounts the same checkout the agent will edit (not project.cwd) and
-  // the first chat turn spawns in a ready VM. Success marks the session ready;
+  // the first chat turn spawns in a ready environment. Success marks the session ready;
   // FAILURE records an error (not ready) so the composer stays gated and a
   // Retry path is offered — a failed boot must never enable the composer.
   const runSessionWorkspaceEnsure = useCallback(
@@ -6540,7 +6537,7 @@ export default function App({ initialView }: any = {}) {
   );
 
   // Model open-time readiness PER ACTIVATION. The attempted/settled state above
-  // otherwise persists for the whole browser lifetime, so a session whose VM is
+  // otherwise persists for the whole browser lifetime, so a session whose environment is
   // idle-reaped while the user works elsewhere would reopen still marked
   // attempted+settled — skipping the reboot and opening the composer against a
   // dead environment. Reset both when leaving the session (effect cleanup keyed
@@ -6557,13 +6554,13 @@ export default function App({ initialView }: any = {}) {
   }, [activeSessionId]);
 
   // Invalidate open-time readiness on WebSocket disconnect. A drop can mean a
-  // Hub restart that lost every in-memory session VM while the persisted
+  // Hub restart that lost every in-memory session environment while the persisted
   // worktree_path survives, so trusting the settled/attempted state after
   // reconnect would leave the composer enabled against a dead environment.
   // Clearing it forces the ensure effect (which re-runs when `connected` flips
   // back to true) to issue a fresh, re-gating ensure. In-flight requests are
   // left alone: the ensure POST is served by the server, so a request that
-  // completes after a restart genuinely reflects the rebooted VM.
+  // completes after a restart genuinely reflects the restarted environment.
   useEffect(() => {
     if (connected) return;
     workspaceEnsureAttemptedRef.current.clear();

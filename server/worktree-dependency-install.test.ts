@@ -20,7 +20,7 @@ let childProcessExecMock: ReturnType<typeof vi.fn>;
 const deferredInstalls: Array<() => void> = [];
 
 const { configState } = vi.hoisted(() => ({
-  configState: { defaultCwd: '/tmp', sessionEnvAdapter: 'auto' as string },
+  configState: { defaultCwd: '/tmp' },
 }));
 
 vi.mock('./config.js', () => ({
@@ -110,7 +110,6 @@ describe('setupDependencies awaited install failures', () => {
 
   beforeEach(() => {
     cleanup = [];
-    configState.sessionEnvAdapter = 'auto';
     delete process.env.TEST_WORKTREE_EXEC_FAIL;
     sourceDir = path.join(os.tmpdir(), `wh-src-${Date.now()}`);
     cloneDir = path.join(os.tmpdir(), `wh-clone-${Date.now()}`);
@@ -226,21 +225,7 @@ describe('setupDependencies awaited install failures', () => {
     clearDependencyInstallFailureMarker(cloneDir);
   });
 
-  it('skips host install when skipHostInstall is set (isolated / guest owns deps)', async () => {
-    const { __test } = await worktreePromise;
-    childProcessExecMock.mockClear();
-
-    await __test.setupDependencies(sourceDir, cloneDir, 'npm ci', {
-      awaitInstall: true,
-      preferInstallAllScript: false,
-      skipHostInstall: true,
-    });
-
-    expect(childProcessExecMock).not.toHaveBeenCalled();
-  });
-
-  it('still installs on the host when sessionEnvAdapter is firecracker (VM is opt-in)', async () => {
-    configState.sessionEnvAdapter = 'firecracker';
+  it('installs dependencies on the host', async () => {
     const { __test } = await worktreePromise;
     childProcessExecMock.mockClear();
 

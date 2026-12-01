@@ -4,9 +4,8 @@
  * Every phase after the gate — rebase, the CI step runner, push — drives `git`
  * and `docker` against a real host directory. Under a `host-shared` backend
  * that directory is the session worktree itself and nothing here does any
- * work. Under `env-owned` (a microVM) there is no such directory: the guest
- * holds the only current copy, and the host path the session row records is
- * the seed the VM booted from.
+ * work. Under `env-owned` there is no such directory: the env holds the only
+ * current copy, and the host path the session row records is a stale seed.
  *
  * Rather than teach ~25 modules to speak {@link SessionWorktreeIo}, this
  * materialises the session's committed history into a staging checkout the

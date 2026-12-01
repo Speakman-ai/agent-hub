@@ -128,7 +128,6 @@ describe('subscribePreviewDetection', () => {
       idleTTL: 600,
       env: {},
       secretKeys: [],
-      aptPackages: [],
     });
     expect(project.prEnv?.startScript).toBe('npm run dev');
     expect(project.prEnv?.internalPort).toBe(5173);

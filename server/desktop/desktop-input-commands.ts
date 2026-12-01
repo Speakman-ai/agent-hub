@@ -1,11 +1,8 @@
 /**
  * xdotool argv for DesktopRuntime input events, outside the container's
- * control daemon. The Firecracker backend validates with it on the Hub before
- * booting, and the guest vm-agent validates again and runs it. Validation and
- * argv come from the control daemon, so both backends accept and reject
- * exactly the same input.
- *
- * Imported by the guest bundle: keep it free of Hub-only dependencies.
+ * control daemon. The container runtime validates with it on the Hub before
+ * starting the computer. Validation and argv come from the control daemon, so
+ * the Hub and the daemon accept and reject exactly the same input.
  */
 import {
   OpValidationError,

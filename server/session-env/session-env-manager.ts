@@ -1,34 +1,15 @@
 /**
- * SessionEnvManager — one environment per session, owned by the session.
+ * SessionEnvManager: one environment per session, owned by the session.
  *
- * Previously the dev-server runtime created the `SessionEnv` as a side effect
- * of starting a preview, and everything else had to borrow it. That made the
- * preview the de-facto owner of the session's whole environment, with two
- * consequences users hit constantly:
- *
- *   - **The terminal depended on the preview.** Opening a shell in a
- *     containerized session required starting a dev server first, because
- *     that was the only code path that created a container. On the sysbox
- *     backend the terminal simply refused with "start the session dev server
- *     first" — a shell, blocked on an unrelated feature.
- *   - **Stopping the preview destroyed the environment.** Disposing the
- *     dev server tore down the container out from under any terminal or
- *     command still using it.
- *
- * Here the session owns the environment and every consumer — preview,
- * terminal, and eventually the agent CLI and tests — asks the manager for the
- * *same* one. That shared identity is the point: a test the agent runs and a
- * request the preview serves hit one filesystem, one set of backing services,
- * one network. Anything less and "it works in the preview but not in the
- * tests" becomes a class of bug the platform creates on its own.
- *
- * Teardown is driven by the session lifecycle (archive/delete) and by the
- * idle reaper, not by any single feature stopping.
+ * Preview, terminal, and session startup hooks all ask the manager for the
+ * same env, so a test the agent runs and a request the preview serves share
+ * one worktree and one set of processes. Teardown is driven by the session
+ * lifecycle (archive/delete) and by the idle reaper, not by any single
+ * feature stopping.
  */
 
-import type { SessionEnv, SessionEnvDisposeOpts, SessionEnvKind } from './session-env.js';
+import type { SessionEnv, SessionEnvDisposeOpts } from './session-env.js';
 import { createSessionEnv, type CreateSessionEnvOpts } from './select-session-env.js';
-import { getSessionEnvSelection, whenSessionEnvSelectionReady } from './sysbox-capability.js';
 import {
   clearSessionStartupStatus,
   startSessionStartupHooks,
@@ -42,34 +23,17 @@ export interface SessionEnvManagerDeps {
    * at a path that does not exist.
    */
   resolveWorktree: (sessionId: string) => string | null;
-  /**
-   * Adapter to build for this session. Defaults to the boot-time capability
-   * selection. Callers may force `host` for workflow (no-code) projects so
-   * they never boot a VM against the shared project workspace.
-   */
-  resolveAdapter?: (sessionId: string) => SessionEnvKind;
   /** Seam for tests. Defaults to the real registry. */
-  createEnv?: (kind: SessionEnvKind, opts: CreateSessionEnvOpts) => SessionEnv;
-  /**
-   * Host-port allocator for adapters that publish ports. Container envs
-   * under container-IP routing never call this.
-   */
+  createEnv?: (opts: CreateSessionEnvOpts) => SessionEnv;
+  /** Host-port allocator for preview port mappings. */
   allocateHostPort?: (internalPort: number) => number | Promise<number>;
-  /** Companion to {@link allocateHostPort} — drop the reservation after Docker binds (or start fails). */
-  releaseHostPort?: (hostPort: number) => void;
-  /**
-   * Preview internal ports to declare before the first container start.
-   * Under published-ports routing, a terminal-first openPty would otherwise
-   * start with an empty `-p` set and lock out later mapPortsOut.
-   */
-  resolvePublishPorts?: (sessionId: string) => number[] | null;
   /**
    * Project startup commands for this session (empty = skip). Looked up after
-   * mountWorktree. The resolver decides host vs VM (all-session vs VM-only).
+   * mountWorktree.
    * `ensure()` does not wait unless `{ waitForStartup: true }` is passed
    * (autonomous dispatch).
    */
-  resolveStartupCommands?: (sessionId: string, kind: SessionEnvKind) => string[];
+  resolveStartupCommands?: (sessionId: string) => string[];
   /**
    * Progress callback for background session startup hooks (Progress panel).
    */
@@ -81,31 +45,8 @@ export interface SessionEnvManagerDeps {
     finishedAt?: number;
     detail?: string;
   }) => void;
-  /**
-   * Progress for non-host env boot (`Launching session VM`). Fired around
-   * create + mountWorktree so the Progress panel covers the blank gap before
-   * session startup hooks. Host adapter skips this (no VM/container to boot).
-   */
-  onEnvLaunchProgress?: (update: {
-    sessionId: string;
-    status: 'started' | 'completed' | 'failed';
-    startedAt: number;
-    finishedAt?: number;
-    detail?: string;
-  }) => void;
   /** Idle envs with no live processes are reaped after this long. Default 4h. */
   idleTtlMs?: number;
-  /**
-   * Resolves once the boot GC sweep has finished. That sweep deletes every
-   * labeled session container it finds, on the premise that envs live only in
-   * Hub memory so anything labeled must be from a previous run. The HTTP and
-   * WebSocket servers accept traffic well before it completes, so without this
-   * gate a terminal opened seconds after a restart creates a container the
-   * sweep then removes as a leak — the readiness probe polls a container that
-   * no longer exists and fails minutes later. Rejections are ignored: a failed
-   * sweep must not make every session env unstartable.
-   */
-  bootSweep?: Promise<unknown>;
   logger?: { log: (m: string) => void; warn: (m: string) => void };
 }
 
@@ -113,7 +54,7 @@ const DEFAULT_IDLE_TTL_MS = 4 * 60 * 60 * 1000;
 
 export type SessionEnvEnsureOpts = {
   /**
-   * Wait until project `sessionStartupCommands` finish (ready / failed /
+   * Wait until project `sessionStartupCommandsAll` finish (ready / failed /
    * skipped) before resolving. Default false — interactive chat and preview
    * can start while npm install / venv setup still run in the background.
    * Autonomous dispatch passes true so the first turn sees a finished env.
@@ -139,26 +80,10 @@ export class SessionEnvManager {
   /**
    * Teardowns still in flight, keyed by session.
    *
-   * A session's container name is derived from its id, so the old container and
-   * its replacement compete for one name. `dispose` drops the map entry as soon
-   * as it starts — it has to, or a caller would be handed an env that is already
-   * going away — which leaves a window where `ensure` sees nothing and starts
-   * building while `docker rm -f` is still running. Docker then either rejects
-   * the name as in use or, if the removal lands second, deletes the container
-   * the new session is using. Creation waits on this instead.
+   * Creation waits on a pending teardown so a replacement env never races the
+   * old one's process and port cleanup.
    */
   private readonly teardowns = new Map<string, Promise<void>>();
-  /**
-   * Adapter-changing configuration transitions, keyed by session.
-   *
-   * `ensure()` must not recreate an environment while a mode update is
-   * deciding whether adapter selection changes. A transition registers its
-   * barrier synchronously, performs the complete read/compare/dispose/write
-   * operation, then releases acquisition. Multiple transitions serialize in
-   * call order.
-   */
-  private readonly transitions = new Map<string, Promise<void>>();
-
   constructor(deps: SessionEnvManagerDeps) {
     this.deps = deps;
     this.idleTtlMs = deps.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
@@ -171,20 +96,13 @@ export class SessionEnvManager {
   /**
    * The session's environment, creating it on first use. Idempotent and
    * safe under concurrent callers — the preview and the terminal starting
-   * at the same moment must not produce two containers for one session.
+   * at the same moment must not produce two envs for one session.
    *
-   * Resolves after the adapter is mounted (VM / container / host). Pass
+   * Resolves after the worktree is mounted. Pass
    * `{ waitForStartup: true }` to also wait for project session-startup
    * hooks (npm install, venv, …) before returning.
    */
   ensure(sessionId: string, opts: SessionEnvEnsureOpts = {}): Promise<SessionEnv> {
-    const pendingTransition = this.transitions.get(sessionId);
-    if (pendingTransition) {
-      return pendingTransition.then(
-        () => this.ensure(sessionId, opts),
-        () => this.ensure(sessionId, opts),
-      );
-    }
     // A dispose in flight owns the session name — wait for it before deciding
     // whether to reuse (failed stop) or replace (successful stop).
     const pendingTeardown = this.teardowns.get(sessionId);
@@ -210,11 +128,8 @@ export class SessionEnvManager {
     this.entries.set(sessionId, entry);
     entry.promise = this.#create(sessionId, entry);
     entry.promise.catch(() => {
-      // A failed creation must not wedge the session when nothing was started.
-      // If an env object exists and is still live, retain it — Firecracker may
-      // have left taps/slots/VMM ownership after a failed boot teardown.
+      // A failed creation must not wedge the session.
       if (this.entries.get(sessionId) !== entry) return;
-      if (entry.env && !entry.env.disposed && entry.env.retainAfterFailedEnsure()) return;
       this.entries.delete(sessionId);
     });
     return this.#awaitEnsure(sessionId, entry.promise, opts);
@@ -241,19 +156,10 @@ export class SessionEnvManager {
   }
 
   async #create(sessionId: string, entry: Entry): Promise<SessionEnv> {
-    // Capture before awaiting anything dispose can race with — see
-    // dispose-during-bootSweep. A teardown registered *after* we enter must
-    // not be awaited here (that deadlocks with teardown awaiting us).
-    const priorTeardown = this.teardowns.get(sessionId);
-    await whenSessionEnvSelectionReady();
-    if (this.entries.get(sessionId) !== entry) {
-      throw new Error(`Session ${sessionId} environment creation was superseded during boot`);
-    }
-    if (this.deps.bootSweep) await this.deps.bootSweep.catch(() => undefined);
     // Only wait on a teardown that was already registered when we entered
-    // create. A dispose that starts while we are blocked on bootSweep registers
-    // a *new* teardown — awaiting that here would deadlock with #teardown
-    // waiting on this same entry.promise.
+    // create; awaiting a later one would deadlock with #teardown waiting on
+    // this same entry.promise.
+    const priorTeardown = this.teardowns.get(sessionId);
     if (priorTeardown) await priorTeardown.catch(() => undefined);
     if (this.entries.get(sessionId) !== entry) {
       throw new Error(`Session ${sessionId} environment creation was superseded during boot`);
@@ -264,34 +170,16 @@ export class SessionEnvManager {
         `Session ${sessionId} has no workspace yet. Wait for workspace provisioning to finish.`,
       );
     }
-    const kind = (this.deps.resolveAdapter ?? (() => getSessionEnvSelection().adapter))(sessionId);
-    const create = this.deps.createEnv ?? createSessionEnv;
-    const publishPorts = this.deps.resolvePublishPorts?.(sessionId) ?? null;
-    const sysboxDeps = {
-      ...(this.deps.allocateHostPort ? { allocateHostPort: this.deps.allocateHostPort } : {}),
-      ...(this.deps.releaseHostPort ? { releaseHostPort: this.deps.releaseHostPort } : {}),
-      ...(publishPorts && publishPorts.length > 0 ? { publishPorts } : {}),
-    };
+    const create = this.deps.createEnv ?? ((opts: CreateSessionEnvOpts) => createSessionEnv(opts));
     const hostDeps = this.deps.allocateHostPort
       ? { allocateHostPort: this.deps.allocateHostPort }
       : undefined;
 
-    const launchStartedAt = Date.now();
-    const reportLaunch = kind !== 'host';
-    if (reportLaunch) {
-      this.deps.onEnvLaunchProgress?.({
-        sessionId,
-        status: 'started',
-        startedAt: launchStartedAt,
-      });
-    }
-
     try {
-      const env = create(kind, {
+      const env = create({
         sessionId,
         worktreePath,
         ...(hostDeps ? { hostDeps } : {}),
-        ...(Object.keys(sysboxDeps).length > 0 ? { sysboxDeps } : {}),
       });
       entry.env = env;
       // Self-eviction: an env disposed directly (reaper, teardown, crash
@@ -300,20 +188,12 @@ export class SessionEnvManager {
         if (this.entries.get(sessionId) === entry) this.entries.delete(sessionId);
       });
       await env.mountWorktree();
-      if (reportLaunch) {
-        this.deps.onEnvLaunchProgress?.({
-          sessionId,
-          status: 'completed',
-          startedAt: launchStartedAt,
-          finishedAt: Date.now(),
-        });
-      }
-      this.logger.log(`[session-env] ${sessionId}: ready on "${kind}" adapter`);
+      this.logger.log(`[session-env] ${sessionId}: ready`);
 
-      // Project startup hooks (all-session ± VM-only). `ensure()` does not
+      // Project startup hooks. `ensure()` does not
       // await these unless the caller passed `{ waitForStartup: true }`
       // (autonomous dispatch). Abort on dispose.
-      const commands = this.deps.resolveStartupCommands?.(sessionId, kind) ?? [];
+      const commands = this.deps.resolveStartupCommands?.(sessionId) ?? [];
       if (commands.length > 0) {
         const abort = new AbortController();
         entry.startupAbort = abort;
@@ -336,16 +216,7 @@ export class SessionEnvManager {
       return env;
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`[session-env] ${sessionId}: "${kind}" adapter failed: ${detail}`);
-      if (reportLaunch) {
-        this.deps.onEnvLaunchProgress?.({
-          sessionId,
-          status: 'failed',
-          startedAt: launchStartedAt,
-          finishedAt: Date.now(),
-          detail,
-        });
-      }
+      this.logger.warn(`[session-env] ${sessionId}: environment failed: ${detail}`);
       throw err;
     }
   }
@@ -354,33 +225,6 @@ export class SessionEnvManager {
   get(sessionId: string): SessionEnv | null {
     const env = this.entries.get(sessionId)?.env ?? null;
     return env && !env.disposed ? env : null;
-  }
-
-  /**
-   * Atomically replace the adapter-selection state with respect to `ensure()`.
-   *
-   * Acquisition waits on the registered barrier while `applyTransition`
-   * rereads adapter-selection state, conditionally disposes the old
-   * environment, and persists the requested update. The callback receives the
-   * disposal operation so that even updates which turn out not to change the
-   * adapter remain serialized with transitions queued ahead of them.
-   */
-  transitionAdapter(
-    sessionId: string,
-    applyTransition: (disposeCurrent: () => Promise<void>) => void | Promise<void>,
-  ): Promise<void> {
-    const prior = this.transitions.get(sessionId) ?? Promise.resolve();
-    const transition = prior
-      .catch(() => undefined)
-      .then(() => applyTransition(() => this.dispose(sessionId)));
-    this.transitions.set(sessionId, transition);
-    const clear = () => {
-      if (this.transitions.get(sessionId) === transition) {
-        this.transitions.delete(sessionId);
-      }
-    };
-    void transition.then(clear, clear);
-    return transition;
   }
 
   /** Sessions with a live (or in-flight) env. */
@@ -393,15 +237,13 @@ export class SessionEnvManager {
     const entry = this.entries.get(sessionId);
     if (!entry) {
       // Already being torn down by another caller. Reporting "done" while the
-      // container is still there would let the caller act on a name it does
+      // env is still there would let the caller act on resources it does
       // not own yet.
       await this.teardowns.get(sessionId)?.catch(() => undefined);
       return;
     }
-    // Keep the map entry until dispose succeeds. Firecracker (and any adapter
-    // that fails closed on stop) must retain ownership of live VM resources —
-    // deleting first would let ensure() create a second env against the same
-    // taps/disks while stopVmm is still failing.
+    // Keep the map entry until dispose succeeds so ensure() cannot create a
+    // second env against resources a failing stop still owns.
     let teardown = this.teardowns.get(sessionId);
     if (!teardown) {
       teardown = this.#teardown(sessionId, entry, opts).finally(() => {
@@ -419,7 +261,7 @@ export class SessionEnvManager {
     let env = entry.env;
     if (!env) {
       // Creation still in flight — wait for it so we dispose a real env
-      // rather than leaking the container it is about to start.
+      // rather than leaking the processes it is about to start.
       env = await entry.promise.catch(() => null);
     }
     if (!env) return;
@@ -439,9 +281,7 @@ export class SessionEnvManager {
   }
 
   /**
-   * Dispose envs idle past the TTL with nothing running inside them. A
-   * container holding a database and an image cache is not free, and a
-   * session nobody has touched in hours should not keep one.
+   * Dispose envs idle past the TTL with nothing running inside them.
    */
   async reap(nowMs: number): Promise<{ scanned: number; reaped: number }> {
     let reaped = 0;
@@ -451,19 +291,6 @@ export class SessionEnvManager {
       if (!env || env.disposed) continue;
       if (env.liveProcessCount() > 0) continue;
       if (nowMs - env.lastActivityAtMs < this.idleTtlMs) continue;
-      let detached = false;
-      try {
-        detached = await env.hasDetachedWorkload();
-      } catch (err) {
-        // Fail closed: a probe error must not delete a live guest/container.
-        this.logger.warn(
-          `[session-env] ${sessionId}: workload probe failed (skipping reap): ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-        continue;
-      }
-      if (detached) continue;
       this.logger.log(`[session-env] ${sessionId}: reaping idle environment`);
       await this.dispose(sessionId);
       reaped++;

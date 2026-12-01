@@ -434,7 +434,6 @@ interface OnboardBody {
     color?: string;
     githubRepo?: { owner: string; repo: string };
     preCommitCommands?: unknown;
-    sessionStartupCommands?: unknown;
     sessionStartupCommandsAll?: unknown;
     checkHealCommands?: unknown;
     checkHealMaxRounds?: unknown;
@@ -484,7 +483,7 @@ const normalizeSessionStartupCommands = normalizePreCommitCommands;
 
 function assignStartupCommandField(
   project: Record<string, unknown>,
-  key: 'sessionStartupCommands' | 'sessionStartupCommandsAll',
+  key: 'sessionStartupCommandsAll',
   raw: unknown,
 ): void {
   const lines = normalizeSessionStartupCommands(raw);
@@ -1803,7 +1802,6 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
       color,
       commands,
       preCommitCommands,
-      sessionStartupCommands,
       sessionStartupCommandsAll,
       checkHealCommands,
       checkHealMaxRounds,
@@ -1817,7 +1815,6 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
       color?: string;
       commands?: ProjectCommands;
       preCommitCommands?: unknown;
-      sessionStartupCommands?: unknown;
       sessionStartupCommandsAll?: unknown;
       checkHealCommands?: unknown;
       checkHealMaxRounds?: unknown;
@@ -1937,11 +1934,6 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
     }
     const pcCreate = normalizePreCommitCommands(preCommitCommands);
     if (pcCreate.length) (project as Record<string, unknown>).preCommitCommands = pcCreate;
-    assignStartupCommandField(
-      project as Record<string, unknown>,
-      'sessionStartupCommands',
-      sessionStartupCommands,
-    );
     assignStartupCommandField(
       project as Record<string, unknown>,
       'sessionStartupCommandsAll',
@@ -2158,10 +2150,10 @@ This workspace has no git repo and no PR automation — your job is planning, or
       } else {
         return res.status(400).json({ error: 'mode must be "dev", "workflow", or null' });
       }
-      // Mode drives SessionEnv adapter + worktree routing (workflow → host /
-      // project.cwd; dev → possibly Firecracker env-owned). A live session may
-      // already hold a warm env on the old adapter — flipping mode would split
-      // chat onto one filesystem while terminal/preview keep another. Reject
+      // Mode drives worktree routing (workflow → project.cwd; dev → a session
+      // worktree). A live session may already hold a warm env on the old
+      // path; flipping mode would split chat onto one filesystem while
+      // terminal/preview keep another. Reject
       // until every live session is archived/deleted.
       const nextEffective: ProjectMode = pendingMode === 'clear' ? 'dev' : pendingMode;
       if (nextEffective !== getProjectMode(project)) {
@@ -2312,13 +2304,6 @@ This workspace has no git repo and no PR automation — your job is planning, or
       const pc = normalizePreCommitCommands(rawPc);
       if (pc.length) (project as Record<string, unknown>).preCommitCommands = pc;
       else delete (project as Record<string, unknown>).preCommitCommands;
-    }
-    if ((req.body as Record<string, unknown>).sessionStartupCommands !== undefined) {
-      assignStartupCommandField(
-        project as Record<string, unknown>,
-        'sessionStartupCommands',
-        (req.body as Record<string, unknown>).sessionStartupCommands,
-      );
     }
     if ((req.body as Record<string, unknown>).sessionStartupCommandsAll !== undefined) {
       assignStartupCommandField(
@@ -3628,10 +3613,6 @@ This workspace has no git repo and no PR automation — your job is planning, or
     }
     const pcOnboard = normalizePreCommitCommands(projectData.preCommitCommands);
     if (pcOnboard.length) (project as Record<string, unknown>).preCommitCommands = pcOnboard;
-    const startupOnboard = normalizeSessionStartupCommands(projectData.sessionStartupCommands);
-    if (startupOnboard.length) {
-      (project as Record<string, unknown>).sessionStartupCommands = startupOnboard;
-    }
     const startupAllOnboard = normalizeSessionStartupCommands(
       projectData.sessionStartupCommandsAll,
     );
