@@ -565,6 +565,9 @@ const SkillImprovementRecordSchema = registerComponent(
           injectedLessonIds: z.array(z.string()).optional().openapi({
             description: 'Lesson ids that were injected into the triggering session.',
           }),
+          injectedMemoryIds: z.array(z.string()).optional().openapi({
+            description: 'MEMORY.md entry ids that were injected into the triggering session.',
+          }),
           traceExcerpt: z.string().optional().openapi({
             description:
               'Session trace text the proposal is based on, as quoted by the reflector (redacted). Untrusted; render as plain text.',

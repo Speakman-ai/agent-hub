@@ -41,8 +41,11 @@ export const MAX_MEMORY_DELTAS = 50;
 export const MAX_MEMORY_ENTRY_CHARS = 2000;
 
 export type MemoryEntryStatus = 'active' | 'retired';
-/** `file`: found in MEMORY.md (migration or a hand edit). */
-export type MemoryEntrySource = 'file' | 'session' | 'wiki';
+/**
+ * `file`: found in MEMORY.md (migration or a hand edit). `reflector`: a
+ * reflector proposal a person approved.
+ */
+export type MemoryEntrySource = 'file' | 'session' | 'wiki' | 'reflector';
 
 export type MemoryHistoryAction =
   | 'created'
@@ -380,6 +383,8 @@ export function mutateMemory<T>(
     fileContent?: string;
     /** False when `fn` refused the operation; nothing is written then. */
     shouldCommit?: (result: T) => boolean;
+    /** Runs under the same lock once MEMORY.md and the store are written. */
+    afterCommit?: (result: T) => void;
   } = {},
 ): T {
   const storePath = memoryStorePath(workspace);
@@ -399,6 +404,7 @@ export function mutateMemory<T>(
         writeFileAtomicSync(memoryPath, rendered);
       }
       if (JSON.stringify(store) !== JSON.stringify(before)) writeMemoryStore(storePath, store);
+      opts.afterCommit?.(result);
       return result;
     },
     'memory',

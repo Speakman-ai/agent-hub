@@ -3629,6 +3629,21 @@ export const api = {
       `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/improvements/${encodeURIComponent(improvementId)}/reject`,
       { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
     ),
+  // MEMORY.md changes proposed by the reflector, held for review. Approve needs
+  // Admin and a signed-in person; `confirmedTargetText` approves against a
+  // target entry that changed since the proposal (the server returned 409 stale).
+  getMemoryProposals: (projectId: string, status = 'pending') =>
+    fetchJSON(`/projects/${projectId}/memory-proposals?status=${encodeURIComponent(status)}`),
+  approveMemoryProposal: (projectId: string, proposalId: string, confirmedTargetText?: string) =>
+    fetchJSON(`/projects/${projectId}/memory-proposals/${encodeURIComponent(proposalId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(confirmedTargetText !== undefined ? { confirmedTargetText } : {}),
+    }),
+  rejectMemoryProposal: (projectId: string, proposalId: string, reason?: string) =>
+    fetchJSON(`/projects/${projectId}/memory-proposals/${encodeURIComponent(proposalId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
   // Run the skill's evals with and without a pending lesson (Admin+). 202 while
   // it runs; the evidence arrives on the record via skill_improvement_update.
   runSkillImprovementEvals: (

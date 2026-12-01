@@ -376,16 +376,21 @@ features:
       - Click "Build a skill" to start the guided builder
       - Expand a project skill to see its eval history; "Compare with previous" shows per-case changes
       - On a pending lesson, "Run evals" tries the skill's evals with and without the lesson
+      - 'Under "Pending memory changes", approve or reject a MEMORY.md change the reflector proposed'
     proof:
       - The project's skills list, or "No skills found for this project"
       - Clicking "Build a skill" opens a builder session
       - An expanded project skill shows "Eval history" with stored runs or "No eval runs stored yet."
       - 'A pending lesson shows "Eval evidence" beside Approve; a skill without evals reads "No evidence: this skill has no evals."'
+      - 'A pending memory change shows the current entry next to the proposed text, and has no "Run evals" control'
     paths:
       - client/src/components/SkillsPage.tsx
       - client/src/components/SkillEvalHistory.tsx
       - client/src/components/LessonEvalEvidence.tsx
+      - client/src/components/PendingMemoryChanges.tsx
       - server/lesson-eval-evidence.ts
+      - server/memory-proposals.ts
+      - server/routes/memory-proposals.ts
       - server/routes/skills.ts
       - server/routes/skill-evals.ts
       - server/skill-*.ts

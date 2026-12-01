@@ -4,10 +4,21 @@ const REFLECTOR_TRIGGER_TEXT: Record<string, string> = {
   qa_finding: 'QA filed a finding against this work',
 };
 
-/** Why the reflector proposed a lesson. All text is untrusted and rendered plain. */
-export default function ReflectorEvidence({ id, evidence }: { id: string; evidence: any }) {
+/** Why the reflector proposed a change. All text is untrusted and rendered plain. */
+export default function ReflectorEvidence({
+  id,
+  evidence,
+  kind = 'lesson',
+}: {
+  id: string;
+  evidence: any;
+  kind?: 'lesson' | 'memory';
+}) {
   const injected: string[] = Array.isArray(evidence.injectedLessonIds)
     ? evidence.injectedLessonIds
+    : [];
+  const injectedMemory: string[] = Array.isArray(evidence.injectedMemoryIds)
+    ? evidence.injectedMemoryIds
     : [];
   return (
     <div
@@ -20,11 +31,12 @@ export default function ReflectorEvidence({ id, evidence }: { id: string; eviden
           ? ` · ${evidence.fixRoundCount} fix round${evidence.fixRoundCount === 1 ? '' : 's'}`
           : ''}
         {injected.length ? ` · lessons in the session: ${injected.join(', ')}` : ''}
+        {injectedMemory.length ? ` · memory in the session: ${injectedMemory.join(', ')}` : ''}
       </p>
       {evidence.enforceable ? (
         <p className="text-[11px] text-amber-300" data-testid={`reflector-enforceable-${id}`}>
           This looks catchable by a lint rule, type or test. Prefer adding that check and rejecting
-          the lesson.
+          the {kind === 'memory' ? 'memory change' : 'lesson'}.
           {evidence.checkSuggestion ? ` Suggested check: ${evidence.checkSuggestion}` : ''}
         </p>
       ) : null}
