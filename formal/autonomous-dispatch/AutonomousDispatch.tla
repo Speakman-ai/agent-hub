@@ -24,12 +24,11 @@ CONSTANTS
     SpecOpenInit,       \* spec decisions still open at start
     Ticks,              \* concurrent tick processes
     HumanReopens,       \* people may drag a Done or Cancelled card back to To Do
-    \* Mutation switches. The faithful model sets all three to TRUE.
+    \* Mutation switches. The faithful model sets all four to TRUE.
     Reread,             \* the claim re-reads the card and the in-flight count inside the transaction
     PhaseGate,          \* findIncompletePredecessor gates ticks, claims, and phase starts
     ManagerForwardsAny, \* the manager may forward any card, not only ones it was offered
-    \* Proposed fix switch. FALSE is the code as written.
-    GuardedRollback     \* rollbackCard only acts while the card is still In Progress
+    GuardedRollback     \* rollbackCard is a compare-and-set on the column and the session link
 
 Cards == DOMAIN PhaseOf
 Phases == {PhaseOf[c] : c \in Cards}
@@ -216,18 +215,24 @@ StartOk(c) ==
     /\ UNCHANGED <<col, assigned, offered, tick, running, epicAuto, specOpen, badStarts,
                    reopened>>
 
-\* startEpicWorkerTurn fails after its awaits; rollbackCard puts the card
-\* back in the column it was claimed from (To Do) and clears the assignee,
-\* without looking at where the card is now. GuardedRollback models the fix:
-\* leave the card alone once something else moved it.
+\* startEpicWorkerTurn fails after its awaits and rollbackCard runs. Inside an
+\* immediate transaction it puts the card back in the column it was claimed
+\* from (To Do) and restores the assignee, but only when the card is still In
+\* Progress and still linked to the failing start's session; otherwise it
+\* leaves the card alone. Each claim stamps its own session synchronously, so
+\* the link belongs to the latest claim. With one worker on the card the
+\* failing start is that claim; with more, the counters cannot tell which
+\* start is failing, so both outcomes are allowed. GuardedRollback = FALSE is
+\* the unguarded rollback the code had before the fix.
 StartFail(c) ==
     /\ starting[c] > 0
     /\ starting' = [starting EXCEPT ![c] = @ - 1]
-    /\ IF GuardedRollback /\ col[c] # "inprogress"
-       THEN UNCHANGED <<col, assigned, reopened>>
-       ELSE /\ col' = [col EXCEPT ![c] = "todo"]
-            /\ assigned' = [assigned EXCEPT ![c] = FALSE]
-            /\ reopened' = (reopened \/ Settled(c))
+    /\ \E linked \in (IF Workers(c) = 1 THEN {TRUE} ELSE BOOLEAN) :
+         IF GuardedRollback /\ ~(col[c] = "inprogress" /\ linked)
+         THEN UNCHANGED <<col, assigned, reopened>>
+         ELSE /\ col' = [col EXCEPT ![c] = "todo"]
+              /\ assigned' = [assigned EXCEPT ![c] = FALSE]
+              /\ reopened' = (reopened \/ Settled(c))
     /\ UNCHANGED <<live, offered, tick, running, epicAuto, specOpen, badStarts>>
 
 WorkerEnd(c) ==
