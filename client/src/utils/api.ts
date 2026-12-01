@@ -3771,6 +3771,10 @@ export const api = {
   getMyCodexAuth: () => fetchJSON('/auth/me/codex-auth'),
   putMyCodexAuth: (body: any) =>
     fetchJSON('/auth/me/codex-auth', { method: 'PUT', body: JSON.stringify(body) }),
+  getMyOnePassword: () => fetchJSON('/auth/me/onepassword'),
+  putMyOnePassword: (token: string) =>
+    fetchJSON('/auth/me/onepassword', { method: 'PUT', body: JSON.stringify({ token }) }),
+  deleteMyOnePassword: () => fetchJSON('/auth/me/onepassword', { method: 'DELETE' }),
   getMyGrokAuth: () => fetchJSON('/auth/me/grok-auth'),
   putMyGrokAuth: (body: any) =>
     fetchJSON('/auth/me/grok-auth', { method: 'PUT', body: JSON.stringify(body) }),

@@ -19,6 +19,9 @@ import { render, screen } from '@testing-library/react';
 (vi as any).mock('./GithubConnectionSection', () => ({
   default: () => <div>github-connection</div>,
 }));
+(vi as any).mock('./OnePasswordConnectionSection', () => ({
+  default: () => <div>onepassword-connection</div>,
+}));
 
 import ConnectionsSection from './ConnectionsSection';
 import { getUserRole } from '../utils/auth';
@@ -55,12 +58,12 @@ describe('ConnectionsSection', () => {
     expect(screen.getByRole('region', { name: 'GitHub' })).toBeInTheDocument();
   });
 
-  it('reserves a 1Password card after GitHub', async () => {
+  it('renders the 1Password card after GitHub', async () => {
     stubMe({ id: 'u1', username: 'plain', role: 'User' });
     render(<ConnectionsSection />);
     const onePassword = await screen.findByRole('region', { name: '1Password' });
     const github = screen.getByRole('region', { name: 'GitHub' });
-    expect(onePassword).toHaveTextContent('1Password');
+    expect(onePassword).toHaveTextContent('onepassword-connection');
     expect(
       github.compareDocumentPosition(onePassword) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
