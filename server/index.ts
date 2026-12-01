@@ -564,7 +564,9 @@ import {
   spawnEpicWorkerForCard,
 } from './autonomous.js';
 import { EpicManager, setEpicManager } from './epic-manager.js';
-import { setSessionOwner } from './session-ownership.js';
+import { getSessionOwner, setSessionOwner } from './session-ownership.js';
+import { configureReflector } from './reflector.js';
+import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
 import { setEpicWorkerStarter } from './epic-worker-dispatch.js';
 
 import type {
@@ -1900,6 +1902,32 @@ const { devServerRuntime } = createPreviewRuntimes({
       /* best-effort — same rationale as notifyLog */
     }
   },
+});
+
+// Reflector: proposes skill lessons after failed sessions (off per project
+// by default). Runs from Finalize and QA without blocking either.
+configureReflector({
+  getDb,
+  cfg: config,
+  findProject: (projectId) => findProject(projectId) ?? null,
+  resolveSession: (sessionId) => {
+    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+    if (!session || session.deleted_at) return null;
+    const found = findAgent(session.agent_id);
+    return {
+      agentId: session.agent_id,
+      agentRole: found?.agent.role ?? null,
+      ownerUserId: getSessionOwner(sessionId),
+    };
+  },
+  buildSpawnEnv: (ownerUserId, engine) =>
+    resolveSessionCliSpawnEnv({
+      cfg: config,
+      ownerId: ownerUserId,
+      credsOwnerId: ownerUserId,
+      sessionId: null,
+      engine,
+    }),
 });
 
 // Hub-owned background shells — long-running commands that survive across

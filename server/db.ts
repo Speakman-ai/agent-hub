@@ -30,6 +30,7 @@ import { BACKGROUND_SHELLS_SCHEMA } from './background-shells/background-shell-s
 import { FINALIZE_METRICS_SCHEMA } from './finalize/metrics-schema.js';
 import { migrateFinalizeOutcomes, UPSERT_FINALIZE_OUTCOME_SQL } from './finalize/outcomes.js';
 import { TEST_INVENTORY_SCHEMA_SQL } from './finalize/test-inventory-schema.js';
+import { REFLECTOR_RUNS_SCHEMA } from './reflector-schema.js';
 import { FINALIZE_PARITY_SCHEMA } from './finalize/parity-store.js';
 import { FINALIZE_SERVER_CI_SCHEMA } from './finalize/ci-config-store.js';
 import { stuckRunProgressClockSql } from './finalize/stuck-run-clock-sql.js';
@@ -1470,6 +1471,7 @@ function initDb(dataDir: string): void {
   db.exec(TOOL_ERRORS_SCHEMA);
   db.exec(FINALIZE_METRICS_SCHEMA);
   migrateFinalizeOutcomes(db);
+  db.exec(REFLECTOR_RUNS_SCHEMA);
   db.exec(TEST_INVENTORY_SCHEMA_SQL);
 
   // Finalize↔GitHub parity harness — one row per (project, commit) recording

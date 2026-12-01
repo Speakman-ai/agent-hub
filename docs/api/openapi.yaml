@@ -19727,6 +19727,65 @@ components:
           type: string
           nullable: true
           description: Set when approval merged this suggestion into an existing lesson (same text, or the lesson the reviewer chose) instead of appending.
+        origin:
+          type: string
+          enum:
+            - agent
+            - reflector
+          description: "`agent` when the working agent suggested it, `reflector` when the reflector proposed it after a failed session. Absent on older records (agent). Only a request with a verified sign-in token can approve a reflector proposal."
+        evidence:
+          type: object
+          nullable: true
+          properties:
+            triggerKind:
+              type: string
+              enum:
+                - fix_no_progress
+                - repeated_review_finding
+                - qa_finding
+            triggerRef:
+              type: string
+              nullable: true
+              description: Finalize run id, or the QA run id for a QA finding.
+            summary:
+              type: string
+              description: The failure or finding (redacted).
+            fixRoundCount:
+              type: integer
+              nullable: true
+            injectedLessonIds:
+              type: array
+              items:
+                type: string
+              description: Lesson ids that were injected into the triggering session.
+            traceExcerpt:
+              type: string
+              description: Session trace text the proposal is based on, as quoted by the reflector (redacted). Untrusted; render as plain text.
+            traceExcerptFound:
+              type: boolean
+              description: False when the quote was not found in what the reflector was shown.
+            enforceable:
+              type: boolean
+              description: The reflector thinks a lint rule, type or test could catch this; prefer adding that check over approving a lesson.
+            checkSuggestion:
+              type: string
+              nullable: true
+            reflectorRunId:
+              type: string
+          required:
+            - triggerKind
+            - triggerRef
+            - summary
+            - fixRoundCount
+            - injectedLessonIds
+            - traceExcerpt
+            - traceExcerptFound
+            - enforceable
+            - checkSuggestion
+            - reflectorRunId
+          additionalProperties:
+            nullable: true
+          description: "Reflector proposals only: why it was proposed."
         similarLessons:
           type: array
           items:
@@ -62012,6 +62071,17 @@ paths:
                     enabled:
                       type: boolean
                   description: When enabled, session commits are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
+                reflector:
+                  type: object
+                  nullable: true
+                  properties:
+                    enabled:
+                      type: boolean
+                    dailyCap:
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, a review finding repeats across rounds, or QA files a finding card, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
                 prePushHook:
                   type: object
                   nullable: true
@@ -62637,6 +62707,17 @@ paths:
                     enabled:
                       type: boolean
                   description: When enabled, session commits are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
+                reflector:
+                  type: object
+                  nullable: true
+                  properties:
+                    enabled:
+                      type: boolean
+                    dailyCap:
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, a review finding repeats across rounds, or QA files a finding card, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
                 prePushHook:
                   type: object
                   nullable: true
@@ -69123,7 +69204,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SkillWriteError"
         "403":
-          description: Caller is below Admin.
+          description: "Caller is below Admin, or the record is a reflector proposal and the request did not carry a verified sign-in token (`requires_person`): API keys, session spawn keys, and the no-login local mode cannot approve it."
           content:
             application/json:
               schema:

@@ -58,7 +58,7 @@ import {
   resolveLessonReviewPolicy,
   type LessonReviewFlag,
 } from '../lesson-credit.js';
-import type { AuthenticatedRequest } from '../auth.js';
+import { isPersonRequest, type AuthenticatedRequest } from '../auth.js';
 import config from '../config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -968,6 +968,9 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
           .json({ error: 'mergeIntoLessonId must look like lesson-xxxxxxxx (approve only)' });
       }
       const mergeIntoLessonId = typeof rawMergeInto === 'string' ? rawMergeInto : null;
+      // Only a verified login counts as a person; agent runs use API or spawn
+      // keys, and the local bypass admits requests with no credentials at all.
+      const reviewerIsPerson = isPersonRequest(req);
 
       const result = reviewSkillImprovement({
         skillId: slugRes.slug,
@@ -976,6 +979,7 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
         reason,
         paths: { skillsDir: resolveProjectSkillsDir(project) },
         mergeIntoLessonId,
+        reviewerIsPerson,
       });
       if (!result.ok) {
         const statusByCode: Record<typeof result.code, number> = {
@@ -984,6 +988,7 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
           default_readonly: 409,
           already_reviewed: 409,
           merge_target_invalid: 409,
+          requires_person: 403,
           io: 500,
         };
         return res

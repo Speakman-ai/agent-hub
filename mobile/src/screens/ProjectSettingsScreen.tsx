@@ -19,6 +19,7 @@ import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import ProjectDefaultAutomationSection from '../components/settings/ProjectDefaultAutomationSection';
 import ProjectEmailLogoSection from '../components/settings/ProjectEmailLogoSection';
 import PrePushHookSection from '../components/settings/PrePushHookSection';
+import ReflectorSection from '../components/settings/ReflectorSection';
 import FindingCheckThresholdSection from '../components/settings/FindingCheckThresholdSection';
 import FeatureMapSection from '../components/settings/FeatureMapSection';
 const PROJECT_COLORS = [
@@ -188,6 +189,10 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
             trackColor={{ true: colors.emerald600, false: colors.gray600 }}
           />
         </View>
+
+        {project.mode !== 'workflow' && (
+          <ReflectorSection project={project} saving={saving} saveField={saveField} />
+        )}
 
         {project.mode !== 'workflow' && (
           <PrePushHookSection project={project} saving={saving} saveField={saveField} />

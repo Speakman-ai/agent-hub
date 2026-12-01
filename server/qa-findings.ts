@@ -24,6 +24,7 @@ import { pickMainDevAgent } from './routing.js';
 import { assignKanbanCard, type AssignCardDeps } from './kanban-assign.js';
 import { getSessionOwner } from './session-ownership.js';
 import { parseQaArtifactIds, qaScreenshotsBySession, type QaScreenshot } from './qa-results.js';
+import { requestReflectionForQaFindings } from './reflector.js';
 import type {
   KanbanCardRow,
   KanbanColumnRow,
@@ -331,6 +332,15 @@ export async function fileQaFindingCards(
     deps.broadcast({ type: 'kanban_update', projectId: plan.project_id });
   }
 
+  if (toAssign.length > 0) {
+    requestReflectionForQaFindings({
+      projectId: plan.project_id,
+      qaRunId: run.id,
+      workSessionId: qaWorkSessionId(run, plan),
+      findings: toAssign.map(({ card }) => `- ${card.title}`),
+    });
+  }
+
   if (plan.auto_fix !== 1) {
     for (const { caseId, card } of toAssign) {
       outcomes.push({ caseId, action: 'filed', cardId: card.id, sessionId: null });
@@ -348,6 +358,22 @@ export async function fileQaFindingCards(
     outcomes.push({ caseId, action: 'filed', cardId: card.id, ...outcome });
   }
   return outcomes;
+}
+
+/**
+ * The session whose work a QA run tested: the session whose preview it drove,
+ * else the session linked to the plan's card. Never the QA session itself.
+ */
+export function qaWorkSessionId(
+  run: Pick<QaRunRow, 'preview_session_id' | 'session_id'>,
+  plan: Pick<QaPlanRow, 'card_id'>,
+): string | null {
+  let sessionId = run.preview_session_id;
+  if (!sessionId && plan.card_id) {
+    const card = getStmts().getKanbanCard.get(plan.card_id) as KanbanCardRow | undefined;
+    sessionId = card?.session_id ?? null;
+  }
+  return sessionId && sessionId !== run.session_id ? sessionId : null;
 }
 
 async function assignFinding(

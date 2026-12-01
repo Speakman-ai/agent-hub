@@ -29,6 +29,7 @@ import { orderServerLogsNewestFirst } from '../utils/serverLogs';
 import ProjectSecretsEditor from './ProjectSecretsEditor';
 import GitHostSettingsSection from './GitHostSettingsSection';
 import CommitIdentitySection from './CommitIdentitySection';
+import ReflectorSection from './ReflectorSection';
 import PrePushHookSection from './PrePushHookSection';
 import FindingCheckThresholdSection from './FindingCheckThresholdSection';
 import ProjectDefaultAutomationSection from './finalize/ProjectDefaultAutomationSection';
@@ -1615,6 +1616,10 @@ export function ProjectsSection({
         showToast={showToast}
         onProjectsChange={onProjectsChange}
       />
+
+      {p.mode !== 'workflow' && (
+        <ReflectorSection project={p} showToast={showToast} onProjectsChange={onProjectsChange} />
+      )}
 
       {p.mode !== 'workflow' && (
         <PrePushHookSection project={p} showToast={showToast} onProjectsChange={onProjectsChange} />

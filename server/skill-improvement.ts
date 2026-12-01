@@ -37,6 +37,35 @@ export interface SkillImprovementTask {
 
 export type SkillImprovementStatus = 'pending' | 'approved' | 'rejected';
 
+/** Who proposed a lesson: the working agent itself, or the reflector after a failed session. */
+export type SkillImprovementOrigin = 'agent' | 'reflector';
+
+export type ReflectorTriggerKind = 'fix_no_progress' | 'repeated_review_finding' | 'qa_finding';
+
+/**
+ * Why the reflector proposed a lesson. Open-ended on purpose: later passes
+ * (eval results, for one) add keys beside these.
+ */
+export interface SkillImprovementEvidence {
+  triggerKind: ReflectorTriggerKind;
+  /** Finalize run id, or the QA run id for a QA finding. */
+  triggerRef: string | null;
+  /** The failure or finding the trigger fired on, redacted and capped. */
+  summary: string;
+  fixRoundCount: number | null;
+  /** Lesson ids that were injected into the triggering session. */
+  injectedLessonIds: string[];
+  /** Trace text the proposal is based on, as quoted by the reflector (redacted). */
+  traceExcerpt: string;
+  /** False when the quoted excerpt was not found in what the reflector was shown. */
+  traceExcerptFound: boolean;
+  /** The reflector thinks a lint rule, type or test could catch this instead of a lesson. */
+  enforceable: boolean;
+  checkSuggestion: string | null;
+  reflectorRunId: string;
+  [key: string]: unknown;
+}
+
 export interface SkillImprovementRecord {
   id: string;
   skillId: string;
@@ -56,6 +85,10 @@ export interface SkillImprovementRecord {
   lessonId?: string | null;
   /** Set when approval merged into an existing lesson (same text, or the reviewer's choice). */
   mergedIntoLessonId?: string | null;
+  /** Absent on records written before the reflector existed; treat as `agent`. */
+  origin?: SkillImprovementOrigin;
+  /** Set on reflector proposals. */
+  evidence?: SkillImprovementEvidence | null;
 }
 
 /** @deprecated Alias kept for callers written against the capture-only phase. */
@@ -194,6 +227,7 @@ export type ReviewSkillImprovementErrorCode =
   | 'improvement_not_found'
   | 'already_reviewed'
   | 'merge_target_invalid'
+  | 'requires_person'
   | 'io';
 
 export type ReviewSkillImprovementResult =
@@ -214,6 +248,12 @@ export interface ReviewSkillImprovementArgs {
    * active lesson has the same text.
    */
   mergeIntoLessonId?: string | null;
+  /**
+   * True when the request carried a verified login (see `isPersonRequest`),
+   * never inferred from missing credentials. Reflector proposals can only be approved by a person, so no
+   * agent run, the reflector included, can promote one.
+   */
+  reviewerIsPerson?: boolean;
 }
 
 interface WritableSkill {
@@ -324,6 +364,18 @@ export function reviewSkillImprovement(
           ok: false,
           code: 'already_reviewed',
           error: `Improvement "${args.improvementId}" was already ${record.status}.`,
+        };
+      }
+      if (
+        args.action === 'approve' &&
+        record.origin === 'reflector' &&
+        args.reviewerIsPerson !== true
+      ) {
+        return {
+          ok: false,
+          code: 'requires_person',
+          error:
+            'Reflector proposals must be approved by a person signed in with a login. API keys, session keys and the no-login local mode cannot approve them; reject it or sign in.',
         };
       }
 
@@ -622,6 +674,7 @@ export function handleSkillImprovement(
       createdAt: new Date().toISOString(),
       sessionId: args.provenance?.sessionId ?? null,
       agentId: args.provenance?.agentId ?? null,
+      origin: 'agent',
     };
     writePendingSkillImprovement(pendingStorePath, record);
     const markdown = [
@@ -643,5 +696,49 @@ export function handleSkillImprovement(
       markdown,
       observation: `- skill-improvement("${parsed.name}") failed: ${detail}`,
     };
+  }
+}
+
+export type RecordReflectorProposalResult =
+  | { ok: true; record: SkillImprovementRecord }
+  | { ok: false; code: 'skill_not_found' | 'default_readonly' | 'malformed' | 'io'; error: string };
+
+/**
+ * Queue a reflector proposal as a pending improvement of a project or global
+ * skill. This only appends a `pending` record; nothing here or in the
+ * reflector promotes it. Approval goes through {@link reviewSkillImprovement},
+ * which requires a person for reflector records.
+ */
+export function recordReflectorProposal(args: {
+  skillId: string;
+  entry: string;
+  sessionId: string;
+  evidence: SkillImprovementEvidence;
+  paths: SkillInvokePaths;
+  now?: Date;
+}): RecordReflectorProposalResult {
+  const entry = normalizeEntry(args.entry);
+  if (!entry || entry.length > MAX_ENTRY_CHARS) {
+    return { ok: false, code: 'malformed', error: 'Lesson text is empty or too long.' };
+  }
+  const resolved = resolveWritableSkill(args.skillId, args.paths);
+  if (!resolved.ok) return resolved;
+  const record: SkillImprovementRecord = {
+    id: randomUUID(),
+    skillId: args.skillId,
+    source: resolved.skill.source,
+    entry,
+    status: 'pending',
+    createdAt: (args.now ?? new Date()).toISOString(),
+    sessionId: args.sessionId,
+    agentId: null,
+    origin: 'reflector',
+    evidence: args.evidence,
+  };
+  try {
+    writePendingSkillImprovement(resolved.skill.pendingStorePath, record);
+    return { ok: true, record };
+  } catch (err) {
+    return { ok: false, code: 'io', error: (err as Error).message };
   }
 }

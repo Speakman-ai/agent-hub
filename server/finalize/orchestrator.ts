@@ -40,6 +40,7 @@
  * `infra_error` for the trigger to log + present.
  */
 import { makeOutcomeCreditor } from '../lesson-credit.js';
+import { requestReflectionForFinalizeRun } from '../reflector.js';
 import {
   attachDisputesToFindings,
   buildDisputedNotice,
@@ -973,6 +974,11 @@ export async function runFinalize(
         memoryWorkspace: opts.project.ahw ?? null,
       },
     );
+    // Fire-and-forget: returns at once and never throws into the run.
+    requestReflectionForFinalizeRun({
+      runId: attemptRunId,
+      fixRoundCount: fixDispatchesByRun.get(attemptRunId) ?? 0,
+    });
     recordRunActiveSeconds(metricDeps, {
       projectId: opts.project.id,
       runId: attemptRunId,

@@ -1,4 +1,5 @@
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
+import { MAX_REFLECTOR_DAILY_CAP } from '../reflector.js';
 import { DEFAULT_PROJECT_ICON } from '../../shared/utils/project-icons.js';
 import { Router, Request, Response } from 'express';
 import cron from 'node-cron';
@@ -2546,6 +2547,35 @@ This workspace has no git repo and no PR automation — your job is planning, or
         project.commitAsOwner = {
           ...(project.commitAsOwner ?? {}),
           ...(enabled !== undefined ? { enabled } : {}),
+        };
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body as object, 'reflector')) {
+      const rawReflector = (req.body as Record<string, unknown>).reflector;
+      if (rawReflector === null) {
+        delete (project as Record<string, unknown>).reflector;
+      } else if (typeof rawReflector !== 'object' || Array.isArray(rawReflector)) {
+        return res.status(400).json({ error: 'reflector must be an object or null' });
+      } else {
+        const { enabled, dailyCap } = rawReflector as Record<string, unknown>;
+        if (enabled !== undefined && typeof enabled !== 'boolean') {
+          return res.status(400).json({ error: 'reflector.enabled must be a boolean' });
+        }
+        if (
+          dailyCap !== undefined &&
+          (typeof dailyCap !== 'number' ||
+            !Number.isInteger(dailyCap) ||
+            dailyCap < 1 ||
+            dailyCap > MAX_REFLECTOR_DAILY_CAP)
+        ) {
+          return res.status(400).json({
+            error: `reflector.dailyCap must be an integer from 1 to ${MAX_REFLECTOR_DAILY_CAP}`,
+          });
+        }
+        project.reflector = {
+          ...(project.reflector ?? {}),
+          ...(enabled !== undefined ? { enabled } : {}),
+          ...(dailyCap !== undefined ? { dailyCap } : {}),
         };
       }
     }

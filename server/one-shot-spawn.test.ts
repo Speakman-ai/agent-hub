@@ -72,6 +72,21 @@ describe('buildOneShotSpawnArgs — claude-code', () => {
     const out = buildOneShotSpawnArgs({ engine: 'claude-code', model: '', prompt: 'p' }, CFG);
     expect(out.args).not.toContain('--model');
   });
+
+  it('noTools disables every built-in tool and keeps the prompt positional', () => {
+    const out = buildOneShotSpawnArgs(
+      { engine: 'claude-code', model: '', prompt: 'p', noTools: true },
+      CFG,
+    );
+    const toolsIdx = out.args.indexOf('--tools');
+    expect(toolsIdx).toBeGreaterThan(-1);
+    expect(out.args[toolsIdx + 1]).toBe('');
+    expect(out.args[toolsIdx + 2]?.startsWith('--')).toBe(true);
+    expect(out.args.slice(-2)).toEqual(['--', 'p']);
+    expect(
+      buildOneShotSpawnArgs({ engine: 'claude-code', model: '', prompt: 'p' }, CFG).args,
+    ).not.toContain('--tools');
+  });
 });
 
 describe('buildOneShotSpawnArgs — cursor-agent', () => {
