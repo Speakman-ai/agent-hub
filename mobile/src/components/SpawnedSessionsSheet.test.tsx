@@ -71,7 +71,7 @@ function byId(renderer: ReactTestRenderer, testID: string) {
   return renderer.root.findByProps({ testID });
 }
 
-async function renderSheet(activeSessionId = 'parent-1') {
+async function renderSheet(activeSessionId = 'parent-1', epicMode = false) {
   getSpawnedSessions.mockResolvedValue({
     parent,
     sessions: [
@@ -93,6 +93,7 @@ async function renderSheet(activeSessionId = 'parent-1') {
         parentSessionId="parent-1"
         activeSessionId={activeSessionId}
         onClose={vi.fn()}
+        epicMode={epicMode}
       />,
     );
   });
@@ -160,6 +161,13 @@ describe('SpawnedSessionsSheet', () => {
       autoStart: true,
     });
     renderer.unmount();
+  });
+
+  it('hides Default build and Auto start when the parent chat is in Epic mode', async () => {
+    const renderer = await renderSheet('parent-1', true);
+    expect(renderer.root.findAllByProps({ testID: 'orchestrate-default-build' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ testID: 'orchestrate-auto-start' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ testID: 'orchestrate-launch-loading' })).toHaveLength(0);
   });
 
   it("loads the parent chat's settings when a worker is opened directly", async () => {

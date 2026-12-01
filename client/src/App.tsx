@@ -6203,6 +6203,15 @@ export default function App({ initialView }: any = {}) {
     [sessions, activeSessionId, sessionsIndexTick],
   );
   const railParentId = orchestrateRailParentId(activeSession);
+  const railParentSession =
+    railParentId && railParentId === activeSession?.id
+      ? activeSession
+      : railParentId
+        ? sessions.find((s: any) => s.id === railParentId) ||
+          sessionsByIdRef.current.get(railParentId) ||
+          null
+        : null;
+  const railParentEpicMode = railParentSession?.session_mode === 'scoping';
   // Forward cards auto start from Orchestrate and from Epic mode once planning is off.
   const hostsWorkers = activeSession ? sessionHostsSpawnedWorkers(activeSession) : null;
   const lastLaunchModeRef = useRef<{ id: string; hosts: boolean } | null>(null);
@@ -8539,6 +8548,7 @@ export default function App({ initialView }: any = {}) {
                           onRestoreSession={(row) => handleRestoreSession(row.id)}
                           projectId={activeChatProject?.id ?? null}
                           epicId={activeSession?.linked_epic_id ?? null}
+                          epicMode={railParentEpicMode}
                           onOpenSession={(row) => {
                             const existing =
                               sessionsRef.current.find((s: any) => s.id === row.id) ??

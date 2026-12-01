@@ -93,11 +93,17 @@ export default function SpawnedSessionsSheet({
   parentSessionId,
   activeSessionId,
   onClose,
+  epicMode = false,
 }: {
   visible: boolean;
   parentSessionId: string;
   activeSessionId: string | null;
   onClose: () => void;
+  /**
+   * The parent chat is in Epic mode. Its workers follow the epic's own
+   * dispatch settings, so Default build and Auto start are not shown.
+   */
+  epicMode?: boolean;
 }) {
   const {
     agents,
@@ -285,65 +291,72 @@ export default function SpawnedSessionsSheet({
           </Pressable>
         </View>
         <ScrollView contentContainerStyle={styles.body}>
-          <Text style={styles.kicker}>Default build</Text>
-          <Pressable
-            testID="orchestrate-default-build"
-            accessibilityLabel="Default build mode"
-            accessibilityRole="button"
-            accessibilityState={{ disabled: launchDisabled }}
-            disabled={launchDisabled}
-            onPress={() => setBuildOpen((open) => !open)}
-            style={styles.select}
-          >
-            <Text style={styles.selectText}>{buildLabel}</Text>
-          </Pressable>
-          {buildOpen
-            ? SESSION_FORWARD_MODE_OPTIONS.filter((option) =>
-                SESSION_FORWARD_BUILD_MODES.includes(option.value),
-              ).map((option) => (
+          {epicMode ? null : (
+            <>
+              <Text style={styles.kicker}>Default build</Text>
+              <Pressable
+                testID="orchestrate-default-build"
+                accessibilityLabel="Default build mode"
+                accessibilityRole="button"
+                accessibilityState={{ disabled: launchDisabled }}
+                disabled={launchDisabled}
+                onPress={() => setBuildOpen((open) => !open)}
+                style={styles.select}
+              >
+                <Text style={styles.selectText}>{buildLabel}</Text>
+              </Pressable>
+              {buildOpen
+                ? SESSION_FORWARD_MODE_OPTIONS.filter((option) =>
+                    SESSION_FORWARD_BUILD_MODES.includes(option.value),
+                  ).map((option) => (
+                    <Pressable
+                      key={option.value}
+                      testID={`orchestrate-build-${option.value}`}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        saveLaunch({ mode: parseSessionForwardMode(option.value) });
+                        setBuildOpen(false);
+                      }}
+                      style={styles.option}
+                    >
+                      <Text style={styles.optionText}>{option.label}</Text>
+                    </Pressable>
+                  ))
+                : null}
+              <Pressable
+                testID="orchestrate-auto-start"
+                accessibilityRole="checkbox"
+                accessibilityState={{
+                  checked: launch?.autoStart ?? false,
+                  disabled: launchDisabled,
+                }}
+                disabled={launchDisabled}
+                onPress={() => saveLaunch({ autoStart: !launch?.autoStart })}
+                style={styles.checkRow}
+              >
+                <View style={[styles.box, launch?.autoStart && styles.boxOn]}>
+                  {launch?.autoStart ? <Text style={styles.boxMark}>✓</Text> : null}
+                </View>
+                <Text style={styles.checkLabel}>Auto start</Text>
+              </Pressable>
+              {launchError ? (
                 <Pressable
-                  key={option.value}
-                  testID={`orchestrate-build-${option.value}`}
+                  testID="orchestrate-launch-error"
                   accessibilityRole="button"
-                  onPress={() => {
-                    saveLaunch({ mode: parseSessionForwardMode(option.value) });
-                    setBuildOpen(false);
-                  }}
-                  style={styles.option}
+                  disabled={Boolean(launch)}
+                  onPress={loadLaunch}
                 >
-                  <Text style={styles.optionText}>{option.label}</Text>
+                  <Text style={styles.launchError}>
+                    {launch ? launchError : `${launchError} Tap to retry.`}
+                  </Text>
                 </Pressable>
-              ))
-            : null}
-          <Pressable
-            testID="orchestrate-auto-start"
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: launch?.autoStart ?? false, disabled: launchDisabled }}
-            disabled={launchDisabled}
-            onPress={() => saveLaunch({ autoStart: !launch?.autoStart })}
-            style={styles.checkRow}
-          >
-            <View style={[styles.box, launch?.autoStart && styles.boxOn]}>
-              {launch?.autoStart ? <Text style={styles.boxMark}>✓</Text> : null}
-            </View>
-            <Text style={styles.checkLabel}>Auto start</Text>
-          </Pressable>
-          {launchError ? (
-            <Pressable
-              testID="orchestrate-launch-error"
-              accessibilityRole="button"
-              disabled={Boolean(launch)}
-              onPress={loadLaunch}
-            >
-              <Text style={styles.launchError}>
-                {launch ? launchError : `${launchError} Tap to retry.`}
-              </Text>
-            </Pressable>
-          ) : !launch ? (
-            <Text testID="orchestrate-launch-loading" style={styles.launchNote}>
-              Loading this chat&apos;s settings…
-            </Text>
-          ) : null}
+              ) : !launch ? (
+                <Text testID="orchestrate-launch-loading" style={styles.launchNote}>
+                  Loading this chat&apos;s settings…
+                </Text>
+              ) : null}
+            </>
+          )}
           {backTarget ? (
             <Pressable
               testID="spawned-sessions-back"
