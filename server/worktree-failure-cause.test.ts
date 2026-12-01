@@ -7,7 +7,7 @@ describe('classifyWorktreeFailure', () => {
       'fatal: Authentication failed for https://github.com/acme/private.git',
     );
     expect(d.cause).toBe('auth');
-    expect(d.prevention).toMatch(/Settings → GitHub/);
+    expect(d.prevention).toMatch(/Settings → Connections/);
   });
 
   it('classifies HTTP 403 and "could not read Username" as auth', () => {

@@ -14,6 +14,7 @@ import {
   getUserCursorAuth,
   getUserGeminiAuth,
   getUserGrokAuth,
+  getUserOnePasswordAuth,
 } from './users-store.js';
 import { perUserHomePath, perUserHomeHasClaudeCache } from './per-user-home.js';
 import { hasPopulatedCodexDeviceAuth } from './per-user-codex-device-login.js';
@@ -240,12 +241,14 @@ export function resolveUserCliCredOverride(
     const userGemini = getUserGeminiAuth(userId);
     const userCodex = getUserCodexAuth(userId);
     const userGrok = getUserGrokAuth(userId);
+    const userOnePassword = getUserOnePasswordAuth(userId);
     const hasAny =
       !!(userClaude && (userClaude.anthropicApiKey || userClaude.claudeCodeOAuthToken)) ||
       !!(userCursor && userCursor.apiKey) ||
       !!(userGemini && userGemini.apiKey) ||
       !!(userCodex && userCodex.apiKey) ||
-      !!(userGrok && userGrok.apiKey);
+      !!(userGrok && userGrok.apiKey) ||
+      !!(userOnePassword && userOnePassword.apiKey);
     if (!hasAny) return null;
     return {
       anthropicApiKey: userClaude?.anthropicApiKey ?? null,
@@ -254,6 +257,7 @@ export function resolveUserCliCredOverride(
       geminiApiKey: userGemini?.apiKey ?? null,
       codexApiKey: userCodex?.apiKey ?? null,
       grokApiKey: userGrok?.apiKey ?? null,
+      onePasswordServiceAccountToken: userOnePassword?.apiKey ?? null,
     };
   } catch (err) {
     // Surface the lookup failure as a structured TOOL_ERROR so operator logs

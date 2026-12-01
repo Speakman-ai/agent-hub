@@ -57,7 +57,7 @@ handing a token to the spawn.
 
 Other write actions (`gh pr create`, `gh pr comment`, `git push`) require a
 per-user OAuth/PAT token, which Agent Hub injects automatically when one is
-configured. If you expected a token here, sign in via Settings → GitHub or
+configured. If you expected a token here, sign in via Settings → Connections or
 check the operator's `config.json` (`botGithubToken` for reviewer-role agents).
 
 This script will not fall back to host `gh auth status` while the lock is set.
@@ -584,7 +584,7 @@ $(head -c 400 "$tmp_body")
 The server's response body is above. Common causes:
   - The session owner's GitHub account lacks access to repo owner "${HUB_PR_OWNER}"
   - PR #${number} does not exist or is in a private repo without coverage
-  - The session owner has not connected GitHub in Settings → GitHub
+  - The session owner has not connected GitHub in Settings → Connections
 HELP
   return 1
 }

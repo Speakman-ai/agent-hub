@@ -191,7 +191,7 @@ describe('mirror link routes', () => {
       .post(`/api/projects/${id}/git-host/mirror/link`)
       .send({ mode: 'create', repo: 'fresh-repo' })
       .expect(400);
-    expect(res.body.error).toMatch(/Settings → GitHub/);
+    expect(res.body.error).toMatch(/Settings → Connections/);
   });
 
   it('surfaces GitHub failures verbatim (404 unknown repo, 409 name taken)', async () => {

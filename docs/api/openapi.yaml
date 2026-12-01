@@ -37679,7 +37679,7 @@ paths:
       tags:
         - Projects
       summary: GitHub accounts the caller can create a mirror repo under
-      description: "Admin only. Returns the caller's GitHub login plus every org their stored token can see, for the create-repo owner picker. `connected: false` (with an empty list) means no GitHub token is stored for the caller — connect one in Settings → GitHub."
+      description: "Admin only. Returns the caller's GitHub login plus every org their stored token can see, for the create-repo owner picker. `connected: false` (with an empty list) means no GitHub token is stored for the caller — connect one in Settings → Connections."
       parameters:
         - schema:
             type: string
@@ -51530,6 +51530,164 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/NotificationsErrorResponse"
+  /api/auth/me/onepassword:
+    get:
+      tags:
+        - Auth
+      summary: Get the caller's 1Password connection status.
+      responses:
+        "200":
+          description: Connection status. The token is always masked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connected:
+                    type: boolean
+                  token:
+                    type: string
+                    nullable: true
+                    description: Masked token (`ops_xxxx…`).
+                  signInAddress:
+                    type: string
+                    nullable: true
+                  email:
+                    type: string
+                    nullable: true
+                    description: Service account email.
+                  updatedAt:
+                    type: string
+                    nullable: true
+                required:
+                  - connected
+                  - token
+                  - signInAddress
+                  - email
+                  - updatedAt
+        "401":
+          description: No user identity on the request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      tags:
+        - Auth
+      summary: Connect 1Password with a Service Account token.
+      description: Stores the token encrypted. Sessions the caller owns receive it as OP_SERVICE_ACCOUNT_TOKEN so agents can run `op read`.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+              required:
+                - token
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connected:
+                    type: boolean
+                  token:
+                    type: string
+                    nullable: true
+                    description: Masked token (`ops_xxxx…`).
+                  signInAddress:
+                    type: string
+                    nullable: true
+                  email:
+                    type: string
+                    nullable: true
+                    description: Service account email.
+                  updatedAt:
+                    type: string
+                    nullable: true
+                required:
+                  - connected
+                  - token
+                  - signInAddress
+                  - email
+                  - updatedAt
+        "400":
+          description: Not a 1Password Service Account token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: No user identity on the request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags:
+        - Auth
+      summary: Disconnect 1Password.
+      responses:
+        "200":
+          description: Disconnected.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connected:
+                    type: boolean
+                  token:
+                    type: string
+                    nullable: true
+                    description: Masked token (`ops_xxxx…`).
+                  signInAddress:
+                    type: string
+                    nullable: true
+                  email:
+                    type: string
+                    nullable: true
+                    description: Service account email.
+                  updatedAt:
+                    type: string
+                    nullable: true
+                required:
+                  - connected
+                  - token
+                  - signInAddress
+                  - email
+                  - updatedAt
+        "401":
+          description: No user identity on the request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/sessions/{sessionId}/orchestrate-launch:
     get:
       summary: Get Orchestrate launch settings

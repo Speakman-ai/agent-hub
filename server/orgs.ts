@@ -558,6 +558,10 @@ export function initOrgsDb(): void {
     { name: 'codex_auth_updated_at', ddl: 'TEXT' },
     { name: 'grok_api_key', ddl: 'TEXT' },
     { name: 'grok_auth_updated_at', ddl: 'TEXT' },
+    // 1Password Service Account token, exported to the user's own spawns as
+    // OP_SERVICE_ACCOUNT_TOKEN so agents can `op read` their secrets.
+    { name: 'onepassword_token', ddl: 'TEXT' },
+    { name: 'onepassword_updated_at', ddl: 'TEXT' },
   ];
   for (const col of userEngineAuthColumns) {
     try {

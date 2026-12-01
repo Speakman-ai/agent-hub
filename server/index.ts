@@ -382,6 +382,7 @@ import {
 } from './desktop/desktop-runtime-setup.js';
 import { cancelOrphanedApprovalRequests } from './approvals-store.js';
 import createGithubOAuthRoutes from './routes/github-oauth.js';
+import createOnePasswordRoutes from './routes/onepassword.js';
 import createGoogleOAuthRoutes from './routes/google-oauth.js';
 import createGoogleCalendarRoutes from './routes/google-calendar.js';
 import createGoogleGmailRoutes from './routes/google-gmail.js';
@@ -2956,6 +2957,7 @@ app.use(createDesktopRuntimeRoutes());
 // Worktree previews (per-session, host-side) are the supported preview
 // surface.
 app.use(createGithubOAuthRoutes(routeDeps));
+app.use(createOnePasswordRoutes());
 app.use(createGoogleOAuthRoutes(routeDeps));
 app.use(createGoogleCalendarRoutes(routeDeps));
 app.use(createGoogleGmailRoutes(routeDeps));
