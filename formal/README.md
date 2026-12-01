@@ -79,6 +79,14 @@ downloaded from the official tlaplus GitHub release on first use and cached in t
 `.cache/formal/` directory. A checksum mismatch stops the run. Set
 `AGENT_HUB_FORMAL_CACHE_DIR` to cache it elsewhere.
 
+### The bundled copy for other repos
+
+The `create-formal-verification` default skill ships a dependency-free Node port of this
+tooling (`server/default-skills/create-formal-verification/scripts/`) that other projects
+vendor into their own repo. It pins the same jar and parses TLC output the same way;
+`server/default-skills-formal-verification.test.ts` fails when the two parsers disagree on the
+recorded fixtures, so a change to `server/formal/tlc-output.ts` or the pin goes in both places.
+
 ## Scheduling
 
 Configs that must pass explore their whole state space, which keeps every CPU busy, so each
