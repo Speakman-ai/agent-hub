@@ -1642,25 +1642,51 @@ function startWorkerForCard(
   if (claimedRow) card = claimedRow;
   console.log(`[Autonomous] Assigning "${card.title}" to ${agent.name}`);
 
+  // The session the card is linked to while this start is in flight: the
+  // claimed link until the new session is stamped below.
+  let linkedSessionId: string | null = card.session_id ?? null;
+  const claimedFrom = card;
+  // Compare-and-set: the first turn awaits worktree setup and attachments, so
+  // a person may move the card to Done (or another worker may take it) before
+  // the start fails. Only a card still In Progress on this start's session is
+  // ours to put back; anything else is left exactly as it is.
+  const restoreClaim = db.transaction((): string | null => {
+    const now = d.stmts.getKanbanCard.get(card.id) as KanbanCardRow | undefined;
+    if (!now) return 'the card no longer exists';
+    if (now.column_id !== inProgressColId) return 'the card was moved off In Progress';
+    if ((now.session_id ?? null) !== linkedSessionId) {
+      return 'the card is linked to another session';
+    }
+    d.stmts.updateKanbanCard.run(
+      now.title,
+      now.description,
+      now.priority,
+      claimedFrom.assignee,
+      now.labels,
+      claimedFrom.session_id,
+      now.github_issue_url,
+      now.pr_url,
+      now.epic_id,
+      now.phase_id ?? null,
+      now.assign_model,
+      now.assign_engine ?? null,
+      now.pr_base_branch ?? null,
+      card.id,
+    );
+    d.stmts.moveKanbanCard.run(claimedFrom.column_id, claimedFrom.position, card.id);
+    return null;
+  });
+
   const rollbackCard = (err: unknown): void => {
     try {
-      d.stmts.updateKanbanCard.run(
-        card.title,
-        card.description,
-        card.priority,
-        card.assignee,
-        card.labels,
-        card.session_id,
-        card.github_issue_url,
-        card.pr_url,
-        card.epic_id,
-        card.phase_id ?? null,
-        card.assign_model,
-        card.assign_engine ?? null,
-        card.pr_base_branch ?? null,
-        card.id,
-      );
-      d.stmts.moveKanbanCard.run(card.column_id, card.position, card.id);
+      const skipped = restoreClaim.immediate();
+      if (skipped) {
+        console.log(
+          `[Autonomous] Not rolling back card "${card.title}" (${card.id}) after a failed worker start: ${skipped}`,
+        );
+      } else {
+        d.broadcast({ type: 'kanban_update', projectId });
+      }
     } catch (rollbackErr: unknown) {
       const msg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
       console.error(`[Autonomous] Rollback failed for card "${card.title}":`, msg);
@@ -1747,6 +1773,7 @@ function startWorkerForCard(
       card.pr_base_branch ?? null,
       card.id,
     );
+    linkedSessionId = sessionId;
   } catch (err: unknown) {
     rollbackCard(err);
     return refuse('ineligible', err instanceof Error ? err.message : String(err));

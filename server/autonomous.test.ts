@@ -4016,3 +4016,102 @@ describe('runAutonomousLoop — prepareSessionEnv before first chat', () => {
     expect(deps.handleChat).not.toHaveBeenCalled();
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Worker start rollback: compare-and-set on column + session link
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe('spawnEpicWorkerForCard — failed first turn rollback', () => {
+  /** A one-card board whose statements read and write the same row. */
+  function setup() {
+    let row = makeCard({ id: 'rb-card', column_id: 'col-todo', assignee: null });
+    const stmts = makeStmts({
+      getKanbanEpic: { get: vi.fn(() => ACTIVE_EPIC) },
+      getKanbanColumns: { all: vi.fn(() => BOARD_COLS) },
+      getKanbanCardsByEpic: { all: vi.fn(() => [row]) },
+      getKanbanCard: { get: vi.fn(() => ({ ...row })) },
+      moveKanbanCard: {
+        run: vi.fn((columnId: string, position: number) => {
+          row = { ...row, column_id: columnId, position };
+        }),
+      },
+      updateKanbanCard: {
+        run: vi.fn((...a: unknown[]) => {
+          row = { ...row, assignee: a[3] as string | null, session_id: a[5] as string | null };
+        }),
+      },
+    });
+    const deps = makeDeps(stmts);
+    let rejectTurn: (err: Error) => void = () => {};
+    deps.handleChat.mockImplementation(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectTurn = reject;
+        }),
+    );
+    deps.findProject.mockReturnValue(makeProject());
+    mockGetOrCreateBoard.mockReturnValue({ board: { id: 'board-1' } });
+    initAutonomous(deps as never);
+    return {
+      stmts,
+      get row() {
+        return row;
+      },
+      set row(next: KanbanCardRow) {
+        row = next;
+      },
+      fail: async (err: Error) => {
+        rejectTurn(err);
+        await new Promise((r) => setImmediate(r));
+      },
+    };
+  }
+
+  async function start() {
+    const result = spawnEpicWorkerForCard({
+      projectId: 'proj-1',
+      cardId: 'rb-card',
+      agentId: 'dev-1',
+      ownerUserId: 'test-operator',
+    });
+    expect(result.status).toBe('started');
+    if (result.status !== 'started') throw new Error('not started');
+    await result.turn;
+    return result.sessionId;
+  }
+
+  it('leaves a card a person moved to Done during the start in Done', async () => {
+    const t = setup();
+    await start();
+    t.row = { ...t.row, column_id: 'col-done' };
+
+    await t.fail(new Error('worktree setup failed'));
+
+    expect(t.row.column_id).toBe('col-done');
+    expect(t.row.assignee).toBe('Dev One');
+  });
+
+  it('leaves a card relinked to another session alone', async () => {
+    const t = setup();
+    await start();
+    t.row = { ...t.row, session_id: 'other-session', assignee: 'Dev Two' };
+
+    await t.fail(new Error('spawn failed'));
+
+    expect(t.row.column_id).toBe('col-progress');
+    expect(t.row.session_id).toBe('other-session');
+    expect(t.row.assignee).toBe('Dev Two');
+  });
+
+  it('rolls back a card still In Progress on this session to To Do', async () => {
+    const t = setup();
+    const sessionId = await start();
+    expect(t.row.session_id).toBe(sessionId);
+
+    await t.fail(new Error('spawn failed'));
+
+    expect(t.row.column_id).toBe('col-todo');
+    expect(t.row.assignee).toBeNull();
+    expect(t.row.session_id).toBeNull();
+  });
+});
