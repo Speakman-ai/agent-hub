@@ -25,6 +25,8 @@ native (Hub-hosted) PR:
 - Hub restarts (`boot-recovery.ts` sweeps active runs to `infra_error`, `ready_to_push`
   survives), the stuck-run reaper (`stuck-run-reaper.ts`), and the re-trigger both share
   (`boot-retrigger.ts`), with its crash-loop cap and declined kickoffs;
+- a reaped run's orchestrator that was only waiting on a step, not dead, waking up and trying to
+  park the run at `ready_to_push` (`ReapedRunWakes`; a restart kills it instead);
 - card moves from `card-lifecycle.ts`: In Progress on start, Review on push, Done on merge, and a
   comment on every terminal failure.
 
@@ -46,9 +48,10 @@ of runs that are no longer active, so its effect on a live run is an infra failu
 | `AtMostOneMergePerHead`            | A head lands in the base at most once                                                                                                                   |
 | `ReapedRunNeverStrandsCard`        | A card In Progress whose runs are all finished (none active or parked) always has a comment saying how the last one ended                               |
 | `NoAutoPushPastDispute`            | Automation never pushes a head whose review ended in an upheld dispute. Only a person's re-run of that head, which the model tracks, may lead to a push |
+| `NoAutoPushOfReapedRun`            | Automation never pushes a run the stuck-run reaper ended, even after that run's own orchestrator wakes up and tries to park it                          |
 
-`NoMergeWithFailedOrPendingChecks`, `NoMergeAfterErroredTurn` and `NoAutoPushPastDispute` are
-checked at the moment the merge or push happens, through history flags, because the board state
+`NoMergeWithFailedOrPendingChecks`, `NoMergeAfterErroredTurn`, `NoAutoPushPastDispute` and
+`NoAutoPushOfReapedRun` are checked at the moment the merge or push happens, through history flags, because the board state
 can change legally afterwards.
 
 ### Exceptions the code intends
@@ -91,6 +94,7 @@ Numbers are from TLC 1.7.4 with `-workers 2`.
 | `restart-mid-merge.expect-fail`            | `MergeIntent = FALSE`: before the fix                    | `AtMostOneMergePerHead`            | 12,562          | 9     | < 1 s     |
 | `silent-boot-skip.expect-fail`             | `BootNotifiesCard = FALSE`: before the fix               | `ReapedRunNeverStrandsCard`        | 16              | 3     | < 1 s     |
 | `auto-start-past-dispute.expect-fail`      | Mutation: `agent_block` opens a new attempt like a click | `NoAutoPushPastDispute`            | 1,028           | 6     | < 1 s     |
+| `reaped-run-revives.expect-fail`           | `ReapIsTerminal = FALSE`: before the fix                 | `NoAutoPushOfReapedRun`            | 499             | 5     | < 1 s     |
 
 The passing config is not vacuous: throwaway invariants confirmed it reaches a merge through
 each of the four paths, a person-armed merge, a merge of the second head, an automated merge
@@ -101,7 +105,7 @@ restart between a landing and its row update.
 Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 `HookTurnErrorGate`, `AutoPushRechecksTurnError`, `LandRechecksTurnError`, `AutomationArmsPr`,
 `BootNotifiesCard`,
-`RestartMidMerge`, `MergeIntent`) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
+`RestartMidMerge`, `MergeIntent`, `ReapIsTerminal`) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
 
 ### What the model leaves out
 
@@ -120,15 +124,17 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
   One known gap: a PR left open because the turn errored is merged by a person or the next
   checks-passed event, not by the next clean turn.
-- **A reaped run's orchestrator that keeps going.** The reaper aborts a hung orchestrator best
-  effort, and `markFinalizeRunReadyToPush` only refuses to overwrite `cancelled`, not
-  `infra_error`. Whether a reaped orchestrator can still reach that write was not confirmed
-  against the code, so the model does not let reaped runs come back.
+- **What a woken reaped orchestrator writes besides `ready_to_push`.** With `ReapIsTerminal`
+  every status write it makes is refused, so the passing config does not track it at all
+  (`zombies` stays empty and the state count is unchanged). Before the fix it could also turn
+  the reap into `cancelled` or `failed`, which drops the `Finalize run interrupted` reason the
+  crash-loop cap counts. The model counts reaps by status, not by reason, so that half is
+  covered by `server/finalize/stuck-run-reaper-revival.test.ts` instead.
 
 ## Findings
 
-Each finding was confirmed against the code. All but the restart window are fixed in the
-change that added the model; the bug cards carry the traces.
+Each finding was confirmed against the code and is fixed, either in the change that added the
+model or in the change named under the finding; the bug cards carry the traces.
 
 ### A push between the merge gate and the git merge landed an unchecked head
 
@@ -256,3 +262,30 @@ the dead run, so nothing automatic moves it either:
 **Fixed**: `retriggerInterruptedFinalizeRunsOnBoot` posts the terminal-failure comment for a
 run it skips or cannot restart, except a duplicate of the session's other interrupted run and a
 kickoff that found a parked `ready_to_push` run. `BootNotifiesCard` in the model.
+
+### A reaped run came back to ready_to_push and auto-pushed
+
+Card `49997f28`. Found after the model was added, while confirming its "leaves out" list.
+
+The stuck-run reaper marks a stalled `running` run `infra_error` and trips its abort signal,
+but the orchestrator may only be waiting on a step. When the step returns, the orchestrator's
+post-checks abort check catches a tripped signal, and its cancelled terminal then wrote
+`cancelled` over the reap. A run the abort did not reach went further: `markFinalizeRunReadyToPush`
+only refused `cancelled` rows, so it parked the reaped run at `ready_to_push` and the
+automation hook pushed it, even though the reap had already re-triggered (or declined to
+re-trigger) the head:
+
+```
+2 AutoStart       run 1, card In Progress
+3 Reap            run 1 infra_error; the re-trigger declines
+4 ReapedRunWakes  run 1 ready_to_push
+5 AutoPush        run 1 pushed
+  NoAutoPushOfReapedRun
+```
+
+**Fixed**: `markFinalizeRunReadyToPush` is a compare-and-set that only advances a run that is
+not settled. `failFinalizeRun` and `updateFinalizeRunPhase` leave a run with the interrupted
+reason alone, and the orchestrator's terminal paths return without a broadcast, timeline
+message, card comment or infra retry when they find the run reaped under them.
+`ReapIsTerminal` in the model; `server/finalize/stuck-run-reaper-revival.test.ts` drives the
+real orchestrator and SQL through both cases.

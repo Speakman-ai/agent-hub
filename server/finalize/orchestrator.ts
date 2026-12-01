@@ -112,6 +112,7 @@ import type {
 } from './fix-dispatch.js';
 import { evaluatePushGate } from './push-gate.js';
 import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
+import { isInterruptedFinalizeRun } from './terminal-statuses.js';
 import type { CardLifecycle } from './card-lifecycle.js';
 import {
   broadcastActiveSeconds,
@@ -3279,6 +3280,7 @@ function setPhase(
       }`,
     );
   }
+  if (reapedUnderUs(deps, runId, log)) return;
   deps.broadcast({
     type: 'finalize_run_phase_changed',
     run_id: runId,
@@ -3286,6 +3288,29 @@ function setPhase(
     phase,
     status,
   });
+}
+
+/**
+ * True when the stuck-run reaper (or the boot sweep) ended this run while the
+ * orchestrator was still awaiting a step. The reap is the run's terminal: it
+ * already broadcast `infra_error` and kicked a fresh run, and the guarded
+ * status writes refused whatever this orchestrator tried to write after it.
+ * Callers stop here without a broadcast, timeline message, card comment, or
+ * infra retry of their own, any of which would contradict the reap or run the
+ * same head twice.
+ */
+function reapedUnderUs(deps: OrchestratorDeps, runId: string, log: (msg: string) => void): boolean {
+  let row: FinalizeRunRow | undefined;
+  try {
+    row = deps.stmts.getFinalizeRun.get(runId) as FinalizeRunRow | undefined;
+  } catch {
+    return false;
+  }
+  if (!isInterruptedFinalizeRun(row)) return false;
+  log(
+    `[finalize-orchestrator] run=${runId} was reaped while in flight; leaving its terminal as is`,
+  );
+  return true;
 }
 
 function terminate(
@@ -3296,6 +3321,7 @@ function terminate(
   detail: string,
   log: (msg: string) => void,
 ): OrchestratorOutcome {
+  if (reapedUnderUs(deps, runId, log)) return { kind: 'cancelled', runId };
   try {
     deps.stmts.failFinalizeRun.run(status, failureReason, runId);
   } catch (err) {
@@ -3345,6 +3371,7 @@ function cancelTerminal(
   runId: string,
   log: (msg: string) => void,
 ): OrchestratorOutcome {
+  if (reapedUnderUs(deps, runId, log)) return { kind: 'cancelled', runId };
   try {
     deps.stmts.failFinalizeRun.run('cancelled', 'cancelled', runId);
   } catch (err) {
@@ -3740,6 +3767,7 @@ function outcomeFromFailed(
   detail?: string,
   log: (msg: string) => void = () => {},
 ): OrchestratorOutcome {
+  if (reapedUnderUs(deps, runId, log)) return { kind: 'cancelled', runId };
   const status: FinalizeRunStatus =
     failureReason === 'timeout'
       ? 'timed_out'

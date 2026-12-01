@@ -57,6 +57,7 @@ import type { ReviewerDispatchOutcome } from './reviewer-dispatch.js';
 import type { StepRunResult } from './step-runner.js';
 import type { FixDispatchResult } from './fix-dispatch.js';
 import type { CardLifecycle } from './card-lifecycle.js';
+import { FINALIZE_SETTLED_STATUSES } from './terminal-statuses.js';
 import {
   __clearFinalizeRunAbortRegistry,
   createFinalizeRunSignal,
@@ -291,12 +292,12 @@ function makeStmts(): {
       }),
     } as unknown as OrchestratorDeps['stmts']['markFinalizeRunPushed'],
     markFinalizeRunReadyToPush: {
-      // Mirror the guarded UPDATE (`WHERE id = ? AND status != 'cancelled'`):
-      // refuse to resurrect a cancelled row and report `changes` like
+      // Mirror the compare-and-set UPDATE (only an in-flight row advances):
+      // refuse to resurrect a settled row and report `changes` like
       // better-sqlite3 so the orchestrator's changes-check is exercised.
       run: vi.fn((validatedHeadSha: string, id: string) => {
         const row = rows.get(id);
-        if (!row || row.status === 'cancelled') {
+        if (!row || (FINALIZE_SETTLED_STATUSES as readonly string[]).includes(row.status ?? '')) {
           return { changes: 0, lastInsertRowid: 0 };
         }
         row.status = 'ready_to_push';
