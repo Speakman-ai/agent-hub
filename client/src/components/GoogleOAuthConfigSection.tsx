@@ -9,7 +9,7 @@ import { getAuthHeaders, getApiBase } from '../utils/connection';
  * Cloud Console that the per-user "Connect Google" flow signs in against. When
  * unset, the connect surfaces degrade to "not configured" and
  * `/api/auth/google/start` returns 503. Distinct from a user's per-user Google
- * *connection* (linked account + tokens), which lives in Account settings.
+ * *connection* (linked account + tokens), which lives in Connections settings.
  *
  * Calls:
  *   GET    /api/config/google-oauth   — { configured, clientId }
@@ -130,7 +130,7 @@ export default function GoogleOAuthConfigSection({ bare = false }: { bare?: bool
         </h4>
         <p className="text-xs text-gray-500 mt-1 leading-relaxed">
           Server-wide Google OAuth client so users can <strong>Connect Google</strong> from their
-          Account settings (Calendar, Gmail, Sheets). Create a Web application OAuth client at{' '}
+          Connections settings (Calendar, Gmail, Sheets). Create a Web application OAuth client at{' '}
           <a
             href="https://console.cloud.google.com/apis/credentials"
             target="_blank"

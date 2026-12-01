@@ -59,7 +59,7 @@ export default function GitHubSettingsSection() {
     <View style={styles.container}>
       <Text style={styles.title}>GitHub</Text>
       <Text style={styles.hint}>
-        Connect the Hub to GitHub for PRs, repo access, and mirroring.
+        Your GitHub account, used when agents open pull requests or read repos for you.
       </Text>
       <View style={styles.card}>
         <Text style={styles.statusLabel}>Status</Text>

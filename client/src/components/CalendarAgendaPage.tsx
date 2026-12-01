@@ -470,9 +470,9 @@ export function CalendarEventModal({
 }
 
 export default function CalendarAgendaPage({
-  onOpenAccountSettings,
+  onOpenConnectionsSettings,
 }: {
-  onOpenAccountSettings?: () => void;
+  onOpenConnectionsSettings?: () => void;
 }) {
   const [status, setStatus] = useState<GoogleStatus | null>(null);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -790,8 +790,8 @@ export default function CalendarAgendaPage({
     emptyState = {
       title: 'Google is not configured',
       body: 'An Admin needs to add the Google OAuth app before Calendar can connect.',
-      action: onOpenAccountSettings ? 'Open Account settings' : null,
-      onAction: onOpenAccountSettings,
+      action: onOpenConnectionsSettings ? 'Open Connections' : null,
+      onAction: onOpenConnectionsSettings,
     };
   } else if (!connected) {
     emptyState = {

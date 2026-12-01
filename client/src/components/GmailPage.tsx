@@ -394,10 +394,10 @@ function ThreadModal({
 }
 
 export default function GmailPage({
-  onOpenAccountSettings,
+  onOpenConnectionsSettings,
   onSessionStarted,
 }: {
-  onOpenAccountSettings?: () => void;
+  onOpenConnectionsSettings?: () => void;
   onSessionStarted?: (session: SessionWire) => void;
 }) {
   const [status, setStatus] = useState<GoogleStatus | null>(null);
@@ -740,8 +740,8 @@ export default function GmailPage({
     emptyState = {
       title: 'Google is not configured',
       body: 'An Admin needs to add the Google OAuth app before Gmail can connect.',
-      action: onOpenAccountSettings ? 'Open Account settings' : null,
-      onAction: onOpenAccountSettings,
+      action: onOpenConnectionsSettings ? 'Open Connections' : null,
+      onAction: onOpenConnectionsSettings,
     };
   } else if (!connected) {
     emptyState = {

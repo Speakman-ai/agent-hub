@@ -28,6 +28,7 @@ import {
 import { googleAccountColor } from '@shared/utils/googleAccounts';
 import { mailSenderName, formatMailDate, type DashboardMailMessage } from '../utils/mail';
 import { SuggestedForYouStrip } from '../components/ServerAgentOffers';
+import { CONNECTIONS_SETTINGS_PARAMS } from '../utils/settingsTabs';
 
 /**
  * Hub Dashboard — the mobile peer of the web Hub Dashboard pane. One aggregation
@@ -145,7 +146,7 @@ export function GoogleGate({
         ? `Grant ${surface} access to see it here.`
         : `Connect your Google account to see ${surface} here.`;
   // A missing scope is granted inside the full surface screen (incremental
-  // consent); connect/reconnect happen in Settings -> Account.
+  // consent); connect/reconnect happen in Settings -> Connections.
   const onPress = state === 'scope-required' ? onOpenSurface : onConnect;
   return (
     <View style={styles.gate}>
@@ -336,7 +337,7 @@ export default function DashboardHomeScreen({ navigation, embedded = false }: an
   );
 
   const onConnectGoogle = useCallback(
-    () => navigation.navigate('Settings', { tab: 'account' }),
+    () => navigation.navigate('Settings', CONNECTIONS_SETTINGS_PARAMS),
     [navigation],
   );
 

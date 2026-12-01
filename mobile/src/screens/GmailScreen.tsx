@@ -26,6 +26,7 @@ import CaptureToTicketModal from '../components/CaptureToTicketModal';
 import StartSessionModal from '../components/StartSessionModal';
 import GmailImportantSection from '../components/GmailImportantSection';
 import type { GmailImportantThread } from '@shared/utils/gmailImportance';
+import { CONNECTIONS_SETTINGS_PARAMS } from '../utils/settingsTabs';
 import {
   ALL_INBOXES,
   buildGmailReplyBody,
@@ -204,7 +205,7 @@ export function GmailContent({
     empty = {
       title: 'Google is not configured',
       body: 'An Admin needs to add the Google OAuth app before Gmail can connect.',
-      action: 'Open Account settings',
+      action: 'Open Connections',
       onAction: onOpenSettings,
     };
   } else if (!connected) {
@@ -894,7 +895,7 @@ export default function GmailScreen({ navigation }: any) {
         inbox={inbox}
         onSelectInbox={selectInbox}
         onEnableAccount={(accountId: string) => connect(accountId)}
-        onOpenSettings={() => navigation.navigate('Settings', { tab: 'account' })}
+        onOpenSettings={() => navigation.navigate('Settings', CONNECTIONS_SETTINGS_PARAMS)}
         onCompose={() => setCompose(true)}
         onOpenThread={openThreadDetail}
         pinnedKeys={pinnedKeys}

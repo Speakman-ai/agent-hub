@@ -7,9 +7,8 @@ import GoogleChatAccountPicker from './GoogleChatAccountPicker';
 /**
  * GoogleConnectionSection — per-user "Connect Google" UI.
  *
- * Lives in Settings -> Account (the same per-user area that hosts each user's
- * CLI creds), NOT a top-level tab and NOT project settings — the connection is
- * per-USER (mirrors GitHub).
+ * Lives in Settings -> Connections next to the GitHub account, NOT project
+ * settings: the connection is per-USER.
  *
  * A user can link several Google accounts; one is the default that agents and
  * the Workspace views use when no account is named. Each account row shows its
@@ -241,8 +240,8 @@ export default function GoogleConnectionSection({ bare = false }: { bare?: boole
           <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
           <span>
             Google is not configured on this server. An Admin needs to set the Google OAuth app
-            credentials in the <strong>Google OAuth App</strong> section of Account settings before
-            you can connect.
+            credentials in the <strong>Google OAuth App</strong> section of Connections settings
+            before you can connect.
           </span>
         </div>
       )}

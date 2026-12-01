@@ -8293,7 +8293,7 @@ export default function App({ initialView }: any = {}) {
                         }
                         setCurrentView(view);
                       }}
-                      onOpenAccountSettings={() => setCurrentView('settings:account')}
+                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
                       onOpenKanban={(projectId: any) => {
                         setCurrentView(`kanban:${projectId}`);
                         setSidebarOpen(false);
@@ -8333,17 +8333,17 @@ export default function App({ initialView }: any = {}) {
                       onOpenSession={({ sessionId, agentId }) => {
                         if (agentId) focusAgentSession(agentId, sessionId);
                       }}
-                      onOpenAccountSettings={() => setCurrentView('settings:account')}
+                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
                     />
                   }
                   calendar={
                     <CalendarAgendaPage
-                      onOpenAccountSettings={() => setCurrentView('settings:account')}
+                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
                     />
                   }
                   mail={
                     <GmailPage
-                      onOpenAccountSettings={() => setCurrentView('settings:account')}
+                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
                       onSessionStarted={handleOpenCreatedSession}
                     />
                   }
@@ -8355,7 +8355,7 @@ export default function App({ initialView }: any = {}) {
                   }
                   googleChat={
                     <GoogleChatPage
-                      onOpenAccountSettings={() => setCurrentView('settings:account')}
+                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
                       onSessionStarted={handleOpenCreatedSession}
                       onOpenSession={({ sessionId, agentId }) =>
                         focusAgentSession(agentId, sessionId)

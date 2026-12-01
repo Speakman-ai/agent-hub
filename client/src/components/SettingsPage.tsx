@@ -18,7 +18,7 @@ import JobQueueSection from './JobQueueSection';
 import NotificationPreferencesSection from './NotificationPreferencesSection';
 import BrowserProfilesSection from './BrowserProfilesSection';
 import ApprovalRulesSection from './ApprovalRulesSection';
-import GithubConnectionSection from './GithubConnectionSection';
+import ConnectionsSection from './ConnectionsSection';
 import PersonalOAuthConfigSection from './PersonalOAuthConfigSection';
 import GithubAppConfigSection from './GithubAppConfigSection';
 import AuthUpgradeBanner from './AuthUpgradeBanner';
@@ -1067,17 +1067,14 @@ export function GitHubSection() {
       <div>
         <h3 className="text-lg font-semibold mb-1">GitHub Settings</h3>
         <p className="text-xs text-gray-500 mb-4">
-          Independent pieces: <span className="text-gray-300">your GitHub account</span> (sign-in
-          for PR actions), <span className="text-gray-300">an OAuth App</span> (server-wide; powers
-          &ldquo;Sign in with GitHub&rdquo; without PATs), and{' '}
-          <span className="text-gray-300">a GitHub App</span> (server-wide; the Hub &rarr; GitHub
-          mirror-push branch-protection bypass identity). Per-project repo links live on the{' '}
-          <span className="text-gray-300">Projects</span> tab.
+          Server-wide pieces: <span className="text-gray-300">an OAuth App</span> (powers
+          &ldquo;Sign in with GitHub&rdquo; without PATs) and{' '}
+          <span className="text-gray-300">a GitHub App</span> (the Hub &rarr; GitHub mirror-push
+          branch-protection bypass identity). Connect your own GitHub account under{' '}
+          <span className="text-gray-300">Settings &rarr; Connections</span>. Per-project repo links
+          live on the <span className="text-gray-300">Projects</span> tab.
         </p>
       </div>
-
-      {/* Personal GitHub OAuth — the connected account used for PR actions. */}
-      <GithubConnectionSection />
 
       {/* Server-level OAuth App credentials. */}
       <PersonalOAuthConfigSection />
@@ -4709,6 +4706,7 @@ function ServerLogsSection({ wsRef }: any) {
 const SETTINGS_TABS = [
   { id: 'general', iconName: 'Settings', text: 'General' },
   { id: 'account', iconName: 'UserCircle', text: 'Account' },
+  { id: 'connections', iconName: 'Plug', text: 'Connections' },
   { id: 'notifications', iconName: 'Bell', text: 'Notifications' },
   { id: 'browser-profiles', iconName: 'Cookie', text: 'Browser Profiles' },
   { id: 'approvals', iconName: 'ShieldCheck', text: 'Approvals' },
@@ -5002,6 +5000,7 @@ export default function SettingsPage({
             <SettingsErrorBoundary key={tab}>
               {tab === 'general' && <GeneralSection desktopUpdate={desktopUpdate} />}
               {tab === 'account' && <AccountSection />}
+              {tab === 'connections' && <ConnectionsSection />}
               {tab === 'notifications' && <NotificationPreferencesSection />}
               {tab === 'browser-profiles' && <BrowserProfilesSection />}
               {tab === 'approvals' && <ApprovalRulesSection />}

@@ -836,11 +836,33 @@ describe('SettingsPage — sidebar navigation', () => {
     expect(queryByText('Project Settings')).toBeFalsy();
   });
 
-  it('renders the GitHub Account ("Sign in with GitHub") block on the GitHub tab', async () => {
-    const { findByText } = render(<SettingsPage projects={[]} agents={[]} initialTab="github" />);
-    // GithubConnectionSection's heading — proves the personal GitHub identity
-    // is now visible on the same page that hosts the server OAuth App config.
+  it('keeps only server-wide config on the GitHub tab and points to Connections', async () => {
+    const { findByText, queryByText, getByText } = render(
+      <SettingsPage projects={[]} agents={[]} initialTab="github" />,
+    );
+    await findByText('GitHub Settings');
+    expect(getByText(/Settings → Connections/)).toBeTruthy();
+    // Let any async section loads settle before asserting absence.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(queryByText('GitHub Account')).toBeNull();
+  });
+
+  it('renders the personal GitHub account on the Connections tab', async () => {
+    const { findByText } = render(
+      <SettingsPage projects={[]} agents={[]} initialTab="connections" />,
+    );
+    await findByText('Connections', { selector: 'h3' });
     await findByText('GitHub Account');
+  });
+
+  it('lists the Connections tab directly after Account', async () => {
+    const view = render(<SettingsPage projects={[]} agents={[]} />);
+    await view.findAllByRole('button', { name: 'Account' });
+    const nav = view.getAllByLabelText('Settings sections')[0];
+    const labels = within(nav)
+      .getAllByRole('button')
+      .map((b: any) => b.getAttribute('aria-label') || b.textContent?.trim());
+    expect(labels.indexOf('Connections')).toBe(labels.indexOf('Account') + 1);
   });
 });
 

@@ -23,7 +23,7 @@ import { useApp } from '../context/AppContext';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
-import { normalizeSettingsTab } from '../utils/settingsTabs';
+import { normalizeSettingsTab, SETTINGS_TABS } from '../utils/settingsTabs';
 import {
   getOrgs,
   getActiveOrg,
@@ -37,16 +37,13 @@ import { authOriginOf, hasRole, getUserRole, isAuthenticated } from '../utils/au
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
-import MyCliKeysSection from '../components/settings/MyCliKeysSection';
 import PushNotificationsSection from '../components/settings/PushNotificationsSection';
 import GeneralSettingsSection from '../components/settings/GeneralSettingsSection';
-import GitHubSettingsSection from '../components/settings/GitHubSettingsSection';
+import ConnectionsSection from '../components/settings/ConnectionsSection';
+import AccountSection from '../components/settings/AccountSection';
 import JobQueueSection from '../components/settings/JobQueueSection';
 import ServerLogsSection from '../components/settings/ServerLogsSection';
-import MembersSection from '../components/settings/MembersSection';
-import MfaSettingsSection from '../components/settings/MfaSettingsSection';
 import SmtpSettingsSection from '../components/settings/SmtpSettingsSection';
-import GoogleConnectionSection from '../components/settings/GoogleConnectionSection';
 import BrowserProfilesSection from '../components/settings/BrowserProfilesSection';
 import ApprovalRulesSection from '../components/settings/ApprovalRulesSection';
 // Servers (saved connections) tab
@@ -537,20 +534,6 @@ function GlobalApiKeysSection() {
           <PluginApiKeyField key={item.id} item={item} />
         ))}
       </View>
-    </View>
-  );
-}
-function AccountSection() {
-  return (
-    <View>
-      <Text style={styles.sectionTitle}>Account</Text>
-      <Text style={styles.sectionDesc}>
-        Your personal CLI credentials and engine overrides for agents you run.
-      </Text>
-      <GoogleConnectionSection />
-      <MfaSettingsSection />
-      <MyCliKeysSection />
-      <MembersSection />
     </View>
   );
 }
@@ -1488,24 +1471,6 @@ function ProjectsSection() {
   );
 }
 // Main Settings Screen
-// Tab list mirrors the web Settings page (`SettingsPage.jsx` SETTINGS_TABS).
-// Per-project items (agents, runners, secrets) live under
-// each project's Settings submenu in the drawer — not here.
-// Mobile adds Notifications (native push) and Servers (org bookmarks).
-const SETTINGS_TABS = [
-  { id: 'notifications', label: 'Notifications' },
-  { id: 'general', label: 'General' },
-  { id: 'servers', label: 'Servers' },
-  { id: 'account', label: 'Account' },
-  { id: 'browser-profiles', label: 'Browser Profiles' },
-  { id: 'approvals', label: 'Approvals' },
-  { id: 'global-api-keys', label: 'Global API Keys' },
-  { id: 'github', label: 'GitHub' },
-  { id: 'usage', label: 'Usage' },
-  { id: 'jobs', label: 'Background Jobs' },
-  { id: 'backup', label: 'Backup' },
-  { id: 'logs', label: 'Logs' },
-];
 /** Legacy tab ids that moved to per-project settings — fall back to General. */
 const LEGACY_TAB_IDS = new Set([
   'orgs',
@@ -1643,10 +1608,10 @@ export default function SettingsScreen({ route }: any) {
           {tab === 'general' && <GeneralSettingsSection />}
           {tab === 'servers' && <OrganizationsSection />}
           {tab === 'account' && <AccountSection />}
+          {tab === 'connections' && <ConnectionsSection />}
           {tab === 'browser-profiles' && <BrowserProfilesSection />}
           {tab === 'approvals' && <ApprovalRulesSection />}
           {tab === 'global-api-keys' && <GlobalApiKeysSection />}
-          {tab === 'github' && <GitHubSettingsSection />}
           {tab === 'usage' && <UsageSection />}
           {tab === 'jobs' && isAdminPlus && <JobQueueSection />}
           {tab === 'backup' && <ConfigBackupSection />}

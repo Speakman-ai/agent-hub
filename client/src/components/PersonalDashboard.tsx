@@ -43,7 +43,7 @@ interface PersonalDashboardProps {
   onNavigate: (view: string) => void;
   /** Opens the Server Agent page (the "Suggested for you" strip links there). */
   onOpenServerAgent?: () => void;
-  onOpenAccountSettings: () => void;
+  onOpenConnectionsSettings: () => void;
   onOpenKanban: (projectId: string) => void;
 }
 
@@ -179,7 +179,7 @@ function GoogleGate({
         ? `Grant ${surface} access to see it here.`
         : `Connect your Google account to see ${surface} here.`;
   // A missing scope is granted inside the full surface page (incremental
-  // consent); connect/reconnect happen in Settings -> Account.
+  // consent); connect/reconnect happen in Settings -> Connections.
   const onClick = state === 'scope-required' ? onOpenSurface : onConnect;
   return (
     <div className="flex flex-col items-center gap-3 px-3 py-6 text-center">
@@ -198,7 +198,7 @@ function GoogleGate({
 export default function PersonalDashboard({
   onNavigate,
   onOpenServerAgent,
-  onOpenAccountSettings,
+  onOpenConnectionsSettings,
   onOpenKanban,
 }: PersonalDashboardProps) {
   const [data, setData] = useState<MeDashboardWire | null>(null);
@@ -351,7 +351,7 @@ export default function PersonalDashboard({
               <GoogleGate
                 state={calState}
                 surface="Calendar"
-                onConnect={onOpenAccountSettings}
+                onConnect={onOpenConnectionsSettings}
                 onOpenSurface={() => onNavigate('calendar')}
               />
             ) : (
@@ -395,7 +395,7 @@ export default function PersonalDashboard({
               <GoogleGate
                 state={mailState}
                 surface="Gmail"
-                onConnect={onOpenAccountSettings}
+                onConnect={onOpenConnectionsSettings}
                 onOpenSurface={() => onNavigate('gmail')}
               />
             ) : (
