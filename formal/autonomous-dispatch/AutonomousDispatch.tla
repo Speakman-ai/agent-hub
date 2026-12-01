@@ -334,6 +334,7 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 (* Invariants. The names are the contract the conformance test checks. *)
 
+\* TypeOK: every variable holds a value of its declared type.
 TypeOK ==
     /\ col \in [Cards -> Columns]
     /\ assigned \in [Cards -> BOOLEAN]
@@ -347,21 +348,27 @@ TypeOK ==
     /\ badStarts \subseteq {"phase", "blocker", "spec"}
     /\ reopened \in BOOLEAN
 
-\* Every scope that is dispatching holds at most its effective cap of
-\* In Progress + Review cards.
+\* InFlightWithinCap: every scope that is dispatching holds at most its
+\* effective cap of In Progress + Review cards.
 InFlightWithinCap == \A s \in DispatchingScopes : ScopeCount(s) <= EffCap(s)
 
+\* OneLiveWorkerPerCard: a card never has more than one live worker session.
 OneLiveWorkerPerCard == \A c \in Cards : Workers(c) <= 1
 
-\* No claim commits while an earlier phase holds a card that is neither Done
-\* nor Cancelled.
+\* PhaseOrder: no card starts while an earlier phase of its epic still holds
+\* a card that is neither Done nor Cancelled.
 PhaseOrder == "phase" \notin badStarts
 
+\* NoDispatchWithUnresolvedBlockers: no card starts while a card blocking it
+\* is unresolved.
 NoDispatchWithUnresolvedBlockers == "blocker" \notin badStarts
 
+\* NoBuildDispatchWithOpenSpec: no build card starts while its epic still
+\* has an open spec card.
 NoBuildDispatchWithOpenSpec == "spec" \notin badStarts
 
-\* Done means merged: only a person may take a card out of Done or Cancelled.
+\* SystemNeverReopensSettled: only a person may take a card out of Done or
+\* Cancelled (Done means merged).
 SystemNeverReopensSettled == ~reopened
 
 -----------------------------------------------------------------------------

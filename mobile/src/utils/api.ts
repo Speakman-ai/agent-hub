@@ -2257,6 +2257,12 @@ export const api = {
     }),
   getReviewerThreads: (projectId: any, runId: any) =>
     fetchJSON(`/projects/${projectId}/finalize/${runId}/reviewer-threads`),
+  // One CI step's captured log; `formal_trace` is set for a failed
+  // formal-verify step (the parsed counterexample).
+  getFinalizeStepOutput: (projectId: string, runId: string, stepIndex: number) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/finalize/${encodeURIComponent(runId)}/steps/${stepIndex}/output`,
+    ),
   // Finalize Code Changes — `.agent-hub/ci.yaml` setup wizard. Spawns a
   // guided chat session loaded with the `finalize-setup` skill. Returns
   // `{ sessionId, agentId, draft, session, target }`. Mirrors the web

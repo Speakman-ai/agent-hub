@@ -1,0 +1,13 @@
+FAIL counter/Counter.cfg: violation (invariant Small): Invariant Small is violated.
+Counterexample (formal/counter/Counter.tla):
+  Step 1: Initial predicate
+    phase = "idle"
+    count = 0
+  Step 2: Increment
+    phase: "idle" -> "busy"
+    count: 0 -> 1
+  Step 3: Increment
+    count: 1 -> 2
+PASS counter/Counter.unbounded.expect-fail.cfg: violation found as expected (invariant Small)
+verify:formal: 1 of 2 check(s) failed (1.0s on 2 CPU(s)).
+::formal-verify-report::{"schema":1,"tlcVersion":"1.7.4","ok":false,"problems":[],"runs":[{"model":"counter","config":"Counter.cfg","spec":"Counter.tla","expectFail":false,"ok":false,"message":"violation (invariant Small): Invariant Small i

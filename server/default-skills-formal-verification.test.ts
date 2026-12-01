@@ -404,7 +404,61 @@ describe('verify-formal.mjs against a fake java', () => {
     const doc = readFileSync(path.join(CREATE, 'references', 'trace-format.md'), 'utf8');
     const example = JSON.parse(/## JSON[\s\S]*?```json\n([\s\S]*?)```/.exec(doc)![1]);
     expect(Object.keys(example).sort()).toEqual(Object.keys(out).sort());
-    expect(Object.keys(example.runs[0]).sort()).toEqual(Object.keys(out.runs[1]).sort());
+    // `descriptions` is present only when the spec names the rule in words.
+    expect(Object.keys(example.runs[0]).sort()).toEqual(
+      [...Object.keys(out.runs[1]), 'descriptions'].sort(),
+    );
+  });
+
+  it('--report prints the --json object on one marker line that Finalize parses', async () => {
+    replay('Counter.cfg', 'invariant-violation');
+    replay('Counter.stuck.expect-fail.cfg', 'pass');
+    const root = repo({
+      'formal/counter/Counter.tla':
+        '---- MODULE Counter ----\n\\* Small: the counter stays\n\\* below 2.\nSmall == count < 2\n====\n',
+      'formal/counter/Counter.cfg': '',
+      'formal/counter/Counter.stuck.expect-fail.cfg': '\\* expect-violation: Small\n',
+    });
+    const json = path.join(tmp, 'report.json');
+    const r = verify(root, ['--report', '--json', json]);
+    expect(r.status).toBe(1);
+    const lines = r.stdout.trim().split('\n');
+    expect(lines.at(-2)).toMatch(/^verify-formal: 2 of 2 check\(s\) failed/);
+    expect(lines.at(-1)!.startsWith('::formal-verify-report::')).toBe(true);
+    const report = JSON.parse(lines.at(-1)!.slice('::formal-verify-report::'.length));
+    expect(report).toEqual(JSON.parse(readFileSync(json, 'utf8')));
+    expect(report.runs[0].descriptions).toEqual({ Small: 'the counter stays below 2.' });
+
+    const { buildFormalTraceView } = await import('./formal/finalize-trace.js');
+    const view = buildFormalTraceView(lines)!;
+    expect(view.failures.map((f) => [f.state, f.rule])).toEqual([
+      ['violation', 'Small'],
+      ['mutation-passed', 'Small'],
+    ]);
+    expect(view.failures[0].ruleText).toBe('The counter stays below 2.');
+  });
+
+  it('matches the rule-description parser in server/formal', async () => {
+    const lib = await import(path.join(CREATE, 'scripts', 'formal-lib.mjs'));
+    const { parseRuleDescription } = await import('./formal/report.js');
+    const { REPORT_MARKER } = lib;
+    const { FORMAL_REPORT_MARKER } = await import('./formal/report.js');
+    expect(REPORT_MARKER).toBe(FORMAL_REPORT_MARKER);
+    const repoRoot = path.join(__dirname, '..');
+    for (const spec of [
+      'formal/_smoke/Counter.tla',
+      'formal/autonomous-dispatch/AutonomousDispatch.tla',
+      'formal/finalize-automation/FinalizeAutomation.tla',
+    ]) {
+      const text = readFileSync(path.join(repoRoot, spec), 'utf8');
+      const names = [...text.matchAll(/^\\\* (\w+):/gm)].map((m) => m[1]);
+      expect(names.length, spec).toBeGreaterThan(0);
+      for (const n of [...names, 'Missing']) {
+        expect(lib.parseRuleDescription(text, n), `${spec} ${n}`).toBe(
+          parseRuleDescription(text, n),
+        );
+      }
+    }
   });
 
   it('prints the counterexample and exits 1 on a violation', () => {

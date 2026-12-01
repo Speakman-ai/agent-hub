@@ -10,7 +10,7 @@
  */
 import '../test/setup.js';
 import { execFileSync } from 'child_process';
-import { mkdtempSync } from 'fs';
+import { mkdtempSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type supertest from 'supertest';
@@ -22,7 +22,7 @@ import { getRunnerJobLogsDb } from '../finalize/runner-logs-db.js';
 import type { AppConfig, FinalizeRunStepRow } from '../types.js';
 import { createFinalizeStepLogStore } from '../finalize/finalize-log-store.js';
 import { appendRunnerJobLog, enqueueRunnerJob } from '../finalize/runner-queue.js';
-import { TestSelectionComponent } from './finalize.openapi.js';
+import { FinalizeStepOutputResponseSchema, TestSelectionComponent } from './finalize.openapi.js';
 
 let request: supertest.Agent;
 
@@ -722,6 +722,90 @@ describe('GET /api/projects/:projectId/finalize/:runId/steps/:stepIndex/output',
     ]);
     expect(res.body.truncated).toBe(true);
     expect(res.body.total_lines).toBe(9000);
+  });
+
+  it('adds the parsed formal trace when a failed step printed a formal-verify report', async () => {
+    const projectId = await freshProject();
+    const sessionId = `sess-${uuidv4().slice(0, 8)}`;
+    seedSession(sessionId, projectId);
+    const runId = seedFinalizeRun({ projectId, sessionId });
+    const stmts = getStmts();
+    const config = {
+      dataDir: process.env.AGENT_HUB_DATA_DIR as string,
+      artifactsBucket: null,
+      artifactsBucketRegion: null,
+    } as unknown as AppConfig;
+    const recorded = readFileSync(
+      new URL('../formal/fixtures/finalize-step-violation.log', import.meta.url),
+      'utf8',
+    )
+      .split('\n')
+      .filter((l) => l !== '');
+    const attempt = 'attempt-formal-1';
+    const persisted = await createFinalizeStepLogStore(config).write(
+      runId,
+      3,
+      {
+        truncated: false,
+        totalLines: recorded.length,
+        lines: recorded.map((text) => ({ stream: 'stdout' as const, text })),
+      },
+      attempt,
+    );
+    stmts.upsertFinalizeRunStep.run(runId, 3, 'formal-verify', 'failed', 1, 1000, 2000, 'f', null);
+    stmts.beginFinalizeRunStepAttempt.run(attempt, runId, 3);
+    stmts.attachFinalizeRunStepLog.run(
+      persisted.storage_kind,
+      persisted.storage_bucket,
+      persisted.storage_region,
+      persisted.key,
+      persisted.lines,
+      0,
+      runId,
+      3,
+      attempt,
+    );
+
+    const res = await request
+      .get(`/api/projects/${projectId}/finalize/${runId}/steps/3/output`)
+      .expect(200);
+    expect(res.body.lines).toHaveLength(recorded.length);
+    expect(FinalizeStepOutputResponseSchema.safeParse(res.body).success).toBe(true);
+    expect(res.body.formal_trace.failures).toHaveLength(1);
+    expect(res.body.formal_trace.failures[0]).toMatchObject({
+      state: 'violation',
+      rule: 'Small',
+      ruleText: 'The counter stays below 2, so at most one job is ever in flight.',
+    });
+    expect(res.body.formal_trace.failures[0].steps.at(-1)).toEqual({
+      step: 3,
+      action: 'Increment',
+      changes: [{ name: 'count', before: '1', after: '2' }],
+    });
+  });
+
+  it('leaves formal_trace off an ordinary step log', async () => {
+    const projectId = await freshProject();
+    const sessionId = `sess-${uuidv4().slice(0, 8)}`;
+    seedSession(sessionId, projectId);
+    const runId = seedFinalizeRun({ projectId, sessionId });
+    getStmts().addMessage.run(
+      `msg-${uuidv4().slice(0, 8)}`,
+      sessionId,
+      'system',
+      '[stdout] 3 tests failed',
+      null,
+      null,
+      null,
+      JSON.stringify({ kind: 'finalize_step_output', runId, stepIndex: 1, stream: 'stdout' }),
+      null,
+      null,
+      null,
+    );
+    const res = await request
+      .get(`/api/projects/${projectId}/finalize/${runId}/steps/1/output`)
+      .expect(200);
+    expect(res.body).not.toHaveProperty('formal_trace');
   });
 
   it('serves remote runner spool output for a finalize step without a log blob', async () => {

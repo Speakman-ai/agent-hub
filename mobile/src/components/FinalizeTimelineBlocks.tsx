@@ -297,7 +297,13 @@ export function FinalizeReviewRoundBlock({ message, onOpenSession }: any) {
   );
 }
 
-export function FinalizeChecksRoundBlock({ message }: any) {
+export function FinalizeChecksRoundBlock({
+  message,
+  projectId = null,
+}: {
+  message: any;
+  projectId?: string | null;
+}) {
   const meta = parseFinalizeChecksRoundMetadata(message.metadata);
   if (!meta) return null;
   if (meta.steps.length === 0) {
@@ -312,7 +318,12 @@ export function FinalizeChecksRoundBlock({ message }: any) {
   return (
     <View style={styles.container} testID="finalize-checks-round-block">
       <View style={styles.checksWrap}>
-        <FinalizeChecksCard steps={meta.steps} round={meta.round} />
+        <FinalizeChecksCard
+          steps={meta.steps}
+          round={meta.round}
+          projectId={projectId}
+          runId={meta.runId}
+        />
         {message.created_at ? (
           <Text style={styles.timestamp}>{relativeTime(message.created_at)}</Text>
         ) : null}
@@ -764,10 +775,12 @@ export function renderTimelineSystemMessage(
     hosted = false,
     onOpenPrDetail,
     onOpenSession,
+    projectId = null,
   }: {
     hosted?: boolean;
     onOpenPrDetail?: any;
     onOpenSession?: (agentId: string, sessionId: string) => void;
+    projectId?: string | null;
   } = {},
 ): React.ReactElement | null | undefined {
   if (isFinalizeStepOutputMessage(message.metadata)) return null;
@@ -787,7 +800,7 @@ export function renderTimelineSystemMessage(
     case 'finalize_ci_absent':
       return <FinalizeCiAbsentBlock message={message} />;
     case 'finalize_checks_round':
-      return <FinalizeChecksRoundBlock message={message} />;
+      return <FinalizeChecksRoundBlock message={message} projectId={projectId} />;
     case 'finalize_ready_to_push':
       return <FinalizeReadyToPushBlock message={message} hosted={hosted} />;
     case 'finalize_run_summary':

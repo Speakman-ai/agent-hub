@@ -153,7 +153,10 @@ function main(): Promise<number> | number {
   const java = spawnSync(javaBinary(), ['-version'], { encoding: 'utf8' });
   if (!java.error) console.log(`${java.stderr ?? ''}${java.stdout ?? ''}`.trim());
 
-  return verifyFormal({ repoRoot, argv: toRun.flatMap((m) => ['--model', m]) });
+  return verifyFormal({
+    repoRoot,
+    argv: ['--report', ...toRun.flatMap((m) => ['--model', m])],
+  });
 }
 
 process.exit(await main());

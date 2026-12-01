@@ -508,7 +508,52 @@ const FinalizeStepOutputLine = registerComponent(
   }),
 );
 
-const FinalizeStepOutputResponse = registerComponent(
+const FormalTraceChange = registerComponent(
+  'FormalTraceChange',
+  z.object({
+    name: z.string(),
+    // Absent at step 1 and for a variable new at that step.
+    before: z.string().optional(),
+    after: z.string(),
+  }),
+);
+
+const FormalTraceStep = registerComponent(
+  'FormalTraceStep',
+  z.object({
+    step: z.number().int(),
+    action: z.string(),
+    changes: z.array(FormalTraceChange),
+  }),
+);
+
+const FormalTraceFailure = registerComponent(
+  'FormalTraceFailure',
+  z.object({
+    model: z.string(),
+    config: z.string(),
+    spec: z.string(),
+    state: z.enum(['violation', 'mutation-passed', 'error', 'unexpected']),
+    kind: z.string(),
+    rule: z.string().nullable(),
+    ruleText: z.string(),
+    message: z.string(),
+    steps: z.array(FormalTraceStep),
+    ending: z.string().nullable(),
+    notes: z.array(z.string()),
+  }),
+);
+
+const FormalTraceView = registerComponent(
+  'FormalTraceView',
+  z.object({
+    schema: z.number().int(),
+    failures: z.array(FormalTraceFailure),
+    problems: z.array(z.string()),
+  }),
+);
+
+export const FinalizeStepOutputResponseSchema = registerComponent(
   'FinalizeStepOutputResponse',
   z.object({
     run_id: z.string(),
@@ -519,6 +564,9 @@ const FinalizeStepOutputResponse = registerComponent(
     // is the full line count the step emitted.
     truncated: z.boolean().optional(),
     total_lines: z.number().int().optional(),
+    // Present when the step printed a formal-verify report line with at least
+    // one failed run: the counterexample, parsed for display.
+    formal_trace: FormalTraceView.optional(),
   }),
 );
 
@@ -852,7 +900,7 @@ registerPath({
   tags: ['Finalize'],
   summary: 'CI step output log',
   description:
-    'Returns streamed stdout/stderr lines captured for one CI step. Project-level push and PR CI logs follow project visibility; session-owned Finalize logs also require session access.',
+    'Returns streamed stdout/stderr lines captured for one CI step. Project-level push and PR CI logs follow project visibility; session-owned Finalize logs also require session access. When the log carries a `::formal-verify-report::` line from a formal-verify step, `formal_trace` holds each failed model check: the broken rule in plain words and the counterexample steps with only the changed variables.',
   request: {
     params: z.object({
       projectId: z.string(),
@@ -863,7 +911,7 @@ registerPath({
   responses: {
     200: {
       description: 'Step log lines.',
-      content: jsonContent(FinalizeStepOutputResponse),
+      content: jsonContent(FinalizeStepOutputResponseSchema),
     },
     404: errorResponse('Project, run, or readable session not found.'),
   },

@@ -6,6 +6,7 @@ TLA+ models of Agent Hub invariants, checked with the TLC model checker.
 npm run verify:formal                    # check every model
 npm run verify:formal -- --model _smoke  # one model directory
 npm run verify:formal -- --list          # show what would run
+npm run verify:formal -- --report        # also print the report line Finalize renders
 npm run formal:fetch                     # only download and verify the jar
 ```
 
@@ -28,6 +29,20 @@ One directory per model:
 A config pairs with the spec named by its first dot-separated segment. A parse or TLC error
 never satisfies an expect-fail config, and neither does a false `ASSUME` (TLC stops before exploring any state). Add `\* expect-violation: <Name>` to an expect-fail
 config to also require which invariant or property trips (use `deadlock` for deadlocks).
+
+Name each invariant in plain words with a comment that starts `\* <Invariant>:` (it may
+continue on more `\*` lines). Finalize shows that sentence above the counterexample when the
+invariant breaks:
+
+```tla
+\* InBounds: the counter never goes past Max.
+InBounds == count <= Max
+```
+
+`--report` (which `verify:formal:ci` always passes) prints one extra line,
+`::formal-verify-report::<json>`, after the summary. Finalize reads it from the failed step's
+log to render the trace; the format is the bundled skill's
+`server/default-skills/create-formal-verification/references/trace-format.md`.
 TLC configs can swap a definition for a mutated one, for example `NEXT BuggyNext`, so a
 mutation usually needs no copy of the spec. `_smoke/` shows both kinds.
 

@@ -49,7 +49,7 @@ jobs:
 Notes:
 
 - `--include=dev` is the canonical fix for `Cannot find package
-  '@vitejs/plugin-react'` style failures in `NODE_ENV=production`
+'@vitejs/plugin-react'` style failures in `NODE_ENV=production`
   contexts.
 - Drop jobs the project doesn't have (e.g. no `npm run typecheck` →
   remove the job rather than letting it fail).
@@ -281,6 +281,33 @@ jobs:
 there is no `working_directory:` field. The shell exits at the end of
 the step, so the `cd` doesn't leak. Each sub-project owns its install,
 so the two jobs touch different directories and can run at once.
+
+## Formal models (TLA+) — `formal-verify` job
+
+When the repo has a `formal/` directory with `.tla` models vendored by the
+`create-formal-verification` skill (`scripts/formal/verify-formal.mjs`),
+add one job for them:
+
+```yaml
+formal-verify:
+  runs-on: ubuntu-24.04
+  steps:
+    - name: Model-check changed formal models
+      run: |
+        if ! command -v java >/dev/null 2>&1 && [ -z "$JAVA_HOME" ]; then
+          JAVA_HOME="$(bash scripts/formal/install-jre.sh /tmp/formal-jre)"
+          export JAVA_HOME
+        fi
+        node scripts/formal/verify-formal.mjs --changed --report
+```
+
+TLC needs Java 11+. The `ubuntu-24.04` runner image ships a headless
+OpenJDK 21 JRE, so the `install-jre.sh` branch only runs on an image
+without one or a `runs-on: host` job on a Hub without Java: it downloads
+a pinned, sha256-checked Temurin 21 JRE (Linux x64 only). The pinned
+`tla2tools.jar` is fetched and sha256-checked on first use, so the job
+needs outbound HTTPS to github.com once per runner. `--report` lets
+Finalize show a failed check as a readable counterexample.
 
 ## Fallback — Makefile
 

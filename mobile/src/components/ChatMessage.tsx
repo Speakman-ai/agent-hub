@@ -500,6 +500,7 @@ function ChatMessage({
   /** True when the project's repo is Agent Hub-hosted (gitHost 'agenthub'). */
   hosted = false,
   onOpenPrDetail,
+  projectId = null,
 }: any) {
   const isSystem = message.role === 'system';
   const { isUser, isQueued, showInFlightActions } = getUserMessageFlags(
@@ -572,6 +573,7 @@ function ChatMessage({
       hosted,
       onOpenPrDetail,
       onOpenSession,
+      projectId,
     });
     if (timelineBlock !== undefined) return timelineBlock;
     if (parseShipRequestedMetadata(message.metadata)) {

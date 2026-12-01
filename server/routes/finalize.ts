@@ -92,8 +92,20 @@ import {
   sessionBlocksFinalize,
   workflowFinalizeBlockedResponse,
 } from '../project-mode-guards.js';
+import { buildFormalTraceView } from '../formal/finalize-trace.js';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * `formal_trace` for a step whose log carries a formal-verify report line,
+ * spread into the step output response; empty for every other step.
+ */
+function formalTraceField(lines: readonly unknown[]) {
+  const view = buildFormalTraceView(lines);
+  return view && (view.failures.length > 0 || view.problems.length > 0)
+    ? { formal_trace: view }
+    : {};
+}
 
 const TERMINAL_STATUSES: ReadonlySet<FinalizeRunStatus> = new Set<FinalizeRunStatus>([
   'pushed',
@@ -636,6 +648,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
             lines: stored,
             truncated: !!stepRow.log_truncated,
             total_lines: stepRow.log_lines ?? stored.length,
+            ...formalTraceField(stored),
           });
         }
       }
@@ -650,13 +663,14 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
           lines: runnerOutput.lines,
           truncated: runnerOutput.truncated,
           total_lines: runnerOutput.totalLines,
+          ...formalTraceField(runnerOutput.lines),
         });
       }
 
       // Legacy fallback: runs predating the log store streamed output into
       // `messages`. Scan those so historical runs still render their logs.
       const lines = sessionId ? loadFinalizeStepOutput(stmts, { sessionId, runId, stepIndex }) : [];
-      return res.json({ run_id: runId, step_index: stepIndex, lines });
+      return res.json({ run_id: runId, step_index: stepIndex, lines, ...formalTraceField(lines) });
     },
   );
 

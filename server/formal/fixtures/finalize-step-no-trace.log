@@ -1,0 +1,7 @@
+> agent-hub-server@1.0.0 test
+> vitest run --shard=1/4
+
+ FAIL  server/kanban.test.ts > moves a card
+AssertionError: expected 'To Do' to be 'Done'
+ Test Files  1 failed | 211 passed (212)
+      Tests  1 failed | 3120 passed (3121)

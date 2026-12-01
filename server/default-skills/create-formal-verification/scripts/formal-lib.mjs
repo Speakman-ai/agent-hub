@@ -347,6 +347,47 @@ export function parseExpectedViolation(cfgText) {
   return EXPECT_VIOLATION_RE.exec(cfgText)?.[1];
 }
 
+// ---------------------------------------------------------------------------
+// The one-line report Finalize renders (references/trace-format.md)
+
+export const REPORT_MARKER = '::formal-verify-report::';
+
+const RULE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Plain-words sentence for a rule, from a `\* <Name>: <sentence>` comment in
+ * the spec. Following `\*` lines continue it until a blank comment line or a
+ * line that is not a `\*` comment.
+ */
+export function parseRuleDescription(specText, name) {
+  if (!RULE_NAME_RE.test(name)) return undefined;
+  const lines = specText.split(/\r?\n/);
+  const start = new RegExp(`^\\s*\\\\\\*\\s*${name}:\\s*(\\S.*)$`);
+  for (let i = 0; i < lines.length; i++) {
+    const m = start.exec(lines[i]);
+    if (!m) continue;
+    const parts = [m[1].trim()];
+    for (let j = i + 1; j < lines.length; j++) {
+      const cont = /^\s*\\\*\s*(.*)$/.exec(lines[j]);
+      if (!cont || cont[1].trim() === '') break;
+      parts.push(cont[1].trim());
+    }
+    return parts.join(' ');
+  }
+  return undefined;
+}
+
+/** Descriptions for the rules a run names, or undefined when the spec has none. */
+export function ruleDescriptions(specText, names) {
+  const out = {};
+  for (const name of names) {
+    if (!name || out[name]) continue;
+    const d = parseRuleDescription(specText, name);
+    if (d) out[name] = d;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function parseCoversManifest(raw, source) {
   let data;
   try {

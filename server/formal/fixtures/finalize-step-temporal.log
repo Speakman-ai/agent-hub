@@ -1,0 +1,10 @@
+FAIL counter/Counter.cfg: violation (temporal-property): Temporal properties were violated.
+Counterexample (formal/counter/Counter.tla):
+  Step 1: Initial predicate
+    x = 0
+  Step 2: Next
+    x: 0 -> 1
+  Loops back to step 1 (Next) forever
+PASS counter/Counter.unbounded.expect-fail.cfg: violation found as expected (invariant Small)
+verify:formal: 1 of 2 check(s) failed (1.0s on 2 CPU(s)).
+::formal-verify-report::{"schema":1,"tlcVersion":"1.7.4","ok":false,"problems":[],"runs":[{"model":"counter","config":"Counter.cfg","spec":"Counter.tla","expectFail":false,"ok":false,"message":"violation (temporal-property): Temporal properties were violated.","seconds":0.5,"result":{"kind":"temporal-property","summary":"Temporal properties were violated.","exitCode":13,"trace":[{"step":1,"action":"Initial predicate","variables":[{"name":"x","value":"0"}]},{"step":2,"action":"Next","location":"line 5, col 9 to line 5, col 18 of module Live","variables":[{"name":"x","value":"1"}]}],"ending":{"kind":"loop","backToStep":1,"action":"Next"},"unparsedTrace":[],"errors":[]}},{"model":"counter","config":"Counter.unbounded.expect-fail.cfg","spec":"Counter.tla","expectFail":true,"expectedViolation":"Small","ok":true,"message":"violation found as expected (invariant Small)","seconds":0.5,"descriptions":{"Small":"the counter stays below 2, so at most one job is ever in flight."},"result":{"kind":"invariant","violated":"Small","summary":"Invariant Small is violated.","exitCode":12,"trace":[{"step":1,"action":"Initial predicate","variables":[{"name":"phase","value":"\"idle\""},{"name":"count","value":"0"}]},{"step":2,"action":"Increment","location":"line 8, col 14 to line 8, col 65 of module Counter","variables":[{"name":"phase","value":"\"busy\""},{"name":"count","value":"1"}]},{"step":3,"action":"Increment","location":"line 8, col 14 to line 8, col 65 of module Counter","variables":[{"name":"phase","value":"\"busy\""},{"name":"count","value":"2"}]}],"unparsedTrace":[],"errors":[]}}]}

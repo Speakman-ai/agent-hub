@@ -38,6 +38,12 @@ import {
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 
+import {
+  FORMAL_REPORT_SCHEMA,
+  formatReportLine,
+  ruleDescriptions,
+  type FormalRunRecord,
+} from './report.js';
 import { ensureTla2Tools, TLA2TOOLS_PIN } from './tla2tools.js';
 import { formatTrace, hasCounterexample, parseTlcOutput, type TlcResult } from './tlc-output.js';
 
@@ -479,13 +485,16 @@ export interface VerifyOptions {
 interface ParsedArgs {
   models: string[];
   list: boolean;
+  /** Print the one-line machine-readable report Finalize renders (see report.ts). */
+  report: boolean;
 }
 
 export function parseVerifyArgs(argv: string[]): ParsedArgs {
-  const out: ParsedArgs = { models: [], list: false };
+  const out: ParsedArgs = { models: [], list: false, report: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--list') out.list = true;
+    else if (a === '--report') out.report = true;
     else if (a === '--model') {
       const v = argv[++i];
       if (!v) throw new Error('--model needs a model directory name');
@@ -619,6 +628,7 @@ export async function verifyFormal(opts: VerifyOptions): Promise<number> {
       },
     };
   });
+  const records: FormalRunRecord[] = [];
   const startedAt = Date.now();
   await runScheduled(tasks, budget, ({ run, result, seconds }) => {
     const label = `${run.model}/${run.configFile}`;
@@ -633,6 +643,7 @@ export async function verifyFormal(opts: VerifyOptions): Promise<number> {
       }
       for (const e of result.errors) log(e.replace(/^/gm, '  '));
     }
+    if (args.report) records.push(toRunRecord(run, result, verdict, seconds));
   });
   const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
 
@@ -642,5 +653,55 @@ export async function verifyFormal(opts: VerifyOptions): Promise<number> {
       ? `verify:formal: ${runs.length} run(s) across ${models.length} model(s) behaved as expected in ${elapsed}s on ${budget} CPU(s) (TLC v${TLA2TOOLS_PIN.version}).`
       : `verify:formal: ${failed} of ${total} check(s) failed (${elapsed}s on ${budget} CPU(s)).`,
   );
+  if (args.report) {
+    log(
+      formatReportLine({
+        schema: FORMAL_REPORT_SCHEMA,
+        tlcVersion: TLA2TOOLS_PIN.version,
+        ok: failed === 0,
+        problems,
+        runs: records,
+      }),
+    );
+  }
   return failed === 0 ? 0 : 1;
+}
+
+function readSpec(run: ModelRun): string {
+  try {
+    return readFileSync(join(run.dir, run.specFile), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+export function toRunRecord(
+  run: ModelRun,
+  result: TlcResult,
+  verdict: RunVerdict,
+  seconds: number,
+  specText: string = readSpec(run),
+): FormalRunRecord {
+  const descriptions = ruleDescriptions(specText, [result.violated, run.expectedViolation]);
+  return {
+    model: run.model,
+    config: run.configFile,
+    spec: run.specFile,
+    expectFail: run.expectFail,
+    ...(run.expectedViolation ? { expectedViolation: run.expectedViolation } : {}),
+    ok: verdict.ok,
+    message: verdict.message,
+    seconds: Number(seconds.toFixed(1)),
+    ...(descriptions ? { descriptions } : {}),
+    result: {
+      kind: result.kind,
+      ...(result.violated ? { violated: result.violated } : {}),
+      summary: result.summary,
+      exitCode: result.exitCode,
+      trace: result.trace,
+      ...(result.ending ? { ending: result.ending } : {}),
+      unparsedTrace: result.unparsedTrace,
+      errors: result.errors,
+    },
+  };
 }

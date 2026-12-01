@@ -5,27 +5,32 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Common Development Commands
 
 ### Development Server
+
 - `npm run dev` - Start both client and server in development mode concurrently
 - `npm run dev:client` - Start only the React client on port 3050
 - `npm run dev:server` - Start only the Node.js server on port 3051
 - `npm run dev:local` - Same as `dev` but runs the server with `AGENT_HUB_MODE=local`, the single-tenant bypass the Electron bundle uses (no login screen, synthetic Owner). Use it to reproduce desktop-install behavior; use plain `dev` when working on login, JWT, orgs, or multi-user paths, since the bypass hides them.
 
-### Build Commands  
+### Build Commands
+
 - `npm run build` - Build the client React application
 - `npm run install:all` - Install dependencies for root, server, client, and mobile
 
 ### Individual Component Commands
+
 - **Client**: `cd client && npm run dev` (Vite dev server on port 3050)
 - **Server**: `cd server && npm start` (Express server on port 3051, uses `tsx`)
 - **Mobile**: `npm run mobile` or `cd mobile && expo start` (Expo dev server)
 
 ### TypeScript
+
 - `npm run typecheck` (repo root) — runs `tsc --noEmit` across server, shared, client, mobile, electron, and e2e
 - Per-package: `cd server && npm run typecheck`, `cd shared && npm run typecheck`, `cd client && npm run typecheck`, `cd mobile && npm run typecheck`, `npm run typecheck:electron`, `npm run typecheck:e2e` (never bare `npx tsc` in a script; `server/typecheck-scripts-hermetic.test.ts` fails it)
 - Requires each package's `node_modules` with devDependencies (use `npm run install:all` or `npm ci --include=dev` per package)
 - Server uses `tsx` for runtime (no build step); client/mobile use Vite/Metro bundlers
 
 ### Lint & Format
+
 - `npm run lint` - Run ESLint across the repo
 - `npm run lint:fix` - Run ESLint with `--fix` to auto-correct where possible
 - `npm run format` - Format `server/`, `client/src/`, `mobile/src/`, `shared/`, `electron/`, and `e2e/` with Prettier
@@ -39,6 +44,7 @@ This is a full-stack Agent Hub application that manages and interfaces with AI a
 ### Core Components
 
 **Server (`/server`)** — **TypeScript** (strict mode, ESM)
+
 - **Express.js** backend with WebSocket support for real-time chat
 - **TypeScript** with `strict: true`, using `tsx` for runtime and `tsc --noEmit` for type checking
 - **SQLite database** (`better-sqlite3`) for sessions, messages, boards, wiki
@@ -53,6 +59,7 @@ This is a full-stack Agent Hub application that manages and interfaces with AI a
 - **Slack integration** - Multi-agent Slack bot support
 
 **Client (`/client`)**
+
 - **React + Vite** frontend with Tailwind CSS (**TypeScript**, strict mode)
 - **WebSocket connection** for real-time chat streaming
 - **Agent selection** and configuration interface
@@ -62,6 +69,7 @@ This is a full-stack Agent Hub application that manages and interfaces with AI a
 - **Memory interface** - View and edit agent memory files
 
 **Mobile (`/mobile`)**
+
 - **React Native + Expo** mobile app (iOS & Android) (**TypeScript**, strict mode)
 - **1:1 feature parity** with the web client
 - **Drawer navigation** for agent/session sidebar (swipe to open)
@@ -83,7 +91,7 @@ This is a full-stack Agent Hub application that manages and interfaces with AI a
 ### Database Schema
 
 - **sessions**: Chat sessions linked to agents with engine/model info
-- **messages**: Individual chat messages with role (user/assistant) 
+- **messages**: Individual chat messages with role (user/assistant)
 - **heartbeat_logs**: Historical per-agent check-in rows (no longer written)
 - **crons** / **cron_logs** (unused): left from the removed project crons feature; nothing reads or writes them
 - **slack_messages**: Slack bot interaction history
@@ -112,17 +120,19 @@ runtime system prompt; this section documents it so the contract lives in the
 repo too.
 
 ### Env contract (server-injected)
+
 The server injects these into every spawned session; scripts and API calls
 read them. Never hardcode ports or keys.
 
-| Variable | Purpose |
-| --- | --- |
-| `AGENT_HUB_URL` | REST/WS base (defaults to loopback `http://127.0.0.1:<port>`; remote workers use `AGENT_HUB_AGENT_URL` / `AGENT_HUB_PUBLIC_URL`) |
-| `AGENT_HUB_API_KEY` | Sent as `x-api-key`; break-glass key treated as Owner for every org |
-| `AGENT_HUB_SESSION_ID` | This session's id — pass when creating cards to auto-link them to the session |
-| `PROJECT_ID` | Project slug, e.g. `agent-hub` |
+| Variable               | Purpose                                                                                                                          |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `AGENT_HUB_URL`        | REST/WS base (defaults to loopback `http://127.0.0.1:<port>`; remote workers use `AGENT_HUB_AGENT_URL` / `AGENT_HUB_PUBLIC_URL`) |
+| `AGENT_HUB_API_KEY`    | Sent as `x-api-key`; break-glass key treated as Owner for every org                                                              |
+| `AGENT_HUB_SESSION_ID` | This session's id — pass when creating cards to auto-link them to the session                                                    |
+| `PROJECT_ID`           | Project slug, e.g. `agent-hub`                                                                                                   |
 
 ### Control blocks — naked tags vs fenced
+
 The app parses two **different** shapes out of your message text. Getting the
 wrapping wrong means the block renders as inert text instead of being executed:
 
@@ -130,9 +140,10 @@ wrapping wrong means the block renders as inert text instead of being executed:
   - `<agenthub:skill>{"name":"agent-hub-kanban","reason":"…"}</agenthub:skill>` — load a registered skill into the next turn.
   - `<agenthub:react>{"actions":[…]}</agenthub:react>` — run a host-mediated ReAct action mid-turn (see tools below).
   - `<agenthub:close-card>{"reason":"duplicate|already-done","note":"…"}</agenthub:close-card>` — auto-move the session's linked card to Done with an explanatory comment.
-- **Fenced code block** tagged ```` ```agenthub:ask ````: render a rich multi-choice picker (1–4 questions, 2–4 options each). The user's reply comes back as a matching `agenthub:ask:answer` fenced block. Do **not** use an XML tag for this one.
+- **Fenced code block** tagged ` ```agenthub:ask `: render a rich multi-choice picker (1–4 questions, 2–4 options each). The user's reply comes back as a matching `agenthub:ask:answer` fenced block. Do **not** use an XML tag for this one.
 
 ### ReAct tools (`<agenthub:react>` actions)
+
 The host executes each action, appends a compact observation, and may
 auto-continue the same turn:
 
@@ -146,6 +157,7 @@ auto-continue the same turn:
   The `preview` drive Chromium is a separate, origin-pinned **preview surface** (`preview:<sessionId>` in the browser registry): observations end with `Surface: preview (… pinned to <origin>) · URL: …`, and an origin escape points back at the `browser` tool for public URLs. Humans watch it live in the **Agent browser** pane (same screencast as public-web; the badge reads `preview`). The iframe preview pane is still the human's own view of the running app.
 
 ### Talking to the Hub API — use the bundled wrappers, not raw curl
+
 The kanban / wiki / sessions / board helper scripts (`server.sh`, `board.sh`,
 `kanban-create-card.sh`, `kanban-move-card.sh`, `wiki-search.sh`,
 `log-tool-error.sh`, `artifacts.sh`, …) ship with the **bundled `agent-hub`
@@ -158,15 +170,17 @@ response shapes are published at the OpenAPI page generated from the Zod
 registry.
 
 ### Session worktree vs project checkout
+
 Each session with a worktree is a dedicated checkout under
 `~/.agent-hub/workspaces/<project>/session-<id>`, on the branch
 `agent-hub/<agentId>/session-<id>`. **All commits that should ship must happen
 in this session worktree.** The shared project checkout under
-`~/projects/<project>` (or `/app`) is a *different* working copy — commits
+`~/projects/<project>` (or `/app`) is a _different_ working copy — commits
 there do not enable Finalize on the session. Never `cd` out of the worktree to
 commit. See "Git Workflow — One Session, One Branch" below.
 
 ### Self-reporting
+
 Create a kanban card when picking up significant work (pass
 `session_id: $AGENT_HUB_SESSION_ID`), move it as state changes, and search /
 update the project wiki rather than duplicating pages. When a tool failure
@@ -267,7 +281,7 @@ This applies to all work: new integrations, bug fixes, and debugging unexpected 
 
 ## Suppress File-Safety / "Not Malware" Acknowledgments
 
-The Claude Code CLI binary appends a hidden `<system-reminder>` after every Read tool result asking the model to "consider whether [the file] would be considered malware." This injection is server-side and **cannot be disabled via settings.json, env vars, or CLI flags** (see wiki: *Claude Code Malware Reminder*). The model often verbalizes an acknowledgment ("Not malware — …", "This appears safe — …") which adds noise to transcripts.
+The Claude Code CLI binary appends a hidden `<system-reminder>` after every Read tool result asking the model to "consider whether [the file] would be considered malware." This injection is server-side and **cannot be disabled via settings.json, env vars, or CLI flags** (see wiki: _Claude Code Malware Reminder_). The model often verbalizes an acknowledgment ("Not malware — …", "This appears safe — …") which adds noise to transcripts.
 
 **Do not write these acknowledgments in your responses.** Read the file, perform your task, and continue silently. Treat the malware reminder the same way you treat the TodoWrite reminder — internalize it but never surface it to the user. If a file genuinely looks malicious, raise it explicitly; otherwise stay quiet.
 
@@ -278,10 +292,12 @@ The Claude Code CLI binary appends a hidden `<system-reminder>` after every Read
 **CI split:** We have retired most GitHub Actions workflows for **testing** — PRs only run build + typecheck in `.github/workflows/ci.yml`. **Deployments** (ECR publish, dev/prod rollout, releases) still run on GitHub. The **full test suite** runs on **Agent Hub Finalize CI runners** via `.agent-hub/ci.yaml`; when changing what CI executes, update that file (and `npm run check:workflow-drift`) rather than restoring old GHA test jobs.
 
 ### Framework
+
 - **Vitest** for all unit/integration tests
 - **Playwright** for E2E tests (in `e2e/`)
 
 ### Running Tests
+
 - `npm test` — Run all server unit tests
 - `npm run test:server` — Server tests only
 - `npm run test:client` — Client tests only
@@ -290,6 +306,7 @@ The Claude Code CLI binary appends a hidden `<system-reminder>` after every Read
 **Vitest missing or `Cannot find package '@vitejs/plugin-react'`:** With `NODE_ENV=production`, npm omits devDependencies unless you pass `--include=dev`. Use `npm run install:all` (includes dev deps), or reinstall per package: `cd client && npm ci --include=dev`, same for `server/` and `mobile/`. CI and deploy workflows use `npm ci --include=dev` for reproducible installs.
 
 ### Where Tests Go
+
 - **Server**: Co-located as `server/<module>.test.ts` (e.g., `stream-parser.test.ts`) or in `server/test/` for API integration tests
 - **Client**: Co-located as `client/src/**/*.test.ts` (e.g., `utils/humanCron.test.ts`)
 - **Mobile**: Co-located as `mobile/src/**/*.test.ts`
@@ -297,6 +314,7 @@ The Claude Code CLI binary appends a hidden `<system-reminder>` after every Read
 - **E2E**: In `e2e/tests/*.spec.ts`
 
 ### Test Patterns
+
 - Use `describe`, `it`, `expect` from Vitest (globals enabled)
 - Server API tests use `supertest` with the Express app from `server/test/setup.ts`
 - Client utility tests are pure function tests — no React component rendering needed for utils
@@ -311,6 +329,7 @@ Server tests must never spawn the real `claude`, `cursor-agent`, `gemini`, or `c
 **How it's enforced:** the `agent-guardrails/no-real-cli-in-tests` lint rule fails a test that spawns one by name, and `server/test/setup.ts` stubs `CLAUDE_BIN` and friends and makes `child_process` throw on those names at runtime. Fix the test; don't defeat the guard.
 
 **How to mock instead:**
+
 - Tests that exercise a chat / heartbeat / room-chat path: mock the wrapper module, not `child_process`. Example: `vi.mock('./heartbeat.js', () => ({ runClaude: vi.fn().mockResolvedValue('mocked') }));`
 - Tests that need to assert on the spawn args themselves: mock `child_process` directly with `vi.mock('child_process', ...)` and inspect calls. See `server/heartbeat-run-claude-model.test.ts` for the pattern.
 - Tests that need a fake CLI process behavior (stream events, exit codes): use a `MockProc` that implements `stdout`/`stderr`/`on('close')` rather than spawning a real binary.
@@ -324,6 +343,7 @@ Server tests must never make a real network call to a live deployment (prod, sta
 **How it's enforced:** `server/test/setup.ts` calls `installTestNetworkGuard()` (from `server/test/network-guard.ts`), which wraps the global `fetch` so any call to a **non-loopback** host throws `LiveDeploymentNetworkError` immediately with a pointer to this rule. Only loopback targets (`127.0.0.0/8`, `localhost`, `::1` — what supertest and the preview health probes use) pass through. The guard re-wraps the true original `fetch` on every per-file setup, so a leaked mock from a prior file can't defeat it.
 
 **How to mock instead:**
+
 - Replace the global: `globalThis.fetch = vi.fn().mockResolvedValue(new Response('{}'))` (or `vi.stubGlobal('fetch', fetchMock)`). See `server/wiki-embeddings.test.ts` and `server/routes/transcribe.test.ts`.
 - Or `vi.mock` the wrapper module that calls `fetch`, so the network layer never runs.
 - A mocked `fetch` bypasses the guard entirely — that's the intended safe path.
@@ -331,12 +351,14 @@ Server tests must never make a real network call to a live deployment (prod, sta
 **Escape hatch (do not use in committed tests):** `AGENT_HUB_ALLOW_TEST_NETWORK=1` disables the guard. Nothing in the repo sets it; it exists only for one-off local debugging.
 
 ### What to Test
+
 - **New utility functions**: Unit test inputs/outputs and edge cases
 - **New API endpoints**: Integration test with supertest (request → response)
 - **Bug fixes**: Write a test that would have caught the bug before fixing it
 - **Complex logic**: State machines, parsers, data transformations
 
 ### What NOT to Test
+
 - Simple CRUD wiring with no logic (e.g., a route that just calls a prepared statement and returns the result)
 - UI layout/styling (that's E2E territory)
 
@@ -349,15 +371,15 @@ Every `router.<verb>(...)` needs a `registry.registerPath(...)`, inline or in a 
 These fail with a message that says what to do instead. Fix the code; a comment that disables a guardrail rule is itself an error.
 Every prompt and CLAUDE.md rule, classified by how it is enforced, is in `docs/agent-rule-enforcement.md`; add new enforceable rules there and to the mechanism it names.
 
-| Rule | Check |
-| --- | --- |
-| client/mobile don't import server; shared imports none of them; no zero-delay `setTimeout` in components | ESLint `agent-guardrails/*` (`npm run lint`) |
-| Server tests don't spawn real CLIs; CLI binary paths come from `server/config.ts` | ESLint `agent-guardrails/no-real-cli-in-tests`, `no-hardcoded-cli-path` |
-| No ticket/PR/spec references in new comments; no em/en dashes in new client/mobile copy | `npm run check:added-lines` (added lines only, Finalize lint job) |
-| `.js` extensions on relative server imports | `tsc` with `nodenext` (`npm run typecheck`) |
-| No bare `npx tsc` in typecheck scripts | `server/typecheck-scripts-hermetic.test.ts` |
-| One branch per session, no direct push, no `--no-verify` | session git guard |
-| Route schemas and fresh `openapi.yaml` | Finalize `openapi` job |
+| Rule                                                                                                     | Check                                                                   |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| client/mobile don't import server; shared imports none of them; no zero-delay `setTimeout` in components | ESLint `agent-guardrails/*` (`npm run lint`)                            |
+| Server tests don't spawn real CLIs; CLI binary paths come from `server/config.ts`                        | ESLint `agent-guardrails/no-real-cli-in-tests`, `no-hardcoded-cli-path` |
+| No ticket/PR/spec references in new comments; no em/en dashes in new client/mobile copy                  | `npm run check:added-lines` (added lines only, Finalize lint job)       |
+| `.js` extensions on relative server imports                                                              | `tsc` with `nodenext` (`npm run typecheck`)                             |
+| No bare `npx tsc` in typecheck scripts                                                                   | `server/typecheck-scripts-hermetic.test.ts`                             |
+| One branch per session, no direct push, no `--no-verify`                                                 | session git guard                                                       |
+| Route schemas and fresh `openapi.yaml`                                                                   | Finalize `openapi` job                                                  |
 
 ## Development Notes
 
@@ -381,6 +403,7 @@ ci.yaml jobs with `runs-on: ubuntu-24.04` execute inside **privileged DinD runne
 - **Build (local only)**: `server/finalize/runner/build.sh`
 - **CI + deploy**: pushed alongside the server image on every merge to `main` (`.github/workflows/ecr-publish-rollout-docker-dev.yml`). EC2 user-data and `agenthub-server-run.sh` pull the runner on every Hub restart and set `FINALIZE_RUNNER_IMAGE_UBUNTU_24_04` on the Hub container.
 - **One-time ECR setup**: create the `agent-hub-finalize-runner` public repo (see `ops/terraform/ecr-public.tf` runbook). Extend the GitHub OIDC push policy if Terraform is not applied yet.
+- **Formal-verify jobs**: the image ships a headless OpenJDK 21 JRE (`RUNNER_JRE_VERSION` in the Dockerfile) for TLC, used by this repo's `formal-verify` job and by any project's job from the bundled `create-formal-verification` skill. The skill's `install-jre.sh` (pinned Temurin, Linux x64) is the fallback on images or hosts without Java. A failed job prints a `::formal-verify-report::` line that Finalize renders as a counterexample trace (`server/formal/finalize-trace.ts`).
 
 ### How it works
 
@@ -417,6 +440,7 @@ Each job container gets `--cpus`, `--memory` and `--memory-swap` (equal to `--me
 ## Deployment
 
 ### Production Server (generic single-host topology)
+
 - **Host**: configure per your environment (any Linux host with Node 22+; the original reference deployment was a single EC2 instance, but nothing in the app assumes EC2).
 - **Nginx** reverse proxy on port 80 → localhost:3051
 - **PM2** manages the Node.js process
@@ -425,6 +449,7 @@ Each job container gets `--cpus`, `--memory` and `--memory-swap` (equal to `--me
 - Deploy: `ssh → git pull → npm install && npm run build && (cd server && npm install) → pm2 start ecosystem.config.cjs` (or `pm2 restart agent-hub`). The API is TS (`tsx index.ts`); do not point PM2 at `index.js`.
 
 ### CORS — `ALLOWED_ORIGINS`
+
 - Browser requests to the API are gated by an explicit origin allowlist in `server/cors-config.ts`.
 - Set the `ALLOWED_ORIGINS` env var to a **comma-separated** list of origins (no trailing slash):
   - **Production** (`ecosystem.config.cjs`): `https://hub.example.com` — update to your real web-app URL before opening to users. Override per-deploy with `ALLOWED_ORIGINS=https://hub.your-domain pm2 restart agent-hub`.
@@ -434,5 +459,6 @@ Each job container gets `--cpus`, `--memory` and `--memory-swap` (equal to `--me
 - The public bug-report intake endpoint at `POST /api/bug-reports` keeps its own `Access-Control-Allow-Origin: *` via `server/routes/bug-reports.ts` (intentionally cross-origin, rate-limited).
 
 ### Rate limiting — `trust proxy` is coupled to the proxy topology
+
 - `server/index.ts` sets `app.set('trust proxy', 'loopback')` so `req.ip` resolves via `X-Forwarded-For` from our local nginx (127.0.0.1). This is what lets the per-IP login / invite-accept rate limiters in `server/routes/auth.ts` see the real client IP.
 - **If the topology ever changes** (moving behind AWS ALB, Cloudflare, or any non-loopback proxy), this value MUST be revisited. `'loopback'` will drop the forwarded IP outside 127.0.0.1 and per-IP limits will collapse to a single bucket (the edge proxy's IP). See the express docs on `trust proxy` for the hop-count / CIDR / `true` options.

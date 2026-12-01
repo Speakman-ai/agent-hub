@@ -14,7 +14,7 @@ jobs:
             JAVA_HOME="$(bash scripts/formal/install-jre.sh /tmp/formal-jre)"
             export JAVA_HOME
           fi
-          node scripts/formal/verify-formal.mjs --changed
+          node scripts/formal/verify-formal.mjs --changed --report
 ```
 
 What it does:
@@ -27,8 +27,16 @@ What it does:
   every model runs. `FORMAL_VERIFY_ALL=1` or `--all` forces a full run.
 - It warns, without failing, when a covered file changed since the model's
   `lastVerifiedCommit`.
-- The Agent Hub Finalize runner image ships a JRE. The fallback downloads a
-  pinned, sha256-checked Temurin JRE on images without one.
+- `--report` prints one `::formal-verify-report::` line that Finalize reads to
+  show a failed check's counterexample as numbered steps, with the broken rule
+  in words (`trace-format.md`). Leave it out and the check still fails, with
+  the raw log only.
+- TLC needs Java 11 or newer. The Agent Hub Finalize runner image
+  (`runs-on: ubuntu-24.04`) ships a JRE. On an image without one, or a
+  `runs-on: host` job on a Hub without Java, the fallback above downloads a
+  pinned, sha256-checked Temurin 21 JRE (Linux x64 only) to `/tmp/formal-jre`.
+  TLC itself is the pinned `tla2tools.jar`, fetched and sha256-checked on first
+  use and cached under `.cache/formal/`; nothing else needs installing.
 - `FORMAL_TLC_WORKERS` caps TLC workers; by default the runner uses the CPUs
   it sees, capped by the container's cgroup quota.
 
