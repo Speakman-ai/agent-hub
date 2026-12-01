@@ -1,0 +1,241 @@
+/**
+ * Zod schemas + OpenAPI registrations for `server/routes/local-remote-hubs.ts`.
+ */
+
+import { z, registerPath, registerComponent } from '../openapi/registry.js';
+
+const ErrorResponse = registerComponent(
+  'RemoteHubErrorResponse',
+  z
+    .object({
+      error: z.string(),
+      code: z.string().openapi({
+        description:
+          'Machine-readable reason: `remote_hubs_require_local_mode`, `agent_caller`, `invalid_url`, `invalid_request`, `not_personal_key`, `no_reusable_sign_in`, `signed_out`, `unknown_hub`, `busy`, `unreachable`, `mint_failed`, `keystore_unavailable`, `unavailable`, `timeout`, `internal`.',
+      }),
+    })
+    .openapi({ description: 'Error envelope.' }),
+);
+
+export const RemoteHubSchema = registerComponent(
+  'RemoteHub',
+  z
+    .object({
+      id: z.string(),
+      url: z.string().openapi({ description: 'Hub base URL, e.g. `https://hub.example.com`.' }),
+      label: z.string(),
+      keyId: z
+        .string()
+        .nullable()
+        .openapi({ description: 'Remote key id, known when this app minted the key.' }),
+      keyPrefix: z
+        .string()
+        .openapi({ description: 'First characters of the key, as listed on the Hub.' }),
+      mintedByUs: z
+        .boolean()
+        .openapi({ description: 'True when this app created the key from a saved sign-in.' }),
+      user: z
+        .object({
+          id: z.string(),
+          email: z.string().nullable(),
+          username: z.string().nullable(),
+        })
+        .nullable(),
+      addedAt: z.string(),
+      lastVerifiedAt: z.string().nullable(),
+      status: z.enum(['ok', 'signed_out', 'unreachable']),
+      statusMessage: z.string().nullable(),
+    })
+    .openapi({
+      description:
+        'A remote Hub this desktop install can call as the user. Never includes the key.',
+    }),
+);
+
+const ReuseCandidateSchema = z.object({
+  url: z.string(),
+  kind: z.enum(['session', 'api_key']).openapi({
+    description:
+      '`session`: the app holds a sign-in for this Hub and will mint a dedicated key. `api_key`: the app holds a personal key for it.',
+  }),
+});
+
+export const AddRemoteHubBody = z
+  .discriminatedUnion('source', [
+    z.object({
+      source: z.literal('manual'),
+      url: z.string().min(1, 'url is required'),
+      apiKey: z.string().min(1, 'apiKey is required').openapi({
+        description: 'Personal API key (`ahub_...`). The global key is refused.',
+      }),
+      label: z.string().max(100).optional(),
+    }),
+    z.object({
+      source: z.literal('reuse'),
+      url: z.string().min(1, 'url is required'),
+      label: z.string().max(100).optional(),
+    }),
+  ])
+  .openapi({ description: 'Body for POST /api/local/remote-hubs.' });
+
+const HubIdParams = z.object({ hubId: z.string() });
+
+const RemoteRevokeSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('revoked') }),
+  z.object({ status: z.literal('skipped') }),
+  z.object({ status: z.literal('failed'), message: z.string() }),
+]);
+
+const localOnly = {
+  description:
+    'Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request.',
+  content: { 'application/json': { schema: ErrorResponse } },
+};
+const agentCaller = {
+  description: 'Called with agent credentials.',
+  content: { 'application/json': { schema: ErrorResponse } },
+};
+const bridgeErrors = {
+  404: {
+    description: 'No remote Hub with this id.',
+    content: { 'application/json': { schema: ErrorResponse } },
+  },
+  409: {
+    description: 'Another change to the same Hub is still running (`code: busy`).',
+    content: { 'application/json': { schema: ErrorResponse } },
+  },
+  422: {
+    description: 'The Hub rejected the key (`code: signed_out`).',
+    content: { 'application/json': { schema: ErrorResponse } },
+  },
+  502: {
+    description: 'The Hub could not be reached or did not create a key.',
+    content: { 'application/json': { schema: ErrorResponse } },
+  },
+  503: {
+    description: 'Not running inside the desktop app, or no secure storage on this computer.',
+    content: { 'application/json': { schema: ErrorResponse } },
+  },
+  504: {
+    description: 'The desktop app did not answer in time.',
+    content: { 'application/json': { schema: ErrorResponse } },
+  },
+};
+
+registerPath({
+  method: 'get',
+  path: '/api/local/remote-hubs',
+  tags: ['Local'],
+  summary: 'List remote Hubs this desktop install can call (local desktop app only)',
+  description:
+    '`available: false` when the server is not running inside the desktop app; the UI hides the section then.',
+  responses: {
+    200: {
+      description: 'Remote Hubs and Hubs the app can sign in to with credentials it already holds.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            available: z.boolean(),
+            hubs: z.array(RemoteHubSchema),
+            reuseCandidates: z.array(ReuseCandidateSchema),
+          }),
+        },
+      },
+    },
+    400: localOnly,
+    403: agentCaller,
+    ...bridgeErrors,
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/local/remote-hubs',
+  tags: ['Local'],
+  summary: 'Add a remote Hub by personal API key or by reusing a saved sign-in',
+  description:
+    'The key is checked with the connection probe and `/api/auth/me` on the Hub, then stored encrypted by the desktop app. `reuse` with a saved sign-in mints a dedicated key named `Agent Hub desktop (<hostname>)`. Adding a URL that is already stored replaces it.',
+  request: { body: { content: { 'application/json': { schema: AddRemoteHubBody } } } },
+  responses: {
+    201: {
+      description:
+        'Stored. `replacedKeyRevoke` reports the revoke of a different key this app had minted for the same Hub (`skipped` when there was none); on `failed` the user should revoke it on the Hub.',
+      content: {
+        'application/json': {
+          schema: z.object({ hub: RemoteHubSchema, replacedKeyRevoke: RemoteRevokeSchema }),
+        },
+      },
+    },
+    400: localOnly,
+    403: agentCaller,
+    ...bridgeErrors,
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/local/remote-hubs/{hubId}/verify',
+  tags: ['Local'],
+  summary: 'Re-check a remote Hub key and update its status',
+  request: { params: HubIdParams },
+  responses: {
+    200: {
+      description: 'The Hub with its new status (`ok`, `signed_out` or `unreachable`).',
+      content: { 'application/json': { schema: z.object({ hub: RemoteHubSchema }) } },
+    },
+    400: localOnly,
+    403: agentCaller,
+    ...bridgeErrors,
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/local/remote-hubs/{hubId}/projects',
+  tags: ['Local'],
+  summary: 'List the caller projects on a remote Hub, using the stored key',
+  description:
+    'Calls `/api/projects` on the Hub with the stored personal key. When the Hub rejects the key, the Hub is marked signed out and this answers 422 `signed_out`.',
+  request: { params: HubIdParams },
+  responses: {
+    200: {
+      description: 'Projects visible to the key owner.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            projects: z.array(z.object({ id: z.string(), name: z.string() })),
+          }),
+        },
+      },
+    },
+    400: localOnly,
+    403: agentCaller,
+    ...bridgeErrors,
+  },
+});
+
+registerPath({
+  method: 'delete',
+  path: '/api/local/remote-hubs/{hubId}',
+  tags: ['Local'],
+  summary: 'Remove a remote Hub and its stored key',
+  description:
+    'When this app minted the key, it also tries to revoke it on the Hub; `remoteRevoke` reports the outcome. The local copy is removed either way.',
+  request: { params: HubIdParams },
+  responses: {
+    200: {
+      description: 'Removed.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            ok: z.literal(true),
+            remoteRevoke: RemoteRevokeSchema,
+          }),
+        },
+      },
+    },
+    400: localOnly,
+    403: agentCaller,
+    ...bridgeErrors,
+  },
+});

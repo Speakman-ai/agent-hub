@@ -335,6 +335,8 @@ import createMeNotificationPreferencesRoutes from './routes/me-notification-pref
 import createSessionFolderRoutes from './routes/session-folders.js';
 import createMeBrowserProfilesRoutes from './routes/me-browser-profiles.js';
 import createApprovalsRoutes from './routes/approvals.js';
+import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
+import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
 import {
   getLiveViewDesktopRuntime,
@@ -2822,6 +2824,8 @@ app.use(createMeNotificationPreferencesRoutes(routeDeps));
 app.use(createSessionFolderRoutes(routeDeps));
 app.use(createMeBrowserProfilesRoutes(routeDeps));
 app.use(createApprovalsRoutes());
+app.use(createLocalRemoteHubsRoutes({ broadcast }));
+setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
 app.use(createDesktopRuntimeRoutes());
 // PR-env settings/provisioning routes and the `pr_env_config` DB row
 // were removed as part of the "Strip PR Environments" epic (88367984).

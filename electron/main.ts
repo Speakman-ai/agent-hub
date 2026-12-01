@@ -12,11 +12,13 @@ import {
   dialog,
   ipcMain,
   session,
+  safeStorage,
   shell,
   systemPreferences,
   Menu,
   type MenuItemConstructorOptions,
 } from 'electron';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { fork, spawn, type ChildProcess } from 'child_process';
@@ -45,6 +47,8 @@ import { resolveEffectiveArch } from './effective-arch.js';
 import { probeInstallerUrl } from './release-asset-probe.js';
 import { probeRemoteConnection } from './remote-connection-probe.js';
 import { OPEN_FOLDER_CHANNEL, fileMenuTemplate } from './app-menu.js';
+import { createRemoteHubKeystore } from './remote-hub-keystore.js';
+import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -170,6 +174,26 @@ function installMediaPermissionHandler() {
   );
 }
 
+// Personal keys the local server uses to call remote Hubs. The server asks
+// for them over the fork IPC channel; it never reads these files.
+const remoteHubService = createRemoteHubService({
+  keystore: createRemoteHubKeystore(USER_DATA, {
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+    encryptString: (plain) => safeStorage.encryptString(plain),
+    decryptString: (encrypted) => safeStorage.decryptString(encrypted),
+    // Only Linux exposes the backend; elsewhere the OS keychain is always used.
+    ...(process.platform === 'linux'
+      ? { getSelectedStorageBackend: () => safeStorage.getSelectedStorageBackend() }
+      : {}),
+  }),
+  reuseSources: () => ({
+    connection: readConnectionConfig(),
+    authRecord: readAuthToken(),
+    savedServers: serverConnections.readServers(),
+  }),
+  hostname: () => os.hostname(),
+});
+
 function isRemoteMode() {
   const config = readConnectionConfig();
   return config.mode === 'remote' && !!config.remoteUrl;
@@ -219,10 +243,11 @@ function startServer(): Promise<void> {
     if (isDev) {
       // In dev, use the system Node binary to avoid native module ABI mismatches
       // between Electron's embedded Node and the system Node that compiled them.
+      // 'ipc' matches the production fork so the remote Hub bridge works in dev.
       serverProcess = spawn('node', [tsxCli, 'index.ts'], {
         cwd: serverDir,
         env,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
       });
     } else {
       // In production, use Electron's fork (ELECTRON_RUN_AS_NODE) so native
@@ -234,6 +259,8 @@ function startServer(): Promise<void> {
         stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
       });
     }
+
+    attachRemoteHubBridge(serverProcess, remoteHubService);
 
     let started = false;
 
