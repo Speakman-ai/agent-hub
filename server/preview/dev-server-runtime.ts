@@ -53,7 +53,6 @@ import {
   ensureHostScopedPreviewPortUniqueness,
   WORKTREE_PREVIEWS_SCHEMA,
   WORKTREE_PREVIEW_GROUPS_SCHEMA,
-  type PreviewDialScope,
 } from './preview-schema.js';
 import { reclaimFailedPortHolder, reclaimFailedPortsInRange } from './preview-port-reclaim.js';
 import { isHostPortFree, type IsPortFreeFn } from './host-port-probe.js';
@@ -408,23 +407,11 @@ export interface BuildDevServerSpawnEnvResult {
  * secrets, then the server-owned `PORT` (always wins — the config
  * validator already rejects user-supplied PORT). `envPort` is the port
  * the process must bind inside its env (the allocated host port).
- *
- * `upstreamHost` is the address the Hub's proxy will actually connect over,
- * published as `AGENT_HUB_PREVIEW_HEALTH_HOST` so a dev server that gates on
- * the `Host` header allows it. Under container-IP routing this is the session
- * container's address, which is assigned at create time and therefore cannot be
- * baked into any config: without it a Vite dev server allowlists only the
- * static default and answers the proxy with its blocked-host 403 — *after* the
- * readiness probe passed, because the probe sends `Host: localhost`. The result
- * is a preview that reports ready and shows an error page, which reads as a bug
- * in the app. A value pinned in `devServer.env` still wins; that is an operator
- * deliberately naming the host.
  */
 export function buildDevServerSpawnEnv(opts: {
   config: DevServerConfig;
   projectSecrets: Record<string, string>;
   envPort: number;
-  upstreamHost?: string | null;
   /**
    * The pool-allocated, host-unique primary host port, published as
    * `AGENT_HUB_HOST_PORT`. A dev server whose `startCommand` is a
@@ -458,10 +445,6 @@ export function buildDevServerSpawnEnv(opts: {
   // defaulting NODE_ENV here keeps the Hub's NODE_ENV=production out of the
   // dev server's `npm ci` (which would otherwise omit devDependencies).
   applyPreviewDevInstallDefaults(env, (key) => key in opts.config.env);
-  const upstreamHost = opts.upstreamHost?.trim();
-  if (upstreamHost && !('AGENT_HUB_PREVIEW_HEALTH_HOST' in opts.config.env)) {
-    env.AGENT_HUB_PREVIEW_HEALTH_HOST = upstreamHost;
-  }
   if (opts.hostPort !== undefined) {
     env.AGENT_HUB_HOST_PORT = String(opts.hostPort);
   }
@@ -1059,43 +1042,16 @@ export class DevServerRuntime {
 
   /**
    * Host the preview proxy should dial for `sessionId`, or null to use the
-   * Hub-wide default.
-   *
-   * Loopback is only correct when the env publishes its ports onto the host.
-   * A container env under container-IP routing publishes nothing and answers
-   * on its own bridge address, so dialing loopback would reach either
-   * nothing or — worse — an unrelated process that happens to hold the port.
+   * Hub-wide default (the docker-host gateway when the Hub itself is
+   * containerized).
    */
   getSessionUpstreamHost(sessionId: string): string | null {
     const row = this.getActiveBySessionId(sessionId);
     if (!row) return null;
-    const record = this.active.get(row.id);
-    // A host-adapter process that answered on the Hub's own loopback must
-    // pin that host so the proxy does not follow AGENT_HUB_PREVIEW_HEALTH_HOST
-    // out to the docker gateway, where the port was never published.
-    if (record?.probeHost) return record.probeHost;
-    const env = record?.env;
-    if (!env || env.disposed) return null;
-    // Every mapping in one env shares a dial host, so the first is enough.
-    const host = env.listPortMappings()[0]?.host;
-    if (!host) return null;
-    // A loopback mapping with no discovered probe host means "reach me on
-    // the host". Returning null hands that to the Hub-wide default (the
-    // docker-host gateway when the Hub itself is containerized).
-    return isLoopbackHost(host) ? null : host;
-  }
-
-  /**
-   * The dial host worth telling the dev server about, or null.
-   *
-   * Same rule as {@link getSessionUpstreamHost}, applied to a mapping in hand
-   * during startup rather than to a row that is not `ready` yet — the allowlist
-   * has to be in the spawn env before the process starts, which is strictly
-   * before the proxy can ask where to dial.
-   */
-  private upstreamHostForDialHost(dialHost: string | null): string | null {
-    if (!dialHost || isLoopbackHost(dialHost)) return null;
-    return dialHost;
+    // A process that answered on the Hub's own loopback must pin that host so
+    // the proxy does not follow AGENT_HUB_PREVIEW_HEALTH_HOST out to the
+    // docker gateway, where the port was never published.
+    return this.active.get(row.id)?.probeHost ?? null;
   }
 
   /** All port mappings for a group — primary first. */
@@ -1516,10 +1472,6 @@ export class DevServerRuntime {
       envPort: primaryEnvPort,
       hostPort: primaryEntry.hostPort,
       composeProjectName: composeProjectNameForSession(sessionId),
-      // Only when it is the env's own address. A loopback mapping means the
-      // Hub reaches the process over the gateway translation it already has
-      // configured, so overriding it here would name the wrong side.
-      upstreamHost: this.upstreamHostForDialHost(primaryDialHost),
     });
     if (missingSecretKeys.length > 0) {
       this.logger.warn(
@@ -1849,7 +1801,6 @@ export class DevServerRuntime {
     internalPort: number,
     hostPort: number,
     primary: boolean,
-    dialScope: PreviewDialScope = 'host',
   ): ReservedEntry | null {
     const rowId = randomUUID();
     const url = this.portClientUrl({ sessionId, hostPort, internalPort, primary });
@@ -1859,9 +1810,9 @@ export class DevServerRuntime {
           `INSERT INTO worktree_preview_processes
              (id, group_id, name, pid, port, url, log_path, status, internal_port,
               is_primary, dial_scope)
-           VALUES (?, ?, ?, NULL, ?, ?, NULL, 'starting', ?, ?, ?)`,
+           VALUES (?, ?, ?, NULL, ?, ?, NULL, 'starting', ?, ?, 'host')`,
         )
-        .run(rowId, groupId, name, hostPort, url, internalPort, primary ? 1 : 0, dialScope);
+        .run(rowId, groupId, name, hostPort, url, internalPort, primary ? 1 : 0);
     } catch (err) {
       if ((err as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') return null;
       throw err;

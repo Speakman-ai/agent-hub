@@ -86,17 +86,6 @@ export const WORKTREE_PREVIEWS_SCHEMA = `
  * folded into the new shape as a 1-process group named `app`.
  */
 /**
- * Which port space a process row's `port` lives in.
- *
- * - `host` — a port on the Hub's machine, drawn from the shared preview pool.
- *   Unique host-wide: two processes cannot both bind 4101.
- * - `env`  — a port inside the session env's own network namespace, reached by
- *   dialing the env directly. Namespaced per session, so the same number
- *   recurring across sessions is expected.
- */
-export type PreviewDialScope = 'host' | 'env';
-
-/**
  * Partial unique index replacing the original `port INTEGER NOT NULL UNIQUE`.
  *
  * Deliberately *not* part of the CREATE TABLE block above. That block runs

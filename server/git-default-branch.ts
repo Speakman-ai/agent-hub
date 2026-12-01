@@ -42,10 +42,9 @@ async function resolveDefaultBranchVia(git: DefaultBranchGit): Promise<string | 
 /**
  * Resolve the default branch of a checkout at a host path.
  *
- * For a *session* worktree prefer {@link resolveDefaultBranchIn}: under an
- * `env-owned` env the host path is a boot-time seed, so its refs can be stale.
- * This overload remains correct for project checkouts and bare repos, which
- * always live on the host.
+ * For a *session* worktree prefer {@link resolveDefaultBranchIn}, which reads
+ * through the session's worktree io. This overload is for project checkouts
+ * and bare repos.
  */
 export async function resolveDefaultBranch(cwd: string): Promise<string | null> {
   return resolveDefaultBranchVia(async (args) => {

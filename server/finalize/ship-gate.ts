@@ -60,9 +60,10 @@ export interface EvaluateFinalizeShipGateDeps {
 }
 
 /**
- * Check both the host seed and live worktree for CI configuration so the
- * denial can point the operator at setup when needed. Unreachable guests
- * are treated as configured; neither outcome permits direct shipping.
+ * Check both the recorded worktree path and the session's worktree io for CI
+ * configuration so the denial can point the operator at setup when needed. An
+ * unreachable env is treated as configured; neither outcome permits direct
+ * shipping.
  */
 async function defaultCiConfigExists(session: SessionRow): Promise<boolean> {
   const hostPath = session.worktree_path;

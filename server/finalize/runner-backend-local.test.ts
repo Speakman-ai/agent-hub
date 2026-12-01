@@ -54,7 +54,7 @@ function spec(worktreePath: string, runId = 'run-1'): JobClaimSpec {
 }
 
 describe('createLocalRunnerBackend', () => {
-  it('bind-mounts a per-job clone, not the shared staging checkout', async () => {
+  it('bind-mounts a per-job clone, not the shared session checkout', async () => {
     const root = await tmpDir('iso');
     const src = path.join(root, 'staging');
     await execFileAsync('git', ['init', '--initial-branch=main', src]);

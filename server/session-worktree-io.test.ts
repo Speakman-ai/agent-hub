@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sessionWorktreeIoFor, setSessionWorktreeIoResolver } from './session-worktree-io.js';
 import { HostWorktreeIo } from './session-env/worktree-io.js';
-import { fakeEnvOwnedIo } from './test/fake-worktree-io.js';
+import { fakeHostSharedIo } from './test/fake-worktree-io.js';
 
 afterEach(() => {
   setSessionWorktreeIoResolver(null);
@@ -16,11 +16,10 @@ describe('sessionWorktreeIoFor', () => {
   });
 
   it('prefers the installed resolver', async () => {
-    const guest = fakeEnvOwnedIo();
-    setSessionWorktreeIoResolver(async () => guest);
-    const io = await sessionWorktreeIoFor('sess-1', '/wt');
-    expect(io).toBe(guest);
-    expect(io.hostPath).toBeNull();
+    const resolved = fakeHostSharedIo();
+    setSessionWorktreeIoResolver(async () => resolved);
+    const io = await sessionWorktreeIoFor('sess-1', '/other');
+    expect(io).toBe(resolved);
   });
 
   it('passes the session id through to the resolver', async () => {
@@ -36,10 +35,9 @@ describe('sessionWorktreeIoFor', () => {
     expect(io.hostPath).toBe('/wt');
   });
 
-  // Silently answering from the host seed is the failure mode this seam exists
-  // to prevent, so a resolver that cannot reach the env must surface, not
-  // degrade into a stale-but-plausible answer.
-  it('propagates a resolver failure instead of falling back to the stale host tree', async () => {
+  // A resolver that cannot reach the env must surface, not degrade into a
+  // plausible answer from whatever path the caller held.
+  it('propagates a resolver failure instead of falling back to the host path', async () => {
     setSessionWorktreeIoResolver(async () => {
       throw new Error('env failed to start');
     });
