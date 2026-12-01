@@ -8,7 +8,7 @@
  * A restart here is `vi.resetModules()` plus a fresh import of `db.js` and
  * `autonomous.js`: new module state over the same SQLite file.
  */
-import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
 import type { AppConfig, ChatMessage, Project } from './types.js';
 
@@ -180,7 +180,9 @@ async function flush(): Promise<void> {
 }
 
 /** Starts a worker, then restarts the Hub. `resumed` decides whether the worker comes back. */
-async function startThenRestart(resumed: boolean): Promise<{ hub: Hub; board: Board }> {
+async function startThenRestart(
+  resumed: boolean,
+): Promise<{ hub: Hub; board: Board; sessionId: string }> {
   const before = await bootHub(null, new Map());
   const board = buildBoard(before);
   const beforeActive = new Map<string, unknown>();
@@ -196,7 +198,46 @@ async function startThenRestart(resumed: boolean): Promise<{ hub: Hub; board: Bo
   const after = new Map<string, unknown>();
   if (resumed) after.set(started.sessionId, {});
   const hub = await bootHub(board, after);
-  return { hub, board };
+  return { hub, board, sessionId: started.sessionId };
+}
+
+/**
+ * The worker's turn was in flight when the Hub went down: its `active_tasks`
+ * row survives the restart. Boot recovery then deletes the row and resumes the
+ * turn after a delay, during which nothing in memory says the session is busy.
+ */
+async function restartMidTurn(): Promise<{ hub: Hub; board: Board; sessionId: string }> {
+  const { hub, board, sessionId } = await startThenRestart(false);
+  hub.db
+    .getStmts()
+    .insertActiveTask.run(
+      sessionId,
+      uuidv4(),
+      'restart-dev',
+      null,
+      'Build it',
+      'claude-code',
+      null,
+    );
+  return { hub, board, sessionId };
+}
+
+async function recoverOrphans(
+  hub: Hub,
+  handleChat: (ws: unknown, msg: ChatMessage) => Promise<void>,
+): Promise<string[]> {
+  const orphaned = await import('./orphaned-tasks.js');
+  const toResume = orphaned.reconcileOrphanedTasks({
+    stmts: hub.db.getStmts(),
+    saveErrorMessage: () => 'error',
+    listKilledShells: () => [],
+  });
+  orphaned.scheduleOrphanResumes(toResume, {
+    handleChat,
+    broadcast: () => {},
+    saveErrorMessage: () => 'error',
+  });
+  return toResume.map((r) => r.sessionId);
 }
 
 describe('autonomous live-worker check across a Hub restart', () => {
@@ -238,5 +279,85 @@ describe('autonomous live-worker check across a Hub restart', () => {
 
     const second = forward(hub, board);
     expect(second.status).toBe('started');
+  });
+
+  describe('during the boot resume delay', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('refuses a second worker while the interrupted worker waits to resume', async () => {
+      const { hub, board, sessionId } = await restartMidTurn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const resumed: string[] = [];
+      const ids = await recoverOrphans(hub, (_ws, msg) => {
+        if (msg.sessionId) {
+          resumed.push(msg.sessionId);
+          hub.active.set(msg.sessionId, {});
+        }
+        return new Promise<void>(() => {});
+      });
+      expect(ids).toEqual([sessionId]);
+      unassignToTodo(hub, board);
+
+      await hub.autonomous.runAutonomousLoopForEpic(board.project.id, board.epicId);
+      expect(hub.offered).not.toContain(board.cardId);
+      const second = forward(hub, board);
+      expect(second.status).toBe('refused');
+      if (second.status === 'refused') expect(second.error).toMatch(/still running/);
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(resumed).toEqual([sessionId]);
+      expect(forward(hub, board).status).toBe('refused');
+    });
+
+    it('frees the card when the resume fails', async () => {
+      const { hub, board } = await restartMidTurn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await recoverOrphans(hub, async () => {
+        throw new Error('worktree is gone');
+      });
+      unassignToTodo(hub, board);
+      expect(forward(hub, board).status).toBe('refused');
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(forward(hub, board).status).toBe('started');
+    });
+
+    it('frees the card when the resume returns without starting a turn', async () => {
+      const { hub, board } = await restartMidTurn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await recoverOrphans(hub, async () => {});
+      unassignToTodo(hub, board);
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(forward(hub, board).status).toBe('started');
+    });
+
+    it('does not hold a card whose session boot recovery gave up on', async () => {
+      const { hub, board, sessionId } = await restartMidTurn();
+      hub.db
+        .getDb()
+        .prepare('UPDATE sessions SET resume_attempts = 99 WHERE id = ?')
+        .run(sessionId);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const ids = await recoverOrphans(hub, async () => {});
+      expect(ids).toEqual([]);
+      unassignToTodo(hub, board);
+
+      expect(forward(hub, board).status).toBe('started');
+    });
+
+    it('still dispatches when no turn was interrupted', async () => {
+      const { hub, board } = await startThenRestart(false);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const ids = await recoverOrphans(hub, async () => {});
+      expect(ids).toEqual([]);
+      unassignToTodo(hub, board);
+
+      await hub.autonomous.runAutonomousLoopForEpic(board.project.id, board.epicId);
+      expect(hub.offered).toContain(board.cardId);
+      expect(forward(hub, board).status).toBe('started');
+    });
   });
 });

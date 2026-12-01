@@ -111,8 +111,12 @@ session starting (its first turn has not reached the CLI) or busy (an active pro
 running active-task row, as `isSessionChatBusy` reads them). The check runs inside the
 `BEGIN IMMEDIATE` claim and in the tick. Only the "starting" set is in memory; a restart kills
 a worker in that window for good, so it has nothing to resume. A worker that boot recovery
-resumes is found through its session row (`server/autonomous-live-worker-restart.test.ts`
-restarts the module over the same database to check this). The model's
+resumes is found through its session row. Boot recovery deletes every `active_tasks` row and
+resumes interrupted turns about 5 seconds later, so `reconcileOrphanedTasks` marks each session
+it will resume (`server/boot-resume-pending.ts`) before deleting the rows, and the check counts
+a marked session as live until its resume call settles. A resume that throws or starts no turn
+clears the mark, so the card is claimable again. `server/autonomous-live-worker-restart.test.ts`
+restarts the module over the same database to check all of this. The model's
 `LiveWorkerGuard` adds `Workers(c) > 0` to `Refused`, and `unassign-while-running` keeps the
 old claim as a mutation that must break `OneLiveWorkerPerCard`.
 
@@ -325,14 +329,16 @@ the model cannot.
   rollback as a failed first turn, so it is covered by `StartFail`.
 - **Hub restart and boot recovery** (`restoreAutonomousCrons`, `pauseManagerlessRunningEpics`,
   crash-resume of worker sessions), remote workers, and the Finalize, review, and reviewer
-  flows. Finalize is reduced to "In Progress to Review" and "Review to Done".
+  flows. Finalize is reduced to "In Progress to Review" and "Review to Done". A restart is left
+  out because, as the live-worker check sees it, it only removes workers: starting workers die
+  and interrupted ones stay counted until their resume settles. Removing a worker is already
+  a step (`WorkerEnd`, `StartFail`), so a `Restart` action would add states without adding a
+  new way to break `OneLiveWorkerPerCard`. The restart Vitest test covers the code side.
 - **Workers the live-worker check cannot see.** The check finds worker sessions by
   `sessions.worker_card_id`, which only dispatch sets. A session a person linked to the card
   by hand and then unassigned is invisible to it, so a person can still start a second worker
-  on such a card by unassigning it and dragging it to To Do. Boot recovery clears every
-  `active_tasks` row and resumes interrupted turns about 5 seconds later; a claim inside that
-  window does not see the resumed worker as busy. An idle worker session that Finalize wakes
-  again after a second worker started is not modeled either.
+  on such a card by unassigning it and dragging it to To Do. An idle worker session that
+  Finalize wakes again after a second worker started is not modeled either.
 - **Humans moving cards into In Progress or Review**, card creation and deletion, moving cards
   between phases or epics, editing blockers, reordering phases, and turning the epic's
   autonomy on or off. The board is fixed at the bounds above.
