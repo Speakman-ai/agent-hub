@@ -321,6 +321,22 @@ describe('SpawnedSessionsRail', () => {
     expect(screen.getByRole('option', { name: 'Auto Merge' })).toBeTruthy();
   });
 
+  it('hides Default build and Auto start when the parent chat is in Epic mode', async () => {
+    render(
+      <SpawnedSessionsRail
+        parentSessionId="parent-1"
+        activeSessionId="parent-1"
+        onOpenSession={vi.fn()}
+        epicMode
+      />,
+    );
+    await screen.findByTestId('spawned-sessions-live-summary');
+    await waitFor(() => expect(getOrchestrateLaunch).toHaveBeenCalled());
+    expect(screen.queryByTestId('orchestrate-default-build')).toBeNull();
+    expect(screen.queryByTestId('orchestrate-auto-start')).toBeNull();
+    expect(screen.queryByTestId('orchestrate-launch-loading')).toBeNull();
+  });
+
   it('keeps the old value and says so when the server does not take a save', async () => {
     putOrchestrateLaunch.mockRejectedValueOnce(new Error('offline'));
     render(

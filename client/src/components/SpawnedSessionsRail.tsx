@@ -178,6 +178,7 @@ export default function SpawnedSessionsRail({
   onRestoreSession,
   projectId = null,
   epicId = null,
+  epicMode = false,
 }: {
   parentSessionId: string;
   activeSessionId: string | null;
@@ -190,6 +191,11 @@ export default function SpawnedSessionsRail({
   /** When the open chat belongs to an epic, the pane shows that epic's tickets. */
   projectId?: string | null;
   epicId?: string | null;
+  /**
+   * The parent chat is in Epic mode. Its workers follow the epic's own
+   * dispatch settings, so Default build and Auto start are not shown.
+   */
+  epicMode?: boolean;
   /** Archive the worker. Return false to keep the row when the request fails. */
   onDeleteSession?: (session: SpawnedSessionRow) => Promise<boolean | void> | boolean | void;
   /** Put an archived worker back on the rail. Return false when the request fails. */
@@ -579,7 +585,7 @@ export default function SpawnedSessionsRail({
             ) : null}
           </div>
         </div>
-        {open ? (
+        {open && !epicMode ? (
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-[10px] uppercase tracking-wide text-gray-500">
               Default build
@@ -617,7 +623,7 @@ export default function SpawnedSessionsRail({
           </div>
         ) : null}
       </div>
-      {open && launchError ? (
+      {!open || epicMode ? null : launchError ? (
         <p data-testid="orchestrate-launch-error" className="px-3 pb-2 text-[11px] text-red-300">
           {launchError}{' '}
           {!launch ? (
@@ -626,7 +632,7 @@ export default function SpawnedSessionsRail({
             </button>
           ) : null}
         </p>
-      ) : open && !launch ? (
+      ) : !launch ? (
         <p data-testid="orchestrate-launch-loading" className="px-3 pb-2 text-[11px] text-gray-500">
           Loading this chat&apos;s settings…
         </p>

@@ -213,6 +213,11 @@ export default function ChatScreen({
   const consultLike = sessionConsultMode || activeSession?.session_mode === 'consult' || hubSession;
   const orchestrateCopy = orchestrateComposerCopy(activeSession?.session_mode);
   const orchestrateParentId = orchestrateRailParentId(activeSession);
+  const orchestrateParentEpicMode =
+    (orchestrateParentId === activeSession?.id
+      ? activeSession
+      : sessions?.find((s: any) => s.id === orchestrateParentId)
+    )?.session_mode === 'scoping';
   // In the embedded Hub assistant tab, only send once the live Hub session is
   // the active one. Before HubScreen's GET resolves (or if it failed) the
   // active session may still be a restored project row — never post there.
@@ -946,6 +951,7 @@ export default function ChatScreen({
           visible
           parentSessionId={orchestrateParentId}
           activeSessionId={activeSessionId}
+          epicMode={orchestrateParentEpicMode}
           onClose={() => setSpawnedOpen(false)}
         />
       ) : null}
