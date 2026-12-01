@@ -42,6 +42,7 @@ import type {
   BroadcastFn,
   ChatMessage,
   SessionRow,
+  ActiveTaskRow,
 } from './types.js';
 import { defaultSessionUseWorktreeFlag } from './project-mode.js';
 import { setSessionOwner, resolveAutonomousOwnerUserId } from './session-ownership.js';
@@ -58,6 +59,7 @@ import { resolveShouldAutoMerge } from './auto-merge.js';
 import { loadCardReplayContext } from './replays/replay-context-loader.js';
 import { loadCardSupportTicketCommentContext } from './support-ticket-comment-context.js';
 import { loadCardUploadAttachments } from './card-attachments.js';
+import { isSessionChatBusy } from './session-chat-busy.js';
 import {
   blockerPlacementHazardById,
   type BlockerPlacementHazard,
@@ -943,6 +945,47 @@ function scopeAgentActiveCounts(
 }
 
 /**
+ * Worker sessions started for each card. The card's own session link is not
+ * enough: the unassign route clears it without stopping the worker, so a card
+ * a person unassigned and dragged back to To Do would otherwise look free
+ * while its worker still runs.
+ */
+const workerSessionsByCard = new Map<string, Set<string>>();
+/** Worker sessions whose first turn has not reached the CLI yet. */
+const startingWorkerSessions = new Set<string>();
+
+function noteWorkerSession(cardId: string, sessionId: string): void {
+  const sessions = workerSessionsByCard.get(cardId) ?? new Set<string>();
+  sessions.add(sessionId);
+  workerSessionsByCard.set(cardId, sessions);
+  startingWorkerSessions.add(sessionId);
+}
+
+/**
+ * A worker session for the card that is starting or running a turn. Sessions
+ * that are gone are forgotten; idle ones are kept, since Finalize can wake
+ * them again.
+ */
+function liveWorkerSessionForCard(cardId: string): string | null {
+  const sessions = workerSessionsByCard.get(cardId);
+  if (!sessions) return null;
+  const d = getDeps();
+  const active = d.getActiveProcesses();
+  for (const sid of sessions) {
+    if (startingWorkerSessions.has(sid)) return sid;
+    const session = d.stmts.getSession?.get(sid) as SessionRow | undefined;
+    if (!session || session.deleted_at) {
+      sessions.delete(sid);
+      continue;
+    }
+    const task = d.stmts.getActiveTask?.get(sid) as ActiveTaskRow | undefined;
+    if (isSessionChatBusy(sid, active, task)) return sid;
+  }
+  if (sessions.size === 0) workerSessionsByCard.delete(cardId);
+  return null;
+}
+
+/**
  * Why this card may not start a worker right now, or null when it may. The
  * single definition of "ready to start" (apart from the scope's concurrency
  * cap): the tick runs it before offering a card and on every live offer before
@@ -963,6 +1006,13 @@ export function cardStartRefusal(
     (card.assignee != null && String(card.assignee).trim() !== '')
   ) {
     return { code: 'ineligible', error: `"${card.title}" is no longer in To Do and unassigned` };
+  }
+  const liveWorker = liveWorkerSessionForCard(card.id);
+  if (liveWorker) {
+    return {
+      code: 'ineligible',
+      error: `A worker (session ${liveWorker}) is still running on "${card.title}"; stop it before starting another`,
+    };
   }
   if (manager?.isAtRetryCap(card.id)) {
     return { code: 'retry_cap', error: `"${card.title}" reached its worker retry limit` };
@@ -1317,13 +1367,19 @@ async function runAutonomousLoopInner(
   const activeCardCount = epicCards.filter(
     (c) => c.column_id === inProgressColId || c.column_id === reviewColId,
   ).length;
-  const slotsAvailable = Math.max(0, effectiveMaxConcurrent - activeCardCount);
+  const epicRoom = phase ? autonomousEpicRoom(epic.id, inProgressColId, reviewColId) : null;
+  const slotsAvailable = Math.min(
+    Math.max(0, effectiveMaxConcurrent - activeCardCount),
+    epicRoom ?? Number.POSITIVE_INFINITY,
+  );
   if (slotsAvailable === 0) {
     const capLabel = isIntegrationBranch
       ? `${effectiveMaxConcurrent} (integration branch — serial)`
       : `${effectiveMaxConcurrent}`;
     console.log(
-      `[Autonomous] No slots for epic "${epic.name}" — ${activeCardCount}/${capLabel} active (in-progress + in-review)`,
+      epicRoom === 0
+        ? `[Autonomous] No slots for ${scopeLabel} — epic "${epic.name}" is at its own cap`
+        : `[Autonomous] No slots for epic "${epic.name}" — ${activeCardCount}/${capLabel} active (in-progress + in-review)`,
     );
     return;
   }
@@ -1440,6 +1496,31 @@ function scopedDispatchEpic(epic: KanbanEpicRow, phase: KanbanPhaseRow | null): 
     autonomous_max_concurrent: phase.autonomous_max_concurrent,
     autonomous_enabled_by: phase.autonomous_enabled_by ?? null,
   };
+}
+
+/**
+ * Room left under an autonomous epic's own cap, or null when the epic is not
+ * autonomous. A running phase dispatches against its own cap, but the epic's
+ * cap bounds every card in the epic, so a phase whose cap is above the epic's
+ * must also fit here. Reads the epic fresh: callers run it inside the claim
+ * transaction.
+ */
+function autonomousEpicRoom(
+  epicId: string,
+  inProgressColId: string | undefined,
+  reviewColId: string | undefined,
+): number | null {
+  const d = getDeps();
+  const epic = d.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
+  if (!epic?.autonomous) return null;
+  const cap =
+    epic.pr_base_branch && epic.pr_base_branch.trim().length > 0
+      ? 1
+      : epic.autonomous_max_concurrent;
+  const inFlight = (d.stmts.getKanbanCardsByEpic.all(epicId) as KanbanCardRow[]).filter(
+    (c) => c.column_id === inProgressColId || c.column_id === reviewColId,
+  ).length;
+  return Math.max(0, cap - inFlight);
 }
 
 /** The epic or phase whose run settings (cap, model, Auto Merge) govern a card. */
@@ -1603,7 +1684,7 @@ function startWorkerForCard(
   // move, or a new blocker that landed after the offer refuses the start.
   let refusal: { code: SpawnEpicWorkerRefusal; error: string } | null = null;
   let claimedRow: KanbanCardRow | undefined;
-  const claimSlot = db.transaction((cardId: string): 'claimed' | 'cap' | 'refused' => {
+  const claimSlot = db.transaction((cardId: string): 'claimed' | 'cap' | 'epic_cap' | 'refused' => {
     const fresh = d.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
     refusal = cardStartRefusal(fresh, epic, todoColId);
     if (refusal) return 'refused';
@@ -1617,6 +1698,9 @@ function startWorkerForCard(
       (c) => c.column_id === inProgressColId || c.column_id === reviewColId,
     ).length;
     if (activeNow >= effectiveMaxConcurrent) return 'cap';
+    if (phase && autonomousEpicRoom(epic.id, inProgressColId, reviewColId) === 0) {
+      return 'epic_cap';
+    }
     d.stmts.markCardDispatchedByAutonomous.run(cardId);
     d.stmts.moveKanbanCard.run(inProgressColId, 0, cardId);
     return 'claimed';
@@ -1630,6 +1714,12 @@ function startWorkerForCard(
       'cap',
       `Epic "${epic.name}" is at its concurrency cap (${effectiveMaxConcurrent})`,
     );
+  }
+  if (claimResult === 'epic_cap') {
+    console.log(
+      `[Autonomous] Slot claim aborted for "${card.title}" — epic "${epic.name}" is at its own cap`,
+    );
+    return refuse('cap', `Epic "${epic.name}" is at its concurrency cap`);
   }
   if (claimResult === 'refused' && refusal) {
     const { code, error } = refusal as { code: SpawnEpicWorkerRefusal; error: string };
@@ -1774,6 +1864,7 @@ function startWorkerForCard(
       card.id,
     );
     linkedSessionId = sessionId;
+    noteWorkerSession(card.id, sessionId);
   } catch (err: unknown) {
     rollbackCard(err);
     return refuse('ineligible', err instanceof Error ? err.message : String(err));
@@ -1944,8 +2035,11 @@ async function startEpicWorkerTurn(args: {
       // the worker cannot post a formal PR review as the human.
       _fromAutonomousDispatch: true,
       ...(Object.keys(extraEnv).length > 0 ? { extraEnv } : {}),
-    }).catch(args.rollbackCard);
+    })
+      .catch(args.rollbackCard)
+      .finally(() => startingWorkerSessions.delete(sessionId));
   } catch (err: unknown) {
+    startingWorkerSessions.delete(sessionId);
     args.rollbackCard(err);
   }
 }
