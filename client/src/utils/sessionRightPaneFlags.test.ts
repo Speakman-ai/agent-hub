@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveSessionRightPaneFlags } from './sessionRightPaneFlags';
+import { resolveSessionRightPaneFlags, resolveTerminalDefaultOpen } from './sessionRightPaneFlags';
 
 const idle = {
   terminalRequested: false,
@@ -206,5 +206,57 @@ describe('resolveSessionRightPaneFlags — Agent browser pane', () => {
 
   it('defaults to hidden when the request flag is omitted', () => {
     expect(flags().showSessionBrowserPane).toBe(false);
+  });
+});
+
+describe('terminal default for work-in-place sessions', () => {
+  function onLoad(worksInPlace: boolean, savedChoice: boolean | null) {
+    return resolveTerminalDefaultOpen({ worksInPlace, savedChoice });
+  }
+
+  it('opens the terminal for a work-in-place session with no saved choice', () => {
+    const result = flags({ terminalDefaultOpen: onLoad(true, null) });
+    expect(shown(result)).toEqual(['terminal']);
+    expect(result.terminalOpen).toBe(true);
+  });
+
+  it('keeps it closed after the user closed it for that session', () => {
+    const result = flags({ terminalDefaultOpen: onLoad(true, false) });
+    expect(shown(result)).toEqual([]);
+    expect(result.terminalOpen).toBe(false);
+  });
+
+  it('keeps non-work-in-place sessions closed by default', () => {
+    expect(onLoad(false, null)).toBe(false);
+    expect(shown(flags({ terminalDefaultOpen: onLoad(false, null) }))).toEqual([]);
+  });
+
+  it('reopens a session the user left open, wherever it runs', () => {
+    expect(onLoad(false, true)).toBe(true);
+  });
+
+  it('hosts a default-open terminal as the footer tab of a ready preview', () => {
+    const result = flags({
+      previewEligible: true,
+      previewKind: 'preview',
+      terminalDefaultOpen: true,
+    });
+    expect(shown(result)).toEqual(['preview']);
+    expect(result.footerTab).toBe('terminal');
+    expect(result.terminalOpen).toBe(true);
+  });
+
+  it('gives the slot to an explicit Changes or Artifacts request', () => {
+    expect(shown(flags({ terminalDefaultOpen: true, diffRequested: true }))).toEqual(['diff']);
+    expect(shown(flags({ terminalDefaultOpen: true, artifactsRequested: true }))).toEqual([
+      'artifacts',
+    ]);
+    expect(flags({ terminalDefaultOpen: true, diffRequested: true }).terminalOpen).toBe(false);
+  });
+
+  it('gives the slot to the Agent browser', () => {
+    const result = flags({ terminalDefaultOpen: true, browserRequested: true });
+    expect(result.showSessionBrowserPane).toBe(true);
+    expect(result.showSessionTerminalPane).toBe(false);
   });
 });

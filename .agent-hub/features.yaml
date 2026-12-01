@@ -261,7 +261,10 @@ features:
   - id: session-terminal
     name: Session terminal
     aliases: [terminal, shell]
-    description: A shell in the session worktree that the human and agent share.
+    description: >-
+      A shell in the session worktree that the human and agent share. Sessions
+      in a local work-in-place folder project open with it docked, rooted at
+      the folder; closing it sticks for that session across reloads.
     route: /#/chat
     steps:
       - Open a session, then "Session actions" and "Terminal"
@@ -271,6 +274,7 @@ features:
       - Command output appears in the pane
     paths:
       - client/src/components/SessionTerminalPane.tsx
+      - client/src/utils/terminalPanePrefs.ts
       - server/terminal/**
       - server/session-env/**
 

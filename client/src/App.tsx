@@ -92,7 +92,11 @@ import {
   previewStateApiPath,
   resolvePreviewHydration,
 } from './utils/sessionPreviewState';
-import { resolveSessionRightPaneFlags } from './utils/sessionRightPaneFlags';
+import {
+  resolveSessionRightPaneFlags,
+  resolveTerminalDefaultOpen,
+} from './utils/sessionRightPaneFlags';
+import { readTerminalPaneChoice, writeTerminalPaneChoice } from './utils/terminalPanePrefs';
 import FinalizeButton from './components/finalize/FinalizeButton';
 import SessionDiscardMenuItem from './components/finalize/SessionDiscardMenuItem';
 import type { DiscardResult } from './components/finalize/DiscardChangesButton';
@@ -5038,9 +5042,10 @@ export default function App({ initialView }: any = {}) {
     }));
     // X means "clear the column". The footer Terminal tab shares
     // `terminalRequested` with the full-size pane — leave it set and
-    // closing a ready preview immediately expands that 600px pane.
+    // closing a ready preview immediately expands that 600px pane. Clearing
+    // an unset entry too stops a default-open terminal from taking over.
     setTerminalPaneOpenBySession((prev: any) =>
-      prev[activeSessionId] === true ? { ...prev, [activeSessionId]: false } : prev,
+      prev[activeSessionId] === false ? prev : { ...prev, [activeSessionId]: false },
     );
     try {
       const key = paneOpenStorageKey(activeSessionId);
@@ -5263,8 +5268,34 @@ export default function App({ initialView }: any = {}) {
     activePreviewEvent,
     paneOpenBySession: previewPaneOpenBySession,
   });
-  const terminalRequested =
-    !!activeSessionId && terminalPaneOpenBySession[activeSessionId] === true;
+  const activeSession = useMemo(
+    () =>
+      sessions.find((s: any) => s.id === activeSessionId) ||
+      (activeSessionId ? sessionsByIdRef.current.get(activeSessionId) : null) ||
+      null,
+    [sessions, activeSessionId, sessionsIndexTick],
+  );
+  const terminalExplicitChoice: boolean | undefined = activeSessionId
+    ? terminalPaneOpenBySession[activeSessionId]
+    : undefined;
+  const terminalRequested = terminalExplicitChoice === true;
+  // Read once per session switch: later choices also land in
+  // `terminalPaneOpenBySession`, which takes precedence over the saved value.
+  const savedTerminalPaneChoice = useMemo(
+    () => readTerminalPaneChoice(activeSessionId),
+    [activeSessionId],
+  );
+  const terminalDefaultOpen =
+    terminalExplicitChoice === undefined &&
+    !isSessionConsultModeEnabled(activeSession) &&
+    resolveTerminalDefaultOpen({
+      worksInPlace: sessionWorksInPlace(
+        activeSession,
+        activeChatProject,
+        isLocalBundledDeployment(),
+      ),
+      savedChoice: savedTerminalPaneChoice,
+    });
   const browserRequested = !!activeSessionId && browserPaneOpenBySession[activeSessionId] === true;
   const {
     showSessionTerminalPane,
@@ -5272,11 +5303,13 @@ export default function App({ initialView }: any = {}) {
     showSessionArtifactsPane,
     showSessionPreviewPane,
     showSessionBrowserPane,
+    terminalOpen,
     footerTab: previewFooterTab,
   } = resolveSessionRightPaneFlags({
     previewEligible,
     previewKind: activePreviewEvent?.kind,
     terminalRequested,
+    terminalDefaultOpen,
     diffRequested: !!activeSessionId && diffPaneOpenBySession[activeSessionId] === true,
     artifactsRequested: !!activeSessionId && artifactsPaneOpenBySession[activeSessionId] === true,
     browserRequested,
@@ -6213,13 +6246,6 @@ export default function App({ initialView }: any = {}) {
   );
 
   const isProcessing = thinking || !!streamingContent || sessionRoundProcessing;
-  const activeSession = useMemo(
-    () =>
-      sessions.find((s: any) => s.id === activeSessionId) ||
-      (activeSessionId ? sessionsByIdRef.current.get(activeSessionId) : null) ||
-      null,
-    [sessions, activeSessionId, sessionsIndexTick],
-  );
   const railParentId = orchestrateRailParentId(activeSession);
   const railParentSession =
     railParentId && railParentId === activeSession?.id
@@ -6975,11 +7001,13 @@ export default function App({ initialView }: any = {}) {
         onClose={
           embedded
             ? undefined
-            : () =>
+            : () => {
+                writeTerminalPaneChoice(activeSessionId, false);
                 setTerminalPaneOpenBySession((prev: any) => ({
                   ...prev,
                   [activeSessionId]: false,
-                }))
+                }));
+              }
         }
       />
     );
@@ -9171,9 +9199,10 @@ export default function App({ initialView }: any = {}) {
                                   title:
                                     'Shared session terminal — docks under preview when one is running',
                                   hidden: chatProjectIsWorkflow || sessionConsultActive,
-                                  pressed: terminalRequested,
+                                  pressed: terminalOpen,
                                   onSelect: () => {
-                                    const opening = !terminalPaneOpenBySession[activeSessionId];
+                                    const opening = !terminalOpen;
+                                    writeTerminalPaneChoice(activeSessionId, opening);
                                     setTerminalPaneOpenBySession((prev: any) => ({
                                       ...prev,
                                       [activeSessionId]: opening,
@@ -9493,6 +9522,7 @@ export default function App({ initialView }: any = {}) {
                         onConfigure={handlePreviewConfigure}
                         footerTab={previewFooterTab}
                         onFooterTabChange={(tab: 'boot' | 'terminal') => {
+                          writeTerminalPaneChoice(activeSessionId, tab === 'terminal');
                           setTerminalPaneOpenBySession((prev: any) => ({
                             ...prev,
                             [activeSessionId]: tab === 'terminal',

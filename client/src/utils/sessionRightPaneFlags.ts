@@ -14,6 +14,12 @@ export interface SessionRightPaneRequests {
   /** Latest `agenthub_preview` event kind, or null when none. */
   previewKind: string | null | undefined;
   terminalRequested: boolean;
+  /**
+   * Terminal shown because nothing has been chosen for this session yet (see
+   * {@link resolveTerminalDefaultOpen}). Unlike an explicit request it yields
+   * the slot to Changes, Artifacts and the Agent browser.
+   */
+  terminalDefaultOpen?: boolean;
   diffRequested: boolean;
   artifactsRequested: boolean;
   /** Live Agent browser (public-web screencast) pane requested. */
@@ -27,17 +33,23 @@ export interface SessionRightPaneFlags {
   showSessionDiffPane: boolean;
   showSessionArtifactsPane: boolean;
   showSessionBrowserPane: boolean;
+  /** Terminal is on, as the full-size pane or as the preview footer tab. */
+  terminalOpen: boolean;
   footerTab: SessionPreviewFooterTab;
 }
 
 export function resolveSessionRightPaneFlags({
   previewEligible,
   previewKind,
-  terminalRequested,
+  terminalRequested: terminalExplicit,
+  terminalDefaultOpen = false,
   diffRequested,
   artifactsRequested,
   browserRequested = false,
 }: SessionRightPaneRequests): SessionRightPaneFlags {
+  const terminalRequested =
+    terminalExplicit ||
+    (terminalDefaultOpen && !diffRequested && !artifactsRequested && !browserRequested);
   // Footer tabs only exist once the iframe is up. While starting/failed/
   // unavailable (or closed), a requested terminal still takes the full slot.
   const previewReady = previewEligible && previewKind === 'preview';
@@ -72,6 +84,24 @@ export function resolveSessionRightPaneFlags({
     showSessionDiffPane,
     showSessionArtifactsPane,
     showSessionBrowserPane,
+    terminalOpen: terminalRequested,
     footerTab: terminalRequested ? 'terminal' : 'boot',
   };
+}
+
+/**
+ * Whether the terminal opens on its own when a session loads. A choice the
+ * user made for this session (toolbar toggle, closing the pane, picking a
+ * preview footer tab) always wins. Without one, a session that edits the
+ * project folder in place opens it, since that folder is what the user works
+ * in; every other session starts closed.
+ */
+export function resolveTerminalDefaultOpen({
+  worksInPlace,
+  savedChoice,
+}: {
+  worksInPlace: boolean;
+  savedChoice: boolean | null;
+}): boolean {
+  return savedChoice ?? worksInPlace;
 }
