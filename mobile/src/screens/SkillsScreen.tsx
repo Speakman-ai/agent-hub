@@ -351,10 +351,20 @@ export function LearnedLessonsSection({ projectId, lessons, onChanged, onOpenSes
             <Text style={styles.lessonMeta}>{lesson.skillName || lesson.skillId}</Text>
             {/* Lesson text started as agent output: plain text on purpose. */}
             <Text style={styles.lessonEntry}>{lesson.text}</Text>
+            {lesson.review?.flagged && !retired ? (
+              <Text style={styles.lessonReviewFlag} testID={`lesson-review-${lesson.id}`}>
+                Review this lesson: {lesson.harmful} of {lesson.helpful + lesson.harmful} credited
+                runs went badly while it was loaded. This is correlation, not proof.
+              </Text>
+            ) : null}
             <View style={styles.lessonMetaRow}>
               <Text style={styles.lessonMeta}>{lesson.id}</Text>
               <Text style={styles.lessonMeta}>
                 👍 {lesson.helpful} 👎 {lesson.harmful}
+              </Text>
+              <Text style={styles.lessonMeta}>
+                {lesson.helpful + lesson.harmful} credited{' '}
+                {lesson.helpful + lesson.harmful === 1 ? 'run' : 'runs'}
               </Text>
               <Text style={styles.lessonMeta}>{formatDateTime(lesson.createdAt)}</Text>
               {merges > 0 ? <Text style={styles.lessonMeta}>merged {merges}x</Text> : null}
@@ -1956,6 +1966,15 @@ const styles = StyleSheet.create({
   lessonMeta: {
     fontSize: 10,
     color: colors.gray500,
+  },
+  lessonReviewFlag: {
+    fontSize: 11,
+    color: colors.amber400,
+    backgroundColor: colors.amber900_40,
+    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    marginTop: 4,
   },
   lessonSessionLink: {
     fontSize: 10,

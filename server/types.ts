@@ -2656,6 +2656,20 @@ export interface Stmts {
   getHandoffsFromSession: Stmt;
   insertSkillInvocation: Stmt;
   listSkillInvocationsForSession: Stmt;
+  /** Binds `(session_id, skill_id, lesson_id, skill_dir, is_flat, injected_at)`; ignores repeats. */
+  insertSessionInjectedLesson: Stmt;
+  listSessionInjectedLessons: Stmt;
+  /**
+   * Binds `(session_id, entry_kind, scope, entry_id, verdict, run_id, credited_at)`.
+   * `changes === 0` means the entry was already credited for that session.
+   */
+  insertLessonCredit: Stmt;
+  /** Credits of one session whose counter write has not succeeded yet. */
+  listPendingLessonCredits: Stmt;
+  /** Binds `(applied_at, session_id, entry_kind, scope, entry_id)`. */
+  markLessonCreditApplied: Stmt;
+  /** Binds `(session_id, entry_kind, scope, entry_id)`; a row while the claim is unapplied. */
+  isLessonCreditPending: Stmt;
 
   // Message queue
   enqueueMessage: Stmt;

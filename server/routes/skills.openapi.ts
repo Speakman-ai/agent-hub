@@ -629,8 +629,14 @@ const SkillLessonSchema = registerComponent(
         description:
           'Subsection heading (`###` or deeper) the lesson sits under in SKILL.md; restores return it there.',
       }),
-      helpful: z.number().int(),
-      harmful: z.number().int(),
+      helpful: z.number().int().openapi({
+        description:
+          'Sessions that loaded the skill while this lesson was active and whose Finalize run passed with zero fix rounds. Credited once per session.',
+      }),
+      harmful: z.number().int().openapi({
+        description:
+          'Sessions whose Finalize run ended in `fix_no_progress` or had a review finding raised again in a later round. Infra errors and cancellations never count.',
+      }),
       history: z.array(
         z.object({
           at: z.string(),
@@ -653,6 +659,22 @@ const SkillLessonSchema = registerComponent(
     .openapi({ description: 'One stored skill lesson with counters and history.' }),
 );
 
+const SkillLessonListItemSchema = SkillLessonSchema.extend({
+  review: z
+    .object({
+      flagged: z.boolean().openapi({
+        description:
+          'Advisory: at least `minSamples` credited runs and harmful ones a clear majority. Nothing is retired automatically.',
+      }),
+      samples: z.number().int().openapi({ description: 'Credited runs (helpful + harmful).' }),
+      minSamples: z.number().int(),
+    })
+    .openapi({
+      description:
+        'Review flag from the outcome counters. Correlation only: a person decides whether to retire the lesson.',
+    }),
+});
+
 registerPath({
   method: 'get',
   path: '/api/projects/{projectId}/skill-lessons',
@@ -666,7 +688,7 @@ registerPath({
       description: 'Lessons and per-skill read errors.',
       content: jsonContent(
         z.object({
-          lessons: z.array(SkillLessonSchema),
+          lessons: z.array(SkillLessonListItemSchema),
           errors: z.array(z.object({ skillId: z.string(), error: z.string() })),
         }),
       ),

@@ -2,6 +2,7 @@ import path from 'path';
 import { randomUUID } from 'crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { withFileLockSync } from './file-lock.js';
+import { applyCreditToEntry, type CreditStillPending } from './entry-credit.js';
 import { isSkillAllowed } from './agent-skills-list.js';
 import { loadSkillBody, type SkillInvokePaths } from './skill-invoke.js';
 import {
@@ -465,6 +466,47 @@ export function bumpSkillLessonCounter(args: {
 }): SkillLessonResult {
   return updateSkillLesson(args.skillId, args.lessonId, args.paths, undefined, (store) =>
     bumpLessonCounterInStore(store, args.lessonId, args.counter, args.by ?? 1),
+  );
+}
+
+/**
+ * Count `sessionId`'s outcome on each listed lesson of the skill at
+ * `skillDir` (a directory, or the `.md` file of a flat skill). Retired and
+ * unknown lessons and lessons that already counted the session are skipped.
+ * Returns the ids that were bumped. Used by outcome crediting, which
+ * recorded the skill's location when the session loaded it.
+ */
+export function bumpSkillLessonCountersAt(args: {
+  skillDir: string;
+  isFlat: boolean;
+  skillId: string;
+  lessonIds: readonly string[];
+  counter: SkillLessonCounter;
+  sessionId: string;
+  stillPending: CreditStillPending;
+}): string[] {
+  if (!args.lessonIds.length) return [];
+  const skill: WritableSkill = {
+    skillMdPath: args.isFlat ? args.skillDir : path.join(args.skillDir, 'SKILL.md'),
+    pendingStorePath: pendingSkillImprovementStorePath(args.skillDir, args.isFlat),
+    lessonsStorePath: skillLessonsStorePath(args.skillDir, args.isFlat),
+    source: 'project',
+  };
+  if (!existsSync(skill.skillMdPath)) return [];
+  const wanted = new Set(args.lessonIds);
+  return mutateSkillLessons(
+    skill,
+    args.skillId,
+    undefined,
+    (store) =>
+      store.entries
+        .filter(
+          (e) =>
+            wanted.has(e.id) &&
+            applyCreditToEntry(e, args.counter, args.sessionId, args.stillPending),
+        )
+        .map((e) => e.id),
+    (bumped) => bumped.length > 0,
   );
 }
 

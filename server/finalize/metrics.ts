@@ -237,16 +237,34 @@ export function recordRunStarted(
   });
 }
 
+/** Credits a settled run's outcome to the entries its session was shown. */
+export type CreditRunOutcome = (args: {
+  runId: string;
+  fixRoundCount: number;
+  memoryWorkspace: string | null;
+}) => void;
+
 export function recordRunCompleted(
-  deps: Omit<MetricsDeps, 'stmts'> & { stmts: Pick<Stmts, 'upsertFinalizeOutcome'> },
+  deps: Omit<MetricsDeps, 'stmts'> & {
+    stmts: Pick<Stmts, 'upsertFinalizeOutcome'>;
+    /**
+     * Lesson crediting (`makeOutcomeCreditor` in lesson-credit.ts). Injected
+     * rather than imported: lesson-credit reaches db.ts, which imports this
+     * module through parity-store, and a static import closes that cycle.
+     */
+    creditOutcome?: CreditRunOutcome;
+  },
   args: {
     projectId: string;
     runId: string;
     triggerSource: 'ui_button' | 'agent_block';
     /** Per-run fix dispatches, not the cumulative infra-retry family total. */
     fixRoundCount: number;
+    /** Workspace whose MEMORY.md entries the session was shown (`project.ahw`). */
+    memoryWorkspace?: string | null;
   },
 ): void {
+  const log = deps.log ?? console.warn;
   try {
     deps.stmts.upsertFinalizeOutcome.run({
       projectId: args.projectId,
@@ -256,8 +274,23 @@ export function recordRunCompleted(
       fixRoundCount: args.fixRoundCount,
     });
   } catch (err) {
-    (deps.log ?? console.warn)(
+    log(
       `[finalize-metrics] outcome write failed for run=${args.runId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+  // Beside the outcome write so no terminal path skips it; never fails the run.
+  if (!deps.creditOutcome) return;
+  try {
+    deps.creditOutcome({
+      runId: args.runId,
+      fixRoundCount: args.fixRoundCount,
+      memoryWorkspace: args.memoryWorkspace ?? null,
+    });
+  } catch (err) {
+    log(
+      `[finalize-metrics] lesson credit failed for run=${args.runId}: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );

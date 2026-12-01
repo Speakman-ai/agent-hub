@@ -16,7 +16,18 @@ export interface SkillLessonView {
   agentId: string | null;
   helpful: number;
   harmful: number;
+  /** Advisory flag from the outcome counters; absent from older servers. */
+  review?: { flagged: boolean; samples: number; minSamples: number };
   history: Array<{ action: string }>;
+}
+
+/** Tooltip for the review flag: the counts behind it, and what they do not prove. */
+export function lessonReviewTitle(lesson: Pick<SkillLessonView, 'helpful' | 'harmful'>): string {
+  const samples = lesson.helpful + lesson.harmful;
+  return (
+    `${lesson.harmful} of ${samples} credited runs went badly while this lesson was loaded. ` +
+    'This is correlation, not proof. Read the lesson and decide whether to keep it.'
+  );
 }
 
 const ORIGIN_LABEL: Record<SkillLessonView['origin'], string> = {
@@ -143,6 +154,19 @@ export function LearnedLessonsSection({
                   >
                     <ThumbsDown size={9} /> {lesson.harmful}
                   </span>
+                  <span title="Finalize runs credited to this lesson">
+                    {lesson.helpful + lesson.harmful} credited{' '}
+                    {lesson.helpful + lesson.harmful === 1 ? 'run' : 'runs'}
+                  </span>
+                  {lesson.review?.flagged && !retired && (
+                    <span
+                      className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-px text-amber-300"
+                      title={lessonReviewTitle(lesson)}
+                      data-testid={`lesson-review-${lesson.id}`}
+                    >
+                      Review this lesson
+                    </span>
+                  )}
                   <span>{ORIGIN_LABEL[lesson.origin] ?? lesson.origin}</span>
                   <span>{formatDateTime(lesson.createdAt, { dateStyle: 'short' })}</span>
                   {merges > 0 && <span>merged {merges}x</span>}

@@ -28,6 +28,7 @@ import {
   type ParsedBullet,
 } from './markdown-bullets.js';
 import { withFileLockSync, writeFileAtomicSync } from './file-lock.js';
+import { applyCreditToEntry, type CreditStillPending } from './entry-credit.js';
 
 export const MEMORY_FILE = 'MEMORY.md';
 export const MEMORY_ENTRIES_DIR = '.agenthub';
@@ -77,8 +78,16 @@ export interface MemoryEntry {
   retireReason: string | null;
   /** Heading the bullet sits under in MEMORY.md (null above the first heading). */
   subsection: string | null;
+  /** Credited runs this entry was injected into that passed first try. */
+  helpful: number;
+  /** Credited runs that ended in fix_no_progress or a repeated review finding. */
+  harmful: number;
+  /** Sessions already counted in the counters (see the skill-lesson field). */
+  creditedSessions?: string[];
   history: MemoryHistoryEvent[];
 }
+
+export type MemoryEntryCounter = 'helpful' | 'harmful';
 
 export interface MemoryStore {
   entries: MemoryEntry[];
@@ -181,6 +190,8 @@ export function readMemoryStore(storePath: string): MemoryStore {
         retireReason: e.retireReason ?? null,
         subsection: e.subsection ?? null,
         lastConfirmedAt: e.lastConfirmedAt || e.updatedAt || e.createdAt,
+        helpful: Number.isFinite(e.helpful) ? e.helpful : 0,
+        harmful: Number.isFinite(e.harmful) ? e.harmful : 0,
         history: Array.isArray(e.history) ? e.history : [],
       })),
     };
@@ -295,6 +306,8 @@ export function reconcileMemoryEntries(
       retiredAt: null,
       retireReason: null,
       subsection: bullet.subsection,
+      helpful: 0,
+      harmful: 0,
       history: [{ at: nowIso, action: 'imported' }],
     });
     changed = true;
@@ -389,6 +402,31 @@ export function mutateMemory<T>(
       return result;
     },
     'memory',
+  );
+}
+
+/**
+ * Count `sessionId`'s outcome on each listed active entry. Retired and
+ * unknown ids and entries that already counted the session are skipped.
+ * Returns the ids that were bumped. Counters are not rendered, so MEMORY.md
+ * only changes if a hand edit was waiting to be imported.
+ */
+export function bumpMemoryEntryCounters(
+  workspace: string,
+  ids: readonly string[],
+  counter: MemoryEntryCounter,
+  sessionId: string,
+  stillPending: CreditStillPending,
+): string[] {
+  if (!workspace || !ids.length) return [];
+  const wanted = new Set(ids);
+  return mutateMemory(
+    workspace,
+    (store) =>
+      store.entries
+        .filter((e) => wanted.has(e.id) && applyCreditToEntry(e, counter, sessionId, stillPending))
+        .map((e) => e.id),
+    { shouldCommit: (bumped) => bumped.length > 0 },
   );
 }
 
@@ -570,6 +608,8 @@ export function applyMemoryDeltas(
         retiredAt: null,
         retireReason: null,
         subsection: sanitizeSection(delta.section),
+        helpful: 0,
+        harmful: 0,
         history: [{ at: nowIso, action: 'created', source: opts.source, sourceRef }],
       };
       store.entries.push(entry);
