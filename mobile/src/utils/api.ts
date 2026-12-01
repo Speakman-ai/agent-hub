@@ -1413,15 +1413,36 @@ export const api = {
   // audit reason). Approve/reject require Admin+ (server-enforced).
   getSkillImprovements: (projectId: any, status = 'pending') =>
     fetchJSON(`/projects/${projectId}/skill-improvements?status=${encodeURIComponent(status)}`),
-  approveSkillImprovement: (projectId: any, skillId: any, improvementId: any) =>
+  // `mergeIntoLessonId`: an existing lesson the reviewer chose (from the
+  // record's `similarLessons`) to merge this suggestion into.
+  approveSkillImprovement: (
+    projectId: any,
+    skillId: any,
+    improvementId: any,
+    mergeIntoLessonId?: string,
+  ) =>
     fetchJSON(
       `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/improvements/${encodeURIComponent(improvementId)}/approve`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: JSON.stringify(mergeIntoLessonId ? { mergeIntoLessonId } : {}),
+      },
     ),
   rejectSkillImprovement: (projectId: any, skillId: any, improvementId: any, reason?: any) =>
     fetchJSON(
       `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/improvements/${encodeURIComponent(improvementId)}/reject`,
       { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
+    ),
+  getSkillLessons: (projectId: any) => fetchJSON(`/projects/${projectId}/skill-lessons`),
+  retireSkillLesson: (projectId: any, skillId: any, lessonId: any) =>
+    fetchJSON(
+      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/lessons/${encodeURIComponent(lessonId)}/retire`,
+      { method: 'POST' },
+    ),
+  restoreSkillLesson: (projectId: any, skillId: any, lessonId: any) =>
+    fetchJSON(
+      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/lessons/${encodeURIComponent(lessonId)}/restore`,
+      { method: 'POST' },
     ),
   // Global (shared) skills — visible to every agent in every project.
   getGlobalSkills: () => fetchJSON(`/global-skills`),

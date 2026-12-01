@@ -465,10 +465,30 @@ const SkillImprovementRecordSchema = registerComponent(
       }),
       reviewedAt: z.string().nullable().optional(),
       rejectReason: z.string().nullable().optional(),
+      lessonId: z.string().nullable().optional().openapi({
+        description: 'Lesson entry the approval created or merged into (approved only).',
+      }),
+      mergedIntoLessonId: z.string().nullable().optional().openapi({
+        description:
+          'Set when approval merged this suggestion into an existing lesson (same text, or the lesson the reviewer chose) instead of appending.',
+      }),
+      similarLessons: z
+        .array(
+          z.object({
+            lessonId: z.string(),
+            text: z.string(),
+            similarity: z.number().openapi({ description: 'Word-sequence similarity, 0 to 1.' }),
+          }),
+        )
+        .optional()
+        .openapi({
+          description:
+            'Pending records only: active lessons of the same skill at or above `skillLessonDedupThreshold` (default 0.8), most similar first. A hint for the reviewer, who may pass one as `mergeIntoLessonId` on approve; similarity alone never merges.',
+        }),
     })
     .openapi({
       description:
-        "One suggested skill lesson awaiting (or past) review. Approval appends a dated bullet to the skill's `## Learned Lessons` section.",
+        "One suggested skill lesson awaiting (or past) review. Approval stores it as a lesson entry (or merges it into a lesson with the same text or one the reviewer chose) rendered into the skill's `## Learned Lessons` section.",
     }),
 );
 
@@ -517,8 +537,21 @@ registerPath({
   tags: ['Skills'],
   summary: 'Approve a skill improvement (Admin+)',
   description:
-    "Promotes a pending suggestion into the skill's `SKILL.md` as a dated bullet under `## Learned Lessons`, and marks the record `approved`. Runs under the per-skill file lock. Requires Admin or Owner. 409 when the record was already reviewed or the skill is a bundled default.",
-  request: { params: improvementParams },
+    "Stores a pending suggestion as a lesson entry, re-renders the skill's `## Learned Lessons` section from the entries, and marks the record `approved` with its `lessonId`. It merges into an existing active lesson only when the text is identical apart from whitespace (case and every punctuation mark count: `file?` vs `file` is a different command) or when the body names `mergeIntoLessonId`, usually one of the record's `similarLessons`. A merge keeps the lesson's id and counters, makes the approved wording the live text (previous text kept in history), and sets `mergedIntoLessonId`. Similar but different text is appended: whether a reworded lesson means the same thing is the reviewer's call. Runs under the per-skill file lock. Requires Admin or Owner.",
+  request: {
+    params: improvementParams,
+    body: {
+      content: jsonContent(
+        z.object({
+          mergeIntoLessonId: z.string().optional().openapi({
+            description:
+              'Active lesson (`lesson-xxxxxxxx`) of the same skill to merge into, chosen by the reviewer.',
+          }),
+        }),
+      ),
+      required: false,
+    },
+  },
   responses: {
     200: {
       description: 'Approved and promoted.',
@@ -527,7 +560,9 @@ registerPath({
     400: errorResponse('Invalid skill or improvement id.'),
     403: errorResponse('Caller is below Admin.'),
     404: errorResponse('Project, skill, or improvement not found.'),
-    409: errorResponse('Already reviewed, or bundled default skill.'),
+    409: errorResponse(
+      'Already reviewed, bundled default skill, or `mergeIntoLessonId` is not an active lesson of the skill (`merge_target_invalid`; nothing is written).',
+    ),
     500: errorResponse('Filesystem write error.'),
   },
 });
@@ -561,6 +596,124 @@ registerPath({
     409: errorResponse('Already reviewed, or bundled default skill.'),
     500: errorResponse('Filesystem write error.'),
   },
+});
+
+// Learned lessons: approved lessons stored as entries beside each skill
+// (`.agenthub/skill-lessons.json`) and rendered into SKILL.md by code.
+
+const SkillLessonSchema = registerComponent(
+  'SkillLesson',
+  z
+    .object({
+      id: z.string().openapi({
+        description:
+          'Stable lesson id (`lesson-xxxxxxxx`), rendered into SKILL.md as `[lesson-xxxxxxxx]`.',
+      }),
+      skillId: z.string(),
+      skillName: z.string(),
+      source: z.enum(['project', 'global']),
+      text: z.string().openapi({ description: 'Lesson text. Render as plain text.' }),
+      status: z.enum(['active', 'retired']).openapi({
+        description: 'Retired lessons stay stored but are left out of SKILL.md.',
+      }),
+      origin: z.enum(['approved', 'migrated', 'manual']).openapi({
+        description:
+          '`approved` via review, `migrated` from a dated bullet, `manual` from a bullet added to SKILL.md by hand.',
+      }),
+      createdAt: z.string(),
+      updatedAt: z.string(),
+      sessionId: z.string().nullable(),
+      agentId: z.string().nullable(),
+      improvementId: z.string().nullable(),
+      subsection: z.string().nullable().optional().openapi({
+        description:
+          'Subsection heading (`###` or deeper) the lesson sits under in SKILL.md; restores return it there.',
+      }),
+      helpful: z.number().int(),
+      harmful: z.number().int(),
+      history: z.array(
+        z.object({
+          at: z.string(),
+          action: z.enum([
+            'created',
+            'imported',
+            'merged',
+            'edited',
+            'retired',
+            'restored',
+            'removed-by-hand',
+          ]),
+          text: z.string().optional(),
+          improvementId: z.string().nullable().optional(),
+          sessionId: z.string().nullable().optional(),
+          actor: z.string().nullable().optional(),
+        }),
+      ),
+    })
+    .openapi({ description: 'One stored skill lesson with counters and history.' }),
+);
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/skill-lessons',
+  tags: ['Skills'],
+  summary: 'List learned lessons',
+  description:
+    "Lessons across the project + global skill tiers (bundled defaults excluded), active and retired, reconciled with each SKILL.md's current `## Learned Lessons` section. Read-only: bullets not yet migrated are returned with the ids the next write assigns. `errors` lists skills whose lesson store could not be read.",
+  request: { params: projectIdParam },
+  responses: {
+    200: {
+      description: 'Lessons and per-skill read errors.',
+      content: jsonContent(
+        z.object({
+          lessons: z.array(SkillLessonSchema),
+          errors: z.array(z.object({ skillId: z.string(), error: z.string() })),
+        }),
+      ),
+    },
+    404: errorResponse('Project not found.'),
+    500: errorResponse('Filesystem read error.'),
+  },
+});
+
+const lessonParams = projectIdParam.extend({
+  skillId: z.string().openapi({ description: 'Skill slug the lesson belongs to.' }),
+  lessonId: z.string().openapi({ description: 'Lesson id (`lesson-xxxxxxxx`).' }),
+});
+
+const LessonResultSchema = z.object({
+  ok: z.literal(true),
+  lesson: SkillLessonSchema.omit({ skillId: true, skillName: true, source: true }),
+});
+
+const lessonStatusResponses = {
+  200: { description: 'Updated lesson.', content: jsonContent(LessonResultSchema) },
+  400: errorResponse('Invalid skill or lesson id.'),
+  403: errorResponse('Caller is below Admin.'),
+  404: errorResponse('Project, skill, or lesson not found.'),
+  409: errorResponse('Bundled default skill.'),
+  500: errorResponse('Filesystem write error.'),
+};
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/skills/{skillId}/lessons/{lessonId}/retire',
+  tags: ['Skills'],
+  summary: 'Retire a learned lesson (Admin+)',
+  description:
+    'Removes the lesson from SKILL.md while keeping it in the store with its history, so it can be restored. Requires Admin or Owner.',
+  request: { params: lessonParams },
+  responses: lessonStatusResponses,
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/skills/{skillId}/lessons/{lessonId}/restore',
+  tags: ['Skills'],
+  summary: 'Restore a retired lesson (Admin+)',
+  description: 'Puts a retired lesson back into SKILL.md. Requires Admin or Owner.',
+  request: { params: lessonParams },
+  responses: lessonStatusResponses,
 });
 
 // Per-project default-on skills

@@ -4543,6 +4543,15 @@ export interface AppConfig {
    */
   replayMaskAllEnforced: boolean;
   /**
+   * Similarity (0-1, word-sequence LCS ratio) at or above which an existing
+   * lesson is suggested to the reviewer as a merge target for a pending skill
+   * suggestion. Suggestions only: similar text never merges without the
+   * reviewer choosing it.
+   * Env: `AGENT_HUB_SKILL_LESSON_DEDUP_THRESHOLD`; config.json:
+   * `skillLessonDedupThreshold`. Default 0.8.
+   */
+  skillLessonDedupThreshold: number;
+  /**
    * Phase-1 async-DB instrumentation. When `enabled` is true at boot, every
    * prepared statement is wrapped to time its `run`/`get`/`all` calls
    * (`iterate` is intentionally not timed — it returns a lazy iterator);

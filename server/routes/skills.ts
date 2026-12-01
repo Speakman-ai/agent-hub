@@ -41,11 +41,20 @@ import { requireRole } from '../roles.js';
 // request time, never at module top level — same contract as the
 // agent-skills-list cycle documented above.
 import {
+  listSkillLessons,
   pendingSkillImprovementStorePath,
   readSkillImprovements,
   reviewSkillImprovement,
+  setSkillLessonStatusForSkill,
   type SkillImprovementRecord,
 } from '../skill-improvement.js';
+import {
+  suggestSimilarLessons,
+  type LessonSuggestion,
+  type SkillLessonEntry,
+} from '../skill-lessons.js';
+import type { AuthenticatedRequest } from '../auth.js';
+import config from '../config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SKILLS_DIR = path.join(__dirname, '..', 'default-skills');
@@ -881,14 +890,44 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
       // one — same resolution the capture path used to pick the queue).
       // Bundled defaults are skipped: they are read-only for improvements.
       const merged = listMergedSkills(resolveProjectSkillsDir(project));
-      const improvements: Array<SkillImprovementRecord & { skillName: string }> = [];
+      const improvements: Array<
+        SkillImprovementRecord & { skillName: string; similarLessons?: LessonSuggestion[] }
+      > = [];
       for (const skill of merged) {
         if (skill.source === 'default') continue;
         const isFlat = skill.path.endsWith('.md');
         const storePath = pendingSkillImprovementStorePath(skill.path, isFlat);
+        // Existing lessons, loaded lazily: only pending records get merge
+        // suggestions, and a skill with an unreadable store just gets none.
+        let lessons: SkillLessonEntry[] | null = null;
+        const lessonsFor = (): SkillLessonEntry[] => {
+          if (lessons === null) {
+            try {
+              lessons = listSkillLessons(skill.path, isFlat, skill.id);
+            } catch {
+              lessons = [];
+            }
+          }
+          return lessons;
+        };
         for (const rec of readSkillImprovements(storePath)) {
           if (rawStatus !== 'all' && rec.status !== rawStatus) continue;
-          improvements.push({ ...rec, skillId: skill.id, skillName: skill.name });
+          // Flat <slug>.md skills share one queue file in the skills root.
+          if (isFlat && rec.skillId !== skill.id) continue;
+          improvements.push({
+            ...rec,
+            skillId: skill.id,
+            skillName: skill.name,
+            ...(rec.status === 'pending'
+              ? {
+                  similarLessons: suggestSimilarLessons(
+                    lessonsFor(),
+                    rec.entry,
+                    config.skillLessonDedupThreshold,
+                  ),
+                }
+              : {}),
+          });
         }
       }
       improvements.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -910,6 +949,20 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
         typeof (req.body as { reason?: unknown } | undefined)?.reason === 'string'
           ? ((req.body as { reason: string }).reason as string)
           : undefined;
+      const rawMergeInto = (req.body as { mergeIntoLessonId?: unknown } | undefined)
+        ?.mergeIntoLessonId;
+      if (
+        rawMergeInto !== undefined &&
+        rawMergeInto !== null &&
+        (action !== 'approve' ||
+          typeof rawMergeInto !== 'string' ||
+          !/^lesson-[0-9a-f]{8}$/.test(rawMergeInto))
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'mergeIntoLessonId must look like lesson-xxxxxxxx (approve only)' });
+      }
+      const mergeIntoLessonId = typeof rawMergeInto === 'string' ? rawMergeInto : null;
 
       const result = reviewSkillImprovement({
         skillId: slugRes.slug,
@@ -917,6 +970,7 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
         action,
         reason,
         paths: { skillsDir: resolveProjectSkillsDir(project) },
+        mergeIntoLessonId,
       });
       if (!result.ok) {
         const statusByCode: Record<typeof result.code, number> = {
@@ -924,6 +978,7 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
           improvement_not_found: 404,
           default_readonly: 409,
           already_reviewed: 409,
+          merge_target_invalid: 409,
           io: 500,
         };
         return res
@@ -950,6 +1005,88 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
     '/api/projects/:projectId/skills/:skillId/improvements/:improvementId/reject',
     requireRole('Admin'),
     reviewImprovementHandler('reject'),
+  );
+
+  // Learned lessons: approved lessons stored as entries next to each skill and
+  // rendered into SKILL.md's `## Learned Lessons` by code. The list is
+  // read-only (bullets not yet migrated are previewed with their future ids);
+  // retire/restore are Admin+ like approve, since they change standing
+  // instructions for every future session.
+  router.get('/api/projects/:projectId/skill-lessons', (req: Request, res: Response) => {
+    const project = findProject(req.params.projectId as string);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    try {
+      const merged = listMergedSkills(resolveProjectSkillsDir(project));
+      const lessons: Array<
+        SkillLessonEntry & { skillId: string; skillName: string; source: string }
+      > = [];
+      const errors: Array<{ skillId: string; error: string }> = [];
+      for (const skill of merged) {
+        if (skill.source === 'default') continue;
+        try {
+          for (const lesson of listSkillLessons(skill.path, skill.path.endsWith('.md'), skill.id)) {
+            lessons.push({
+              ...lesson,
+              skillId: skill.id,
+              skillName: skill.name,
+              source: skill.source,
+            });
+          }
+        } catch (err) {
+          errors.push({ skillId: skill.id, error: (err as Error).message });
+        }
+      }
+      res.json({ lessons, errors });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  const lessonStatusHandler = (status: 'active' | 'retired') => (req: Request, res: Response) => {
+    const project = findProject(req.params.projectId as string);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const slugRes = validateSkillSlug(req.params.skillId, 'skillId');
+    if ('error' in slugRes) return res.status(400).json({ error: slugRes.error });
+    const lessonId = String(req.params.lessonId ?? '').trim();
+    if (!/^lesson-[0-9a-f]{8}$/.test(lessonId)) {
+      return res.status(400).json({ error: 'lessonId must look like lesson-xxxxxxxx' });
+    }
+    const result = setSkillLessonStatusForSkill({
+      skillId: slugRes.slug,
+      lessonId,
+      status,
+      paths: { skillsDir: resolveProjectSkillsDir(project) },
+      actor: (req as AuthenticatedRequest).authUser ?? null,
+    });
+    if (!result.ok) {
+      const statusByCode: Record<typeof result.code, number> = {
+        skill_not_found: 404,
+        lesson_not_found: 404,
+        default_readonly: 409,
+        io: 500,
+      };
+      return res.status(statusByCode[result.code]).json({ error: result.error, code: result.code });
+    }
+    broadcast({
+      type: 'skill_improvement_update',
+      projectId: req.params.projectId,
+      skillId: slugRes.slug,
+      lessonId,
+      action: status === 'retired' ? 'lesson_retired' : 'lesson_restored',
+    });
+    return res.json({ ok: true, lesson: result.lesson });
+  };
+
+  router.post(
+    '/api/projects/:projectId/skills/:skillId/lessons/:lessonId/retire',
+    requireRole('Admin'),
+    lessonStatusHandler('retired'),
+  );
+
+  router.post(
+    '/api/projects/:projectId/skills/:skillId/lessons/:lessonId/restore',
+    requireRole('Admin'),
+    lessonStatusHandler('active'),
   );
 
   // Per-project default-on skills (auto-loaded into every session)
