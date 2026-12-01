@@ -16,6 +16,8 @@ import { fetchOrgs } from '../utils/orgs';
     get: vi.fn(),
     getModelConfig: vi.fn(),
     updateProject: vi.fn().mockResolvedValue({ ok: true } as any),
+    getFindingCheckSettings: vi.fn().mockResolvedValue({ threshold: 3 }),
+    setFindingCheckThreshold: vi.fn().mockResolvedValue({ threshold: 3 }),
     deleteProject: vi.fn().mockResolvedValue({ ok: true } as any),
     getAgents: vi.fn(),
     updateAgent: vi.fn(),

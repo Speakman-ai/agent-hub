@@ -4,7 +4,11 @@ import { CORRECTION_CHECK_STARTED_EVENT } from '@shared/utils/correctionCheck';
 
 const startCorrectionCheck = vi.fn();
 vi.mock('../../utils/api', () => ({
-  api: { startCorrectionCheck: (...a: unknown[]) => startCorrectionCheck(...a) },
+  api: {
+    startCorrectionCheck: (...a: unknown[]) => startCorrectionCheck(...a),
+    getRunCheckSuggestions: () =>
+      Promise.resolve({ projectId: 'p', threshold: 3, suggestions: [] }),
+  },
 }));
 
 const { default: ChatMessage } = await import('../ChatMessage');

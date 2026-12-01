@@ -7310,6 +7310,96 @@ components:
       required:
         - ok
       description: Acknowledgement envelope.
+    FindingCheckSettings:
+      type: object
+      properties:
+        threshold:
+          type: integer
+        updatedBy:
+          type: string
+          nullable: true
+        updatedAt:
+          type: integer
+          nullable: true
+          description: Unix millis; null = default.
+      required:
+        - threshold
+        - updatedBy
+        - updatedAt
+    FindingCheckSuggestion:
+      type: object
+      properties:
+        findingKey:
+          type: string
+          description: Finding fingerprint (file + category).
+        filePath:
+          type: string
+        category:
+          type: string
+        sessionCount:
+          type: integer
+          description: Separate sessions that raised it.
+        lastRaisedAt:
+          type: integer
+        sourceFindingId:
+          type: string
+          nullable: true
+          description: 'Most recent finding with a reviewer thread from a session you can read; null when none is readable. Pass as `sourceId` with `sourceType: "finding"` to `POST /api/correction-checks`.'
+        sourceBody:
+          type: string
+          nullable: true
+        examples:
+          type: array
+          items:
+            type: object
+            properties:
+              sessionId:
+                type: string
+              name:
+                type: string
+                nullable: true
+                description: Null when not readable by you.
+              agentId:
+                type: string
+                nullable: true
+              lastRaisedAt:
+                type: integer
+            required:
+              - sessionId
+              - name
+              - agentId
+              - lastRaisedAt
+          description: Up to 5 sessions, most recent first.
+        latestRoundInRun:
+          type: integer
+          nullable: true
+          description: "Run-scoped list only: latest round of that run that raised the pattern."
+      required:
+        - findingKey
+        - filePath
+        - category
+        - sessionCount
+        - lastRaisedAt
+        - sourceFindingId
+        - sourceBody
+        - examples
+    FindingCheckDismissal:
+      type: object
+      properties:
+        projectId:
+          type: string
+        findingKey:
+          type: string
+        dismissedBy:
+          type: string
+          nullable: true
+        dismissedAt:
+          type: integer
+      required:
+        - projectId
+        - findingKey
+        - dismissedBy
+        - dismissedAt
     GmailImportanceErrorResponse:
       type: object
       properties:
@@ -20869,6 +20959,16 @@ components:
         - agentId
         - importedMessages
         - reused
+    FindingCheckSettingsRequest:
+      type: object
+      properties:
+        threshold:
+          type: integer
+          minimum: 2
+          maximum: 50
+          description: Separate sessions a finding pattern must be raised in before a check is suggested. Default 3.
+      required:
+        - threshold
     LinkedGoogleAccount:
       type: object
       properties:
@@ -36121,6 +36221,258 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FinalizeWizardErrorResponse"
+  /api/projects/{projectId}/finding-check-suggestions:
+    get:
+      tags:
+        - Finalize
+      summary: List review findings that should become checks
+      description: Finding patterns (file + category) the reviewer raised in at least the project's threshold of separate sessions, excluding patterns that already have a correction check or were dismissed.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Suggestions, most sessions first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  threshold:
+                    type: integer
+                  suggestions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FindingCheckSuggestion"
+                required:
+                  - projectId
+                  - threshold
+                  - suggestions
+        "404":
+          description: Project not found or not visible.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/finalize-runs/{runId}/check-suggestions:
+    get:
+      tags:
+        - Finalize
+      summary: Check suggestions for the patterns one Finalize run raised
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: runId
+          in: path
+      responses:
+        "200":
+          description: Suggestions with `latestRoundInRun`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  threshold:
+                    type: integer
+                  suggestions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FindingCheckSuggestion"
+                required:
+                  - projectId
+                  - threshold
+                  - suggestions
+        "404":
+          description: Run not found or not visible.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/finding-check-suggestions/{findingKey}/dismissal:
+    post:
+      tags:
+        - Finalize
+      summary: Stop suggesting a check for a finding pattern
+      description: Permanent for the project until the dismissal is deleted.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: findingKey
+          in: path
+      responses:
+        "200":
+          description: The dismissal (the first one if already dismissed).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dismissal:
+                    $ref: "#/components/schemas/FindingCheckDismissal"
+                required:
+                  - dismissal
+        "404":
+          description: Project or finding pattern not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    delete:
+      tags:
+        - Finalize
+      summary: Undo a dismissed check suggestion
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: findingKey
+          in: path
+      responses:
+        "200":
+          description: Dismissal removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "404":
+          description: Project not found, or the pattern was not dismissed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/finding-check-suggestions/settings:
+    get:
+      tags:
+        - Finalize
+      summary: Repeated-finding suggestion threshold
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Current settings (defaults when never set).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FindingCheckSettings"
+        "404":
+          description: Project not found or not visible.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    put:
+      tags:
+        - Finalize
+      summary: Set the repeated-finding suggestion threshold
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FindingCheckSettingsRequest"
+      responses:
+        "200":
+          description: Updated settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FindingCheckSettings"
+        "400":
+          description: Threshold missing or out of range.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found or not visible.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/config/gemini-auth:
     get:
       tags:

@@ -236,6 +236,7 @@ import {
 } from './qa-session-runs.js';
 import createQaSessionRunRoutes from './routes/qa-session-runs.js';
 import createCorrectionCheckRoutes from './routes/correction-checks.js';
+import createFindingCheckSuggestionRoutes from './routes/finding-check-suggestions.js';
 import { observeBroadcastForCorrectionChecks } from './correction-checks.js';
 import createBoardRoutes from './routes/board.js';
 import createConfigRoutes from './routes/config.js';
@@ -2926,6 +2927,7 @@ app.use(createQaRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaSessionRunRoutes(routeDeps));
 app.use(createCorrectionCheckRoutes(routeDeps));
+app.use(createFindingCheckSuggestionRoutes(routeDeps));
 app.use(createHubChatRoutes(routeDeps));
 app.use(createProjectChatTriggerRoutes(routeDeps));
 app.use(createMeDashboardRoutes(routeDeps));

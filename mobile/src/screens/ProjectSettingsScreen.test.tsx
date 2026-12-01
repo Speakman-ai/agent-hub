@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const apiMocks = vi.hoisted(() => ({
   updateProject: vi.fn(() => Promise.resolve({})),
   deleteProject: vi.fn(() => Promise.resolve({})),
+  getFindingCheckSettings: vi.fn(() => Promise.resolve({ threshold: 3 })),
+  setFindingCheckThreshold: vi.fn(() => Promise.resolve({ threshold: 4 })),
 }));
 
 function host(tag: string) {
@@ -198,5 +200,40 @@ describe('ProjectSettingsScreen — epic manager thread', () => {
     expect(container.querySelector('[data-testid="project-orchestrated-epics-p1"]')).toBeNull();
     expect(container.textContent).not.toContain('Run epics through a manager thread');
     flushSync(() => root.unmount());
+  });
+});
+
+describe('ProjectSettingsScreen — repeated finding check threshold', () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('loads the threshold and saves an edit', async () => {
+    const project = { id: 'p1', name: 'Acme', color: '#6366f1', githubRepo: '' };
+    const { container, root } = mount();
+    flushSync(() =>
+      root.render(
+        <ProjectSettingsScreen route={{ params: { projectId: 'p1', project } }} navigation={{}} />,
+      ),
+    );
+    await flush();
+    expect(apiMocks.getFindingCheckSettings).toHaveBeenCalledWith('p1');
+    const input = container.querySelector(
+      '[data-testid="project-finding-check-threshold-p1"]',
+    ) as HTMLInputElement;
+    expect(input.value).toBe('3');
+
+    input.value = '4';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    (
+      container.querySelector(
+        '[data-testid="project-finding-check-threshold-save-p1"]',
+      ) as HTMLButtonElement
+    ).click();
+    await flush();
+    expect(apiMocks.setFindingCheckThreshold).toHaveBeenCalledWith('p1', 4);
+    root.unmount();
   });
 });

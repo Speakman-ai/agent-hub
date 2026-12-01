@@ -23,7 +23,10 @@ vi.mock('react-native', () => ({
 vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
 const startCorrectionCheckApi = vi.fn();
 vi.mock('../utils/api', () => ({
-  api: { startCorrectionCheck: (...a: unknown[]) => startCorrectionCheckApi(...a) },
+  api: {
+    startCorrectionCheck: (...a: unknown[]) => startCorrectionCheckApi(...a),
+    getRunCheckSuggestions: () => Promise.resolve({ projectId: 'p', suggestions: [] }),
+  },
 }));
 
 const { renderTimelineSystemMessage } = await import('./FinalizeTimelineBlocks');

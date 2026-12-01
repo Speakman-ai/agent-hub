@@ -7,6 +7,7 @@ import {
 } from '@shared/utils/sessionTimeline';
 import { relativeTime } from '../../../utils/time';
 import TurnIntoCheckButton from '../../correction/TurnIntoCheckButton';
+import RepeatedFindingSuggestions from '../RepeatedFindingSuggestions';
 
 function VerdictPill({ verdict }: any) {
   if (verdict === 'approved') {
@@ -129,6 +130,10 @@ export default function FinalizeReviewRoundBlock({ message }: any) {
           </div>
           {meta.verdict ? <VerdictPill verdict={meta.verdict} /> : null}
         </header>
+
+        {meta.threads.length > 0 ? (
+          <RepeatedFindingSuggestions runId={meta.runId} round={meta.round} />
+        ) : null}
 
         {meta.threads.length === 0 ? (
           <p className="text-xs text-slate-500">No findings on this pass.</p>
