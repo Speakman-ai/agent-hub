@@ -240,6 +240,35 @@ describe('resolveDiffBase', () => {
     if (r.kind === 'error') expect(r.error).toContain('FINALIZE_BASE_SHA=gone');
   });
 
+  it('diffs against FINALIZE_BASE_SHA when merge-base cannot walk past a missing parent', () => {
+    const r = resolveDiffBase({
+      envBase: 'c09363a6',
+      inFinalize: true,
+      mergeBase: () => null,
+      commitSha: (ref) => (ref === 'c09363a6' ? 'c09363a6-full' : null),
+    });
+    expect(r).toEqual({ kind: 'base', sha: 'c09363a6-full', from: 'FINALIZE_BASE_SHA' });
+  });
+
+  it('still fails when FINALIZE_BASE_SHA is not in the checkout at all', () => {
+    const r = resolveDiffBase({
+      envBase: 'gone',
+      inFinalize: true,
+      mergeBase: () => null,
+      commitSha: () => null,
+    });
+    expect(r.kind).toBe('error');
+  });
+
+  it('does not use the commit fallback for an explicit --base', () => {
+    const r = resolveDiffBase({
+      explicit: 'origin/main',
+      mergeBase: () => null,
+      commitSha: () => 'abc',
+    });
+    expect(r.kind).toBe('error');
+  });
+
   it('fails when Finalize reports the base as unresolved, even with origin/main present', () => {
     const r = resolveDiffBase({
       envBase: UNRESOLVED_BASE,

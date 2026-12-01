@@ -28,7 +28,12 @@ import {
   sessionControlValueForProject,
 } from '../utils/finalizeAutomation';
 import { sessionControlAppIcon } from '../utils/sessionControlIcons';
-import { deriveFinalizeButton, canPush, isFullyValidated } from '../utils/finalizeView';
+import {
+  deriveFinalizeButton,
+  canPush,
+  isFullyValidated,
+  hidesShipControls,
+} from '../utils/finalizeView';
 import { describeRunPhase } from '../utils/finalizeRun';
 import { autopilotShipCounter } from '@shared/utils/sessionAutopilot';
 import { useApp } from '../context/AppContext';
@@ -164,6 +169,7 @@ export default function FinalizeBar({
     automation,
   });
   const consultActive = selectedValue === 'consult' || selectedValue === 'orchestrate';
+  const shipControlsHidden = hidesShipControls(selectedValue, mode);
   const dropdownLabel = sessionControlLabel(selectedValue);
   const reportError = useCallback(
     (msg: any) => {
@@ -316,7 +322,7 @@ export default function FinalizeBar({
               <AppIcon name="chevron-down" size={12} color={colors.gray400} />
             </TouchableOpacity>
 
-            {!workflowProject && !consultActive && mode === 'autopilot' ? (
+            {!workflowProject && !shipControlsHidden && mode === 'autopilot' ? (
               <>
                 <TouchableOpacity
                   testID="autopilot-unstick-button"
@@ -348,7 +354,7 @@ export default function FinalizeBar({
                   <Text style={styles.prCounterText}>{shipCounter.label}</Text>
                 </View>
               </>
-            ) : !workflowProject && !consultActive ? (
+            ) : !workflowProject && !shipControlsHidden ? (
               <>
                 {/* Finalize / Stop */}
                 <TouchableOpacity
@@ -432,7 +438,7 @@ export default function FinalizeBar({
       {/* Live status line while a run is active */}
       {showFinalize &&
         !workflowProject &&
-        !consultActive &&
+        !shipControlsHidden &&
         mode !== 'autopilot' &&
         btn.inFlight && <Text style={styles.statusLine}>{describeRunPhase(status, phase)}…</Text>}
 

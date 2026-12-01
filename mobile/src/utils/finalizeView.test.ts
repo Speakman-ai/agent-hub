@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { describe, it, expect } from 'vitest';
 import {
+  hidesShipControls,
   summarizeChecks,
   groupThreadsByFile,
   deriveFinalizeButton,
@@ -235,5 +236,19 @@ describe('isFreshGeneration', () => {
     const gen = 7;
     const captured = gen;
     expect(isFreshGeneration(captured, gen)).toBe(true);
+  });
+});
+
+describe('hidesShipControls', () => {
+  it('hides Finalize and Push in Epic mode', () => {
+    expect(hidesShipControls('scoping', 'scoping')).toBe(true);
+  });
+  it('hides them in Consult and Orchestrate', () => {
+    expect(hidesShipControls('consult', 'consult')).toBe(true);
+    expect(hidesShipControls('orchestrate', 'orchestrate')).toBe(true);
+  });
+  it('keeps them for build sessions', () => {
+    expect(hidesShipControls('push', 'chat')).toBe(false);
+    expect(hidesShipControls('manual', 'isolated')).toBe(false);
   });
 });

@@ -179,6 +179,7 @@ function main(): void {
     envBase: process.env.FINALIZE_BASE_SHA,
     inFinalize: !!process.env.FINALIZE_HEAD_SHA,
     mergeBase: (ref) => tryGit(['merge-base', 'HEAD', ref]) || null,
+    commitSha: (ref) => tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) || null,
   });
   if (resolved.kind === 'error') fail(resolved.error);
   if (resolved.kind === 'hub-predates-base') {

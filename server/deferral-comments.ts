@@ -384,6 +384,8 @@ export function resolveDiffBase(args: {
   envBase?: string;
   inFinalize?: boolean;
   mergeBase: (ref: string) => string | null;
+  /** Full sha of `ref` when the commit object is present, else null. */
+  commitSha?: (ref: string) => string | null;
 }): DiffBase {
   if (!args.explicit && args.envBase === UNRESOLVED_BASE) {
     return {
@@ -399,7 +401,12 @@ export function resolveDiffBase(args: {
       ? { ref: args.envBase, from: 'FINALIZE_BASE_SHA' }
       : null;
   if (pinned) {
-    const sha = args.mergeBase(pinned.ref);
+    // FINALIZE_BASE_SHA is already the merge base the Hub computed. A runner
+    // checkout can hold that commit without its parents, and merge-base then
+    // dies walking into them; the diff only needs the commit's own tree.
+    const sha =
+      args.mergeBase(pinned.ref) ??
+      (pinned.from === 'FINALIZE_BASE_SHA' ? (args.commitSha?.(pinned.ref) ?? null) : null);
     return sha
       ? { kind: 'base', sha, from: pinned.from }
       : {
