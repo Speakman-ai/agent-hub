@@ -57,11 +57,20 @@ that download. The selection logic is
 checked against. The CI job prints it and warns, without failing, when a covered file differs
 from that commit. A commit can't name its own sha, so it is never required to equal `HEAD`.
 
-To bump it, review the model against the covered code as it now stands, run
-`npm run verify:formal -- --model <model>`, and set `lastVerifiedCommit` to any commit
-whose covered files match what you checked. After a change to covered files has merged, that
-is `git log -1 --format=%H origin/main -- <covered files>`. A bump is a separate commit when
-the same change edits the covered files.
+Finalize squash-merges, so session-branch commits never reach `main`. Record a sha that is
+on `main`:
+
+1. Review the model against the covered code as it now stands and run
+   `npm run verify:formal -- --model <model>`.
+2. If your change does not edit the covered files, set `lastVerifiedCommit` to
+   `git log -1 --format=%H origin/main -- <covered files>`.
+3. If it does, bump `lastVerifiedCommit` in the same change anyway (to your branch `HEAD`).
+   That sha disappears in the squash, and the CI job then diffs from the commit that last
+   changed `covers.json` instead, which is the squash commit carrying both the code and the
+   bump. It prints one line saying so. Replace the sha with that squash commit the next time
+   you touch the model.
+
+If neither commit can be read (a shallow checkout), the drift check is skipped with a note.
 
 ## Toolchain
 
