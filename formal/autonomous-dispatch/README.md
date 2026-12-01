@@ -3,7 +3,8 @@
 `AutonomousDispatch.tla` models autonomous dispatch for one epic in `server/autonomous.ts`:
 
 - the tick (`runAutonomousLoopInner`) that offers ready cards to the epic manager;
-- the slot claim in `startWorkerForCard`, run inside `db.transaction(...).immediate`;
+- the slot claim in `startWorkerForCard`, run inside `db.transaction(...).immediate`, including
+  the live-worker check in `cardStartRefusal` and the autonomous epic's cap on phase claims;
 - the asynchronous first turn (`startEpicWorkerTurn`), which can fail and call `rollbackCard`,
   a compare-and-set that only puts back a card still In Progress on the failing start's session;
 - phase ordering (`findIncompletePredecessor`), phase completion, and auto-advance (`maybeAdvanceToNextPhase`);
@@ -14,21 +15,21 @@ The tick's snapshot and its offer are separate steps, and two tick processes run
 every offer can be stale by the time the manager forwards it. The claim is the only gate the
 invariants rely on. People, Finalize, and the manager act between any two steps: they open
 PRs, merge, requeue a card whose worker ended, drag cards to To Do, Done, or Cancelled,
-unassign, run and stop phases, and lock spec decisions.
+unassign (also while a worker runs), run and stop phases, and lock spec decisions.
 
 ## Invariants
 
 These names are the contract the fast-check conformance test checks against the real code.
 
-| Invariant                          | Rule                                                                                                                                                                               |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TypeOK`                           | Variables stay in their domains                                                                                                                                                    |
-| `InFlightWithinCap`                | Every scope that is dispatching (a running phase, or the autonomous epic) holds at most its effective cap of In Progress + Review cards. An integration branch forces the cap to 1 |
-| `OneLiveWorkerPerCard`             | A card never has more than one worker session, starting or running                                                                                                                 |
-| `PhaseOrder`                       | No claim commits while an earlier phase holds a card that is neither Done nor Cancelled                                                                                            |
-| `NoDispatchWithUnresolvedBlockers` | No claim commits while one of the card's blockers is outside Done                                                                                                                  |
-| `NoBuildDispatchWithOpenSpec`      | No non-spike card is claimed while spec decisions are open                                                                                                                         |
-| `SystemNeverReopensSettled`        | Only a person moves a card out of Done or Cancelled                                                                                                                                |
+| Invariant                          | Rule                                                                                                                                                                                   |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TypeOK`                           | Variables stay in their domains                                                                                                                                                        |
+| `InFlightWithinCap`                | Every scope that is dispatching (a running phase, or the autonomous epic) holds at most its own effective cap of In Progress + Review cards. An integration branch forces the cap to 1 |
+| `OneLiveWorkerPerCard`             | A card never has more than one worker session, starting or running                                                                                                                     |
+| `PhaseOrder`                       | No claim commits while an earlier phase holds a card that is neither Done nor Cancelled                                                                                                |
+| `NoDispatchWithUnresolvedBlockers` | No claim commits while one of the card's blockers is outside Done                                                                                                                      |
+| `NoBuildDispatchWithOpenSpec`      | No non-spike card is claimed while spec decisions are open                                                                                                                             |
+| `SystemNeverReopensSettled`        | Only a person moves a card out of Done or Cancelled                                                                                                                                    |
 
 `PhaseOrder`, `NoDispatchWithUnresolvedBlockers`, and `NoBuildDispatchWithOpenSpec` are
 checked at the moment a claim commits, against the real board state, not against what the
@@ -40,27 +41,31 @@ that holds in every state would fail on legal human moves.
 The passing configs other than `mixed` use three cards: phase 1 holds cards 1 and 2 (card 1 is a spike), phase 2
 holds card 3, blocked by card 2. A Cancelled card 2 settles phase 1 but leaves the blocker
 unresolved, so the blocker gate is not implied by phase order. Spec decisions start open.
-Cap 2 unless noted. These configs run one tick process: the manager may forward any card
+Cap 2 for the epic and every phase unless noted (`Cap` is the epic's, `PhaseCap` every
+phase's). These configs run one tick process: the manager may forward any card
 (`ManagerForwardsAny`) and the claim re-reads everything, so offers cannot change the result,
 and the first draft with two ticks and four cards needed 42 million distinct states and 10
 minutes on 16 cores.
 
-`mixed` and the mutation configs use four cards (phase 1: cards 1 to 3, card 3 blocked by
+`mixed`, `phase-cap`, and the mutation configs use four cards (phase 1: cards 1 to 3, card 3 blocked by
 card 2; phase 2: card 4). `no-reread` runs two tick processes, since the mutation is about
 stale offers.
 
 Numbers are from TLC 1.7.4 with `-workers 2`, the CPU count of the Finalize gate runner.
-`npm run verify:formal` runs all nine configs in the repo in about 35 seconds.
+`npm run verify:formal` runs all twelve configs in the repo in about 50 seconds.
 
-| Config                                                  | Setup                                                       | Expect                      | Distinct states | Depth | Wall time |
-| ------------------------------------------------------- | ----------------------------------------------------------- | --------------------------- | --------------- | ----- | --------- |
-| `AutonomousDispatch.cfg`                                | Epic-scope dispatch; people may reopen Done cards           | pass                        | 79,188          | 19    | 2 s       |
-| `AutonomousDispatch.phases.cfg`                         | Phase-scope dispatch, phase 1 running, both phases armed    | pass                        | 299,760         | 23    | 7 s       |
-| `AutonomousDispatch.integration.cfg`                    | As `phases`, with an integration branch (cap 2 forced to 1) | pass                        | 190,320         | 21    | 4 s       |
-| `AutonomousDispatch.mixed.cfg`                          | Epic autonomous and phases running at once                  | pass                        | 540,184         | 18    | 11 s      |
-| `AutonomousDispatch.unguarded-rollback.expect-fail.cfg` | Mutation `GuardedRollback = FALSE`, epic scope              | `SystemNeverReopensSettled` | 203 explored    | 5     | < 1 s     |
-| `AutonomousDispatch.no-reread.expect-fail.cfg`          | Mutation `Reread = FALSE`, cap 1, two ticks                 | `InFlightWithinCap`         | 4,162 explored  | 8     | < 1 s     |
-| `AutonomousDispatch.no-phase-gate.expect-fail.cfg`      | Mutation `PhaseGate = FALSE`                                | `PhaseOrder`                | 130 explored    | 4     | < 1 s     |
+| Config                                                      | Setup                                                                         | Expect                      | Distinct states | Depth | Wall time |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------- | --------------- | ----- | --------- |
+| `AutonomousDispatch.cfg`                                    | Epic-scope dispatch; people may reopen Done cards and unassign a running card | pass                        | 263,142         | 20    | 7 s       |
+| `AutonomousDispatch.phases.cfg`                             | Phase-scope dispatch, phase 1 running, both phases armed                      | pass                        | 299,760         | 23    | 7 s       |
+| `AutonomousDispatch.integration.cfg`                        | As `phases`, with an integration branch (cap 2 forced to 1)                   | pass                        | 190,320         | 21    | 4 s       |
+| `AutonomousDispatch.mixed.cfg`                              | Epic autonomous and phases running at once                                    | pass                        | 540,184         | 18    | 11 s      |
+| `AutonomousDispatch.phase-cap.cfg`                          | As `mixed`, epic cap 1, phase cap 2                                           | pass                        | 340,456         | 18    | 8 s       |
+| `AutonomousDispatch.unguarded-rollback.expect-fail.cfg`     | Mutation `GuardedRollback = FALSE`, epic scope                                | `SystemNeverReopensSettled` | 203 explored    | 5     | < 1 s     |
+| `AutonomousDispatch.no-reread.expect-fail.cfg`              | Mutation `Reread = FALSE`, cap 1, two ticks                                   | `InFlightWithinCap`         | 4,162 explored  | 8     | < 1 s     |
+| `AutonomousDispatch.no-phase-gate.expect-fail.cfg`          | Mutation `PhaseGate = FALSE`                                                  | `PhaseOrder`                | 130 explored    | 4     | < 1 s     |
+| `AutonomousDispatch.unassign-while-running.expect-fail.cfg` | Mutation `LiveWorkerGuard = FALSE`, unassign while running                    | `OneLiveWorkerPerCard`      | 703 explored    | 6     | < 1 s     |
+| `AutonomousDispatch.phase-cap-above-epic.expect-fail.cfg`   | Mutation `EpicCapBoundsPhases = FALSE`, as `phase-cap`                        | `InFlightWithinCap`         | 322 explored    | 5     | < 1 s     |
 
 The faithful configs roughly halved in size when they switched to the guarded rollback: the
 unguarded one could put any card back in To Do, which opened states the code can no longer reach.
@@ -68,12 +73,74 @@ unguarded one could put any card back in To Do, which opened states the code can
 The passing configs are not vacuous: a throwaway invariant check confirmed the phases config
 reaches a full phase 1 (two cards in flight) and a started phase 2.
 
-Mutations and the fix are constants in the one spec (`Reread`, `PhaseGate`,
-`ManagerForwardsAny`, `GuardedRollback`, `HumanReopens`), not copies of it.
+Mutations and the fixes are constants in the one spec (`Reread`, `PhaseGate`,
+`ManagerForwardsAny`, `GuardedRollback`, `LiveWorkerGuard`, `EpicCapBoundsPhases`,
+`HumanReopens`, `UnassignWhileRunning`), not copies of it. Setting
+`UnassignWhileRunning = FALSE` and `PhaseCap = Cap` gives back the state spaces the configs
+had before those two behaviors were added; `phases`, `integration`, and `mixed` keep that
+setting, since allowing unassign there grows `phases` from 300 thousand to a million states
+(23 s) and `mixed` past 4 million, which would blow the time budget. The epic config covers
+the unassign race, and `unassign-while-running` shows it needs nothing phase-specific.
 
 ## Findings
 
-The model found one real bug, filed as card `1d6fb759` with the trace. **Fixed** in
+The model has found three real bugs, all fixed. The two below came from adding behaviors
+the first version of the model left out; the rollback bug after them was the first.
+
+### Unassigning a card whose worker runs let a second worker start
+
+The unassign route clears the card's assignee and session link and does not stop the
+worker. The claim checked only that the card was in To Do and unassigned, so after a person
+unassigned a card and dragged it back to To Do, the manager could forward it and a second
+worker started on the same card while the first still ran. Unassign alone was not enough:
+an unassigned card In Progress fails the column check. With today's code, TLC finds it in
+four steps:
+
+```
+cap 2, epic scope
+2 Forward        card 1 claimed, worker starting       col <<inprogress, todo, todo>>
+3 HumanUnassign  card 1 unassigned, worker still live
+4 HumanMove      card 1 to To Do                       col <<todo, todo, todo>>
+5 Forward        card 1 claimed again                  starting <<2, 0, 0>>
+  OneLiveWorkerPerCard: card 1 has two workers
+```
+
+**Fixed**: `startWorkerForCard` records each worker session it starts per card, and
+`cardStartRefusal` refuses a card that still has one starting (its first turn has not reached
+the CLI) or busy (an active process or a running active-task row, as `isSessionChatBusy`
+reads them). The check runs inside the `BEGIN IMMEDIATE` claim and in the tick. The record is
+in memory, so it does not see workers that outlived a Hub restart (see below). The model's
+`LiveWorkerGuard` adds `Workers(c) > 0` to `Refused`, and `unassign-while-running` keeps the
+old claim as a mutation that must break `OneLiveWorkerPerCard`.
+
+### A phase cap above the epic cap overran the autonomous epic
+
+A running phase's claim counted only its own phase against its own cap. With the epic
+autonomous, epic cap 1, and phase 1 running with cap 2, two phase 1 claims put two cards in
+flight in an epic capped at 1:
+
+```
+epic cap 1, phase cap 2; phase 1 running, epic autonomous
+2 Forward   card 1 claimed (phase 1 scope)            col <<inprogress, todo, todo, todo>>
+3 LockSpec
+4 Forward   card 2 claimed (phase 1 scope)            col <<inprogress, inprogress, todo, todo>>
+  InFlightWithinCap: the epic scope has 2 cards in flight, cap 1
+```
+
+The phase API accepts any integer cap and nothing compares it to the epic's, so this was
+reachable. The rule is that an autonomous epic's cap bounds every card in the epic, phase
+claims included. **Fixed**: when the epic is autonomous, a phase-scope claim also counts the
+epic's In Progress + Review cards against the epic's effective cap inside the same
+transaction, and the tick offers no more than the smaller of the two rooms. An epic that is
+not autonomous does not limit its phases. The model's `EpicCapBoundsPhases` is that check,
+`phase-cap` passes with it, and `phase-cap-above-epic` keeps the old claim as a mutation.
+
+The fix also closes the human route to an epic overrun described at the end of the next
+section: every claim that can add to the epic's count now checks the epic's cap.
+
+### Worker-start rollback reopened settled cards
+
+The model's first bug, filed as card `1d6fb759` with the trace. **Fixed** in
 `6650e7bf0` ("Guard autonomous worker-start rollback with a compare-and-set", #1623): inside
 an immediate transaction, `rollbackCard` now restores the card only when it is still In
 Progress and still linked to the failing start's session, and otherwise leaves it alone and
@@ -119,11 +186,13 @@ claim, and the guard reduces to "still In Progress". With more than one worker t
 either outcome. The faithful configs never reach that case (`OneLiveWorkerPerCard` holds), so
 the session half of the guard only matters for link changes the model leaves out.
 
-A person can reach the same epic-scope overrun without any failed start: with the epic
-autonomous and a phase running, drag Done cards of an earlier phase back to To Do while a
-later phase's card is in flight, unassign them, and run the earlier phase. The model treats
-that as a human override, so `mixed` sets `HumanReopens = FALSE`; the single-scope
-configs allow it and still pass.
+Before the epic-cap fix, a person could reach the same epic-scope overrun without any failed
+start: with the epic autonomous and a phase running, drag Done cards of an earlier phase back
+to To Do while a later phase's card is in flight, unassign them, and run the earlier phase.
+Phase claims now check the autonomous epic's cap, so that route is closed too. `mixed` still
+sets `HumanReopens = FALSE` to stay within the time budget (with reopens and unassign it
+passes 4 million states without finishing in two minutes); the single-scope configs allow it
+and pass.
 
 ### Phase order: Cancelled counts as finished
 
@@ -170,16 +239,17 @@ invariants by name after every step.
 - **Board.** The four-card layout of `mixed`: phase 1 holds cards 0 to 2 (card 0 is the spike),
   phase 2 holds card 3, card 2 starts blocked by card 1, and one epic-wide spec decision is
   linked to the spike. Each run picks a mode (`epic`, `phases` with phase 1 running, or
-  `mixed`, which like the `mixed` config refuses moves out of Done or Cancelled), cap 1 or 2,
-  and whether the spec starts open.
+  `mixed`, which like the `mixed` config refuses moves out of Done or Cancelled), the epic's
+  cap 1 or 2, a phase cap equal to it or one above, and whether the spec starts open.
 - **Interleavings.** better-sqlite3 is synchronous, so the code can only interleave at await
   points: a tick waiting on its offer, and a worker start waiting on environment setup. Both
   go through `fc.scheduler()`, and a `step` command lets fast-check pick which one resumes.
   The other commands: a tick (optionally two entry points at once), a manager forward of any
   card or an offer (`ManagerForwardsAny`) with a start that will succeed or fail, a person
   moving a card to To Do, Done, or Cancelled, Finalize moving In Progress to Review to Done,
-  unassign (only once no worker runs on the card, as in the model), adding or removing a
-  blocker, locking the spec, Run and Stop phase, and a running worker ending or failing.
+  unassign as the route does it (clearing the assignee and the session link, whether or not
+  a worker runs, optionally followed by a drag to To Do), adding or removing a blocker,
+  locking the spec, Run and Stop phase, and a running worker ending or failing.
 - **Checks.** `PhaseOrder`, `NoDispatchWithUnresolvedBlockers`, and
   `NoBuildDispatchWithOpenSpec` run inside the claim transaction, against the board the claim
   commits on. The others run after every step. Column meaning comes from the column names,
@@ -187,7 +257,8 @@ invariants by name after every step.
 - **Agents.** Three agents, each allowed `cap` workers, so per-agent capacity (which can only
   refuse) never hides the scope cap from the claim.
 
-It runs 1,000 generated scenarios from a fixed seed in about 4 seconds. On failure, fast-check
+Two fixed scenarios pin the two bugs in the findings. It runs 1,000 generated scenarios from a
+fixed seed in about 4 seconds. On failure, fast-check
 prints the seed, the replay path, and a shrunk command list, and the error lists the steps in
 words. Replay with `FC_SEED=<seed> FC_PATH=<path>`; raise `FC_RUNS` for a longer local run.
 
@@ -196,13 +267,19 @@ is the first failing run out of 1,000, for seeds 20261201, 1, 2, and 3:
 
 | Mutation                                             | Invariant that fails               | First failing run |
 | ---------------------------------------------------- | ---------------------------------- | ----------------- |
-| Rollback without the In Progress and session guard   | `SystemNeverReopensSettled`        | 10, 28, 44, 52    |
-| Claim skips the in-transaction cap re-read           | `InFlightWithinCap`                | 254, 209, 3, 218  |
-| `cardStartRefusal` skips `findIncompletePredecessor` | `PhaseOrder`                       | 6, 9, 4, 2        |
-| `cardStartRefusal` skips the blocker check           | `NoDispatchWithUnresolvedBlockers` | 15, 10, 38, 7     |
-| `cardStartRefusal` skips the open-spec check         | `NoBuildDispatchWithOpenSpec`      | 64, 21, 52, 1     |
-| `cardStartRefusal` skips the To Do column check      | `SystemNeverReopensSettled`        | 31, 6, 26, 5      |
-| `cardStartRefusal` skips the assignee check          | `OneLiveWorkerPerCard`             | 429, 61, 153, 400 |
+| Rollback without the In Progress and session guard   | `SystemNeverReopensSettled`        | 80, 8, 118, 20    |
+| Claim skips the in-transaction cap check             | `InFlightWithinCap`                | 53, 194, 122, 239 |
+| `cardStartRefusal` skips `findIncompletePredecessor` | `PhaseOrder`                       | 6, 20, 26, 29     |
+| `cardStartRefusal` skips the blocker check           | `NoDispatchWithUnresolvedBlockers` | 18, 10, 4, 12     |
+| `cardStartRefusal` skips the open-spec check         | `NoBuildDispatchWithOpenSpec`      | 4, 12, 28, 1      |
+| `cardStartRefusal` skips the To Do column check      | `SystemNeverReopensSettled`        | 5, 7, 20, 16      |
+| `cardStartRefusal` skips the live-worker check       | `OneLiveWorkerPerCard`             | 317, 68, 47, 60   |
+| Phase claim skips the autonomous epic's cap          | `InFlightWithinCap`                | 404, 273, 266, 41 |
+| `cardStartRefusal` skips the assignee check          | none                               | not caught        |
+
+The assignee check no longer guards any invariant: a card assigned to a live worker is
+refused by the live-worker check, and one whose worker ended may start again, as a requeue
+would. It stays in the code for cards a person assigned by hand.
 
 Moving the cap re-read out of the transaction while keeping it synchronous is not observable
 in one process: nothing can run between a synchronous read and the write after it. The
@@ -211,12 +288,9 @@ is the model's `Reread = FALSE`.
 
 To add a command for a behavior the model leaves out, give `Command` a new variant, generate
 it in `commandArb`, apply it in `apply`, and name it in `describeCommand`. A setting the
-model fixes goes in `RunConfig` and `buildBoard` instead. For the two gaps below: unassigning
-a card whose worker still runs is the `unassign` command without its live-worker guard, and a
-phase cap above the epic cap is a separate `phaseCap` in `RunConfig` written to
-`kanban_phases.autonomous_max_concurrent`. Either one is expected to break an invariant in
-the current code. When it does, file the bug and mark the test with `it.fails` pointing at
-the card, the same as for any other violation; do not drop the command.
+model fixes goes in `RunConfig` and `buildBoard` instead, as `phaseCap` does. When a new
+command breaks an invariant in the current code, fix the code or file the bug and mark the
+test with `it.fails` pointing at the card; do not drop the command.
 
 ## What the model leaves out
 
@@ -225,9 +299,8 @@ the model cannot.
 
 - **One epic.** Several autonomous epics on one board are not modeled. Their caps and
   per-epic single-flight gates are independent in the code, but no check covers them together.
-- **One cap.** The epic and every phase share `Cap`. In the code a phase's
-  `autonomous_max_concurrent` can differ from the epic's; a phase-scope claim with a bigger cap
-  than the epic's can overrun the epic's cap when both dispatch.
+- **Two caps.** Every phase shares `PhaseCap`; in the code each phase has its own. Phases
+  never count each other's cards, so one shared value loses nothing for the phase scopes.
 - **Per-agent capacity and routing** (`scopeAgentActiveCounts`, `pickWorkerAgent`,
   `pickAgentForCard`). They can only refuse a start, so they cannot break these invariants.
   "No agent free" is modeled as an offer that lapses.
@@ -250,9 +323,11 @@ the model cannot.
 - **Hub restart and boot recovery** (`restoreAutonomousCrons`, `pauseManagerlessRunningEpics`,
   crash-resume of worker sessions), remote workers, and the Finalize, review, and reviewer
   flows. Finalize is reduced to "In Progress to Review" and "Review to Done".
-- **Humans unassigning a card whose worker is still running.** The unassign route does not
-  stop the session, so a person can do this and a second worker can then start on the card.
-  The model treats it as an explicit override and only allows unassign once no worker runs.
+- **Workers the live-worker check cannot see.** The per-card record of worker sessions is in
+  memory. A worker that survived a Hub restart (crash-resume), or a session a person linked
+  to the card by hand and then unassigned, is invisible to it, so a person can still start a
+  second worker on such a card by unassigning it and dragging it to To Do. An idle worker
+  session that Finalize wakes again after a second worker started is not modeled either.
 - **Humans moving cards into In Progress or Review**, card creation and deletion, moving cards
   between phases or epics, editing blockers, reordering phases, and turning the epic's
   autonomy on or off. The board is fixed at the bounds above.

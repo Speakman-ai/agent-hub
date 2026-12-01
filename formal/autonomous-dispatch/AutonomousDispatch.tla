@@ -16,7 +16,8 @@ CONSTANTS
     PhaseOf,            \* card -> phase number; cards are DOMAIN PhaseOf, phases 1..N in board order
     Blocks,             \* set of <<c, b>>: card c is blocked by card b
     Spikes,             \* spike cards, dispatchable while spec decisions are open
-    Cap,                \* autonomous_max_concurrent (the epic's and every phase's)
+    Cap,                \* the epic's autonomous_max_concurrent
+    PhaseCap,           \* every phase's autonomous_max_concurrent
     IntegrationBranch,  \* epic.pr_base_branch is set: the effective cap is forced to 1
     Armed,              \* phases with auto-dispatch enabled (phase.autonomous)
     EpicAutoInit,       \* epic.autonomous at start
@@ -24,11 +25,14 @@ CONSTANTS
     SpecOpenInit,       \* spec decisions still open at start
     Ticks,              \* concurrent tick processes
     HumanReopens,       \* people may drag a Done or Cancelled card back to To Do
-    \* Mutation switches. The faithful model sets all four to TRUE.
+    UnassignWhileRunning, \* people may unassign a card whose worker still runs
+    \* Mutation switches. The faithful model sets all six to TRUE.
     Reread,             \* the claim re-reads the card and the in-flight count inside the transaction
     PhaseGate,          \* findIncompletePredecessor gates ticks, claims, and phase starts
     ManagerForwardsAny, \* the manager may forward any card, not only ones it was offered
-    GuardedRollback     \* rollbackCard is a compare-and-set on the column and the session link
+    GuardedRollback,    \* rollbackCard is a compare-and-set on the column and the session link
+    LiveWorkerGuard,    \* the claim refuses a card that still has a live worker
+    EpicCapBoundsPhases \* a phase-scope claim also holds the autonomous epic to its cap
 
 Cards == DOMAIN PhaseOf
 Phases == {PhaseOf[c] : c \in Cards}
@@ -71,7 +75,10 @@ Unresolved(c) == \E b \in Cards : <<c, b>> \in Blocks /\ col[b] # "done"
 
 SpecHolds(c) == specOpen /\ c \notin Spikes
 
-EffCap == IF IntegrationBranch THEN 1 ELSE Cap
+\* The scope's cap; an integration branch forces every cap to 1.
+EffCap(s) == IF IntegrationBranch THEN 1 ELSE IF s = Epic THEN Cap ELSE PhaseCap
+
+Workers(c) == starting[c] + live[c]
 
 \* cardStartRefusal (retry cap and holds left out).
 Refused(c) ==
@@ -80,18 +87,24 @@ Refused(c) ==
     \/ (PhaseGate /\ IncompletePred(PhaseOf[c]))
     \/ Unresolved(c)
     \/ SpecHolds(c)
+    \/ (LiveWorkerGuard /\ Workers(c) > 0)
 
 ScopeCards(s) == IF s = Epic THEN Cards ELSE {c \in Cards : PhaseOf[c] = s}
 
 ScopeCount(s) == Cardinality({c \in ScopeCards(s) : InFlight(c)})
+
+\* Room the scope has under its cap. A phase scope also has to fit under the
+\* autonomous epic's cap, since the epic's cap bounds every card it holds.
+Room(s) ==
+    LET own == EffCap(s) - ScopeCount(s)
+        epicRoom == EffCap(Epic) - ScopeCount(Epic)
+    IN IF s # Epic /\ EpicCapBoundsPhases /\ epicAuto /\ epicRoom < own THEN epicRoom ELSE own
 
 \* dispatchScopeForCard: the card's phase if it is running, else the epic if
 \* it is autonomous, else nothing runs it.
 ScopeOf(c) ==
     IF running[PhaseOf[c]] THEN PhaseOf[c]
     ELSE IF epicAuto THEN Epic ELSE Paused
-
-Workers(c) == starting[c] + live[c]
 
 ScopeComplete(s) == ScopeCards(s) # {} /\ \A c \in ScopeCards(s) : Settled(c)
 
@@ -150,7 +163,7 @@ TickSnapshot(t, s) ==
     /\ LET stale == {c \in offered : Refused(c)}
            live_offers == {c \in (offered \ stale) : c \in ScopeCards(s)}
            ready == {c \in ScopeCards(s) : ~Refused(c)} \ offered
-           slots == EffCap - ScopeCount(s) - Cardinality(live_offers)
+           slots == Room(s) - Cardinality(live_offers)
        IN \E pick \in SUBSET ready :
             /\ pick # {}
             /\ Cardinality(pick) <= slots
@@ -197,7 +210,7 @@ Forward(c) ==
     /\ offered' = offered \ {c}
     /\ LET s == ScopeOf(c)
            claim == /\ s # Paused
-                    /\ IF Reread THEN ~Refused(c) /\ ScopeCount(s) < EffCap
+                    /\ IF Reread THEN ~Refused(c) /\ Room(s) > 0
                        ELSE c \in offered
        IN IF claim
           THEN /\ col' = [col EXCEPT ![c] = "inprogress"]
@@ -275,10 +288,12 @@ HumanMove(c, to) ==
     /\ UNCHANGED <<assigned, starting, live, offered, tick, running, epicAuto, specOpen,
                    badStarts, reopened>>
 
-\* Unassign from the card menu, once no worker runs on the card.
+\* Unassign from the card menu. The route clears the assignee and the session
+\* link and does not stop the worker, so with UnassignWhileRunning a person can
+\* detach a live worker from the card.
 HumanUnassign(c) ==
     /\ assigned[c]
-    /\ Workers(c) = 0
+    /\ UnassignWhileRunning \/ Workers(c) = 0
     /\ assigned' = [assigned EXCEPT ![c] = FALSE]
     /\ UNCHANGED <<col, starting, live, offered, tick, running, epicAuto, specOpen, badStarts,
                    reopened>>
@@ -334,7 +349,7 @@ TypeOK ==
 
 \* Every scope that is dispatching holds at most its effective cap of
 \* In Progress + Review cards.
-InFlightWithinCap == \A s \in DispatchingScopes : ScopeCount(s) <= EffCap
+InFlightWithinCap == \A s \in DispatchingScopes : ScopeCount(s) <= EffCap(s)
 
 OneLiveWorkerPerCard == \A c \in Cards : Workers(c) <= 1
 

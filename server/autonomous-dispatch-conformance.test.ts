@@ -86,6 +86,8 @@ type Mode = 'epic' | 'phases' | 'mixed';
 interface RunConfig {
   mode: Mode;
   cap: 1 | 2;
+  /** Every phase's cap; may sit above the epic's `cap`, which still bounds the epic. */
+  phaseCap: 1 | 2 | 3;
   /** The model starts with the spec open; starting locked reaches build claims in fewer steps. */
   specOpen: boolean;
 }
@@ -97,7 +99,8 @@ type Command =
   | { k: 'step' }
   | { k: 'move'; card: number; to: 'To Do' | 'Done' | 'Cancelled' }
   | { k: 'finalize'; card: number }
-  | { k: 'unassign'; card: number }
+  /** `toDo`: the person also drags the card back to To Do, the usual way to retry it. */
+  | { k: 'unassign'; card: number; toDo: boolean }
   | { k: 'blocker'; card: number; by: number; add: boolean }
   | { k: 'lockSpec' }
   | { k: 'phase'; phase: 0 | 1; run: boolean }
@@ -403,7 +406,7 @@ function buildBoard(cfg: RunConfig, sched: fc.Scheduler): Run {
     stmts.createKanbanPhase.run(phaseId, epicId, boardId, `Phase ${p + 1}`, '', p);
     db.prepare(
       'UPDATE kanban_phases SET autonomous_max_concurrent = ?, autonomous_running = ?, autonomous_enabled_by = ? WHERE id = ?',
-    ).run(cfg.cap, p === 0 && cfg.mode !== 'epic' ? 1 : 0, 'fc-operator', phaseId);
+    ).run(cfg.phaseCap, p === 0 && cfg.mode !== 'epic' ? 1 : 0, 'fc-operator', phaseId);
   });
 
   const cardIds: string[] = [];
@@ -532,11 +535,17 @@ async function apply(r: Run, cmd: Command): Promise<{ cardId: string; to: string
       return null;
     }
     case 'unassign': {
-      // The model only lets a person unassign once no worker runs on the card.
+      // As the unassign route does: clear the assignee and the session link,
+      // whether or not a worker still runs on the card.
       const cardId = pickCard(r, cmd.card);
-      if (liveWorkers(r).some((w) => w.cardId === cardId)) return null;
-      db.prepare('UPDATE kanban_cards SET assignee = NULL WHERE id = ?').run(cardId);
-      return null;
+      db.prepare('UPDATE kanban_cards SET assignee = NULL, session_id = NULL WHERE id = ?').run(
+        cardId,
+      );
+      const col = cards.get(cardId)?.col;
+      if (!cmd.toDo || !col || col === 'To Do') return null;
+      if (r.cfg.mode === 'mixed' && SETTLED.has(col)) return null;
+      stmts.moveKanbanCard.run(r.colIdByName['To Do'], 0, cardId);
+      return { cardId, to: 'To Do' };
     }
     case 'blocker': {
       // Edges only point from a lower card to a higher one, so no cycles.
@@ -591,7 +600,7 @@ function describeCommand(cmd: Command): string {
     case 'finalize':
       return `Finalize advances ${cardName(cmd.card)}`;
     case 'unassign':
-      return `person unassigns ${cardName(cmd.card)}`;
+      return `person unassigns ${cardName(cmd.card)}${cmd.toDo ? ' and drags it to To Do' : ''}`;
     case 'blocker':
       return `${cmd.add ? 'add' : 'remove'} blocker between cards ${cmd.card} and ${cmd.by}`;
     case 'lockSpec':
@@ -642,7 +651,14 @@ const commandArb: fc.Arbitrary<Command> = fc.oneof(
     }),
   },
   { weight: 2, arbitrary: fc.record({ k: fc.constant('finalize' as const), card: cardArb }) },
-  { weight: 2, arbitrary: fc.record({ k: fc.constant('unassign' as const), card: cardArb }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      k: fc.constant('unassign' as const),
+      card: cardArb,
+      toDo: fc.boolean(),
+    }),
+  },
   {
     weight: 1,
     arbitrary: fc.record({
@@ -670,11 +686,17 @@ const commandArb: fc.Arbitrary<Command> = fc.oneof(
     }),
   },
 );
-const configArb: fc.Arbitrary<RunConfig> = fc.record({
-  mode: fc.constantFrom<Mode>('epic', 'phases', 'mixed'),
-  cap: fc.constantFrom<1 | 2>(1, 2),
-  specOpen: fc.boolean(),
-});
+const configArb: fc.Arbitrary<RunConfig> = fc
+  .record({
+    mode: fc.constantFrom<Mode>('epic', 'phases', 'mixed'),
+    cap: fc.constantFrom<1 | 2>(1, 2),
+    phaseCapAbove: fc.boolean(),
+    specOpen: fc.boolean(),
+  })
+  .map(({ phaseCapAbove, ...cfg }) => ({
+    ...cfg,
+    phaseCap: (phaseCapAbove ? cfg.cap + 1 : cfg.cap) as 1 | 2 | 3,
+  }));
 
 /** Runs one generated scenario; throws on the first step that breaks an invariant. */
 async function runScenario(cfg: RunConfig, commands: Command[], sched: fc.Scheduler): Promise<Run> {
@@ -684,7 +706,7 @@ async function runScenario(cfg: RunConfig, commands: Command[], sched: fc.Schedu
   const fail = (): never => {
     throw new Error(
       `${r.violations.join('\n')}${r.errors.join('\n')}\n` +
-        `mode ${cfg.mode}, cap ${cfg.cap}, spec ${cfg.specOpen ? 'open' : 'locked'}; steps:\n${trace.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}`,
+        `mode ${cfg.mode}, cap ${cfg.cap}, phase cap ${cfg.phaseCap}, spec ${cfg.specOpen ? 'open' : 'locked'}; steps:\n${trace.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}`,
     );
   };
   const step = async (label: string, cmd: Command | null): Promise<void> => {
@@ -781,7 +803,7 @@ describe('autonomous dispatch conformance (formal/autonomous-dispatch)', () => {
     const sched = fc.sample(fc.scheduler(), { numRuns: 1, seed: 1 })[0];
     for (const offer of [0, 1, 5]) {
       const r = await runScenario(
-        { mode: 'epic', cap: 2, specOpen: false },
+        { mode: 'epic', cap: 2, phaseCap: 2, specOpen: false },
         [
           { k: 'tick', entry: 'board', alsoEntry: null },
           { k: 'step' },
@@ -805,6 +827,40 @@ describe('autonomous dispatch conformance (formal/autonomous-dispatch)', () => {
     }
   });
 
+  it('refuses a second worker on a card a person unassigned while its worker runs', async () => {
+    // The unassign route clears the assignee and the session link but leaves the
+    // worker running; dragged back to To Do, the card passes the column and
+    // assignee checks, so only a live-worker check keeps a second start off it.
+    const sched = fc.sample(fc.scheduler(), { numRuns: 1, seed: 1 })[0];
+    for (const running of [false, true]) {
+      const r = await runScenario(
+        { mode: 'epic', cap: 2, phaseCap: 2, specOpen: false },
+        [
+          { k: 'forward', card: 1, offer: null, ok: true },
+          ...(running ? [{ k: 'step' as const }] : []),
+          { k: 'unassign', card: 1, toDo: false },
+          { k: 'move', card: 1, to: 'To Do' },
+          { k: 'forward', card: 1, offer: null, ok: true },
+        ],
+        sched,
+      );
+      expect(r.workers.size, running ? 'worker running' : 'worker starting').toBe(1);
+    }
+  });
+
+  it('holds the autonomous epic to its cap when a running phase has a higher cap', async () => {
+    const sched = fc.sample(fc.scheduler(), { numRuns: 1, seed: 1 })[0];
+    const r = await runScenario(
+      { mode: 'mixed', cap: 1, phaseCap: 2, specOpen: false },
+      [
+        { k: 'forward', card: 0, offer: null, ok: true },
+        { k: 'forward', card: 1, offer: null, ok: true },
+      ],
+      sched,
+    );
+    expect(r.workers.size).toBe(1);
+  });
+
   it('reaches claims in every mode, so the run is not vacuous', async () => {
     // A failed start rolls the claim back, a person settles the spike, then
     // the build cards dispatch in phase order once the spec is locked.
@@ -822,7 +878,7 @@ describe('autonomous dispatch conformance (formal/autonomous-dispatch)', () => {
         { k: 'forward', card: 1, offer: null, ok: true },
         { k: 'step' },
       ];
-      await runScenario({ mode, cap: 2, specOpen: true }, commands, sched);
+      await runScenario({ mode, cap: 2, phaseCap: 2, specOpen: true }, commands, sched);
       const cards = getDb()
         .prepare(
           `SELECT c.title, col.name AS col FROM kanban_cards c
