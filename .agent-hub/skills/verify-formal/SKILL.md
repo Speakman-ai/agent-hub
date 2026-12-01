@@ -6,7 +6,8 @@ description: >-
   job, reading a TLC counterexample, which files each model covers, bumping
   covers.json lastVerifiedCommit, and telling model drift from a real bug.
   TRIGGER when you edit formal/**, a file listed in any formal/*/covers.json
-  (server/autonomous.ts, server/kanban-blockers.ts), server/formal/**,
+  (server/autonomous.ts, server/kanban-blockers.ts, server/boot-resume-pending.ts,
+  server/orphaned-tasks.ts), server/formal/**,
   scripts/formal/**, or *-conformance.test.ts; when the formal-verify Finalize
   job fails or prints a drift warning; or when asked to "run the formal
   models", "verify:formal", "TLC", "model check", or "add a formal model". DO
@@ -43,10 +44,10 @@ server test job, on every change.
 
 ## Covered files
 
-| Model                 | covers.json files                                   | Conformance test                                 |
-| --------------------- | --------------------------------------------------- | ------------------------------------------------ |
-| `autonomous-dispatch` | `server/autonomous.ts`, `server/kanban-blockers.ts` | `server/autonomous-dispatch-conformance.test.ts` |
-| `_smoke`              | none (toolchain self-test)                          | none                                             |
+| Model                 | covers.json files                                                                                                | Conformance test                                 |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `autonomous-dispatch` | `server/autonomous.ts`, `server/kanban-blockers.ts`, `server/boot-resume-pending.ts`, `server/orphaned-tasks.ts` | `server/autonomous-dispatch-conformance.test.ts` |
+| `_smoke`              | none (toolchain self-test)                                                                                       | none                                             |
 
 If you move covered logic into a new file, add that file to `covers.json`. Otherwise the model
 silently stops running when that code changes.

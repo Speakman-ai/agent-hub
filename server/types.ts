@@ -4905,7 +4905,7 @@ export interface ChatMessage {
   _seedTurn?: boolean;
   _existingMsgId?: string;
   /**
-   * Set to true ONLY by `reconcileOrphanedTasks` → `resumeOrphanedSessions`
+   * Set to true ONLY by `reconcileOrphanedTasks` → `scheduleOrphanResumes`
    * (server/index.ts) when auto-resuming an orphaned turn after a server
    * restart. It marks the turn as an *automatic* crash-resume so `handleChat`
    * does NOT clear the session's `resume_attempts` cap at turn start — that

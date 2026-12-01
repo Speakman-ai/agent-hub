@@ -60,6 +60,7 @@ import { loadCardReplayContext } from './replays/replay-context-loader.js';
 import { loadCardSupportTicketCommentContext } from './support-ticket-comment-context.js';
 import { loadCardUploadAttachments } from './card-attachments.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
+import { isBootResumePending } from './boot-resume-pending.js';
 import {
   blockerPlacementHazardById,
   type BlockerPlacementHazard,
@@ -956,8 +957,9 @@ const startingWorkerSessions = new Set<string>();
  * through the session's `worker_card_id`, not the card's `session_id`: the
  * unassign route clears the card's link without stopping the worker, and the
  * session row (unlike anything in memory) is still there after a Hub restart
- * resumes the worker. Idle sessions don't count, even though Finalize can wake
- * them again.
+ * resumes the worker. A session boot recovery is about to resume counts too:
+ * its `active_tasks` row is already gone. Idle sessions don't count, even
+ * though Finalize can wake them again.
  */
 function liveWorkerSessionForCard(cardId: string): string | null {
   const d = getDeps();
@@ -965,7 +967,7 @@ function liveWorkerSessionForCard(cardId: string): string | null {
   if (rows.length === 0) return null;
   const active = d.getActiveProcesses();
   for (const { id } of rows) {
-    if (startingWorkerSessions.has(id)) return id;
+    if (startingWorkerSessions.has(id) || isBootResumePending(id)) return id;
     const task = d.stmts.getActiveTask?.get(id) as ActiveTaskRow | undefined;
     if (isSessionChatBusy(id, active, task)) return id;
   }

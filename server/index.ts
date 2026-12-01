@@ -21,7 +21,7 @@ import { fileURLToPath } from 'url';
 import { v4 as uuidv4 } from 'uuid';
 import { stmts, initDb, getDb } from './db.js';
 import { startDbCheckpointScheduler } from './db-checkpoint.js';
-import { reconcileOrphanedTasks, type ResumeEntry } from './orphaned-tasks.js';
+import { reconcileOrphanedTasks, scheduleOrphanResumes } from './orphaned-tasks.js';
 import { createGitSmartHttpRoutes } from './git-host/smart-http.js';
 import createGitHostRoutes from './routes/git-host.js';
 import createSecurityAuditRoutes from './routes/security-audit.js';
@@ -3391,41 +3391,6 @@ function drainQueue(sessionId: string): void {
   }
 }
 
-function resumeOrphanedSessions(toResume: ResumeEntry[]): void {
-  if (!toResume || toResume.length === 0) return;
-
-  const RESUME_DELAY_MS = 5000;
-  console.log(`[Resume] Will resume ${toResume.length} session(s) in ${RESUME_DELAY_MS / 1000}s`);
-
-  setTimeout(async () => {
-    broadcast({
-      type: 'sessions_resuming',
-      count: toResume.length,
-      sessionIds: toResume.map((r) => r.sessionId),
-    });
-
-    for (const { sessionId, agentId, content } of toResume) {
-      console.log(`[Resume] Resuming session ${sessionId}`);
-      try {
-        // `_autoResume` marks this as an automatic crash-resume so handleChat
-        // does NOT clear the resume_attempts cap at turn start (the increment
-        // recorded in reconcileOrphanedTasks must stand). A human-initiated
-        // turn, by contrast, leaves this unset and resets the cap.
-        await handleChat!(null, { type: 'chat', agentId, sessionId, content, _autoResume: true });
-      } catch (err) {
-        console.error(`[Resume] Failed to resume session ${sessionId}:`, (err as Error).message);
-        saveErrorMessage!(
-          sessionId,
-          uuidv4(),
-          'claude-code',
-          '',
-          `Failed to resume session after server restart: ${(err as Error).message}`,
-        );
-      }
-    }
-  }, RESUME_DELAY_MS);
-}
-
 if (CLIENT_DIST && existsSync(CLIENT_DIST)) {
   app.get('*', (_req: Request, res: Response) => {
     res.sendFile(path.join(CLIENT_DIST, 'index.html'));
@@ -3897,6 +3862,10 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // googleChatEvents is not configured.
     startChatSubscriptionMaintenance({ config, broadcast });
 
-    resumeOrphanedSessions(sessionsToResume);
+    scheduleOrphanResumes(sessionsToResume, {
+      handleChat: handleChat!,
+      broadcast,
+      saveErrorMessage: saveErrorMessage!,
+    });
   });
 }

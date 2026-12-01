@@ -6,7 +6,8 @@ import {
   buildRestartResumePrompt,
   type KilledBackgroundShell,
 } from './restart-resume-notice.js';
-import type { ActiveTaskRow, SessionRow, Stmts } from './types.js';
+import { clearBootResumePending, markBootResumePending } from './boot-resume-pending.js';
+import type { ActiveTaskRow, ChatMessage, SessionRow, Stmts } from './types.js';
 
 export interface ResumeEntry {
   sessionId: string;
@@ -139,6 +140,9 @@ export function reconcileOrphanedTasks(deps: OrphanedTaskDeps): ResumeEntry[] {
       );
     }
 
+    // Marked before the active_tasks rows are deleted below, so the session
+    // never looks idle to autonomous dispatch between now and the resume.
+    markBootResumePending(t.session_id);
     toResume.push({
       sessionId: t.session_id,
       agentId: t.agent_id,
@@ -156,4 +160,61 @@ export function reconcileOrphanedTasks(deps: OrphanedTaskDeps): ResumeEntry[] {
   } catch {}
 
   return toResume;
+}
+
+export const ORPHAN_RESUME_DELAY_MS = 5000;
+
+export interface OrphanResumeDeps {
+  handleChat: (ws: unknown, msg: ChatMessage) => Promise<void>;
+  broadcast: (data: Record<string, unknown>) => void;
+  saveErrorMessage: OrphanedTaskDeps['saveErrorMessage'];
+  delayMs?: number;
+}
+
+/**
+ * Re-run each interrupted turn after a short delay. A session stays marked as
+ * pending resume until its `handleChat` call settles: by then it either has a
+ * turn in flight (busy through `activeProcesses`) or never got one, and its
+ * card is free for dispatch again.
+ */
+export function scheduleOrphanResumes(toResume: ResumeEntry[], deps: OrphanResumeDeps): void {
+  if (!toResume || toResume.length === 0) return;
+  const delayMs = deps.delayMs ?? ORPHAN_RESUME_DELAY_MS;
+  console.log(`[Resume] Will resume ${toResume.length} session(s) in ${delayMs / 1000}s`);
+
+  setTimeout(async () => {
+    deps.broadcast({
+      type: 'sessions_resuming',
+      count: toResume.length,
+      sessionIds: toResume.map((r) => r.sessionId),
+    });
+
+    for (const { sessionId, agentId, content } of toResume) {
+      console.log(`[Resume] Resuming session ${sessionId}`);
+      try {
+        // `_autoResume` marks this as an automatic crash-resume so handleChat
+        // does NOT clear the resume_attempts cap at turn start (the increment
+        // recorded in reconcileOrphanedTasks must stand). A human-initiated
+        // turn, by contrast, leaves this unset and resets the cap.
+        await deps.handleChat(null, {
+          type: 'chat',
+          agentId,
+          sessionId,
+          content,
+          _autoResume: true,
+        });
+      } catch (err) {
+        console.error(`[Resume] Failed to resume session ${sessionId}:`, (err as Error).message);
+        deps.saveErrorMessage(
+          sessionId,
+          uuidv4(),
+          'claude-code',
+          '',
+          `Failed to resume session after server restart: ${(err as Error).message}`,
+        );
+      } finally {
+        clearBootResumePending(sessionId);
+      }
+    }
+  }, delayMs);
 }
