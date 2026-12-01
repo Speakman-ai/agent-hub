@@ -4,6 +4,7 @@ import {
   hidesSessionShipControls,
   isSessionConsultModeEnabled,
   isSessionWorktreeEnabled,
+  sessionWorksInPlace,
   isSessionWorkspaceReady,
   shouldShowSessionChangesButton,
   shouldEnsureSessionWorkspaceOnOpen,
@@ -717,6 +718,30 @@ describe('showSessionDiscardAction in Epic mode', () => {
         consultActive: false,
         session: { id: 's1', name: 'Plan epic', session_mode: 'scoping' },
       }),
+    ).toBe(false);
+  });
+});
+
+describe('sessionWorksInPlace', () => {
+  const project = { id: 'notes' };
+  it('is true for a no-worktree dev session on the local app', () => {
+    expect(sessionWorksInPlace({ id: 's', use_worktree: 0 }, project, true)).toBe(true);
+    expect(sessionWorksInPlace({ id: 's', use_worktree: 1 }, project, true)).toBe(false);
+    expect(sessionWorksInPlace(null, project, true)).toBe(false);
+  });
+
+  it('does not depend on the project toggle once the session exists', () => {
+    const toggledOff = { ...project, workInPlace: false };
+    expect(sessionWorksInPlace({ id: 's', use_worktree: 0 }, toggledOff, true)).toBe(true);
+  });
+
+  it('never matches on a hosted Hub, a workflow project, or a sidebar', () => {
+    expect(sessionWorksInPlace({ id: 's', use_worktree: 0 }, project, false)).toBe(false);
+    expect(sessionWorksInPlace({ id: 's', use_worktree: 0 }, { mode: 'workflow' }, true)).toBe(
+      false,
+    );
+    expect(
+      sessionWorksInPlace({ id: 's', use_worktree: 0, sidebar_parent_id: 'p' }, project, true),
     ).toBe(false);
   });
 });

@@ -3767,6 +3767,12 @@ export interface Project {
   /** Defaults to dev when omitted (see `getProjectMode` in `project-mode.ts`). */
   mode?: ProjectMode;
   /**
+   * Local desktop only: sessions edit `cwd` directly instead of a per-session
+   * worktree, and Finalize is off. Ignored unless the server runs in local
+   * mode (see `projectWorksInPlace` in `project-mode.ts`).
+   */
+  workInPlace?: boolean;
+  /**
    * Project visibility. `'shared'` (default when omitted) makes the project
    * visible to every member of its org. `'private'` restricts visibility to
    * `ownerUserId`; org Owners can still see + delete it from the admin list

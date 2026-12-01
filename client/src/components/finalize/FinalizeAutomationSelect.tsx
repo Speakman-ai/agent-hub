@@ -8,6 +8,8 @@ import {
   sessionControlOptionsForProject,
   sessionControlValueForProject,
 } from '../../utils/finalizeAutomation';
+import { sessionWorksInPlace } from '../../utils/sessionDerivedState';
+import { isLocalBundledDeployment } from '../../utils/auth';
 import { sessionControlIcon } from '../../utils/sessionControlIcons';
 import {
   sessionActionControlClass,
@@ -134,7 +136,9 @@ export default function FinalizeAutomationSelect({
   // The currently-active label is resolved against the FULL list so a session
   // already in skill-builder mode still renders correctly even on an ineligible
   // agent; the dropdown itself only OFFERS the options the agent/project allow.
-  const optionList = sessionControlOptionsForProject(project, agent);
+  const optionList = sessionControlOptionsForProject(project, agent, {
+    worksInPlace: sessionWorksInPlace(session, project, isLocalBundledDeployment()),
+  });
   const selected =
     SESSION_CONTROL_OPTIONS.find((o: any) => o.value === selectedValue) ??
     optionList[0] ??

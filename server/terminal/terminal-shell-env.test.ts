@@ -184,6 +184,17 @@ describe('buildTerminalShellEnv', () => {
       expect(b.AWS_CONFIG_FILE).toBe(a.AWS_CONFIG_FILE);
     });
 
+    it('keeps the real HOME for an owned terminal on the local desktop app', () => {
+      vi.stubEnv('AGENT_HUB_MODE', 'local');
+      const overlay = buildTerminalShellEnv(projectWith({}), {
+        envKind: 'host',
+        ownerUserId: 'u1',
+        serverHome,
+      });
+      vi.unstubAllEnvs();
+      expect(Object.prototype.hasOwnProperty.call(overlay, 'HOME')).toBe(false);
+    });
+
     it('keeps the server HOME for an ownerless operator terminal', () => {
       const overlay = buildTerminalShellEnv(projectWith({ dev: SSO_PROFILE }), {
         envKind: 'host',

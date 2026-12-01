@@ -273,6 +273,10 @@ export const ProjectOnboardRequestSchema = z
         sessionStartupCommandsAll: z.unknown().optional(),
         checkHealCommands: z.unknown().optional(),
         checkHealMaxRounds: z.unknown().optional(),
+        workInPlace: z.boolean().optional().openapi({
+          description:
+            'Local desktop server only: sessions edit `cwd` directly with no per-session worktree. Defaults to `true` on a local server and is ignored on a hosted Hub.',
+        }),
       })
       .passthrough(),
     agents: z
@@ -843,6 +847,10 @@ export const ProjectUpdateRequestSchema = z
     }),
     baseDrift: BaseDriftSettingsSchema.nullable().optional().openapi({
       description: 'Merged over the stored value; `null` clears it.',
+    }),
+    workInPlace: z.boolean().nullable().optional().openapi({
+      description:
+        'Local desktop server only: new sessions edit the project folder directly instead of a per-session worktree. A hosted Hub returns `400`. `null` clears it.',
     }),
     noGuardrails: z.object({ enabled: z.boolean().optional() }).nullable().optional().openapi({
       description:

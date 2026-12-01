@@ -222,7 +222,11 @@ import {
 import { api } from './utils/api';
 import { openSummariesChannel } from './utils/summariesChannel';
 import { shouldSuppressToast } from './utils/toastPolicy';
-import { canCompleteInstanceOnboarding, getAuthRecord } from './utils/auth';
+import {
+  canCompleteInstanceOnboarding,
+  getAuthRecord,
+  isLocalBundledDeployment,
+} from './utils/auth';
 import { createRefreshScheduler, kanbanEventTargetsProject } from '@shared/utils/kanbanRefresh';
 import { readCollapsedColumnIds, writeCollapsedColumnIds } from './utils/kanbanColumnCollapse';
 import { isWorkflowProject } from './utils/projectMode';
@@ -342,6 +346,7 @@ import {
 import {
   isSessionConsultModeEnabled,
   hidesSessionShipControls,
+  sessionWorksInPlace,
   isSessionWorkspaceReady,
   isSessionWorktreeEnabled,
   shouldShowSessionChangesButton,
@@ -6359,7 +6364,11 @@ export default function App({ initialView }: any = {}) {
   );
 
   const sessionConsultActive = isSessionConsultModeEnabled(activeSession);
-  const sessionShipControlsHidden = hidesSessionShipControls(activeSession);
+  // An in-place local folder session has no branch to pick and nothing for
+  // Finalize to ship: the user's own git owns the folder.
+  const sessionShipControlsHidden =
+    hidesSessionShipControls(activeSession) ||
+    sessionWorksInPlace(activeSession, activeChatProject, isLocalBundledDeployment());
 
   const liveStream = resolveLiveStreamIdentity({
     streamingAgent,
@@ -9283,7 +9292,12 @@ export default function App({ initialView }: any = {}) {
                                 isWorkflowProject: chatProjectIsWorkflow,
                                 consultActive: sessionConsultActive,
                                 session: activeSession,
-                              }) ? (
+                              }) &&
+                              !sessionWorksInPlace(
+                                activeSession,
+                                activeChatProject,
+                                isLocalBundledDeployment(),
+                              ) ? (
                                 <SessionDiscardMenuItem
                                   sessionId={activeSessionId}
                                   onDiscarded={({ sessionId, discardedAt }: DiscardResult) => {

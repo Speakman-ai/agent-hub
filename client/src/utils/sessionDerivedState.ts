@@ -36,6 +36,19 @@ export function isSessionWorktreeEnabled(session: any) {
 }
 
 /**
+ * A local desktop session that edits the project folder directly. Mirrors the
+ * server's `sessionWorksInPlace`: keyed on the session's own `use_worktree = 0`
+ * (fixed at creation), so turning the project setting off later does not
+ * bring Finalize back to a session that still has no worktree. `localMode`
+ * comes from the connected server, so a remote Hub never matches.
+ */
+export function sessionWorksInPlace(session: any, project: any, localMode: boolean) {
+  if (!localMode || !session || !project || project.mode === 'workflow') return false;
+  if (session.sidebar_parent_id || session.worktree_path) return false;
+  return !isSessionWorktreeEnabled(session);
+}
+
+/**
  * Whether the "Changes" (code diff) toolbar button should render.
  *
  * Consult mode only suppresses code-*ship* actions (Finalize / Push) — not
