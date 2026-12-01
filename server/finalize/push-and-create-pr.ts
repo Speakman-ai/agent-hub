@@ -98,8 +98,8 @@ const PUSH_TIMEOUT_MS = 5 * 60 * 1000;
  * Returns `null` for a brand-new branch (empty `ls-remote`) or any `ls-remote`
  * failure (network/auth) — callers then use an empty-expect lease
  * (`--force-with-lease=<branch>:`) so the push requires the remote ref to be
- * absent. A bare `--force-with-lease` is wrong here: Finalize staging checkouts
- * often carry a phantom `refs/remotes/origin/<branch>` (seeded from `main`)
+ * absent. A bare `--force-with-lease` is wrong here: a session checkout can
+ * carry a phantom `refs/remotes/origin/<branch>` (seeded from `main`)
  * even when origin has never had that branch, and the bare form compares
  * against that stale local cache → `! [rejected] … (stale info)`.
  */
@@ -140,7 +140,7 @@ export function buildForceWithLeasePushArgs(
 ): string[] {
   // Empty expect (`branch:`) = "remote must not have this ref". Required when
   // `ls-remote` returned nothing: a bare lease would consult a possibly-phantom
-  // remote-tracking ref left by the staging materialize and reject with
+  // remote-tracking ref (seeded from `main`) and reject with
   // `(stale info)` even though origin has never seen the branch.
   const lease = expectedRemoteSha
     ? `--force-with-lease=${branch}:${expectedRemoteSha}`

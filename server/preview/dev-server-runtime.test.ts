@@ -410,53 +410,6 @@ describe('DevServerRuntime helpers', () => {
     expect(result.env.NODE_ENV).toBe('development');
   });
 
-  describe('upstream host for the dev server allowlist', () => {
-    const config = {
-      startCommand: 'npm run dev',
-      env: {} as Record<string, string>,
-      secretKeys: [],
-      portMap: [],
-    };
-
-    it('names the host the proxy will send, so a host-gated dev server allows it', () => {
-      // A container address is assigned at create time, so it cannot be in any
-      // committed config. Vite rejects an unknown Host with a 403 — after the
-      // readiness probe passed, because the probe sends `Host: localhost`. The
-      // preview then reports ready and shows an error page.
-      const result = buildDevServerSpawnEnv({
-        config,
-        projectSecrets: {},
-        envPort: 4200,
-        upstreamHost: '172.17.0.9',
-      });
-      expect(result.env.AGENT_HUB_PREVIEW_HEALTH_HOST).toBe('172.17.0.9');
-    });
-
-    it('leaves a host pinned in devServer.env alone', () => {
-      const result = buildDevServerSpawnEnv({
-        config: { ...config, env: { AGENT_HUB_PREVIEW_HEALTH_HOST: 'gateway.internal' } },
-        projectSecrets: {},
-        envPort: 4200,
-        upstreamHost: '172.17.0.9',
-      });
-      expect(result.env.AGENT_HUB_PREVIEW_HEALTH_HOST).toBe('gateway.internal');
-    });
-
-    it('says nothing when there is no host to name', () => {
-      // Loopback mappings resolve through the Hub-wide default, which knows
-      // about gateway translation; naming a side here would override it.
-      for (const upstreamHost of [null, undefined, '  ']) {
-        const result = buildDevServerSpawnEnv({
-          config,
-          projectSecrets: {},
-          envPort: 4200,
-          upstreamHost,
-        });
-        expect(result.env).not.toHaveProperty('AGENT_HUB_PREVIEW_HEALTH_HOST');
-      }
-    });
-  });
-
   it('normalizes a primary port and disambiguates duplicate labels', () => {
     const entries = resolveDevServerPortEntries({
       startCommand: 'npm run dev',
@@ -683,17 +636,6 @@ describe('DevServerRuntime lifecycle', () => {
       expect(shared.disposeCalls).toEqual([]);
       // Only the dev server's own process is signalled.
       expect(shared.proc?.killCalls).toEqual(['SIGTERM']);
-    });
-
-    it('reports a non-loopback env address as the proxy upstream host', async () => {
-      const shared = new FakeSessionEnv('session-shared', (p) => p);
-      shared.dialHost = '172.17.0.9';
-      const h = makeHarness({ resolveSharedEnv: async () => shared });
-
-      await h.runtime.start('session-shared', makeProject(), '/worktree');
-      await flushMicrotasks();
-
-      expect(h.runtime.getSessionUpstreamHost('session-shared')).toBe('172.17.0.9');
     });
 
     it('follows the env mapping when the session env did not honor the reservation', async () => {

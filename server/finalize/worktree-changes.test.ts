@@ -6,7 +6,7 @@ vi.mock('../auto-git.js', () => ({
 }));
 
 import { checkWorktreeChanges } from '../auto-git.js';
-import { fakeEnvOwnedIo, fakeHostSharedIo } from '../test/fake-worktree-io.js';
+import { fakeHostSharedIo } from '../test/fake-worktree-io.js';
 
 /** `checkWorktreeChanges` is mocked here, so the seam is an opaque handle. */
 const io = fakeHostSharedIo();
@@ -18,12 +18,7 @@ describe('getSessionCommittableChanges', () => {
     if (!out.ok) expect(out.error).toBe('no_worktree');
   });
 
-  // The gate used to refuse an env-owned worktree outright, because the phases
-  // it opens the door to drove git against a host path that held only the boot
-  // seed. Those phases now run against a materialized copy of the session's
-  // real history, so the gate judges the session on the same footing as any
-  // other backend — the io it is handed is the only thing that differs.
-  it('judges an env-owned worktree from the session, not its host path', async () => {
+  it('hands the session io it was given to the net-diff probe', async () => {
     vi.mocked(checkWorktreeChanges).mockResolvedValue({
       hasUncommitted: false,
       hasUnpushed: true,
@@ -31,7 +26,7 @@ describe('getSessionCommittableChanges', () => {
       headSha: 'abc123',
       porcelain: '',
     });
-    const io = fakeEnvOwnedIo();
+    const io = fakeHostSharedIo();
     const probe = vi.fn(async () => true);
     const out = await getSessionCommittableChanges(io, { probe });
     expect(out.ok).toBe(true);

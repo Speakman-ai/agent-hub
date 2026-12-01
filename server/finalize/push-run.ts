@@ -80,10 +80,9 @@ async function pathExists(p: string): Promise<boolean> {
 /**
  * Directory holding the commits this run will push.
  *
- * Prefer the staging checkout recorded on the run (env-owned sources).
- * After a failed auto-push the source reaper may delete that directory while
- * the run row still points at it — rematerialise from the session rather than
- * failing `git rev-parse` with `spawn git ENOENT` (missing cwd).
+ * Prefer the path recorded on the run. When that directory is gone, fall back
+ * to the session's worktree rather than failing `git rev-parse` with
+ * `spawn git ENOENT` (missing cwd).
  */
 async function ensurePushSourcePath(args: {
   deps: Pick<RouteDeps, 'stmts'>;
@@ -228,118 +227,35 @@ async function resolvePushBranch(
   return current ?? storedBranch;
 }
 
-/**
- * The directory holding the commits this run validated.
- *
- * Normally the session's own worktree. When the session runs in its own env
- * the orchestrator materialized a staging checkout and recorded it on the run
- * row — pushing from the session's recorded path would ship the tree the env
- * booted from, which is not what any of the gates looked at.
- */
+/** The directory holding the commits this run validated. */
 function runSourcePath(run: FinalizeRunRow, session: SessionRow): string | null {
   return run.worktree_path ?? session.worktree_path ?? null;
 }
 
-type SessionMoveCheck =
-  | { status: 'shared' }
-  | { status: 'ok'; moved: boolean }
-  | { status: 'unverified'; reason: string };
+type SessionMoveCheck = { status: 'shared' } | { status: 'unverified'; reason: string };
 
 /**
- * Did the session commit more work after this run materialized its source?
+ * Can the push gate's head comparison speak for the session?
  *
- * The plain head comparison the push gate makes cannot answer this for a
- * staged run: the staging copy is frozen at the validated commit, so it always
- * matches. Ask the session directly instead, against the head recorded when
- * the copy was taken.
- *
- * Fail closed: an unreadable materialization marker, guest HEAD failure, or
- * thrown source lookup is not proof the session stood still — treating it as
- * "ok to push" can ship a stale staging checkout.
+ * Only when the run's checkout is the session's own worktree. A run whose
+ * recorded checkout is some other directory fails closed: its HEAD says
+ * nothing about whether the session committed more work since.
  */
-async function sessionMovedSinceMaterialize(
-  run: FinalizeRunRow,
-  session: SessionRow,
-  sourcePath: string,
-): Promise<SessionMoveCheck> {
+function sessionMoveCheck(session: SessionRow, sourcePath: string): SessionMoveCheck {
   if (!session.worktree_path || sourcePath === session.worktree_path) {
     return { status: 'shared' };
   }
-  try {
-    const source = await acquireFinalizeSource({
-      runId: run.id,
-      sessionId: session.id,
-      worktreePath: session.worktree_path,
-      branch: session.worktree_branch ?? 'HEAD',
-    });
-    const materializedFrom = await source.sessionHeadAtMaterialize();
-    if (!materializedFrom) {
-      return {
-        status: 'unverified',
-        reason: 'staging checkout has no recorded session HEAD from materialize',
-      };
-    }
-    const io = await sessionWorktreeIoFor(session.id, session.worktree_path);
-    const head = await io.git(['rev-parse', 'HEAD']);
-    if (head.exitCode !== 0) {
-      return {
-        status: 'unverified',
-        reason:
-          `could not read current session HEAD: ` +
-          (head.stderr.trim() || head.stdout.trim() || `exit ${head.exitCode}`),
-      };
-    }
-    return { status: 'ok', moved: head.stdout.trim() !== materializedFrom };
-  } catch (err) {
-    return {
-      status: 'unverified',
-      reason: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
-/**
- * Move the session's own worktree onto what was just pushed.
- *
- * Only does anything for a staged run: a rebase during Finalize rewrote the
- * commits, and a session left pointing at the pre-rebase history would show
- * its own branch as diverged from the PR that was just opened from it.
- * Best-effort by design — the push already succeeded, so a sync failure is
- * worth a log line and nothing more.
- */
-async function syncSessionAfterPush(
-  run: FinalizeRunRow,
-  session: SessionRow,
-  branch: string,
-): Promise<void> {
-  if (!run.worktree_path || run.worktree_path === session.worktree_path) return;
-  if (!session.worktree_path) return;
-  try {
-    const source = await acquireFinalizeSource({
-      runId: run.id,
-      sessionId: session.id,
-      worktreePath: session.worktree_path,
-      branch,
-    });
-    const result = await source.syncBack(branch);
-    if (!result.synced) {
-      console.warn(
-        `[finalize-push] session=${session.id} still points at its pre-push commits: ${result.reason}`,
-      );
-    }
-  } catch (err) {
-    console.warn(
-      `[finalize-push] could not move session=${session.id} onto ${branch}: ` +
-        (err instanceof Error ? err.message : String(err)),
-    );
-  }
+  return {
+    status: 'unverified',
+    reason: 'the run checkout is not the session worktree',
+  };
 }
 
 /**
  * Follow a pre-push hook's branch rename onto the session.
  *
- * For a staged run the hook renamed the branch in the staging checkout, so
- * the session's own worktree is renamed to match first. Either way the
+ * When the run's checkout is not the session's own worktree, the session's
+ * worktree is renamed to match first. Either way the
  * session worktree's actual branch is read back and only that is stored, so
  * the stored branch can never name a branch the worktree is not on. Throws
  * (leaving the stored branch untouched) when the worktree cannot be brought
@@ -465,7 +381,6 @@ async function executePush(args: {
   });
 
   let pushResult: { prUrl: string; branch?: string };
-  let effectiveBranch = pushBranch;
   try {
     const baseBranch = await resolveFinalizeBaseBranchForCard({
       card,
@@ -501,10 +416,8 @@ async function executePush(args: {
       authorUserId,
       onBranchRenamed: async (to) => {
         await recordRenamedPushBranch({ stmts, session, sourcePath, from: pushBranch, to });
-        effectiveBranch = to;
       },
     });
-    if (pushResult.branch) effectiveBranch = pushResult.branch;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(
@@ -632,8 +545,6 @@ async function executePush(args: {
     prUrl: pushResult.prUrl,
     bypassedGates,
   });
-
-  await syncSessionAfterPush(run, session, effectiveBranch);
 
   return { ok: true, prUrl: pushResult.prUrl };
 }
@@ -784,20 +695,9 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
   }
 
   if (!force) {
-    const moveCheck = await sessionMovedSinceMaterialize(run, session, sourcePath);
+    const moveCheck = sessionMoveCheck(session, sourcePath);
     switch (moveCheck.status) {
       case 'shared':
-        break;
-      case 'ok':
-        if (moveCheck.moved) {
-          return {
-            ok: false,
-            httpStatus: 409,
-            error: 'head_sha_moved',
-            message:
-              'HEAD changed since checks passed. Click Finalize Code Changes again to re-run review and tests.',
-          };
-        }
         break;
       case 'unverified':
         return {
@@ -1105,9 +1005,6 @@ export async function runSessionPushToGithub(
   }
 
   const runId = `session-push-${uuidv4()}`;
-  // This path pushes the session's own commits with no rebase, so the staging
-  // copy (when there is one) is a read-only hand-off to git and is dropped
-  // again below — nothing to carry back into the session afterwards.
   let source: FinalizeSource;
   try {
     source = await acquireFinalizeSource({
@@ -1132,7 +1029,6 @@ export async function runSessionPushToGithub(
     currentHead = await resolveHead(sourcePath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    await source.release();
     return {
       ok: false,
       httpStatus: 400,
@@ -1219,7 +1115,5 @@ export async function runSessionPushToGithub(
       error: 'github_push_5xx',
       message: `Push failed: ${msg}`,
     };
-  } finally {
-    await source.release();
   }
 }

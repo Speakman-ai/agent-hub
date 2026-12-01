@@ -1,9 +1,7 @@
 /**
  * Worktree access for the Hub process itself: a thin wrapper over `fs` and
  * `execFile` against the session worktree. Callers work in worktree-relative
- * paths. `env-owned` remains in the type for callers (and test fakes) that
- * stage a host checkout from a non-host tree; host sessions are always
- * `host-shared`.
+ * paths.
  */
 import { exec, execFile } from 'child_process';
 import { readFile, writeFile, readdir, stat, mkdir, copyFile } from 'fs/promises';
@@ -86,13 +84,13 @@ export class WorktreeGitError extends Error {
  * implementations reject traversal rather than clamping it.
  */
 export interface SessionWorktreeIo {
-  readonly sharing: 'host-shared' | 'env-owned';
+  /** Session worktrees always live on the Hub's filesystem. */
+  readonly sharing: 'host-shared';
   /**
-   * A host path holding current worktree contents, or `null` under
-   * `env-owned`. Escape hatch for the few callers that genuinely need a real
-   * path (handing a directory to a host subprocess); they must handle `null`.
+   * The host path holding the worktree. Escape hatch for the few callers that
+   * genuinely need a real path (handing a directory to a host subprocess).
    */
-  readonly hostPath: string | null;
+  readonly hostPath: string;
 
   git(args: string[], opts?: WorktreeGitOpts): Promise<WorktreeGitResult>;
   /**
@@ -131,8 +129,7 @@ export interface SessionWorktreeIo {
  * Reject anything that would land outside the worktree root.
  *
  * Absolute inputs are rejected outright rather than silently reinterpreted:
- * a caller passing one has confused host paths with worktree-relative ones,
- * and under `env-owned` those namespaces are not the same tree at all.
+ * a caller passing one has confused host paths with worktree-relative ones.
  */
 export function resolveWorktreeRelative(root: string, relPath: string): string {
   if (path.isAbsolute(relPath)) {

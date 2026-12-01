@@ -35,9 +35,7 @@ export class UnsafePathError extends Error {
  * per-file diff endpoint from becoming an arbitrary server file-read
  * primitive via `git diff --no-index /etc/passwd`.
  *
- * Deliberately takes no root: containment is a property of the path itself,
- * and the root is not knowable under an `env-owned` env, where the worktree
- * lives inside the guest and has no host path at all.
+ * Deliberately takes no root: containment is a property of the path itself.
  */
 export function resolveWorktreeRelativePath(file: string): string | null {
   if (!file || typeof file !== 'string') return null;
@@ -135,8 +133,7 @@ export interface GitExecResult {
 
 /**
  * Run git in the session worktree. Takes no `cwd`: every command here runs at
- * the worktree root, and under an `env-owned` env there is no host directory
- * to name anyway.
+ * the worktree root.
  */
 export type GitExec = (args: string[]) => Promise<GitExecResult>;
 

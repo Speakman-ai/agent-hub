@@ -125,7 +125,7 @@ function fakeRepo(opts: { origin?: string | null; faults?: Fault[] } = {}): {
   }
   const eq = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-  const io = new FakeWorktreeIo('env-owned', null, {
+  const io = new FakeWorktreeIo({
     git: (args) => {
       for (const f of opts.faults ?? []) {
         if (f.match.every((m, i) => args[i] === m)) {

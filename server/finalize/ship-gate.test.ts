@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateFinalizeShipGate, findLatestFinalizeRunForHead } from './ship-gate.js';
 import { computeIdempotencyKey } from './finalize-keys.js';
 import { setSessionWorktreeIoResolver } from '../session-worktree-io.js';
-import { fakeEnvOwnedIo } from '../test/fake-worktree-io.js';
+import { fakeHostSharedIo } from '../test/fake-worktree-io.js';
 import type { FinalizeRunRow, SessionRow } from '../types.js';
 
 const tempDirs: string[] = [];
@@ -55,18 +55,14 @@ describe('evaluateFinalizeShipGate', () => {
     expect(gate.message).toContain('worktree');
   });
 
-  it('gates on the host seed when the guest cannot answer', async () => {
-    // Observed on the dev sandbox: the guest lookup came back empty for a
-    // ci.yaml that was demonstrably on the guest disk, and because the lookup
-    // failure was read as "no CI configured" the gate answered `allowed` for a
-    // Finalize-gated project. An unreachable or wrong answer from the guest is
-    // not evidence of absence, and the seed the session was cloned from still
-    // proves the project is gated.
+  it('gates on the recorded worktree path when the io lookup misses', async () => {
+    // An empty answer from the worktree io is not evidence of absence: the
+    // recorded worktree path still proves the project is gated.
     const seeded = mkdtempSync(path.join(os.tmpdir(), 'ship-gate-'));
     mkdirSync(path.join(seeded, '.agent-hub'), { recursive: true });
     writeFileSync(path.join(seeded, '.agent-hub/ci.yaml'), 'jobs: {}\n');
     tempDirs.push(seeded);
-    setSessionWorktreeIoResolver(async () => fakeEnvOwnedIo({ files: {} }));
+    setSessionWorktreeIoResolver(async () => fakeHostSharedIo({ files: {} }));
 
     const gate = await evaluateFinalizeShipGate(
       {
@@ -87,9 +83,9 @@ describe('evaluateFinalizeShipGate', () => {
   });
 
   it('assumes Finalize is configured when the worktree lookup throws', async () => {
-    // A microVM that will not boot must not read as "this project has no CI".
+    // An env that will not start must not read as "this project has no CI".
     setSessionWorktreeIoResolver(async () => {
-      throw new Error('guest agent did not answer');
+      throw new Error('env did not answer');
     });
 
     const gate = await evaluateFinalizeShipGate(
@@ -106,13 +102,11 @@ describe('evaluateFinalizeShipGate', () => {
     expect(gate.code).toBe('must_use_finalize');
   });
 
-  it('finds ci.yaml in a guest worktree and still gates', async () => {
-    // The default lookup used to stat the host path. A microVM session keeps
-    // the repo in the guest, so that stat missed and the gate reported the
-    // project as unconfigured — letting the agent push straight past Finalize
-    // on exactly the projects that require it. No `ciConfigExists` override
-    // here on purpose: the default path is what regressed.
-    const io = fakeEnvOwnedIo({ files: { '.agent-hub/ci.yaml': 'jobs: {}\n' } });
+  it('finds ci.yaml through the worktree io and still gates', async () => {
+    // A missed lookup would report the project as unconfigured and let the
+    // agent push straight past Finalize. No `ciConfigExists` override here on
+    // purpose: the default path is what is under test.
+    const io = fakeHostSharedIo({ files: { '.agent-hub/ci.yaml': 'jobs: {}\n' } });
     setSessionWorktreeIoResolver(async () => io);
 
     const gate = await evaluateFinalizeShipGate(
@@ -130,7 +124,7 @@ describe('evaluateFinalizeShipGate', () => {
   });
 
   it('keeps the gate closed when the worktree genuinely has no ci.yaml', async () => {
-    setSessionWorktreeIoResolver(async () => fakeEnvOwnedIo({ files: {} }));
+    setSessionWorktreeIoResolver(async () => fakeHostSharedIo({ files: {} }));
 
     const gate = await evaluateFinalizeShipGate(
       {

@@ -74,7 +74,7 @@ describe('recordRenamedPushBranch', () => {
     expect(s.setSessionWorktreeCheckoutBranch.run).not.toHaveBeenCalled();
   });
 
-  it('renames the session worktree and checkout branch for a staged run', async () => {
+  it('renames the session worktree and checkout branch when the run checkout is elsewhere', async () => {
     const wt = repoOn('feature/x');
     const s = stmts();
     await recordRenamedPushBranch({

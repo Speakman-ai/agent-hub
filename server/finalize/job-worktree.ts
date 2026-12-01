@@ -25,7 +25,7 @@ export function sanitizeJobWorktreeSlug(jobId: string, matrixKey: string): strin
   return (slug || 'job').slice(0, 80);
 }
 
-/** Sibling of the run's staging checkout, still under `.finalize-source`. */
+/** Per-job checkout for one run, under `.finalize-source`. */
 export function jobWorktreePath(
   root: string,
   runId: string,
@@ -42,7 +42,7 @@ export function jobWorktreePath(
  * `--local` skips the git-aware transport for a same-host path; `--no-hardlinks`
  * is required because the job container's entrypoint `chown -R`s the bind
  * mount to `runner`. Hardlinked `.git/objects` would also rewrite ownership
- * of the session/staging repo those inodes still name. Falls back to a
+ * of the session repo those inodes still name. Falls back to a
  * recursive copy when `src` is not a git checkout.
  */
 export async function materializeJobWorktree(src: string, dest: string): Promise<void> {

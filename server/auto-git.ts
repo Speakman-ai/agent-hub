@@ -23,9 +23,8 @@ import { mergeOrEnableGithubAutoMerge } from './github-auto-merge.js';
 import { resolveSpawnPath } from './shell-path.js';
 import { effectiveSessionPrBaseBranch } from './kanban-pr-base.js';
 import { resolveDefaultBranch, resolveDefaultBranchIn } from './git-default-branch.js';
-import { HostWorktreeIo, type SessionWorktreeIo } from './session-env/worktree-io.js';
+import type { SessionWorktreeIo } from './session-env/worktree-io.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
-import { acquireFinalizeSource } from './finalize/session-source.js';
 import {
   applyGithubSpawnCredentials,
   resolveOAuthAppCredentials,
@@ -502,10 +501,8 @@ export function isEligibleCheckFailureForAutoHeal(err: Error): boolean {
  * Where a project's configured check / heal commands run.
  *
  * Pre-commit commands are formatters and linters: they need the project's
- * toolchain and they rewrite the tree they are checking. Both of those live
- * wherever the session's code lives. Naming the target explicitly keeps the
- * decision at the call site instead of burying a `cwd` that only happens to be
- * right for host-shared sessions.
+ * toolchain and they rewrite the tree they are checking. Naming the target
+ * explicitly keeps that decision at the call site.
  */
 export interface CheckCommandTarget {
   /** Run one configured command, rejecting on non-zero exit. */
@@ -524,48 +521,6 @@ export function hostCheckCommandTarget(cwd: string): CheckCommandTarget {
       runShellCommandStreaming(cmd, cwd, PRECOMMIT_CMD_TIMEOUT_MS, onChunk, { logKind }),
     stageAll: async () => {
       await execAsync('git add -A', { cwd });
-    },
-  };
-}
-
-/**
- * Run the commands inside the session's own environment.
- *
- * Output arrives per-command rather than streamed: the worktree channel is
- * request/response, so there is no incremental stdout to forward. The command
- * still reaches the log, just all at once when it finishes.
- */
-export function truncateStreamOutput(output: string, maxBytes: number): string {
-  const buf = Buffer.from(output, 'utf8');
-  if (buf.length <= maxBytes) return output;
-  return buf.subarray(0, maxBytes).toString('utf8');
-}
-
-export function guestCheckCommandTarget(io: SessionWorktreeIo): CheckCommandTarget {
-  return {
-    runCommand: async (cmd, logKind, onChunk) => {
-      const result = await io.exec(cmd, { timeoutMs: PRECOMMIT_CMD_TIMEOUT_MS });
-      const output = truncateStreamOutput(
-        `${result.stdout}${result.stderr}`,
-        STREAM_OUTPUT_MAX_BYTES,
-      );
-      if (output) onChunk?.(output);
-      if (result.exitCode === 0) return;
-      const code = result.exitCode;
-      // `failed (null)` is load-bearing, not cosmetic: it is what
-      // `isEligibleCheckFailureForAutoHeal` matches to rule a signal kill out
-      // of auto-heal.
-      const msg = `${shellCommandErrorPrefix(logKind)} failed (${code}): ${cmd}`.substring(0, 5000);
-      // Only a non-zero check exit is auto-heal eligible: a heal command that
-      // fails must not license another round, and a signal kill (null code) is
-      // a timeout or a reap, not a fixable lint. Same split as the host runner.
-      if (logKind === 'pre_commit' && typeof code === 'number') {
-        throw new CheckCommandFailedError(msg, { exitCode: code, logKind });
-      }
-      throw new Error(msg);
-    },
-    stageAll: async () => {
-      await io.git(['add', '-A']);
     },
   };
 }
@@ -1437,9 +1392,8 @@ export interface WorktreeChanges {
 /**
  * Detect uncommitted / unpushed work in a session worktree.
  *
- * Takes a {@link SessionWorktreeIo} rather than a path because under an
- * `env-owned` io the host directory is not authoritative. Callers holding only a host path
- * (a project checkout, say) can wrap it in `new HostWorktreeIo(cwd)`.
+ * Callers holding only a host path (a project checkout, say) can wrap it in
+ * `new HostWorktreeIo(cwd)`.
  */
 export async function checkWorktreeChanges(io: SessionWorktreeIo): Promise<WorktreeChanges> {
   const status = await io.git(['status', '--porcelain'], { throwOnNonZero: true });
@@ -1659,73 +1613,6 @@ function sessionInstallCommand(project: Project): string | null {
   return typeof install === 'string' ? install : null;
 }
 
-/**
- * Commit the session's dirty tree where that tree actually is.
- *
- * Only reached for `env-owned` sessions. Everything downstream of the commit
- * — rebase, push, PR — works on committed history and `origin`, so it can run
- * against a host checkout; this step cannot, because the edits and the
- * project's toolchain exist only inside the guest.
- *
- * Dependency install is skipped rather than ported: the host version symlinks
- * `node_modules` from the project checkout into the session clone, which is a
- * host-filesystem trick with no meaning for an `env-owned` tree.
- */
-async function commitDirtyTreeInSessionEnv(args: {
-  io: SessionWorktreeIo;
-  project: Project;
-  message: string;
-  prLog: (text: string) => void;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
-  const { io, project, message, prLog } = args;
-
-  const identity = await io.git(['config', 'user.name']);
-  if (identity.exitCode !== 0) {
-    await io.git(['config', 'user.name', 'Agent Hub']);
-    await io.git(['config', 'user.email', 'agent@agent-hub.com']);
-  }
-
-  prLog('$ git add -A\n');
-  const staged = await io.git(['add', '-A']);
-  if (staged.exitCode !== 0) {
-    return { ok: false, error: staged.stderr.trim() || 'git add -A failed in the session env' };
-  }
-
-  try {
-    await runProjectPreCommitCommands(project, guestCheckCommandTarget(io), prLog);
-  } catch (preErr: unknown) {
-    return { ok: false, error: preErr instanceof Error ? preErr.message : String(preErr) };
-  }
-
-  // Pre-commit commands may have rewritten the tree; re-stage as the host path does.
-  prLog('$ git add -A\n');
-  const restaged = await io.git(['add', '-A']);
-  if (restaged.exitCode !== 0) {
-    return { ok: false, error: restaged.stderr.trim() || 'git add -A failed in the session env' };
-  }
-
-  prLog('$ git commit\n');
-  const committed = await io.git(['commit', '-m', message]);
-  if (committed.stdout) prLog(committed.stdout);
-  if (committed.exitCode !== 0) {
-    return {
-      ok: false,
-      error: committed.stderr.trim() || committed.stdout.trim() || 'git commit failed',
-    };
-  }
-  return { ok: true };
-}
-
-/**
- * Publish a session's work, from wherever that work lives.
- *
- * A `host-shared` session goes straight through — the directory it was handed
- * is the one holding the code. For an `env-owned` io the path on this
- * filesystem is not authoritative, so we commit through the io first, then stage the resulting
- * history on the host and let the rest of the pipeline run unchanged against a
- * real checkout with a real `origin`. Afterwards the session is moved onto
- * whatever was pushed, so the env and the remote agree.
- */
 async function commitPushAndCreatePR(
   sessionId: string,
   agentId: string,
@@ -1734,90 +1621,6 @@ async function commitPushAndCreatePR(
   effectiveCwd: string,
   card: KanbanCardRow | undefined,
   options?: { autoMergeOverride?: boolean },
-): Promise<CommitPushPrResult> {
-  const io = await sessionWorktreeIoFor(sessionId, effectiveCwd);
-  if (io.sharing === 'host-shared') {
-    return publishFromCheckout(sessionId, agentId, project, agent, effectiveCwd, card, options);
-  }
-
-  const d = getDeps();
-  const prLog = (text: string) => d.broadcast({ type: 'create_pr_log', sessionId, text });
-
-  const changes = await checkWorktreeChanges(io);
-  if (changes.hasUncommitted) {
-    const session = d.stmts.getSession?.get(sessionId) as { name?: string } | undefined;
-    const title = (card?.title ?? session?.name ?? '').trim() || 'Agent task completion';
-    const body = [
-      card?.description ? `\n${redactCardDescriptionForGit(card.description)}` : null,
-      `\nAgent: ${agent.name}`,
-      card?.priority ? `Priority: ${card.priority}` : null,
-      `\nCo-Authored-By: ${agent.name} <noreply@anthropic.com>`,
-    ]
-      .filter((line): line is string => line != null)
-      .join('\n');
-
-    const committed = await commitDirtyTreeInSessionEnv({
-      io,
-      project,
-      message: truncateForGitCommitMessage(`${title}\n${body}`),
-      prLog,
-    });
-    if (!committed.ok) {
-      console.error(`[auto-commit] Commit in session env failed: ${committed.error}`);
-      return {
-        ok: false,
-        error: committed.error,
-        code: 'commit_failed',
-        branch: changes.branch,
-      };
-    }
-  }
-
-  const source = await acquireFinalizeSource({
-    runId: `autogit-${sessionId}-${Date.now()}`,
-    sessionId,
-    worktreePath: effectiveCwd,
-    branch: changes.branch,
-    io,
-  });
-  try {
-    const result = await publishFromCheckout(
-      sessionId,
-      agentId,
-      project,
-      agent,
-      source.path,
-      card,
-      options,
-      // Judge the checkout we are publishing from. Resolving by session id
-      // would answer from the guest, which is the same history but not the
-      // thing whose push state we are about to act on.
-      new HostWorktreeIo(source.path),
-    );
-    if (result.ok) {
-      const synced = await source.syncBack(changes.branch);
-      if (!synced.synced) {
-        console.warn(
-          `[auto-commit] Session ${sessionId} left on its own commits after push: ${synced.reason}`,
-        );
-      }
-    }
-    return result;
-  } finally {
-    await source.release();
-  }
-}
-
-async function publishFromCheckout(
-  sessionId: string,
-  agentId: string,
-  project: Project,
-  agent: Agent,
-  effectiveCwd: string,
-  card: KanbanCardRow | undefined,
-  options?: { autoMergeOverride?: boolean },
-  /** Overrides how change state is read; set when publishing a staged checkout. */
-  changesIo?: SessionWorktreeIo,
 ): Promise<CommitPushPrResult> {
   const d = getDeps();
 
@@ -1912,9 +1715,7 @@ async function publishFromCheckout(
     );
   }
 
-  const changes = await checkWorktreeChanges(
-    changesIo ?? (await sessionWorktreeIoFor(sessionId, effectiveCwd)),
-  );
+  const changes = await checkWorktreeChanges(await sessionWorktreeIoFor(sessionId, effectiveCwd));
 
   if (!changes.hasUncommitted && !changes.hasUnpushed) {
     console.log(

@@ -15,7 +15,7 @@ import {
   type GitExecResult,
 } from './session-changes.js';
 import type { SessionWorktreeIo } from './session-env/worktree-io.js';
-import { fakeEnvOwnedIo } from './test/fake-worktree-io.js';
+import { fakeHostSharedIo } from './test/fake-worktree-io.js';
 
 const NUL = '\0';
 
@@ -93,27 +93,25 @@ describe('parseNumstatZ', () => {
   });
 });
 
-// The Changes pane for a microVM session is exactly the case that used to
-// render empty: git ran on the host, which holds only the tree the VM booted
-// from. These assert the summary is built from the seam, whose `hostPath` is
-// null, so nothing can quietly reach for a host directory again.
-describe('computeSessionChanges — env-owned worktree', () => {
+// The summary is built from the worktree seam, never from a path the caller
+// happens to hold, so every git command must reach the io.
+describe('computeSessionChanges — worktree seam', () => {
   it('runs every git command through the worktree seam, not a host path', async () => {
-    const guest = fakeEnvOwnedIo({
+    const io = fakeHostSharedIo({
       git: (args) => {
         if (args[0] === 'status') return { stdout: ' M src/a.ts\n' };
         if (args.includes('--name-status')) return { stdout: `M${NUL}src/a.ts${NUL}` };
         if (args.includes('--numstat')) return { stdout: `3\t1\tsrc/a.ts${NUL}` };
-        if (args[0] === 'rev-parse' && args[1] === 'HEAD') return { stdout: 'guesthead\n' };
-        if (args.includes('--abbrev-ref')) return { stdout: 'feature/in-vm\n' };
+        if (args[0] === 'rev-parse' && args[1] === 'HEAD') return { stdout: 'seamhead\n' };
+        if (args.includes('--abbrev-ref')) return { stdout: 'feature/seam\n' };
         return { stdout: '' };
       },
     });
 
-    const summary = await computeSessionChanges({ io: guest, baseBranch: 'main' });
+    const summary = await computeSessionChanges({ io, baseBranch: 'main' });
 
-    expect(summary.headSha).toBe('guesthead');
-    expect(summary.branch).toBe('feature/in-vm');
+    expect(summary.headSha).toBe('seamhead');
+    expect(summary.branch).toBe('feature/seam');
     expect(summary.files).toEqual([
       {
         path: 'src/a.ts',
@@ -125,12 +123,12 @@ describe('computeSessionChanges — env-owned worktree', () => {
         untracked: false,
       },
     ]);
-    expect(guest.gitCalls.length).toBeGreaterThan(0);
+    expect(io.gitCalls.length).toBeGreaterThan(0);
   });
 
   it('diffs a single file through the seam', async () => {
     const patch = 'diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n';
-    const guest = fakeEnvOwnedIo({
+    const io = fakeHostSharedIo({
       git: (args) => {
         if (args[0] === 'rev-parse') return { stdout: 'basesha\n' };
         if (args[0] === 'merge-base') return { stdout: 'mergebase\n' };
@@ -139,7 +137,7 @@ describe('computeSessionChanges — env-owned worktree', () => {
       },
     });
 
-    const res = await computeFileDiff({ io: guest, baseBranch: 'main', file: 'src/a.ts' });
+    const res = await computeFileDiff({ io, baseBranch: 'main', file: 'src/a.ts' });
 
     expect(res.unifiedDiff).toBe(patch);
     expect(res.status).toBe('modified');

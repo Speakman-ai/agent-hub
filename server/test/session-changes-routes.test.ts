@@ -3,7 +3,7 @@ import type supertest from 'supertest';
 import { getRequest, createSession } from './helpers.js';
 import { getDb } from '../db.js';
 import { routeDeps } from '../index.js';
-import { fakeEnvOwnedIo } from './fake-worktree-io.js';
+import { fakeHostSharedIo } from './fake-worktree-io.js';
 
 let request: supertest.Agent;
 
@@ -51,33 +51,32 @@ describe('GET /api/sessions/:id/changes/diff', () => {
 });
 
 /**
- * A microVM session's worktree exists only inside the guest, and the recorded
- * `worktree_path` is the tree the VM booted from. Before the seam these routes
- * ran git on that path and rendered an empty pane for a session full of work.
- * The path below deliberately does not exist on disk, so any regression back
- * to host git surfaces as an error or an empty file list rather than passing.
+ * The Changes routes read the worktree through `getSessionWorktreeIo`, never
+ * by running git on the recorded `worktree_path`. The path below deliberately
+ * does not exist on disk, so a route that bypasses the seam surfaces as an
+ * error or an empty file list rather than passing.
  */
-describe('Changes pane for an env-owned (microVM) worktree', () => {
+describe('Changes pane reads through the worktree seam', () => {
   const NUL = '\0';
 
-  async function sessionWithGuestWorktree() {
+  async function sessionWithSeamWorktree() {
     const session = await createSession();
     getDb()
       .prepare('UPDATE sessions SET worktree_path = ?, worktree_branch = ? WHERE id = ?')
-      .run('/nonexistent/host/seed', 'agent-hub/dev/session-x', session.id);
+      .run('/nonexistent/host/worktree', 'agent-hub/dev/session-x', session.id);
     return session;
   }
 
-  it('builds the summary from the guest worktree, not the host seed', async () => {
-    const session = await sessionWithGuestWorktree();
+  it('builds the summary from the worktree io, not the recorded path', async () => {
+    const session = await sessionWithSeamWorktree();
     vi.spyOn(routeDeps, 'getSessionWorktreeIo').mockResolvedValue(
-      fakeEnvOwnedIo({
+      fakeHostSharedIo({
         git: (args) => {
           if (args[0] === 'status') return { stdout: ' M src/a.ts\n' };
           if (args.includes('--name-status')) return { stdout: `M${NUL}src/a.ts${NUL}` };
           if (args.includes('--numstat')) return { stdout: `4\t2\tsrc/a.ts${NUL}` };
-          if (args[0] === 'rev-parse' && args[1] === 'HEAD') return { stdout: 'guesthead\n' };
-          if (args.includes('--abbrev-ref')) return { stdout: 'feature/in-vm\n' };
+          if (args[0] === 'rev-parse' && args[1] === 'HEAD') return { stdout: 'seamhead\n' };
+          if (args.includes('--abbrev-ref')) return { stdout: 'feature/seam\n' };
           return { stdout: '' };
         },
       }),
@@ -85,19 +84,19 @@ describe('Changes pane for an env-owned (microVM) worktree', () => {
 
     const res = await request.get(`/api/sessions/${session.id}/changes`).expect(200);
 
-    expect(res.body.headSha).toBe('guesthead');
-    expect(res.body.branch).toBe('feature/in-vm');
+    expect(res.body.headSha).toBe('seamhead');
+    expect(res.body.branch).toBe('feature/seam');
     expect(res.body.dirty).toBe(true);
     expect(res.body.files).toEqual([
       expect.objectContaining({ path: 'src/a.ts', additions: 4, deletions: 2 }),
     ]);
   });
 
-  it('serves a per-file diff from the guest worktree', async () => {
-    const session = await sessionWithGuestWorktree();
+  it('serves a per-file diff from the worktree io', async () => {
+    const session = await sessionWithSeamWorktree();
     const patch = 'diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n';
     vi.spyOn(routeDeps, 'getSessionWorktreeIo').mockResolvedValue(
-      fakeEnvOwnedIo({
+      fakeHostSharedIo({
         git: (args) => {
           if (args.includes('--name-status')) return { stdout: `M${NUL}src/a.ts${NUL}` };
           if (args[0] === 'diff') return { stdout: patch };
@@ -117,8 +116,8 @@ describe('Changes pane for an env-owned (microVM) worktree', () => {
   });
 
   it('still refuses a path that escapes the worktree', async () => {
-    const session = await sessionWithGuestWorktree();
-    const io = fakeEnvOwnedIo();
+    const session = await sessionWithSeamWorktree();
+    const io = fakeHostSharedIo();
     vi.spyOn(routeDeps, 'getSessionWorktreeIo').mockResolvedValue(io);
 
     await request
