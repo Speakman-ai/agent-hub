@@ -67,6 +67,14 @@ describe('buildScopingModePreamble', () => {
     expect(out).toContain('Never leave scoped tickets loose on the board without an epic.');
   });
 
+  it('forbids a forward card before the epic exists', () => {
+    const out = buildScopingModePreamble(base);
+    expect(out).toContain('Never offer a forward card before the epic exists');
+    expect(out).toContain(
+      'Do not offer an `agenthub:forward` card or start any session until the epic exists',
+    );
+  });
+
   it('drops the create-epic steps once an epic is linked', () => {
     const out = buildScopingModePreamble({
       ...base,

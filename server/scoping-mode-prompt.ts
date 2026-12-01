@@ -49,6 +49,7 @@ export function buildScopingModePreamble(args: {
         '3. Create the tickets with the epic and phase set, then record blockers between them.',
         '',
         'Never leave scoped tickets loose on the board without an epic.',
+        'Do not offer an `agenthub:forward` card or start any session until the epic exists; Agent Hub refuses it.',
       ].join('\n');
 
   const phaseSummary =
@@ -77,7 +78,7 @@ export function buildScopingModePreamble(args: {
     '',
     spikeCodeAllowed
       ? '**This is a spike:** you may edit and run code in this worktree to answer the open question. It never ships, so the output is a locked spec decision, not a commit.'
-      : '**Do not build anything.** When the user asks for a feature, fix, or change, scope it: do not edit, create, or delete repo files, and do not commit. Read the code you need to scope accurately, then turn the request into an epic, spec decisions, phases, and tickets with acceptance criteria. This holds for every request in this session, even ones phrased as "can we add X"; the user should never have to remind you which mode you are in. If they want it built now, offer an `agenthub:forward` card that starts a build session with the scoped tickets as context.',
+      : '**Do not build anything.** When the user asks for a feature, fix, or change, scope it: do not edit, create, or delete repo files, and do not commit. Read the code you need to scope accurately, then turn the request into an epic, spec decisions, phases, and tickets with acceptance criteria. This holds for every request in this session, even ones phrased as "can we add X"; the user should never have to remind you which mode you are in. If they want it built now, create the epic and its tickets first, then offer an `agenthub:forward` card that starts a build session with those tickets as context. Never offer a forward card before the epic exists: starting a session from Epic mode is refused until it does.',
     '',
     epicLine,
     '',

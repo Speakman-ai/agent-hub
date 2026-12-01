@@ -188,6 +188,35 @@ export function orchestrateSpawnParentId(
 }
 
 /**
+ * Why an Epic mode session may not start another session yet, or null when it
+ * may. Epic mode scopes work into an epic first; a forward card from a session
+ * with no linked epic would start build work that belongs to no epic. Spike
+ * and Decide-for-me sessions resolve one spec item and never own an epic.
+ */
+export function epicModeDispatchError(
+  session:
+    | {
+        session_mode?: string | null;
+        linked_epic_id?: string | null;
+        linked_spec_item_id?: string | null;
+        spike_card_id?: string | null;
+      }
+    | null
+    | undefined,
+): { status: 409; error: string; code: 'epic_required' } | null {
+  if (!isScopingModeActive(session)) return null;
+  if (session?.linked_epic_id || session?.linked_spec_item_id || session?.spike_card_id) {
+    return null;
+  }
+  return {
+    status: 409,
+    error:
+      'This Epic mode session has no epic yet. Create the epic and its tickets before starting sessions from it.',
+    code: 'epic_required',
+  };
+}
+
+/**
  * Why a worker may not be linked under this Orchestrate parent, or null when
  * it may. The parent must be live and owned by the user the worker will run as,
  * so one user cannot hide a session under another user's rail.

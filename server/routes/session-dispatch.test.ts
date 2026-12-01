@@ -38,7 +38,14 @@ const hubProject = {
 
 const sessions: Record<
   string,
-  { id: string; owner_user_id: string | null; session_mode?: string; deleted_at?: string | null }
+  {
+    id: string;
+    owner_user_id: string | null;
+    session_mode?: string;
+    deleted_at?: string | null;
+    linked_epic_id?: string | null;
+    linked_spec_item_id?: string | null;
+  }
 > = {
   'hub-sess': { id: 'hub-sess', owner_user_id: 'owner-1' },
   'orch-sess': { id: 'orch-sess', owner_user_id: 'owner-1', session_mode: 'orchestrate' },
@@ -49,6 +56,13 @@ const sessions: Record<
     deleted_at: '2026-11-17 10:00:00',
   },
   'orch-mine': { id: 'orch-mine', owner_user_id: 'user-1', session_mode: 'orchestrate' },
+  'epic-no-epic': { id: 'epic-no-epic', owner_user_id: 'owner-1', session_mode: 'scoping' },
+  'epic-linked': {
+    id: 'epic-linked',
+    owner_user_id: 'owner-1',
+    session_mode: 'scoping',
+    linked_epic_id: 'epic-1',
+  },
 };
 
 function mount(auth: Record<string, unknown>): Express {
@@ -137,6 +151,26 @@ describe('POST /api/projects/:projectId/sessions/dispatch', () => {
       sessionName: 'Rename code to World Park',
       spawnedFromSessionId: 'orch-sess',
     });
+  });
+
+  it('refuses a forward card from an Epic mode session that has no epic yet', async () => {
+    const res = await request(mount(asOwner))
+      .post('/api/projects/web/sessions/dispatch')
+      .set('X-Agent-Hub-Session-Id', 'epic-no-epic')
+      .send({ prompt: 'Remove the other backends', idempotencyKey: 'k-epic' })
+      .expect(409);
+    expect(res.body.code).toBe('epic_required');
+    expect(res.body.error).toMatch(/epic/i);
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('starts a forward card from an Epic mode session once its epic exists', async () => {
+    await request(mount(asOwner))
+      .post('/api/projects/web/sessions/dispatch')
+      .set('X-Agent-Hub-Session-Id', 'epic-linked')
+      .send({ prompt: 'Remove the other backends' })
+      .expect(201);
+    expect(mocks.dispatch).toHaveBeenCalledTimes(1);
   });
 
   it("refuses to link a worker under another user's Orchestrate session", async () => {
