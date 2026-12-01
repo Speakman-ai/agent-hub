@@ -131,10 +131,7 @@ describe('finalize automation — level drives end-of-turn auto-fire', () => {
     expect(startFinalizeRunBackground).not.toHaveBeenCalled();
   });
 
-  it('auto-starts a follow-up Finalize for Autopilot after the previous run pushed', async () => {
-    // Autopilot skips the post-push lock so it can push the named branch
-    // repeatedly. Without also skipping the latest-run `pushed` early-return,
-    // cycle 2 sits idle after the agent commits (3d-printing Autopilot stall).
+  it('does not auto-start a follow-up Finalize for a stale autopilot session_mode', async () => {
     const session = makeSession({ session_mode: 'autopilot' });
     const pushed = { id: 'run-1', status: 'pushed' } as FinalizeRunRow;
     setFinalizeAutomationRouteDeps({
@@ -152,10 +149,10 @@ describe('finalize automation — level drives end-of-turn auto-fire', () => {
     } as unknown as RouteDeps);
 
     await maybeAutoStartFinalizeForSession('s1');
-    expect(startFinalizeRunBackground).toHaveBeenCalledTimes(1);
+    expect(startFinalizeRunBackground).not.toHaveBeenCalled();
   });
 
-  it('still refuses a follow-up auto-start when latest run is pushed and the session is not Autopilot', async () => {
+  it('refuses a follow-up auto-start when the latest run is pushed', async () => {
     const session = makeSession({ session_mode: 'chat' });
     setFinalizeAutomationRouteDeps({
       stmts: {
@@ -166,7 +163,7 @@ describe('finalize automation — level drives end-of-turn auto-fire', () => {
           get: () => ({ id: 'run-1', status: 'pushed' }) as FinalizeRunRow,
         },
         // Lock unset (no pushed-run lookup hit) so the latest-status gate is
-        // the one under test — Autopilot is the only mode that may pass it.
+        // the one under test.
         getPushedFinalizeRunForSession: { get: () => undefined },
         getFinalizeRun: { get: () => undefined },
       },

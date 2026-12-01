@@ -79,12 +79,6 @@ export const NO_GUARDRAILS_AUTOMATION_OPTION: Record<string, any> = {
   description:
     'The agent can push and open PRs on its own at any point, for one-off builds and deploys',
 };
-export const AUTOPILOT_AUTOMATION_OPTION: Record<string, any> = {
-  value: 'autopilot',
-  label: 'Autopilot',
-  description:
-    'Named-branch loop: implement, push, verify in preview, repeat until the goal or time runs out — never auto-merge',
-};
 // Design is offered on workflow projects too: worktree-less workflow design
 // sessions store artifacts in a Hub-managed data-dir store (server:
 // design-artifact-store.ts), so the mode runs without a worktree and ships nothing.
@@ -102,7 +96,6 @@ export const SESSION_CONTROL_OPTIONS = [
   DESIGN_AUTOMATION_OPTION,
   SCOPING_AUTOMATION_OPTION,
   SKILL_BUILDER_AUTOMATION_OPTION,
-  AUTOPILOT_AUTOMATION_OPTION,
   NO_GUARDRAILS_AUTOMATION_OPTION,
   ...FINALIZE_AUTOMATION_OPTIONS,
 ];
@@ -166,7 +159,6 @@ export function sessionControlValue({ sessionMode, askMode, automation }: any = 
   if (sessionMode === 'orchestrate') return 'orchestrate';
   if (sessionMode === 'hub') return 'consult';
   if (sessionMode === 'qa') return 'consult';
-  if (sessionMode === 'autopilot') return 'autopilot';
   if (sessionMode === 'no-guardrails') return 'no-guardrails';
   if (askMode) return 'consult';
   return parseFinalizeAutomation(automation);
@@ -209,11 +201,9 @@ export function planSessionControlChange(current: any, target: any, options: any
               ? 'orchestrate'
               : current?.sessionMode === 'hub'
                 ? 'hub'
-                : current?.sessionMode === 'autopilot'
-                  ? 'autopilot'
-                  : current?.sessionMode === 'no-guardrails'
-                    ? 'no-guardrails'
-                    : 'chat';
+                : current?.sessionMode === 'no-guardrails'
+                  ? 'no-guardrails'
+                  : 'chat';
   const askMode = !!current?.askMode;
   const automation = parseFinalizeAutomation(current?.automation);
   const currentValue = sessionControlValue({ sessionMode, askMode, automation });
@@ -262,19 +252,12 @@ export function planSessionControlChange(current: any, target: any, options: any
     return steps;
   }
 
-  if (target === 'autopilot') {
-    if (askMode) steps.push({ type: 'ask', value: false });
-    if (automation !== 'push') steps.push({ type: 'automation', value: 'push' });
-    steps.push({ type: 'mode', value: 'autopilot' });
-    return steps;
-  }
   if (
     sessionMode === 'design' ||
     sessionMode === 'scoping' ||
     sessionMode === 'skill-builder' ||
     sessionMode === 'consult' ||
     sessionMode === 'orchestrate' ||
-    sessionMode === 'autopilot' ||
     sessionMode === 'no-guardrails'
   )
     steps.push({ type: 'mode', value: 'chat' });

@@ -55,7 +55,7 @@ export const DispatchSessionRequestSchema = z
     }),
     mode: z.enum(BACKGROUND_SESSION_MODES).optional().openapi({
       description:
-        'Finalize level (`manual`/`review`/`push`/`merge`) or session mode (`consult`/`scoping`/`skill-builder`/`autopilot`). Defaults to the project default.',
+        'Finalize level (`manual`/`review`/`push`/`merge`) or session mode (`consult`/`scoping`/`skill-builder`). Defaults to the project default.',
     }),
     engine: z.string().min(1).optional(),
     model: z.string().min(1).optional(),

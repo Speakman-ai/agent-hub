@@ -346,7 +346,7 @@ export function buildDeploySetupKickoffPrompt(
     '        run: ./scripts/deploy-production.sh',
     '```',
     '',
-    'Supported keys: top-level `version`, `environments`, `preview`; environment keys `approval`, `runs-on`, `timeout_minutes`, `origin`, `readiness`, `steps`; step keys `name`, `run`. Unknown keys fail validation. `version` must be `1`; each environment needs at least one step with a non-empty `run` command. Optional `origin` and `readiness` name where that environment actually deploys so Autopilot can bind its local target.',
+    'Supported keys: top-level `version`, `environments`, `preview`; environment keys `approval`, `runs-on`, `timeout_minutes`, `origin`, `readiness`, `steps`; step keys `name`, `run`. Unknown keys fail validation. `version` must be `1`; each environment needs at least one step with a non-empty `run` command. Optional `origin` and `readiness` name where that environment actually deploys.',
     '',
     'Optional top-level `preview:` declares what a PR environment boots: `compose` (repo-relative compose file), `service` and `port` (the container port to expose), optional `health` path, optional `steps` run after `docker compose up` (migrate/seed), and optional `secrets` (names from the project secrets store, never values). See the deploy-setup skill for the worked example.',
     '',

@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { assertHostedOriginMatchesProject } from './push-and-create-pr-agenthub.js';
-import { assertMainlineOrigin } from './push-to-default-branch.js';
 import { bareRepoPath } from '../native-pr/host.js';
 
 const PROJECT = 'proj-hosted-guard';
@@ -66,19 +65,5 @@ describe('assertHostedOriginMatchesProject (real git config)', () => {
     await expect(assertHostedOriginMatchesProject(PROJECT, wt, BASES)).rejects.toThrow(
       /push refused/,
     );
-  });
-
-  it('mainline refuses an origin with more than one push URL, even if each is valid', async () => {
-    reset(bareRepoPath(PROJECT));
-    const project = { id: PROJECT, cwd: '', gitHost: 'agenthub' as const };
-    // A single push URL passes (the Hub base is irrelevant for a bare path).
-    await expect(
-      assertMainlineOrigin({ project, worktreePath: wt, env: undefined }),
-    ).resolves.toBeUndefined();
-    git('config', '--add', 'remote.origin.pushurl', bareRepoPath(PROJECT));
-    git('config', '--add', 'remote.origin.pushurl', bareRepoPath(PROJECT));
-    await expect(
-      assertMainlineOrigin({ project, worktreePath: wt, env: undefined }),
-    ).rejects.toThrow(/2 push URLs/);
   });
 });

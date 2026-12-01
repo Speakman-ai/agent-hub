@@ -55,10 +55,6 @@ export const SessionComponent = registerComponent(
         description:
           'True when the session engine supports Claude Code checkpoint file rewind (`POST /api/sessions/{sessionId}/rewind`). Today only `claude-code`. Other engines return HTTP 400 with `code: checkpoint_rewind_unsupported_engine` from that endpoint.',
       }),
-      can_autopilot_mainline: z.boolean().optional().openapi({
-        description:
-          'True when this server accepts an Autopilot start with `target: mainline` for this session. False until the default-branch landing path ships (unless the server opts in), and for workflow or unknown projects. Setup forms disable "Default branch + deploy" when false.',
-      }),
       model: z.string(),
       use_worktree: z.number().int(),
       ask_mode: z.number().int(),
@@ -69,11 +65,11 @@ export const SessionComponent = registerComponent(
       }),
       session_mode: SessionModeSchema.nullable().optional().openapi({
         description:
-          'Session mode picker dimension: `chat` (default), `autopilot` (named-branch implement/push/preview-verify loop; never auto-merges), `design`, `scoping`, `skill-builder`, `consult`, or `orchestrate` (parent chat that starts other sessions and does not ship). NULL/absent on legacy rows → treated as `chat`. Set via `PATCH /api/sessions/{sessionId}` or `PUT .../mode`.',
+          'Session mode picker dimension: `chat` (default), `design`, `scoping`, `skill-builder`, `consult`, or `orchestrate` (parent chat that starts other sessions and does not ship). NULL/absent on legacy rows → treated as `chat`. Set via `PATCH /api/sessions/{sessionId}` or `PUT .../mode`.',
       }),
       finalize_pushed_count: z.number().int().optional().openapi({
         description:
-          'Number of Finalize runs for this session that reached status `pushed` (a PR was opened or updated). Autopilot sessions show this as a committed-PR counter instead of the Finalize button.',
+          'Number of Finalize runs for this session that reached status `pushed` (a PR was opened or updated).',
       }),
       reasoning_effort: z.enum(['high', 'pro']).nullable().optional().openapi({
         description:
@@ -92,67 +88,6 @@ export const SessionComponent = registerComponent(
       pr_base_pending_fork_sha: z.string().nullable().optional(),
       pr_base_pending_head_sha: z.string().nullable().optional(),
       pr_base_target_changed: z.number().int().nullable().optional(),
-      autopilot: z
-        .object({
-          durationHours: z.number().int(),
-          brief: z.string(),
-          goal: z.string(),
-          escalation: z.enum(['none', 'low', 'medium', 'high']),
-          branch: z.string(),
-          startedAt: z.string().nullable(),
-          deadlineAt: z.string().nullable(),
-          status: z.enum(['configuring', 'running', 'paused', 'completed', 'expired', 'escalated']),
-          cycle: z.number().int(),
-          lastPushSha: z.string().nullable(),
-          target: z.enum(['branch', 'mainline']).openapi({
-            description:
-              '`branch` pushes the named branch for a human to merge; `mainline` lands on the default branch and deploys `mainline.deployEnvironment`. Rows written before targets existed read as `branch`.',
-          }),
-          mainline: z
-            .object({
-              deployEnvironment: z.string(),
-              landedCount: z.number().int(),
-              lastLandedSha: z.string().nullable().optional().openapi({
-                description:
-                  "Commit of this session's most recent landing. A re-push of it is recognised as already deployed.",
-              }),
-              restartOwed: z
-                .object({ attemptId: z.string(), sha: z.string(), since: z.string() })
-                .nullable()
-                .optional()
-                .openapi({
-                  description:
-                    'Set when the remote confirmed an uncertain push never landed; Finalize owes a fresh run until one is accepted.',
-                }),
-              slot: z.object({
-                phase: z.enum(['idle', 'pushing', 'uncertain', 'landed', 'deploying', 'reporting']),
-                attemptId: z.string().nullable(),
-                sha: z.string().nullable(),
-                deploymentId: z.string().nullable(),
-                outcome: z
-                  .object({
-                    status: z.enum(['succeeded', 'failed', 'cancelled', 'missing', 'undeployable']),
-                    detail: z.string().nullable(),
-                    origin: z.string().nullable(),
-                    readiness: z.string().nullable(),
-                  })
-                  .nullable(),
-                escalatedAt: z.string().nullable(),
-                enteredAt: z.string().nullable(),
-              }),
-            })
-            .nullable()
-            .openapi({
-              description:
-                'Mainline landing slot; set only when `target` is `mainline`. One cycle at a time moves idle → pushing → (uncertain) → landed → deploying → reporting → idle.',
-            }),
-        })
-        .nullable()
-        .optional()
-        .openapi({
-          description:
-            'Parsed Autopilot session config when `session_mode` is `autopilot`. Null until the startup card is submitted.',
-        }),
       code_changed_at: z.string().nullable().optional(),
       engine_session_id: z.string().nullable().optional(),
       cron_id: z.number().int().nullable().optional(),
@@ -539,39 +474,6 @@ export const PutSessionReasoningEffortRequestSchema = z.object({
  */
 export const PutSessionModeRequestSchema = z.object({
   mode: SessionModeSchema,
-});
-
-export const StartSessionAutopilotRequestSchema = z.object({
-  durationHours: z.number().int().min(0).max(72),
-  brief: z.string().trim().min(1).max(8000),
-  goal: z.string().trim().min(1).max(4000),
-  escalation: z.enum(['none', 'low', 'medium', 'high']),
-  target: z.enum(['branch', 'mainline']).optional().openapi({
-    description:
-      'Where Autopilot ships. `branch` (default) pushes a named feature branch and a human merges. `mainline` (refused with `autopilot_mainline_unavailable` when the server turned it off) lands each validated change on the repository default branch, deploys `deployEnvironment`, and verifies on it.',
-  }),
-  branch: z.string().trim().max(255).optional().openapi({
-    description: 'Feature branch for the `branch` target (required there). Ignored for `mainline`.',
-  }),
-  deployEnvironment: z.string().trim().max(64).optional().openapi({
-    description:
-      'Required for `mainline`: a deploy.yaml environment declared on the default branch and not paused.',
-  }),
-  images: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        filename: z.string().regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/),
-        originalName: z.string().min(1),
-        contentType: z.string().min(1),
-        url: z.string().regex(/^\/uploads\/[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/),
-      }),
-    )
-    .optional()
-    .openapi({
-      description:
-        'Uploaded brief attachments returned by the upload endpoints. Included in the opening chat turn.',
-    }),
 });
 
 /**
@@ -1449,68 +1351,6 @@ registerPath({
     400: errorResponse('Validation failed.'),
     404: errorResponse('Session not found.'),
     503: errorResponse('Session environment transition support is unavailable.'),
-  },
-});
-
-registerPath({
-  method: 'post',
-  path: '/api/sessions/{sessionId}/autopilot',
-  tags: ['Sessions'],
-  summary: 'Configure and start Autopilot on a session',
-  description:
-    'Persists duration, brief, goal, escalation, and where to ship, pins Finalize to push, and kicks the Autopilot loop on this same session. The `branch` target binds a named feature branch and verifies in the session preview (merge stays human). The `mainline` target keeps the session branch, lands each validated change on the default branch, deploys `deployEnvironment`, and verifies on that live environment.',
-  request: {
-    params: sessionIdParams,
-    body: { content: jsonContent(StartSessionAutopilotRequestSchema) },
-  },
-  responses: {
-    200: { description: 'Autopilot started.', content: jsonContent(SessionComponent) },
-    400: {
-      description:
-        'Validation failed, the named branch could not be bound, `mainline` is turned off on this server (`autopilot_mainline_unavailable`), or (mainline) the default branch deploy.yaml is missing, invalid, does not declare `deployEnvironment`, or has it paused. Preflight errors list `declaredEnvironments`.',
-      content: jsonContent(
-        z.object({
-          error: z.string(),
-          message: z.string().optional(),
-          details: z.array(z.object({ field: z.string(), message: z.string() })).optional(),
-          declaredEnvironments: z.array(z.string()).optional(),
-        }),
-      ),
-    },
-    404: errorResponse('Session not found.'),
-    409: {
-      description:
-        "The session is busy, the opening turn was not accepted, this session's mainline slot still owes a landing (`autopilot_slot_busy`), or another session owns that project/environment (`autopilot_environment_owned`).",
-      content: jsonContent(
-        z.object({
-          error: z.string(),
-          message: z.string().optional(),
-          ownerSessionId: z.string().optional(),
-        }),
-      ),
-    },
-  },
-});
-
-registerPath({
-  method: 'post',
-  path: '/api/sessions/{sessionId}/autopilot/unstick',
-  tags: ['Sessions'],
-  summary: 'Unstick a hung Autopilot session and continue',
-  description:
-    'Kills the in-flight agent process, cancels running Finalize/CI, clears the message queue, and sends a continue prompt so Autopilot resumes from the current worktree. Use after a dropped network leaves the session busy so new messages only queue.',
-  request: { params: sessionIdParams },
-  responses: {
-    200: {
-      description: 'Autopilot unstuck and a continue turn was accepted.',
-      content: jsonContent(SessionComponent),
-    },
-    400: errorResponse('The session is not in Autopilot mode.'),
-    404: errorResponse('Session not found.'),
-    409: errorResponse(
-      'Autopilot is not running, the previous operation has not stopped, or the continue turn was not accepted.',
-    ),
-    500: errorResponse('Recovery cleanup failed; no continue turn was started.'),
   },
 });
 

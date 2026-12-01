@@ -9,7 +9,6 @@ describe('sessionControlIcons', () => {
       'design',
       'scoping',
       'skill-builder',
-      'autopilot',
       'no-guardrails',
       'manual',
       'review',

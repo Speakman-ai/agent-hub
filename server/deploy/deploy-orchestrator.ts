@@ -162,8 +162,7 @@ function buildDeployBaseEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  */
 /**
  * Error stamped on a row that lost the environment-lock race right after it was
- * created. Such a row never ran; callers that look deployments up by meta
- * (Autopilot adoption by landing key) skip it.
+ * created. Such a row never ran.
  */
 export const LOCK_RACE_CANCEL_ERROR =
   'environment busy: another deployment acquired the lock first';

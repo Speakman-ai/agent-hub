@@ -154,27 +154,6 @@ describe('maybeRunDeployTriggers', () => {
     expect(existsSync(created[0]!)).toBe(true);
   });
 
-  it('skips a push trigger for an environment owned by Autopilot', async () => {
-    const { created, prepareCheckout } = makeCheckoutTracker();
-    const triggerDeployment = mockTrigger('dep-skip');
-
-    await maybeRunDeployTriggers(PROJECT, 'push', ['refs/heads/main'], {
-      broadcast: vi.fn(),
-      config: APP_CONFIG,
-      findProject: () => PROJECT,
-      prepareCheckout,
-      loadConfig: async () => configWith('prod'),
-      findMatchingTriggers: () => [triggerRow('prod', 'push', 'main')],
-      isEnvironmentDeployable: () => true,
-      triggerDeployment,
-      skipOwnedTarget: () => true,
-      log: vi.fn(),
-    } as DeployTriggerHookDeps);
-
-    expect(triggerDeployment).not.toHaveBeenCalled();
-    expect(created).toHaveLength(1);
-  });
-
   it('uses the merge event for the afterMerge hook', async () => {
     const findMatchingTriggers = vi.fn(() => [triggerRow('staging', 'merge', 'main')]);
     const triggerDeployment = mockTrigger('dep-2');

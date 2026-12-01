@@ -153,28 +153,6 @@ describe('runScheduledDeployment', () => {
     expect(existsSync(created[0]!)).toBe(true);
   });
 
-  it('skips a scheduled deploy for an environment owned by Autopilot', async () => {
-    const { created, prepareCheckout } = makeCheckoutTracker();
-    const row = scheduleRow();
-    const triggerDeployment = vi.fn();
-
-    await runScheduledDeployment(
-      row,
-      baseDeps({
-        prepareCheckout,
-        loadConfig: async () => configWith('prod'),
-        isEnvironmentDeployable: () => true,
-        getSchedule: () => row,
-        triggerDeployment,
-        skipOwnedTarget: () => true,
-      }),
-    );
-
-    expect(triggerDeployment).not.toHaveBeenCalled();
-    expect(created).toHaveLength(1);
-    expect(existsSync(created[0]!)).toBe(false);
-  });
-
   it('passes triggeredBy=null for a system-owned schedule', async () => {
     const { prepareCheckout } = makeCheckoutTracker();
     const row = scheduleRow({ owner_user_id: null });

@@ -13,7 +13,6 @@ import type {
   ReminderWire,
   UpdateReminderBody,
 } from '@shared/utils/reminders';
-import type { UploadedAttachment } from '@shared/types/uploads';
 import type { ChatDigestSaveRequest } from '@shared/utils/chatDigest';
 import type {
   QaEnvironmentInput,
@@ -339,31 +338,6 @@ export const api = {
     fetchJSON(`/sessions/${sessionId}/mode`, {
       method: 'PUT',
       body: JSON.stringify({ mode }),
-    }),
-  startSessionAutopilot: (
-    sessionId: string,
-    body: {
-      durationHours: number;
-      brief: string;
-      goal: string;
-      escalation: string;
-      /** `branch` (default) or `mainline` (default branch + deploy). */
-      target?: string;
-      /** Required for `branch`. */
-      branch?: string;
-      /** Required for `mainline`: the deploy.yaml environment to deploy and verify. */
-      deployEnvironment?: string;
-      images?: UploadedAttachment[];
-    },
-  ) =>
-    fetchJSON(`/sessions/${sessionId}/autopilot`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  unstickSessionAutopilot: (sessionId: string) =>
-    fetchJSON(`/sessions/${sessionId}/autopilot/unstick`, {
-      method: 'POST',
-      body: JSON.stringify({}),
     }),
   // List the design artifacts a design-mode session has produced in its
   // worktree `design/` dir. Returns `{ files: [{ path, size, mtime }] }`.

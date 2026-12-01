@@ -27,7 +27,6 @@
 /** Canonical, ordered list of session modes. Order is display order. */
 export const SESSION_MODES = [
   'chat',
-  'autopilot',
   'design',
   'scoping',
   'skill-builder',
@@ -91,27 +90,15 @@ export function isSkillBuilderModeActive(
 }
 
 /**
- * Whether Autopilot session mode is active. Same ship surface as `chat`
- * (Finalize push allowed, repeatedly), plus a startup card and a named
- * feature branch that a human merges.
- */
-export function isAutopilotModeActive(
-  session: { session_mode?: string | null } | null | undefined,
-): boolean {
-  return normalizeSessionMode(session?.session_mode) === 'autopilot';
-}
-
-/**
  * Modes that share chat's ship / Finalize surface (Build → Auto Merge allowed;
- * entering them must not clear finalize automation). Autopilot pins to push
- * (never merge) but is still a shipping mode. No Guardrails keeps Finalize
+ * entering them must not clear finalize automation). No Guardrails keeps Finalize
  * available on top of letting the agent push directly.
  */
 export function isShippingCompatibleSessionMode(
   mode: SessionMode | string | null | undefined,
 ): boolean {
   const normalized = normalizeSessionMode(mode);
-  return normalized === 'chat' || normalized === 'autopilot' || normalized === 'no-guardrails';
+  return normalized === 'chat' || normalized === 'no-guardrails';
 }
 
 /**

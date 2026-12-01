@@ -3677,6 +3677,8 @@ function initDb(dataDir: string): void {
     );
   }
 
+  // Retired column, kept so old and new databases share one schema. Nothing
+  // reads or writes it.
   try {
     db.prepare('SELECT autopilot_session_config FROM sessions LIMIT 1').get();
   } catch {
@@ -6199,14 +6201,6 @@ function initDb(dataDir: string): void {
           AND COALESCE(spike_card_id, '') = ''
         ORDER BY updated_at DESC
         LIMIT 1`,
-    ),
-    updateSessionAutopilotConfig: db.prepare(
-      "UPDATE sessions SET autopilot_session_config = ?, updated_at = datetime('now') WHERE id = ?",
-    ),
-    // Compare-and-set: writes only when the stored config still equals the
-    // value the caller read (`IS` so a NULL expectation matches NULL).
-    casSessionAutopilotConfig: db.prepare(
-      "UPDATE sessions SET autopilot_session_config = ?, updated_at = datetime('now') WHERE id = ? AND autopilot_session_config IS ?",
     ),
     updateSessionReasoningEffort: db.prepare(
       "UPDATE sessions SET reasoning_effort = ?, updated_at = datetime('now') WHERE id = ?",

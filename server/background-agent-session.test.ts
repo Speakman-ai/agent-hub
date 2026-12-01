@@ -75,9 +75,10 @@ describe('resolveBackgroundSessionControl', () => {
       sessionMode: 'consult',
       finalizeAutomation: 'manual',
     });
+    // A stored autopilot value falls back to the default like any unknown value.
     expect(resolveBackgroundSessionControl('autopilot')).toEqual({
-      sessionMode: 'autopilot',
-      finalizeAutomation: 'push',
+      sessionMode: 'chat',
+      finalizeAutomation: 'manual',
     });
     expect(resolveBackgroundSessionControl('bogus').finalizeAutomation).toBe('manual');
   });

@@ -43,7 +43,6 @@ import ChatMessage from './components/ChatMessage';
 import ThinkingIndicator from './components/ThinkingIndicator';
 import SessionTail from './components/SessionTail';
 import { SessionForwardDock, SessionForwardDockContext } from './components/SessionForwardCard';
-import AutopilotSetupPrompt from './components/AutopilotSetupPrompt';
 import MessageInput from './components/MessageInput';
 import AgentSwitcher from './components/AgentSwitcher';
 import ForwardSessionModal, { filterForwardTargets } from './components/ForwardSessionModal';
@@ -98,8 +97,6 @@ import FinalizeButton from './components/finalize/FinalizeButton';
 import SessionDiscardMenuItem from './components/finalize/SessionDiscardMenuItem';
 import type { DiscardResult } from './components/finalize/DiscardChangesButton';
 import { markSessionDiscarded, withoutChangesReady } from './utils/sessionDiscardState';
-import AutopilotPrCounter from './components/finalize/AutopilotPrCounter';
-import AutopilotUnstickButton from './components/finalize/AutopilotUnstickButton';
 import FinalizeAutomationSelect from './components/finalize/FinalizeAutomationSelect';
 import EpicPlanningToggle from './components/EpicPlanningToggle';
 import SessionQaControl from './components/finalize/SessionQaControl';
@@ -361,7 +358,6 @@ import {
   planRemoteSessionCreatedCaches,
   patchSessionInAgentCaches,
 } from './utils/sessionDerivedState';
-import { needsAutopilotSetup } from '@shared/utils/sessionAutopilot';
 import { appendPreviewLogTail, mergePreviewEventLogTail } from './utils/previewLogTail';
 import { mergeBrowserActivityScreenshot } from '@shared/utils/browserScreensBySessionMerge';
 import {
@@ -6314,11 +6310,9 @@ export default function App({ initialView }: any = {}) {
             ? 'consult'
             : activeSession?.session_mode === 'hub'
               ? 'hub'
-              : activeSession?.session_mode === 'autopilot'
-                ? 'autopilot'
-                : activeSession?.session_mode === 'no-guardrails'
-                  ? 'no-guardrails'
-                  : 'chat';
+              : activeSession?.session_mode === 'no-guardrails'
+                ? 'no-guardrails'
+                : 'chat';
   const designModeActive = sessionMode === 'design';
   const scopingModeActive = sessionMode === 'scoping';
   // The scoping pane consumes board updates while the main view is chat.
@@ -6342,7 +6336,6 @@ export default function App({ initialView }: any = {}) {
         setSessionConsultMode(true);
       } else if (
         patch.session_mode === 'chat' ||
-        patch.session_mode === 'autopilot' ||
         patch.session_mode === 'no-guardrails' ||
         patch.finalize_automation !== undefined
       ) {
@@ -8714,9 +8707,7 @@ export default function App({ initialView }: any = {}) {
                                     </>
                                   ) : (
                                     <>
-                                      {needsAutopilotSetup(activeSession) ? null : (
-                                        <MessageCircle size={40} className="mb-3 text-gray-600" />
-                                      )}
+                                      <MessageCircle size={40} className="mb-3 text-gray-600" />
                                       {sessionsListLoading && projectDataReady && activeAgent ? (
                                         <>
                                           <p className="text-lg">Loading conversation</p>
@@ -8725,43 +8716,22 @@ export default function App({ initialView }: any = {}) {
                                           </p>
                                         </>
                                       ) : activeAgent ? (
-                                        needsAutopilotSetup(activeSession) ? (
-                                          <div className="w-full max-w-lg text-left">
-                                            <AutopilotSetupPrompt
-                                              key={activeSessionId}
-                                              mainlineAvailable={
-                                                activeSession?.can_autopilot_mainline === true
-                                              }
-                                              sessionId={activeSessionId}
-                                              onStarted={(updated: any) => {
-                                                setSessions((prev: any) =>
-                                                  prev.map((s: any) =>
-                                                    s.id === updated.id ? { ...s, ...updated } : s,
-                                                  ),
-                                                );
-                                              }}
-                                              onError={(msg) => showToast(msg, 'error', 8000)}
-                                            />
-                                          </div>
-                                        ) : (
-                                          <>
-                                            <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-1">
-                                              Chat
-                                            </p>
-                                            <h2 className="text-xl font-semibold text-gray-200 mb-2">
-                                              Talk to {activeAgent.name}
-                                            </h2>
-                                            <p className="text-sm text-gray-500 max-w-md leading-relaxed">
-                                              This is a chat session with{' '}
-                                              <span className="text-gray-300">
-                                                {activeAgent.name}
-                                              </span>
-                                              . Type a message below to ask a question, hand off a
-                                              task, or pair on changes — replies stream in real
-                                              time.
-                                            </p>
-                                          </>
-                                        )
+                                        <>
+                                          <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-1">
+                                            Chat
+                                          </p>
+                                          <h2 className="text-xl font-semibold text-gray-200 mb-2">
+                                            Talk to {activeAgent.name}
+                                          </h2>
+                                          <p className="text-sm text-gray-500 max-w-md leading-relaxed">
+                                            This is a chat session with{' '}
+                                            <span className="text-gray-300">
+                                              {activeAgent.name}
+                                            </span>
+                                            . Type a message below to ask a question, hand off a
+                                            task, or pair on changes. Replies stream in real time.
+                                          </p>
+                                        </>
                                       ) : (
                                         <>
                                           <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-1">
@@ -9349,35 +9319,18 @@ export default function App({ initialView }: any = {}) {
                                   }}
                                   onError={(msg: string) => showToast(msg, 'error', 8000)}
                                 />
-                                {!chatProjectIsWorkflow &&
-                                  !sessionShipControlsHidden &&
-                                  (activeSession?.session_mode === 'autopilot' ? (
-                                    <>
-                                      <AutopilotUnstickButton
-                                        sessionId={activeSessionId}
-                                        onStarted={handleCancel}
-                                        onError={(msg: any) => showToast(msg, 'error', 8000)}
-                                      />
-                                      <AutopilotPrCounter
-                                        sessionId={activeSessionId}
-                                        count={activeSession?.finalize_pushed_count ?? 0}
-                                        autopilot={activeSession?.autopilot}
-                                      />
-                                    </>
-                                  ) : (
-                                    <FinalizeButton
-                                      projectId={activeChatProject.id}
-                                      cardId={activeSession?.card_id ?? null}
-                                      sessionId={activeSessionId}
-                                      branchLabel={activeSession?.worktree_branch || ''}
-                                      pendingChanges={changesReady[activeSessionId] ?? null}
-                                      onError={(msg: any) => showToast(msg, 'error', 8000)}
-                                      hosted={activeChatProject?.gitHost === 'agenthub'}
-                                      isResolveSession={isResolvePrSessionTitle(
-                                        activeSession?.name,
-                                      )}
-                                    />
-                                  ))}
+                                {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
+                                  <FinalizeButton
+                                    projectId={activeChatProject.id}
+                                    cardId={activeSession?.card_id ?? null}
+                                    sessionId={activeSessionId}
+                                    branchLabel={activeSession?.worktree_branch || ''}
+                                    pendingChanges={changesReady[activeSessionId] ?? null}
+                                    onError={(msg: any) => showToast(msg, 'error', 8000)}
+                                    hosted={activeChatProject?.gitHost === 'agenthub'}
+                                    isResolveSession={isResolvePrSessionTitle(activeSession?.name)}
+                                  />
+                                )}
                                 {/* Not gated on Consult: a shipped session flips to Consult,
                                     which is when the post-merge button is needed. */}
                                 {!chatProjectIsWorkflow &&
@@ -9422,36 +9375,15 @@ export default function App({ initialView }: any = {}) {
                           </div>
                         )}
                         {activeSessionId && <SessionApprovalBanner sessionId={activeSessionId} />}
-                        {messages.length > 0 &&
-                        needsAutopilotSetup(activeSession) &&
-                        activeSessionId ? (
-                          <div className="mx-3 mb-2">
-                            <AutopilotSetupPrompt
-                              key={activeSessionId}
-                              mainlineAvailable={activeSession?.can_autopilot_mainline === true}
-                              sessionId={activeSessionId}
-                              onStarted={(updated: any) => {
-                                setSessions((prev: any) =>
-                                  prev.map((s: any) =>
-                                    s.id === updated.id ? { ...s, ...updated } : s,
-                                  ),
-                                );
-                              }}
-                              onError={(msg) => showToast(msg, 'error', 8000)}
-                            />
-                          </div>
-                        ) : null}
                         <MessageInput
                           ref={messageInputRef}
                           onSend={handleSend}
                           onCancel={handleCancel}
-                          disabled={
-                            shouldDisableSessionComposer({
-                              hasAgent: !!activeAgent,
-                              connected,
-                              workspaceEnsureFailed: !!activeSessionWorkspaceEnsureError,
-                            }) || needsAutopilotSetup(activeSession)
-                          }
+                          disabled={shouldDisableSessionComposer({
+                            hasAgent: !!activeAgent,
+                            connected,
+                            workspaceEnsureFailed: !!activeSessionWorkspaceEnsureError,
+                          })}
                           isProcessing={isProcessing}
                           queueLength={(messageQueues[activeSessionId] || []).length}
                           agentColor={chatAccentColor}

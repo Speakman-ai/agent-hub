@@ -56,14 +56,13 @@ describe('deriveSessionFinalizeMode', () => {
 });
 
 describe('SESSION_CONTROL_OPTIONS', () => {
-  it('lists Consult, Design, Scoping, Skill Builder, Autopilot, then the four finalize levels', () => {
+  it('lists Consult, Design, Scoping, Skill Builder, then the four finalize levels', () => {
     expect(SESSION_CONTROL_OPTIONS.map((o: any) => o.value)).toEqual([
       'consult',
       'orchestrate',
       'design',
       'scoping',
       'skill-builder',
-      'autopilot',
       'no-guardrails',
       'manual',
       'review',
@@ -143,25 +142,13 @@ describe('planSessionControlChange', () => {
       { type: 'mode', value: 'consult' },
     ]);
   });
-  it('selecting Autopilot pins Build and Push; leaving it returns to chat', () => {
-    expect(
-      planSessionControlChange(
-        { sessionMode: 'chat', askMode: false, automation: 'manual' },
-        'autopilot',
-      ),
-    ).toEqual([
-      { type: 'automation', value: 'push' },
-      { type: 'mode', value: 'autopilot' },
-    ]);
+  it('leaves a stale autopilot session_mode for a ship level without a mode step', () => {
     expect(
       planSessionControlChange(
         { sessionMode: 'autopilot', askMode: false, automation: 'push' },
         'review',
       ),
-    ).toEqual([
-      { type: 'mode', value: 'chat' },
-      { type: 'automation', value: 'review' },
-    ]);
+    ).toEqual([{ type: 'automation', value: 'review' }]);
   });
   it('workflow project non-ship transitions do not write finalize automation', () => {
     expect(
@@ -189,10 +176,10 @@ describe('sessionControlOptionsForProject', () => {
     const opts = sessionControlOptionsForProject({ mode: 'workflow' }, { role: 'docs' });
     expect(opts.map((o: any) => o.value)).toEqual(['consult', 'orchestrate', 'design', 'scoping']);
   });
-  it('includes Consult, Autopilot and Build on dev projects, never a VM mode', () => {
+  it('includes Consult and Build on dev projects, never a VM or Autopilot mode', () => {
     const opts = sessionControlOptionsForProject({ mode: 'dev' }, { role: 'sub' });
     expect(opts.map((o: any) => o.value)).toContain('consult');
-    expect(opts.map((o: any) => o.value)).toContain('autopilot');
+    expect(opts.map((o: any) => o.value)).not.toContain('autopilot');
     expect(opts.map((o: any) => o.value)).toContain('manual');
     expect(opts.map((o: any) => o.value)).not.toContain('isolated');
   });

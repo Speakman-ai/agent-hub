@@ -122,12 +122,6 @@ export interface SessionRow {
    */
   session_mode?: string | null;
   /**
-   * JSON blob for session-mode Autopilot (duration, brief, goal, escalation,
-   * named branch, deadline). NULL until the startup card is submitted. See
-   * `shared/utils/sessionAutopilot.ts`.
-   */
-  autopilot_session_config?: string | null;
-  /**
    * Codex reasoning-effort preset for this session: `'high'` (default) or
    * `'pro'` (→ native `model_reasoning_effort=xhigh`). NULL/absent on legacy
    * rows and non-Codex sessions → treated as `'high'`. See
@@ -2532,8 +2526,6 @@ export interface Stmts {
   hasRunningSpawnedWorker?: Stmt;
   getArchivedSpawnedSessions: Stmt;
   clearSessionForkSource: Stmt;
-  updateSessionAutopilotConfig: Stmt;
-  casSessionAutopilotConfig: Stmt<[string, string, string | null]>;
   updateSessionReasoningEffort: Stmt;
   updateSessionChangesReady: Stmt;
   updateSessionCodeChangedAt: Stmt;
@@ -3698,7 +3690,7 @@ export interface BackgroundCustomAgentConfig {
   /**
    * Session control value for session runs: a Finalize level
    * (`manual`/`review`/`push`/`merge`, all in `chat` mode) or a session mode
-   * (`consult`/`scoping`/`skill-builder`/`autopilot`). Defaults to `manual`.
+   * (`consult`/`scoping`/`skill-builder`). Defaults to `manual`.
    * See `server/background-agent-session.ts`.
    */
   sessionMode?: string | null;

@@ -5,7 +5,6 @@ export type SessionWorktreeLockOwner =
   | 'turn-start'
   | 'multi-agent-round'
   | 'finalize'
-  | 'autopilot-start'
   | 'discard';
 
 const owners = new Map<string, SessionWorktreeLockOwner>();

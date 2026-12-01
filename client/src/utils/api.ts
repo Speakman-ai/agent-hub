@@ -9,7 +9,6 @@ import type { FindingCheckSuggestion } from '@shared/utils/correctionCheck';
 import { createOrganizationApi } from '@shared/utils/organizations';
 import { createOrganizationAgentApi } from '@shared/utils/organization-agents';
 import { createOrganizationPortfolioApi } from '@shared/utils/organization-portfolio';
-import type { UploadedAttachment } from '@shared/types/uploads';
 import type { ServerAgentSkillRef } from '@shared/utils/hub';
 import type { ServerAgentSkillOptions } from '@shared/utils/serverAgentSkills';
 import type { ProactivePrefsPatch } from '@shared/utils/proactivePrefsQueue';
@@ -3406,31 +3405,6 @@ export const api = {
     fetchJSON(`/sessions/${sessionId}/mode`, {
       method: 'PUT',
       body: JSON.stringify({ mode }),
-    }),
-  startSessionAutopilot: (
-    sessionId: string,
-    body: {
-      durationHours: number;
-      brief: string;
-      goal: string;
-      escalation: string;
-      /** `branch` (default) or `mainline` (default branch + deploy). */
-      target?: string;
-      /** Required for `branch`. */
-      branch?: string;
-      /** Required for `mainline`: the deploy.yaml environment to deploy and verify. */
-      deployEnvironment?: string;
-      images?: UploadedAttachment[];
-    },
-  ) =>
-    fetchJSON(`/sessions/${sessionId}/autopilot`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  unstickSessionAutopilot: (sessionId: string) =>
-    fetchJSON(`/sessions/${sessionId}/autopilot/unstick`, {
-      method: 'POST',
-      body: JSON.stringify({}),
     }),
   /** Which desktop backend this Server runs agent Computers on, and whether it is usable. */
   getDesktopRuntime: (): Promise<{ available: boolean; reason?: string }> =>

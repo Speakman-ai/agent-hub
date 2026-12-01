@@ -305,8 +305,7 @@ describe('buildSessionMultiSpawnArgs', () => {
   });
 
   it('puts the Finalize review corpus on unbounded channels, not argv', () => {
-    const corpus =
-      '## Review corpus — unified diff\n```diff\n+export class AutopilotStore {}\n```\n';
+    const corpus = '## Review corpus — unified diff\n```diff\n+export class PollerStore {}\n```\n';
     const cwd = makeMultiWorktreeCwd();
     try {
       const cursor = buildSessionMultiSpawnArgs({
@@ -323,15 +322,15 @@ describe('buildSessionMultiSpawnArgs', () => {
         reviewerReadOnly: true,
       });
       expect(cursor.args[1]).toBe('review the attached corpus');
-      expect(cursor.args[1]).not.toContain('AutopilotStore');
+      expect(cursor.args[1]).not.toContain('PollerStore');
       const rule = readFileSync(
         path.join(cwd, cursorHubSessionRuleRelPath('sess-corpus-1')),
         'utf8',
       );
-      expect(rule).toContain('AutopilotStore');
+      expect(rule).toContain('PollerStore');
       // Corpus must precede the system prompt so a truncated always-apply
       // rule still contains the local diff the reviewer has to certify.
-      expect(rule.indexOf('AutopilotStore')).toBeLessThan(rule.indexOf('\nsys\n'));
+      expect(rule.indexOf('PollerStore')).toBeLessThan(rule.indexOf('\nsys\n'));
       cursor.systemPromptFileCleanup?.();
 
       const claude = buildSessionMultiSpawnArgs({
@@ -345,11 +344,11 @@ describe('buildSessionMultiSpawnArgs', () => {
         advisory: true,
         reviewerReadOnly: true,
       });
-      expect(claude.args[claude.args.length - 1]).not.toContain('AutopilotStore');
+      expect(claude.args[claude.args.length - 1]).not.toContain('PollerStore');
       const sysFile = claude.args[claude.args.indexOf('--system-prompt-file') + 1];
       const claudeSys = readFileSync(sysFile, 'utf8');
-      expect(claudeSys).toContain('AutopilotStore');
-      expect(claudeSys.indexOf('AutopilotStore')).toBeLessThan(claudeSys.indexOf('\nsys'));
+      expect(claudeSys).toContain('PollerStore');
+      expect(claudeSys.indexOf('PollerStore')).toBeLessThan(claudeSys.indexOf('\nsys'));
       claude.systemPromptFileCleanup?.();
 
       const gemini = buildSessionMultiSpawnArgs({
@@ -362,9 +361,9 @@ describe('buildSessionMultiSpawnArgs', () => {
         advisory: true,
         reviewerReadOnly: true,
       });
-      expect(gemini.args[1]).not.toContain('AutopilotStore');
-      expect(gemini.stdinPrompt).toContain('AutopilotStore');
-      expect(gemini.stdinPrompt!.indexOf('AutopilotStore')).toBeLessThan(
+      expect(gemini.args[1]).not.toContain('PollerStore');
+      expect(gemini.stdinPrompt).toContain('PollerStore');
+      expect(gemini.stdinPrompt!.indexOf('PollerStore')).toBeLessThan(
         gemini.stdinPrompt!.indexOf('\nsys'),
       );
 
@@ -378,8 +377,8 @@ describe('buildSessionMultiSpawnArgs', () => {
         advisory: true,
         reviewerReadOnly: true,
       });
-      expect(grok.args[1]).not.toContain('AutopilotStore');
-      expect(grok.stdinPrompt).toContain('AutopilotStore');
+      expect(grok.args[1]).not.toContain('PollerStore');
+      expect(grok.stdinPrompt).toContain('PollerStore');
 
       const codex = buildSessionMultiSpawnArgs({
         engine: 'codex-cli',
@@ -391,7 +390,7 @@ describe('buildSessionMultiSpawnArgs', () => {
         advisory: true,
         reviewerReadOnly: true,
       });
-      expect(codex.stdinPrompt).toContain('AutopilotStore');
+      expect(codex.stdinPrompt).toContain('PollerStore');
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -404,7 +403,7 @@ describe('buildSessionMultiSpawnArgs', () => {
         model: 'auto',
         systemPrompt: 'sys',
         userPrompt: 'review the attached corpus',
-        reviewCorpus: '## Review corpus\n+export class AutopilotStore {}\n',
+        reviewCorpus: '## Review corpus\n+export class PollerStore {}\n',
         bins,
         cursorChatId: 'chat-1',
         // no cwd / sessionId → rule write is skipped

@@ -58,7 +58,7 @@ and pause for your approval before anything irreversible.
 
 Each session runs in its own git worktree on its own branch, and has a **mode**
 that sets what it's for: normal build chat, Consult (read-only), Scoping,
-Design, QA, Skill Builder, an isolated experiment you can discard, or Autopilot.
+Design, QA, Skill Builder, or Orchestrate (one chat that starts other sessions).
 Side panes show the session's live dev preview, changed files, artifacts,
 background shells, context usage, and a quick side-question thread.
 
@@ -69,7 +69,7 @@ background shells, context usage, and a quick side-question thread.
 Every project has a board with epics, labels, priorities, blockers, and card
 templates. Assign a card to an agent and it picks the work up on its own
 (**autonomous dispatch**), opens a session branch, and reports back. Turn on
-**Autopilot** for an epic and the Hub dispatches its cards in order, unsticks
+**autonomous mode** for an epic and the Hub dispatches its cards in order, unsticks
 stalled turns, and lands the results. It's issue tracking and task dispatch in
 one place.
 

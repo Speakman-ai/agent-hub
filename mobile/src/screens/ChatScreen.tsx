@@ -62,8 +62,6 @@ import {
 } from '@shared/utils/sessionTitlePr';
 import { resolveLiveStreamIdentity } from '@shared/utils/activeTaskSnapshot';
 import { HUB_ASSISTANT_AGENT_ID } from '@shared/utils/hub';
-import { needsAutopilotSetup } from '@shared/utils/sessionAutopilot';
-import AutopilotSetupPrompt from '../components/AutopilotSetupPrompt';
 import WindowKeyboardAvoidingView from '../components/WindowKeyboardAvoidingView';
 import { orchestrateComposerCopy } from '@shared/utils/orchestrateComposer';
 import { orchestrateRailParentId } from '@shared/utils/orchestrateRail';
@@ -478,35 +476,21 @@ export default function ChatScreen({
         return null;
     }
   };
-  const configuringAutopilot = needsAutopilotSetup(activeSession);
-  const renderEmpty = () =>
-    configuringAutopilot && activeSessionId ? (
-      <View style={[styles.emptyContainer, styles.autopilotEmptyContainer]}>
-        <AutopilotSetupPrompt
-          key={activeSessionId}
-          mainlineAvailable={activeSession?.can_autopilot_mainline === true}
-          sessionId={activeSessionId}
-          onStarted={() => {
-            void reloadMessages();
-          }}
-          onError={(message) => Alert.alert('Autopilot', message)}
-        />
-      </View>
-    ) : (
-      <View style={styles.emptyContainer}>
-        <Text style={styles.emptyTitle}>{hubSession ? 'Ask Hub' : 'Start a conversation'}</Text>
-        {activeAgent && !hubSession ? (
-          <Text style={styles.emptySubtitle}>with {activeAgent.name}</Text>
-        ) : null}
-        <Text style={styles.emptyHint}>
-          {emptyHint
-            ? emptyHint
-            : hubSession
-              ? 'What to focus on next, kick off an agent, or configure Agent Hub.'
-              : 'Tap the menu to switch agents'}
-        </Text>
-      </View>
-    );
+  const renderEmpty = () => (
+    <View style={styles.emptyContainer}>
+      <Text style={styles.emptyTitle}>{hubSession ? 'Ask Hub' : 'Start a conversation'}</Text>
+      {activeAgent && !hubSession ? (
+        <Text style={styles.emptySubtitle}>with {activeAgent.name}</Text>
+      ) : null}
+      <Text style={styles.emptyHint}>
+        {emptyHint
+          ? emptyHint
+          : hubSession
+            ? 'What to focus on next, kick off an agent, or configure Agent Hub.'
+            : 'Tap the menu to switch agents'}
+      </Text>
+    </View>
+  );
   return (
     <SafeAreaView style={styles.container} edges={embedded ? ['bottom'] : ['top', 'bottom']}>
       {embedded || simple ? null : (
@@ -819,19 +803,6 @@ export default function ChatScreen({
               />
             </SessionForwardDockContext.Provider>
 
-            {!simple && listData.length > 0 && configuringAutopilot && activeSessionId ? (
-              <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
-                <AutopilotSetupPrompt
-                  key={activeSessionId}
-                  mainlineAvailable={activeSession?.can_autopilot_mainline === true}
-                  sessionId={activeSessionId}
-                  onStarted={() => {
-                    void reloadMessages();
-                  }}
-                  onError={(message) => Alert.alert('Autopilot', message)}
-                />
-              </View>
-            ) : null}
             <SessionApprovalCard sessionId={activeSessionId ?? null} />
             {orchestrateParentId ? (
               <TouchableOpacity
@@ -848,13 +819,7 @@ export default function ChatScreen({
             <MessageInput
               onSend={sendChat}
               onCancel={handleCancel}
-              disabled={
-                !activeAgentId ||
-                !connected ||
-                isProcessing ||
-                hubComposerLocked ||
-                configuringAutopilot
-              }
+              disabled={!activeAgentId || !connected || isProcessing || hubComposerLocked}
               isProcessing={isProcessing}
               agentColor={activeAgent?.color}
               skills={skills}
@@ -1027,11 +992,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 80,
-  },
-  autopilotEmptyContainer: {
-    justifyContent: 'flex-start',
-    paddingVertical: 16,
-    paddingHorizontal: 16,
   },
   emptyEmoji: {
     fontSize: 48,

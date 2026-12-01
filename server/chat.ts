@@ -173,7 +173,6 @@ import {
   isScopingModeActive,
   isEpicRunningSession,
   isHubModeActive,
-  isAutopilotModeActive,
 } from './session-mode.js';
 import {
   buildDesignModePreamble,
@@ -211,8 +210,6 @@ import {
   buildSidebarSeedContext,
 } from './session-sidebar.js';
 import { buildHubModePreamble } from './hub-mode-prompt.js';
-import { isSessionRecoveryBlockingChat } from './session-recovery.js';
-import { buildAutopilotModePreamble, parseAutopilotSessionConfig } from './session-autopilot.js';
 import {
   isSkillBuilderModeActive,
   isConsultBehaviorActive,
@@ -2930,17 +2927,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
     try {
       const { agentId, content, images, hookSpecificOutput } = msg;
-      if (isSessionRecoveryBlockingChat(sessionId)) {
-        ws?.send(
-          JSON.stringify({
-            type: 'error',
-            sessionId,
-            error:
-              'Autopilot recovery is stopping the previous operation. Retry after recovery completes.',
-          }),
-        );
-        return;
-      }
       const isAutoContinuation = msg._autoContinuation === true;
       const continuationDepth = msg._continuationDepth || 0;
 
@@ -3824,13 +3810,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           project: project as Project,
         });
         enrichedPrompt = `${skillBuilderPreamble}\n\n${enrichedPrompt}`;
-      }
-
-      if (isAutopilotModeActive(session!)) {
-        const autopilotPreamble = buildAutopilotModePreamble(
-          parseAutopilotSessionConfig(session!.autopilot_session_config),
-        );
-        if (autopilotPreamble) enrichedPrompt = `${autopilotPreamble}\n\n${enrichedPrompt}`;
       }
 
       if (isQaModeActive(session!)) {
@@ -5675,7 +5654,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           systemPromptFileCleanup = null;
         }
         if (!stillCurrent) {
-          // Autopilot unstick (or another spawn) replaced this handle. Do not
+          // Another spawn replaced this handle. Do not
           // delete the new turn's active_task, broadcast interrupted, or drain.
           // Termination markers are session-scoped and belong to the current
           // turn, so a stale callback must leave them for that turn's close.

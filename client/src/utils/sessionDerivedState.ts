@@ -80,7 +80,7 @@ export function showSessionDiscardAction(args: {
   session: any;
 }) {
   if (args.isWorkflowProject || args.consultActive) return false;
-  if (!args.session?.id || args.session.session_mode === 'autopilot') return false;
+  if (!args.session?.id) return false;
   if (args.session.session_mode === 'scoping') return false;
   return !isResolvePrSessionTitle(args.session.name);
 }

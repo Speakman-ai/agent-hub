@@ -69,11 +69,6 @@ export interface DeployScheduleTickerDeps {
   triggerDeployment?: typeof defaultTriggerDeployment;
   /** Test seam — defaults to {@link defaultIsEnvironmentDeployable}. */
   isEnvironmentDeployable?: typeof defaultIsEnvironmentDeployable;
-  /**
-   * Skip scheduled deploys for a caller-owned target.
-   * Tests inject this; production leaves it unset (never skip).
-   */
-  skipOwnedTarget?: (projectId: string, environment: string, ref?: string) => boolean;
   /** Test seam — defaults to {@link defaultGetSchedule}. */
   getSchedule?: typeof defaultGetSchedule;
   /** Test seam — defaults to {@link defaultListEnabledSchedules}. */
@@ -159,13 +154,6 @@ export async function runScheduledDeployment(
     // environments-config: absent from deploy.yaml OR operator-paused ⇒ skip.
     if (!isDeployable(project.id, current.environment_name, declared)) {
       log(`[deploy-schedule] ${label}: not deployable — skipped`);
-      await cleanupCheckout(checkout);
-      return;
-    }
-
-    const skipOwned = deps.skipOwnedTarget ?? (() => false);
-    if (skipOwned(project.id, current.environment_name, current.ref)) {
-      log(`[deploy-schedule] ${label}: owned target — skipped`);
       await cleanupCheckout(checkout);
       return;
     }

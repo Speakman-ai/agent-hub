@@ -144,7 +144,6 @@ import { getUserById, migrateAuthRecordIfNeeded } from './users-store.js';
 import { maybeAutoProvisionOwner } from './auth-bootstrap.js';
 import { getProjectMode, sessionUsesWorktree } from './project-mode.js';
 import { resolveSessionWorktreePath } from './session-env/workflow-session-env.js';
-import { isSessionRecovering } from './session-recovery.js';
 import { isSessionWorktreeLocked } from './session-worktree-lock.js';
 import {
   ensureSessionWorkspace,
@@ -289,10 +288,6 @@ import createDeploymentRoutes from './routes/deployments.js';
 import { recoverInFlightDeployments } from './deploy/deploy-orchestrator.js';
 import { prepareDeploymentCheckout } from './deploy/deployment-checkout.js';
 import { maybeRunDeployTriggers } from './deploy/deploy-trigger-hook.js';
-import {
-  initMainlineDeployWatcher,
-  mainlineSessionOwnsEnvironment,
-} from './autopilot-mainline-deploy-wiring.js';
 import { initDeploySchedules } from './deploy/deploy-schedule-ticker.js';
 import { initReleaseGates, requestReleaseGateSweep } from './deploy/release-gate-ticker.js';
 import { initDailySummarySchedules } from './daily-summary-schedule.js';
@@ -393,14 +388,10 @@ import {
   type TriggerUncommittedCommitNudgeArgs,
 } from './uncommitted-commit-nudge.js';
 import { setReadyToPushAutomationHook } from './finalize/orchestrator.js';
-import { setMainlineSlotFreedListener } from './session-autopilot-slot.js';
 import {
   maybeAutoPushReadyFinalizeRun,
   maybeAutoMergeAfterChecks,
   recoverDroppedMergesOnBoot,
-  restartFinalizeAfterMainlineAbsent,
-  resumeMainlineFinalize,
-  retryParkedPushAfterSlotFreed,
   setFinalizeAutomationRouteDeps,
 } from './finalize/automation-runner.js';
 import { initWikiDocMergeHook } from './wiki-doc-session.js';
@@ -1014,8 +1005,6 @@ app.use(
         broadcast,
         config,
         findProject,
-        skipOwnedTarget: (projectId, env) =>
-          mainlineSessionOwnsEnvironment(findAgent, projectId, env),
       });
       // Review safety net for external pushes: any moved branch backing
       // an open PR gets the Reviewer agent when the head isn't already
@@ -1415,8 +1404,6 @@ const nativePr = createNativePrService({
       broadcast,
       config,
       findProject,
-      skipOwnedTarget: (projectId, env) =>
-        mainlineSessionOwnsEnvironment(findAgent, projectId, env),
     });
     // A merge may have completed the last session/epic a release gate is waiting
     // on — nudge an off-cadence sweep so the gate fires promptly (the minute
@@ -2962,19 +2949,6 @@ recoverInFlightDeployments({
   },
   releaseDigestConfig: config,
 });
-// After deployment recovery, so an in-flight Autopilot deploy is running
-// again before the watcher reads its row.
-initMainlineDeployWatcher({
-  stmts: stmts!,
-  broadcast,
-  config,
-  findProject,
-  findAgent,
-  orgId: getActiveOrgId,
-  restartFinalize: restartFinalizeAfterMainlineAbsent,
-  resumeFinalize: resumeMainlineFinalize,
-  handleChat: (ws: unknown, msg: ChatMessage) => handleChat!(ws, msg),
-});
 
 attachDefaultPreviewProxyUpgrade(
   server,
@@ -3103,10 +3077,6 @@ initAgentChannels({
 setReadyToPushAutomationHook((sessionId, runId) => {
   void maybeAutoPushReadyFinalizeRun({ sessionId, runId });
 });
-// Deferred: the listener fires inside the slot write that freed it.
-setMainlineSlotFreedListener((sessionId) => {
-  setImmediate(() => retryParkedPushAfterSlotFreed(sessionId));
-});
 // When a hosted-repo head's checks pass, complete any deferred native
 // Auto-Merge that earlier raced an in-flight required check. The work is
 // intentionally detached (we don't block CI-run completion on the merge), so
@@ -3201,7 +3171,6 @@ function handleEditQueueItem(sessionId: string, messageId: string, content: stri
 }
 
 function drainQueue(sessionId: string): void {
-  if (isSessionRecovering(sessionId)) return;
   if (activeProcesses.has(sessionId)) return;
   if (isSessionWorktreeLocked(sessionId)) return;
   if (drainingLock.has(sessionId)) return;

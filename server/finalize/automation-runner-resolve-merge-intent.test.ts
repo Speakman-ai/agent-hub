@@ -101,7 +101,7 @@ function recordPush(runId: string, sessionId: string): void {
   stmts.updateFinalizeRunPrUrl.run(PR_URL, runId);
   stmts.markFinalizeRunPushed.run(runId);
   stampPushedAutomationLevel(stmts, runId, session(sessionId));
-  lockSessionAfterFinalizePush(stmts, sessionId, session(sessionId));
+  lockSessionAfterFinalizePush(stmts, sessionId);
 }
 
 /** The original session already pushed and its merge was refused (the PR went stale). */
@@ -337,7 +337,7 @@ describe('a resolve push whose stamp failed', () => {
       runId,
       session(resolve),
     );
-    lockSessionAfterFinalizePush(stmts, resolve, session(resolve));
+    lockSessionAfterFinalizePush(stmts, resolve);
     stmts.updateSessionLastTurnError.run('API Error: socket closed', resolve);
 
     expect(readPrMergeIntent(stmts, PR_URL).merge).toBe(false);
@@ -365,7 +365,7 @@ describe('a resolve push whose stamp failed, racing the checks-passed retry', ()
       publish(runId);
       stmts.updateFinalizeRunPrUrl.run(PR_URL, runId);
       stmts.markFinalizeRunPushed.run(runId);
-      lockSessionAfterFinalizePush(stmts, resolve, session(resolve));
+      lockSessionAfterFinalizePush(stmts, resolve);
       stmts.updateSessionLastTurnError.run('API Error: socket closed', resolve);
       const refused = args.landGuard?.({ headSha: prHeadSha });
       return refused

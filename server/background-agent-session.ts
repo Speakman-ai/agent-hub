@@ -44,7 +44,6 @@ export const BACKGROUND_SESSION_MODES = [
   'consult',
   'scoping',
   'skill-builder',
-  'autopilot',
 ] as const;
 
 export type BackgroundSessionMode = (typeof BACKGROUND_SESSION_MODES)[number];
@@ -93,8 +92,7 @@ export function defaultBackgroundSessionModeForProject(
 
 /**
  * Split a control value into the two session columns it drives. Finalize
- * levels run in `chat` mode; autopilot pins `push` like the session-create
- * route does.
+ * levels run in `chat` mode.
  */
 export function resolveBackgroundSessionControl(
   value: string | null | undefined,
@@ -112,8 +110,6 @@ export function resolveBackgroundSessionControl(
     case 'push':
     case 'merge':
       return { sessionMode: 'chat', finalizeAutomation: v };
-    case 'autopilot':
-      return { sessionMode: 'autopilot', finalizeAutomation: 'push' };
     default:
       return { sessionMode: v, finalizeAutomation: 'manual' };
   }

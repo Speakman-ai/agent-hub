@@ -77,7 +77,7 @@ const { default: EpicDetailScreen } = await import('./EpicDetailScreen');
 const initialBoard = {
   columns: [],
   cards: [],
-  epics: [{ id: 'e-1', name: 'Project Autopilot' }],
+  epics: [{ id: 'e-1', name: 'Project Alpha' }],
   phases: [{ id: 'phase-1', epic_id: 'e-1', name: 'Initial build', position: 0 }],
   specItems: [
     {
