@@ -129,4 +129,38 @@ describe('POST /board/cards from a scoping session', () => {
       .expect(200);
     expect((res.body as CardBody).epic_id ?? null).toBeNull();
   });
+  it.each(['scoping', 'orchestrate'])(
+    'keeps tickets a %s session files unlinked so each create makes a new card',
+    async (mode) => {
+      const { projectId, sessionId, epicId, columnId } = await setup(mode);
+      const create = (title: string) =>
+        request
+          .post(`/api/projects/${projectId}/board/cards`)
+          .set('X-Agent-Hub-Session-Id', sessionId)
+          .send({ title, columnId, sessionId, epicId })
+          .expect(200);
+      const first = await create('First manager ticket');
+      const second = await create('Second manager ticket');
+      expect(second.headers['x-agent-hub-card-deduplicated']).toBeUndefined();
+      const a = first.body as CardBody & { session_id: string | null };
+      const b = second.body as CardBody & { session_id: string | null };
+      expect(b.id).not.toBe(a.id);
+      expect(a.session_id ?? null).toBeNull();
+      expect(b.session_id ?? null).toBeNull();
+      expect(a.epic_id).toBe(epicId);
+
+      const detail = await request.get(`/api/sessions/${sessionId}`).expect(200);
+      expect((detail.body as { name: string }).name).not.toBe('First manager ticket');
+    },
+  );
+
+  it('still links a ticket a chat session files for itself', async () => {
+    const { projectId, sessionId, columnId } = await setup('chat');
+    const res = await request
+      .post(`/api/projects/${projectId}/board/cards`)
+      .set('X-Agent-Hub-Session-Id', sessionId)
+      .send({ title: 'My own ticket', columnId, sessionId })
+      .expect(200);
+    expect((res.body as { session_id: string | null }).session_id).toBe(sessionId);
+  });
 });
