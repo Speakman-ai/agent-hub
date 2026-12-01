@@ -11837,6 +11837,105 @@ components:
         - alarmSegments
         - alerts
       description: A bounded, bucketed metric range plus the alert timeline over the same window. Read by REST polling — there is no metric WebSocket (decision INFRA-UI).
+    ProjectLinkErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          description: "Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`."
+        check:
+          nullable: true
+          description: The git-remote check, when the refusal came from it.
+      required:
+        - error
+        - code
+      description: Error envelope.
+    ProjectRemoteLink:
+      type: object
+      properties:
+        hubId:
+          type: string
+        hubUrl:
+          type: string
+          description: Remote Hub base URL at link time.
+        projectId:
+          type: string
+          description: Project id on the remote Hub.
+        projectName:
+          type: string
+        gitRemoteName:
+          type: string
+          description: Remote in the folder that points at the project's hosted repo.
+        linkedAt:
+          type: string
+      required:
+        - hubId
+        - hubUrl
+        - projectId
+        - projectName
+        - gitRemoteName
+        - linkedAt
+      description: A local project's link to a project on a remote Hub.
+    ProjectLinkCheck:
+      type: object
+      properties:
+        verdict:
+          type: string
+          enum:
+            - matched
+            - missing
+            - not_git_repo
+            - not_hosted
+          description: "`matched`: a remote already points at the hosted repo. `missing`: none does; the remote project has a hosted repo, so one can be added. `not_git_repo`: the folder is not a git repo, linking is refused. `not_hosted`: the remote project has no hosted repo."
+        hubId:
+          type: string
+        hubUrl:
+          type: string
+        remoteProject:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+          required:
+            - id
+            - name
+        expectedUrl:
+          type: string
+          description: Plain URL (`<hub>/git/<projectId>.git`) a new remote points at.
+        matchedRemote:
+          type: string
+          nullable: true
+        remotes:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              url:
+                type: string
+                description: Remote URL with any userinfo removed.
+            required:
+              - name
+              - url
+        suggestedRemoteName:
+          type: string
+        message:
+          type: string
+      required:
+        - verdict
+        - hubId
+        - hubUrl
+        - remoteProject
+        - expectedUrl
+        - matchedRemote
+        - remotes
+        - suggestedRemoteName
+        - message
     RemoteHubErrorResponse:
       type: object
       properties:
@@ -37582,6 +37681,9 @@ paths:
                   cloneUrl:
                     type: string
                     nullable: true
+                  repoExists:
+                    type: boolean
+                    description: True when hosting is on and the bare repo exists, so the clone URL can be fetched from and pushed to.
                   defaultBranch:
                     type: string
                     nullable: true
@@ -37637,6 +37739,7 @@ paths:
                 required:
                   - enabled
                   - cloneUrl
+                  - repoExists
                   - defaultBranch
                   - branchCount
                   - importState
@@ -37691,6 +37794,9 @@ paths:
                   cloneUrl:
                     type: string
                     nullable: true
+                  repoExists:
+                    type: boolean
+                    description: True when hosting is on and the bare repo exists, so the clone URL can be fetched from and pushed to.
                   defaultBranch:
                     type: string
                     nullable: true
@@ -37746,6 +37852,7 @@ paths:
                 required:
                   - enabled
                   - cloneUrl
+                  - repoExists
                   - defaultBranch
                   - branchCount
                   - importState
@@ -37808,6 +37915,9 @@ paths:
                   cloneUrl:
                     type: string
                     nullable: true
+                  repoExists:
+                    type: boolean
+                    description: True when hosting is on and the bare repo exists, so the clone URL can be fetched from and pushed to.
                   defaultBranch:
                     type: string
                     nullable: true
@@ -37863,6 +37973,7 @@ paths:
                 required:
                   - enabled
                   - cloneUrl
+                  - repoExists
                   - defaultBranch
                   - branchCount
                   - importState
@@ -38411,6 +38522,9 @@ paths:
                       cloneUrl:
                         type: string
                         nullable: true
+                      repoExists:
+                        type: boolean
+                        description: True when hosting is on and the bare repo exists, so the clone URL can be fetched from and pushed to.
                       defaultBranch:
                         type: string
                         nullable: true
@@ -38466,6 +38580,7 @@ paths:
                     required:
                       - enabled
                       - cloneUrl
+                      - repoExists
                       - defaultBranch
                       - branchCount
                       - importState
@@ -38554,6 +38669,9 @@ paths:
                   cloneUrl:
                     type: string
                     nullable: true
+                  repoExists:
+                    type: boolean
+                    description: True when hosting is on and the bare repo exists, so the clone URL can be fetched from and pushed to.
                   defaultBranch:
                     type: string
                     nullable: true
@@ -38609,6 +38727,7 @@ paths:
                 required:
                   - enabled
                   - cloneUrl
+                  - repoExists
                   - defaultBranch
                   - branchCount
                   - importState
@@ -48563,6 +48682,210 @@ paths:
                     type: string
                 required:
                   - error
+  /api/local/projects/{projectId}/remote-link/check:
+    get:
+      tags:
+        - Local
+      summary: Check whether a local folder can be linked to a remote Hub project
+      description: Reads the folder remotes and the remote project. Saves nothing.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: hubId
+          in: query
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: remoteProjectId
+          in: query
+      responses:
+        "200":
+          description: The git-remote verdict.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkCheck"
+        "400":
+          description: Not a local desktop server, not a work-in-place project, not a git repo, or a bad request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "404":
+          description: Unknown local project, remote Hub, or remote project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "502":
+          description: The remote Hub could not be reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "503":
+          description: Not running inside the desktop app.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+  /api/local/projects/{projectId}/remote-link:
+    put:
+      tags:
+        - Local
+      summary: Link a local work-in-place project to a remote Hub project
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hubId:
+                  type: string
+                  minLength: 1
+                remoteProjectId:
+                  type: string
+                  minLength: 1
+                gitRemote:
+                  type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - add
+                        - set-url
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 64
+                  required:
+                    - action
+                    - name
+                  description: "When no remote points at the hosted repo: `add` a new remote, or `set-url` to repoint an existing one. Only the plain URL is written; the key never is."
+              required:
+                - hubId
+                - remoteProjectId
+              description: Body for PUT /api/local/projects/{projectId}/remote-link.
+      responses:
+        "200":
+          description: Linked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  remoteLink:
+                    $ref: "#/components/schemas/ProjectRemoteLink"
+                  check:
+                    $ref: "#/components/schemas/ProjectLinkCheck"
+                required:
+                  - remoteLink
+                  - check
+        "400":
+          description: Not a local desktop server, not a work-in-place project, not a git repo, or a bad request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "404":
+          description: Unknown local project, remote Hub, or remote project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "409":
+          description: No remote points at the hosted repo and `gitRemote` was not given, the name is taken, or the remote project has no hosted repo.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "502":
+          description: The remote Hub could not be reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "503":
+          description: Not running inside the desktop app.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+    delete:
+      tags:
+        - Local
+      summary: Unlink a local project from its remote Hub project
+      description: Clears the link only. The folder and any git remote stay as they are.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Unlinked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "400":
+          description: Not a local desktop server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "404":
+          description: Unknown local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
   /api/local/remote-hubs:
     get:
       tags:

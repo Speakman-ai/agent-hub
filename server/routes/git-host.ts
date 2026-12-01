@@ -73,6 +73,10 @@ const ImportStateSchema = z
 const GitHostStatusSchema = z.object({
   enabled: z.boolean(),
   cloneUrl: z.string().nullable(),
+  repoExists: z.boolean().openapi({
+    description:
+      'True when hosting is on and the bare repo exists, so the clone URL can be fetched from and pushed to.',
+  }),
   defaultBranch: z.string().nullable(),
   branchCount: z.number(),
   importState: ImportStateSchema,

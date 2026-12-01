@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import RemoteLinkBadge from './RemoteLinkBadge';
 import HubChatBacklinks from './HubChatBacklinks';
 import {
   formatSessionExport,
@@ -143,6 +144,8 @@ export default function TopBar({
    */
   backgroundShellWatch,
   projectId,
+  /** Remote Hub link of the session's local project, when it has one. */
+  remoteLink = null,
   showToast,
   onOpenForward,
   canForward,
@@ -288,6 +291,7 @@ export default function TopBar({
                 {activeSessionId && !simple && (
                   <HubChatBacklinks kind="session" targetId={activeSessionId} variant="menu" />
                 )}
+                {!simple && <RemoteLinkBadge link={remoteLink} />}
               </div>
             </div>
           </>

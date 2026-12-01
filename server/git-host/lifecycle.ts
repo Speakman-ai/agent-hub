@@ -199,6 +199,8 @@ export async function disableGitHost(project: Project, deps: DisableGitHostDeps)
 export interface GitHostStatus {
   enabled: boolean;
   cloneUrl: string | null;
+  /** True when hosting is on and the bare repo exists on disk. */
+  repoExists: boolean;
   defaultBranch: string | null;
   branchCount: number;
   importState: GitHostImportState | null;
@@ -220,13 +222,12 @@ function deriveGithubSlug(repoUrl: string | null | undefined): string | null {
 
 export async function getGitHostStatus(project: Project, dataDir?: string): Promise<GitHostStatus> {
   const enabled = project.gitHost === 'agenthub';
-  const info =
-    enabled && hostedRepoExists(project.id, dataDir ?? config.dataDir)
-      ? await getHostedRepoInfo(project.id, dataDir ?? config.dataDir)
-      : null;
+  const repoExists = enabled && hostedRepoExists(project.id, dataDir ?? config.dataDir);
+  const info = repoExists ? await getHostedRepoInfo(project.id, dataDir ?? config.dataDir) : null;
   return {
     enabled,
     cloneUrl: enabled ? gitHostCloneUrl(project.id) : null,
+    repoExists,
     defaultBranch: info?.defaultBranch ?? null,
     branchCount: info?.branchCount ?? 0,
     importState: getGitHostImportState(project.id),
