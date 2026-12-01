@@ -59,7 +59,9 @@
     "check:mirrored-modules": "npx tsx scripts/check-mirrored-modules.ts",
     "check:deferral-comments": "npx tsx scripts/check-deferral-comments.ts",
     "check:added-lines": "npx tsx scripts/check-added-lines.mjs",
-    "bench:preview-burst": "node scripts/preview-burst-bench.mjs"
+    "bench:preview-burst": "node scripts/preview-burst-bench.mjs",
+    "formal:fetch": "npx tsx scripts/formal/fetch-tla2tools.ts",
+    "verify:formal": "npx tsx scripts/formal/verify-formal.ts"
   },
   "engines": {
     "node": ">=22.14.0 <23.0.0"

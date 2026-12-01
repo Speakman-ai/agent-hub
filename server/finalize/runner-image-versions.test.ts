@@ -32,6 +32,7 @@ describe('runner image versions — recorded targets', () => {
       buildx: '0.34.1',
       githubCli: '2.95.0',
       awsCli: '2.36.8',
+      jre: '21.0.13',
     });
     expect(MANIFEST_SNAPSHOT.image).toBe('ubuntu-24.04');
     expect(MANIFEST_SNAPSHOT.reconciledOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -74,6 +75,9 @@ describe('runner image versions — Dockerfile drift guard', () => {
     expect(argDefault(df, 'RUNNER_AWSCLI_VERSION'), 'RUNNER_AWSCLI_VERSION').toBe(
       RUNNER_IMAGE_VERSIONS.awsCli,
     );
+    expect(argDefault(df, 'RUNNER_JRE_VERSION'), 'RUNNER_JRE_VERSION').toBe(
+      RUNNER_IMAGE_VERSIONS.jre,
+    );
   });
 
   // Ubuntu 24.04 has no `awscli` apt package, so a project cannot get `aws`
@@ -85,6 +89,15 @@ describe('runner image versions — Dockerfile drift guard', () => {
     expect(df).toContain('AWS_ARCH=x86_64');
     expect(df).toContain('./aws/install');
     expect(df).toContain('aws --version');
+  });
+
+  // verify:formal runs TLC, which needs a Java runtime in the gate image.
+  it('installs a headless JRE soft-pinned to the recorded patch line', () => {
+    const df = readDockerfile();
+    expect(df).toContain('openjdk-21-jre-headless');
+    expect(df).toContain('grep -E "^${RUNNER_JRE_VERSION}[.+]"');
+    expect(df).toContain('java -version');
+    expect(RUNNER_IMAGE_VERSIONS.jre.split('.')[0]).toBe('21');
   });
 
   it('NodeSource setup script selects the pinned Node major line', () => {

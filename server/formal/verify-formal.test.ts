@@ -1,0 +1,399 @@
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+
+// TLC runs on the JVM; unit tests must never start it. Mock child_process and
+// replay recorded TLC output instead.
+vi.mock('node:child_process', () => ({ spawn: vi.fn(), spawnSync: vi.fn() }));
+
+const { spawn, spawnSync } = await import('node:child_process');
+const {
+  buildTlcArgs,
+  discoverModels,
+  evaluateRun,
+  JAVA_MISSING_MESSAGE,
+  parseCoversManifest,
+  parseExpectedViolation,
+  parseJavaMajor,
+  verifyFormal,
+} = await import('./verify-formal.js');
+const { parseTlcOutput } = await import('./tlc-output.js');
+
+const fixture = (name: string) =>
+  readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), 'fixtures', `tlc-${name}.txt`),
+    'utf8',
+  );
+
+class FakeProc extends EventEmitter {
+  stdout = new EventEmitter();
+  stderr = new EventEmitter();
+}
+
+/** Make each spawn replay the next (output, exitCode) pair. */
+function queueTlc(...runs: Array<[string, number]>) {
+  for (const [output, code] of runs) {
+    (spawn as unknown as Mock).mockImplementationOnce(() => {
+      const p = new FakeProc();
+      setImmediate(() => {
+        p.stdout.emit('data', Buffer.from(output));
+        p.emit('close', code);
+      });
+      return p;
+    });
+  }
+}
+
+function javaPresent(version = 'openjdk version "21.0.13.1" 2026-11-17 LTS') {
+  (spawnSync as unknown as Mock).mockReturnValue({ status: 0, stdout: '', stderr: version });
+}
+
+function writeModel(root: string, name: string, files: Record<string, string>) {
+  const dir = join(root, 'formal', name);
+  mkdirSync(dir, { recursive: true });
+  for (const [f, body] of Object.entries(files)) writeFileSync(join(dir, f), body);
+  return dir;
+}
+
+const SPEC = '---- MODULE Counter ----\n====\n';
+const fakeJar = async () => '/cache/tla2tools.jar';
+
+let root: string;
+let lines: string[];
+const log = (l: string) => lines.push(l);
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'verify-formal-test-'));
+  lines = [];
+  vi.mocked(spawn).mockReset();
+  vi.mocked(spawnSync).mockReset();
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+describe('discoverModels', () => {
+  it('pairs each config with its spec and marks expect-fail configs', () => {
+    writeModel(root, 'dispatch', {
+      'Dispatch.tla': SPEC,
+      'Dispatch.cfg': 'INIT Init\n',
+      'Dispatch.no-cap.expect-fail.cfg': '\\* expect-violation: InFlightBounded\nINIT Init\n',
+      'Helpers.tla': SPEC,
+      'covers.json': JSON.stringify({
+        files: ['server/autonomous.ts'],
+        lastVerifiedCommit: 'abc123',
+      }),
+    });
+    const { models, problems } = discoverModels(join(root, 'formal'));
+    expect(problems).toEqual([]);
+    expect(models).toHaveLength(1);
+    expect(models[0].covers).toEqual({
+      files: ['server/autonomous.ts'],
+      lastVerifiedCommit: 'abc123',
+    });
+    expect(
+      models[0].runs.map((r) => [r.configFile, r.specFile, r.expectFail, r.expectedViolation]),
+    ).toEqual([
+      ['Dispatch.cfg', 'Dispatch.tla', false, undefined],
+      ['Dispatch.no-cap.expect-fail.cfg', 'Dispatch.tla', true, 'InFlightBounded'],
+    ]);
+  });
+
+  it('flags a model directory with nothing to check and a config with no spec', () => {
+    writeModel(root, 'empty', { 'README.md': 'wip' });
+    writeModel(root, 'orphan', { 'Missing.cfg': 'INIT Init\n' });
+    const { problems } = discoverModels(join(root, 'formal'));
+    expect(problems).toEqual([
+      'formal/empty: no .cfg files, so nothing would be checked',
+      'formal/orphan/Missing.cfg: no matching spec Missing.tla',
+    ]);
+  });
+
+  it('flags a malformed covers.json', () => {
+    writeModel(root, 'm', {
+      'M.tla': SPEC,
+      'M.cfg': '',
+      'covers.json': '{"files": "server/x.ts"}',
+    });
+    expect(discoverModels(join(root, 'formal')).problems).toEqual([
+      'formal/m/covers.json: "files" must be an array of non-empty strings',
+    ]);
+  });
+
+  it('finds the committed smoke model', () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const { models, problems } = discoverModels(join(repoRoot, 'formal'));
+    expect(problems).toEqual([]);
+    const smoke = models.find((m) => m.name === '_smoke');
+    expect(smoke?.runs.map((r) => r.expectFail)).toEqual([false, true]);
+  });
+});
+
+describe('parsing helpers', () => {
+  it('reads the expected violation from a cfg comment', () => {
+    expect(parseExpectedViolation('CONSTANT N = 3\n\\*  expect-violation: deadlock\n')).toBe(
+      'deadlock',
+    );
+    expect(parseExpectedViolation('INIT Init\n')).toBeUndefined();
+  });
+
+  it('parses java -version majors, old and new style', () => {
+    expect(parseJavaMajor('openjdk version "21.0.13.1" 2026-11-17 LTS')).toBe(21);
+    expect(parseJavaMajor('java version "1.8.0_402"')).toBe(8);
+    expect(parseJavaMajor('nonsense')).toBeNull();
+  });
+
+  it('rejects covers.json that is not an object', () => {
+    expect(() => parseCoversManifest('[]', 'c.json')).toThrow(/expected an object/);
+    expect(() => parseCoversManifest('{', 'c.json')).toThrow(/invalid JSON/);
+  });
+
+  it('runs TLC in tool mode against the cached jar', () => {
+    const args = buildTlcArgs(
+      '/cache/tla2tools.jar',
+      { model: 'm', dir: '/x', specFile: 'M.tla', configFile: 'M.cfg', expectFail: false },
+      '/tmp/meta',
+      'auto',
+    );
+    expect(args).toEqual([
+      '-XX:+UseParallelGC',
+      '-cp',
+      '/cache/tla2tools.jar',
+      'tlc2.TLC',
+      '-tool',
+      '-workers',
+      'auto',
+      '-metadir',
+      '/tmp/meta',
+      '-config',
+      'M.cfg',
+      'M.tla',
+    ]);
+  });
+});
+
+describe('evaluateRun', () => {
+  const pass = parseTlcOutput(fixture('pass'), 0);
+  const invariant = parseTlcOutput(fixture('invariant-violation'), 12);
+  const deadlock = parseTlcOutput(fixture('deadlock'), 11);
+  const parseError = parseTlcOutput(fixture('parse-error'), 150);
+
+  it('normal configs pass only when TLC finds nothing', () => {
+    expect(evaluateRun({ expectFail: false }, pass).ok).toBe(true);
+    expect(evaluateRun({ expectFail: false }, invariant)).toEqual({
+      ok: false,
+      message: 'violation (invariant Small): Invariant Small is violated.',
+    });
+    expect(evaluateRun({ expectFail: false }, deadlock).ok).toBe(false);
+  });
+
+  it('expect-fail configs pass only on a real violation', () => {
+    expect(evaluateRun({ expectFail: true }, invariant).ok).toBe(true);
+    expect(evaluateRun({ expectFail: true }, deadlock).ok).toBe(true);
+    expect(evaluateRun({ expectFail: true }, pass)).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('no longer catches anything'),
+    });
+  });
+
+  it('a TLC error never satisfies an expect-fail config', () => {
+    expect(evaluateRun({ expectFail: true }, parseError)).toEqual({
+      ok: false,
+      message: 'TLC error: Parsing or semantic analysis failed.',
+    });
+  });
+
+  it('an evaluation failure does not satisfy an expect-fail config, whatever the exit code', () => {
+    for (const code of [13, 255]) {
+      const r = parseTlcOutput(fixture('action-property-eval-error'), code);
+      expect(evaluateRun({ expectFail: true }, r)).toEqual({
+        ok: false,
+        message: 'TLC error: Evaluating action property StepOk failed.',
+      });
+    }
+  });
+
+  it('a false ASSUME does not satisfy an expect-fail config', () => {
+    const assumption = parseTlcOutput(fixture('assumption'), 10);
+    expect(evaluateRun({ expectFail: true }, assumption)).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('mutation was never checked'),
+    });
+    expect(evaluateRun({ expectFail: false }, assumption).ok).toBe(false);
+  });
+
+  it('checks which invariant tripped when the config names one', () => {
+    expect(evaluateRun({ expectFail: true, expectedViolation: 'Small' }, invariant).ok).toBe(true);
+    expect(evaluateRun({ expectFail: true, expectedViolation: 'deadlock' }, deadlock).ok).toBe(
+      true,
+    );
+    expect(
+      evaluateRun({ expectFail: true, expectedViolation: 'InBounds' }, invariant),
+    ).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('expected InBounds to be violated, got invariant Small'),
+    });
+  });
+});
+
+describe('verifyFormal', () => {
+  beforeEach(() => {
+    writeModel(root, 'counter', {
+      'Counter.tla': SPEC,
+      'Counter.cfg': 'INIT Init\n',
+      'Counter.bad.expect-fail.cfg': '\\* expect-violation: Small\nINIT Init\n',
+    });
+  });
+
+  it('exits 0 when every run behaves as expected', async () => {
+    javaPresent();
+    queueTlc([fixture('pass'), 0], [fixture('invariant-violation'), 12]);
+    const code = await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} });
+    expect(code).toBe(0);
+    expect(lines).toContain('PASS counter/Counter.cfg: no violations');
+    expect(lines).toContain(
+      'PASS counter/Counter.bad.expect-fail.cfg: violation found as expected (invariant Small)',
+    );
+    expect(vi.mocked(spawn)).toHaveBeenCalledTimes(2);
+    const [bin, args, opts] = vi.mocked(spawn).mock.calls[0] as unknown as [
+      string,
+      string[],
+      { cwd: string },
+    ];
+    expect(bin).toBe('java');
+    expect(args).toContain('/cache/tla2tools.jar');
+    expect(opts.cwd).toBe(join(root, 'formal', 'counter'));
+  });
+
+  it('exits 1 and prints the counterexample on a violation', async () => {
+    javaPresent();
+    queueTlc([fixture('invariant-violation'), 12], [fixture('invariant-violation'), 12]);
+    const code = await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} });
+    expect(code).toBe(1);
+    const out = lines.join('\n');
+    expect(out).toContain('FAIL counter/Counter.cfg: violation (invariant Small)');
+    expect(out).toContain('Counterexample (formal/counter/Counter.tla):');
+    expect(out).toContain('  Step 3: Increment\n    count: 1 -> 2');
+    expect(out).toContain('verify:formal: 1 of 2 check(s) failed.');
+  });
+
+  it('prints the state of an initial-state violation and a stuttering ending', async () => {
+    javaPresent();
+    queueTlc([fixture('initial-state-violation'), 12], [fixture('temporal-stuttering'), 13]);
+    expect(await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} })).toBe(1);
+    const out = lines.join('\n');
+    expect(out).toContain(
+      'FAIL counter/Counter.cfg: violation (invariant Small): Invariant Small is violated by the initial state:\n' +
+        'Counterexample (formal/counter/Counter.tla):\n' +
+        '  Step 1: Initial predicate\n    phase = "idle"\n    count = 5',
+    );
+    expect(out).toContain('  Step 4: stutters forever (no further action is taken)');
+  });
+
+  it('exits 1 when an expect-fail config passes', async () => {
+    javaPresent();
+    queueTlc([fixture('pass'), 0], [fixture('pass'), 0]);
+    expect(await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} })).toBe(1);
+    expect(lines.join('\n')).toContain(
+      'FAIL counter/Counter.bad.expect-fail.cfg: expected a violation',
+    );
+  });
+
+  it('exits 1 on a deadlock and on a TLC parse error, printing the parser output', async () => {
+    javaPresent();
+    queueTlc([fixture('deadlock'), 11], [fixture('parse-error'), 150]);
+    expect(await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} })).toBe(1);
+    const out = lines.join('\n');
+    expect(out).toContain('FAIL counter/Counter.cfg: violation (deadlock): Deadlock reached.');
+    expect(out).toContain('FAIL counter/Counter.bad.expect-fail.cfg: TLC error');
+    expect(out).toContain('***Parse Error***');
+  });
+
+  it('exits 2 with setup instructions when java is missing', async () => {
+    (spawnSync as unknown as Mock).mockReturnValue({
+      status: null,
+      error: new Error('spawnSync java ENOENT'),
+    });
+    const ensureJar = vi.fn(fakeJar);
+    expect(await verifyFormal({ repoRoot: root, log, ensureJar, env: {} })).toBe(2);
+    expect(lines).toEqual([JAVA_MISSING_MESSAGE]);
+    expect(ensureJar).not.toHaveBeenCalled();
+    expect(vi.mocked(spawn)).not.toHaveBeenCalled();
+  });
+
+  it('rejects a Java older than TLC supports', async () => {
+    javaPresent('java version "1.8.0_402"');
+    expect(await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} })).toBe(2);
+    expect(lines[0]).toContain('is Java 8');
+  });
+
+  it('uses JAVA_HOME when set', async () => {
+    javaPresent();
+    queueTlc([fixture('pass'), 0], [fixture('invariant-violation'), 12]);
+    await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: { JAVA_HOME: '/opt/jre' } });
+    expect(vi.mocked(spawnSync).mock.calls[0][0]).toBe('/opt/jre/bin/java');
+    expect(vi.mocked(spawn).mock.calls[0][0]).toBe('/opt/jre/bin/java');
+  });
+
+  it('exits 2 when the jar cannot be fetched or verified', async () => {
+    javaPresent();
+    const ensureJar = async () => {
+      throw new Error('tla2tools.jar checksum mismatch');
+    };
+    expect(await verifyFormal({ repoRoot: root, log, ensureJar, env: {} })).toBe(2);
+    expect(lines).toEqual(['tla2tools.jar checksum mismatch']);
+  });
+
+  it('fails a malformed model directory even when the other runs pass', async () => {
+    writeModel(root, 'empty', { 'notes.md': '' });
+    javaPresent();
+    queueTlc([fixture('pass'), 0], [fixture('invariant-violation'), 12]);
+    expect(await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} })).toBe(1);
+    expect(lines).toContain('FAIL formal/empty: no .cfg files, so nothing would be checked');
+  });
+
+  it('--model limits the run and an unknown model is a usage error', async () => {
+    writeModel(root, 'other', { 'O.tla': SPEC, 'O.cfg': '' });
+    javaPresent();
+    queueTlc([fixture('pass'), 0]);
+    expect(
+      await verifyFormal({
+        repoRoot: root,
+        argv: ['--model', 'other'],
+        log,
+        ensureJar: fakeJar,
+        env: {},
+      }),
+    ).toBe(0);
+    expect(vi.mocked(spawn)).toHaveBeenCalledTimes(1);
+    expect(
+      await verifyFormal({
+        repoRoot: root,
+        argv: ['--model=nope'],
+        log,
+        ensureJar: fakeJar,
+        env: {},
+      }),
+    ).toBe(2);
+    expect(
+      await verifyFormal({ repoRoot: root, argv: ['--bogus'], log, ensureJar: fakeJar, env: {} }),
+    ).toBe(2);
+  });
+
+  it('--list prints the runs without starting java', async () => {
+    expect(
+      await verifyFormal({ repoRoot: root, argv: ['--list'], log, ensureJar: fakeJar, env: {} }),
+    ).toBe(0);
+    expect(lines).toEqual([
+      'counter/Counter.cfg',
+      'counter/Counter.bad.expect-fail.cfg (expect-fail)',
+    ]);
+    expect(vi.mocked(spawnSync)).not.toHaveBeenCalled();
+  });
+
+  it('fails when there is nothing to verify', async () => {
+    rmSync(join(root, 'formal'), { recursive: true });
+    expect(await verifyFormal({ repoRoot: root, log, ensureJar: fakeJar, env: {} })).toBe(1);
+  });
+});
