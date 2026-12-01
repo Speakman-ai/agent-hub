@@ -22,7 +22,13 @@ import { spawn, type ChildProcess } from 'child_process';
 import type { RouteDeps } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { trackChild, killProcessGroup } from '../process-groups.js';
-import { ensurePerUserHome, perUserHomePath } from '../per-user-home.js';
+import { perUserHomePath } from '../per-user-home.js';
+import {
+  cliLoginHome,
+  localCliLoginGuard,
+  userHomeDir,
+  usesUserCliHome,
+} from '../local-cli-home.js';
 import {
   applyMuseSpawnEnv,
   computeMuseUiStatus,
@@ -43,6 +49,8 @@ const PerUserMuseStatus = z.object({
   }),
   loginInProgress: z.boolean(),
   statusError: z.string().nullable(),
+  /** Local desktop app: engines use the computer's own CLI login; sign-out is refused. */
+  localCliLogin: z.boolean().optional(),
 });
 
 const PerUserMuseLoginResponse = z.object({
@@ -54,6 +62,11 @@ const PerUserMuseLoginResponse = z.object({
   error: z.string().optional(),
 });
 
+const LocalCliSignOutRefused = z.object({
+  ok: z.literal(false),
+  error: z.string(),
+  localCliLogin: z.literal(true),
+});
 const MuseOkResponse = z.object({ ok: z.literal(true), output: z.string() });
 
 const MuseCancelRequest = z.object({
@@ -125,6 +138,11 @@ registerPath({
   tags: ['Auth'],
   summary: 'Sign the caller out of Muse Code (removes the stored Meta credential).',
   responses: {
+    409: {
+      description:
+        "Local desktop app: the CLI login is the computer's own, so the Hub does not sign it out.",
+      content: { 'application/json': { schema: LocalCliSignOutRefused } },
+    },
     200: {
       description: 'Credential removed.',
       content: { 'application/json': { schema: MuseOkResponse } },
@@ -182,6 +200,8 @@ export default function createPerUserMuseAuthRoutes(
     return true;
   }
 
+  router.use('/api/auth/me/muse-auth/browser', localCliLoginGuard);
+
   router.get('/api/auth/me/muse-auth/browser', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const userId = requireAuthUserId(req, res);
@@ -189,7 +209,9 @@ export default function createPerUserMuseAuthRoutes(
     const bin = museBinPath();
     const binaryPresent = existsSync(bin);
     const loginInProgress = activeLogins.has(userId);
-    const info = detectMuseAuthMode(perUserHomePath(userId, config.dataDir));
+    const info = detectMuseAuthMode(
+      usesUserCliHome() ? userHomeDir() : perUserHomePath(userId, config.dataDir),
+    );
     const credentialPresent = info.present && info.mode !== 'unknown';
     res.json({
       uiStatus: computeMuseUiStatus({ binaryPresent, loginInProgress, credentialPresent }),
@@ -216,7 +238,7 @@ export default function createPerUserMuseAuthRoutes(
     }
     let home: string;
     try {
-      home = ensurePerUserHome(userId, config.dataDir);
+      home = cliLoginHome(userId, config.dataDir);
     } catch (err) {
       return res.status(500).json({ ok: false, error: (err as Error).message });
     }

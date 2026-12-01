@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import LocalCliLoginNote from './LocalCliLoginNote';
 import { AlertCircle, Copy, ExternalLink, Loader2, LogIn, LogOut, Sparkles } from 'lucide-react';
 import { api } from '../utils/api';
 import { notifyEngineAuthChanged } from '../utils/engineAuthEvents';
@@ -14,6 +15,7 @@ interface MuseBrowserAuth {
   auth: { loggedIn: boolean | null; mode: 'oauth' | 'apikey' | 'unknown' | null };
   loginInProgress: boolean;
   statusError: string | null;
+  localCliLogin?: boolean;
 }
 
 type ActionMsg = { type: 'success' | 'error' | 'info'; msg: string } | null;
@@ -313,15 +315,23 @@ export default function MyMuseAuthSection({ bare = false }: { bare?: boolean } =
 
       <div className="flex items-center gap-2">
         {signedIn ? (
-          <button
-            type="button"
-            onClick={handleLogout}
-            disabled={logoutLoading}
-            className="inline-flex items-center gap-1 px-3 py-1 text-xs rounded border border-red-500/40 text-red-300 hover:bg-red-500/10 disabled:opacity-50"
-          >
-            {logoutLoading ? <Loader2 size={12} className="animate-spin" /> : <LogOut size={12} />}
-            Sign out
-          </button>
+          status?.localCliLogin ? (
+            <LocalCliLoginNote />
+          ) : (
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={logoutLoading}
+              className="inline-flex items-center gap-1 px-3 py-1 text-xs rounded border border-red-500/40 text-red-300 hover:bg-red-500/10 disabled:opacity-50"
+            >
+              {logoutLoading ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <LogOut size={12} />
+              )}
+              Sign out
+            </button>
+          )
         ) : loginLoading ? (
           <button
             type="button"

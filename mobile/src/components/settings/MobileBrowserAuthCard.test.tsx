@@ -37,6 +37,7 @@ type Status = {
   oauth?: { loggedIn?: boolean | null; email?: string | null };
   loginInProgress?: boolean;
   statusError?: string | null;
+  localCliLogin?: boolean;
 };
 
 const idleStatus: Status = {
@@ -384,6 +385,16 @@ describe('MobileBrowserAuthCard', () => {
     expect(text()).not.toContain('Cancel sign-in');
     expect(text()).toContain('Sign in with browser');
     expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled();
+  });
+
+  it('replaces Sign out with a note when the local app uses the computer CLI login', async () => {
+    const props = mount({
+      getStatus: vi.fn().mockResolvedValue({ ...signedInStatus, localCliLogin: true }),
+    });
+    await settle();
+    expect(text()).toContain('Uses the CLI login on this computer');
+    expect(() => button('Sign out')).toThrow();
+    expect(props.logout).not.toHaveBeenCalled();
   });
 
   it('logs out, refreshes status, and returns to the sign-in action', async () => {

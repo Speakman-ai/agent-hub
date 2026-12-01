@@ -15,6 +15,7 @@ import {
 import { getActualPort } from './server-port.js';
 import { ensurePerUserHome } from './per-user-home.js';
 import { ensureHostCliHome } from './host-cli-home.js';
+import { isLocalBundledServer } from './local-mode.js';
 import {
   hasPopulatedCodexDeviceAuth,
   perUserCodexHomePath,
@@ -1043,7 +1044,14 @@ export function buildSpawnEnv(
   // owned by that user reads the same cache. When `userId` is unset we
   // pin HOME to `<dataDir>/host-creds/home` so operator OAuth survives
   // container/instance restarts (Docker `/data` volume).
-  if (ownerUserId) {
+  //
+  // The local desktop app is the exception: its one user owns the machine, so
+  // spawns keep the real HOME (their ~/.ssh, ~/.gitconfig, shell profile and
+  // CLI logins) and the CLAUDE_CONFIG_DIR / CODEX_HOME they set themselves.
+  // See server/local-cli-home.ts.
+  if (isLocalBundledServer()) {
+    env.HOME = os.homedir();
+  } else if (ownerUserId) {
     try {
       env.HOME = ensurePerUserHome(ownerUserId, cfg.dataDir);
       // Resolve Claude's cache under the effective HOME, including inside remote workers.

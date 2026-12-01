@@ -27,6 +27,7 @@ import {
   hasPopulatedCodexDeviceAuth,
   perUserCodexHomePath,
 } from './per-user-codex-device-login.js';
+import { userCliSignedIn, userHomeDir, usesUserCliHome } from './local-cli-home.js';
 
 export interface EngineAuthStatus {
   claude: boolean;
@@ -93,6 +94,10 @@ export interface EngineAuthInputs {
 
 export async function getEngineAuthStatus(opts: EngineAuthInputs): Promise<EngineAuthStatus> {
   const { cursorBin, userId, dataDir, cursorProbePerUserHome } = opts;
+
+  if (usesUserCliHome()) {
+    return getLocalEngineAuthStatus(opts);
+  }
 
   // Strictly per-account: with no acting user there are no credentials to
   // resolve, so every engine is unavailable. There is no host fallback.
@@ -184,4 +189,42 @@ export async function getEngineAuthStatus(opts: EngineAuthInputs): Promise<Engin
     codex,
     any: claude || cursor || codex,
   };
+}
+
+/**
+ * Local desktop app: engines run under the user's real HOME, so their own CLI
+ * logins count, alongside any key stored on the Hub account. Cursor is probed
+ * with `cursor-agent status` under that HOME.
+ */
+async function getLocalEngineAuthStatus(opts: EngineAuthInputs): Promise<EngineAuthStatus> {
+  const { cursorBin, userId, cursorProbePerUserHome } = opts;
+  const stored = (read: () => boolean): boolean => {
+    if (!userId) return false;
+    try {
+      return read();
+    } catch {
+      return false;
+    }
+  };
+  const claude =
+    stored(() => {
+      const c = getUserClaudeAuth(userId!);
+      return !!(c && (c.anthropicApiKey || c.claudeCodeOAuthToken));
+    }) || userCliSignedIn('claude-code');
+  const codex = stored(() => !!getUserCodexAuth(userId!)?.apiKey) || userCliSignedIn('codex-cli');
+  let cursor = stored(() => !!getUserCursorAuth(userId!)?.apiKey);
+  if (!cursor) {
+    try {
+      const home = userHomeDir();
+      const probe =
+        cursorProbePerUserHome ??
+        ((bin: string, homePath: string) => probeCursorStatus(bin, { env: { HOME: homePath } }));
+      cursor = await getCursorAuthenticatedCached(cursorBin, (bin) => probe(bin, home), {
+        scope: 'local-user-home',
+      });
+    } catch {
+      cursor = false;
+    }
+  }
+  return { claude, cursor, codex, any: claude || cursor || codex };
 }

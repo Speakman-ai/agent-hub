@@ -20,6 +20,8 @@ type BrowserAuthStatus = {
   loginUrl?: string;
   codeSubmitted?: boolean;
   statusError?: string | null;
+  /** Local desktop app: agents use the computer's own CLI login, which the Hub never signs out. */
+  localCliLogin?: boolean;
 };
 
 type BrowserAuthCardProps = {
@@ -365,7 +367,11 @@ export default function MobileBrowserAuthCard({
       {actionMessage && <Text style={styles.message}>{actionMessage}</Text>}
 
       <View style={styles.actionRow}>
-        {signedIn ? (
+        {signedIn && status?.localCliLogin ? (
+          <Text style={styles.loginHint}>
+            Uses the CLI login on this computer. Sign out with the CLI in a terminal.
+          </Text>
+        ) : signedIn ? (
           <TouchableOpacity
             style={styles.dangerButton}
             onPress={() => void handleLogout()}

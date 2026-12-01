@@ -48,6 +48,7 @@
  */
 import { mkdirSync, rmSync, existsSync, statSync } from 'fs';
 import path from 'path';
+import { assertInsideDataDir } from './data-dir-guard.js';
 
 const ROOT_SUBDIR = 'per-user-creds';
 const HOME_SUBDIR = 'home';
@@ -112,6 +113,7 @@ export function clearPerUserCliCache(userId: string, dataDir: string, subdir: st
   }
   const home = perUserHomePath(userId, dataDir);
   const target = path.join(home, subdir);
+  assertInsideDataDir(target, dataDir);
   if (!existsSync(target)) return;
   rmSync(target, { recursive: true, force: true });
 }

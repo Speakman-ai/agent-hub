@@ -27,6 +27,7 @@ import {
   invalidateCursorAuthCacheForScope,
 } from './cursor-auth-cache.js';
 import { ensurePerUserHome } from './per-user-home.js';
+import { userHomeDir, usesUserCliHome } from './local-cli-home.js';
 import { getUserCursorAuth } from './users-store.js';
 
 export interface WarmCursorAuthOpts {
@@ -107,7 +108,7 @@ export async function warmCursorAuthForSpawn(opts: WarmCursorAuthOpts): Promise<
       opts.readStoredApiKey ?? ((id: string) => getUserCursorAuth(id)?.apiKey ?? null);
     if (readKey(userId)?.trim()) return true;
 
-    const home = ensurePerUserHome(userId, dataDir);
+    const home = usesUserCliHome() ? userHomeDir() : ensurePerUserHome(userId, dataDir);
     const probe =
       opts.probe ?? ((bin: string, h: string) => probeCursorStatus(bin, { env: { HOME: h } }));
     return await runWarmProbe(cursorBin, home, `uid:${userId}`, probe);

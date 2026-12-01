@@ -33,6 +33,17 @@ afterEach(() => {
 });
 
 describe('Claude browser sign-in', () => {
+  it('shows the local CLI login note instead of Sign out on the local app', async () => {
+    vi.mocked(api.getMyClaudeBrowserAuth).mockResolvedValue({
+      ...idle,
+      oauth: { loggedIn: true },
+      localCliLogin: true,
+    });
+    render(<MyClaudeBrowserAuthSection />);
+    expect(await screen.findByText(/Uses the CLI login on this computer/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign out of Claude Code' })).toBeNull();
+  });
+
   it('submits the code to the same login and waits for CLI completion', async () => {
     render(<MyClaudeBrowserAuthSection />);
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in with browser' }));

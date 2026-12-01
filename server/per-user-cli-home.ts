@@ -45,6 +45,7 @@
  */
 import { mkdirSync, statSync, rmSync } from 'fs';
 import path from 'path';
+import { assertInsideDataDir } from './data-dir-guard.js';
 
 const ROOT_SUBDIR = 'per-user-cli-home';
 const USER_ID_REGEX = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -140,6 +141,7 @@ export function ensurePerUserCliHome(engine: string, userId: string, dataDir: st
  */
 export function clearPerUserCliHome(engine: string, userId: string, dataDir: string): void {
   const target = perUserCliHomePath(engine, userId, dataDir);
+  assertInsideDataDir(target, dataDir);
   // `force: true` makes rmSync a no-op when the path doesn't exist, so
   // we don't need an existsSync probe first.
   rmSync(target, { recursive: true, force: true });

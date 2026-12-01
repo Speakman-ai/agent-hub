@@ -6,6 +6,7 @@ import type { Project } from './types.js';
 import config from './config.js';
 import { writeProjectAwsFiles } from './project-aws-config-file.js';
 import { hostCliHomePath } from './host-cli-home.js';
+import { isLocalBundledServer } from './local-mode.js';
 import {
   resolveProjectAwsDefaultProfile,
   type ProjectAwsSsoProfilesMap,
@@ -148,6 +149,9 @@ export function ensurePrivateAwsSsoCache(
   dataDir: string = config.dataDir,
 ): AwsSsoCacheIsolation {
   if (!ownerUserId?.trim()) return { ok: true, detached: false };
+  // The local app's one user owns the machine and the real HOME; there is no
+  // other user's login to isolate from, and nothing under ~/.aws may be removed.
+  if (isLocalBundledServer()) return { ok: true, detached: false };
   const home = env.HOME?.trim();
   const hostHome = hostCliHomePath(dataDir);
   if (!home || isWithin(realpathOrSelf(home), realpathOrSelf(hostHome))) {

@@ -28,6 +28,7 @@ import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 import { ensurePerUserHome } from './per-user-home.js';
+import { userCodexHome, usesUserCliHome } from './local-cli-home.js';
 import {
   hasPopulatedCodexDeviceAuth,
   perUserCodexHomePath,
@@ -196,7 +197,8 @@ export function codexHomeCandidatesForUser(
   dataDir: string | null | undefined,
 ): string[] {
   const candidates: string[] = [];
-  if (userId && dataDir) {
+  if (usesUserCliHome()) candidates.push(userCodexHome());
+  else if (userId && dataDir) {
     try {
       if (hasPopulatedCodexDeviceAuth(userId, dataDir)) {
         candidates.push(perUserCodexHomePath(userId, dataDir));

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import LocalCliLoginNote from './LocalCliLoginNote';
 import { api } from '../utils/api';
 
 type Attempt = { loginId: string; loginUrl: string; codeSubmitted?: boolean };
@@ -222,6 +223,8 @@ export default function MyClaudeBrowserAuthSection() {
         <button type="button" className={buttonClass} onClick={() => void cancel()}>
           Cancel sign-in
         </button>
+      ) : signedIn && status?.localCliLogin ? (
+        <LocalCliLoginNote />
       ) : signedIn ? (
         <button
           type="button"
