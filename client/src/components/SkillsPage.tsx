@@ -33,6 +33,7 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import ReflectorEvidence from './ReflectorEvidence';
+import SkillEvalHistory from './SkillEvalHistory';
 
 /**
  * Returns a ref that always holds the latest rendered `value` (updated during
@@ -1003,6 +1004,9 @@ export function SkillCard({
                   {fullContent || ''}
                 </ReactMarkdown>
               </div>
+              {skill.source === 'project' && projectId ? (
+                <SkillEvalHistory projectId={projectId} skillId={skill.id} />
+              ) : null}
               {skill.source === 'project' && credentialSchema.length === 0 && (
                 <div
                   className="mt-5 rounded-lg border border-amber-800/50 bg-amber-950/15 p-3"

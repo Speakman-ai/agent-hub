@@ -105,6 +105,10 @@ const EvalRunSummarySchema = registerComponent(
         .openapi({ description: 'Rendered side-by-side report the coach surfaces / saves.' }),
       engine: z.string(),
       model: z.string(),
+      runId: z.string().nullable().openapi({
+        description:
+          'Id of the stored history row for this run. Null when storing it failed; the run itself still succeeded.',
+      }),
     })
     .openapi({ description: 'With-skill vs baseline run summary plus a Markdown report.' }),
 );
@@ -206,5 +210,193 @@ registerPath({
     404: errorResponse('Project, skill, or SKILL.md not found.'),
     422: errorResponse('Saved evals.json invalid.'),
     500: errorResponse('Spawn / runtime error.'),
+  },
+});
+
+const StoredVariantSchema = z.object({
+  passed: z
+    .boolean()
+    .openapi({ description: 'All assertions passed. False for an ungraded case.' }),
+  assertions: z.array(
+    z.object({
+      type: z.enum(EVAL_ASSERTION_TYPES),
+      value: z.string(),
+      passed: z.boolean(),
+      timedOut: z.boolean().optional(),
+    }),
+  ),
+  excerpt: z.string().openapi({
+    description:
+      'Redacted start of the model reply (at most 400 characters). The full reply is not stored.',
+  }),
+  error: z.string().optional(),
+});
+
+const StoredCaseSchema = z.object({
+  evalId: z.string(),
+  definitionHash: z
+    .string()
+    .openapi({ description: "Hash of this eval's prompt and assertions at run time." }),
+  graded: z.boolean(),
+  withSkill: StoredVariantSchema,
+  baseline: StoredVariantSchema,
+});
+
+const runFields = {
+  id: z.string(),
+  projectId: z.string(),
+  skillId: z.string(),
+  kind: z.enum(['run', 'candidate']).openapi({
+    description:
+      '`run` is normal history. `candidate` is a run of a skill text not on disk (a pending lesson applied), linked by `candidateFor`.',
+  }),
+  candidateFor: z.string().nullable(),
+  skillHash: z.string().openapi({
+    description:
+      'sha256 of the exact skill injection the with-skill variant was given, lessons included. Equal hashes mean the same skill.',
+  }),
+  evalsHash: z.string().openapi({ description: 'sha256 of the eval definitions that ran.' }),
+  triggeredBy: z.string().nullable(),
+  engine: z.string().nullable(),
+  model: z.string().nullable(),
+  total: z.number().int(),
+  graded: z.number().int(),
+  withSkillPassed: z.number().int(),
+  baselinePassed: z.number().int(),
+  createdAt: z.string().openapi({ description: 'ISO 8601.' }),
+};
+
+const RunListItemSchema = registerComponent(
+  'SkillEvalHistoryItem',
+  z.object(runFields).openapi({ description: 'A stored eval run without per-case results.' }),
+);
+
+const StoredRunSchema = registerComponent(
+  'SkillEvalHistoryRun',
+  z
+    .object({ ...runFields, cases: z.array(StoredCaseSchema) })
+    .openapi({ description: 'A stored eval run with per-case, per-assertion results.' }),
+);
+
+const VerdictPair = z.object({
+  withSkill: z.enum(['pass', 'fail', 'ungraded']),
+  baseline: z.enum(['pass', 'fail', 'ungraded']),
+});
+const ChangeEnum = z.enum([
+  'newly_passing',
+  'newly_failing',
+  'unchanged',
+  'added',
+  'removed',
+  'ungraded',
+]);
+const Totals = z.object({
+  total: z.number().int(),
+  graded: z.number().int(),
+  withSkillPassed: z.number().int(),
+  baselinePassed: z.number().int(),
+});
+
+const ComparisonSchema = registerComponent(
+  'SkillEvalRunComparison',
+  z
+    .object({
+      previousRunId: z.string(),
+      currentRunId: z.string(),
+      skillChanged: z.boolean(),
+      evalsChanged: z.boolean(),
+      cases: z.array(
+        z.object({
+          evalId: z.string(),
+          change: ChangeEnum.openapi({
+            description:
+              'Judged on the with-skill variant. `ungraded` means one side had no assertions.',
+          }),
+          previous: VerdictPair.nullable(),
+          current: VerdictPair.nullable(),
+          definitionChanged: z.boolean(),
+        }),
+      ),
+      counts: z.record(ChangeEnum, z.number().int()),
+      previous: Totals,
+      current: Totals,
+    })
+    .openapi({
+      description: 'Per-case differences between two runs of the same skill, matched by eval id.',
+    }),
+);
+
+const runParams = params.extend({ runId: z.string().openapi({ description: 'Eval run id.' }) });
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/skills/{skillId}/evals/runs',
+  tags: ['Skills'],
+  summary: 'List stored eval runs for a skill',
+  description:
+    'Normal eval runs for the skill, newest first. Candidate runs are not listed. Only the last N runs per skill are kept (`skillEvalHistoryLimit`, default 50).',
+  request: {
+    params,
+    query: z.object({
+      limit: z.coerce.number().int().min(1).max(100).optional().openapi({ example: 20 }),
+      offset: z.coerce.number().int().min(0).optional().openapi({ example: 0 }),
+    }),
+  },
+  responses: {
+    200: {
+      description: 'A page of runs.',
+      content: jsonContent(
+        z.object({
+          runs: z.array(RunListItemSchema),
+          total: z.number().int(),
+          limit: z.number().int(),
+          offset: z.number().int(),
+        }),
+      ),
+    },
+    400: errorResponse('Invalid skill id or query.'),
+    404: errorResponse('Project not found.'),
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/skills/{skillId}/evals/runs/{runId}',
+  tags: ['Skills'],
+  summary: 'Read one stored eval run',
+  request: { params: runParams },
+  responses: {
+    200: {
+      description: 'The run and the id of the previous normal run for the same skill.',
+      content: jsonContent(
+        z.object({ run: StoredRunSchema, previousRunId: z.string().nullable() }),
+      ),
+    },
+    400: errorResponse('Invalid skill id.'),
+    404: errorResponse('Project or run not found.'),
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/skills/{skillId}/evals/runs/{runId}/compare',
+  tags: ['Skills'],
+  summary: 'Compare an eval run with the previous run',
+  description:
+    'Compares the run with the previous normal run for the same skill. `previous` and `comparison` are null for the first run.',
+  request: { params: runParams },
+  responses: {
+    200: {
+      description: 'The two runs and their comparison.',
+      content: jsonContent(
+        z.object({
+          run: StoredRunSchema,
+          previous: StoredRunSchema.nullable(),
+          comparison: ComparisonSchema.nullable(),
+        }),
+      ),
+    },
+    400: errorResponse('Invalid skill id.'),
+    404: errorResponse('Project or run not found.'),
   },
 });

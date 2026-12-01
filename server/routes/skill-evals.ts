@@ -16,7 +16,16 @@ import type { SupportedEngine } from '../engine-availability.js';
 import { requireRole } from '../roles.js';
 import { validateSkillSlug } from '../skill-write.js';
 import { parseEvals, serializeEvals, type SkillEval } from '../skill-evals.js';
-import { runSkillEvals, type OneShotRunner } from '../skill-eval-runner.js';
+import type Database from 'better-sqlite3';
+import type { OneShotRunner } from '../skill-eval-runner.js';
+import {
+  compareSkillEvalRuns,
+  getPreviousSkillEvalRun,
+  getSkillEvalRun,
+  listSkillEvalRuns,
+  runAndRecordSkillEvals,
+} from '../skill-eval-history.js';
+import { getDb as getAppDb } from '../db.js';
 import { loadSkillBody, buildSkillInjection } from '../skill-invoke.js';
 import { resolveOneShotEngine, NoEnginesAvailableError } from '../engine-resolver.js';
 import { runOneShotPrompt } from '../one-shot-spawn.js';
@@ -29,6 +38,9 @@ import { resolveProjectSkillsDir } from '../project-model.js';
  *   GET    /api/projects/:projectId/skills/:skillId/evals       read evals.json
  *   PUT    /api/projects/:projectId/skills/:skillId/evals       write evals.json
  *   POST   /api/projects/:projectId/skills/:skillId/evals/run   run with-skill vs baseline
+ *   GET    /api/projects/:projectId/skills/:skillId/evals/runs  stored run history
+ *   GET    .../evals/runs/:runId                                one stored run
+ *   GET    .../evals/runs/:runId/compare                        run vs the previous run
  *
  * Evals live beside the project-authored skill under the central project skill
  * store. The run
@@ -84,9 +96,113 @@ function skillDirExists(skillsDir: string, skillId: string): boolean {
   return existsSync(dir) && statSync(dir).isDirectory();
 }
 
-export default function createSkillEvalRoutes(deps: RouteDeps): Router {
+const HistoryQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    offset: z.coerce.number().int().min(0).optional(),
+  })
+  .strict();
+
+export interface SkillEvalRouteOptions {
+  /** Database holding `skill_eval_runs`; tests pass an in-memory one. */
+  getDb?: () => Database.Database;
+}
+
+export default function createSkillEvalRoutes(
+  deps: RouteDeps,
+  options: SkillEvalRouteOptions = {},
+): Router {
   const { findProject, config } = deps;
+  const getDb = options.getDb ?? getAppDb;
   const router = Router();
+
+  /** Shared project + skill id checks for the history reads. */
+  function resolveHistoryTarget(
+    req: Request,
+    res: Response,
+  ): { projectId: string; skillId: string } | null {
+    const project = findProject(req.params.projectId as string);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return null;
+    }
+    const slugRes = validateSkillSlug(req.params.skillId, 'skillId');
+    if ('error' in slugRes) {
+      res.status(400).json({ error: slugRes.error });
+      return null;
+    }
+    return { projectId: project.id, skillId: slugRes.slug };
+  }
+
+  // Stored eval runs for a skill, newest first. Candidate runs (a pending
+  // lesson tried out) are kept apart and not listed here.
+  router.get(
+    '/api/projects/:projectId/skills/:skillId/evals/runs',
+    (req: Request, res: Response) => {
+      const target = resolveHistoryTarget(req, res);
+      if (!target) return;
+      const q = HistoryQuerySchema.safeParse(req.query ?? {});
+      if (!q.success) {
+        return res.status(400).json({ error: q.error.issues[0]?.message ?? 'Invalid query' });
+      }
+      const limit = q.data.limit ?? 20;
+      const offset = q.data.offset ?? 0;
+      try {
+        const { runs, total } = listSkillEvalRuns(getDb(), { ...target, limit, offset });
+        return res.json({ runs, total, limit, offset });
+      } catch (err) {
+        return res.status(500).json({ error: (err as Error).message });
+      }
+    },
+  );
+
+  router.get(
+    '/api/projects/:projectId/skills/:skillId/evals/runs/:runId',
+    (req: Request, res: Response) => {
+      const target = resolveHistoryTarget(req, res);
+      if (!target) return;
+      try {
+        const run = getSkillEvalRun(
+          getDb(),
+          target.projectId,
+          target.skillId,
+          req.params.runId as string,
+        );
+        if (!run) return res.status(404).json({ error: 'Eval run not found' });
+        const previous = getPreviousSkillEvalRun(getDb(), run);
+        return res.json({ run, previousRunId: previous?.id ?? null });
+      } catch (err) {
+        return res.status(500).json({ error: (err as Error).message });
+      }
+    },
+  );
+
+  // Compare a run with the run before it for the same skill. `previous` and
+  // `comparison` are null for the first run.
+  router.get(
+    '/api/projects/:projectId/skills/:skillId/evals/runs/:runId/compare',
+    (req: Request, res: Response) => {
+      const target = resolveHistoryTarget(req, res);
+      if (!target) return;
+      try {
+        const run = getSkillEvalRun(
+          getDb(),
+          target.projectId,
+          target.skillId,
+          req.params.runId as string,
+        );
+        if (!run) return res.status(404).json({ error: 'Eval run not found' });
+        const previous = getPreviousSkillEvalRun(getDb(), run);
+        return res.json({
+          run,
+          previous,
+          comparison: previous ? compareSkillEvalRuns(previous, run) : null,
+        });
+      } catch (err) {
+        return res.status(500).json({ error: (err as Error).message });
+      }
+    },
+  );
 
   // Read the eval suite for a project skill. Missing file => empty list.
   router.get('/api/projects/:projectId/skills/:skillId/evals', (req: Request, res: Response) => {
@@ -288,7 +404,18 @@ export default function createSkillEvalRoutes(deps: RouteDeps): Router {
       };
 
       try {
-        const summary = await runSkillEvals({ skillId, skillInjection, evals, runner });
+        const summary = await runAndRecordSkillEvals({
+          projectId: project.id,
+          skillId,
+          skillInjection,
+          evals,
+          runner,
+          getDb,
+          triggeredBy: userId ?? 'api-key',
+          engine: resolved.engine,
+          model,
+          historyLimit: config.skillEvalHistoryLimit,
+        });
         return res.json({ ...summary, engine: resolved.engine, model });
       } catch (err) {
         return res.status(500).json({ error: (err as Error).message });
