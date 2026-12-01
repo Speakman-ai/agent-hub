@@ -170,6 +170,11 @@ function envInt(name: string, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+/** Crash-loop cap shared by every boot re-run (Finalize runs and push/PR CI). */
+export function resolveBootRetriggerMaxGenerations(): number {
+  return envInt('FINALIZE_BOOT_RETRIGGER_MAX_GENERATIONS', DEFAULT_BOOT_RETRIGGER_MAX_GENERATIONS);
+}
+
 /**
  * Re-trigger interrupted Finalize runs captured by `failStuckFinalizeRunsOnBoot`.
  * Best-effort and self-contained: every failure is logged and swallowed so a
@@ -185,9 +190,7 @@ export async function retriggerInterruptedFinalizeRunsOnBoot(
 ): Promise<{ retriggered: number; skipped: number }> {
   if (interrupted.length === 0) return { retriggered: 0, skipped: 0 };
 
-  const maxGenerations =
-    opts?.maxGenerations ??
-    envInt('FINALIZE_BOOT_RETRIGGER_MAX_GENERATIONS', DEFAULT_BOOT_RETRIGGER_MAX_GENERATIONS);
+  const maxGenerations = opts?.maxGenerations ?? resolveBootRetriggerMaxGenerations();
 
   const plan = planBootRetriggers({
     interrupted,

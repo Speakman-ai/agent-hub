@@ -3021,6 +3021,9 @@ export interface Stmts {
   failStuckRunningWorkflowStepRuns: Stmt;
   selectStuckActiveFinalizeRunsOnBoot: Stmt;
   countInterruptedFinalizeRunsForSessionHead: Stmt;
+  getLatestCiRunForBranch: Stmt;
+  countInterruptedCiRunsForHead: Stmt;
+  markCiRunNotRerunAfterRestart: Stmt;
   failStuckActiveFinalizeRunsOnBoot: Stmt;
   failStuckActiveFinalizeRunStepsOnBoot: Stmt;
   selectRuntimeStuckFinalizeRunCandidates: Stmt;

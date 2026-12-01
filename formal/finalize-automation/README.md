@@ -24,7 +24,9 @@ native (Hub-hosted) PR:
   `reconcileMergeIntents` on boot or by the next merge of the PR (`Reconcile`);
 - Hub restarts (`boot-recovery.ts` sweeps active runs to `infra_error`, `ready_to_push`
   survives) and the boot step that retries a merge the restart cut off
-  (`recoverDroppedMergesOnBoot` in `automation-runner.ts`, `BootRecoversMerge`), the stuck-run reaper (`stuck-run-reaper.ts`), and the re-trigger both share
+  (`recoverDroppedMergesOnBoot` in `automation-runner.ts`, `BootRecoversMerge`), the boot
+  re-run of push/PR CI the sweep ended on the PR head (`rerunInterruptedCiOnBoot` in
+  `git-host/push-ci-boot-rerun.ts`, `BootRerunsChecks`), the stuck-run reaper (`stuck-run-reaper.ts`), and the re-trigger both share
   (`boot-retrigger.ts`), with its crash-loop cap and declined kickoffs;
 - a reaped run's orchestrator that was only waiting on a step, not dead, waking up and trying to
   park the run at `ready_to_push` (`ReapedRunWakes`; a restart kills it instead);
@@ -48,16 +50,16 @@ of runs that are no longer active, so its effect on a live run is an infra failu
 
 ## Invariants
 
-| Invariant                          | Rule                                                                                                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TypeOK`                           | Variables stay in their domains                                                                                                                                                 |
-| `NoMergeWithFailedOrPendingChecks` | A merge never lands a head unless that exact head passed its checks (push CI green, or a Finalize run validated it). Judged on the head that lands                              |
-| `NoMergeAfterErroredTurn`          | No automated merge lands while the session's last turn is errored, judged at the base ref update                                                                                |
-| `AtMostOneMergePerHead`            | A head lands in the base at most once                                                                                                                                           |
-| `ReapedRunNeverStrandsCard`        | A card In Progress whose runs are all finished (none active or parked) always has a comment saying how the last one ended                                                       |
-| `NoAutoPushPastDispute`            | Automation never pushes a head whose review ended in an upheld dispute. Only a person's re-run of that head, which the model tracks, may lead to a push                         |
-| `NoAutoPushOfReapedRun`            | Automation never pushes a run the stuck-run reaper ended, even after that run's own orchestrator wakes up and tries to park it                                                  |
-| `MergeIntentPreserved`             | An automated merge an Auto Merge PR is owed is never dropped: not by a resolve push, and not by a Hub restart while it is queued or in flight. It still passes every gate above |
+| Invariant                          | Rule                                                                                                                                                                                                              |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TypeOK`                           | Variables stay in their domains                                                                                                                                                                                   |
+| `NoMergeWithFailedOrPendingChecks` | A merge never lands a head unless that exact head passed its checks (push CI green, or a Finalize run validated it). Judged on the head that lands                                                                |
+| `NoMergeAfterErroredTurn`          | No automated merge lands while the session's last turn is errored, judged at the base ref update                                                                                                                  |
+| `AtMostOneMergePerHead`            | A head lands in the base at most once                                                                                                                                                                             |
+| `ReapedRunNeverStrandsCard`        | A card In Progress whose runs are all finished (none active or parked) always has a comment saying how the last one ended                                                                                         |
+| `NoAutoPushPastDispute`            | Automation never pushes a head whose review ended in an upheld dispute. Only a person's re-run of that head, which the model tracks, may lead to a push                                                           |
+| `NoAutoPushOfReapedRun`            | Automation never pushes a run the stuck-run reaper ended, even after that run's own orchestrator wakes up and tries to park it                                                                                    |
+| `MergeIntentPreserved`             | An automated merge an Auto Merge PR is owed is never dropped: not by a resolve push, and not by a Hub restart while it is queued, in flight, or waiting on the PR head's checks. It still passes every gate above |
 
 `NoMergeWithFailedOrPendingChecks`, `NoMergeAfterErroredTurn`, `NoAutoPushPastDispute` and
 `NoAutoPushOfReapedRun` are checked at the moment the merge or push happens, through history flags, because the board state
@@ -98,9 +100,10 @@ three models, takes about 80 s with `FORMAL_TLC_WORKERS=2`.
 
 | Config                                     | Setup                                                    | Expect                             | Distinct states | Depth | Wall time |
 | ------------------------------------------ | -------------------------------------------------------- | ---------------------------------- | --------------- | ----- | --------- |
-| `FinalizeAutomation.cfg`                   | The code as fixed (auto-resolve off)                     | pass                               | 730,160         | 20    | 12 s      |
-| `FinalizeAutomation.resolve.cfg`           | Auto-resolve on; 1 commit, 2 runs, 1 restart, no infra   | pass                               | 267,804         | 21    | 5 s       |
+| `FinalizeAutomation.cfg`                   | The code as fixed (auto-resolve off)                     | pass                               | 740,052         | 20    | 12 s      |
+| `FinalizeAutomation.resolve.cfg`           | Auto-resolve on; 1 commit, 2 runs, 1 restart, no infra   | pass                               | 276,644         | 21    | 5 s       |
 | `restart-drops-merge.expect-fail`          | `BootRecoversMerge = FALSE`: before the fix              | `MergeIntentPreserved`             | 79              | 5     | < 1 s     |
+| `restart-strands-checks.expect-fail`       | `BootRerunsChecks = FALSE`: before the fix               | `MergeIntentPreserved`             | 410             | 7     | < 1 s     |
 | `resolve-drops-intent.expect-fail`         | `ResolveKeepsIntent = FALSE`: before the fix             | `MergeIntentPreserved`             | 1,081           | 8     | < 1 s     |
 | `hook-guards-origin-session.expect-fail`   | `HookGuardsHeadSession = FALSE`: before the fix          | `NoMergeAfterErroredTurn`          | 20,406          | 13    | 1 s       |
 | `unpinned-merge.expect-fail`               | `PinMergeHead = FALSE`: the code before the fix          | `NoMergeWithFailedOrPendingChecks` | 6,267           | 8     | < 1 s     |
@@ -127,7 +130,7 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 `HookTurnErrorGate`, `AutoPushRechecksTurnError`, `LandRechecksTurnError`, `AutomationArmsPr`,
 `BootNotifiesCard`,
 `RestartMidMerge`, `MergeIntent`, `ReapIsTerminal`, `ResolveKeepsIntent`,
-`HookGuardsHeadSession`, `BootRecoversMerge`, and the `AutoResolve` scope switch) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
+`HookGuardsHeadSession`, `BootRecoversMerge`, `BootRerunsChecks`, and the `AutoResolve` scope switch) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
 
 ### What the model leaves out
 
@@ -146,10 +149,14 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 - **Auto-resolve together with infra retries.** With every feature on, the state space ran
   past ten minutes, so the main config keeps `AutoResolve = FALSE` and
   `FinalizeAutomation.resolve.cfg` checks the hand-off with one restart but no infra retry.
-- **Push CI after a restart.** The boot sweep marks interrupted push CI runs `infra_error` and
-  nothing re-runs them, so a head whose checks were pending at the restart never gets a
-  checks-passed event. The model still lets `CheckDone` finish them, which only adds merges;
-  the boot step's merge of such a head is refused by branch protection, as in the code.
+- **Push CI after a restart.** `Restart` turns every pending check into `infra`
+  except the PR head's, which boot re-runs (kept `pending`). The code also skips a head
+  Finalize validated since and a branch whose head moved; neither changes what can merge, since
+  a validated head needs no push CI and the model's PR head is always the live one. The
+  crash-loop cap counts interrupted runs per commit; the model bounds that count by `restarts`
+  and, as with `CrashCap` for Finalize runs, no config restarts often enough to reach it. A
+  head the cap stops is logged on the run, not counted as dropped. Default-branch push CI is
+  re-run the same way but is not modelled: no merge waits on it.
 - **The resolve session's runs.** Abstracted to one validated head `R`: its review, checks,
   disputes and infra retries are the same code as the original session's and are covered there.
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
@@ -393,3 +400,33 @@ error, branch protection on that head, the per-PR lock, the land guard, and the 
 apply. A person's push of a validated head still waits for a person. `BootRecoversMerge` in the
 model: the restart queues the hook actor's merge. `server/finalize/boot-merge-recovery.test.ts`
 drives it against real git across a module reload.
+
+### Push CI a restart interrupted was never re-run
+
+Card `0ea1962a`.
+
+The boot sweep marks in-flight push CI (`git_push`) and PR CI (`pr_push`) runs `infra_error`,
+and boot-retrigger skips them (sentinel card, no worktree). A PR head whose checks were
+running at the restart never got a checks-passed event, so an Auto Merge PR waiting on them
+sat open with `infra_error` checks until a person re-ran them. The model used to let `CheckDone`
+finish checks across a restart, which hid this.
+
+```
+2 AutoStart     run 1 on head 1
+3 RunReady      head 1 validated
+4 Commit        head 2
+5 HumanPush     PR opened at head 1
+6 ExternalPush  PR head 2, not validated, checks pending
+7 Restart       checks on head 2 become infra; nothing re-runs them
+  MergeIntentPreserved
+```
+
+**Fixed**: after the sweep, boot runs `rerunInterruptedCiOnBoot`. For the default branch (CI on
+push) and each open native PR into it, when the newest push/PR CI run on the branch was ended
+by the sweep and the branch still points at that commit, it starts a fresh run for the commit
+through `rerunCiRun`. Success fires the checks-passed hook, so the merge goes through
+`maybeAutoMergeAfterChecks` and every gate; nothing merges from boot. The new run's
+idempotency key is `boot-rerun|<swept run id>`, so a second boot or a second call starts
+nothing, and the crash-loop cap is boot-retrigger's (`FINALIZE_BOOT_RETRIGGER_MAX_GENERATIONS`,
+counted per commit across both triggers). `BootRerunsChecks` in the model.
+`server/git-host/push-ci-boot-rerun.test.ts` drives it against real git across a module reload.

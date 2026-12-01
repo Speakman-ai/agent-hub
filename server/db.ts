@@ -7864,6 +7864,31 @@ function initDb(dataDir: string): void {
     // sentence keeps this idempotent (a second boot won't re-append) AND keeps the
     // 'Finalize run interrupted%' prefix intact so the crash-loop generation
     // counter (countInterruptedFinalizeRunsForSessionHead) still counts this row.
+    // Push/PR CI boot re-run (git-host/push-ci-boot-rerun.ts): the newest
+    // push or PR CI run on a branch, the crash-loop count for one commit
+    // across both triggers, and the note left on a run the cap stops.
+    getLatestCiRunForBranch: db.prepare(
+      `SELECT * FROM finalize_runs
+        WHERE project_id = ? AND branch = ? AND trigger_source IN ('git_push', 'pr_push')
+        ORDER BY started_at DESC, rowid DESC LIMIT 1`,
+    ),
+    countInterruptedCiRunsForHead: db.prepare(
+      `SELECT COUNT(*) AS n
+         FROM finalize_runs
+        WHERE project_id = ?
+          AND head_sha = ?
+          AND trigger_source IN ('git_push', 'pr_push')
+          AND status = 'infra_error'
+          AND failure_reason LIKE 'Finalize run interrupted%'`,
+    ),
+    markCiRunNotRerunAfterRestart: db.prepare(
+      `UPDATE finalize_runs
+          SET failure_reason =
+                'Finalize run interrupted (server restart or crash) — not re-run automatically: ' || ?
+        WHERE id = ?
+          AND status = 'infra_error'
+          AND failure_reason = 'Finalize run interrupted (server restart or crash)'`,
+    ),
     markFinalizeRunSupersededByBootRetrigger: db.prepare(
       `UPDATE finalize_runs
           SET failure_reason =
