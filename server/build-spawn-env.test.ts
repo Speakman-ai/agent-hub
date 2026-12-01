@@ -370,6 +370,43 @@ describe('buildSpawnEnv — per-user Cursor / Codex (per-account) + global Gemin
 // extraEnv gate — uses production `mergeAllowlistedExtraEnv` from
 // `extra-env-allowlist.ts` (same path as `chat.ts`).
 
+describe('buildSpawnEnv — 1Password service account token (per-user only)', () => {
+  const OP_VARS = ['OP_SERVICE_ACCOUNT_TOKEN', 'OP_CONNECT_HOST', 'OP_CONNECT_TOKEN'] as const;
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = Object.fromEntries(OP_VARS.map((k) => [k, process.env[k]]));
+    process.env.OP_SERVICE_ACCOUNT_TOKEN = 'ops_host-token';
+    process.env.OP_CONNECT_HOST = 'http://connect.internal:8080';
+    process.env.OP_CONNECT_TOKEN = 'connect-host-token';
+  });
+
+  afterEach(() => {
+    for (const k of OP_VARS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  it('strips host-inherited 1Password vars when the user has no token', () => {
+    for (const env of [
+      buildSpawnEnv(config),
+      buildSpawnEnv(config, { userOverride: { anthropicApiKey: 'sk-ant-user' } }),
+    ]) {
+      for (const k of OP_VARS) expect(env[k]).toBeUndefined();
+    }
+  });
+
+  it("injects the user's token and still drops the Connect vars", () => {
+    const env = buildSpawnEnv(config, {
+      userOverride: { onePasswordServiceAccountToken: '  ops_user-token  ' },
+    });
+    expect(env.OP_SERVICE_ACCOUNT_TOKEN).toBe('ops_user-token');
+    expect(env.OP_CONNECT_HOST).toBeUndefined();
+    expect(env.OP_CONNECT_TOKEN).toBeUndefined();
+  });
+});
+
 describe('mergeAllowlistedExtraEnv — spawn env integration', () => {
   it('allowlisted key (DEV_HUB_API_KEY) is accepted when spawnEnv does not have it', () => {
     const spawnEnv = { PATH: '/usr/bin' } as NodeJS.ProcessEnv;

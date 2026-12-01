@@ -806,6 +806,28 @@ export function setUserGrokAuth(
   );
 }
 
+export function getUserOnePasswordAuth(userId: string): UserSingleKeyAuth | null {
+  return getSingleKeyAuth(userId, 'onepassword_token', 'onepassword_updated_at');
+}
+
+/**
+ * Store or clear the user's 1Password Service Account token. Not an engine
+ * credential, so it skips the engine audit table (its CHECK constraint only
+ * admits CLI engines).
+ */
+export function setUserOnePasswordAuth(
+  userId: string,
+  token: string | null,
+): UserSingleKeyAuth | null {
+  if (!getSingleKeyAuth(userId, 'onepassword_token', 'onepassword_updated_at')) return null;
+  const next = normalizeStoredCredential(token);
+  const updatedAt = new Date().toISOString();
+  getOrgsDb()
+    .prepare('UPDATE users SET onepassword_token = ?, onepassword_updated_at = ? WHERE id = ?')
+    .run(encryptCredentialForStorage(next), updatedAt, userId);
+  return { apiKey: next, updatedAt };
+}
+
 // Audit-row reader (admin tooling + tests)
 
 export interface EngineAuthAuditRow {

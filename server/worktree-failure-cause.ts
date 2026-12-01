@@ -43,7 +43,7 @@ const RULES: ReadonlyArray<{
     test: /could not read Username|Authentication failed|HTTP\s+40[13]\b|access denied|expected flush after ref listing|terminal prompts disabled|Repository not found|Permission denied \(publickey\)/i,
     reason: 'GitHub rejected the clone credentials (or none were available).',
     prevention:
-      'Connect the session owner’s GitHub account in Settings → GitHub, or make sure their OAuth/PAT actually has access to this repo. SSH remotes are not supported — use the HTTPS URL form.',
+      'Connect the session owner’s GitHub account in Settings → Connections, or make sure their OAuth/PAT actually has access to this repo. SSH remotes are not supported — use the HTTPS URL form.',
   },
   {
     cause: 'disk-full',

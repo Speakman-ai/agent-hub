@@ -4,7 +4,7 @@
  * GET  /api/projects/:projectId/pulls             — list PRs for the project's GitHub repo
  * GET  /api/projects/:projectId/pulls/:number     — full detail: PR + reviews + check-runs + comments
  *
- * Auth: per-user GitHub connection only (OAuth or PAT from Settings → GitHub).
+ * Auth: per-user GitHub connection only (OAuth or PAT from Settings → Connections).
  * No GitHub App or host `gh` fallback — connect your account to list PRs.
  *
  * This is a read-only surface — no mutating actions live here. Merge/close/review

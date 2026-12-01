@@ -842,6 +842,8 @@ export interface SpawnEnvOverride {
   codexApiKey?: string | null;
   /** Grok (xAI) CLI key — exported as XAI_API_KEY, scoped to grok-cli only. */
   grokApiKey?: string | null;
+  /** 1Password Service Account token — exported as OP_SERVICE_ACCOUNT_TOKEN. */
+  onePasswordServiceAccountToken?: string | null;
 }
 
 export interface BuildSpawnEnvOptions {
@@ -1003,6 +1005,15 @@ export function buildSpawnEnv(
     delete env.OPENAI_API_KEY;
     delete env.CODEX_API_KEY;
   }
+
+  // 1Password is strictly per-user: a token in the host env must never reach
+  // another user's session. Connect vars override a service account token in
+  // the `op` CLI, so they are dropped too.
+  delete env.OP_SERVICE_ACCOUNT_TOKEN;
+  delete env.OP_CONNECT_HOST;
+  delete env.OP_CONNECT_TOKEN;
+  const onePasswordToken = presentString(override?.onePasswordServiceAccountToken);
+  if (onePasswordToken) env.OP_SERVICE_ACCOUNT_TOKEN = onePasswordToken;
 
   // Hub API access for shell wrappers under the agent-hub skill (scripts/*.sh).
   // Reads `cfg.apiKey` at every call so a config rotation propagates to every

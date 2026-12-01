@@ -139,6 +139,23 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
  && apt-get update && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
 
+# 1Password CLI (`op`), for users who connect a Service Account token in
+# Settings → Connections. Official apt repo plus debsig policy, per
+# https://www.1password.dev/cli/get-started/. Service accounts need op >= 2.18.
+RUN curl -fsSL https://downloads.1password.com/linux/keys/1password.asc \
+      | gpg --dearmor -o /usr/share/keyrings/1password-archive-keyring.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] \
+      https://downloads.1password.com/linux/debian/$(dpkg --print-architecture) stable main" \
+      > /etc/apt/sources.list.d/1password.list \
+ && mkdir -p /etc/debsig/policies/AC2D62742012EA22 /usr/share/debsig/keyrings/AC2D62742012EA22 \
+ && curl -fsSL https://downloads.1password.com/linux/debian/debsig/1password.pol \
+      -o /etc/debsig/policies/AC2D62742012EA22/1password.pol \
+ && curl -fsSL https://downloads.1password.com/linux/keys/1password.asc \
+      | gpg --dearmor -o /usr/share/debsig/keyrings/AC2D62742012EA22/debsig.gpg \
+ && apt-get update && apt-get install -y --no-install-recommends 1password-cli \
+ && rm -rf /var/lib/apt/lists/* \
+ && op --version
+
 # AWS CLI v2 (bundled installer; maps dpkg arch to AWS's x86_64/aarch64 zips).
 RUN arch="$(dpkg --print-architecture)" \
  && case "$arch" in \

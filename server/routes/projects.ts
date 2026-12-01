@@ -1081,15 +1081,15 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
           errorMsg = SSH_NOT_SUPPORTED_MESSAGE;
         } else if (stderrBuf.includes('Permission denied') || stderrBuf.includes('publickey')) {
           errorMsg =
-            'SSH key authentication failed. Use the HTTPS URL form and connect your GitHub account in Settings → GitHub.';
+            'SSH key authentication failed. Use the HTTPS URL form and connect your GitHub account in Settings → Connections.';
         } else if (
           stderrBuf.includes('could not read Username') ||
           stderrBuf.includes('Authentication failed') ||
           stderrBuf.includes('403')
         ) {
           errorMsg = injectedToken
-            ? 'Authentication failed. Your connected GitHub account may not have access to this repo, or the token has expired — try reconnecting in Settings → GitHub.'
-            : 'Authentication required for this repo. Connect your GitHub account in Settings → GitHub and try again.';
+            ? 'Authentication failed. Your connected GitHub account may not have access to this repo, or the token has expired — try reconnecting in Settings → Connections.'
+            : 'Authentication required for this repo. Connect your GitHub account in Settings → Connections and try again.';
         } else if (stderrBuf.includes('not found') || stderrBuf.includes('404')) {
           errorMsg = 'Repository not found. Check the URL and your access permissions.';
         } else if (stderrBuf.includes('already exists')) {

@@ -10,6 +10,7 @@ const mockUserAuth = vi.hoisted(() => ({
     string,
     { anthropicApiKey: string | null; claudeCodeOAuthToken: string | null }
   >,
+  onePassword: {} as Record<string, { apiKey: string | null; updatedAt: string | null }>,
 }));
 
 vi.mock('./users-store.js', () => ({
@@ -18,6 +19,7 @@ vi.mock('./users-store.js', () => ({
   getUserGeminiAuth: vi.fn(() => null),
   getUserCodexAuth: vi.fn(() => null),
   getUserGrokAuth: vi.fn(() => null),
+  getUserOnePasswordAuth: vi.fn((userId: string) => mockUserAuth.onePassword[userId] ?? null),
 }));
 
 const { resolveUserCliCredOverride } = await import('./per-user-cli-spawn.js');
@@ -26,6 +28,7 @@ describe('resolveUserCliCredOverride', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockUserAuth.claude = {};
+    mockUserAuth.onePassword = {};
   });
 
   it('returns null for a missing/empty user', () => {
@@ -47,5 +50,27 @@ describe('resolveUserCliCredOverride', () => {
       anthropicApiKey: 'sk-ant-user-a',
       claudeCodeOAuthToken: null,
     });
+  });
+
+  it("carries the user's 1Password token alongside engine keys", () => {
+    mockUserAuth.claude['user-b'] = { anthropicApiKey: 'sk-ant-b', claudeCodeOAuthToken: null };
+    mockUserAuth.onePassword['user-b'] = { apiKey: 'ops_user-b-token', updatedAt: null };
+    expect(resolveUserCliCredOverride('user-b')).toMatchObject({
+      anthropicApiKey: 'sk-ant-b',
+      onePasswordServiceAccountToken: 'ops_user-b-token',
+    });
+  });
+
+  it('returns an override when 1Password is the only stored credential', () => {
+    mockUserAuth.onePassword['user-c'] = { apiKey: 'ops_only', updatedAt: null };
+    const override = resolveUserCliCredOverride('user-c');
+    expect(override?.onePasswordServiceAccountToken).toBe('ops_only');
+    expect(override?.anthropicApiKey).toBeNull();
+  });
+
+  it("does not hand one user's 1Password token to another user", () => {
+    mockUserAuth.onePassword['user-d'] = { apiKey: 'ops_d', updatedAt: null };
+    mockUserAuth.claude['user-e'] = { anthropicApiKey: 'sk-ant-e', claudeCodeOAuthToken: null };
+    expect(resolveUserCliCredOverride('user-e')?.onePasswordServiceAccountToken).toBeNull();
   });
 });

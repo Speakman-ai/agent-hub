@@ -54,7 +54,12 @@ vi.mock('./project-model.js', () => ({
   findProject: () => null,
 }));
 
-import { buildEnrichedPrompt } from './chat.js';
+const onePasswordSession = vi.hoisted(() => ({
+  sessionOwnerHasOnePassword: vi.fn<(sessionId: string | null | undefined) => boolean>(() => false),
+}));
+vi.mock('./onepassword-session.js', () => onePasswordSession);
+
+import { buildEnrichedPrompt, ONEPASSWORD_PROMPT_GUIDANCE } from './chat.js';
 
 function makeProject(overrides = {}) {
   return {
@@ -149,5 +154,54 @@ describe('buildEnrichedPrompt — credential-request guidance', () => {
   it('omits the section on follow-up (non-first) messages', () => {
     const prompt = buildEnrichedPrompt(makeProject(), makeAgent(), { isFirstMessage: false });
     expect(prompt).not.toContain('## Requesting Secrets & Credentials Securely');
+  });
+
+  describe('1Password guidance', () => {
+    afterEach(() => {
+      onePasswordSession.sessionOwnerHasOnePassword.mockReset();
+      onePasswordSession.sessionOwnerHasOnePassword.mockReturnValue(false);
+    });
+
+    it('never mentions `op read` when the session owner has not connected 1Password', () => {
+      onePasswordSession.sessionOwnerHasOnePassword.mockReturnValue(false);
+      for (const isFirstMessage of [true, false]) {
+        const prompt = buildEnrichedPrompt(makeProject(), makeAgent(), {
+          isFirstMessage,
+          sessionId: 'sess-1',
+        });
+        expect(prompt).not.toContain('op read');
+        expect(prompt).not.toContain(ONEPASSWORD_PROMPT_GUIDANCE);
+      }
+      const first = buildEnrichedPrompt(makeProject(), makeAgent(), {
+        isFirstMessage: true,
+        sessionId: 'sess-1',
+      });
+      expect(first).toContain('Agent Hub has **no** 1Password / `op` CLI');
+      expect(onePasswordSession.sessionOwnerHasOnePassword).toHaveBeenCalledWith('sess-1');
+    });
+
+    it('documents `op read` on every turn when the session owner connected 1Password', () => {
+      onePasswordSession.sessionOwnerHasOnePassword.mockReturnValue(true);
+      for (const isFirstMessage of [true, false]) {
+        const prompt = buildEnrichedPrompt(makeProject(), makeAgent(), {
+          isFirstMessage,
+          sessionId: 'sess-1',
+        });
+        expect(prompt).toContain('op read "op://<vault>/<item>/<field>"');
+        expect(prompt).toContain('never echo, log or write it');
+        // The masked card stays the path for secrets outside 1Password.
+        expect(prompt).toContain('```agenthub:credential-request');
+        expect(prompt).not.toContain('Agent Hub has **no** 1Password');
+      }
+    });
+
+    it('lets callers pass the flag explicitly instead of looking up the owner', () => {
+      const prompt = buildEnrichedPrompt(makeProject(), makeAgent(), {
+        isFirstMessage: true,
+        onePasswordConnected: true,
+      });
+      expect(prompt).toContain(ONEPASSWORD_PROMPT_GUIDANCE);
+      expect(onePasswordSession.sessionOwnerHasOnePassword).not.toHaveBeenCalled();
+    });
   });
 });

@@ -67,6 +67,7 @@ import { listEnabledSkills } from './agent-skills-list.js';
 import { summarizeTranscript, buildTranscript } from './routes/sessions.js';
 import { writeHooksConfig, removeStaleMcpConfigFile } from './hooks.js';
 import { getSessionOwner } from './session-ownership.js';
+import { sessionOwnerHasOnePassword } from './onepassword-session.js';
 import { serverAgentPrefsForUser } from './hub-assistant.js';
 import {
   serverAgentSkillScopeForUser,
@@ -497,6 +498,11 @@ interface BuildEnrichedPromptOptions {
   serverAgentSkills?: ServerAgentSkillScope | null;
   isFirstMessage?: boolean;
   sessionId?: string;
+  /**
+   * Whether the session owner connected 1Password. Defaults to a lookup of
+   * the owner of `sessionId`; tests pass it directly.
+   */
+  onePasswordConnected?: boolean;
   /** `sessions.computer_tool_enabled`; NULL/absent inherits the agent default. */
   sessionComputerToolEnabled?: number | null;
   /** False when organization scope refuses Computer; the tool is then never advertised. */
@@ -1055,6 +1061,17 @@ export function engineResumesAcrossTurns(engine: string): boolean {
   );
 }
 
+const CREDENTIAL_CHANNEL_NO_SECRET_MANAGER =
+  'do not reach for an external secret manager (Agent Hub has **no** 1Password / `op` CLI, Bitwarden, vault, or service-token integration, so an `OP_SERVICE_ACCOUNT_TOKEN` or a paste into chat is never the answer — the masked card is the secure channel).';
+const CREDENTIAL_CHANNEL_WITH_ONEPASSWORD =
+  "do not invent another secret channel: a paste into chat is never the answer, and the masked card is the secure channel for anything that is not already in the user's 1Password (see below).";
+
+/**
+ * Shown only when the session owner connected 1Password, so the spawn carries
+ * their OP_SERVICE_ACCOUNT_TOKEN.
+ */
+export const ONEPASSWORD_PROMPT_GUIDANCE = `**The user's 1Password is connected.** \`OP_SERVICE_ACCOUNT_TOKEN\` is set and the \`op\` CLI is on PATH. When a secret the task needs is already in their 1Password, read it with \`op read "op://<vault>/<item>/<field>"\` instead of asking for it; discover names with \`op vault list\` and \`op item list --vault <vault>\`. The service account only sees the vaults the user granted it. Use the value inside the command that needs it (for example \`API_KEY="$(op read 'op://Dev/Acme/credential')" ./deploy.sh\`) and never echo, log or write it to a file or chat. Do not ask the user to move secrets into 1Password or to paste them; anything not in 1Password still goes through the \`agenthub:credential-request\` card.`;
+
 export function buildEnrichedPrompt(
   projectOrAgent: ProjectWithCommands | EnrichedAgent,
   maybeAgent?: AgentWithModel,
@@ -1108,6 +1125,11 @@ export function buildEnrichedPrompt(
   // Resolve flags used by both the early capability callout and the
   // existing ReAct Loop section further down.
   const isFirstMessage = options.isFirstMessage !== false; // default true for backward compat
+  // `op` guidance only reaches owners who connected 1Password: when it was
+  // offered unconditionally, agents steered users to paste secrets instead of
+  // using the masked credential card.
+  const onePasswordConnected =
+    options.onePasswordConnected ?? sessionOwnerHasOnePassword(options.sessionId);
   const browserProject = projectId ? findProject(projectId) : null;
   const browserToolsOn = effectiveBrowserToolsEnabled(agent as Agent, browserProject ?? undefined);
 
@@ -1612,9 +1634,9 @@ Agent Hub renders a rich picker (radio/checkbox cards with side-by-side previews
 
 When you need a secret from the user (a password, API key, login, token, or any value that must **not** land in the chat transcript), **never ask for it in plain prose** ("send me the password", "paste your API key here"). Chat messages are stored verbatim in the session history, so a pasted secret would be persisted forever and visible to anyone who can read the session. Instead emit a **fenced** code block tagged \`agenthub:credential-request\` (triple backticks — **not** an XML tag). Web, mobile, and Electron strip the raw JSON out of your message and render a secure masked input card in its place; the value the user types posts straight to the REST API, encrypted at rest, and never enters \`messages\`.
 
-**This is the mechanism for collecting a username/password or any one-off secret the user must provide interactively** — a web-app login, a one-time token, anything you would otherwise be tempted to ask for in chat prose. In that situation emit an \`agenthub:credential-request\` block immediately: do not tell the user "there is no secure prompt", and do not reach for an external secret manager (Agent Hub has **no** 1Password / \`op\` CLI, Bitwarden, vault, or service-token integration, so an \`OP_SERVICE_ACCOUNT_TOKEN\` or a paste into chat is never the answer — the masked card is the secure channel). **Never route the secret itself through the \`agenthub:ask\` picker; its input renders in plaintext.** The picker is only for the *non-secret* parts of a login: if a skill needs an environment or similar choice (e.g. dev vs prod), ask that first with \`agenthub:ask\`, then collect the username/password through this \`agenthub:credential-request\` block.
+**This is the mechanism for collecting a username/password or any one-off secret the user must provide interactively** — a web-app login, a one-time token, anything you would otherwise be tempted to ask for in chat prose. In that situation emit an \`agenthub:credential-request\` block immediately: do not tell the user "there is no secure prompt", and ${onePasswordConnected ? CREDENTIAL_CHANNEL_WITH_ONEPASSWORD : CREDENTIAL_CHANNEL_NO_SECRET_MANAGER} **Never route the secret itself through the \`agenthub:ask\` picker; its input renders in plaintext.** The picker is only for the *non-secret* parts of a login: if a skill needs an environment or similar choice (e.g. dev vs prod), ask that first with \`agenthub:ask\`, then collect the username/password through this \`agenthub:credential-request\` block.
 
-**Reusable integration tokens are the exception — do not request them here.** When an installed skill declares a persistent credential in its \`credentials:\` frontmatter (e.g. a GitHub PAT), that token is stored once by the user under **Settings → My Skill Credentials** and Agent Hub injects it into your environment on every spawn. Check your environment variables first; if the token is missing, point the user to that Settings credential flow rather than firing a one-time \`agenthub:credential-request\`. Use the session block for interactive one-off secrets; use the persistent skill-credential store for standing integration tokens.
+**Reusable integration tokens are the exception — do not request them here.** When an installed skill declares a persistent credential in its \`credentials:\` frontmatter (e.g. a GitHub PAT), that token is stored once by the user under **Settings → My Skill Credentials** and Agent Hub injects it into your environment on every spawn. Check your environment variables first; if the token is missing, point the user to that Settings credential flow rather than firing a one-time \`agenthub:credential-request\`. Use the session block for interactive one-off secrets; use the persistent skill-credential store for standing integration tokens.${onePasswordConnected ? `\n\n${ONEPASSWORD_PROMPT_GUIDANCE}` : ''}
 
 \`\`\`agenthub:credential-request
 {
@@ -1689,6 +1711,7 @@ Need a password, API key, or one-off login from the user mid-session? Do **not**
 \`\`\`
 
 After the user submits, retrieve with \`ah-api.sh POST "/api/sessions/$AGENT_HUB_SESSION_ID/credential-requests/<requestId>/consume"\` — re-consume the same \`requestId\` if you lost the value rather than re-asking.`;
+    if (onePasswordConnected) prompt += `\n\n${ONEPASSWORD_PROMPT_GUIDANCE}`;
   }
 
   prompt += `\n\n${SESSION_POLLER_PROMPT_GUIDANCE}`;
