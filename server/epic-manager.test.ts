@@ -1267,3 +1267,61 @@ describe('EpicManager phase completions', () => {
     expect(content).toContain('phase "UI" is complete');
   });
 });
+
+describe('EpicManager disputed reviews', () => {
+  it('wakes the manager with both sides of each upheld dispute', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const card = h.card('Payment form', 'In Progress');
+    const workerId = uuidv4();
+    getStmts().createSession.run(workerId, 'dev-1', card.title, 'claude-code', 'm', 1, 0, 1);
+    getDb().prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(workerId, card.id);
+    getStmts().addMessage.run(
+      uuidv4(),
+      workerId,
+      'system',
+      'Finalize stopped',
+      null,
+      null,
+      null,
+      JSON.stringify({
+        kind: 'finalize_review_disputed',
+        runId: 'run-d',
+        disputes: [
+          {
+            file_path: 'server/pay.ts',
+            line_start: 12,
+            line_end: 12,
+            reason: 'The null check already runs in validate().',
+            finding: 'Missing null check on amount.',
+          },
+        ],
+      }),
+      null,
+      null,
+      null,
+    );
+
+    h.manager.noteBroadcast({
+      type: 'finalize_run_completed',
+      session_id: workerId,
+      run_id: 'run-d',
+      status: 'disputed',
+      failure_reason: 'review_disputed',
+      suppressPush: true,
+    });
+    await h.runTimers();
+
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    const msg = h.dispatchChat.mock.calls[0][0] as { content: string; sessionId: string };
+    expect(msg.sessionId).toBe(manager.id);
+    expect(msg.content).toContain(`review disputed: \`${card.id}\``);
+    expect(msg.content).toContain('### Disputed reviews');
+    expect(msg.content).toContain(`Worker session \`${workerId}\`, Finalize run \`run-d\``);
+    expect(msg.content).toContain('server/pay.ts:12');
+    expect(msg.content).toContain('Worker: The null check already runs in validate().');
+    expect(msg.content).toContain('Reviewer: Missing null check on amount.');
+    expect(msg.content).toContain('/finalize/dispute-ruling');
+    expect(msg.content).toContain('agenthub:ask');
+  });
+});

@@ -38,6 +38,8 @@ import type {
   ReadyCardOffer,
 } from './autonomous.js';
 import { sessionHostsSpawnedWorkers } from './session-mode.js';
+import { epicIsRunning, liveEpicManager } from './epic-worker-manager.js';
+import { readDisputedFindings, summarizeDisputesForManager } from './finalize/dispute-ruling.js';
 import { listEpicWorkers } from './epic-session-close.js';
 import {
   EPIC_MANAGER_HOLD_LABEL,
@@ -67,6 +69,13 @@ export const EPIC_MANAGER_MAX_UNUSED_OFFERS = 3;
 export { EPIC_MANAGER_HOLD_LABEL, EPIC_MANAGER_STALLED_EVENT };
 
 const FINALIZE_FAILED_STATUSES = new Set(['failed', 'timed_out', 'infra_error']);
+
+const DISPUTE_GUIDE = [
+  'The worker disputed these review findings and the reviewer upheld them, so Finalize stopped. You decide first; the person is only notified if you ask them.',
+  '',
+  '- If you can tell who is right from the code, the card and the spec, rule with `ah-api.sh POST /api/sessions/<worker session id>/finalize/dispute-ruling -d \'{"runId":"<run id>","ruling":"reviewer"|"agent","note":"<why>"}\'`. `reviewer` sends the worker back to make the change. `agent` re-runs Finalize and the reviewer treats those findings as settled.',
+  '- If it turns on a product or scope call only the person can make, ask them in this chat with one `agenthub:ask` picker (options: side with the worker, side with the reviewer). Then rule with their answer.',
+].join('\n');
 const MAX_DESCRIPTION_CHARS = 4_000;
 const MAX_DETAIL_CHARS = 300;
 
@@ -150,13 +159,6 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
 }
 
-/** Whether an epic is running: the epic itself, or any of its phases. */
-function epicIsRunning(stmts: Stmts, epic: KanbanEpicRow): boolean {
-  if (epic.autonomous) return true;
-  const phases = (stmts.getKanbanPhasesByEpic?.all(epic.id) as KanbanPhaseRow[] | undefined) ?? [];
-  return phases.some((p) => p.autonomous_running);
-}
-
 const EVENT_LABEL: Record<EpicWorkerEventKind, string> = {
   done: 'Done',
   cancelled: 'Cancelled',
@@ -164,6 +166,7 @@ const EVENT_LABEL: Record<EpicWorkerEventKind, string> = {
   turn_finished: 'turn finished',
   needs_input: 'waiting on input',
   finalize_failed: 'Finalize failed',
+  review_disputed: 'review disputed',
   error: 'error',
   phase_complete: 'phase complete',
   epic_complete: 'epic complete',
@@ -174,13 +177,14 @@ const EVENT_LABEL: Record<EpicWorkerEventKind, string> = {
 const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
   epic_complete: 0,
   phase_complete: 1,
-  finalize_failed: 2,
-  error: 3,
-  needs_input: 4,
-  done: 5,
-  cancelled: 6,
-  requeued: 7,
-  turn_finished: 8,
+  review_disputed: 2,
+  finalize_failed: 3,
+  error: 4,
+  needs_input: 5,
+  done: 6,
+  cancelled: 7,
+  requeued: 8,
+  turn_finished: 9,
 };
 
 export class EpicManager implements EpicManagerPort {
@@ -290,11 +294,7 @@ export class EpicManager implements EpicManagerPort {
    * Orchestrate chats and Epic mode chats with planning off both qualify.
    */
   private linkedSession(epic: Pick<KanbanEpicRow, 'manager_session_id'>): SessionRow | null {
-    const id = epic.manager_session_id;
-    if (!id) return null;
-    const session = this.deps.stmts.getSession.get(id) as SessionRow | undefined;
-    if (!session || session.deleted_at || !sessionHostsSpawnedWorkers(session)) return null;
-    return session;
+    return liveEpicManager(this.deps.stmts, epic);
   }
 
   /** The epic a manager session runs, if it is one. */
@@ -635,6 +635,12 @@ export class EpicManager implements EpicManagerPort {
       event = { kind: 'error', sessionId, detail };
     } else if (type === 'finalize_run_completed') {
       const status = typeof data.status === 'string' ? data.status : '';
+      const runId = typeof data.run_id === 'string' ? data.run_id : '';
+      if (status === 'disputed' && runId) {
+        event = { kind: 'review_disputed', sessionId, detail: runId };
+        this.noteWorkerEvent(card.epic_id, { ...event, cardId: card.id });
+        return;
+      }
       if (!FINALIZE_FAILED_STATUSES.has(status)) return;
       const reason = typeof data.failure_reason === 'string' ? data.failure_reason : status;
       event = { kind: 'finalize_failed', sessionId, detail: reason };
@@ -1025,6 +1031,7 @@ export class EpicManager implements EpicManagerPort {
         'Fallback check after 30 minutes without activity. Check the linked workers and board for missed outcomes or stalled work before deciding whether to intervene.',
       );
     }
+    const disputes: string[] = [];
     if (events.length) {
       out.push('', '### What happened');
       for (const event of events) {
@@ -1040,9 +1047,15 @@ export class EpicManager implements EpicManagerPort {
         const ref = session
           ? ` (worker ${formatHubChatRefToken('worker', 'session', session) ?? session})`
           : '';
+        if (event.kind === 'review_disputed') {
+          out.push(`- ${EVENT_LABEL[event.kind]}: ${who}${ref}`);
+          disputes.push(...this.disputeLines(session, event.detail ?? null));
+          continue;
+        }
         const detail = event.detail ? `: ${event.detail}` : '';
         out.push(`- ${EVENT_LABEL[event.kind]}: ${who}${ref}${detail}`);
       }
+      if (disputes.length) out.push('', '### Disputed reviews', '', DISPUTE_GUIDE, ...disputes);
     }
     if (ready.length) {
       out.push(
@@ -1085,6 +1098,24 @@ export class EpicManager implements EpicManagerPort {
       );
     }
     return out.join('\n');
+  }
+
+  /** One block per disputed run: the worker id, the run id, and both sides of each finding. */
+  private disputeLines(workerSessionId: string | null, runId: string | null): string[] {
+    if (!workerSessionId || !runId) return [];
+    let findings: ReturnType<typeof readDisputedFindings> = [];
+    try {
+      findings = readDisputedFindings(this.deps.db, workerSessionId, runId);
+    } catch (err) {
+      console.error('[epic-manager] dispute read failed:', (err as Error).message);
+    }
+    return [
+      '',
+      `Worker session \`${workerSessionId}\`, Finalize run \`${runId}\`:`,
+      ...(findings.length
+        ? summarizeDisputesForManager(findings).map((f) => `- ${f}`)
+        : ['- (the findings could not be read; open the worker session)']),
+    ];
   }
 
   /** Drop every timer (shutdown). */

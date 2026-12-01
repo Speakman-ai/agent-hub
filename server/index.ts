@@ -314,6 +314,7 @@ import createSupportTicketsOverviewRoutes from './routes/support-tickets-overvie
 import createFinalizeRoutes from './routes/finalize.js';
 import createFinalizeParityRoutes from './routes/finalize-parity.js';
 import createFinalizeQuarantineRoutes from './routes/finalize-quarantine.js';
+import createFinalizeDisputeRulingRoutes from './routes/finalize-dispute-ruling.js';
 import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.js';
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
 import createFinalizeWizardRoutes from './routes/finalize-wizard.js';
@@ -2860,6 +2861,7 @@ app.use(
 app.use(createFinalizeRoutes(routeDeps));
 app.use(createFinalizeParityRoutes(routeDeps));
 app.use(createFinalizeQuarantineRoutes(routeDeps));
+app.use(createFinalizeDisputeRulingRoutes(routeDeps));
 app.use(createFinalizeTestInventoryRoutes(routeDeps));
 app.use(createDefaultBranchHealthRoutes(routeDeps));
 app.use(createFinalizeWizardRoutes(routeDeps));

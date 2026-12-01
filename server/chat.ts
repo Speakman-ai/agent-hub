@@ -638,6 +638,8 @@ interface InternalChatMessage extends ChatMessage {
   _sessionPollerRun?: boolean;
   /** This turn is a server wake-up of an epic manager (`epic-manager.ts`). */
   _epicManagerWake?: boolean;
+  /** This turn carries an epic manager's ruling on the worker's disputed review. */
+  _epicManagerRuling?: boolean;
 }
 
 interface ProjectWithCommands extends Project {
@@ -3372,7 +3374,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         skipUserMessagePersist: msg._skipUserMessagePersist,
         seedTurn: msg._seedTurn,
         backgroundShellWake:
-          msg._backgroundShellWake || msg._sessionPollerRun || msg._epicManagerWake,
+          msg._backgroundShellWake ||
+          msg._sessionPollerRun ||
+          msg._epicManagerWake ||
+          msg._epicManagerRuling,
       });
 
       // Auto-rename while the title is still owned by the automatic title flow.

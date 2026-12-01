@@ -6577,6 +6577,63 @@ components:
         - breakage
         - failures
       description: Default-branch CI health from the full run after each merge.
+    FinalizeDisputeRulingRequest:
+      type: object
+      properties:
+        runId:
+          type: string
+          minLength: 1
+          description: The disputed Finalize run.
+        ruling:
+          type: string
+          enum:
+            - agent
+            - reviewer
+          description: "`reviewer`: the finding stands; the worker gets a turn to make the change. `agent`: the worker is right; Finalize runs again and later reviews treat the findings as settled."
+        note:
+          type: string
+          maxLength: 4000
+          default: ""
+          description: Why. Shown to the worker (reviewer ruling) or the reviewer (agent ruling).
+      required:
+        - runId
+        - ruling
+      description: A ruling on a disputed Finalize review.
+    FinalizeDisputeRulingResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        ruling:
+          type: string
+          enum:
+            - agent
+            - reviewer
+        action:
+          type: string
+          enum:
+            - worker_turn
+            - finalize_started
+        finalize_run_id:
+          type: string
+          nullable: true
+      required:
+        - ok
+        - ruling
+        - action
+        - finalize_run_id
+    FinalizeDisputeRulingError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
     ParityError:
       type: object
       properties:
@@ -36803,6 +36860,60 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DefaultBranchHealthError"
+  /api/sessions/{sessionId}/finalize/dispute-ruling:
+    post:
+      tags:
+        - Finalize
+      summary: Rule on a worker's disputed Finalize review
+      description: Settles a Finalize run that stopped as `disputed`. An agent session (`X-Agent-Hub-Session-Id`) may rule only as the running epic manager of the worker's card; otherwise the caller must own the session. One ruling per run.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FinalizeDisputeRulingRequest"
+      responses:
+        "200":
+          description: Ruling applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeDisputeRulingResponse"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeDisputeRulingError"
+        "403":
+          description: The caller does not own the session named in `X-Agent-Hub-Session-Id`, or that session is not the worker's epic manager.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeDisputeRulingError"
+        "404":
+          description: Session not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeDisputeRulingError"
+        "409":
+          description: Not the latest disputed run, no recorded disputes, already ruled, or Finalize could not start.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeDisputeRulingError"
+        "500":
+          description: The worker turn could not start.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeDisputeRulingError"
   /api/projects/{projectId}/finalize/parity:
     get:
       tags:

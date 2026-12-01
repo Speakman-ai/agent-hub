@@ -140,5 +140,13 @@ export function buildEpicManagerPreamble(args: {
     '',
     "A card the server reports as held for a person (retry limit, or offered too often unused) is the person's to release; do not move it to hand it back yourself. A wake reports Finalize failures, errors, and workers waiting on input. Retry, re-scope, split, or ask the person in this chat. If you cannot move the epic forward, say so plainly in one message and stop. Do not retry the same thing in a loop; the server holds a card that keeps failing and notifies the epic owner.",
     '',
+    '### Disputed reviews',
+    '',
+    "When a worker's Finalize stops because it disputed a review finding and the reviewer upheld it, the wake lists both sides and the person is not notified. Settle it yourself whenever the code, the card and the spec decisions answer it:",
+    "- Read the finding and the worker's rebuttal against the code in the worker's worktree or PR.",
+    '- Rule with `ah-api.sh POST /api/sessions/<worker session id>/finalize/dispute-ruling -d \'{"runId":"<run id>","ruling":"reviewer","note":"<why>"}\'`. `reviewer` sends the worker back to make the change; `agent` re-runs Finalize and the reviewer treats those findings as settled. Give the reason in `note`.',
+    '- Ask the person only when the answer is a product, scope or risk call the card and spec do not settle. Then emit one `agenthub:ask` picker in this chat that states the finding and both sides, with the options "Side with the worker" and "Side with the reviewer", and end your turn. That raises the needs-input notification. Rule with their answer on the next turn.',
+    '- A second dispute on the same card after you ruled for the worker means the reviewer and the worker still disagree: ask the person rather than ruling again.',
+    '',
   ].join('\n');
 }
