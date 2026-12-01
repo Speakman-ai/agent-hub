@@ -1,14 +1,13 @@
 import crypto from 'crypto';
 import path from 'path';
 import { existsSync, statSync } from 'fs';
-import { exec, execFile, spawn } from 'child_process';
+import { exec, spawn } from 'child_process';
 import { promisify } from 'util';
 import type {
   Stmts,
   Project,
   Agent,
   KanbanCardRow,
-  KanbanEpicRow,
   AppConfig,
   BroadcastFn,
   MessageRow,
@@ -18,11 +17,8 @@ import {
   sessionHasNoPublishableWork,
   shouldTriggerAutoShipAtSessionEnd,
 } from './code-change-tracker.js';
-import { resolveShouldAutoMerge } from './auto-merge.js';
-import { mergeOrEnableGithubAutoMerge } from './github-auto-merge.js';
 import { resolveSpawnPath } from './shell-path.js';
-import { effectiveSessionPrBaseBranch } from './kanban-pr-base.js';
-import { resolveDefaultBranch, resolveDefaultBranchIn } from './git-default-branch.js';
+import { resolveDefaultBranchIn } from './git-default-branch.js';
 import type { SessionWorktreeIo } from './session-env/worktree-io.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
 import {
@@ -31,36 +27,19 @@ import {
   resolveReviewerGhConfigDir,
 } from './spawn-github-credentials.js';
 import { getSessionOwner } from './session-ownership.js';
-import { resolveNativePrAuthorUserId } from './native-pr/author-user.js';
 import { getActiveAccessToken } from './github-connections-store.js';
 import { resolveProjectSkillsDir } from './project-skill-paths.js';
-import {
-  ensureSessionWorktreeDependenciesInstalled,
-  ensureOriginPointsAtHostedRepo,
-} from './worktree.js';
-import { bareRepoPath, hostedRepoExists, isAgentHubHosted } from './native-pr/host.js';
-import { buildNativePrUrl } from './native-pr/url.js';
-import type { NativePrService } from './native-pr/service.js';
-import type { PullRequestRow } from './types.js';
+import { ensureSessionWorktreeDependenciesInstalled } from './worktree.js';
+import { isAgentHubHosted } from './native-pr/host.js';
 import { worktreeHasFinalizeCi } from './finalize/worktree-has-ci.js';
 import {
   resolveSessionFinalizeAutomation,
   shouldAutoStartFinalize,
 } from './finalize/automation.js';
-import { collectPrCommits, collectPrDiffStat } from './finalize/branch-facts.js';
-import {
-  shouldAutoShipSessionAtEnd,
-  clearSessionAutoShipOnComplete,
-  clearChangesReadyAndNotifyPrCreated,
-} from './session-ship.js';
-import { rebaseOntoBase } from './pre-push-rebase.js';
-import { handleGithubCardOnMerge } from './github-card-on-merge.js';
+import { shouldAutoShipSessionAtEnd, clearSessionAutoShipOnComplete } from './session-ship.js';
 import { findUnansweredAskIds } from '../shared/utils/awaitingInput.js';
 import { redactCardDescriptionForGit } from './pr-body-redaction.js';
-import { generateLlmPrSummary } from './finalize/pr-summary-llm.js';
-import { createCliTitleCompleter } from './title-completer.js';
 import { isLowSignalTitle } from './session-title.js';
-import { adoptShippedTitle } from './auto-title-sync.js';
 import {
   hasCommitNudgeSinceLastUser,
   porcelainIsUntrackedOnly,
@@ -71,8 +50,6 @@ import { isNonShippingSessionBehavior, sessionHostsSpawnedWorkers } from './sess
 /** Max full check passes (initial + post-heal retries). */
 const DEFAULT_CHECK_HEAL_MAX_ROUNDS = 2;
 const ABSOLUTE_MAX_CHECK_HEAL_ROUNDS = 5;
-/** Brief pause after heal + staging before re-running checks (reduces flaky tool races). */
-const CHECK_HEAL_BACKOFF_MS = 250;
 
 /**
  * Machine-readable reason for `CheckCommandFailedError` — non-zero exit from a
@@ -96,7 +73,6 @@ export class CheckCommandFailedError extends Error {
 }
 
 const execAsync = promisify(exec);
-const execFileAsync = promisify(execFile);
 
 /**
  * Look up `config.dataDir` defensively for `autoGitChildEnv`'s `GH_CONFIG_DIR`
@@ -143,7 +119,7 @@ function appendGitConfigEntry(env: NodeJS.ProcessEnv, key: string, value: string
  * on the Hub box is typically the GitHub-App installation identity
  * (`app/agent-hub-reviewer`). If `autoGitChildEnv` simply inherited
  * `process.env` whenever no per-session-owner OAuth token was reachable,
- * `git push` / `gh pr create` in `commitPushAndCreatePR` would silently
+ * `git push` / `gh pr create` would silently
  * piggy-back on that identity — and PRs that should be authored by the human
  * session owner would instead be opened by the reviewer bot. Same root cause
  * as the spawn-side leak fixed by `applyReviewerSpawnIsolation` (PR #612);
@@ -174,10 +150,8 @@ function appendGitConfigEntry(env: NodeJS.ProcessEnv, key: string, value: string
  *
  * When no `githubToken` is supplied the env carries no usable GitHub
  * credential at all — `git push` and `gh pr create` will fail loudly with
- * "could not read Username for 'https://github.com'".
- * `commitPushAndCreatePR` already routes those failures through
- * `persistAndBroadcastPrFailure`, so the human sees a clear UI message
- * rather than silently shipping a bot-PR.
+ * "could not read Username for 'https://github.com'" rather than silently
+ * shipping a bot-PR.
  */
 export function autoGitChildEnv(githubToken?: string | null): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: resolveSpawnPath(process.env.PATH) };
@@ -375,13 +349,12 @@ export const MAX_GIT_COMMIT_MESSAGE_CHARS = 27_000;
  *      fast-forward enforcement catches concurrent pushes.
  *
  * TOCTOU window: between `ls-remote` (inside `rebaseOntoBase`) and the
- * `git push` below, another actor can race a push to origin/<branch>.
+ * `git push`, another actor can race a push to origin/<branch>.
  * That window is milliseconds vs. the session lifetime, and git rejects
  * the lease with `(stale info)` on the loser — we just retry on the next
  * session pickup. Acceptable.
  *
- * Pulled out as a pure function so `auto-git.test.ts` can assert the argv
- * shape without standing up the full `commitPushAndCreatePR` mock harness.
+ * Pure so tests can assert the argv shape without a git harness.
  */
 export function buildPushArgs(opts: {
   branch: string;
@@ -405,29 +378,6 @@ export function truncateForGitCommitMessage(message: string): string {
   const suffix = '\n\n… (truncated by Agent Hub)';
   const budget = MAX_GIT_COMMIT_MESSAGE_CHARS - suffix.length;
   return noNul.slice(0, Math.max(0, budget)) + suffix;
-}
-
-function formatExecFileError(err: unknown): string {
-  if (!(err instanceof Error)) return String(err);
-  const msg = err.message;
-  const stderr = (err as Error & { stderr?: Buffer }).stderr;
-  if (stderr?.length) {
-    const s = stderr.toString().trim();
-    if (s && !msg.includes(s)) return `${msg}\n${s}`;
-  }
-  return msg;
-}
-
-function formatSpawnFailure(
-  file: string,
-  r: { code: number | null; stdout: string; stderr: string },
-): string {
-  const parts: string[] = [`${file} exited with code ${r.code}`];
-  const e = r.stderr.trim();
-  const o = r.stdout.trim();
-  if (e) parts.push(e);
-  if (o && !e.includes(o)) parts.push(o);
-  return parts.join('\n');
 }
 
 export function getProjectPreCommitCommands(project: Project): string[] {
@@ -525,28 +475,6 @@ export function hostCheckCommandTarget(cwd: string): CheckCommandTarget {
   };
 }
 
-async function runProjectPreCommitCommands(
-  project: Project,
-  target: CheckCommandTarget,
-  onChunk?: (chunk: string) => void,
-): Promise<void> {
-  const cmds = getProjectPreCommitCommands(project);
-  if (!cmds.length) return;
-  const heal = getProjectCheckHealCommands(project);
-  const maxRounds = getProjectCheckHealMaxRounds(project);
-  await runConfiguredShellChecksWithHeal({
-    checkCommands: cmds,
-    healCommands: heal,
-    maxRounds,
-    target,
-    onChunk,
-    logKind: 'pre_commit',
-    stageAfterHeal: heal.length > 0,
-    logLabel: '[auto-commit]',
-    projectId: project.id,
-  });
-}
-
 export type RunShellCommandLogKind = 'pre_commit' | 'check_heal';
 
 export type RunShellCommandStreamingOptions = {
@@ -557,95 +485,6 @@ export type RunShellCommandStreamingOptions = {
 function shellCommandErrorPrefix(kind: RunShellCommandLogKind): string {
   if (kind === 'check_heal') return 'Check heal command';
   return 'Pre-commit command';
-}
-
-/**
- * Runs `checkCommands` in order, optionally running `healCommands` + optional
- * `git add -A` between full passes when a failure is eligible for auto-heal.
- */
-async function runConfiguredShellChecksWithHeal(opts: {
-  checkCommands: string[];
-  healCommands: string[];
-  maxRounds: number;
-  target: CheckCommandTarget;
-  onChunk?: (chunk: string) => void;
-  logKind: RunShellCommandLogKind;
-  stageAfterHeal: boolean;
-  logLabel: string;
-  projectId: string;
-}): Promise<void> {
-  const {
-    checkCommands,
-    healCommands,
-    maxRounds,
-    target,
-    onChunk,
-    logKind,
-    stageAfterHeal,
-    logLabel,
-    projectId,
-  } = opts;
-
-  const cappedRounds =
-    healCommands.length === 0
-      ? 1
-      : Math.min(ABSOLUTE_MAX_CHECK_HEAL_ROUNDS, Math.max(1, maxRounds));
-
-  for (let round = 1; round <= cappedRounds; round++) {
-    try {
-      onChunk?.(`\n## Check round ${round}/${cappedRounds}\n`);
-      for (const cmd of checkCommands) {
-        console.log(`${logLabel} (${projectId}) round ${round}/${cappedRounds}: ${cmd}`);
-        onChunk?.(`\n$ ${cmd}\n`);
-        await target.runCommand(cmd, logKind, onChunk);
-      }
-      return;
-    } catch (e) {
-      const lastErr = e instanceof Error ? e : new Error(String(e));
-      const triesLeft = cappedRounds - round;
-      const canHeal =
-        triesLeft > 0 && healCommands.length > 0 && isEligibleCheckFailureForAutoHeal(lastErr);
-
-      if (!canHeal) {
-        let hint = '';
-        if (!healCommands.length) {
-          hint =
-            '\n\n[auto-heal] No `checkHealCommands` configured — add lint/format fixers under Project Settings to retry automatically after fixable failures.';
-        } else if (!isEligibleCheckFailureForAutoHeal(lastErr)) {
-          hint =
-            '\n\n[auto-heal] This failure is not auto-healed (only non-zero exits from check commands; timeouts, output caps, and signal kills are excluded).';
-        } else if (triesLeft <= 0) {
-          hint = `\n\n[auto-heal] Exhausted ${cappedRounds} check round(s). See the log above for each attempt.`;
-        }
-        throw new Error(lastErr.message + hint);
-      }
-
-      onChunk?.(
-        `\n### Auto-heal (round ${round})\n\nCheck failed with a fixable exit code. Running ${healCommands.length} heal command(s)${stageAfterHeal ? ', then `git add -A`' : ''}, then retrying all checks.\n`,
-      );
-
-      for (const h of healCommands) {
-        console.log(`${logLabel} heal (${projectId}): ${h}`);
-        onChunk?.(`\n$ ${h}\n`);
-        await target.runCommand(h, 'check_heal', onChunk);
-      }
-
-      if (stageAfterHeal) {
-        try {
-          onChunk?.(`\n$ git add -A\n`);
-          await target.stageAll();
-        } catch (addErr: unknown) {
-          const msg = addErr instanceof Error ? addErr.message : String(addErr);
-          console.warn(`${logLabel} git add -A after heal failed (non-fatal): ${msg}`);
-          onChunk?.(`\n(warning: git add -A failed: ${msg})\n`);
-        }
-      }
-
-      if (CHECK_HEAL_BACKOFF_MS > 0) {
-        await new Promise<void>((r) => setTimeout(r, CHECK_HEAL_BACKOFF_MS));
-      }
-    }
-  }
 }
 
 /**
@@ -740,109 +579,6 @@ export async function runShellCommandStreaming(
   });
 }
 
-type SpawnChunkHandler = (chunk: string) => void;
-
-async function spawnProcessStreaming(
-  file: string,
-  args: string[],
-  opts: {
-    cwd: string;
-    timeoutMs: number;
-    onChunk?: SpawnChunkHandler;
-    maxOutputBytes?: number;
-    /**
-     * Per-session GitHub token (OAuth/PAT) to inject into the child env so
-     * `git push` / `gh` authenticate as the session owner. When omitted/null,
-     * inherits the Hub process's ambient git/gh auth (pre-fix behavior).
-     */
-    githubToken?: string | null;
-  },
-): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const maxOut = opts.maxOutputBytes ?? STREAM_OUTPUT_MAX_BYTES;
-  return new Promise((resolve, reject) => {
-    const child = spawn(file, args, {
-      cwd: opts.cwd,
-      env: autoGitChildEnv(opts.githubToken),
-      windowsHide: true,
-    });
-    let stdout = '';
-    let stderr = '';
-    let received = 0;
-    let overBudget = false;
-    const push = (buf: Buffer, which: 'out' | 'err') => {
-      if (overBudget) return;
-      const s = buf.toString();
-      const n = Buffer.byteLength(s, 'utf8');
-      if (received + n > maxOut) {
-        overBudget = true;
-        child.kill('SIGTERM');
-        return;
-      }
-      received += n;
-      if (which === 'out') stdout += s;
-      else stderr += s;
-      opts.onChunk?.(s);
-    };
-    child.stdout?.on('data', (d: Buffer) => push(d, 'out'));
-    child.stderr?.on('data', (d: Buffer) => push(d, 'err'));
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      reject(new Error(`timeout ${opts.timeoutMs}ms: ${file} ${args.join(' ')}`));
-    }, opts.timeoutMs);
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      if (overBudget) {
-        reject(
-          new Error(
-            `${file} output exceeded ${maxOut} bytes (argv: ${args.join(' ').substring(0, 200)}…)`,
-          ),
-        );
-        return;
-      }
-      resolve({ code, stdout, stderr });
-    });
-  });
-}
-
-/** Run `gh` without a shell so PR bodies can contain backticks, `$`, `{`, etc. */
-async function runGh(
-  args: string[],
-  cwd: string,
-  timeout?: number,
-  /**
-   * Per-session GitHub token to inject so `gh` authenticates as the session
-   * owner. When omitted/null, `gh` falls back to its ambient login (host
-   * `gh auth status` / inherited `GH_TOKEN`). See `autoGitChildEnv` JSDoc.
-   */
-  githubToken?: string | null,
-): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsync('gh', args, { cwd, timeout, env: autoGitChildEnv(githubToken) });
-}
-
-/** Same argv safety as `runGh`, with optional live stdout/stderr for the UI. */
-async function runGhStreamed(
-  args: string[],
-  cwd: string,
-  timeoutMs: number,
-  onChunk?: SpawnChunkHandler,
-  githubToken?: string | null,
-): Promise<{ stdout: string; stderr: string }> {
-  if (!onChunk) {
-    return runGh(args, cwd, timeoutMs, githubToken);
-  }
-  const r = await spawnProcessStreaming('gh', args, { cwd, timeoutMs, onChunk, githubToken });
-  if (r.code !== 0) {
-    const err = new Error(formatSpawnFailure('gh', r)) as Error & { stderr?: Buffer };
-    err.stderr = Buffer.from(r.stderr || '');
-    throw err;
-  }
-  return { stdout: r.stdout, stderr: r.stderr };
-}
-
 // Dependency Types
 
 export type TriggerAutoSessionShipFn = (args: {
@@ -874,13 +610,6 @@ interface AutoGitDeps {
   DEFAULT_SKILLS_DIR: string;
   triggerAutoSessionShip?: TriggerAutoSessionShipFn;
   triggerUncommittedCommitNudge?: TriggerUncommittedCommitNudgeFn;
-  /**
-   * Native PR service for Agent Hub-hosted projects (`gitHost:
-   * 'agenthub'`) — `commitPushAndCreatePR` creates Hub PRs through this
-   * instead of `gh pr create`. Optional for tests; required in
-   * production once any project opts into hosting.
-   */
-  nativePr?: NativePrService;
 }
 
 let triggerAutoSessionShipImpl: TriggerAutoSessionShipFn | null = null;
@@ -1311,37 +1040,6 @@ export function buildPrBody(input: PrBodyInput): string {
 
 // Auto-commit & PR on agent completion
 
-/**
- * Move a card to the Review column and persist the PR URL on it.
- *
- * NOTE: This used to also dispatch the lead-review pipeline. As of the unified
- * reviewer refactor, PR review fires from the GitHub webhook on
- * `pull_request.opened` / `pull_request.synchronize`, so this function is now
- * purely a UI/state update — the dedicated Reviewer agent will be dispatched
- * by the webhook handler when GitHub announces the new PR/push.
- */
-function moveCardToReview(card: KanbanCardRow, project: Project, prUrl: string | null): void {
-  const d = getDeps();
-  if (prUrl) {
-    try {
-      d.stmts.setCardPrUrl.run(prUrl, card.id);
-    } catch (_e: unknown) {
-      /* non-critical */
-    }
-  }
-
-  const board = d.stmts.getKanbanBoard?.get(project.id) as { id: string } | undefined;
-  if (board) {
-    const cols = d.stmts.getKanbanColumns.all(board.id) as Array<{ id: string; name: string }>;
-    const reviewCol = cols.find((c) => c.name.toLowerCase() === 'review');
-    if (reviewCol) {
-      d.stmts.moveKanbanCard.run(reviewCol.id, 0, card.id);
-      d.broadcast({ type: 'kanban_update', projectId: project.id });
-      console.log(`[auto-commit] Card "${card.title}" moved to Review`);
-    }
-  }
-}
-
 // Build card description from session context
 
 export function buildCardDescription(messages: MessageRow[], diffStat: string): string {
@@ -1438,20 +1136,7 @@ export async function checkWorktreeChanges(io: SessionWorktreeIo): Promise<Workt
   };
 }
 
-// Core commit + PR + review pipeline
-
-/**
- * Fire-and-forget enable of GitHub's native auto-merge on a PR.
- *
- * Resolves the auto-merge decision via `resolveShouldAutoMerge` (per-PR
- * override wins; otherwise the project's `githubWorkflow.autoMerge`).
- *
- * Failures here NEVER bubble up — they must not block PR creation:
- *   - Repo doesn't have "Allow auto-merge" enabled → logged, PR still succeeds
- *   - PR requirements not met → logged warning, PR still succeeds
- *   - Any other failure → logged, doesn't cascade
- */
-/** Result of `commitPushAndCreatePR` — discriminated union for logging + API errors. */
+/** Outcome of a session-end ship attempt, used to surface failures in the session timeline. */
 export type CommitPushPrResult =
   | { ok: true; prUrl: string }
   | { ok: false; error: string; code: CommitPushPrFailureCode; branch?: string };
@@ -1483,980 +1168,16 @@ function humanizeCommitPrFailure(r: Extract<CommitPushPrResult, { ok: false }>):
   }
 }
 
-async function enableAutoMergeIfNeeded(
-  prUrl: string,
-  project: Project,
-  override: boolean | undefined,
-  cwd: string,
-  githubToken?: string | null,
-): Promise<void> {
-  if (!resolveShouldAutoMerge(override, project.githubWorkflow)) return;
-  try {
-    const outcome = await mergeOrEnableGithubAutoMerge(prUrl, (args) =>
-      runGh(args, cwd, 15000, githubToken),
-    );
-    console.log(`[auto-merge] ${outcome.note}`);
-    if (outcome.merged) {
-      const d = getDeps();
-      const match = prUrl.match(/\/pulls?\/(\d+)/);
-      const prNumber = match ? Number.parseInt(match[1], 10) : undefined;
-      handleGithubCardOnMerge(
-        { stmts: d.stmts, broadcast: d.broadcast },
-        {
-          projectId: project.id,
-          prUrl,
-          prNumber,
-          mergedBy: 'auto-merge',
-          mergeMethod: 'squash',
-        },
-      );
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`[auto-merge] ${msg}`);
-  }
-}
-
-/**
- * If we adopt an existing PR for a branch but the operator requested a
- * specific base (via `card.pr_base_branch` or `epic.pr_base_branch`),
- * retarget the PR via `gh pr edit --base <branch>` so adoption never
- * silently inherits the wrong base.
- *
- * Closes the gap where the agent (against the chat.ts prompt) ran
- * `gh pr create` directly with no `--base` BEFORE the server's auto-PR
- * fired — the server would then find the existing PR and rubber-stamp it
- * onto whatever default branch `gh` picked.
- *
- * Failures are logged + commented but never block card progression — the
- * worst case is the operator sees the warning and runs `gh pr edit` by
- * hand. Returns true when the retarget actually changed the PR.
- */
-async function retargetExistingPrIfNeeded(
-  existingPrUrl: string,
-  resolvedBaseBranch: string | null,
-  card: KanbanCardRow | undefined,
-  project: Project,
-  cwd: string,
-  githubToken: string | null | undefined,
-): Promise<boolean> {
-  if (!resolvedBaseBranch) return false;
-  const d = getDeps();
-  let currentBase: string;
-  try {
-    const { stdout } = await runGh(
-      ['pr', 'view', existingPrUrl, '--json', 'baseRefName', '--jq', '.baseRefName'],
-      cwd,
-      15000,
-      githubToken,
-    );
-    currentBase = stdout.trim();
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn(
-      `[auto-commit] PR base check failed for ${existingPrUrl}; leaving base unchanged: ${msg}`,
-    );
-    return false;
-  }
-  if (!currentBase || currentBase === resolvedBaseBranch) return false;
-
-  try {
-    await runGh(
-      ['pr', 'edit', existingPrUrl, '--base', resolvedBaseBranch],
-      cwd,
-      15000,
-      githubToken,
-    );
-    console.log(
-      `[auto-commit] Retargeted PR ${existingPrUrl}: base ${currentBase} → ${resolvedBaseBranch}`,
-    );
-    if (card) {
-      try {
-        d.stmts.createKanbanCardComment.run(
-          crypto.randomUUID(),
-          card.id,
-          'Agent Hub',
-          `Retargeted PR base from **${currentBase}** → **${resolvedBaseBranch}** to match this card's configured override.`,
-        );
-        d.broadcast({ type: 'kanban_update', projectId: project.id });
-      } catch (commentErr: unknown) {
-        const msg = commentErr instanceof Error ? commentErr.message : String(commentErr);
-        console.warn(`[auto-commit] Failed to post retarget comment: ${msg}`);
-      }
-    }
-    return true;
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn(
-      `[auto-commit] gh pr edit failed for ${existingPrUrl} (${currentBase} → ${resolvedBaseBranch}): ${msg}`,
-    );
-    if (card) {
-      try {
-        d.stmts.createKanbanCardComment.run(
-          crypto.randomUUID(),
-          card.id,
-          'Agent Hub',
-          `⚠️ Tried to retarget this PR's base from **${currentBase}** → **${resolvedBaseBranch}** but \`gh pr edit\` failed: ${msg}. Run \`gh pr edit ${existingPrUrl} --base ${resolvedBaseBranch}\` manually if needed.`,
-        );
-        d.broadcast({ type: 'kanban_update', projectId: project.id });
-      } catch (commentErr: unknown) {
-        const cmsg = commentErr instanceof Error ? commentErr.message : String(commentErr);
-        console.warn(`[auto-commit] Failed to post retarget-failure comment: ${cmsg}`);
-      }
-    }
-    return false;
-  }
-}
-
 function sessionInstallCommand(project: Project): string | null {
   const install = (project as Project & { commands?: { install?: string } }).commands?.install;
   return typeof install === 'string' ? install : null;
 }
 
-async function commitPushAndCreatePR(
-  sessionId: string,
-  agentId: string,
-  project: Project,
-  agent: Agent,
-  effectiveCwd: string,
-  card: KanbanCardRow | undefined,
-  options?: { autoMergeOverride?: boolean },
-): Promise<CommitPushPrResult> {
-  const d = getDeps();
-
-  // Agent Hub-hosted projects (gitHost 'agenthub'): pushes go to the
-  // Hub's bare repo and the PR is a native Hub PR — no GitHub token, no
-  // `gh`. The commit/rebase/push machinery below is host-agnostic (it
-  // all targets `origin`); only the PR-create step branches.
-  const hosted = isAgentHubHosted(project) && hostedRepoExists(project.id);
-  if (hosted) {
-    // Worktrees created before hosting was enabled still have a GitHub
-    // origin — repoint so THIS push lands on the Hub (the worktree
-    // ensure path also heals, but "Create PR" can fire without it).
-    await ensureOriginPointsAtHostedRepo(effectiveCwd, bareRepoPath(project.id));
-  }
-
-  // Resolve the session owner's GitHub token ONCE per invocation. Threaded
-  // into every `git ls-remote` / `git push` / `gh` spawn so HTTPS probes,
-  // pushes, and PR opens authenticate as the human owner of the repo.
-  // Closes the "Authentication failed for 'https://github.com/<user>/repo.git/'"
-  // failure mode for autonomous-dispatch sessions whose spawn env was deliberately
-  // stripped of GitHub credentials. Skipped for Hub-hosted projects —
-  // file-path remotes need no credential.
-  const githubToken = hosted ? null : await resolveAutoGitGithubToken(sessionId, d.getConfig());
-
-  // PR base-branch override (hoisted)
-  //
-  // Cards may override the PR base via `card.pr_base_branch` (e.g. for
-  // stacked PRs) or inherit one from their linked epic (`epic.pr_base_branch`,
-  // the integration-branch design). Hoisted above the worktree-changes check
-  // so it applies to all three adoption paths:
-  //   1. clean worktree + existing PR (early return below)
-  //   2. existing-PR pre-check before `gh pr create`
-  //   3. fresh `gh pr create --base <branch>`
-  // Without this, paths 1 and 2 would silently inherit whatever base the
-  // pre-existing PR was opened with — including the repo default when an
-  // agent ran `gh pr create` directly against the chat.ts prompt warning.
-  let resolvedBaseBranch: string | null = null;
-  let baseBranchFellBack = false;
-  let baseBranchFallbackReason: string | null = null;
-  let linkedEpic: KanbanEpicRow | undefined;
-  if (card?.epic_id) {
-    linkedEpic = d.stmts.getKanbanEpic.get(card.epic_id) as KanbanEpicRow | undefined;
-  }
-  const sessionForBase = d.stmts.getSession?.get?.(sessionId) as SessionRow | undefined;
-  const requestedBaseRaw = effectiveSessionPrBaseBranch(sessionForBase, card, linkedEpic);
-  const requestedBase = requestedBaseRaw?.trim();
-  // Defensive re-validation of the persisted value before we hand it to
-  // `gh`. The PUT route already enforces this regex, but we don't want a
-  // hand-edited DB row to escape into a spawned argv.
-  const isSafeBranch = (s: string) => /^[A-Za-z0-9._/-]+$/.test(s);
-
-  if (requestedBase && isSafeBranch(requestedBase)) {
-    try {
-      const { stdout: lsOut } = await execFileAsync(
-        'git',
-        ['ls-remote', '--heads', 'origin', requestedBase],
-        {
-          cwd: effectiveCwd,
-          timeout: 10_000,
-          env: autoGitChildEnv(githubToken),
-        },
-      );
-      if (lsOut.trim()) {
-        resolvedBaseBranch = requestedBase;
-      } else {
-        baseBranchFellBack = true;
-        baseBranchFallbackReason = `branch "${requestedBase}" no longer exists on origin`;
-      }
-    } catch (err: unknown) {
-      baseBranchFellBack = true;
-      baseBranchFallbackReason = `branch lookup failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
-    }
-  } else if (requestedBase && !isSafeBranch(requestedBase)) {
-    baseBranchFellBack = true;
-    baseBranchFallbackReason = `persisted base branch "${requestedBase}" failed validation; ignored`;
-  }
-
-  if (baseBranchFellBack && card) {
-    const defaultBranch = (await resolveDefaultBranch(effectiveCwd)) ?? '(repo default)';
-    const note = `Configured PR base branch override was not used — falling back to **${defaultBranch}**. Reason: ${baseBranchFallbackReason}.`;
-    try {
-      d.stmts.createKanbanCardComment.run(crypto.randomUUID(), card.id, 'Agent Hub', note);
-      d.broadcast({ type: 'kanban_update', projectId: project.id });
-    } catch (commentErr: unknown) {
-      const msg = commentErr instanceof Error ? commentErr.message : String(commentErr);
-      console.warn(`[auto-commit] Failed to post base-branch fallback comment: ${msg}`);
-    }
-    console.warn(
-      `[auto-commit] PR base branch override ignored for card ${card.id}: ${baseBranchFallbackReason}`,
-    );
-  }
-
-  const changes = await checkWorktreeChanges(await sessionWorktreeIoFor(sessionId, effectiveCwd));
-
-  if (!changes.hasUncommitted && !changes.hasUnpushed) {
-    console.log(
-      `[auto-commit] Session ${sessionId} — skipping commit/push (no changes)${card ? ` [card: "${card.title}"]` : ''}`,
-    );
-    if (hosted) {
-      // Native equivalent of the `gh pr view` lookup below: an open Hub
-      // PR for this branch means "already published" — surface it.
-      const open = d.stmts.getOpenPullRequestByHeadBranch.get(project.id, changes.branch) as
-        | PullRequestRow
-        | undefined;
-      if (open) {
-        const prUrl = buildNativePrUrl(project.id, open.number);
-        console.log(`[auto-commit] Found existing open Hub PR: ${prUrl} — moving card to Review`);
-        if (card) moveCardToReview(card, project, prUrl);
-        return { ok: true, prUrl };
-      }
-      return {
-        ok: false,
-        error: 'No local changes to publish and no open pull request for this branch.',
-        code: 'nothing_to_publish',
-      };
-    }
-    try {
-      const { stdout: prOut } = await runGh(
-        ['pr', 'view', '--json', 'url,state', '--jq', 'select(.state == "OPEN") | .url'],
-        effectiveCwd,
-        15000,
-        githubToken,
-      );
-      const existingPrUrl = prOut.trim();
-      if (existingPrUrl) {
-        console.log(
-          `[auto-commit] Found existing open PR: ${existingPrUrl} — moving card to Review`,
-        );
-        await retargetExistingPrIfNeeded(
-          existingPrUrl,
-          resolvedBaseBranch,
-          card,
-          project,
-          effectiveCwd,
-          githubToken,
-        );
-        if (card) moveCardToReview(card, project, existingPrUrl);
-        // Re-apply auto-merge intent in case the user flipped the toggle ON
-        // and re-clicked "Create PR" against a branch with no new changes.
-        // Idempotent on GitHub's side if already enabled.
-        enableAutoMergeIfNeeded(
-          existingPrUrl,
-          project,
-          options?.autoMergeOverride,
-          effectiveCwd,
-          githubToken,
-        ).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn(`[auto-merge] Unexpected error enabling auto-merge: ${msg}`);
-        });
-        return { ok: true, prUrl: existingPrUrl };
-      }
-    } catch {
-      // No open PR for this branch
-    }
-    return {
-      ok: false,
-      error: 'No local changes to publish and no open pull request for this branch.',
-      code: 'nothing_to_publish',
-    };
-  }
-
-  console.log(
-    `[auto-commit] Session ${sessionId} — uncommitted: ${changes.hasUncommitted}, unpushed: ${changes.hasUnpushed}`,
-  );
-
-  let prLogStarted = false;
-  const prLog = (text: string) => {
-    prLogStarted = true;
-    d.broadcast({ type: 'create_pr_log', sessionId, text });
-  };
-
-  try {
-    prLog(hosted ? '## Publishing to Agent Hub\n' : '## Publishing to GitHub\n');
-
-    const session = d.stmts.getSession?.get(sessionId) as { name?: string } | undefined;
-    const rawTitle = (card?.title ?? session?.name ?? '').trim();
-    const commitTitle = rawTitle || 'Agent task completion';
-
-    if (changes.hasUncommitted) {
-      try {
-        await ensureSessionWorktreeDependenciesInstalled(
-          project.cwd,
-          effectiveCwd,
-          sessionInstallCommand(project),
-        );
-      } catch (installErr: unknown) {
-        const msg = installErr instanceof Error ? installErr.message : String(installErr);
-        console.error(`[auto-commit] Dependency install failed: ${msg}`);
-        return { ok: false, error: msg, code: 'commit_failed', branch: changes.branch };
-      }
-      // Ensure git identity is configured (may be missing in shallow clones)
-      try {
-        await execAsync('git config user.name', { cwd: effectiveCwd });
-      } catch {
-        // Try to copy from the project's main repo, or fall back to defaults
-        try {
-          const { stdout: name } = await execAsync('git config user.name', { cwd: project.cwd });
-          const { stdout: email } = await execAsync('git config user.email', { cwd: project.cwd });
-          if (name.trim())
-            await execAsync(`git config user.name ${JSON.stringify(name.trim())}`, {
-              cwd: effectiveCwd,
-            });
-          if (email.trim())
-            await execAsync(`git config user.email ${JSON.stringify(email.trim())}`, {
-              cwd: effectiveCwd,
-            });
-        } catch {
-          await execAsync('git config user.name "Agent Hub"', { cwd: effectiveCwd });
-          await execAsync('git config user.email "agent@agent-hub.com"', { cwd: effectiveCwd });
-        }
-      }
-
-      const commitBody = [
-        card?.description ? `\n${redactCardDescriptionForGit(card.description)}` : null,
-        `\nAgent: ${agent.name}`,
-        card?.priority ? `Priority: ${card.priority}` : null,
-        `\nCo-Authored-By: ${agent.name} <noreply@anthropic.com>`,
-      ]
-        .filter((line): line is string => line != null)
-        .join('\n');
-
-      prLog('$ git add -A\n');
-      await execAsync('git add -A', { cwd: effectiveCwd });
-      try {
-        await runProjectPreCommitCommands(project, hostCheckCommandTarget(effectiveCwd), prLog);
-      } catch (preErr: unknown) {
-        const msg = preErr instanceof Error ? preErr.message : String(preErr);
-        console.error(`[auto-commit] Pre-commit failed: ${msg}`);
-        return { ok: false, error: msg, code: 'commit_failed', branch: changes.branch };
-      }
-      // Pre-commit commands may run formatters / fixers that write the tree; re-stage
-      // so those edits are included in the commit (matches typical hook UX).
-      prLog('$ git add -A\n');
-      await execAsync('git add -A', { cwd: effectiveCwd });
-      const fullMessage = truncateForGitCommitMessage(`${commitTitle}\n${commitBody}`);
-      prLog('$ git commit\n');
-      let commitResult: { code: number | null; stdout: string; stderr: string };
-      try {
-        commitResult = await spawnProcessStreaming('git', ['commit', '-m', fullMessage], {
-          cwd: effectiveCwd,
-          timeoutMs: PRECOMMIT_CMD_TIMEOUT_MS,
-          onChunk: prLog,
-          githubToken,
-        });
-      } catch (spawnErr: unknown) {
-        const msg = spawnErr instanceof Error ? spawnErr.message : String(spawnErr);
-        console.error(`[auto-commit] Commit failed: ${msg}`);
-        return { ok: false, error: msg, code: 'commit_failed', branch: changes.branch };
-      }
-      if (commitResult.code !== 0) {
-        const msg = formatSpawnFailure('git', commitResult);
-        console.error(`[auto-commit] Commit failed: ${msg}`);
-        return { ok: false, error: msg, code: 'commit_failed', branch: changes.branch };
-      }
-      console.log(`[auto-commit] Committed: ${commitTitle}`);
-    } else {
-      console.log(`[auto-commit] Agent already committed — skipping commit, will push + PR`);
-    }
-
-    // Pre-push rebase
-    // Fold any commits that have landed on the base branch since this
-    // session forked. Catches conflicts now instead of after the PR opens,
-    // back when the agent / user can still do something about it (the
-    // session may still be alive; the worktree is local; abort is cheap).
-    // The tree is clean at this point — we just committed (or the agent
-    // committed earlier and we're only re-pushing).
-    const rebaseTarget = resolvedBaseBranch ?? (await resolveDefaultBranch(effectiveCwd)) ?? null;
-    let rebaseRewroteHistory = false;
-    // The authoritative origin SHA for `changes.branch`, captured fresh by
-    // `rebaseOntoBase` via `ls-remote`. Used below to pin
-    // `--force-with-lease=<branch>:<sha>` so the lease check does not depend
-    // on the local `refs/remotes/origin/<branch>` cache. Without this,
-    // a parallel push by any other worker (reviewer agent, second Hub
-    // session, human pushing from a laptop, autonomous worker on a sibling
-    // worktree) trips the lease as `! [rejected] <branch> -> <branch>
-    // (stale info)` and the session bails. See wiki page
-    // `troubleshooting-auto-commit-push-rejected-remote-branch-ahead`.
-    let expectedRemoteSha: string | null = null;
-    if (rebaseTarget) {
-      const rebaseOutcome = await rebaseOntoBase({
-        cwd: effectiveCwd,
-        baseBranch: rebaseTarget,
-        featureBranch: changes.branch,
-        env: autoGitChildEnv(githubToken),
-        prLog,
-      });
-      if (rebaseOutcome.kind === 'conflict') {
-        const headline = `Pre-push rebase onto \`origin/${rebaseTarget}\` hit conflicts; the push was skipped to avoid opening a conflicting PR.`;
-        prLog(`\n${headline}\n`);
-        // Post a card comment so the next session (resolve-PR auto-dispatch,
-        // a polling sweep, or a human) has actionable context.
-        if (card) {
-          try {
-            const trimmedDetail = rebaseOutcome.detail.slice(0, 2000);
-            d.stmts.createKanbanCardComment.run(
-              crypto.randomUUID(),
-              card.id,
-              'Agent Hub (pre-push rebase)',
-              `${headline}\n\nResolve the conflicts manually and retry:\n\n\`\`\`\ngit fetch origin\ngit rebase origin/${rebaseTarget}\n\`\`\`\n\nGit output:\n\n\`\`\`\n${trimmedDetail}\n\`\`\``,
-            );
-            d.broadcast({ type: 'kanban_update', projectId: project.id });
-          } catch (commentErr: unknown) {
-            const cmsg = commentErr instanceof Error ? commentErr.message : String(commentErr);
-            console.warn(`[auto-commit] Failed to post pre-push rebase comment: ${cmsg}`);
-          }
-        }
-        return {
-          ok: false,
-          error: headline,
-          code: 'rebase_conflict',
-          branch: changes.branch,
-        };
-      }
-      if (rebaseOutcome.kind === 'rebased') {
-        rebaseRewroteHistory = true;
-        expectedRemoteSha = rebaseOutcome.expectedRemoteSha ?? null;
-        console.log(
-          `[auto-commit] Pre-push rebased onto origin/${rebaseTarget} (${rebaseOutcome.commitsBehind} commit(s))`,
-        );
-      }
-      // 'noop' and 'skipped' fall through to a plain push (no `--force`, no
-      // lease). A non-fast-forward update on origin will be rejected by the
-      // server, which is the correct failure for those cases — the lease is
-      // only meaningful when we'd otherwise force-overwrite the remote tip.
-      // `rebaseOutcome.expectedRemoteSha` IS still populated on those
-      // branches (see `pre-push-rebase.ts`); we just don't need it here.
-    }
-
-    // Hosted projects MUST attribute the native PR to a real Hub user. Resolve
-    // that attribution BEFORE the push side effect below: if it can't be
-    // resolved (auth-enabled deployment, no session owner), fail here rather
-    // than after creating/updating the remote branch — otherwise we'd strand a
-    // dangling pushed branch that can never receive a PR.
-    let hostedAuthorUserId: string | null = null;
-    if (hosted) {
-      try {
-        hostedAuthorUserId = resolveNativePrAuthorUserId({ sessionId });
-      } catch {
-        return {
-          ok: false,
-          error: 'Cannot create pull request: session has no attributed Hub user.',
-          code: 'pr_failed',
-          branch: changes.branch,
-        };
-      }
-    }
-
-    const pushArgs = buildPushArgs({
-      branch: changes.branch,
-      rebaseRewroteHistory,
-      expectedRemoteSha,
-    });
-    prLog(`\n$ git ${pushArgs.join(' ')}\n`);
-    let pushResult: { code: number | null; stdout: string; stderr: string };
-    try {
-      pushResult = await spawnProcessStreaming('git', pushArgs, {
-        cwd: effectiveCwd,
-        timeoutMs: 300_000,
-        onChunk: prLog,
-        githubToken,
-      });
-    } catch (pushErr: unknown) {
-      const msg = pushErr instanceof Error ? pushErr.message : String(pushErr);
-      console.error(`[auto-commit] Push failed: ${msg}`);
-      return { ok: false, error: msg, code: 'push_failed', branch: changes.branch };
-    }
-    if (pushResult.code !== 0) {
-      const msg = formatSpawnFailure('git', pushResult);
-      console.error(`[auto-commit] Push failed: ${msg}`);
-      return { ok: false, error: msg, code: 'push_failed', branch: changes.branch };
-    }
-    console.log(`[auto-commit] Pushed branch ${changes.branch}`);
-
-    const config = d.getConfig();
-    const reviewer =
-      agent.reviewer ||
-      ((project as Record<string, unknown>).defaultReviewer as string | undefined) ||
-      config.defaultReviewer;
-    const validReviewer = reviewer && /^[a-zA-Z0-9_-]+$/.test(reviewer) ? reviewer : null;
-    if (reviewer && !validReviewer) {
-      console.warn(
-        `[auto-commit] Invalid reviewer username "${reviewer}" — creating PR without reviewer`,
-      );
-    }
-
-    // Resolve the same base the PR is opened against, and let branch-facts
-    // prefer `origin/<base>` over the worktree's clone-time local branch —
-    // otherwise a rebase pulls other sessions' merged commits into this PR's
-    // commit list and diff stat.
-    const prFactsBase = resolvedBaseBranch ?? (await resolveDefaultBranch(effectiveCwd)) ?? 'main';
-    const [commits, diffStat] = await Promise.all([
-      collectPrCommits(effectiveCwd, prFactsBase, process.env),
-      collectPrDiffStat(effectiveCwd, prFactsBase, process.env),
-    ]);
-    // Pass commits into buildPrTitle so the agent's actual commit subject(s)
-    // win over the card / session title — see buildPrTitle JSDoc for why.
-    // buildPrTitle only uses subjects; passing CommitInfo[] is fine since the
-    // signature accepts both shapes.
-    // A model title covers the whole change; it runs on the host key or, with
-    // none, on the session owner's own engine login. buildPrTitle is the
-    // fallback when neither produces a usable title.
-    const llmSummary = await generateLlmPrSummary({
-      cardTitle: rawTitle || null,
-      cardDescription: redactCardDescriptionForGit(card?.description) || null,
-      commits,
-      diffStat,
-      openaiApiKey: config.openaiApiKey ?? null,
-      complete: createCliTitleCompleter(config, getSessionOwner(sessionId)),
-    });
-    const prTitle = llmSummary?.title || buildPrTitle(commitTitle, commits);
-    const prBody = buildPrBody({
-      card,
-      agentName: agent.name,
-      commits,
-      diffStat,
-    });
-
-    const broadcastAndMove = async (prUrl: string) => {
-      try {
-        adoptShippedTitle({ stmts: d.stmts, broadcast: d.broadcast }, sessionId, prTitle);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[auto-commit] Failed to adopt PR title for session ${sessionId}: ${msg}`);
-      }
-      clearChangesReadyAndNotifyPrCreated({
-        sessionId,
-        agentId,
-        stmts: d.stmts,
-        broadcast: d.broadcast,
-        prUrl,
-        cardTitle: card?.title || commitTitle,
-      });
-
-      // Persist a permanent "PR created" marker in the chat timeline as a
-      // system-role message. This gives the user a timestamped receipt of the
-      // action (manual click OR auto-PR at session end). Failure here is
-      // non-fatal — the PR still exists and the auto_pr_created broadcast fires
-      // regardless.
-      try {
-        let commitSha = '';
-        try {
-          const { stdout: shaOut } = await execAsync('git rev-parse HEAD', {
-            cwd: effectiveCwd,
-            timeout: 5000,
-          });
-          commitSha = shaOut.trim().substring(0, 12);
-        } catch {
-          /* commit SHA is best-effort — the marker is still useful without it */
-        }
-        // /pull/N (GitHub) or /pulls/N (Agent Hub-native PR URLs).
-        const prNumberMatch = prUrl.match(/\/pulls?\/(\d+)/);
-        const prNumber = prNumberMatch ? parseInt(prNumberMatch[1], 10) : null;
-        const msgId = crypto.randomUUID();
-        const metadata = JSON.stringify({
-          kind: 'pr_created',
-          prUrl,
-          prNumber,
-          commitSha,
-          commitTitle,
-          cardId: card?.id ?? null,
-          cardTitle: card?.title ?? null,
-        });
-        d.stmts.addMessage.run(
-          msgId,
-          sessionId,
-          'system',
-          'PR created from these changes',
-          null,
-          null,
-          null,
-          metadata,
-          null,
-          null,
-          null,
-        );
-        const insertedMessage = (d.stmts.getMessageById?.get(msgId) as MessageRow | undefined) ?? {
-          id: msgId,
-          session_id: sessionId,
-          role: 'system' as const,
-          content: 'PR created from these changes',
-          engine: null,
-          model: null,
-          attachments: null,
-          metadata,
-          created_at: new Date().toISOString(),
-        };
-        d.broadcast({ type: 'message_added', sessionId, message: insertedMessage });
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[auto-commit] Failed to persist PR-created marker: ${msg}`);
-      }
-
-      // Reconciliation: ensure card has pr_url linked
-      if (card && !card.pr_url) {
-        try {
-          d.stmts.setCardPrUrl.run(prUrl, card.id);
-          console.log(`[auto-commit] Linked PR URL to card "${card.title}": ${prUrl}`);
-        } catch (_e: unknown) {
-          /* non-critical */
-        }
-      }
-
-      // Move the card to Review for visibility. The Reviewer agent will be
-      // dispatched by the GitHub webhook handler when the PR opens/syncs.
-      if (card) moveCardToReview(card, project, prUrl);
-
-      // Project + dashboard activity feeds (kanban Reviews panel, org dashboard).
-      try {
-        const prNumMatch = prUrl.match(/\/pulls?\/(\d+)/);
-        const prNumber = prNumMatch ? parseInt(prNumMatch[1], 10) : null;
-        const inserted = d.stmts.createPrCreationLog.run(
-          crypto.randomUUID(),
-          project.id,
-          card?.id ?? null,
-          sessionId,
-          prUrl,
-          prNumber,
-          prTitle,
-          agent.name || 'Agent',
-        );
-        if (inserted.changes > 0) {
-          d.broadcast({ type: 'kanban_update', projectId: project.id });
-        }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[auto-commit] Failed to persist PR creation activity log: ${msg}`);
-      }
-
-      // Fire-and-forget: enable GitHub native auto-merge if the project or
-      // per-PR override requests it. Failure here never blocks PR creation.
-      // Hub-hosted PRs have no auto-merge equivalent (v1) — skip.
-      if (!hosted) {
-        enableAutoMergeIfNeeded(
-          prUrl,
-          project,
-          options?.autoMergeOverride,
-          effectiveCwd,
-          githubToken,
-        ).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn(`[auto-merge] Unexpected error enabling auto-merge: ${msg}`);
-        });
-      }
-    };
-
-    // Agent Hub-hosted: create/reuse the native PR and stop
-    // The push above already landed on the Hub's bare repo (origin was
-    // healed at the top). PR creation is an in-process call — idempotent
-    // on the open PR for this head branch, mirroring the `gh pr view`
-    // pre-check the GitHub path does below.
-    if (hosted) {
-      const nativePr = d.nativePr;
-      if (!nativePr) {
-        return {
-          ok: false,
-          error: 'Agent Hub git hosting is enabled but the native PR service is not wired.',
-          code: 'pr_failed',
-          branch: changes.branch,
-        };
-      }
-      let headSha = '';
-      try {
-        const { stdout: shaOut } = await execAsync('git rev-parse HEAD', {
-          cwd: effectiveCwd,
-          timeout: 5000,
-        });
-        headSha = shaOut.trim();
-      } catch {
-        /* head sha is metadata on the PR row; push already succeeded */
-      }
-      const baseBranch = resolvedBaseBranch ?? (await resolveDefaultBranch(effectiveCwd)) ?? 'main';
-      // Attribution was resolved (and validated) before the push above; a
-      // missing author would have failed there, never reaching PR creation.
-      // This guard is defensive and keeps the type non-null for createOrGetOpenPr.
-      if (hostedAuthorUserId == null) {
-        return {
-          ok: false,
-          error: 'Cannot create pull request: session has no attributed Hub user.',
-          code: 'pr_failed',
-          branch: changes.branch,
-        };
-      }
-      const authorUserId = hostedAuthorUserId;
-      try {
-        const { prUrl, created } = nativePr.createOrGetOpenPr({
-          project,
-          headBranch: changes.branch,
-          baseBranch,
-          headSha,
-          title: prTitle,
-          body: prBody,
-          author: authorUserId,
-        });
-        prLog(`\n${created ? 'Created' : 'Updated'} Agent Hub pull request: ${prUrl}\n`);
-        console.log(
-          `[auto-commit] ${created ? 'Created' : 'Reused'} native PR ${prUrl} for branch ${changes.branch}`,
-        );
-        await broadcastAndMove(prUrl);
-        return { ok: true, prUrl };
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`[auto-commit] Native PR creation failed: ${msg}`);
-        return { ok: false, error: msg, code: 'pr_failed', branch: changes.branch };
-      }
-    }
-
-    // Pre-check: existing open PR for this branch
-    //
-    // Resolve-comment / review-feedback flows push additional commits to
-    // a PR branch that already has an open PR. Calling `gh pr create`
-    // against a branch that already has an open PR returns a non-zero
-    // exit which is then handled by the catch-block below — but only
-    // when the gh error message includes the existing PR URL on stdout
-    // or stderr. That format has drifted across `gh` versions and is
-    // not contractual. Worse, when a fresh resolve session is spawned
-    // on a NEW worktree branch, `gh pr create` SUCCEEDS and opens a
-    // duplicate PR for the same logical change (one new PR per review
-    // round). Pre-checking via `gh pr view --json url,state` is the
-    // authoritative source of truth and removes both failure modes.
-    //
-    // `gh pr view <branch>` exits non-zero when the branch has no PR,
-    // which we treat as "no existing PR — fall through to create".
-    let existingPrForBranch: string | null = null;
-    try {
-      prLog('\n$ gh pr view (check for existing open PR) …\n');
-      const { stdout: preCheckOut } = await runGhStreamed(
-        [
-          'pr',
-          'view',
-          changes.branch,
-          '--json',
-          'url,state',
-          '--jq',
-          'select(.state == "OPEN") | .url',
-        ],
-        effectiveCwd,
-        15000,
-        prLog,
-        githubToken,
-      );
-      const url = preCheckOut.trim();
-      if (url && /^https:\/\/github\.com\/[^\s]+\/pull\/\d+/.test(url)) {
-        existingPrForBranch = url;
-      }
-    } catch {
-      // No open PR for this branch — proceed with `gh pr create`.
-    }
-
-    if (existingPrForBranch) {
-      console.log(
-        `[auto-commit] Existing open PR for branch "${changes.branch}": ${existingPrForBranch} — pushing additional commits without opening a new PR`,
-      );
-      await retargetExistingPrIfNeeded(
-        existingPrForBranch,
-        resolvedBaseBranch,
-        card,
-        project,
-        effectiveCwd,
-        githubToken,
-      );
-      await broadcastAndMove(existingPrForBranch);
-      return { ok: true, prUrl: existingPrForBranch };
-    }
-
-    // Empty-diff guard
-    //
-    // `checkWorktreeChanges` (line ~1545) only measures commits against the
-    // branch's upstream or repo default branch. That misses the case where
-    // `resolvedBaseBranch` is a feature / session / epic branch that already
-    // contains every commit on the head branch — `gh pr create` would then
-    // bounce off GitHub with `GraphQL: No commits between <head> and <base>`,
-    // which the catch-block below surfaces as the noisy `pr_failed` code.
-    //
-    // Counted via `git rev-list --count <base-ref>..origin/<head>` AFTER the
-    // push above, so both refs exist on `origin`. If we can't resolve a
-    // base ref locally, fall through and let `gh` decide — preserve the
-    // current loud-fail behavior rather than silently skip.
-    const headRef = `origin/${changes.branch}`;
-    let diffBaseRef: string | null = null;
-    if (resolvedBaseBranch) {
-      // Branch was already validated as existing on `origin` at the
-      // `git ls-remote --heads origin <base>` check above. Make sure we have
-      // it locally before diffing — `git fetch` is a no-op if up-to-date.
-      try {
-        await execFileAsync('git', ['fetch', '--no-tags', 'origin', resolvedBaseBranch], {
-          cwd: effectiveCwd,
-          timeout: 30_000,
-          env: autoGitChildEnv(githubToken),
-        });
-        diffBaseRef = `origin/${resolvedBaseBranch}`;
-      } catch (fetchErr: unknown) {
-        console.warn(
-          `[auto-commit] Empty-diff guard: failed to fetch origin/${resolvedBaseBranch}: ${
-            fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
-          } — skipping pre-check, letting gh pr create decide`,
-        );
-      }
-    } else {
-      const defaultBranch = await resolveDefaultBranch(effectiveCwd);
-      if (defaultBranch) {
-        try {
-          await execFileAsync('git', ['fetch', '--no-tags', 'origin', defaultBranch], {
-            cwd: effectiveCwd,
-            timeout: 30_000,
-            env: autoGitChildEnv(githubToken),
-          });
-          diffBaseRef = `origin/${defaultBranch}`;
-        } catch (fetchErr: unknown) {
-          console.warn(
-            `[auto-commit] Empty-diff guard: failed to fetch origin/${defaultBranch}: ${
-              fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
-            } — skipping pre-check, letting gh pr create decide`,
-          );
-        }
-      }
-    }
-
-    if (diffBaseRef) {
-      try {
-        const { stdout: countOut } = await execFileAsync(
-          'git',
-          ['rev-list', '--count', `${diffBaseRef}..${headRef}`],
-          { cwd: effectiveCwd, timeout: 15_000 },
-        );
-        const aheadCount = parseInt(countOut.trim(), 10);
-        if (Number.isFinite(aheadCount) && aheadCount === 0) {
-          const baseLabel = resolvedBaseBranch
-            ? `\`${resolvedBaseBranch}\``
-            : `the default branch (\`${diffBaseRef.replace(/^origin\//, '')}\`)`;
-          const msg = `Branch \`${changes.branch}\` has no commits ahead of ${baseLabel}; skipping \`gh pr create\` (would have failed with "No commits between …").`;
-          console.log(`[auto-commit] ${msg}`);
-          prLog(`\n${msg}\n`);
-          return {
-            ok: false,
-            error: msg,
-            code: 'no_diff_vs_base',
-            branch: changes.branch,
-          };
-        }
-      } catch (countErr: unknown) {
-        console.warn(
-          `[auto-commit] Empty-diff guard: rev-list ${diffBaseRef}..${headRef} failed: ${
-            countErr instanceof Error ? countErr.message : String(countErr)
-          } — letting gh pr create decide`,
-        );
-      }
-    }
-
-    try {
-      const createArgs = [
-        'pr',
-        'create',
-        '--head',
-        changes.branch,
-        '--title',
-        prTitle,
-        '--body',
-        prBody,
-      ];
-      if (resolvedBaseBranch) {
-        createArgs.push('--base', resolvedBaseBranch);
-      }
-      if (validReviewer) {
-        createArgs.push('--reviewer', validReviewer);
-      }
-      prLog('\n$ gh pr create …\n');
-      const { stdout: prOutput } = await runGhStreamed(
-        createArgs,
-        effectiveCwd,
-        30000,
-        prLog,
-        githubToken,
-      );
-      console.log(`[auto-commit] PR created: ${prOutput.trim()}`);
-
-      const prUrl = prOutput.match(/https:\/\/github\.com\/.+\/pull\/\d+/)?.[0] || prOutput.trim();
-      await broadcastAndMove(prUrl);
-      return { ok: true, prUrl };
-    } catch (prErr: unknown) {
-      const errMsg = prErr instanceof Error ? prErr.message : String(prErr);
-      const existingMatch = errMsg.match(/https:\/\/github\.com\/[^\s]+\/pull\/\d+/);
-      if (existingMatch) {
-        const prUrl = existingMatch[0];
-        console.log(`[auto-commit] PR already exists: ${prUrl} — continuing flow`);
-        await broadcastAndMove(prUrl);
-        return { ok: true, prUrl };
-      }
-
-      console.error(`[auto-commit] PR creation failed: ${errMsg}`);
-      // Fallback: try to discover PR by branch name
-      try {
-        prLog('\n$ gh pr view (discover open PR) …\n');
-        const { stdout: prDiscovery } = await runGhStreamed(
-          [
-            'pr',
-            'view',
-            changes.branch,
-            '--json',
-            'url,state',
-            '--jq',
-            'select(.state == "OPEN") | .url',
-          ],
-          effectiveCwd,
-          15000,
-          prLog,
-          githubToken,
-        );
-        const discoveredUrl = prDiscovery.trim();
-        if (discoveredUrl) {
-          console.log(`[auto-commit] Discovered PR by branch name: ${discoveredUrl}`);
-          await broadcastAndMove(discoveredUrl);
-          return { ok: true, prUrl: discoveredUrl };
-        }
-      } catch {
-        // No PR found by branch name either
-      }
-      return { ok: false, error: errMsg, code: 'pr_failed', branch: changes.branch };
-    }
-  } finally {
-    if (prLogStarted) {
-      d.broadcast({ type: 'create_pr_log_done', sessionId });
-    }
-  }
-}
-
 // Auto-PR failure surfacing
 //
-// `commitPushAndCreatePR` historically only logged failures to
-// `console.error`. For the **autonomous** and **ad-hoc-with-existing-PR**
-// paths nothing reaches the UI, so a session that fails to push (typical
-// cause: push rejected because the remote branch is ahead — see
-// `troubleshooting-auto-commit-push-rejected-remote-branch-ahead`) looks
-// like a session that finished normally, with no PR and no explanation.
+// When the session-end ship trigger fails, nothing else reaches the UI, so
+// the session would look like it finished normally with no PR and no
+// explanation.
 //
 // `persistAndBroadcastPrFailure` writes a single durable system-role
 // message into the session timeline (so the failure shows up in the chat
