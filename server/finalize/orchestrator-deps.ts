@@ -19,6 +19,8 @@ import type { EnrichedAgent, KanbanCardRow, RouteDeps } from '../types.js';
 import { waitForPreFinalizeBackgroundShells } from './pre-finalize-background-shells.js';
 import { resolveTestSelection } from './test-selection.js';
 import { collectReviewerSelectionContext } from './reviewer-selection-context.js';
+import { listSettledDisputes } from './dispute-ruling.js';
+import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
 
 // Stub seams (tests only)
 
@@ -116,6 +118,9 @@ export function buildOrchestratorDeps(
     resolveTestSelection: (args) => resolveTestSelection({ ...args, db: getDb() }),
     collectReviewerSelectionContext: (args) =>
       collectReviewerSelectionContext({ ...args, db: getDb() }),
+    loadSettledDisputes: (sessionId) => listSettledDisputes(getDb(), sessionId),
+    epicManagerHandlesDispute: (sessionId) =>
+      runningEpicManagerForWorker(routeDeps.stmts, sessionId) !== null,
     waitForBackgroundShells: async ({ sessionId, signal }) =>
       waitForPreFinalizeBackgroundShells(routeDeps, sessionId, { signal }),
   };

@@ -1,0 +1,228 @@
+/**
+ * Apply a ruling on a worker's disputed Finalize run (see `dispute-ruling.ts`).
+ * Called by `POST /api/sessions/:sessionId/finalize/dispute-ruling`.
+ */
+import { randomUUID } from 'crypto';
+import type { Database } from 'better-sqlite3';
+import type {
+  BroadcastFn,
+  FinalizeRunRow,
+  KanbanCardRow,
+  MessageRow,
+  Project,
+  SessionRow,
+  Stmts,
+} from '../types.js';
+import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
+import {
+  buildAgentRulingNotice,
+  buildReviewerRulingMessage,
+  readDisputedFindings,
+  markDisputeRulingCompleted,
+  recordDisputeRuling,
+  type DisputeRulingSide,
+} from './dispute-ruling.js';
+import type { StartFinalizeRunBackgroundResult } from './trigger-run.js';
+
+export interface ApplyDisputeRulingDeps {
+  stmts: Stmts;
+  db: Database;
+  broadcast: BroadcastFn;
+  findProjectForSession: (session: SessionRow) => Project | null;
+  /** Send a turn to the worker. */
+  dispatchChat: (msg: Record<string, unknown>) => Promise<void> | void;
+  /** Start a fresh Finalize attempt for the worker. */
+  startFinalize: (args: {
+    project: Project;
+    card: KanbanCardRow;
+    session: SessionRow;
+    triggeredByUserId: string;
+  }) => Promise<StartFinalizeRunBackgroundResult>;
+}
+
+export interface ApplyDisputeRulingArgs {
+  sessionId: string;
+  runId: string;
+  ruling: DisputeRulingSide;
+  note: string;
+  /** The session making the call (`X-Agent-Hub-Session-Id`), or null for a person. */
+  callerSessionId: string | null;
+}
+
+export type ApplyDisputeRulingResult =
+  | {
+      status: 200;
+      body: {
+        ok: true;
+        ruling: DisputeRulingSide;
+        action: 'worker_turn' | 'finalize_started';
+        finalize_run_id: string | null;
+      };
+    }
+  | { status: 403 | 404 | 409 | 500; body: { error: string; message: string } };
+
+function fail(
+  status: 403 | 404 | 409 | 500,
+  error: string,
+  message: string,
+): ApplyDisputeRulingResult {
+  return { status, body: { error, message } };
+}
+
+function postNotice(
+  deps: Pick<ApplyDisputeRulingDeps, 'stmts' | 'broadcast'>,
+  sessionId: string,
+  content: string,
+  meta: Record<string, unknown>,
+): void {
+  const id = randomUUID();
+  deps.stmts.addMessage.run(
+    id,
+    sessionId,
+    'system',
+    content,
+    null,
+    null,
+    null,
+    JSON.stringify({ kind: 'finalize_dispute_ruling', ...meta }),
+    null,
+    null,
+    null,
+  );
+  const row = deps.stmts.getMessageById.get(id) as MessageRow | undefined;
+  if (row) deps.broadcast({ type: 'message', sessionId, message: row });
+}
+
+export async function applyDisputeRuling(
+  deps: ApplyDisputeRulingDeps,
+  args: ApplyDisputeRulingArgs,
+): Promise<ApplyDisputeRulingResult> {
+  const { stmts } = deps;
+  const session = stmts.getSession.get(args.sessionId) as SessionRow | undefined;
+  if (!session || session.deleted_at) return fail(404, 'not_found', 'Session not found.');
+
+  // An agent session may only rule as the worker's epic manager. In
+  // particular a worker cannot rule on its own dispute.
+  if (args.callerSessionId) {
+    const managed = runningEpicManagerForWorker(stmts, args.sessionId);
+    if (!managed || managed.manager.id !== args.callerSessionId) {
+      return fail(
+        403,
+        'not_epic_manager',
+        "Only the running epic's manager session can rule on this worker's disputed review.",
+      );
+    }
+  }
+
+  const latest = stmts.getLatestFinalizeRunForSession.get(args.sessionId) as
+    | FinalizeRunRow
+    | undefined;
+  if (!latest || latest.id !== args.runId || latest.status !== 'disputed') {
+    return fail(
+      409,
+      'not_disputed',
+      "That run is not the session's latest Finalize run stopped on a disputed review.",
+    );
+  }
+
+  const findings = readDisputedFindings(deps.db, args.sessionId, args.runId);
+  if (findings.length === 0) {
+    return fail(409, 'no_disputes', 'No disputed findings are recorded for that run.');
+  }
+
+  const card = stmts.getKanbanCardBySession.get(args.sessionId) as KanbanCardRow | undefined;
+  const project = deps.findProjectForSession(session);
+  if (args.ruling === 'agent' && (!card || !project)) {
+    return fail(409, 'no_card', 'The session has no linked card or project to re-run Finalize.');
+  }
+
+  const recorded = recordDisputeRuling(deps.db, {
+    sessionId: args.sessionId,
+    runId: args.runId,
+    ruling: args.ruling,
+    note: args.note,
+    disputes: findings,
+    ruledBySessionId: args.callerSessionId,
+  });
+  if (recorded === 'conflict') {
+    return fail(409, 'already_ruled', 'That run was already ruled the other way.');
+  }
+  if (recorded === 'done') return fail(409, 'already_ruled', 'That run already has a ruling.');
+  // A retry of a saved ruling whose continuation failed runs it again; the
+  // in-flight guard keeps two concurrent retries from both dispatching.
+  if (continuing.has(args.runId)) {
+    return fail(409, 'in_progress', 'That ruling is already being applied.');
+  }
+  continuing.add(args.runId);
+  try {
+    return await runContinuation(deps, args, session, findings, card, project);
+  } finally {
+    continuing.delete(args.runId);
+  }
+}
+
+const continuing = new Set<string>();
+
+async function runContinuation(
+  deps: ApplyDisputeRulingDeps,
+  args: ApplyDisputeRulingArgs,
+  session: SessionRow,
+  findings: ReturnType<typeof readDisputedFindings>,
+  card: KanbanCardRow | undefined,
+  project: Project | null,
+): Promise<ApplyDisputeRulingResult> {
+  if (args.ruling === 'reviewer') {
+    try {
+      await deps.dispatchChat({
+        type: 'chat',
+        agentId: session.agent_id,
+        sessionId: session.id,
+        content: buildReviewerRulingMessage(findings, args.note),
+        _epicManagerRuling: true,
+      });
+    } catch (err) {
+      return fail(
+        500,
+        'dispatch_failed',
+        `Ruling saved, but the worker turn could not start: ${(err as Error).message}. Send the same ruling again to retry.`,
+      );
+    }
+    markDisputeRulingCompleted(deps.db, args.runId);
+    return {
+      status: 200,
+      body: { ok: true, ruling: 'reviewer', action: 'worker_turn', finalize_run_id: null },
+    };
+  }
+
+  let started: StartFinalizeRunBackgroundResult;
+  try {
+    started = await deps.startFinalize({
+      project: project as Project,
+      card: card as KanbanCardRow,
+      session,
+      triggeredByUserId: session.owner_user_id ?? 'automation',
+    });
+  } catch (err) {
+    started = { ok: false, error: 'finalize_start_failed', message: (err as Error).message };
+  }
+  if (!started.ok) {
+    return fail(
+      409,
+      started.error,
+      `Ruling saved, but Finalize did not start: ${started.message ?? started.error}. Send the same ruling again to retry.`,
+    );
+  }
+  markDisputeRulingCompleted(deps.db, args.runId);
+  try {
+    postNotice(deps, session.id, buildAgentRulingNotice(findings, args.note), {
+      runId: args.runId,
+      ruling: 'agent',
+    });
+  } catch {
+    // The notice is for people reading the timeline; the ruling still applies.
+  }
+  return {
+    status: 200,
+    body: { ok: true, ruling: 'agent', action: 'finalize_started', finalize_run_id: started.runId },
+  };
+}

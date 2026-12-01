@@ -422,6 +422,7 @@ export type EpicWorkerEventKind =
   | 'turn_finished'
   | 'needs_input'
   | 'finalize_failed'
+  | 'review_disputed'
   | 'error'
   | 'phase_complete'
   | 'epic_complete';

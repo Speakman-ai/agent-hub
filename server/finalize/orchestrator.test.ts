@@ -4754,6 +4754,45 @@ describe('runFinalize — implementer disputes a reviewer finding', () => {
     ).toBe(true);
   });
 
+  it("holds back the person's push and feeds settled rulings to the reviewer when an epic manager owns the dispute", async () => {
+    const runReview = vi
+      .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()
+      .mockResolvedValue(CHANGES);
+    const { deps, broadcast } = makeDeps({
+      runReviewerDispatch: runReview as never,
+      resolveHeadSha: vi.fn().mockResolvedValue('sha-same'),
+    });
+    const settled = [
+      {
+        file_path: 'server/bar.ts',
+        line_start: null,
+        line_end: null,
+        reason: 'r',
+        finding: 'f',
+        note: 'ruled',
+      },
+    ];
+    Object.assign(deps, {
+      epicManagerHandlesDispute: vi.fn(() => true),
+      loadSettledDisputes: vi.fn(() => settled),
+    });
+    (deps.stmts.listReviewerThreadsForRun as unknown as { all: ReturnType<typeof vi.fn> }).all = vi
+      .fn()
+      .mockReturnValueOnce([FINDING])
+      .mockReturnValue([{ ...FINDING, body: '**[6/10]** [upholds D1] Timings are still needed.' }]);
+    wireFixReply(deps, DISPUTE_REPLY);
+
+    const result = await runFinalize(deps, baseOpts());
+
+    expect(result.kind === 'failed' && result.status).toBe('disputed');
+    const firstOpts = runReview.mock.calls[0][1] as { settledDisputes?: unknown };
+    expect(firstOpts.settledDisputes).toEqual(settled);
+    const completed = broadcast.mock.calls
+      .map(([m]) => m)
+      .find((m) => m?.type === 'finalize_run_completed' && m.status === 'disputed');
+    expect(completed).toMatchObject({ suppressPush: true, epic_manager_handles: true });
+  });
+
   it('stops as disputed when a mixed fix turn shifted the lines and the reviewer cites the dispute id', async () => {
     const runReview = vi
       .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()

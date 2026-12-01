@@ -51,6 +51,7 @@ import {
   type ReviewDispute,
   type UpheldDispute,
 } from './review-dispute.js';
+import type { SettledDispute } from './dispute-ruling.js';
 import { collectRetryCarryOver } from './retry-carry-over.js';
 import { randomUUID } from 'crypto';
 import { execFile } from 'child_process';
@@ -560,6 +561,17 @@ export interface OrchestratorDeps {
   collectReviewerSelectionContext?: (
     args: Omit<Parameters<typeof collectReviewerSelectionContext>[0], 'db'>,
   ) => Promise<ReviewerSelectionContext>;
+  /**
+   * Findings an epic manager already ruled in the implementer's favour for
+   * this session. Each review pass is told not to raise them again.
+   */
+  loadSettledDisputes?: (sessionId: string) => SettledDispute[];
+  /**
+   * True when a running epic's manager rules on this worker's disputes. The
+   * person is then not pushed when the run stops as `disputed`; the manager
+   * asks them in its own chat if it needs to.
+   */
+  epicManagerHandlesDispute?: (sessionId: string) => boolean;
   /**
    * Detect uncommitted work in the worktree. Used by the §6 no-progress guard
    * to pick the nudge wording for a stuck HEAD: a dirty worktree gets the
@@ -1945,6 +1957,7 @@ export async function runFinalize(
               sessionId,
               signal: opts.signal,
               disputes: pendingDisputes.length > 0 ? pendingDisputes : undefined,
+              settledDisputes: readSettledDisputes(deps, sessionId, log),
               ...(reviewerTestSelection ? { testSelection: reviewerTestSelection } : {}),
             },
           );
@@ -3320,6 +3333,7 @@ function terminate(
   failureReason: string,
   detail: string,
   log: (msg: string) => void,
+  completedExtra?: Record<string, unknown>,
 ): OrchestratorOutcome {
   if (reapedUnderUs(deps, runId, log)) return { kind: 'cancelled', runId };
   try {
@@ -3351,6 +3365,7 @@ function terminate(
     ...(row?.session_id ? { session_id: row.session_id } : {}),
     status,
     failure_reason: failureReason,
+    ...completedExtra,
   });
   try {
     writeFinalizeRunTerminalTimeline(orchestratorTimelineDeps(deps), {
@@ -3748,6 +3763,12 @@ function stopForDisputedReview(
       }`,
     );
   }
+  let managed = false;
+  try {
+    managed = !!sessionId && deps.epicManagerHandlesDispute?.(sessionId) === true;
+  } catch {
+    managed = false;
+  }
   return terminate(
     deps,
     runId,
@@ -3757,7 +3778,29 @@ function stopForDisputedReview(
       .map((u) => u.dispute.file_path)
       .join(', ')}`,
     log,
+    // The epic manager is woken by this broadcast either way; only the
+    // person's push is held back.
+    managed ? { suppressPush: true, epic_manager_handles: true } : undefined,
   );
+}
+
+function readSettledDisputes(
+  deps: OrchestratorDeps,
+  sessionId: string | null,
+  log: (msg: string) => void,
+): SettledDispute[] | undefined {
+  if (!sessionId || !deps.loadSettledDisputes) return undefined;
+  try {
+    const settled = deps.loadSettledDisputes(sessionId);
+    return settled.length > 0 ? settled : undefined;
+  } catch (err) {
+    log(
+      `[finalize-orchestrator] settled dispute read failed for session=${sessionId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return undefined;
+  }
 }
 
 function outcomeFromFailed(

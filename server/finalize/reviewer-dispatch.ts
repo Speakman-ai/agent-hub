@@ -48,6 +48,7 @@
  */
 import type { ReviewerSelection } from './test-selection.js';
 import { renderDisputesForReviewer, type ReviewDispute } from './review-dispute.js';
+import { renderSettledDisputesForReviewer, type SettledDispute } from './dispute-ruling.js';
 import {
   REVIEWER_SELECTION_OUTPUT_CONTRACT,
   renderReviewerSelectionSection,
@@ -271,6 +272,8 @@ export interface ReviewerLocalDiffInputs {
    * the rebuttal rather than re-raising the finding blind.
    */
   implementerDisputes?: ReviewDispute[];
+  /** Findings an epic manager ruled in the implementer's favour; never re-raised. */
+  settledDisputes?: SettledDispute[];
   /**
    * Dynamic test selection state (`testSelection.mode: dynamic` only). When
    * set, the prompt lists the tests the session ran and the job inventory and
@@ -415,6 +418,8 @@ export interface ReviewerDispatchOptions {
   signal?: ReviewerCancelSignal;
   /** Disputes the implementer raised against the previous pass; see {@link ReviewerLocalDiffInputs.implementerDisputes}. */
   disputes?: ReviewDispute[];
+  /** Findings an epic manager already settled; see {@link ReviewerLocalDiffInputs.settledDisputes}. */
+  settledDisputes?: SettledDispute[];
   /** Dynamic-mode selection context; see {@link ReviewerLocalDiffInputs.testSelection}. */
   testSelection?: ReviewerSelectionContext;
 }
@@ -515,6 +520,9 @@ export async function runReviewerDispatch(
 
   if (opts.disputes && opts.disputes.length > 0) {
     inputs = { ...inputs, implementerDisputes: opts.disputes };
+  }
+  if (opts.settledDisputes && opts.settledDisputes.length > 0) {
+    inputs = { ...inputs, settledDisputes: opts.settledDisputes };
   }
   if (opts.testSelection) {
     inputs = { ...inputs, testSelection: opts.testSelection };
@@ -1890,7 +1898,10 @@ only where the stated intent is plainly unmet — **do not invent criteria
 the card never stated.**`;
 
   const disputes = inputs.implementerDisputes ?? [];
-  const disputeSection = disputes.length > 0 ? `${renderDisputesForReviewer(disputes)}\n` : '';
+  const settled = inputs.settledDisputes ?? [];
+  const disputeSection =
+    (settled.length > 0 ? `${renderSettledDisputesForReviewer(settled)}\n` : '') +
+    (disputes.length > 0 ? `${renderDisputesForReviewer(disputes)}\n` : '');
   const selectionSection = inputs.testSelection
     ? `${renderReviewerSelectionSection(inputs.testSelection)}\n\n`
     : '';

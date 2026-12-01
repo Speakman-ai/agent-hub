@@ -8,7 +8,8 @@
  *   - approval:        a turn parked on an approval request
  *   - sign_in:         a turn parked on a browser `request_login` hand-off
  *   - review_disputed: Finalize stopped because the reviewer upheld a finding
- *                      the agent disputed
+ *                      the agent disputed (unless a running epic's manager
+ *                      handles it)
  *
  * Approvals and sign-ins pause a live turn, so they count while the CLI is
  * running. The rest only exist once the turn has ended: while a turn runs the
@@ -31,6 +32,7 @@ import {
 import { extractForwardBlocks } from '../shared/utils/extractForwardBlocks.js';
 import { hasPendingApprovalForSession, pendingApprovalIdForSession } from './approval-requests.js';
 import { getPendingBrowserLogin } from './browser-login-handoff.js';
+import { runningEpicManagerForWorker } from './epic-worker-manager.js';
 import type { NeedsInputKind } from '../shared/utils/sessionState.js';
 
 export type { NeedsInputKind };
@@ -134,7 +136,11 @@ export function computeSessionNeedsInput(stmts: Stmts, sessionId: string): Needs
     const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as
       | { status?: string }
       | undefined;
-    if (run?.status === 'disputed') return 'review_disputed';
+    // A running epic's manager rules on its workers' disputes first and asks
+    // the person in its own chat when it cannot.
+    if (run?.status === 'disputed' && !runningEpicManagerForWorker(stmts, sessionId)) {
+      return 'review_disputed';
+    }
     return null;
   } catch {
     return null;
