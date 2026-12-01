@@ -396,34 +396,20 @@ ci.yaml jobs with `runs-on: ubuntu-24.04` execute inside **privileged DinD runne
 - **RAM**: recommend **16GB+** when running backend + frontend + 4 E2E shards concurrently (~6 inner dockerds). Tune `FINALIZE_MAX_PARALLEL_JOBS` (default 4) if needed
 - **Disk**: inner compose images accumulate per job; repo scripts should `docker compose down -v`; outer `docker rm -v` clears the per-job graph volume
 
-### GitHub-parity resource caps (gate runner) vs pre-prod runner
+### Runner resource caps
 
-A correctness gate must **not** be faster or beefier than the GitHub-hosted runner it stands in for. A more powerful runner launders timing-sensitive failures: PR webapp#1001 was Finalize-green / GitHub-red because the runner's extra CPU let a Cypress `input:visible` 10s timeout pass that blew on a 2-vCPU GitHub runner. So every Finalize job container is CPU/memory-capped to approximate a GitHub-hosted runner.
+Each job container gets `--cpus`, `--memory` and `--memory-swap` (equal to `--memory`, so no swap headroom), resolved in `server/finalize/runner-resource-profile.ts` and applied in the shared `buildStartJobContainerArgv` so local and remote runners cap the same way. The default tier comes from the repo's GitHub visibility (`server/finalize/runner-repo-visibility.ts`): public gets 4 vCPU / 16 GB, private or unknown gets 2 vCPU / 8 GB. The cap limits CPU count, not CPU speed; shard wall time depends mostly on the fleet instance type.
 
-- **Gate runner (default)**: GitHub-parity, constrained. `docker run` gets `--cpus`, `--memory`, and `--memory-swap` (== `--memory`, so the RAM cap is hard with no swap headroom). Resolved from env in `server/finalize/runner-resource-profile.ts`; applied in the shared `buildStartJobContainerArgv` so the Hub-local and remote runner-agent paths cap identically.
-- **Pre-prod runner**: ECS/prod-like, intentionally unconstrained — for perf/soak/preview work where matching production capacity matters, **not** for the pass/fail gate. Select with `FINALIZE_RUNNER_RESOURCE_PROFILE=unconstrained`.
+- `FINALIZE_RUNNER_RESOURCE_PROFILE`: `ubuntu-public`, `ubuntu-private`, `ubuntu-slim`, or `unconstrained` (no caps). Wins over visibility detection; unknown names fall back to the derived tier.
+- `FINALIZE_RUNNER_CPUS`, `FINALIZE_RUNNER_MEMORY` (bytes or docker suffix like `16g`): override the profile.
 
-GitHub-hosted standard Ubuntu runner specs (verified June 2026, [docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)): public repos 4 vCPU / 16 GB; private repos 2 vCPU / 8 GB; `ubuntu-slim` 1 vCPU / 5 GB.
-
-The runner auto-derives the tier from the **gated repo's GitHub visibility** (detected Hub-side from the worktree's `origin` remote via `gh api repos/{owner}/{repo} --jq .visibility`, cached per slug in `server/finalize/runner-repo-visibility.ts`): a **public** repo gets `ubuntu-public` (4 vCPU / 16 GB) for exact parity, a **private**/**internal** repo gets `ubuntu-private` (2 vCPU / 8 GB). When visibility can't be resolved (no GitHub remote, no token, gh missing, network/timeout) it falls back to the **stricter `ubuntu-private` default** — the safe direction, since a detection miss can only run the gate at-or-slower-than GitHub, never faster. An explicit `FINALIZE_RUNNER_RESOURCE_PROFILE` always wins over the derived tier. The visibility flows through `JobClaimSpec` → both the local and remote (wire-spec) runner backends, so the fleet runner-agent caps identically.
-
-Config (env):
-
-- `FINALIZE_RUNNER_RESOURCE_PROFILE` — explicit override that wins over visibility detection: `ubuntu-public`, `ubuntu-private`, `ubuntu-slim`, or `unconstrained`. When unset, the tier is auto-derived from repo visibility (default `ubuntu-private` when unknown). Unknown names fall back to the visibility-derived tier (else the stricter default) — a typo never silently uncaps the gate.
-- `FINALIZE_RUNNER_CPUS` — override CPU cores (layers on the base profile).
-- `FINALIZE_RUNNER_MEMORY` — override RAM, bytes or docker suffix (`16g`, `512m`, …).
-
-### Escape hatch
-
-- `FINALIZE_RUNNER_RESOURCE_PROFILE=unconstrained` removes the GitHub-parity CPU/memory caps (legacy full-host behavior). Use for the pre-prod runner or local debugging — never for the gate.
-
-**DinD is the only runner mode.** The legacy `FINALIZE_RUNNER_DOCKER_MODE=host-socket` hatch — which mounted the host `/var/run/docker.sock` into an ephemeral container per step and added `host.docker.internal` for port probes — was a privilege-escalation surface kept only for debugging, and has been removed (SPEC-4). The env var is no longer read anywhere; setting it has no effect.
+**DinD is the only runner mode.** The legacy `FINALIZE_RUNNER_DOCKER_MODE=host-socket` hatch — which mounted the host `/var/run/docker.sock` into an ephemeral container per step and added `host.docker.internal` for port probes — was a privilege-escalation surface kept only for debugging, and has been removed. The env var is no longer read anywhere; setting it has no effect.
 
 ### Key files
 
 - `server/finalize/job-container.ts` — job-scoped start / exec / stop
 - `server/finalize/runner-exec-args.ts` — shared pure `docker run` / `docker exec` argv builders (parity seam)
-- `server/finalize/runner-resource-profile.ts` — GitHub-parity CPU/memory cap resolution
+- `server/finalize/runner-resource-profile.ts` — CPU/memory cap resolution
 - `server/finalize/runner-image-versions.ts` — targeted Node/Docker/Compose/Buildx versions (mirrors the GitHub ubuntu-24.04 manifest; soft-pinned in the Dockerfile, drift-tested). Bump here + the Dockerfile ARGs together when GitHub updates the image.
 - `server/finalize/runner/entrypoint.sh` — starts inner dockerd
 - `server/docker/install-chromedriver.sh` — shared Chrome-for-Testing chromedriver installer (runner image: matches Google Chrome; server image: matches Playwright's pinned Chromium; never crosses the browser's major)
