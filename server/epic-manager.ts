@@ -11,11 +11,10 @@
  * routes them back to `spawnEpicWorkerForCard`, which claims the card and
  * links the worker to it and to the manager's rail.
  *
- * Worker outcomes wake the manager: a card reaching Done or Cancelled, a
- * Finalize failure, an error, a worker that needs a person, or a worker
- * turn that ends while Finalize is not running. Turns inside a Finalize
- * run stay quiet so review rounds do not wake the manager every few
- * seconds. Wakes are batched per epic and never sent while the manager's
+ * Worker outcomes wake the manager: a card reaching Done, Cancelled or
+ * back in To Do, a Finalize failure or disputed review, an error, or a
+ * worker that needs a person. A worker's turn ending is not an outcome:
+ * it fires on every turn and buried the real signals. Wakes are batched per epic and never sent while the manager's
  * own turn is running; they wait for it to end. The autonomous tick only
  * nudges an otherwise quiet manager after 30 minutes without output,
  * outcomes, or card changes.
@@ -163,7 +162,6 @@ const EVENT_LABEL: Record<EpicWorkerEventKind, string> = {
   done: 'Done',
   cancelled: 'Cancelled',
   requeued: 'back in To Do',
-  turn_finished: 'turn finished',
   needs_input: 'waiting on input',
   finalize_failed: 'Finalize failed',
   review_disputed: 'review disputed',
@@ -184,7 +182,6 @@ const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
   done: 6,
   cancelled: 7,
   requeued: 8,
-  turn_finished: 9,
 };
 
 export class EpicManager implements EpicManagerPort {
@@ -623,14 +620,7 @@ export class EpicManager implements EpicManagerPort {
     if (!epic || !this.managerFor(epic)) return;
     if (epicIsRunning(this.deps.stmts, epic)) this.noteActivity(epic.id);
     let event: EpicWorkerEvent | null = null;
-    if (type === 'awaiting_input') {
-      // A Finalize round ends the worker's turn too. Those wakes were the
-      // every-few-seconds loop. A turn that ends with no Finalize run is
-      // the worker stopping, which the manager needs to hear.
-      const finalizeRunning = this.deps.stmts.getActiveFinalizeRunForSession?.get(sessionId);
-      if (finalizeRunning) return;
-      event = { kind: 'turn_finished', sessionId };
-    } else if (type === 'error') {
+    if (type === 'error') {
       const detail = typeof data.error === 'string' ? data.error : null;
       event = { kind: 'error', sessionId, detail };
     } else if (type === 'finalize_run_completed') {
@@ -795,7 +785,8 @@ export class EpicManager implements EpicManagerPort {
     for (const cardId of this.cardsAwaitingAutoStart(manager)) ready.delete(cardId);
     const events = this.collapseEvents(
       rows
-        .filter((r) => r.kind !== 'ready' && r.kind !== 'kickoff' && r.kind !== 'inactivity')
+        // Worker events only; also drops queued kinds this server no longer sends.
+        .filter((r) => r.kind in EVENT_RANK)
         .map((r) => ({
           kind: r.kind as EpicWorkerEventKind,
           cardId: r.card_id,
@@ -856,7 +847,7 @@ export class EpicManager implements EpicManagerPort {
     }
   }
 
-  /** One line per card and kind; a worker's turn end hides behind anything sharper. */
+  /** One line per card (or phase) and kind. */
   private collapseEvents(events: EpicWorkerEvent[]): EpicWorkerEvent[] {
     const byKey = new Map<string, EpicWorkerEvent>();
     for (const event of events) {
@@ -869,17 +860,9 @@ export class EpicManager implements EpicManagerPort {
           : event.phaseId
             ? `phase:${event.phaseId}`
             : 'epic';
-      const key = `${subject}:${event.kind}`;
-      byKey.set(key, event);
+      byKey.set(`${subject}:${event.kind}`, event);
     }
-    const sharper = new Set(
-      [...byKey.values()]
-        .filter((e) => e.kind !== 'turn_finished' && (e.cardId || e.sessionId))
-        .map((e) => e.cardId ?? e.sessionId),
-    );
-    return [...byKey.values()]
-      .filter((e) => e.kind !== 'turn_finished' || !sharper.has(e.cardId ?? e.sessionId))
-      .sort((a, b) => EVENT_RANK[a.kind] - EVENT_RANK[b.kind]);
+    return [...byKey.values()].sort((a, b) => EVENT_RANK[a.kind] - EVENT_RANK[b.kind]);
   }
 
   private hasMessages(sessionId: string): boolean {
