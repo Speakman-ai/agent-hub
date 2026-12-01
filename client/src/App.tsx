@@ -9647,6 +9647,13 @@ export default function App({ initialView }: any = {}) {
                               setCurrentView(`epic:${projectId}:${epicId}`);
                             }
                           }}
+                          agents={agents}
+                          onNavigateToSession={(agentId: any, sessionId: any) => {
+                            pendingSessionIdRef.current = sessionId;
+                            setActiveAgentId(agentId);
+                            setActiveSessionId(sessionId);
+                            setCurrentView('chat');
+                          }}
                           reloadToken={kanbanRefreshKey}
                         />
                       </ActiveTaskSessionsProvider>
