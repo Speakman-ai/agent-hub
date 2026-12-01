@@ -28,7 +28,14 @@ native (Hub-hosted) PR:
 - a reaped run's orchestrator that was only waiting on a step, not dead, waking up and trying to
   park the run at `ready_to_push` (`ReapedRunWakes`; a restart kills it instead);
 - card moves from `card-lifecycle.ts`: In Progress on start, Review on push, Done on merge, and a
-  comment on every terminal failure.
+  comment on every terminal failure;
+- auto-resolve of a stale PR (`native-pr/auto-resolve.ts`, `AutoResolve`): the base moves so
+  the PR stops merging cleanly (`MergeGate` refuses without arming), a `[Resolve PR #N]` session
+  at Build and Push rebases it onto a fresh head `R`, auto-pushes it once its own turn is clean
+  and the original auto-push released the landing lock, and then merges it through a fifth path,
+  `resolve`, when the PR carries an Auto Merge intent (`finalize/pr-merge-intent.ts`). The
+  resolve session's turns error and clear on their own (`rErr`); the hook judges the turn error
+  of whichever session pushed the live head.
 
 Concurrently with all of that: the session commits (also from an errored turn's tail), turns end
 clean or errored, a person pushes the branch or Update branch moves the PR head, push CI finishes
@@ -49,6 +56,7 @@ of runs that are no longer active, so its effect on a live run is an infra failu
 | `ReapedRunNeverStrandsCard`        | A card In Progress whose runs are all finished (none active or parked) always has a comment saying how the last one ended                               |
 | `NoAutoPushPastDispute`            | Automation never pushes a head whose review ended in an upheld dispute. Only a person's re-run of that head, which the model tracks, may lead to a push |
 | `NoAutoPushOfReapedRun`            | Automation never pushes a run the stuck-run reaper ended, even after that run's own orchestrator wakes up and tries to park it                          |
+| `MergeIntentPreserved`             | A resolve push of a PR an Auto Merge push opened always leaves an automated merge to follow it (which still passes every gate above)                    |
 
 `NoMergeWithFailedOrPendingChecks`, `NoMergeAfterErroredTurn`, `NoAutoPushPastDispute` and
 `NoAutoPushOfReapedRun` are checked at the moment the merge or push happens, through history flags, because the board state
@@ -82,7 +90,10 @@ Numbers are from TLC 1.7.4 with `-workers 2`.
 
 | Config                                     | Setup                                                    | Expect                             | Distinct states | Depth | Wall time |
 | ------------------------------------------ | -------------------------------------------------------- | ---------------------------------- | --------------- | ----- | --------- |
-| `FinalizeAutomation.cfg`                   | The code as fixed                                        | pass                               | 1,742,910       | 29    | 20 s      |
+| `FinalizeAutomation.cfg`                   | The code as fixed (auto-resolve off)                     | pass                               | 1,742,910       | 29    | 25 s      |
+| `FinalizeAutomation.resolve.cfg`           | Auto-resolve on; 1 commit, 2 runs, no infra or restart   | pass                               | 457,446         | 33    | 8 s       |
+| `resolve-drops-intent.expect-fail`         | `ResolveKeepsIntent = FALSE`: before the fix             | `MergeIntentPreserved`             | 1,020           | 8     | < 1 s     |
+| `hook-guards-origin-session.expect-fail`   | `HookGuardsHeadSession = FALSE`: before the fix          | `NoMergeAfterErroredTurn`          | 23,091          | 13    | < 1 s     |
 | `unpinned-merge.expect-fail`               | `PinMergeHead = FALSE`: the code before the fix          | `NoMergeWithFailedOrPendingChecks` | 6,184           | 8     | < 1 s     |
 | `no-checks-gate.expect-fail`               | Mutation: branch protection ignores checks               | `NoMergeWithFailedOrPendingChecks` | 5,976           | 8     | < 1 s     |
 | `hook-ignores-turn-error.expect-fail`      | Hook gate and land guard off: before the fix             | `NoMergeAfterErroredTurn`          | 5,419           | 8     | < 1 s     |
@@ -105,7 +116,8 @@ restart between a landing and its row update.
 Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 `HookTurnErrorGate`, `AutoPushRechecksTurnError`, `LandRechecksTurnError`, `AutomationArmsPr`,
 `BootNotifiesCard`,
-`RestartMidMerge`, `MergeIntent`, `ReapIsTerminal`) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
+`RestartMidMerge`, `MergeIntent`, `ReapIsTerminal`, `ResolveKeepsIntent`,
+`HookGuardsHeadSession`, and the `AutoResolve` scope switch) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
 
 ### What the model leaves out
 
@@ -121,6 +133,13 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
   GitHub's side; only native PRs are modeled.
 - **The landing lock and base drift.** Base-drift merge checks are folded into "checks pending"
   for the head: a merge blocked on them looks the same to every invariant here.
+- **Auto-resolve together with restarts and infra retries.** With every feature on, the state
+  space ran past ten minutes, so the main config keeps `AutoResolve = FALSE` and
+  `FinalizeAutomation.resolve.cfg` checks the hand-off with no restart or infra retry. A restart
+  between the resolve push and its merge drops the merge, the same gap as the original auto-push
+  (the validated head runs no push CI, so no checks-passed event follows).
+- **The resolve session's runs.** Abstracted to one validated head `R`: its review, checks,
+  disputes and infra retries are the same code as the original session's and are covered there.
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
   One known gap: a PR left open because the turn errored is merged by a person or the next
   checks-passed event, not by the next clean turn.
@@ -289,3 +308,50 @@ reason alone, and the orchestrator's terminal paths return without a broadcast, 
 message, card comment or infra retry when they find the run reaped under them.
 `ReapIsTerminal` in the model; `server/finalize/stuck-run-reaper-revival.test.ts` drives the
 real orchestrator and SQL through both cases.
+
+### A stale Auto Merge PR waited for a person after auto-resolve fixed it
+
+Card `3531ce66`.
+
+The original session pushed at Auto Merge; the base had moved, so the merge was refused as not
+mergeable. Auto-resolve started a resolve session at Build and Push, which rebased, passed review
+and checks, and pushed. Its level only pushes, and the original session's level had been reset
+to `manual` by the post-push lock, so nothing merged the green head:
+
+```
+1 AutoStart, RunReady, AutoPush      PR open, merge pending
+2 BaseMoves                          PR stale; the auto merge is refused
+3 ResolveStart, ResolveReady
+4 ResolvePush                        prHead = R, no merge follows
+  MergeIntentPreserved
+```
+
+The same reset broke the checks-passed retry (`maybeAutoMergeAfterChecks`) for every PR: it
+read the pushing session's current level, which always reads `manual` after a push.
+
+**Fixed**: each pushed run records the level it pushed under
+(`finalize_runs.pushed_automation_level`); a PR has merge intent when any push to it was made
+at Auto Merge. The resolve session's auto-push and the checks-passed retry both read it and
+merge through the same `autoMergeFinalizedPr` path. `ResolveKeepsIntent` in the model.
+
+### The checks-passed retry guarded the wrong session's turn
+
+The retry read the session that pushed the PR head, then awaited git before merging. A resolve
+push in between moved the head to the resolve session's commit, but the land guard still read
+the original session's turn error, so a head whose own session had errored could land:
+
+```
+1 CheckDone(1)          hook fires for the original head
+2 SessionCheck(hook)    guard bound to the original session
+3 ResolvePush, ResolveTurn   prHead = R; the resolve turn errors
+4 MergeGate(hook), Land(hook)
+  NoMergeAfterErroredTurn
+```
+
+**Fixed**: the land guard is bound to the commit landing. Each Finalize push records the commit
+it publishes (`finalize_runs.pushed_head_sha`) before it reaches the remote, and right before
+`update-ref` the guard looks up the sessions that published exactly that commit: none on record
+(a push outside Finalize) or any with an errored last turn refuses the landing. Every automated
+merge path uses this one guard. `HookGuardsHeadSession` in the model: `HeadErr` is the turn error
+of the session whose push produced the live head.
+`HookGuardsHeadSession` in the model.

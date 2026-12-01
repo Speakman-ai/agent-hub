@@ -1821,6 +1821,16 @@ export interface FinalizeRunRow {
    * in dynamic test-selection mode. NULL for full-mode runs.
    */
   test_selection?: string | null;
+  /**
+   * The session's Finalize automation level at the moment this run pushed
+   * (see `server/finalize/pr-merge-intent.ts`). NULL before the run pushed and
+   * on rows pushed before the column existed.
+   */
+  pushed_automation_level?: string | null;
+  /** Global push order, set with {@link pushed_automation_level}. NULL before the run pushed. */
+  pushed_seq?: number | null;
+  /** Commit this run published, recorded before the push. NULL if it never pushed. */
+  pushed_head_sha?: string | null;
 }
 
 /**
@@ -3203,6 +3213,14 @@ export interface Stmts {
    * See `server/finalize/provenance.ts` (design §11).
    */
   getFinalizeRunByPrUrl: Stmt;
+  /** Pushed runs carrying a PR URL, oldest push first (by pushed_seq). Params: (pr_url). */
+  listPushedFinalizeRunsByPrUrl: Stmt;
+  /** Params: (sha, run_id). */
+  setFinalizeRunPushedHeadSha: Stmt;
+  /** Sessions whose runs published a commit. Params: (project_id, sha). */
+  listSessionsByPushedHeadSha: Stmt;
+  /** Also assigns the next pushed_seq. Params: (level, run_id). */
+  setFinalizeRunPushedAutomationLevel: Stmt;
   upsertFinalizeRunStep: Stmt;
   listFinalizeRunStepsForRun: Stmt;
   /**

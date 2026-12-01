@@ -3,7 +3,8 @@
 (* Finalize automation for one session, its kanban card, and its native   *)
 (* PR: auto-start, the turn-error gate, auto-push, the three automated    *)
 (* merge paths, a person's merge, Hub restarts with boot re-trigger, the  *)
-(* stuck-run reaper, and infra retries. See README.md for the mapping to  *)
+(* stuck-run reaper, infra retries, and the auto-resolve hand-off of a    *)
+(* PR that went stale. See README.md for the mapping to                  *)
 (* server/finalize/automation-runner.ts, server/native-pr/service.ts and  *)
 (* the rest.                                                               *)
 (*                                                                         *)
@@ -34,14 +35,20 @@ CONSTANTS
     RestartMidMerge,           \* a restart can land between the git merge and the row update
     MergeIntent,               \* a merge intent written before update-ref, reconciled after a restart
     ReapIsTerminal,            \* a reaped run's late writes cannot take its row back from infra_error
+    AutoResolve,               \* the base can move under the open PR and a resolve session takes over
+    ResolveKeepsIntent,        \* the resolve session's push carries the PR's Auto Merge intent
+    HookGuardsHeadSession,     \* the checks-passed retry's land guard reads the head's session at land time
     \* Mutations; TRUE is the code.
     ChecksGate,                \* branch protection checks the head's checks
     TurnErrorGate,             \* auto-start and auto-push skip after an errored turn
     AutoStartReusesTerminal    \* agent_block kickoff reuses a finished run for the head
 
 Heads == 1..MaxHead
+\* The resolve session's rebased head: a commit the original session never made.
+R == MaxHead + 1
+AllHeads == 1..R
 RunIds == 1..MaxRuns
-Actors == {"auto", "hook", "armed", "human"}
+Actors == {"auto", "hook", "armed", "human", "resolve"}
 RunStatus == {"none", "active", "ready", "pushed", "failed", "infra", "reaped", "disputed"}
 NoRun == [h |-> 0, st |-> "none", gen |-> 0, by |-> "auto"]
 
@@ -70,14 +77,23 @@ VARIABLES
     intent,      \* native_pr_merge_intents: the landed head, 0 = no row
     zombies,     \* reaped runs whose orchestrator is still awaiting a step
     revived,     \* reaped runs their own orchestrator later parked at ready_to_push
-    reapPush     \* history: automation pushed a run the reaper had ended
+    reapPush,    \* history: automation pushed a run the reaper had ended
+    stale,       \* the PR no longer merges cleanly with its base
+    rs,          \* resolve session: "none" | "working" | "ready" | "pushed"
+    rErr,        \* the resolve session's last_turn_error is set
+    rapc,        \* the resolve session's auto-push: "idle" | "pushed" (merge not yet attempted)
+    dropped,     \* history: a resolve push of an Auto Merge PR left no merge to follow it
+    hookSeen     \* PR head when the checks-passed retry bound its land guard
 
 vars == <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
           apc, hook, mpc, mhead, mergeCount, badMerge, errMerge, disputePush,
-          col, silent, restarts, intent, zombies, revived, reapPush>>
+          col, silent, restarts, intent, zombies, revived, reapPush,
+          stale, rs, rErr, rapc, dropped, hookSeen>>
+resolveVars == <<stale, rs, rErr, rapc, dropped, hookSeen>>
+reapVars == <<zombies, revived, reapPush>>
 mergeVars == <<mpc, mhead, mergeCount, badMerge, errMerge, intent>>
 
-ChecksOK(h) == h \in Heads /\ (validated[h] \/ checks[h] = "pass")
+ChecksOK(h) == h \in AllHeads /\ (validated[h] \/ checks[h] = "pass")
 Used == 1..nRuns
 LiveRun == \E r \in Used : runs[r].st = "active"
 LiveOrParked == \E r \in Used : runs[r].st \in {"active", "ready"}
@@ -85,7 +101,9 @@ Pushed == \E r \in Used : runs[r].st = "pushed"
 Disputed(h) == \E r \in Used : runs[r].h = h /\ runs[r].st = "disputed"
 \* Which merges the turn-error gate is about: everything but a person's click
 \* and a PR a person armed.
-Automated(a) == a \in {"auto", "hook"} \/ (a = "armed" /\ armed = "auto")
+Automated(a) == a \in {"auto", "hook", "resolve"} \/ (a = "armed" /\ armed = "auto")
+\* The turn error of the session whose push produced the PR head.
+HeadErr == IF prHead = R THEN rErr ELSE turnErr
 
 ----------------------------------------------------------------------------
 \* Run rows
@@ -156,18 +174,18 @@ RunInfra(r) ==
                    apc, hook, mergeVars, disputePush, col, restarts>>
 
 \* boot-retrigger.ts after the boot sweep or the stuck-run reaper marked run r
-\* infra_error. rs is the run table with r already reaped. The crash-loop
+\* infra_error. tbl is the run table with r already reaped. The crash-loop
 \* count includes r itself, as the query runs after the sweep.
-Retrigger(r, rs) ==
-    LET interrupted == Cardinality({q \in Used : rs[q].h = rs[r].h /\ rs[q].st = "reaped"})
-        quiet == /\ runs' = rs
+Retrigger(r, tbl) ==
+    LET interrupted == Cardinality({q \in Used : tbl[q].h = tbl[r].h /\ tbl[q].st = "reaped"})
+        quiet == /\ runs' = tbl
                  /\ UNCHANGED <<nRuns, col>>
                  /\ silent' = ~BootNotifiesCard
     IN IF interrupted >= CrashCap \/ Pushed \/ nRuns = MaxRuns
        THEN quiet
        ELSE \/ quiet   \* the kickoff declined (no worktree, nothing to commit, ...)
-            \/ /\ runs' = [rs EXCEPT ![nRuns + 1] = [h |-> head, st |-> "active", gen |-> 0,
-                                                     by |-> rs[r].by]]
+            \/ /\ runs' = [tbl EXCEPT ![nRuns + 1] = [h |-> head, st |-> "active", gen |-> 0,
+                                                     by |-> tbl[r].by]]
                /\ nRuns' = nRuns + 1
                /\ col' = "inprogress"
                /\ silent' = FALSE
@@ -271,19 +289,33 @@ Triggered(a) ==
       [] a = "hook"  -> hook
       [] a = "armed" -> armed # "no"
       [] a = "human" -> TRUE
+      [] a = "resolve" -> rapc = "pushed"
 
+\* The hook reads the PR's merge intent from the levels its pushes were made
+\* at, and judges the turn error of the session that pushed the live head.
 SessionGate(a) ==
     CASE a = "auto"  -> AutoPushRechecksTurnError => ~turnErr
-      [] a = "hook"  -> armed = "no" /\ Level = "merge" /\ (HookTurnErrorGate => ~turnErr)
+      [] a = "hook"  -> armed = "no" /\ Level = "merge" /\ (HookTurnErrorGate => ~HeadErr)
       [] a = "armed" -> TRUE
       [] a = "human" -> TRUE
+      [] a = "resolve" -> AutoPushRechecksTurnError => ~rErr
 
 Consume(a) ==
     /\ apc' = IF a = "auto" THEN "idle" ELSE apc
     /\ hook' = IF a = "hook" THEN FALSE ELSE hook
+    /\ rapc' = IF a = "resolve" THEN "idle" ELSE rapc
 
 \* Paths whose caller passes the turn-error land guard.
-Guarded(a) == a \in {"auto", "hook"}
+Guarded(a) == a \in {"auto", "hook", "resolve"}
+
+\* The session whose turn error the land guard reads, right before update-ref.
+\* The hook bound it once, to the session that pushed the head it saw first.
+LandErr(a, seen) ==
+    CASE a = "auto"    -> turnErr
+      [] a = "resolve" -> rErr
+      [] a = "hook"    -> IF HookGuardsHeadSession THEN HeadErr
+                          ELSE IF seen = R THEN rErr ELSE turnErr
+      [] OTHER         -> FALSE
 
 \* The caller's own gates (automation-runner.ts), before it calls merge. Git
 \* awaits separate this from the branch-protection gate and from the landing.
@@ -296,9 +328,11 @@ SessionCheck(a) ==
     /\ Triggered(a)
     /\ Consume(a)
     /\ mpc' = [mpc EXCEPT ![a] = IF SessionGate(a) THEN "checked" ELSE "idle"]
+    \* The head whose session the hook bound its land guard to.
+    /\ hookSeen' = IF a = "hook" /\ ~HookGuardsHeadSession THEN prHead ELSE hookSeen
     /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
                    mhead, mergeCount, badMerge, errMerge, disputePush, col, silent, restarts,
-                   intent>>
+                   intent, stale, rs, rErr, dropped>>
 
 \* NativePrService.merge: takes the per-PR lock, re-reads the row, and judges
 \* branch protection on the live head. A leftover merge intent is reconciled
@@ -308,14 +342,18 @@ MergeGate(a) ==
                      ELSE mpc[a] = "idle" /\ pr = "open" /\ Triggered(a)
     /\ intent = 0
     /\ MergeMutex => \A b \in Actors \ {a} : mpc[b] \in {"idle", "checked"}
-    /\ IF pr = "open" /\ (ChecksOK(prHead) \/ ~ChecksGate)
+    /\ IF pr = "open" /\ stale
+       THEN \* Not mergeable: a conflict with the base, refused without arming.
+            /\ mpc' = [mpc EXCEPT ![a] = "idle"]
+            /\ UNCHANGED <<armed, mhead>>
+       ELSE IF pr = "open" /\ (ChecksOK(prHead) \/ ~ChecksGate)
        THEN /\ mpc' = [mpc EXCEPT ![a] = "gated"]
             /\ mhead' = [mhead EXCEPT ![a] = prHead]
             /\ UNCHANGED armed
        ELSE \* Blocked on running checks: the merge arms PR auto-merge.
             /\ mpc' = [mpc EXCEPT ![a] = "idle"]
             /\ armed' = IF pr = "open" /\ armed = "no" /\ checks[prHead] # "fail"
-                           /\ (a = "human" \/ (a \in {"auto", "hook"} /\ AutomationArmsPr))
+                           /\ (a = "human" \/ (a \in {"auto", "hook", "resolve"} /\ AutomationArmsPr))
                         THEN IF a = "human" THEN "human" ELSE "auto"
                         ELSE armed
             /\ UNCHANGED mhead
@@ -332,13 +370,13 @@ MergeGate(a) ==
 Land(a) ==
     /\ mpc[a] = "gated"
     /\ IF branchGone \/ (PinMergeHead /\ prHead # mhead[a])
-          \/ (LandRechecksTurnError /\ Guarded(a) /\ turnErr)
+          \/ (LandRechecksTurnError /\ Guarded(a) /\ LandErr(a, hookSeen))
        THEN /\ mpc' = [mpc EXCEPT ![a] = "idle"]     \* missing_ref / head_moved / refused
             /\ UNCHANGED <<mergeCount, badMerge, errMerge, intent>>
        ELSE /\ mpc' = [mpc EXCEPT ![a] = "landed"]
             /\ mergeCount' = [mergeCount EXCEPT ![prHead] = IF @ < 2 THEN @ + 1 ELSE 2]
             /\ badMerge' = (badMerge \/ ~ChecksOK(prHead))
-            /\ errMerge' = (errMerge \/ (Automated(a) /\ turnErr))
+            /\ errMerge' = (errMerge \/ (Automated(a) /\ HeadErr))
             /\ intent' = IF MergeIntent THEN prHead ELSE intent
     /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
                    apc, hook, mhead, disputePush, col, silent, restarts>>
@@ -387,9 +425,11 @@ Restart ==
     /\ UNCHANGED <<revived, reapPush>>
     /\ apc' = "idle"
     /\ hook' = FALSE
+    /\ rapc' = "idle"
     /\ mpc' = [a \in Actors |-> "idle"]
     /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed, mhead,
-                   mergeCount, badMerge, errMerge, disputePush, intent>>
+                   mergeCount, badMerge, errMerge, disputePush, intent, stale, rs, rErr, dropped,
+                   hookSeen>>
     /\ IF \E r \in Used : runs[r].st = "active"
        THEN \E r \in Used :
                /\ runs[r].st = "active"
@@ -414,6 +454,70 @@ Reconcile ==
                    mpc, mhead, mergeCount, badMerge, errMerge, disputePush, restarts>>
 
 ----------------------------------------------------------------------------
+\* Auto-resolve (server/native-pr/auto-resolve.ts). The base moves onto the
+\* files the PR touches, so the PR stops merging cleanly, and a
+\* "[Resolve PR #N]" session at Build and Push rebases it. Its runs are
+\* abstracted to one validated head R; its turns error and clear on their own.
+
+BaseMoves ==
+    /\ AutoResolve
+    /\ pr = "open"
+    /\ rs = "none"
+    /\ ~stale
+    /\ stale' = TRUE
+    /\ UNCHANGED <<rs, rErr, rapc, dropped, hookSeen>>
+
+ResolveStart ==
+    /\ stale
+    /\ rs = "none"
+    /\ pr = "open"
+    /\ rs' = "working"
+    /\ UNCHANGED <<stale, rErr, rapc, dropped, hookSeen>>
+
+ResolveTurn ==
+    /\ rs # "none"
+    /\ rErr' = ~rErr
+    /\ UNCHANGED <<stale, rs, rapc, dropped, hookSeen>>
+
+\* Its run rebases onto the moved base and passes review and checks.
+ResolveReady ==
+    /\ rs = "working"
+    /\ (TurnErrorGate => ~rErr)
+    /\ rs' = "ready"
+    /\ UNCHANGED <<stale, rErr, rapc, dropped, hookSeen>>
+
+\* autoPushReadyFinalizeRun for the resolve run. The landing lock the original
+\* auto-push held across its push and merge has been released.
+ResolvePush ==
+    /\ rs = "ready"
+    /\ pr = "open"
+    /\ (TurnErrorGate => ~rErr)
+    /\ apc = "idle"
+    /\ mpc["auto"] = "idle"
+    /\ rs' = "pushed"
+    /\ stale' = FALSE
+    /\ rapc' = IF Level = "merge" /\ ResolveKeepsIntent THEN "pushed" ELSE "idle"
+    /\ dropped' = (dropped \/ (Level = "merge" /\ rapc' = "idle"))
+    /\ UNCHANGED <<rErr, hookSeen>>
+
+\* What ResolveReady and ResolvePush do to the shared PR state.
+ResolveValidates ==
+    /\ validated' = [validated EXCEPT ![R] = TRUE]
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, armed,
+                   apc, hook, mergeVars, disputePush, col, silent, restarts>>
+
+ResolvePushes ==
+    /\ prHead' = R
+    /\ branchGone' = FALSE
+    /\ checks' = [checks EXCEPT ![R] = IF @ = "none" THEN "pending" ELSE @]
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, validated, armed, apc, hook, mergeVars,
+                   disputePush, col, silent, restarts>>
+
+NoSharedChange ==
+    UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
+                apc, hook, mergeVars, disputePush, col, silent, restarts>>
+
+----------------------------------------------------------------------------
 
 Init ==
     /\ head = 1
@@ -423,14 +527,14 @@ Init ==
     /\ pr = "none"
     /\ prHead = 0
     /\ branchGone = FALSE
-    /\ checks = [h \in Heads |-> "none"]
-    /\ validated = [h \in Heads |-> FALSE]
+    /\ checks = [h \in AllHeads |-> "none"]
+    /\ validated = [h \in AllHeads |-> FALSE]
     /\ armed = "no"
     /\ apc = "idle"
     /\ hook = FALSE
     /\ mpc = [a \in Actors |-> "idle"]
     /\ mhead = [a \in Actors |-> 0]
-    /\ mergeCount = [h \in Heads |-> 0]
+    /\ mergeCount = [h \in AllHeads |-> 0]
     /\ badMerge = FALSE
     /\ errMerge = FALSE
     /\ disputePush = FALSE
@@ -441,6 +545,12 @@ Init ==
     /\ zombies = {}
     /\ revived = {}
     /\ reapPush = FALSE
+    /\ stale = FALSE
+    /\ rs = "none"
+    /\ rErr = FALSE
+    /\ rapc = "idle"
+    /\ dropped = FALSE
+    /\ hookSeen = 0
 
 \* Actions that never touch the reaped-orchestrator bookkeeping.
 Other ==
@@ -450,19 +560,21 @@ Other ==
     \/ \E r \in Used : RunDisputed(r)
     \/ \E r \in Used : RunInfra(r)
     \/ HumanPush \/ ExternalPush \/ HumanArm
-    \/ \E h \in Heads : CheckDone(h)
-    \/ \E a \in Actors : SessionCheck(a)
+    \/ \E h \in AllHeads : CheckDone(h)
     \/ \E a \in Actors : MergeGate(a)
     \/ \E a \in Actors : Land(a)
     \/ \E a \in Actors : Settle(a)
     \/ TurnClean \/ TurnError \/ Commit \/ Reconcile
 
 Next ==
-    \/ Other /\ UNCHANGED <<zombies, revived, reapPush>>
-    \/ \E r \in Used : Reap(r)
-    \/ \E r \in Used : ReapedRunWakes(r)
-    \/ AutoPush
+    \/ Other /\ UNCHANGED reapVars /\ UNCHANGED resolveVars
+    \/ (\E r \in Used : Reap(r) \/ ReapedRunWakes(r)) /\ UNCHANGED resolveVars
+    \/ AutoPush /\ UNCHANGED resolveVars
+    \/ \E a \in Actors : SessionCheck(a) /\ UNCHANGED reapVars
     \/ Restart
+    \/ (BaseMoves \/ ResolveStart \/ ResolveTurn) /\ NoSharedChange /\ UNCHANGED reapVars
+    \/ ResolveReady /\ ResolveValidates /\ UNCHANGED reapVars
+    \/ ResolvePush /\ ResolvePushes /\ UNCHANGED reapVars
 
 Spec == Init /\ [][Next]_vars
 
@@ -475,12 +587,14 @@ TypeOK ==
     /\ nRuns \in 0..MaxRuns
     /\ \A r \in RunIds : runs[r].st \in RunStatus /\ runs[r].h \in 0..MaxHead
     /\ pr \in {"none", "open", "merged"}
-    /\ prHead \in 0..MaxHead
+    /\ prHead \in 0..R
     /\ armed \in {"no", "human", "auto"}
     /\ apc \in {"idle", "pushed"}
     /\ \A a \in Actors : mpc[a] \in {"idle", "checked", "gated", "landed"}
     /\ col \in {"inprogress", "review", "done"}
-    /\ intent \in 0..MaxHead
+    /\ intent \in 0..R
+    /\ rs \in {"none", "working", "ready", "pushed"}
+    /\ rapc \in {"idle", "pushed"}
     /\ zombies \subseteq RunIds /\ revived \subseteq RunIds /\ reapPush \in BOOLEAN
 
 \* Judged on the head the merge actually lands, at the moment it lands.
@@ -489,7 +603,7 @@ NoMergeWithFailedOrPendingChecks == ~badMerge
 \* No automated merge lands while the session's last turn is errored.
 NoMergeAfterErroredTurn == ~errMerge
 
-AtMostOneMergePerHead == \A h \in Heads : mergeCount[h] <= 1
+AtMostOneMergePerHead == \A h \in AllHeads : mergeCount[h] <= 1
 
 \* A card In Progress with nothing live or parked always says why its last
 \* run ended.
@@ -503,5 +617,9 @@ NoAutoPushPastDispute == ~disputePush
 \* re-triggered the head; the reaped run's own orchestrator waking up later
 \* must not park it again for auto-push.
 NoAutoPushOfReapedRun == ~reapPush
+
+\* A resolve session that pushes a PR an Auto Merge push opened always leaves
+\* an automated merge to follow, through the same gates as any other.
+MergeIntentPreserved == ~dropped
 
 =============================================================================

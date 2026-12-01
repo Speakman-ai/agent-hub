@@ -45,7 +45,7 @@ export interface MergeArgs {
    * merge. Lets a caller re-check a condition that can change while the
    * merge awaits git, as late as the merge allows.
    */
-  beforeLand?: () => string | null;
+  beforeLand?: (land: { headSha: string }) => string | null;
   /**
    * Called after `beforeLand` passes, right before the base ref moves, with
    * the commit about to land. A throw refuses the merge: a merge whose
@@ -137,7 +137,7 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
     );
   }
 
-  const refused = args.beforeLand?.() ?? null;
+  const refused = args.beforeLand?.({ headSha }) ?? null;
   if (refused) return { ok: false, reason: 'refused', detail: refused };
   try {
     args.onLanding?.({ baseSha, headSha, mergedSha });

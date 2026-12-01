@@ -17,7 +17,10 @@
     "server/finalize/review-dispute.ts",
     "server/finalize/card-lifecycle.ts",
     "server/finalize/orchestrator.ts",
-    "server/finalize/terminal-statuses.ts"
+    "server/finalize/terminal-statuses.ts",
+    "server/finalize/pr-merge-intent.ts",
+    "server/finalize/push-run.ts",
+    "server/native-pr/auto-resolve.ts"
   ],
-  "lastVerifiedCommit": "d5125b46b9ba8db4ed933279384cd5f0d581763e"
+  "lastVerifiedCommit": "c814fdc909196fc8c7f3bd142eefc1f624131158"
 }

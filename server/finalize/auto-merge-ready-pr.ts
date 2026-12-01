@@ -38,7 +38,7 @@ export interface NativePrMerger {
     mergeMethod: 'squash' | 'merge';
     actor: string;
     armOnMergeChecks?: boolean;
-    landGuard?: () => string | null;
+    landGuard?: (land: { headSha: string }) => string | null;
   }): Promise<
     | { ok: true; mergedSha: string }
     | { ok: false; status: number; error: string; mergeable?: false }
@@ -74,7 +74,7 @@ export async function autoMergeReadyPr(args: {
   runGh: GhRunner;
   method?: MergeMethodFlag;
   /** Native PRs: re-checked right before the merge lands; a reason refuses it. */
-  landGuard?: () => string | null;
+  landGuard?: (land: { headSha: string }) => string | null;
 }): Promise<AutoMergeReadyPrResult> {
   const { prUrl, project, nativePr, runGh } = args;
   const method = args.method ?? '--squash';

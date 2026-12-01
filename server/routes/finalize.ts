@@ -62,6 +62,7 @@ import {
 import { abortFinalizeRunInProcess } from '../finalize/run-abort-registry.js';
 import { cancelSessionChatRun } from '../session-chat-cancel.js';
 import { runFinalizePush, runSessionPushToGithub } from '../finalize/push-run.js';
+import { notePersonPushWaiting } from '../finalize/pr-merge-intent.js';
 import { evaluateFinalizeShipGate, type FinalizeShipGateAction } from '../finalize/ship-gate.js';
 import { resolveSessionPrUrl } from '../session-title-pr.js';
 import {
@@ -575,6 +576,10 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
           message: outcome.message,
         });
       }
+      notePersonPushWaiting({ stmts, broadcast: deps.broadcast }, session.id, outcome.prUrl, {
+        finalizeRun: true,
+        gatesSkipped: force,
+      });
       return res.json({ ok: true, pr_url: outcome.prUrl, status: 'pushed' });
     },
   );
@@ -691,6 +696,10 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
               message: outcome.message,
             });
           }
+          notePersonPushWaiting({ stmts, broadcast: deps.broadcast }, session.id, outcome.prUrl, {
+            finalizeRun: true,
+            gatesSkipped: false,
+          });
           return res.json({ ok: true, pr_url: outcome.prUrl, status: 'pushed' });
         }
         if (force) {
@@ -701,6 +710,10 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
               message: outcome.message,
             });
           }
+          notePersonPushWaiting({ stmts, broadcast: deps.broadcast }, session.id, outcome.prUrl, {
+            finalizeRun: true,
+            gatesSkipped: true,
+          });
           return res.json({ ok: true, pr_url: outcome.prUrl, status: 'pushed' });
         }
         return res.status(409).json({
@@ -723,6 +736,10 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
           message: outcome.message,
         });
       }
+      notePersonPushWaiting({ stmts, broadcast: deps.broadcast }, session.id, outcome.prUrl, {
+        finalizeRun: false,
+        gatesSkipped: true,
+      });
       return res.json({ ok: true, pr_url: outcome.prUrl, status: 'pushed' });
     },
   );
