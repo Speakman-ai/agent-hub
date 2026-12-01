@@ -15,6 +15,15 @@
 import path from 'path';
 import { createHash, randomBytes } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import {
+  collapseWhitespace,
+  matchBulletsToEntries,
+  parseBulletRegion,
+  renderBulletRegion,
+  scanLines,
+  type BulletRegionItem,
+  type ParsedBullet as RegionBullet,
+} from './markdown-bullets.js';
 
 export const SKILL_LESSONS_SECTION = 'Learned Lessons';
 export const SKILL_LESSONS_DIR = '.agenthub';
@@ -71,7 +80,6 @@ export interface SkillLessonStore {
 }
 
 const LESSON_ID_RE = /^lesson-[0-9a-f]{8}$/;
-const BULLET_RE = /^[-*+]\s+(.*)$/;
 const MANAGED_RE = /^\[(lesson-[0-9a-f]{8})\]\s+(?:(\d{4}-\d{2}-\d{2}):\s+)?(.*)$/;
 const DATED_RE = /^(\d{4}-\d{2}-\d{2}):\s+(.*)$/;
 
@@ -81,7 +89,7 @@ export function isSkillLessonId(id: string): boolean {
 
 /** Collapse whitespace; the form lesson text is stored and rendered in. */
 export function normalizeLessonText(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim();
+  return collapseWhitespace(raw);
 }
 
 /**
@@ -244,22 +252,9 @@ export function writeSkillLessonStore(storePath: string, store: SkillLessonStore
   writeFileSync(storePath, `${JSON.stringify(store, null, 2)}\n`);
 }
 
-interface ParsedBullet {
-  id: string | null;
+interface ParsedBullet extends RegionBullet {
   date: string | null;
-  text: string;
-  /** Subsection heading the bullet sits under (null at the top of the section). */
-  subsection: string | null;
 }
-
-/**
- * The section body as an ordered list of items. Lesson bullets are the only
- * items a render rewrites; every other line (prose, subheadings, fenced
- * examples, blank lines) is kept verbatim in its original position.
- */
-type SectionItem =
-  | { kind: 'text'; raw: string; subsection: string | null; subheading: string | null }
-  | { kind: 'bullet'; bullet: ParsedBullet };
 
 interface LessonsSection {
   /** Offset where the section body starts (just after the heading line). */
@@ -268,55 +263,10 @@ interface LessonsSection {
   bodyEnd: number;
   hasNextHeading: boolean;
   headingNeedsNewline: boolean;
-  items: SectionItem[];
+  items: BulletRegionItem<ParsedBullet>[];
   bullets: ParsedBullet[];
   /** Closing delimiter when a fence opened in the section is still open at EOF. */
   openFence: string | null;
-}
-
-interface MdLine {
-  /** Line without its terminator. */
-  raw: string;
-  /** Line without its terminator or a trailing `\r`, for matching. */
-  text: string;
-  start: number;
-  /** Offset just past the line terminator. */
-  next: number;
-  /** True for fence delimiter lines and everything between them. */
-  inFence: boolean;
-}
-
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-
-/**
- * Split into lines and mark fenced code the way CommonMark does: a fence
- * closes only on the same character with at least the opener's length and
- * nothing but whitespace after it, so a ```` fence can hold ``` lines. This
- * is the only fence tracking in the module; both the section boundaries and
- * the body items are derived from it.
- */
-function scanLines(raw: string): MdLine[] & { openFence?: string } {
-  const out: MdLine[] & { openFence?: string } = [];
-  let open: { char: string; len: number } | null = null;
-  let pos = 0;
-  while (pos < raw.length) {
-    const nl = raw.indexOf('\n', pos);
-    const end = nl === -1 ? raw.length : nl;
-    const lineRaw = raw.slice(pos, end);
-    const text = lineRaw.replace(/\r$/, '');
-    const m = FENCE_RE.exec(text);
-    let inFence = open !== null;
-    if (open) {
-      if (m && m[1]![0] === open.char && m[1]!.length >= open.len && !m[2]!.trim()) open = null;
-    } else if (m && !(m[1]![0] === '`' && m[2]!.includes('`'))) {
-      open = { char: m[1]![0]!, len: m[1]!.length };
-      inFence = true;
-    }
-    out.push({ raw: lineRaw, text, start: pos, next: nl === -1 ? raw.length : nl + 1, inFence });
-    pos = nl === -1 ? raw.length : nl + 1;
-  }
-  if (open) out.openFence = open.char.repeat(open.len);
-  return out;
 }
 
 function parseBullet(content: string, subsection: string | null): ParsedBullet | null {
@@ -346,30 +296,17 @@ function findLessonsSection(rawSkillMd: string): LessonsSection | null {
   }
   const bodyEnd = endIdx < lines.length ? lines[endIdx]!.start : rawSkillMd.length;
 
-  const items: SectionItem[] = [];
-  let subsection: string | null = null;
-  for (const line of lines.slice(headingIdx + 1, endIdx)) {
-    const prev = items[items.length - 1];
-    const bulletMatch = line.inFence ? null : BULLET_RE.exec(line.text);
-    const bullet = bulletMatch ? parseBullet(bulletMatch[1]!.trim(), subsection) : null;
-    const sub = line.inFence ? null : SUBHEADING_RE.exec(line.text);
-    if (bullet) {
-      items.push({ kind: 'bullet', bullet });
-    } else if (!line.inFence && prev?.kind === 'bullet' && /^\s+\S/.test(line.text)) {
-      // Indented continuation of a bullet joins that bullet's text.
-      prev.bullet.text = `${prev.bullet.text} ${line.text.trim()}`;
-    } else {
-      const subheading = sub ? normalizeLessonText(sub[1]!) : null;
-      if (subheading !== null) subsection = subheading;
-      items.push({ kind: 'text', raw: line.raw, subsection, subheading });
-    }
-  }
-  const bullets: ParsedBullet[] = [];
-  for (const item of items) {
-    if (item.kind !== 'bullet') continue;
-    item.bullet.text = normalizeLessonText(item.bullet.text);
-    bullets.push(item.bullet);
-  }
+  const { items, bullets } = parseBulletRegion<ParsedBullet>(lines, headingIdx + 1, endIdx, {
+    subheadingRe: SUBHEADING_RE,
+    parseBullet,
+    // Indented continuation of a bullet joins that bullet's text.
+    appendContinuation: (b, line) => {
+      b.text = `${b.text} ${line.trim()}`;
+    },
+    finish: (b) => {
+      b.text = normalizeLessonText(b.text);
+    },
+  });
 
   return {
     bodyStart: heading.next,
@@ -393,17 +330,7 @@ function matchBullets(
   bullets: ParsedBullet[],
   entries: SkillLessonEntry[],
 ): Array<SkillLessonEntry | undefined> {
-  const byId = new Map(entries.map((e) => [e.id, e]));
-  const used = new Set<string>();
-  return bullets.map((b) => {
-    let entry = b.id ? byId.get(b.id) : undefined;
-    if (!entry && !b.id) {
-      const key = matchKey(b.text);
-      entry = entries.find((e) => !used.has(e.id) && matchKey(e.text) === key);
-    }
-    if (entry) used.add(entry.id);
-    return entry;
-  });
+  return matchBulletsToEntries(bullets, entries, matchKey);
 }
 
 function cloneStore(store: SkillLessonStore): SkillLessonStore {
@@ -499,64 +426,13 @@ export function renderLessonBullet(entry: SkillLessonEntry): string {
   return `- [${entry.id}] ${entry.createdAt.slice(0, 10)}: ${entry.text}`;
 }
 
-interface RenderRow {
-  text: string;
-  subsection: string | null;
-  /** Set on a subsection heading line. */
-  subheading?: string | null;
-  /** Store index of the lesson on a bullet row; absent on other rows. */
-  order?: number;
-}
-
-/**
- * Insert a lesson that has no bullet yet (new approval or restore) where it
- * belongs: in its recorded subsection when that heading still exists (else
- * the top of the section), next to the lesson bullets around it in store
- * order. Every candidate position is a bullet boundary or the end of a
- * region's content; fences never span a subsection heading and the caller
- * closes a fence left open at EOF, so the insert always lands outside code.
- */
-function insertPendingLesson(out: RenderRow[], entry: SkillLessonEntry, order: number): void {
-  const wanted = entry.subsection ?? null;
-  const target = out.some((r) => r.subheading === wanted && wanted !== null) ? wanted : null;
-  const row: RenderRow = { text: renderLessonBullet(entry), subsection: target, order };
-
-  // Region bounds: from just after the subsection heading (or the section
-  // start) to the next subsection heading.
-  const headingAt = target === null ? -1 : out.findIndex((r) => r.subheading === target);
-  let regionEnd = out.length;
-  for (let i = headingAt + 1; i < out.length; i += 1) {
-    if (out[i]!.subheading) {
-      regionEnd = i;
-      break;
-    }
-  }
-  const bullets: number[] = [];
-  for (let i = headingAt + 1; i < regionEnd; i += 1) {
-    if (out[i]!.order !== undefined) bullets.push(i);
-  }
-
-  if (bullets.length) {
-    const before = bullets.filter((i) => out[i]!.order! < order).pop();
-    out.splice(before !== undefined ? before + 1 : bullets[0]!, 0, row);
-    return;
-  }
-  let at = regionEnd;
-  while (at > headingAt + 1 && !out[at - 1]!.text.trim()) at -= 1;
-  const prev = at > 0 ? out[at - 1] : undefined;
-  // Keep a blank line between prose and the first bullet, as hand-written lists have.
-  const needsBlank = prev !== undefined && at > headingAt + 1 && !prev.subheading;
-  const blank: RenderRow = { text: '', subsection: target };
-  out.splice(at, 0, ...(needsBlank ? [blank, row] : [row]));
-}
-
 /**
  * Rewrite the lesson bullets of SKILL.md's lessons section from the store.
  * Each bullet is rendered in place (or dropped when its entry is retired);
  * every other line in the section keeps its position, so subheadings and
  * fenced examples stay attached to the lessons around them. Active entries
  * with no bullet yet (new approvals, restores) are placed by
- * {@link insertPendingLesson}. Everything outside the section is kept byte-for-byte; with no
+ * the shared placement in `renderBulletRegion`. Everything outside the section is kept byte-for-byte; with no
  * section and nothing to render the file is returned unchanged.
  */
 export function renderSkillLessons(rawSkillMd: string, store: SkillLessonStore): string {
@@ -573,41 +449,14 @@ export function renderSkillLessons(rawSkillMd: string, store: SkillLessonStore):
     return `${lead}## ${SKILL_LESSONS_SECTION}\n${active.map(renderLessonBullet).join('\n')}\n`;
   }
 
-  const matches = matchBullets(section.bullets, store.entries);
-  const order = new Map(store.entries.map((e, i) => [e.id, i]));
-  const out: RenderRow[] = [];
-  const emitted = new Set<string>();
-  let bulletIdx = 0;
-  let current: string | null = null;
-  for (const item of section.items) {
-    if (item.kind === 'text') {
-      current = item.subsection;
-      out.push({ text: item.raw, subsection: current, subheading: item.subheading });
-      continue;
-    }
-    const entry = matches[bulletIdx++];
-    if (entry && entry.status === 'active' && !emitted.has(entry.id)) {
-      emitted.add(entry.id);
-      out.push({
-        text: renderLessonBullet(entry),
-        subsection: current,
-        order: order.get(entry.id),
-      });
-    }
-  }
-
-  const pending = active.filter((e) => !emitted.has(e.id));
-  if (pending.length && section.openFence) {
-    // The section ends in an unclosed fence; anything appended after it would
-    // be code. Close it at the end (same rendering: it already ran to EOF).
-    out.push({ text: section.openFence, subsection: current, subheading: null });
-  }
-  for (const entry of pending) insertPendingLesson(out, entry, order.get(entry.id)!);
-
-  if (section.hasNextHeading && out.length && out[out.length - 1]!.text.trim()) {
-    out.push({ text: '', subsection: current, subheading: null });
-  }
-  let body = out.map((row) => `${row.text}\n`).join('');
+  let body = renderBulletRegion({
+    items: section.items,
+    matches: matchBullets(section.bullets, store.entries),
+    entries: store.entries,
+    renderBullet: renderLessonBullet,
+    openFence: section.openFence,
+    hasNextHeading: section.hasNextHeading,
+  });
   if (section.headingNeedsNewline && body) body = `\n${body}`;
   return rawSkillMd.slice(0, section.bodyStart) + body + rawSkillMd.slice(section.bodyEnd);
 }
