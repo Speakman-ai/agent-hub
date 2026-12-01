@@ -114,12 +114,9 @@ import ProgressPanel, { mergeProgressEvent } from './components/ProgressPanel';
 import ReactLoopObservabilityPanel from './components/ReactLoopObservabilityPanel';
 import OrchestrationTimelinePanel from './components/OrchestrationTimelinePanel';
 import OpenProjectWizard from './components/OpenProjectWizard';
-import {
-  isOpenFolderAvailable,
-  openFolderAsProject,
-  openFolderDevAgentId,
-  pickFolder,
-} from './utils/openFolderProject';
+import OpenFolderStartAction from './components/OpenFolderStartAction';
+import { useOpenFolder } from './hooks/useOpenFolder';
+import { isOpenFolderAvailable } from './utils/openFolderProject';
 import NewProjectAdaptiveFlow from './components/NewProjectAdaptiveFlow';
 import SetupWizard from './components/SetupWizard';
 import LocalUsernameSetup from './components/LocalUsernameSetup';
@@ -5434,42 +5431,18 @@ export default function App({ initialView }: any = {}) {
     setCurrentView('chat');
   };
 
-  // One-step Open Folder (local desktop app): pick a folder, create or reuse
-  // its project, and land on the dev agent. A new project opens a fresh
-  // session; a folder that is already a project keeps its existing sessions.
-  const openFolderInFlightRef = useRef(false);
-  const handleOpenFolder = async () => {
-    if (!isOpenFolderAvailable() || openFolderInFlightRef.current) return;
-    openFolderInFlightRef.current = true;
-    try {
-      const dir = await pickFolder();
-      if (!dir) return;
-      const { project, created } = await openFolderAsProject({ path: dir });
-      refreshAgents();
-      const agentId = openFolderDevAgentId(project);
-      if (!agentId) return;
-      setSidebarOpen(false);
-      if (created) {
-        await handleNewSession(agentId);
-      } else {
-        bumpNavGeneration();
-        setActiveAgentId(agentId);
-        setCurrentView('chat');
-      }
-    } catch (err: any) {
-      showToast(err?.message || 'Could not open the folder', 'error');
-    } finally {
-      openFolderInFlightRef.current = false;
-    }
+  // One-step Open Folder (local desktop app): every entry point goes through
+  // this hook, which creates or reopens the folder's project and starts a new
+  // dev agent session in it.
+  const openFolder = useOpenFolder({
+    refreshAgents,
+    startSession: handleNewSession,
+    beforeNavigate: () => setSidebarOpen(false),
+    showToast,
+  });
+  const handleOpenFolder = () => {
+    void openFolder();
   };
-  const handleOpenFolderRef = useRef(handleOpenFolder);
-  handleOpenFolderRef.current = handleOpenFolder;
-  useEffect(() => {
-    const subscribe = window.electronAPI?.onOpenFolderRequest;
-    if (typeof subscribe !== 'function') return;
-    const unsubscribe = subscribe(() => handleOpenFolderRef.current());
-    return typeof unsubscribe === 'function' ? unsubscribe : undefined;
-  }, []);
   const openFolderAvailable = isOpenFolderAvailable();
 
   const openServerAgentInSimpleView = useCallback(() => {
@@ -8790,6 +8763,10 @@ export default function App({ initialView }: any = {}) {
                                             or jump to the dashboard to see what&apos;s happening
                                             across your projects.
                                           </p>
+                                          <OpenFolderStartAction
+                                            available={openFolderAvailable}
+                                            onOpenFolder={handleOpenFolder}
+                                          />
                                         </>
                                       )}
                                     </>
@@ -9762,6 +9739,7 @@ export default function App({ initialView }: any = {}) {
           <OpenProjectWizard
             layout="fullscreen"
             modelConfig={modelConfig}
+            onOpenFolder={openFolder}
             onClose={() => setCurrentView(newProjectWizardReturnRef.current)}
             onProjectCreated={() => {
               setCurrentView(newProjectWizardReturnRef.current);

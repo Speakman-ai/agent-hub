@@ -19,6 +19,7 @@ describe('OpenProjectWizard open folder without analysis', () => {
   beforeEach(() => {
     sessionStorage.removeItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
     (isLocalBundledDeployment as any).mockReturnValue(true);
+    (window as any).electronAPI = { selectDirectory: vi.fn() };
     fetchMock = vi.fn(async (url: string) => {
       if (String(url).endsWith('/projects/open-folder')) {
         return new Response(JSON.stringify({ id: 'notes', cwd: '/Users/me/notes' }), {
@@ -31,35 +32,76 @@ describe('OpenProjectWizard open folder without analysis', () => {
   });
 
   afterEach(() => {
+    delete (window as any).electronAPI;
     vi.unstubAllGlobals();
     sessionStorage.removeItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
   });
 
-  it('creates the project from the picked folder without calling analyze', async () => {
-    const onProjectCreated = vi.fn();
-    const onClose = vi.fn();
-    render(<OpenProjectWizard onClose={onClose} onProjectCreated={onProjectCreated} />);
+  it('hands the typed folder to the shared Open Folder flow without analysis', async () => {
+    const onOpenFolder = vi.fn().mockResolvedValue(true);
+    sessionStorage.setItem(NEW_PROJECT_WIZARD_DRAFT_KEY, '{}');
+    render(
+      <OpenProjectWizard
+        onClose={() => {}}
+        onProjectCreated={() => {}}
+        onOpenFolder={onOpenFolder}
+      />,
+    );
     fireEvent.change(screen.getByPlaceholderText('/path/to/your/project'), {
       target: { value: '/Users/me/notes' },
     });
     fireEvent.change(screen.getByPlaceholderText('My Project'), { target: { value: 'Notes' } });
     fireEvent.click(screen.getByTestId('open-folder-without-analysis'));
 
-    await waitFor(() => expect(onProjectCreated).toHaveBeenCalled());
-    expect(onClose).toHaveBeenCalled();
+    await waitFor(() => expect(onOpenFolder).toHaveBeenCalledTimes(1));
+    expect(onOpenFolder.mock.calls[0][0]).toMatchObject({ path: '/Users/me/notes', name: 'Notes' });
+    await waitFor(() => expect(sessionStorage.getItem(NEW_PROJECT_WIZARD_DRAFT_KEY)).toBeNull());
     const urls = fetchMock.mock.calls.map((c: any[]) => String(c[0]));
     expect(urls.some((u) => u.endsWith('/projects/analyze'))).toBe(false);
     expect(urls.some((u) => u.endsWith('/projects/onboard'))).toBe(false);
-    const openFolder = fetchMock.mock.calls.find((c: any[]) =>
-      String(c[0]).endsWith('/projects/open-folder'),
+  });
+
+  it('keeps the draft when opening the folder fails', async () => {
+    const onOpenFolder = vi.fn().mockResolvedValue(false);
+    sessionStorage.setItem(NEW_PROJECT_WIZARD_DRAFT_KEY, '{}');
+    render(
+      <OpenProjectWizard
+        onClose={() => {}}
+        onProjectCreated={() => {}}
+        onOpenFolder={onOpenFolder}
+      />,
     );
-    const body = JSON.parse(openFolder![1].body);
-    expect(body).toMatchObject({ path: '/Users/me/notes', name: 'Notes' });
+    fireEvent.change(screen.getByPlaceholderText('/path/to/your/project'), {
+      target: { value: '/Users/me/notes' },
+    });
+    fireEvent.click(screen.getByTestId('open-folder-without-analysis'));
+    await waitFor(() => expect(onOpenFolder).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByTestId('open-folder-without-analysis').textContent).toContain(
+        'Open folder without analysis',
+      ),
+    );
+    expect(sessionStorage.getItem(NEW_PROJECT_WIZARD_DRAFT_KEY)).not.toBeNull();
+  });
+
+  it('is not offered when the host has no Open Folder flow', () => {
+    render(<OpenProjectWizard onClose={() => {}} onProjectCreated={() => {}} />);
+    expect(screen.queryByTestId('open-folder-without-analysis')).toBeNull();
   });
 
   it('is not offered on a hosted Hub', () => {
     (isLocalBundledDeployment as any).mockReturnValue(false);
-    render(<OpenProjectWizard onClose={() => {}} onProjectCreated={() => {}} />);
+    render(
+      <OpenProjectWizard onClose={() => {}} onProjectCreated={() => {}} onOpenFolder={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('open-folder-without-analysis')).toBeNull();
+  });
+
+  it('is not offered on a local server opened in a browser without Electron', () => {
+    delete (window as any).electronAPI;
+    render(
+      <OpenProjectWizard onClose={() => {}} onProjectCreated={() => {}} onOpenFolder={vi.fn()} />,
+    );
     expect(screen.queryByTestId('open-folder-without-analysis')).toBeNull();
   });
 });

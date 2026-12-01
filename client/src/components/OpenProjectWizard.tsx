@@ -2,8 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { getApiBase, getAuthHeaders, getConnectionConfig } from '../utils/connection';
 import ServerBrowser from './ServerBrowser';
-import { isLocalBundledDeployment } from '../utils/auth';
-import { openFolderAsProject } from '../utils/openFolderProject';
+import { isOpenFolderAvailable } from '../utils/openFolderProject';
 import PreviewConfirm, { buildPreviewPatch } from './PreviewConfirm';
 
 export const NEW_PROJECT_WIZARD_DRAFT_KEY = 'agentHub:v1:newProjectWizardDraft';
@@ -143,6 +142,7 @@ function StepIndicator({ currentStep }: any) {
 export default function OpenProjectWizard({
   onClose,
   onProjectCreated,
+  onOpenFolder,
   layout = 'modal',
   modelConfig = null,
 }: any) {
@@ -413,26 +413,25 @@ export default function OpenProjectWizard({
     }
   }, [cloneUrl, cloneTarget]);
 
+  // Shares the app-wide Open Folder flow so this button behaves like every
+  // other Open Folder entry: same project, same new session, same error toast.
   const [openingFolder, setOpeningFolder] = useState(false);
-  const [openFolderError, setOpenFolderError] = useState<string | null>(null);
   const handleOpenFolder = useCallback(async () => {
+    if (!onOpenFolder) return;
     setOpeningFolder(true);
-    setOpenFolderError(null);
     try {
-      const { project } = await openFolderAsProject({ path, name, engine: analysisEngine });
-      try {
-        sessionStorage.removeItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
-      } catch {
-        /* ignore */
+      const opened = await onOpenFolder({ path, name, engine: analysisEngine });
+      if (opened) {
+        try {
+          sessionStorage.removeItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
+        } catch {
+          /* ignore */
+        }
       }
-      onProjectCreated(project);
-      onClose();
-    } catch (err: any) {
-      setOpenFolderError(err?.message || String(err));
     } finally {
       setOpeningFolder(false);
     }
-  }, [name, path, analysisEngine, onProjectCreated, onClose]);
+  }, [name, path, analysisEngine, onOpenFolder]);
 
   const handleAnalyze = useCallback(async () => {
     setStep(2);
@@ -1335,7 +1334,7 @@ export default function OpenProjectWizard({
                   >
                     Analyze Project
                   </button>
-                  {isLocalBundledDeployment() && (
+                  {isOpenFolderAvailable() && onOpenFolder && (
                     <>
                       <button
                         onClick={handleOpenFolder}
@@ -1349,11 +1348,6 @@ export default function OpenProjectWizard({
                         Creates the project with one agent that works directly in this folder. No AI
                         account needed to set it up.
                       </p>
-                      {openFolderError && (
-                        <p className="text-xs text-red-400" role="alert">
-                          {openFolderError}
-                        </p>
-                      )}
                     </>
                   )}
                 </div>
