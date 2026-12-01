@@ -23,6 +23,8 @@ function file(overrides: Partial<SessionChangeFile> = {}): SessionChangeFile {
 
 function changes(files: SessionChangeFile[]): SessionChangesSummary {
   return {
+    diffBase: 'branch',
+    notGitRepo: false,
     baseBranch: 'main',
     baseSha: 'base',
     headSha: 'head',

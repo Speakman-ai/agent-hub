@@ -155,4 +155,21 @@ describe('session-changes (real git)', () => {
       rmSync(notRepo, { recursive: true, force: true });
     }
   });
+
+  it('working-tree mode on a subfolder reports only that folder, with folder-relative paths', async () => {
+    mkdirSync(path.join(repo, 'pkg'), { recursive: true });
+    writeFileSync(path.join(repo, 'pkg', 'tracked.txt'), 'one\n');
+    git(repo, ['add', 'pkg/tracked.txt']);
+    git(repo, ['commit', '-qm', 'pkg']);
+    writeFileSync(path.join(repo, 'pkg', 'tracked.txt'), 'one\ntwo\n');
+    writeFileSync(path.join(repo, 'pkg', 'fresh.txt'), 'f\n');
+    const io = new HostWorktreeIo(path.join(repo, 'pkg'));
+
+    const summary = await computeSessionChanges({ io, diffBase: 'working-tree' });
+    expect(summary.diffBase).toBe('working-tree');
+    expect(summary.files.map((f) => f.path)).toEqual(['fresh.txt', 'tracked.txt']);
+
+    const diff = await computeFileDiff({ io, diffBase: 'working-tree', file: 'tracked.txt' });
+    expect(diff.unifiedDiff).toContain('+two');
+  });
 });

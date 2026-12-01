@@ -1674,11 +1674,19 @@ export const SessionChangesComponent = registerComponent(
   'SessionChanges',
   z
     .object({
+      diffBase: z.enum(['branch', 'working-tree']).openapi({
+        description:
+          '`branch`: a session worktree diffed against the merge-base with its base branch. `working-tree`: a local folder edited in place, diffed against its own HEAD, so only uncommitted (staged, unstaged, untracked) changes appear.',
+      }),
+      notGitRepo: z.boolean().openapi({
+        description:
+          'True when a work-in-place folder is not a git repository. `files` is then empty.',
+      }),
       baseBranch: z.string().nullable(),
-      baseSha: z
-        .string()
-        .nullable()
-        .openapi({ description: 'Merge-base SHA the diff is anchored to (null if unresolved).' }),
+      baseSha: z.string().nullable().openapi({
+        description:
+          'SHA the diff is anchored to: the merge-base for `branch`, HEAD for `working-tree` (null if unresolved or the repo has no commits).',
+      }),
       headSha: z.string().nullable(),
       branch: z.string().nullable(),
       dirty: z
@@ -1716,7 +1724,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'List files changed in a session worktree',
   description:
-    'Returns the total session delta — committed, uncommitted, and untracked files — diffed against the merge-base of the base branch and the worktree HEAD. Owner-filtered; a session the caller does not own returns 404. Sessions with no worktree return an empty file list.',
+    "For a worktree session, returns the total session delta (committed, uncommitted, and untracked files) diffed against the merge-base of the base branch and the worktree HEAD. For a session that edits a local folder in place, returns the folder's uncommitted changes vs HEAD (`diffBase: working-tree`); a folder that is not a git repository returns `notGitRepo: true` with no files. Owner-filtered; a session the caller does not own returns 404. Other sessions with no worktree return an empty file list.",
   request: { params: sessionIdParams },
   responses: {
     200: { description: 'Session change summary.', content: jsonContent(SessionChangesComponent) },
@@ -1732,7 +1740,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Unified diff for a single changed file',
   description:
-    "Returns the unified diff for one file in a session worktree. The `file` must be a repo-relative path that the server reports as changed for this session — absolute paths and `..` traversal are rejected, and paths outside the changed-file set return 404 (the endpoint is membership-gated so it can't be used as an arbitrary file-read primitive). Whether a file is tracked vs. untracked is determined server-side. Binary and oversized diffs return an empty body with `binary`/`tooLarge` set.",
+    "Returns the unified diff for one file in a session worktree, or in the project folder (vs HEAD) for a session that edits it in place. The `file` must be a repo-relative path that the server reports as changed for this session — absolute paths and `..` traversal are rejected, and paths outside the changed-file set return 404 (the endpoint is membership-gated so it can't be used as an arbitrary file-read primitive). Whether a file is tracked vs. untracked is determined server-side. Binary and oversized diffs return an empty body with `binary`/`tooLarge` set.",
   request: {
     params: sessionIdParams,
     query: z.object({
@@ -1744,7 +1752,9 @@ registerPath({
   responses: {
     200: { description: 'File diff.', content: jsonContent(SessionFileDiffComponent) },
     400: errorResponse('Missing or invalid (absolute / out-of-worktree) file path.'),
-    404: errorResponse('Session not found, has no worktree, or file is not a session change.'),
+    404: errorResponse(
+      'Session not found, has no worktree or git folder, or file is not a session change.',
+    ),
     500: errorResponse('Failed to compute file diff.'),
   },
 });

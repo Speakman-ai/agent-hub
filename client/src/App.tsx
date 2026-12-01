@@ -326,7 +326,7 @@ import {
   applyDiffCountWsEffect,
   createDiffFileCountRefresher,
   fileCountFromChangesSummary,
-  isWorktreeSession,
+  isChangesCountableSession,
   setSessionFileCount,
 } from './utils/diffFileCount';
 import {
@@ -2145,16 +2145,35 @@ export default function App({ initialView }: any = {}) {
    * later `sessions` update that fills in `use_worktree` / `worktree_branch`
    * re-runs this effect and seeds the badge then.
    */
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  // Worktree sessions and sessions that edit a local folder in place both
+  // have a diff. Reads refs so the WS handler closure never goes stale.
+  const isSessionChangesCountable = useCallback((session: any) => {
+    const agent = agentsRef.current.find((a: any) => a.id === session?.agent_id);
+    const project = projectsRef.current.find((p: any) => p.id === agent?.projectId) ?? null;
+    return isChangesCountableSession(
+      session,
+      sessionWorksInPlace(session, project, isLocalBundledDeployment()),
+    );
+  }, []);
   const lastCountedSessionRef = useRef<any>(null);
   useEffect(() => {
     if (!activeSessionId) return;
     if (lastCountedSessionRef.current === activeSessionId) return;
     const session = sessions.find((s: any) => s.id === activeSessionId);
     if (!session) return; // sessions not loaded yet — effect re-runs when they are
-    if (!isWorktreeSession(session)) return; // not countable yet — re-check on later updates
+    if (!isSessionChangesCountable(session)) return; // not countable yet — re-check on later updates
     lastCountedSessionRef.current = activeSessionId;
     refreshDiffFileCount(activeSessionId);
-  }, [activeSessionId, sessions, refreshDiffFileCount]);
+  }, [
+    activeSessionId,
+    sessions,
+    agents,
+    projects,
+    refreshDiffFileCount,
+    isSessionChangesCountable,
+  ]);
 
   // WebSocket handler
   const reloadActiveAgentSkills = useCallback(() => {
@@ -2584,11 +2603,12 @@ export default function App({ initialView }: any = {}) {
           // Re-tally the Changes badge at turn end (and refresh an open diff
           // pane) so it reflects every file touched during the turn — the
           // `code_changed` event only fires on the FIRST dirty transition.
-          // Gated to worktree sessions inside applyDiffCountWsEffect.
+          // Gated to sessions with a diff (worktree or in-place folder).
           applyDiffCountWsEffect(data, {
             sessions: sessionsRef.current,
             refresh: refreshDiffFileCount,
             bumpReloadToken: bumpDiffReloadToken,
+            isCountable: isSessionChangesCountable,
           });
           break;
         case 'changes_ready': {
@@ -3889,6 +3909,7 @@ export default function App({ initialView }: any = {}) {
             sessions: sessionsRef.current,
             refresh: refreshDiffFileCount,
             bumpReloadToken: bumpDiffReloadToken,
+            isCountable: isSessionChangesCountable,
           });
           const previewKind = previewEventBySessionRef.current[sid]?.kind;
           if (previewKind !== 'preview' && sid === activeSessionIdRef.current) {
@@ -4076,6 +4097,7 @@ export default function App({ initialView }: any = {}) {
       scrollToBottom,
       refreshDiffFileCount,
       bumpDiffReloadToken,
+      isSessionChangesCountable,
       refreshSecurityOpenCounts,
       refreshOpenPullCount,
       kanbanRefreshScheduler,

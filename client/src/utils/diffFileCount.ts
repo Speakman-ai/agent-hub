@@ -45,6 +45,15 @@ export function isWorktreeSession(session: any) {
 }
 
 /**
+ * True for sessions whose Changes pane has something to diff: a worktree
+ * session, or a session that edits a local folder in place (diffed vs HEAD).
+ * `worksInPlace` is resolved by the caller, which knows the session's project.
+ */
+export function isChangesCountableSession(session: any, worksInPlace: boolean) {
+  return isWorktreeSession(session) || (!!session && worksInPlace);
+}
+
+/**
  * Build a per-session, order-safe refresher for the Changes badge count.
  *
  * Session activation, the `code_changed` WS event, and the turn-`done` WS
@@ -99,7 +108,8 @@ export function createDiffFileCountRefresher({ fetchCount, applyCount }: any) {
  *
  *  - `code_changed` (first dirty transition; the session must exist): refresh
  *    the closed-pane badge count and bump the open-pane reload token.
- *  - `done` (turn end): same, but only for worktree sessions — re-tally so the
+ *  - `done` (turn end): same, but only for countable sessions (worktree, or a
+ *    folder edited in place when the caller passes `isCountable`) — re-tally so the
  *    badge reflects every file touched during the turn (`code_changed` only
  *    fires once, on the first transition).
  *  - any other event / unknown or missing session: no-op.
@@ -112,9 +122,14 @@ export function createDiffFileCountRefresher({ fetchCount, applyCount }: any) {
  * @param {Array<{ id: string }>} opts.sessions current sessions list
  * @param {(sessionId: string) => void} opts.refresh refetch + update badge count
  * @param {(sessionId: string) => void} opts.bumpReloadToken refresh an open diff pane
+ * @param {(session: object) => boolean} [opts.isCountable] gate for the turn-end
+ *        recount; defaults to worktree sessions only
  * @returns {boolean} whether any effect fired
  */
-export function applyDiffCountWsEffect(event: any, { sessions, refresh, bumpReloadToken }: any) {
+export function applyDiffCountWsEffect(
+  event: any,
+  { sessions, refresh, bumpReloadToken, isCountable = isWorktreeSession }: any,
+) {
   if (!event || !event.sessionId) return false;
   const { type, sessionId } = event;
   const session = Array.isArray(sessions) ? sessions.find((s: any) => s.id === sessionId) : null;
@@ -125,7 +140,7 @@ export function applyDiffCountWsEffect(event: any, { sessions, refresh, bumpRelo
     return true;
   }
   if (type === 'done') {
-    if (!isWorktreeSession(session)) return false;
+    if (!isCountable(session)) return false;
     bumpReloadToken(sessionId);
     refresh(sessionId);
     return true;
