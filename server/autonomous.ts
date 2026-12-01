@@ -945,43 +945,30 @@ function scopeAgentActiveCounts(
 }
 
 /**
- * Worker sessions started for each card. The card's own session link is not
- * enough: the unassign route clears it without stopping the worker, so a card
- * a person unassigned and dragged back to To Do would otherwise look free
- * while its worker still runs.
+ * Worker sessions whose first turn has not reached the CLI yet. Memory is
+ * enough here: a restart kills a worker in this window for good, since it has
+ * no `active_tasks` row to resume from.
  */
-const workerSessionsByCard = new Map<string, Set<string>>();
-/** Worker sessions whose first turn has not reached the CLI yet. */
 const startingWorkerSessions = new Set<string>();
 
-function noteWorkerSession(cardId: string, sessionId: string): void {
-  const sessions = workerSessionsByCard.get(cardId) ?? new Set<string>();
-  sessions.add(sessionId);
-  workerSessionsByCard.set(cardId, sessions);
-  startingWorkerSessions.add(sessionId);
-}
-
 /**
- * A worker session for the card that is starting or running a turn. Sessions
- * that are gone are forgotten; idle ones are kept, since Finalize can wake
+ * A worker session for the card that is starting or running a turn, found
+ * through the session's `worker_card_id`, not the card's `session_id`: the
+ * unassign route clears the card's link without stopping the worker, and the
+ * session row (unlike anything in memory) is still there after a Hub restart
+ * resumes the worker. Idle sessions don't count, even though Finalize can wake
  * them again.
  */
 function liveWorkerSessionForCard(cardId: string): string | null {
-  const sessions = workerSessionsByCard.get(cardId);
-  if (!sessions) return null;
   const d = getDeps();
+  const rows = (d.stmts.getWorkerSessionIdsForCard?.all(cardId) ?? []) as Array<{ id: string }>;
+  if (rows.length === 0) return null;
   const active = d.getActiveProcesses();
-  for (const sid of sessions) {
-    if (startingWorkerSessions.has(sid)) return sid;
-    const session = d.stmts.getSession?.get(sid) as SessionRow | undefined;
-    if (!session || session.deleted_at) {
-      sessions.delete(sid);
-      continue;
-    }
-    const task = d.stmts.getActiveTask?.get(sid) as ActiveTaskRow | undefined;
-    if (isSessionChatBusy(sid, active, task)) return sid;
+  for (const { id } of rows) {
+    if (startingWorkerSessions.has(id)) return id;
+    const task = d.stmts.getActiveTask?.get(id) as ActiveTaskRow | undefined;
+    if (isSessionChatBusy(id, active, task)) return id;
   }
-  if (sessions.size === 0) workerSessionsByCard.delete(cardId);
   return null;
 }
 
@@ -1864,7 +1851,8 @@ function startWorkerForCard(
       card.id,
     );
     linkedSessionId = sessionId;
-    noteWorkerSession(card.id, sessionId);
+    d.stmts.setSessionWorkerCard?.run(card.id, sessionId);
+    startingWorkerSessions.add(sessionId);
   } catch (err: unknown) {
     rollbackCard(err);
     return refuse('ineligible', err instanceof Error ? err.message : String(err));

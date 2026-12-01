@@ -196,6 +196,8 @@ export interface SessionRow {
    * reassigned, so the session keeps refusing Finalize, push, and ship.
    */
   spike_card_id?: string | null;
+  /** Card an autonomous worker session was started for; unassigning the card keeps it. */
+  worker_card_id?: string | null;
   /**
    * Epic mode planning toggle. `1` scopes in this session, `0` means this
    * session is running the epic, `null` means the toggle does not apply.
@@ -2805,6 +2807,8 @@ export interface Stmts {
   setKanbanCardKind: Stmt;
   updateSessionLinkedSpecItem: Stmt;
   updateSessionSpikeCard: Stmt;
+  setSessionWorkerCard: Stmt;
+  getWorkerSessionIdsForCard: Stmt;
   getAutonomousPhases: Stmt;
   getEligibleAutonomousCardsByPhase: Stmt;
   getEligibleAutonomousSpikeCardsByPhase: Stmt;

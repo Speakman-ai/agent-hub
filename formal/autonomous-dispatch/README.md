@@ -105,11 +105,14 @@ cap 2, epic scope
   OneLiveWorkerPerCard: card 1 has two workers
 ```
 
-**Fixed**: `startWorkerForCard` records each worker session it starts per card, and
-`cardStartRefusal` refuses a card that still has one starting (its first turn has not reached
-the CLI) or busy (an active process or a running active-task row, as `isSessionChatBusy`
-reads them). The check runs inside the `BEGIN IMMEDIATE` claim and in the tick. The record is
-in memory, so it does not see workers that outlived a Hub restart (see below). The model's
+**Fixed**: `startWorkerForCard` stamps each worker session's `worker_card_id`, which the
+unassign route does not clear, and `cardStartRefusal` refuses a card that still has a worker
+session starting (its first turn has not reached the CLI) or busy (an active process or a
+running active-task row, as `isSessionChatBusy` reads them). The check runs inside the
+`BEGIN IMMEDIATE` claim and in the tick. Only the "starting" set is in memory; a restart kills
+a worker in that window for good, so it has nothing to resume. A worker that boot recovery
+resumes is found through its session row (`server/autonomous-live-worker-restart.test.ts`
+restarts the module over the same database to check this). The model's
 `LiveWorkerGuard` adds `Workers(c) > 0` to `Refused`, and `unassign-while-running` keeps the
 old claim as a mutation that must break `OneLiveWorkerPerCard`.
 
@@ -323,11 +326,13 @@ the model cannot.
 - **Hub restart and boot recovery** (`restoreAutonomousCrons`, `pauseManagerlessRunningEpics`,
   crash-resume of worker sessions), remote workers, and the Finalize, review, and reviewer
   flows. Finalize is reduced to "In Progress to Review" and "Review to Done".
-- **Workers the live-worker check cannot see.** The per-card record of worker sessions is in
-  memory. A worker that survived a Hub restart (crash-resume), or a session a person linked
-  to the card by hand and then unassigned, is invisible to it, so a person can still start a
-  second worker on such a card by unassigning it and dragging it to To Do. An idle worker
-  session that Finalize wakes again after a second worker started is not modeled either.
+- **Workers the live-worker check cannot see.** The check finds worker sessions by
+  `sessions.worker_card_id`, which only dispatch sets. A session a person linked to the card
+  by hand and then unassigned is invisible to it, so a person can still start a second worker
+  on such a card by unassigning it and dragging it to To Do. Boot recovery clears every
+  `active_tasks` row and resumes interrupted turns about 5 seconds later; a claim inside that
+  window does not see the resumed worker as busy. An idle worker session that Finalize wakes
+  again after a second worker started is not modeled either.
 - **Humans moving cards into In Progress or Review**, card creation and deletion, moving cards
   between phases or epics, editing blockers, reordering phases, and turning the epic's
   autonomy on or off. The board is fixed at the bounds above.
