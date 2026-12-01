@@ -3609,15 +3609,38 @@ export const api = {
   // (with optional audit reason). Approve/reject require Admin+.
   getSkillImprovements: (projectId: any, status = 'pending') =>
     fetchJSON(`/projects/${projectId}/skill-improvements?status=${encodeURIComponent(status)}`),
-  approveSkillImprovement: (projectId: any, skillId: any, improvementId: any) =>
+  // `mergeIntoLessonId`: an existing lesson the reviewer chose (from the
+  // record's `similarLessons`) to merge this suggestion into.
+  approveSkillImprovement: (
+    projectId: any,
+    skillId: any,
+    improvementId: any,
+    mergeIntoLessonId?: string,
+  ) =>
     fetchJSON(
       `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/improvements/${encodeURIComponent(improvementId)}/approve`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: JSON.stringify(mergeIntoLessonId ? { mergeIntoLessonId } : {}),
+      },
     ),
   rejectSkillImprovement: (projectId: any, skillId: any, improvementId: any, reason?: any) =>
     fetchJSON(
       `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/improvements/${encodeURIComponent(improvementId)}/reject`,
       { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
+    ),
+  // Stored learned lessons (active + retired) with counters. Retire/restore
+  // require Admin+; a retired lesson leaves SKILL.md but stays recoverable.
+  getSkillLessons: (projectId: any) => fetchJSON(`/projects/${projectId}/skill-lessons`),
+  retireSkillLesson: (projectId: any, skillId: any, lessonId: any) =>
+    fetchJSON(
+      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/lessons/${encodeURIComponent(lessonId)}/retire`,
+      { method: 'POST' },
+    ),
+  restoreSkillLesson: (projectId: any, skillId: any, lessonId: any) =>
+    fetchJSON(
+      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/lessons/${encodeURIComponent(lessonId)}/restore`,
+      { method: 'POST' },
     ),
 
   // Global (shared) skills — written to the data-dir global tier, visible to

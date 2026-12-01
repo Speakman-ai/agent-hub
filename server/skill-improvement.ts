@@ -16,9 +16,22 @@ import {
   extractJsonFromTagBody,
   stripFencedCodeBlockBodies,
 } from './action-block-parsing.js';
+import {
+  addSkillLesson,
+  bumpLessonCounterInStore,
+  previewSkillLessons,
+  readSkillLessonStore,
+  reconcileSkillLessons,
+  renderSkillLessons,
+  setSkillLessonStatus,
+  skillLessonsStorePath,
+  writeSkillLessonStore,
+  type SkillLessonCounter,
+  type SkillLessonEntry,
+  type SkillLessonStore,
+} from './skill-lessons.js';
 
 export const SKILL_IMPROVEMENT_TAG = 'agenthub:skill-improvement';
-export const SKILL_IMPROVEMENT_SECTION = 'Learned Lessons';
 export const SKILL_IMPROVEMENT_PENDING_DIR = '.agenthub';
 export const SKILL_IMPROVEMENT_PENDING_FILE = 'pending-skill-improvements.jsonl';
 const MAX_ENTRY_CHARS = 1200;
@@ -47,6 +60,10 @@ export interface SkillImprovementRecord {
   reviewedAt?: string | null;
   /** Optional reviewer-supplied reason, kept for audit (reject only). */
   rejectReason?: string | null;
+  /** Lesson entry the approval created or merged into. */
+  lessonId?: string | null;
+  /** Set when approval merged into an existing lesson (same text, or the reviewer's choice). */
+  mergedIntoLessonId?: string | null;
 }
 
 /** @deprecated Alias kept for callers written against the capture-only phase. */
@@ -221,6 +238,7 @@ export type ReviewSkillImprovementErrorCode =
   | 'default_readonly'
   | 'improvement_not_found'
   | 'already_reviewed'
+  | 'merge_target_invalid'
   | 'io';
 
 export type ReviewSkillImprovementResult =
@@ -235,40 +253,104 @@ export interface ReviewSkillImprovementArgs {
   reason?: string;
   paths: SkillInvokePaths;
   now?: Date;
+  /**
+   * Lesson the reviewer chose to merge this suggestion into (from the
+   * similar-lesson suggestions). Without it the lesson is appended unless an
+   * active lesson has the same text.
+   */
+  mergeIntoLessonId?: string | null;
 }
 
-/**
- * Promote (approve) or discard (reject) one pending improvement.
- *
- * Approve appends the dated bullet to the skill's `## Learned Lessons`
- * section via {@link appendSkillLearning} and marks the JSONL record
- * `approved`; reject only marks the record. Both run inside the store's
- * file lock so concurrent reviews / capture appends serialize. The SKILL.md
- * body is re-read from disk here — `loadSkillBody` caps its copy at 32KB and
- * promoting through that copy would silently truncate a large skill.
- */
-export function reviewSkillImprovement(
-  args: ReviewSkillImprovementArgs,
-): ReviewSkillImprovementResult {
-  const loaded = loadSkillBody(args.skillId, args.paths);
+interface WritableSkill {
+  skillMdPath: string;
+  pendingStorePath: string;
+  lessonsStorePath: string;
+  source: 'project' | 'global';
+}
+
+type ResolveWritableSkillResult =
+  | { ok: true; skill: WritableSkill }
+  | { ok: false; code: 'skill_not_found' | 'default_readonly'; error: string };
+
+function resolveWritableSkill(
+  skillId: string,
+  paths: SkillInvokePaths,
+): ResolveWritableSkillResult {
+  const loaded = loadSkillBody(skillId, paths);
   if (!loaded) {
     return {
       ok: false,
       code: 'skill_not_found',
-      error: `Skill "${args.skillId}" was not found in project/global skill directories.`,
+      error: `Skill "${skillId}" was not found in project/global skill directories.`,
     };
   }
   if (loaded.source === 'default') {
     return {
       ok: false,
       code: 'default_readonly',
-      error: `Skill "${args.skillId}" is a bundled default skill; its improvements are read-only.`,
+      error: `Skill "${skillId}" is a bundled default skill; its lessons are read-only.`,
     };
   }
-
   const isFlat = Boolean(loaded.skillTitle);
-  const skillMdPath = isFlat ? loaded.skillDir : path.join(loaded.skillDir, 'SKILL.md');
-  const pendingStorePath = pendingSkillImprovementStorePath(loaded.skillDir, isFlat);
+  return {
+    ok: true,
+    skill: {
+      skillMdPath: isFlat ? loaded.skillDir : path.join(loaded.skillDir, 'SKILL.md'),
+      pendingStorePath: pendingSkillImprovementStorePath(loaded.skillDir, isFlat),
+      lessonsStorePath: skillLessonsStorePath(loaded.skillDir, isFlat),
+      source: loaded.source,
+    },
+  };
+}
+
+/**
+ * Read-modify-write of a skill's lesson store and its SKILL.md lessons
+ * section under the store's file lock. SKILL.md is read from disk (never the
+ * 32KB-capped loadSkillBody copy), reconciled into the store so hand edits
+ * survive, mutated by `fn`, then re-rendered. SKILL.md is written before the
+ * store: if the store write is lost, the next reconcile re-imports the
+ * rendered bullet by id instead of retiring an entry the file never showed.
+ */
+function mutateSkillLessons<T>(
+  skill: WritableSkill,
+  skillId: string,
+  now: Date | undefined,
+  fn: (store: SkillLessonStore) => T,
+  /** False when `fn` refused the operation; nothing is written then. */
+  shouldCommit: (result: T) => boolean,
+): T {
+  mkdirSync(path.dirname(skill.lessonsStorePath), { recursive: true });
+  return withSkillFileLock(skill.lessonsStorePath, () => {
+    const rawSkillMd = readFileSync(skill.skillMdPath, 'utf-8');
+    const before = readSkillLessonStore(skill.lessonsStorePath, skillId);
+    const { store } = reconcileSkillLessons(rawSkillMd, before, { now });
+    const result = fn(store);
+    if (!shouldCommit(result)) return result;
+    const rendered = renderSkillLessons(rawSkillMd, store);
+    if (rendered !== rawSkillMd) writeFileSync(skill.skillMdPath, rendered);
+    if (JSON.stringify(store) !== JSON.stringify(before)) {
+      writeSkillLessonStore(skill.lessonsStorePath, store);
+    }
+    return result;
+  });
+}
+
+/**
+ * Promote (approve) or discard (reject) one pending improvement.
+ *
+ * Approve adds the lesson as a stored entry (merging only into a lesson with
+ * the same text or the one the reviewer chose), re-renders the skill's `## Learned
+ * Lessons` section, and marks the JSONL record `approved` with the lesson id.
+ * Reject only marks the record. Both run inside the pending store's file lock
+ * so concurrent reviews and capture appends serialize.
+ */
+export function reviewSkillImprovement(
+  args: ReviewSkillImprovementArgs,
+): ReviewSkillImprovementResult {
+  const resolved = resolveWritableSkill(args.skillId, args.paths);
+  if (!resolved.ok) return resolved;
+  const skill = resolved.skill;
+  const pendingStorePath = skill.pendingStorePath;
 
   try {
     return withSkillFileLock(pendingStorePath, (): ReviewSkillImprovementResult => {
@@ -290,22 +372,44 @@ export function reviewSkillImprovement(
         };
       }
 
+      let lessonFields: Pick<SkillImprovementRecord, 'lessonId' | 'mergedIntoLessonId'> = {};
       if (args.action === 'approve') {
-        const rawSkillMd = readFileSync(skillMdPath, 'utf-8');
-        // Idempotence guard: SKILL.md is appended before the JSONL record is
-        // rewritten, so a crash between the two writes leaves the record
-        // `pending` with the bullet already on disk. A re-approve must then
-        // only repair the record, not append a duplicate bullet.
-        if (!skillMdContainsLearning(rawSkillMd, record.entry)) {
-          writeFileSync(
-            skillMdPath,
-            appendSkillLearning(rawSkillMd, record.entry, { now: args.now }),
-          );
+        // Idempotent across a torn approve (SKILL.md/store written, record
+        // still pending): addSkillLesson finds the entry by improvement id or
+        // by identical imported text rather than adding a second bullet.
+        const outcome = mutateSkillLessons(
+          skill,
+          args.skillId,
+          args.now,
+          (store) =>
+            addSkillLesson(
+              store,
+              {
+                text: record.entry,
+                improvementId: record.id,
+                sessionId: record.sessionId ?? null,
+                agentId: record.agentId ?? null,
+              },
+              { now: args.now, mergeIntoLessonId: args.mergeIntoLessonId ?? null },
+            ),
+          (outcome) => outcome.kind !== 'merge_target_invalid',
+        );
+        if (outcome.kind === 'merge_target_invalid') {
+          return {
+            ok: false,
+            code: 'merge_target_invalid',
+            error: `Lesson "${outcome.lessonId}" is not an active lesson of skill "${args.skillId}".`,
+          };
         }
+        lessonFields = {
+          lessonId: outcome.entry.id,
+          mergedIntoLessonId: outcome.kind === 'merged' ? outcome.entry.id : null,
+        };
       }
 
       const reviewed: SkillImprovementRecord = {
         ...record,
+        ...lessonFields,
         status: args.action === 'approve' ? 'approved' : 'rejected',
         reviewedAt: (args.now ?? new Date()).toISOString(),
         ...(args.action === 'reject' && args.reason?.trim()
@@ -314,11 +418,100 @@ export function reviewSkillImprovement(
       };
       records[idx] = reviewed;
       writeFileSync(pendingStorePath, records.map((r) => `${JSON.stringify(r)}\n`).join(''));
-      return { ok: true, record: reviewed, skillMdPath };
+      return { ok: true, record: reviewed, skillMdPath: skill.skillMdPath };
     });
   } catch (err) {
     return { ok: false, code: 'io', error: (err as Error).message };
   }
+}
+
+export type SkillLessonErrorCode =
+  | 'skill_not_found'
+  | 'default_readonly'
+  | 'lesson_not_found'
+  | 'io';
+
+export type SkillLessonResult =
+  | { ok: true; lesson: SkillLessonEntry }
+  | { ok: false; code: SkillLessonErrorCode; error: string };
+
+/**
+ * Lessons of one skill as they stand after reconciling with SKILL.md, without
+ * writing anything. Ids of not-yet-migrated bullets are derived from their
+ * text, so they match what the next write assigns.
+ */
+export function listSkillLessons(
+  skillDirOrMdPath: string,
+  isFlatMarkdownSkill: boolean,
+  skillId: string,
+): SkillLessonEntry[] {
+  const skillMdPath = isFlatMarkdownSkill
+    ? skillDirOrMdPath
+    : path.join(skillDirOrMdPath, 'SKILL.md');
+  if (!existsSync(skillMdPath)) return [];
+  const store = readSkillLessonStore(
+    skillLessonsStorePath(skillDirOrMdPath, isFlatMarkdownSkill),
+    skillId,
+  );
+  return previewSkillLessons(readFileSync(skillMdPath, 'utf-8'), store);
+}
+
+function updateSkillLesson(
+  skillId: string,
+  lessonId: string,
+  paths: SkillInvokePaths,
+  now: Date | undefined,
+  fn: (store: SkillLessonStore) => SkillLessonEntry | null,
+): SkillLessonResult {
+  const resolved = resolveWritableSkill(skillId, paths);
+  if (!resolved.ok) return resolved;
+  try {
+    const lesson = mutateSkillLessons(resolved.skill, skillId, now, fn, (l) => l !== null);
+    if (!lesson) {
+      return {
+        ok: false,
+        code: 'lesson_not_found',
+        error: `Lesson "${lessonId}" was not found for skill "${skillId}".`,
+      };
+    }
+    return { ok: true, lesson };
+  } catch (err) {
+    return { ok: false, code: 'io', error: (err as Error).message };
+  }
+}
+
+/**
+ * Retire (hide from SKILL.md, keep in the store) or restore a lesson. A human
+ * action from the Skills page; nothing retires lessons automatically.
+ */
+export function setSkillLessonStatusForSkill(args: {
+  skillId: string;
+  lessonId: string;
+  status: 'active' | 'retired';
+  paths: SkillInvokePaths;
+  actor?: string | null;
+  now?: Date;
+}): SkillLessonResult {
+  return updateSkillLesson(args.skillId, args.lessonId, args.paths, args.now, (store) =>
+    setSkillLessonStatus(store, args.lessonId, args.status, { now: args.now, actor: args.actor }),
+  );
+}
+
+/**
+ * Increment a lesson's helpful or harmful counter. The ids are the
+ * `[lesson-xxxxxxxx]` markers rendered into SKILL.md, so a caller that saw
+ * the skill at prompt time can credit the lessons it carried.
+ */
+export function bumpSkillLessonCounter(args: {
+  skillId: string;
+  lessonId: string;
+  counter: SkillLessonCounter;
+  by?: number;
+  paths: SkillInvokePaths;
+}): SkillLessonResult {
+  return updateSkillLesson(args.skillId, args.lessonId, args.paths, undefined, (store) =>
+    bumpLessonCounterInStore(store, args.lessonId, args.counter, args.by ?? 1),
+  );
 }
 
 export function parseSkillImprovementBlock(
@@ -367,48 +560,6 @@ export function parseSkillImprovementBlock(
   }
 
   return { name, entry };
-}
-
-/**
- * True when `rawSkillMd` already carries `entry` as a dated Learned-Lessons
- * bullet (`- YYYY-MM-DD: <entry>`), regardless of the date. Makes approval
- * idempotent: if a previous approve appended the bullet but crashed before
- * marking the JSONL record reviewed, the retry must not append a duplicate.
- */
-export function skillMdContainsLearning(rawSkillMd: string, entry: string): boolean {
-  const normalized = normalizeEntry(entry);
-  return rawSkillMd.split('\n').some((line) => {
-    const m = line.match(/^- \d{4}-\d{2}-\d{2}: (.*)$/);
-    return m !== null && m[1] === normalized;
-  });
-}
-
-export function appendSkillLearning(
-  rawSkillMd: string,
-  entry: string,
-  opts: { now?: Date } = {},
-): string {
-  const normalizedEntry = normalizeEntry(entry);
-  const date = (opts.now ?? new Date()).toISOString().slice(0, 10);
-  const bullet = `- ${date}: ${normalizedEntry}`;
-  const trimmedEnd = rawSkillMd.replace(/\s+$/, '');
-  const sectionRe = new RegExp(`(^|\\n)## ${SKILL_IMPROVEMENT_SECTION}\\s*\\n`, 'm');
-  const sectionMatch = sectionRe.exec(rawSkillMd);
-  if (!sectionMatch) {
-    return `${trimmedEnd}\n\n## ${SKILL_IMPROVEMENT_SECTION}\n${bullet}\n`;
-  }
-
-  const sectionBodyStart = sectionMatch.index + sectionMatch[0].length;
-  const afterSectionHeading = rawSkillMd.slice(sectionBodyStart);
-  const nextH2Match = /\n##\s+/.exec(afterSectionHeading);
-  if (!nextH2Match) {
-    return `${trimmedEnd}\n${bullet}\n`;
-  }
-
-  const insertAt = sectionBodyStart + nextH2Match.index;
-  const before = rawSkillMd.slice(0, insertAt).replace(/\s+$/, '');
-  const after = rawSkillMd.slice(insertAt);
-  return `${before}\n${bullet}\n${after}`;
 }
 
 export function handleSkillImprovement(

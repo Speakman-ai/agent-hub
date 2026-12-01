@@ -77,6 +77,7 @@ function makeConfig(): AppConfig {
     artifactsBucketRegion: null,
     replayRetentionDays: 0,
     replayMaskAllEnforced: true,
+    skillLessonDedupThreshold: 0.8,
     previewSubdomainBase: null,
     dbInstrumentation: { enabled: false, slowThresholdMs: 10, logSlow: true },
     dbReaderPool: { size: 2, queryTimeoutMs: 30_000, maxQueueDepth: 1_000, busyTimeoutMs: 5_000 },

@@ -193,4 +193,111 @@ describe('skill improvement review routes', () => {
     expect(missing.status).toBe(404);
     expect(missing.body.code).toBe('improvement_not_found');
   });
+
+  const lessonsUrl = `/api/projects/${PROJECT_ID}/skill-lessons`;
+  const lessonUrl = (lessonId: string, action: 'retire' | 'restore') =>
+    `/api/projects/${PROJECT_ID}/skills/${SKILL_ID}/lessons/${lessonId}/${action}`;
+
+  it('lists lessons (migrated bullets included), retires and restores them', async () => {
+    const mdPath = seedSkill('# Skill\n\n## Learned Lessons\n- 2026-05-01: Old dated lesson.\n');
+    const record = seedImprovement('Brand new lesson about pollers.');
+    const { app, broadcast } = buildApp();
+    const approved = await supertest(app).post(reviewUrl(record.id, 'approve'));
+    expect(approved.status).toBe(200);
+    const lessonId = approved.body.improvement.lessonId as string;
+    expect(lessonId).toMatch(/^lesson-[0-9a-f]{8}$/);
+
+    const list = await supertest(app).get(lessonsUrl);
+    expect(list.status).toBe(200);
+    expect(list.body.errors).toEqual([]);
+    expect(
+      list.body.lessons.map((l: { text: string; origin: string; skillId: string }) => [
+        l.text,
+        l.origin,
+        l.skillId,
+      ]),
+    ).toEqual([
+      ['Old dated lesson.', 'migrated', SKILL_ID],
+      ['Brand new lesson about pollers.', 'approved', SKILL_ID],
+    ]);
+
+    const retired = await supertest(app).post(lessonUrl(lessonId, 'retire'));
+    expect(retired.status).toBe(200);
+    expect(retired.body.lesson.status).toBe('retired');
+    expect(readFileSync(mdPath, 'utf-8')).not.toContain('Brand new lesson about pollers.');
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'skill_improvement_update', action: 'lesson_retired' }),
+    );
+
+    const restored = await supertest(app).post(lessonUrl(lessonId, 'restore'));
+    expect(restored.status).toBe(200);
+    expect(readFileSync(mdPath, 'utf-8')).toContain(`[${lessonId}]`);
+  });
+
+  it('gates retire behind Admin and validates the lesson id', async () => {
+    const mdPath = seedSkill('# Skill\n\n## Learned Lessons\n- 2026-05-01: Keep me.\n');
+    const before = readFileSync(mdPath, 'utf-8');
+    const { app } = buildApp();
+    const [lesson] = (await supertest(app).get(lessonsUrl)).body.lessons;
+
+    const { app: userApp } = buildApp('User');
+    expect((await supertest(userApp).post(lessonUrl(lesson.id, 'retire'))).status).toBe(403);
+    expect(readFileSync(mdPath, 'utf-8')).toBe(before);
+
+    expect((await supertest(app).post(lessonUrl('bogus', 'retire'))).status).toBe(400);
+    const missing = await supertest(app).post(lessonUrl('lesson-00000000', 'retire'));
+    expect(missing.status).toBe(404);
+    expect(missing.body.code).toBe('lesson_not_found');
+  });
+
+  it('suggests similar lessons on pending records and merges only into the one the reviewer picks', async () => {
+    const mdPath = seedSkill(
+      '# Skill\n\n## Learned Lessons\n- 2026-05-01: Run git add a b before committing.\n',
+    );
+    const record = seedImprovement('Run git add b before committing.');
+    const { app } = buildApp();
+
+    const list = await supertest(app).get(listUrl);
+    const [pending] = list.body.improvements;
+    expect(pending.similarLessons).toHaveLength(1);
+    const target = pending.similarLessons[0];
+    expect(target).toMatchObject({ text: 'Run git add a b before committing.' });
+    expect(target.similarity).toBeGreaterThan(0.8);
+
+    // Bad id shape is a 400; an unknown lesson is a 409 and nothing changes.
+    expect(
+      (await supertest(app).post(reviewUrl(record.id, 'approve')).send({ mergeIntoLessonId: 'x' }))
+        .status,
+    ).toBe(400);
+    const before = readFileSync(mdPath, 'utf-8');
+    const missing = await supertest(app)
+      .post(reviewUrl(record.id, 'approve'))
+      .send({ mergeIntoLessonId: 'lesson-00000000' });
+    expect(missing.status).toBe(409);
+    expect(missing.body.code).toBe('merge_target_invalid');
+    expect(readFileSync(mdPath, 'utf-8')).toBe(before);
+
+    const merged = await supertest(app)
+      .post(reviewUrl(record.id, 'approve'))
+      .send({ mergeIntoLessonId: target.lessonId });
+    expect(merged.status).toBe(200);
+    expect(merged.body.improvement.mergedIntoLessonId).toBe(target.lessonId);
+    const md = readFileSync(mdPath, 'utf-8');
+    expect(md).toContain(`[${target.lessonId}] 2026-05-01: Run git add b before committing.`);
+    expect(md).not.toContain('git add a b');
+  });
+
+  it('appends a similar suggestion approved without a merge target', async () => {
+    const mdPath = seedSkill(
+      '# Skill\n\n## Learned Lessons\n- 2026-05-01: Run git add a b before committing.\n',
+    );
+    const record = seedImprovement('Run git add b before committing.');
+    const { app } = buildApp();
+    const res = await supertest(app).post(reviewUrl(record.id, 'approve'));
+    expect(res.status).toBe(200);
+    expect(res.body.improvement.mergedIntoLessonId).toBeNull();
+    const md = readFileSync(mdPath, 'utf-8');
+    expect(md).toContain('Run git add a b before committing.');
+    expect(md).toContain('Run git add b before committing.');
+  });
 });

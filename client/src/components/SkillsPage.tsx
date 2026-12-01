@@ -6,6 +6,7 @@ import { api } from '../utils/api';
 import { safeHttpHref } from '../utils/safeHttpUrl';
 import { formatDateTime } from '../utils/time';
 import { hasRole, isLocalBundledDeployment } from '../utils/auth';
+import { LearnedLessonsSection } from './LearnedLessonsSection';
 import {
   buildSkillAuthenticationPreset,
   type SkillAuthenticationPreset,
@@ -52,6 +53,7 @@ function useLiveRef<T>(value: T) {
 // Stable empty array so identity-mismatched reads return a referentially
 // constant value (avoids needless re-renders / effect churn downstream).
 const EMPTY_STRING_ARRAY: string[] = [];
+const EMPTY_LESSONS: any[] = [];
 
 function SkillsLoadError({ section, message, onRetry }: any) {
   return (
@@ -335,14 +337,27 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
   const [error, setError] = useState<any>(null);
   const [rejectingId, setRejectingId] = useState<any>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
 
   const review = useCallback(
-    async (imp: any, action: any) => {
+    async (imp: any, action: any, mergeIntoLessonId?: string) => {
       setBusyId(imp.id);
       setError(null);
+      setNotice(null);
       try {
         if (action === 'approve') {
-          await api.approveSkillImprovement(projectId, imp.skillId, imp.id);
+          const res: any = await api.approveSkillImprovement(
+            projectId,
+            imp.skillId,
+            imp.id,
+            mergeIntoLessonId,
+          );
+          const mergedInto = res?.improvement?.mergedIntoLessonId;
+          if (mergedInto) {
+            setNotice(
+              `Merged into existing lesson ${mergedInto} in ${imp.skillName || imp.skillId}: it now reads as approved, and its previous wording is kept in history.`,
+            );
+          }
         } else {
           await api.rejectSkillImprovement(
             projectId,
@@ -363,7 +378,17 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
     [projectId, rejectReason, onReviewed],
   );
 
-  if (!improvements?.length) return null;
+  if (!improvements?.length) {
+    return notice ? (
+      <p
+        role="status"
+        className="mb-4 rounded-md border border-emerald-900/50 bg-emerald-950/20 px-3 py-2 text-xs text-emerald-300"
+        data-testid="lesson-merge-notice"
+      >
+        {notice}
+      </p>
+    ) : null;
+  }
   const today = new Date().toISOString().slice(0, 10);
 
   return (
@@ -379,14 +404,24 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
         </h4>
       </div>
       <p className="px-4 pb-2 text-[11px] text-gray-500 leading-relaxed">
-        Agents suggested these skill lessons. Approving appends the dated bullet below to the
-        skill&apos;s <code className="bg-gray-900 px-1 rounded">## Learned Lessons</code> — it
+        Agents suggested these skill lessons. Approving adds the lesson to the skill&apos;s{' '}
+        <code className="bg-gray-900 px-1 rounded">## Learned Lessons</code>. When an existing
+        lesson looks similar, you can merge into it instead; the approved wording replaces it. It
         becomes standing instructions for every future session, so check the source session before
         promoting.
       </p>
       {error && (
         <p role="alert" className="px-4 pb-2 text-xs text-red-400 break-words">
           {error}
+        </p>
+      )}
+      {notice && (
+        <p
+          role="status"
+          className="px-4 pb-2 text-xs text-emerald-300"
+          data-testid="lesson-merge-notice"
+        >
+          {notice}
         </p>
       )}
       <div className="divide-y divide-amber-900/30">
@@ -422,12 +457,45 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
             </div>
             <div className="mt-2 rounded-md bg-gray-900/70 border border-gray-800 px-2 py-1.5">
               <p className="text-[10px] text-gray-500 mb-0.5">
-                Will append as (date stamped at approval):
+                Will add as (id and date assigned at approval, unless merged):
               </p>
               <code className="text-[11px] text-emerald-300/90 break-words">
-                - {today}: {imp.entry}
+                - [lesson-…] {today}: {imp.entry}
               </code>
             </div>
+            {imp.similarLessons?.length ? (
+              <div className="mt-2 rounded-md border border-sky-900/50 bg-sky-950/20 px-2 py-1.5">
+                <p className="text-[10px] text-sky-300/80 mb-1">
+                  Similar existing lessons. Merge only if this says the same thing; merging replaces
+                  that lesson&apos;s wording with this one.
+                </p>
+                {imp.similarLessons.map((sim: any) => (
+                  <div
+                    key={sim.lessonId}
+                    className="flex flex-wrap items-center gap-2 py-0.5"
+                    data-testid={`similar-lesson-${imp.id}-${sim.lessonId}`}
+                  >
+                    <span className="text-[11px] text-gray-300 break-words flex-1 min-w-[160px]">
+                      {sim.text}
+                    </span>
+                    <span className="text-[10px] text-gray-500 font-mono">
+                      {sim.lessonId} · {Math.round(sim.similarity * 100)}%
+                    </span>
+                    {canReview && (
+                      <button
+                        type="button"
+                        disabled={busyId === imp.id}
+                        onClick={() => review(imp, 'approve', sim.lessonId)}
+                        className="rounded border border-sky-800 px-2 py-0.5 text-[10px] text-sky-200 hover:bg-sky-900/40 disabled:opacity-40"
+                        data-testid={`merge-lesson-${imp.id}-${sim.lessonId}`}
+                      >
+                        Merge into this lesson
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {canReview ? (
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <button
@@ -1158,6 +1226,13 @@ export default function SkillsPage({
   const activeProjectIdRef = useLiveRef(activeProjectId);
   const [skills, setSkills] = useState<any[]>([]);
   const [improvements, setImprovements] = useState<any[]>([]);
+  // Tagged with the project the rows were loaded for: rows from a previous
+  // project never render (or drive retire/restore) after a project switch.
+  const [lessonsState, setLessonsState] = useState<{ projectId: any; lessons: any[] }>({
+    projectId: null,
+    lessons: [],
+  });
+  const lessons = lessonsState.projectId === activeProjectId ? lessonsState.lessons : EMPTY_LESSONS;
   const [overrides, setOverrides] = useState<any[]>([]);
   const [loadingSkills, setLoadingSkills] = useState(false);
   const [skillsError, setSkillsError] = useState<any>(null);
@@ -1347,20 +1422,41 @@ export default function SkillsPage({
       });
   }, [activeProjectId]);
 
+  const loadLessons = useCallback(() => {
+    const projectId = activeProjectId;
+    if (!projectId) return;
+    const apply = (rows: any[]) => {
+      // Drop responses for a project the user already switched away from.
+      if (activeProjectIdRef.current !== projectId) return;
+      setLessonsState({ projectId, lessons: rows });
+    };
+    Promise.resolve()
+      .then(() => api.getSkillLessons(projectId))
+      .then((data: any) => apply(data?.lessons || []))
+      .catch((err: any) => {
+        apply([]);
+        console.error('Failed to load skill lessons:', err);
+      });
+  }, [activeProjectId, activeProjectIdRef]);
+
   useEffect(() => {
     loadImprovements();
-  }, [loadImprovements, reloadKey]);
+    loadLessons();
+  }, [loadImprovements, loadLessons, reloadKey]);
 
   // Live badge/queue refresh — App re-dispatches the `skill_improvement_update`
   // WebSocket event as a window event (same pattern as wiki_update).
   useEffect(() => {
     const handler = (e: any) => {
       const projectId = e?.detail?.projectId;
-      if (!projectId || projectId === activeProjectId) loadImprovements();
+      if (!projectId || projectId === activeProjectId) {
+        loadImprovements();
+        loadLessons();
+      }
     };
     window.addEventListener('skill_improvement_update', handler);
     return () => window.removeEventListener('skill_improvement_update', handler);
-  }, [activeProjectId, loadImprovements]);
+  }, [activeProjectId, loadImprovements, loadLessons]);
 
   const pendingCountBySkill = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -1523,7 +1619,16 @@ export default function SkillsPage({
               <PendingLessonsSection
                 projectId={activeProjectId}
                 improvements={improvements}
-                onReviewed={loadImprovements}
+                onReviewed={() => {
+                  loadImprovements();
+                  loadLessons();
+                }}
+                onOpenSession={onOpenSession}
+              />
+              <LearnedLessonsSection
+                projectId={activeProjectId}
+                lessons={lessons}
+                onChanged={loadLessons}
                 onOpenSession={onOpenSession}
               />
               {loadingSkills ? (

@@ -47,6 +47,7 @@ function useLiveRef<T>(value: T) {
 
 // Stable empty array so identity-mismatched reads stay referentially constant.
 const EMPTY_STRING_ARRAY: string[] = [];
+const EMPTY_LESSONS: any[] = [];
 
 const CATEGORY_STYLES: Record<string, any> = {
   platform: { bg: colors.indigo900_40, fg: colors.indigo400 },
@@ -112,13 +113,26 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
   const [error, setError] = useState<any>(null);
   const [rejectingId, setRejectingId] = useState<any>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
   const review = useCallback(
-    async (imp: any, action: any) => {
+    async (imp: any, action: any, mergeIntoLessonId?: string) => {
       setBusyId(imp.id);
       setError(null);
+      setNotice(null);
       try {
         if (action === 'approve') {
-          await api.approveSkillImprovement(projectId, imp.skillId, imp.id);
+          const res: any = await api.approveSkillImprovement(
+            projectId,
+            imp.skillId,
+            imp.id,
+            mergeIntoLessonId,
+          );
+          const mergedInto = res?.improvement?.mergedIntoLessonId;
+          if (mergedInto) {
+            setNotice(
+              `Merged into existing lesson ${mergedInto} in ${imp.skillName || imp.skillId}: it now reads as approved, and its previous wording is kept in history.`,
+            );
+          }
         } else {
           await api.rejectSkillImprovement(
             projectId,
@@ -138,17 +152,29 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
     },
     [projectId, rejectReason, onReviewed],
   );
-  if (!improvements?.length) return null;
+  if (!improvements?.length) {
+    return notice ? (
+      <Text style={styles.lessonNotice} testID="lesson-merge-notice">
+        {notice}
+      </Text>
+    ) : null;
+  }
   const today = new Date().toISOString().slice(0, 10);
   return (
     <View style={styles.lessonsSection} testID="pending-lessons-section">
       <Text style={styles.lessonsTitle}>⚡ Pending lessons ({improvements.length})</Text>
       <Text style={styles.lessonsHint}>
-        Agents suggested these skill lessons. Approving appends the dated bullet to the skill&apos;s
-        Learned Lessons — standing instructions for every future session, so check the source
-        session before promoting.
+        Agents suggested these skill lessons. Approving adds the lesson to the skill&apos;s Learned
+        Lessons. When an existing lesson looks similar, you can merge into it instead; the approved
+        wording replaces it. It becomes standing instructions for every future session, so check the
+        source session before promoting.
       </Text>
       {error ? <Text style={styles.lessonsError}>{error}</Text> : null}
+      {notice ? (
+        <Text style={styles.lessonNotice} testID="lesson-merge-notice">
+          {notice}
+        </Text>
+      ) : null}
       {improvements.map((imp: any) => (
         <View key={imp.id} style={styles.lessonRow}>
           <View style={styles.lessonBadgeRow}>
@@ -179,12 +205,42 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
           </View>
           <View style={styles.lessonPreview}>
             <Text style={styles.lessonPreviewLabel}>
-              Will append as (date stamped at approval):
+              Will add as (id and date assigned at approval, unless merged):
             </Text>
             <Text style={styles.lessonPreviewText}>
-              - {today}: {imp.entry}
+              - [lesson-…] {today}: {imp.entry}
             </Text>
           </View>
+          {imp.similarLessons?.length ? (
+            <View style={styles.lessonPreview}>
+              <Text style={styles.lessonPreviewLabel}>
+                Similar existing lessons. Merge only if this says the same thing; merging replaces
+                that lesson&apos;s wording with this one.
+              </Text>
+              {imp.similarLessons.map((sim: any) => (
+                <View
+                  key={sim.lessonId}
+                  style={styles.lessonMetaRow}
+                  testID={`similar-lesson-${imp.id}-${sim.lessonId}`}
+                >
+                  <Text style={styles.lessonEntry}>{sim.text}</Text>
+                  <Text style={styles.lessonMeta}>
+                    {sim.lessonId} · {Math.round(sim.similarity * 100)}%
+                  </Text>
+                  {canReview ? (
+                    <TouchableOpacity
+                      style={styles.lessonRejectOutlineButton}
+                      disabled={busyId === imp.id}
+                      onPress={() => review(imp, 'approve', sim.lessonId)}
+                      testID={`merge-lesson-${imp.id}-${sim.lessonId}`}
+                    >
+                      <Text style={styles.lessonRejectOutlineText}>Merge into this lesson</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          ) : null}
           {canReview ? (
             <View style={styles.lessonActions}>
               <TouchableOpacity
@@ -229,6 +285,106 @@ export function PendingLessonsSection({ projectId, improvements, onReviewed, onO
           )}
         </View>
       ))}
+    </View>
+  );
+}
+/**
+ * Stored skill lessons with helpful/harmful counters (mobile parity with the
+ * web LearnedLessonsSection). Retire removes a lesson from SKILL.md but keeps
+ * it so it can be restored; both are Admin+ (server-enforced).
+ */
+export function LearnedLessonsSection({ projectId, lessons, onChanged, onOpenSession }: any) {
+  const canManage = hasRole('Admin') || !getUserRole();
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [showRetired, setShowRetired] = useState(false);
+  const setStatus = useCallback(
+    async (lesson: any, action: 'retire' | 'restore') => {
+      setBusyId(lesson.id);
+      setError(null);
+      try {
+        if (action === 'retire') {
+          await api.retireSkillLesson(projectId, lesson.skillId, lesson.id);
+        } else {
+          await api.restoreSkillLesson(projectId, lesson.skillId, lesson.id);
+        }
+        if (onChanged) onChanged();
+      } catch (err: any) {
+        setError(err?.message || String(err));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [projectId, onChanged],
+  );
+  if (!lessons?.length) return null;
+  const retiredCount = lessons.filter((l: any) => l.status === 'retired').length;
+  const visible = lessons.filter((l: any) => showRetired || l.status === 'active');
+  return (
+    <View style={styles.learnedSection} testID="learned-lessons-section">
+      <View style={styles.lessonMetaRow}>
+        <Text style={styles.learnedTitle}>
+          Learned lessons ({lessons.length - retiredCount} active)
+        </Text>
+        {retiredCount > 0 ? (
+          <TouchableOpacity
+            onPress={() => setShowRetired((v) => !v)}
+            hitSlop={8}
+            testID="toggle-retired-lessons"
+          >
+            <Text style={styles.lessonSessionLink}>
+              {showRetired ? 'Hide retired' : `Show retired (${retiredCount})`}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+      {error ? <Text style={styles.lessonsError}>{error}</Text> : null}
+      {visible.map((lesson: any) => {
+        const retired = lesson.status === 'retired';
+        const merges = (lesson.history || []).filter((h: any) => h.action === 'merged').length;
+        return (
+          <View
+            key={`${lesson.skillId}:${lesson.id}`}
+            style={[styles.learnedRow, retired ? { opacity: 0.6 } : null]}
+            testID={`lesson-${lesson.id}`}
+          >
+            <Text style={styles.lessonMeta}>{lesson.skillName || lesson.skillId}</Text>
+            {/* Lesson text started as agent output: plain text on purpose. */}
+            <Text style={styles.lessonEntry}>{lesson.text}</Text>
+            <View style={styles.lessonMetaRow}>
+              <Text style={styles.lessonMeta}>{lesson.id}</Text>
+              <Text style={styles.lessonMeta}>
+                👍 {lesson.helpful} 👎 {lesson.harmful}
+              </Text>
+              <Text style={styles.lessonMeta}>{formatDateTime(lesson.createdAt)}</Text>
+              {merges > 0 ? <Text style={styles.lessonMeta}>merged {merges}x</Text> : null}
+              {retired ? <Text style={styles.lessonMeta}>retired</Text> : null}
+              {lesson.sessionId && onOpenSession ? (
+                <TouchableOpacity
+                  onPress={() =>
+                    onOpenSession({ sessionId: lesson.sessionId, agentId: lesson.agentId })
+                  }
+                  hitSlop={8}
+                >
+                  <Text style={styles.lessonSessionLink}>source session</Text>
+                </TouchableOpacity>
+              ) : null}
+              {canManage ? (
+                <TouchableOpacity
+                  style={styles.lessonRejectOutlineButton}
+                  disabled={busyId === lesson.id}
+                  onPress={() => setStatus(lesson, retired ? 'restore' : 'retire')}
+                  testID={`${retired ? 'restore' : 'retire'}-lesson-${lesson.id}`}
+                >
+                  <Text style={styles.lessonRejectOutlineText}>
+                    {busyId === lesson.id ? 'Working…' : retired ? 'Restore' : 'Retire'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -841,6 +997,13 @@ export default function SkillsScreen() {
   const [overrides, setOverrides] = useState<any[]>([]);
   // Agent-suggested lessons awaiting review (project + global tiers).
   const [improvements, setImprovements] = useState<any[]>([]);
+  // Tagged with the project the rows were loaded for: rows from a previous
+  // project never render (or drive retire/restore) after a project switch.
+  const [lessonsState, setLessonsState] = useState<{ projectId: any; lessons: any[] }>({
+    projectId: null,
+    lessons: [],
+  });
+  const lessons = lessonsState.projectId === activeProjectId ? lessonsState.lessons : EMPTY_LESSONS;
   const [loadingSkills, setLoadingSkills] = useState(false);
   // Per-project default-on skills (auto-loaded into every session). Admin-only
   // writes; when the role is unknown we still render the toggle and let the
@@ -1043,9 +1206,26 @@ export default function SkillsScreen() {
       .then((data: any) => setImprovements(data?.improvements || []))
       .catch(() => setImprovements([]));
   }, [activeProjectId]);
+  const loadLessons = useCallback(() => {
+    const projectId = activeProjectId;
+    if (!projectId) {
+      setLessonsState({ projectId: null, lessons: [] });
+      return;
+    }
+    const apply = (rows: any[]) => {
+      // Drop responses for a project the user already switched away from.
+      if (activeProjectIdRef.current !== projectId) return;
+      setLessonsState({ projectId, lessons: rows });
+    };
+    Promise.resolve()
+      .then(() => api.getSkillLessons(projectId))
+      .then((data: any) => apply(data?.lessons || []))
+      .catch(() => apply([]));
+  }, [activeProjectId, activeProjectIdRef]);
   useEffect(() => {
     loadImprovements();
-  }, [loadImprovements, skillImprovementRefreshKey]);
+    loadLessons();
+  }, [loadImprovements, loadLessons, skillImprovementRefreshKey]);
   const pendingCountBySkill = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const imp of improvements) counts[imp.skillId] = (counts[imp.skillId] || 0) + 1;
@@ -1145,7 +1325,16 @@ export default function SkillsScreen() {
             <PendingLessonsSection
               projectId={activeProjectId}
               improvements={improvements}
-              onReviewed={loadImprovements}
+              onReviewed={() => {
+                loadImprovements();
+                loadLessons();
+              }}
+              onOpenSession={openLessonSession}
+            />
+            <LearnedLessonsSection
+              projectId={activeProjectId}
+              lessons={lessons}
+              onChanged={loadLessons}
               onOpenSession={openLessonSession}
             />
             {loadingSkills ? (
@@ -1690,6 +1879,29 @@ const styles = StyleSheet.create({
   },
   optChipTextActive: {
     color: colors.white,
+  },
+  lessonNotice: {
+    fontSize: 11,
+    color: colors.emerald300,
+    marginBottom: 10,
+  },
+  learnedSection: {
+    borderWidth: 1,
+    borderColor: colors.gray700_40,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+  },
+  learnedTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.gray200,
+  },
+  learnedRow: {
+    borderTopWidth: 1,
+    borderTopColor: colors.gray700_40,
+    paddingTop: 8,
+    marginTop: 6,
   },
   // Pending-lessons review queue (skill improvements)
   lessonsSection: {

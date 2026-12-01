@@ -31,7 +31,7 @@ vi.mock('../utils/auth', () => ({
   getUserRole: () => authMock.role,
 }));
 
-import { PendingLessonsSection } from './SkillsScreen';
+import { LearnedLessonsSection, PendingLessonsSection } from './SkillsScreen';
 
 const IMPROVEMENT = {
   id: 'imp-1',
@@ -60,7 +60,7 @@ describe('SkillsScreen — PendingLessonsSection mobile parity', () => {
     expect(html).toContain('Always resolve column ids before moving cards.');
     expect(html).toContain('hub-dev');
     expect(html).toContain('view source session');
-    expect(html).toContain('Will append as (date stamped at approval):');
+    expect(html).toContain('Will add as (id and date assigned at approval, unless merged):');
     expect(html).toContain('✓ Approve');
     expect(html).toContain('✕ Reject');
   });
@@ -85,5 +85,89 @@ describe('SkillsScreen — PendingLessonsSection mobile parity', () => {
       <PendingLessonsSection projectId="agent-hub" improvements={[]} onReviewed={() => {}} />,
     );
     expect(html).toBe('');
+  });
+});
+
+describe('SkillsScreen — similar-lesson merge choice', () => {
+  const WITH_SIMILAR = {
+    ...IMPROVEMENT,
+    similarLessons: [
+      { lessonId: 'lesson-aaaaaaaa', text: 'Resolve column ids first.', similarity: 0.86 },
+    ],
+  };
+
+  it('lists similar lessons with a merge button for Admin', () => {
+    authMock.role = 'Admin';
+    const html = renderToStaticMarkup(
+      <PendingLessonsSection
+        projectId="agent-hub"
+        improvements={[WITH_SIMILAR]}
+        onReviewed={() => {}}
+      />,
+    );
+    expect(html).toContain('Similar existing lessons');
+    expect(html).toContain('Resolve column ids first.');
+    expect(html).toContain('lesson-aaaaaaaa · 86%');
+    expect(html).toContain('Merge into this lesson');
+  });
+
+  it('shows the suggestion but no merge button below Admin', () => {
+    authMock.role = 'User';
+    const html = renderToStaticMarkup(
+      <PendingLessonsSection
+        projectId="agent-hub"
+        improvements={[WITH_SIMILAR]}
+        onReviewed={() => {}}
+      />,
+    );
+    expect(html).toContain('Resolve column ids first.');
+    expect(html).not.toContain('Merge into this lesson');
+  });
+});
+
+const LESSON = {
+  id: 'lesson-11111111',
+  skillId: 'kanban',
+  skillName: 'Kanban',
+  text: 'Resolve column ids first.',
+  status: 'active',
+  origin: 'approved',
+  createdAt: '2026-07-14T00:00:00.000Z',
+  sessionId: 'sess-42',
+  agentId: 'hub-dev',
+  helpful: 3,
+  harmful: 1,
+  history: [{ action: 'created' }, { action: 'merged' }],
+};
+const RETIRED = { ...LESSON, id: 'lesson-22222222', text: 'Old advice.', status: 'retired' };
+
+describe('SkillsScreen — LearnedLessonsSection mobile parity', () => {
+  it('shows counters, merge count, and a retire control for Admin; retired lessons collapsed', () => {
+    authMock.role = 'Admin';
+    const html = renderToStaticMarkup(
+      <LearnedLessonsSection projectId="agent-hub" lessons={[LESSON, RETIRED]} />,
+    );
+    expect(html).toContain('Learned lessons (1 active)');
+    expect(html).toContain('Resolve column ids first.');
+    expect(html).toContain('👍 3 👎 1');
+    expect(html).toContain('merged 1x');
+    expect(html).toContain('Retire');
+    expect(html).toContain('Show retired (1)');
+    expect(html).not.toContain('Old advice.');
+  });
+
+  it('hides retire/restore below Admin', () => {
+    authMock.role = 'User';
+    const html = renderToStaticMarkup(
+      <LearnedLessonsSection projectId="agent-hub" lessons={[LESSON]} />,
+    );
+    expect(html).toContain('Resolve column ids first.');
+    expect(html).not.toContain('>Retire<');
+  });
+
+  it('renders nothing without lessons', () => {
+    expect(renderToStaticMarkup(<LearnedLessonsSection projectId="agent-hub" lessons={[]} />)).toBe(
+      '',
+    );
   });
 });

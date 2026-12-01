@@ -40,6 +40,9 @@ const authMock = vi.hoisted(() => ({ admin: true, local: false }));
     getSkillImprovements: vi.fn(),
     approveSkillImprovement: vi.fn(),
     rejectSkillImprovement: vi.fn(),
+    getSkillLessons: vi.fn(),
+    retireSkillLesson: vi.fn(),
+    restoreSkillLesson: vi.fn(),
   },
 }));
 
@@ -103,6 +106,9 @@ describe('SkillsPage pending lessons review', () => {
     (api.getSkillImprovements as any).mockResolvedValue({ improvements: [IMPROVEMENT] });
     (api.approveSkillImprovement as any).mockResolvedValue({ ok: true });
     (api.rejectSkillImprovement as any).mockResolvedValue({ ok: true });
+    (api.getSkillLessons as any).mockResolvedValue({ lessons: [], errors: [] });
+    (api.retireSkillLesson as any).mockResolvedValue({ ok: true });
+    (api.restoreSkillLesson as any).mockResolvedValue({ ok: true });
   });
 
   afterEach(() => {
@@ -131,7 +137,12 @@ describe('SkillsPage pending lessons review', () => {
     fireEvent.click(screen.getByTestId('approve-lesson-imp-1'));
     await flush();
 
-    expect(api.approveSkillImprovement).toHaveBeenCalledWith('agent-hub', 'kanban', 'imp-1');
+    expect(api.approveSkillImprovement).toHaveBeenCalledWith(
+      'agent-hub',
+      'kanban',
+      'imp-1',
+      undefined,
+    );
     expect(screen.queryByTestId('pending-lessons-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('skill-pending-badge-kanban')).not.toBeInTheDocument();
   });
@@ -187,5 +198,168 @@ describe('SkillsPage pending lessons review', () => {
     });
     await flush();
     expect(api.getSkillImprovements).toHaveBeenCalledTimes(2);
+  });
+
+  it('tells the reviewer when an approval merged into an existing lesson', async () => {
+    (api.approveSkillImprovement as any).mockResolvedValue({
+      ok: true,
+      improvement: { ...IMPROVEMENT, status: 'approved', mergedIntoLessonId: 'lesson-ab12cd34' },
+    });
+    render(<SkillsPage {...PROPS} />);
+    await flush();
+
+    (api.getSkillImprovements as any).mockResolvedValue({ improvements: [] });
+    fireEvent.click(screen.getByTestId('approve-lesson-imp-1'));
+    await flush();
+
+    expect(screen.getByTestId('lesson-merge-notice')).toHaveTextContent(
+      'Merged into existing lesson lesson-ab12cd34 in Kanban',
+    );
+  });
+
+  it('offers similar lessons and merges only into the one the reviewer picks', async () => {
+    (api.getSkillImprovements as any).mockResolvedValue({
+      improvements: [
+        {
+          ...IMPROVEMENT,
+          similarLessons: [
+            { lessonId: 'lesson-aaaaaaaa', text: 'Resolve column ids first.', similarity: 0.86 },
+          ],
+        },
+      ],
+    });
+    render(<SkillsPage {...PROPS} />);
+    await flush();
+
+    expect(screen.getByTestId('similar-lesson-imp-1-lesson-aaaaaaaa')).toHaveTextContent(
+      'Resolve column ids first.',
+    );
+    expect(screen.getByTestId('similar-lesson-imp-1-lesson-aaaaaaaa')).toHaveTextContent('86%');
+
+    fireEvent.click(screen.getByTestId('merge-lesson-imp-1-lesson-aaaaaaaa'));
+    await flush();
+    expect(api.approveSkillImprovement).toHaveBeenCalledWith(
+      'agent-hub',
+      'kanban',
+      'imp-1',
+      'lesson-aaaaaaaa',
+    );
+  });
+
+  it('plain approve never sends a merge target', async () => {
+    (api.getSkillImprovements as any).mockResolvedValue({
+      improvements: [
+        {
+          ...IMPROVEMENT,
+          similarLessons: [{ lessonId: 'lesson-aaaaaaaa', text: 'x', similarity: 0.9 }],
+        },
+      ],
+    });
+    render(<SkillsPage {...PROPS} />);
+    await flush();
+    fireEvent.click(screen.getByTestId('approve-lesson-imp-1'));
+    await flush();
+    expect((api.approveSkillImprovement as any).mock.calls[0][3]).toBeUndefined();
+  });
+
+  it('hides the merge button below Admin', async () => {
+    authMock.admin = false;
+    (api.getSkillImprovements as any).mockResolvedValue({
+      improvements: [
+        {
+          ...IMPROVEMENT,
+          similarLessons: [{ lessonId: 'lesson-aaaaaaaa', text: 'x', similarity: 0.9 }],
+        },
+      ],
+    });
+    render(<SkillsPage {...PROPS} />);
+    await flush();
+    expect(screen.getByTestId('similar-lesson-imp-1-lesson-aaaaaaaa')).toBeInTheDocument();
+    expect(screen.queryByTestId('merge-lesson-imp-1-lesson-aaaaaaaa')).not.toBeInTheDocument();
+  });
+
+  describe('learned lessons', () => {
+    const LESSON = {
+      id: 'lesson-11111111',
+      skillId: 'kanban',
+      skillName: 'Kanban',
+      source: 'project',
+      text: 'Resolve column ids first.',
+      status: 'active',
+      origin: 'approved',
+      createdAt: '2026-07-14T00:00:00.000Z',
+      sessionId: 'sess-42',
+      agentId: 'hub-dev',
+      helpful: 3,
+      harmful: 1,
+      history: [{ action: 'created' }, { action: 'merged' }],
+    };
+    const RETIRED = { ...LESSON, id: 'lesson-22222222', text: 'Old advice.', status: 'retired' };
+
+    it('shows counters and retires an active lesson', async () => {
+      (api.getSkillLessons as any).mockResolvedValue({ lessons: [LESSON, RETIRED], errors: [] });
+      render(<SkillsPage {...PROPS} />);
+      await flush();
+
+      const row = screen.getByTestId('lesson-lesson-11111111');
+      expect(row).toHaveTextContent('Resolve column ids first.');
+      expect(row).toHaveTextContent('3');
+      expect(row).toHaveTextContent('1');
+      expect(row).toHaveTextContent('merged 1x');
+      expect(screen.queryByTestId('lesson-lesson-22222222')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('retire-lesson-lesson-11111111'));
+      await flush();
+      expect(api.retireSkillLesson).toHaveBeenCalledWith('agent-hub', 'kanban', 'lesson-11111111');
+      expect(api.getSkillLessons).toHaveBeenCalledTimes(2);
+    });
+
+    it('restores a retired lesson from the retired list', async () => {
+      (api.getSkillLessons as any).mockResolvedValue({ lessons: [LESSON, RETIRED], errors: [] });
+      render(<SkillsPage {...PROPS} />);
+      await flush();
+
+      fireEvent.click(screen.getByTestId('toggle-retired-lessons'));
+      fireEvent.click(screen.getByTestId('restore-lesson-lesson-22222222'));
+      await flush();
+      expect(api.restoreSkillLesson).toHaveBeenCalledWith('agent-hub', 'kanban', 'lesson-22222222');
+    });
+
+    it('never shows or acts on lessons loaded for a project the user switched away from', async () => {
+      let resolveA: (v: any) => void = () => {};
+      let resolveB: (v: any) => void = () => {};
+      (api.getSkillLessons as any).mockImplementation((projectId: string) =>
+        projectId === 'agent-hub'
+          ? new Promise((r) => (resolveA = r))
+          : new Promise((r) => (resolveB = r)),
+      );
+      const { rerender } = render(<SkillsPage {...PROPS} />);
+      await flush();
+
+      // Switch before A's response lands; A's late response must be dropped.
+      rerender(<SkillsPage {...PROPS} initialProjectId="other" />);
+      await flush();
+      await act(async () => resolveA({ lessons: [LESSON], errors: [] }));
+      await flush();
+      expect(screen.queryByTestId('lesson-lesson-11111111')).not.toBeInTheDocument();
+
+      const B_LESSON = { ...LESSON, id: 'lesson-33333333', text: 'Project B lesson.' };
+      await act(async () => resolveB({ lessons: [B_LESSON], errors: [] }));
+      await flush();
+      expect(screen.getByTestId('lesson-lesson-33333333')).toBeInTheDocument();
+
+      // Switching back hides B's rows immediately, before A reloads.
+      rerender(<SkillsPage {...PROPS} />);
+      expect(screen.queryByTestId('lesson-lesson-33333333')).not.toBeInTheDocument();
+    });
+
+    it('hides retire/restore below Admin', async () => {
+      authMock.admin = false;
+      (api.getSkillLessons as any).mockResolvedValue({ lessons: [LESSON], errors: [] });
+      render(<SkillsPage {...PROPS} />);
+      await flush();
+      expect(screen.getByTestId('lesson-lesson-11111111')).toBeInTheDocument();
+      expect(screen.queryByTestId('retire-lesson-lesson-11111111')).not.toBeInTheDocument();
+    });
   });
 });

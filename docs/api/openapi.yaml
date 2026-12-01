@@ -19719,6 +19719,31 @@ components:
         rejectReason:
           type: string
           nullable: true
+        lessonId:
+          type: string
+          nullable: true
+          description: Lesson entry the approval created or merged into (approved only).
+        mergedIntoLessonId:
+          type: string
+          nullable: true
+          description: Set when approval merged this suggestion into an existing lesson (same text, or the lesson the reviewer chose) instead of appending.
+        similarLessons:
+          type: array
+          items:
+            type: object
+            properties:
+              lessonId:
+                type: string
+              text:
+                type: string
+              similarity:
+                type: number
+                description: Word-sequence similarity, 0 to 1.
+            required:
+              - lessonId
+              - text
+              - similarity
+          description: "Pending records only: active lessons of the same skill at or above `skillLessonDedupThreshold` (default 0.8), most similar first. A hint for the reviewer, who may pass one as `mergeIntoLessonId` on approve; similarity alone never merges."
       required:
         - id
         - skillId
@@ -19726,7 +19751,7 @@ components:
         - entry
         - status
         - createdAt
-      description: One suggested skill lesson awaiting (or past) review. Approval appends a dated bullet to the skill's `## Learned Lessons` section.
+      description: One suggested skill lesson awaiting (or past) review. Approval stores it as a lesson entry (or merges it into a lesson with the same text or one the reviewer chose) rendered into the skill's `## Learned Lessons` section.
     ReviewSkillImprovementResult:
       type: object
       properties:
@@ -19740,6 +19765,106 @@ components:
         - ok
         - improvement
       description: The reviewed record with its final status.
+    SkillLesson:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Stable lesson id (`lesson-xxxxxxxx`), rendered into SKILL.md as `[lesson-xxxxxxxx]`.
+        skillId:
+          type: string
+        skillName:
+          type: string
+        source:
+          type: string
+          enum:
+            - project
+            - global
+        text:
+          type: string
+          description: Lesson text. Render as plain text.
+        status:
+          type: string
+          enum:
+            - active
+            - retired
+          description: Retired lessons stay stored but are left out of SKILL.md.
+        origin:
+          type: string
+          enum:
+            - approved
+            - migrated
+            - manual
+          description: "`approved` via review, `migrated` from a dated bullet, `manual` from a bullet added to SKILL.md by hand."
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+        sessionId:
+          type: string
+          nullable: true
+        agentId:
+          type: string
+          nullable: true
+        improvementId:
+          type: string
+          nullable: true
+        subsection:
+          type: string
+          nullable: true
+          description: Subsection heading (`###` or deeper) the lesson sits under in SKILL.md; restores return it there.
+        helpful:
+          type: integer
+        harmful:
+          type: integer
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              at:
+                type: string
+              action:
+                type: string
+                enum:
+                  - created
+                  - imported
+                  - merged
+                  - edited
+                  - retired
+                  - restored
+                  - removed-by-hand
+              text:
+                type: string
+              improvementId:
+                type: string
+                nullable: true
+              sessionId:
+                type: string
+                nullable: true
+              actor:
+                type: string
+                nullable: true
+            required:
+              - at
+              - action
+      required:
+        - id
+        - skillId
+        - skillName
+        - source
+        - text
+        - status
+        - origin
+        - createdAt
+        - updatedAt
+        - sessionId
+        - agentId
+        - improvementId
+        - helpful
+        - harmful
+        - history
+      description: One stored skill lesson with counters and history.
     SupportTicketVoteAggregate:
       type: object
       properties:
@@ -68791,7 +68916,7 @@ paths:
       tags:
         - Skills
       summary: Approve a skill improvement (Admin+)
-      description: Promotes a pending suggestion into the skill's `SKILL.md` as a dated bullet under `## Learned Lessons`, and marks the record `approved`. Runs under the per-skill file lock. Requires Admin or Owner. 409 when the record was already reviewed or the skill is a bundled default.
+      description: "Stores a pending suggestion as a lesson entry, re-renders the skill's `## Learned Lessons` section from the entries, and marks the record `approved` with its `lessonId`. It merges into an existing active lesson only when the text is identical apart from whitespace (case and every punctuation mark count: `file?` vs `file` is a different command) or when the body names `mergeIntoLessonId`, usually one of the record's `similarLessons`. A merge keeps the lesson's id and counters, makes the approved wording the live text (previous text kept in history), and sets `mergedIntoLessonId`. Similar but different text is appended: whether a reworded lesson means the same thing is the reviewer's call. Runs under the per-skill file lock. Requires Admin or Owner."
       parameters:
         - schema:
             type: string
@@ -68814,6 +68939,16 @@ paths:
           description: Improvement record id (UUID).
           name: improvementId
           in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mergeIntoLessonId:
+                  type: string
+                  description: Active lesson (`lesson-xxxxxxxx`) of the same skill to merge into, chosen by the reviewer.
       responses:
         "200":
           description: Approved and promoted.
@@ -68840,7 +68975,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SkillWriteError"
         "409":
-          description: Already reviewed, or bundled default skill.
+          description: Already reviewed, bundled default skill, or `mergeIntoLessonId` is not an active lesson of the skill (`merge_target_invalid`; nothing is written).
           content:
             application/json:
               schema:
@@ -68916,6 +69051,379 @@ paths:
                 $ref: "#/components/schemas/SkillWriteError"
         "409":
           description: Already reviewed, or bundled default skill.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "500":
+          description: Filesystem write error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+  /api/projects/{projectId}/skill-lessons:
+    get:
+      tags:
+        - Skills
+      summary: List learned lessons
+      description: "Lessons across the project + global skill tiers (bundled defaults excluded), active and retired, reconciled with each SKILL.md's current `## Learned Lessons` section. Read-only: bullets not yet migrated are returned with the ids the next write assigns. `errors` lists skills whose lesson store could not be read."
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Lessons and per-skill read errors.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  lessons:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SkillLesson"
+                  errors:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        skillId:
+                          type: string
+                        error:
+                          type: string
+                      required:
+                        - skillId
+                        - error
+                required:
+                  - lessons
+                  - errors
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "500":
+          description: Filesystem read error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+  /api/projects/{projectId}/skills/{skillId}/lessons/{lessonId}/retire:
+    post:
+      tags:
+        - Skills
+      summary: Retire a learned lesson (Admin+)
+      description: Removes the lesson from SKILL.md while keeping it in the store with its history, so it can be restored. Requires Admin or Owner.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Skill slug the lesson belongs to.
+          required: true
+          description: Skill slug the lesson belongs to.
+          name: skillId
+          in: path
+        - schema:
+            type: string
+            description: Lesson id (`lesson-xxxxxxxx`).
+          required: true
+          description: Lesson id (`lesson-xxxxxxxx`).
+          name: lessonId
+          in: path
+      responses:
+        "200":
+          description: Updated lesson.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  lesson:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        description: Stable lesson id (`lesson-xxxxxxxx`), rendered into SKILL.md as `[lesson-xxxxxxxx]`.
+                      text:
+                        type: string
+                        description: Lesson text. Render as plain text.
+                      status:
+                        type: string
+                        enum:
+                          - active
+                          - retired
+                        description: Retired lessons stay stored but are left out of SKILL.md.
+                      origin:
+                        type: string
+                        enum:
+                          - approved
+                          - migrated
+                          - manual
+                        description: "`approved` via review, `migrated` from a dated bullet, `manual` from a bullet added to SKILL.md by hand."
+                      createdAt:
+                        type: string
+                      updatedAt:
+                        type: string
+                      sessionId:
+                        type: string
+                        nullable: true
+                      agentId:
+                        type: string
+                        nullable: true
+                      improvementId:
+                        type: string
+                        nullable: true
+                      subsection:
+                        type: string
+                        nullable: true
+                        description: Subsection heading (`###` or deeper) the lesson sits under in SKILL.md; restores return it there.
+                      helpful:
+                        type: integer
+                      harmful:
+                        type: integer
+                      history:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            at:
+                              type: string
+                            action:
+                              type: string
+                              enum:
+                                - created
+                                - imported
+                                - merged
+                                - edited
+                                - retired
+                                - restored
+                                - removed-by-hand
+                            text:
+                              type: string
+                            improvementId:
+                              type: string
+                              nullable: true
+                            sessionId:
+                              type: string
+                              nullable: true
+                            actor:
+                              type: string
+                              nullable: true
+                          required:
+                            - at
+                            - action
+                    required:
+                      - id
+                      - text
+                      - status
+                      - origin
+                      - createdAt
+                      - updatedAt
+                      - sessionId
+                      - agentId
+                      - improvementId
+                      - helpful
+                      - harmful
+                      - history
+                required:
+                  - ok
+                  - lesson
+        "400":
+          description: Invalid skill or lesson id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "403":
+          description: Caller is below Admin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "404":
+          description: Project, skill, or lesson not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "409":
+          description: Bundled default skill.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "500":
+          description: Filesystem write error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+  /api/projects/{projectId}/skills/{skillId}/lessons/{lessonId}/restore:
+    post:
+      tags:
+        - Skills
+      summary: Restore a retired lesson (Admin+)
+      description: Puts a retired lesson back into SKILL.md. Requires Admin or Owner.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Skill slug the lesson belongs to.
+          required: true
+          description: Skill slug the lesson belongs to.
+          name: skillId
+          in: path
+        - schema:
+            type: string
+            description: Lesson id (`lesson-xxxxxxxx`).
+          required: true
+          description: Lesson id (`lesson-xxxxxxxx`).
+          name: lessonId
+          in: path
+      responses:
+        "200":
+          description: Updated lesson.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  lesson:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        description: Stable lesson id (`lesson-xxxxxxxx`), rendered into SKILL.md as `[lesson-xxxxxxxx]`.
+                      text:
+                        type: string
+                        description: Lesson text. Render as plain text.
+                      status:
+                        type: string
+                        enum:
+                          - active
+                          - retired
+                        description: Retired lessons stay stored but are left out of SKILL.md.
+                      origin:
+                        type: string
+                        enum:
+                          - approved
+                          - migrated
+                          - manual
+                        description: "`approved` via review, `migrated` from a dated bullet, `manual` from a bullet added to SKILL.md by hand."
+                      createdAt:
+                        type: string
+                      updatedAt:
+                        type: string
+                      sessionId:
+                        type: string
+                        nullable: true
+                      agentId:
+                        type: string
+                        nullable: true
+                      improvementId:
+                        type: string
+                        nullable: true
+                      subsection:
+                        type: string
+                        nullable: true
+                        description: Subsection heading (`###` or deeper) the lesson sits under in SKILL.md; restores return it there.
+                      helpful:
+                        type: integer
+                      harmful:
+                        type: integer
+                      history:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            at:
+                              type: string
+                            action:
+                              type: string
+                              enum:
+                                - created
+                                - imported
+                                - merged
+                                - edited
+                                - retired
+                                - restored
+                                - removed-by-hand
+                            text:
+                              type: string
+                            improvementId:
+                              type: string
+                              nullable: true
+                            sessionId:
+                              type: string
+                              nullable: true
+                            actor:
+                              type: string
+                              nullable: true
+                          required:
+                            - at
+                            - action
+                    required:
+                      - id
+                      - text
+                      - status
+                      - origin
+                      - createdAt
+                      - updatedAt
+                      - sessionId
+                      - agentId
+                      - improvementId
+                      - helpful
+                      - harmful
+                      - history
+                required:
+                  - ok
+                  - lesson
+        "400":
+          description: Invalid skill or lesson id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "403":
+          description: Caller is below Admin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "404":
+          description: Project, skill, or lesson not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillWriteError"
+        "409":
+          description: Bundled default skill.
           content:
             application/json:
               schema:
