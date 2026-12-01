@@ -244,6 +244,14 @@ import { resolveCodexModelSelection } from './codex-model-selection.js';
 import { codexReasoningArgs } from './codex-reasoning.js';
 import { claudePermissionModeForSpawn, disableNativeSkillToolArgs } from './claude-cli-args.js';
 import {
+  askBeforeCommandsClaudeArgs,
+  askBeforeCommandsClaudeRefusal,
+  askBeforeCommandsUnsupportedMessage,
+  engineSupportsAskBeforeCommands,
+  sessionAsksBeforeCommands,
+  writeAskBeforeCommandsSettings,
+} from './ask-before-commands.js';
+import {
   writeSystemPromptFile,
   applyArgvPromptCap,
   logArgvCapTruncation,
@@ -4322,6 +4330,31 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         throw err;
       }
 
+      // Ask before commands: only Claude can route tool approvals to chat.
+      // Refuse other engines instead of running them with full access.
+      const askBeforeCommands = sessionAsksBeforeCommands(project as Project, session);
+      const askRefusal = !askBeforeCommands
+        ? null
+        : !engineSupportsAskBeforeCommands(engine)
+          ? askBeforeCommandsUnsupportedMessage(engine)
+          : await askBeforeCommandsClaudeRefusal(getClaudeBin(), sessionCliEnv);
+      if (askRefusal) {
+        const errText = askRefusal;
+        saveErrorMessage(sessionId, assistantMsgId, engine, model, errText);
+        broadcast({ type: 'error', messageId: assistantMsgId, sessionId, error: errText });
+        try {
+          stmts.deleteActiveTask.run(sessionId);
+        } catch {}
+        recomputeSessionState(stmts, sessionId, { agentId, broadcast });
+        maybeFinalizeAutoReviewSession(
+          { stmts, broadcast },
+          { sessionId, agentId, error: errText },
+        );
+        archiveEphemeralSession({ stmts, broadcast }, { sessionId, agentId, error: errText });
+        drainQueue(sessionId);
+        return;
+      }
+
       if (engine === 'cursor-agent') {
         // Cursor renews its OAuth token only as a side effect of
         // `cursor-agent status` — never on `-p` / `create-chat`. Warm it here
@@ -4853,10 +4886,20 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // Cleanup is wired into the `proc.on('close')` handler below.
         const promptFile = writeSystemPromptFile(enrichedPrompt, sessionId);
         systemPromptFileCleanup = promptFile.cleanup;
+        // Ask before commands: `default` mode plus a PreToolUse hook that asks
+        // in chat. The settings file lives in the Hub data dir, never in the
+        // user's folder.
+        const askArgs = askBeforeCommandsClaudeArgs(
+          askBeforeCommands
+            ? writeAskBeforeCommandsSettings(config.dataDir, sessionId).settingsPath
+            : null,
+          isAskMode ? 'plan' : 'bypassPermissions',
+        );
         args = [
           '--print',
           '--permission-mode',
-          claudePermissionModeForSpawn(isAskMode ? 'plan' : 'bypassPermissions'),
+          claudePermissionModeForSpawn(askArgs.permissionMode),
+          ...askArgs.extraArgs,
           '--model',
           model,
           '--system-prompt-file',

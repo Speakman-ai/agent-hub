@@ -16,6 +16,8 @@ import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 import {
   ANY_APPROVAL_ACTION,
   deleteApprovalRuleForUser,
+  deleteCommandApprovalRuleForUser,
+  listCommandApprovalRulesForUser,
   getApprovalRequest,
   listApprovalRequestsForUser,
   listApprovalRulesForUser,
@@ -122,7 +124,10 @@ export default function createApprovalsRoutes(): Router {
   router.get('/api/me/approval-rules', (req: Request, res: Response) => {
     const userId = human(req, res);
     if (!userId) return;
-    res.json({ rules: listApprovalRulesForUser(userId) });
+    res.json({
+      rules: listApprovalRulesForUser(userId),
+      commandRules: listCommandApprovalRulesForUser(userId),
+    });
   });
 
   router.post('/api/me/approval-rules', (req: Request, res: Response) => {
@@ -161,7 +166,11 @@ export default function createApprovalsRoutes(): Router {
   router.delete('/api/me/approval-rules/:ruleId', (req: Request, res: Response) => {
     const userId = human(req, res);
     if (!userId) return;
-    if (!deleteApprovalRuleForUser(userId, String(req.params.ruleId ?? ''))) {
+    const ruleId = String(req.params.ruleId ?? '');
+    if (
+      !deleteApprovalRuleForUser(userId, ruleId) &&
+      !deleteCommandApprovalRuleForUser(userId, ruleId)
+    ) {
       res.status(404).json({ error: 'Approval rule not found' });
       return;
     }

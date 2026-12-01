@@ -76,4 +76,48 @@ describe('work-in-place projects', () => {
     expect((off.body as { workInPlace?: boolean }).workInPlace).toBeUndefined();
     await request.patch(`/api/projects/${id}`).send({ workInPlace: 'yes' }).expect(400);
   });
+
+  it('local mode: a person toggles askBeforeCommands; an agent can turn it on but not off', async () => {
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+    const project = await createProject();
+    const id = project.id as string;
+    const on = await request
+      .patch(`/api/projects/${id}`)
+      .set('X-Agent-Hub-Session-Id', 'sess-1')
+      .send({ askBeforeCommands: true })
+      .expect(200);
+    expect((on.body as { askBeforeCommands?: boolean }).askBeforeCommands).toBe(true);
+    for (const value of [false, null]) {
+      const viaWrapper = await request
+        .patch(`/api/projects/${id}`)
+        .set('X-Agent-Hub-Session-Id', 'sess-1')
+        .send({ askBeforeCommands: value })
+        .expect(403);
+      expect((viaWrapper.body as { code: string }).code).toBe(
+        'ask_before_commands_requires_person',
+      );
+      await request
+        .patch(`/api/projects/${id}`)
+        .set('x-api-key', 'anything')
+        .send({ askBeforeCommands: value })
+        .expect(403);
+    }
+    const still = await request.get(`/api/projects/${id}`).expect(200);
+    expect((still.body as { askBeforeCommands?: boolean }).askBeforeCommands).toBe(true);
+    const off = await request
+      .patch(`/api/projects/${id}`)
+      .send({ askBeforeCommands: false })
+      .expect(200);
+    expect((off.body as { askBeforeCommands?: boolean }).askBeforeCommands).toBe(false);
+    await request.patch(`/api/projects/${id}`).send({ askBeforeCommands: 'yes' }).expect(400);
+  });
+
+  it('hosted Hub: PATCH refuses to turn askBeforeCommands on', async () => {
+    const project = await createProject();
+    const res = await request
+      .patch(`/api/projects/${project.id as string}`)
+      .send({ askBeforeCommands: true })
+      .expect(400);
+    expect((res.body as { code: string }).code).toBe('ask_before_commands_requires_local_mode');
+  });
 });

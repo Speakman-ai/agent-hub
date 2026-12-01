@@ -12,6 +12,11 @@
  *
  * approval_rules: remembered answers scoped to (browser profile, domain,
  * action). `effect = 'require'` always asks, even when an allow rule matches.
+ *
+ * command_approval_rules: Always allow answers to "Ask before commands" tool
+ * approvals, scoped to (user, project, tool, rule key). A request carries
+ * `command_tool` / `command_key` (see `migrateApprovalsSchema`) when it came
+ * from that hook; a null key means the call cannot be remembered.
  */
 export const APPROVALS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS approval_requests (
@@ -51,4 +56,33 @@ export const APPROVALS_SCHEMA = `
     UNIQUE (profile_id, domain, action, effect)
   );
   CREATE INDEX IF NOT EXISTS idx_approval_rules_user ON approval_rules(user_id);
+
+  CREATE TABLE IF NOT EXISTS command_approval_rules (
+    id                TEXT PRIMARY KEY,
+    user_id           TEXT NOT NULL,
+    project_id        TEXT NOT NULL,
+    tool              TEXT NOT NULL,
+    rule_key          TEXT NOT NULL,
+    source_request_id TEXT,
+    created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, project_id, tool, rule_key)
+  );
+  CREATE INDEX IF NOT EXISTS idx_command_approval_rules_user ON command_approval_rules(user_id);
 `;
+
+interface ColumnInfo {
+  name: string;
+}
+
+/** Columns added after `approval_requests` first shipped. */
+export function migrateApprovalsSchema(db: {
+  prepare(sql: string): { all(): unknown[] };
+  exec(sql: string): unknown;
+}): void {
+  const have = new Set(
+    (db.prepare('PRAGMA table_info(approval_requests)').all() as ColumnInfo[]).map((c) => c.name),
+  );
+  for (const col of ['command_tool', 'command_key']) {
+    if (!have.has(col)) db.exec(`ALTER TABLE approval_requests ADD COLUMN ${col} TEXT`);
+  }
+}

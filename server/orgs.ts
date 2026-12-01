@@ -14,7 +14,7 @@ import {
 } from './google-connections-schema.js';
 import { BROWSER_PROFILES_SCHEMA } from './browser-profiles-schema.js';
 import { DESKTOP_CONTAINERS_SCHEMA } from './desktop/desktop-containers-schema.js';
-import { APPROVALS_SCHEMA } from './approvals-schema.js';
+import { APPROVALS_SCHEMA, migrateApprovalsSchema } from './approvals-schema.js';
 import {
   GOOGLE_CHAT_DRAFTS_SCHEMA,
   migrateChatDraftAccounts,
@@ -244,6 +244,7 @@ export function initOrgsDb(): void {
   // Agent approval requests and remembered always-allow rules. See
   // approvals-store.ts.
   orgsDb.exec(APPROVALS_SCHEMA);
+  migrateApprovalsSchema(orgsDb);
   // Agent-written Chat replies held for the owner's approval.
   migrateChatDraftAccounts(orgsDb);
   orgsDb.exec(GOOGLE_CHAT_DRAFTS_SCHEMA);

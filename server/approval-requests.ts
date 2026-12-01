@@ -19,6 +19,7 @@ import {
   getApprovalRequest,
   insertApprovalRequest,
   saveApprovalRule,
+  saveCommandApprovalRule,
   settleApprovalRequest,
   type ApprovalRequest,
   type ApprovalRule,
@@ -73,6 +74,8 @@ export interface ApprovalDeps {
   isCancelled?: () => boolean;
   timeoutMs?: number;
   now?: () => number;
+  /** Called with the pending row before the wait starts (host approvals only). */
+  onPending?: (approval: ApprovalRequest) => void;
 }
 
 export interface ApprovalReActInput {
@@ -140,6 +143,7 @@ export function serializeApproval(a: ApprovalRequest) {
     target: a.target,
     domain: a.domain,
     details: a.details,
+    commandTool: a.commandTool,
     status: a.status,
     resolution: a.resolution,
     ruleId: a.ruleId,
@@ -151,7 +155,19 @@ export function serializeApproval(a: ApprovalRequest) {
 }
 
 function canRemember(a: ApprovalRequest): boolean {
-  return !!(a.domain && a.userId && a.projectId);
+  if (!a.userId || !a.projectId) return false;
+  if (a.commandTool) return !!a.commandKey;
+  return !!a.domain;
+}
+
+/**
+ * End one pending wait without an answer, e.g. because the hook process
+ * waiting on it went away. Returns false when it already settled.
+ */
+export function cancelApprovalRequest(id: string, detail: string): boolean {
+  if (!waiters.has(id)) return false;
+  const settled = settleApprovalRequest(id, { status: 'cancelled', resolution: 'aborted' });
+  return release(id, { approval: settled ?? getApprovalRequest(id)!, detail });
 }
 
 /** Stop: end every wait in this session without an answer. */
@@ -194,7 +210,16 @@ export function answerApprovalRequest(
   }
 
   let rule: ApprovalRule | null = null;
-  if (decision === 'always_allow' && canRemember(current)) {
+  let commandRuleId: string | null = null;
+  if (decision === 'always_allow' && canRemember(current) && current.commandTool) {
+    commandRuleId = saveCommandApprovalRule({
+      userId: current.userId!,
+      projectId: current.projectId!,
+      tool: current.commandTool,
+      ruleKey: current.commandKey!,
+      sourceRequestId: current.id,
+    }).id;
+  } else if (decision === 'always_allow' && canRemember(current)) {
     const profile = getOrCreateBrowserProfile(
       activeServerProfileKey({
         userId: current.userId!,
@@ -216,7 +241,7 @@ export function answerApprovalRequest(
       status: decision === 'deny' ? 'denied' : 'allowed',
       resolution: decision,
       resolvedBy: actorUserId,
-      ruleId: rule?.id ?? null,
+      ruleId: rule?.id ?? commandRuleId,
     },
     now,
   );
@@ -453,6 +478,9 @@ export interface HostApprovalInput {
   /** Null makes the request unrememberable: Always allow saves no rule. */
   domain: string | null;
   details: string;
+  /** Set for "Ask before commands" requests; Always allow then saves a command rule. */
+  commandTool?: string | null;
+  commandKey?: string | null;
 }
 
 /**
@@ -479,7 +507,10 @@ export async function requestHostApproval(
     details: input.details.slice(0, APPROVAL_DETAILS_MAX_CHARS),
     requestedAt: now,
     expiresAt: now + timeoutMs,
+    commandTool: input.commandTool ?? null,
+    commandKey: input.commandKey ?? null,
   });
+  deps.onPending?.(approval);
   return (await waitForAnswer(approval, ctx, deps, timeoutMs)).approval;
 }
 

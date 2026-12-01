@@ -38,6 +38,10 @@ export const ApprovalSchema = registerComponent(
         .nullable()
         .openapi({ description: 'Site the request is about; null for free-text targets.' }),
       details: z.string(),
+      commandTool: z.string().nullable().openapi({
+        description:
+          'Claude tool name (`Bash`, `Edit`, ...) when the request came from a project with Ask before commands on; null otherwise.',
+      }),
       status: ApprovalStatusSchema,
       resolution: ApprovalResolutionSchema.nullable(),
       ruleId: z
@@ -45,7 +49,8 @@ export const ApprovalSchema = registerComponent(
         .nullable()
         .openapi({ description: 'Rule saved by, or that auto-allowed, this request.' }),
       canRemember: z.boolean().openapi({
-        description: 'Always allow will save a rule (the request has a domain and an owner).',
+        description:
+          'Always allow will save a rule: the request has an owner, a project, and a domain or a rememberable command key.',
       }),
       requestedAt: z.number().int().openapi({ description: 'Epoch ms.' }),
       expiresAt: z
@@ -67,6 +72,22 @@ export const ApprovalRuleSchema = registerComponent(
     action: z.string(),
     effect: z.enum(['allow', 'require']).openapi({
       description: '`require` always asks, even when an `allow` rule matches.',
+    }),
+    sourceRequestId: z.string().nullable(),
+    createdAt: z.string(),
+  }),
+);
+
+export const CommandApprovalRuleSchema = registerComponent(
+  'CommandApprovalRule',
+  z.object({
+    id: z.string(),
+    userId: z.string(),
+    projectId: z.string(),
+    tool: z.string().openapi({ description: 'Claude tool name, e.g. `Bash` or `Edit`.' }),
+    ruleKey: z.string().openapi({
+      description:
+        'What the rule allows for that tool: a command prefix for Bash, a file path for edits, a host for WebFetch, `*` for other tools.',
     }),
     sourceRequestId: z.string().nullable(),
     createdAt: z.string(),
@@ -138,7 +159,7 @@ registerPath({
   tags: ['Approvals'],
   summary: 'Answer a pending approval',
   description:
-    'Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action) so later matching requests are approved without asking; requests without a domain cannot be remembered.',
+    'Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered.',
   request: {
     params: ApprovalIdParams,
     body: {
@@ -180,8 +201,16 @@ registerPath({
   summary: 'List the caller remembered approval rules',
   responses: {
     200: {
-      description: 'Rules ordered by domain then action.',
-      content: { 'application/json': { schema: z.object({ rules: z.array(ApprovalRuleSchema) }) } },
+      description:
+        'Browser rules ordered by domain then action, and Always allow rules for Ask before commands ordered by project, tool and key.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            rules: z.array(ApprovalRuleSchema),
+            commandRules: z.array(CommandApprovalRuleSchema),
+          }),
+        },
+      },
     },
     401: unauthenticated,
     403: agentCaller,

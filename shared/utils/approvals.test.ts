@@ -105,6 +105,10 @@ describe('pending list helpers', () => {
     expect(formatApprovalExpiry(3 * 3_600_000 + 5, 0)).toBe('expires in 3h');
     expect(describeApproval({ action: 'delete', target: 'row 4' })).toBe('delete row 4');
     expect(describeApproval({ action: 'publish', target: '' })).toBe('publish');
+    expect(
+      describeApproval({ action: 'run_command', target: 'npm test', commandTool: 'Bash' }),
+    ).toBe('run npm test');
+    expect(describeApproval({ action: 'run_command', target: 'x' })).toBe('run_command x');
     expect(describeApproval({ action: 'send', target: 'x'.repeat(200) }).length).toBe(145);
   });
 

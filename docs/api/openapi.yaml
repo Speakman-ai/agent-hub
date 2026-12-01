@@ -233,6 +233,10 @@ components:
           description: Site the request is about; null for free-text targets.
         details:
           type: string
+        commandTool:
+          type: string
+          nullable: true
+          description: Claude tool name (`Bash`, `Edit`, ...) when the request came from a project with Ask before commands on; null otherwise.
         status:
           type: string
           enum:
@@ -257,7 +261,7 @@ components:
           description: Rule saved by, or that auto-allowed, this request.
         canRemember:
           type: boolean
-          description: Always allow will save a rule (the request has a domain and an owner).
+          description: "Always allow will save a rule: the request has an owner, a project, and a domain or a rememberable command key."
         requestedAt:
           type: integer
           description: Epoch ms.
@@ -276,6 +280,7 @@ components:
         - target
         - domain
         - details
+        - commandTool
         - status
         - resolution
         - ruleId
@@ -316,6 +321,34 @@ components:
         - domain
         - action
         - effect
+        - sourceRequestId
+        - createdAt
+    CommandApprovalRule:
+      type: object
+      properties:
+        id:
+          type: string
+        userId:
+          type: string
+        projectId:
+          type: string
+        tool:
+          type: string
+          description: Claude tool name, e.g. `Bash` or `Edit`.
+        ruleKey:
+          type: string
+          description: "What the rule allows for that tool: a command prefix for Bash, a file path for edits, a host for WebFetch, `*` for other tools."
+        sourceRequestId:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+      required:
+        - id
+        - userId
+        - projectId
+        - tool
+        - ruleKey
         - sourceRequestId
         - createdAt
     Artifact:
@@ -21084,6 +21117,30 @@ components:
         - tickets
         - projects
       description: Cross-project support tickets plus project filter options.
+    ToolApprovalDecision:
+      type: object
+      properties:
+        hookSpecificOutput:
+          type: object
+          properties:
+            hookEventName:
+              type: string
+              enum:
+                - PreToolUse
+            permissionDecision:
+              type: string
+              enum:
+                - allow
+                - deny
+            permissionDecisionReason:
+              type: string
+          required:
+            - hookEventName
+            - permissionDecision
+            - permissionDecisionReason
+      required:
+        - hookSpecificOutput
+      description: Claude Code PreToolUse hook output, printed by the hook as is.
     UploadResponse:
       type: object
       properties:
@@ -22386,7 +22443,7 @@ paths:
       tags:
         - Approvals
       summary: Answer a pending approval
-      description: Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action) so later matching requests are approved without asking; requests without a domain cannot be remembered.
+      description: Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered.
       parameters:
         - schema:
             type: string
@@ -22467,7 +22524,7 @@ paths:
       summary: List the caller remembered approval rules
       responses:
         "200":
-          description: Rules ordered by domain then action.
+          description: Browser rules ordered by domain then action, and Always allow rules for Ask before commands ordered by project, tool and key.
           content:
             application/json:
               schema:
@@ -22477,8 +22534,13 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/ApprovalRule"
+                  commandRules:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CommandApprovalRule"
                 required:
                   - rules
+                  - commandRules
         "401":
           description: Not authenticated.
           content:
@@ -62782,6 +62844,10 @@ paths:
                   type: boolean
                   nullable: true
                   description: "Local desktop server only: new sessions edit the project folder directly instead of a per-session worktree. A hosted Hub returns `400`. `null` clears it."
+                askBeforeCommands:
+                  type: boolean
+                  nullable: true
+                  description: "Local desktop server, work-in-place projects only: Claude asks the person in chat (an approval card) before each command, file edit, or read outside the project folder, instead of running with full access. Sessions on other engines are refused while it is on. Turning it on from a hosted Hub returns `400`. Turning it off (`false` or `null`) with agent credentials (any `x-api-key` or the `X-Agent-Hub-Session-Id` header) returns `403`."
                 noGuardrails:
                   type: object
                   nullable: true
@@ -63473,6 +63539,10 @@ paths:
                   type: boolean
                   nullable: true
                   description: "Local desktop server only: new sessions edit the project folder directly instead of a per-session worktree. A hosted Hub returns `400`. `null` clears it."
+                askBeforeCommands:
+                  type: boolean
+                  nullable: true
+                  description: "Local desktop server, work-in-place projects only: Claude asks the person in chat (an approval card) before each command, file edit, or read outside the project folder, instead of running with full access. Sessions on other engines are refused while it is on. Turning it on from a hosted Hub returns `400`. Turning it off (`false` or `null`) with agent credentials (any `x-api-key` or the `X-Agent-Hub-Session-Id` header) returns `403`."
                 noGuardrails:
                   type: object
                   nullable: true
@@ -72162,6 +72232,84 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SupportTicketOverviewErrorResponse"
+  /api/sessions/{sessionId}/tool-approval:
+    post:
+      tags:
+        - Sessions
+      summary: "Ask before commands: decide one Claude tool call"
+      description: Called by the PreToolUse hook Agent Hub installs (through `--settings`, outside the project folder) when a local work-in-place project has Ask before commands on. Reads that stay inside the project folder after resolving symlinks (relative paths resolve against the payload `cwd`) and side-effect-free tools are allowed at once. A shell command too long to show in full on the card is denied, as is a call covered by a saved Always allow rule. Anything else raises a chat approval card and holds the request open until the person answers, 30 minutes pass (deny), the turn stops (deny), or the caller disconnects (the card is cancelled). When the project no longer asks, the call is allowed. The hook blocks the tool call on any response other than an explicit decision.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tool_name:
+                  type: string
+                  minLength: 1
+                tool_input:
+                  type: object
+                  additionalProperties:
+                    nullable: true
+                session_id:
+                  type: string
+                cwd:
+                  type: string
+                hook_event_name:
+                  type: string
+                tool_use_id:
+                  type: string
+              required:
+                - tool_name
+              additionalProperties:
+                nullable: true
+              description: The PreToolUse payload Claude Code writes to the hook on stdin, forwarded verbatim.
+      responses:
+        "200":
+          description: The decision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ToolApprovalDecision"
+        "400":
+          description: Missing `tool_name`. The hook blocks the call.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: A session spawn key for a different session.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown session or agent. The hook blocks the call.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/tool-errors:
     post:
       tags:
