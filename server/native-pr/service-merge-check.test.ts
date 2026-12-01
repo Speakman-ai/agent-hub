@@ -183,6 +183,27 @@ describe('merge checks on a drifted PR', () => {
     expect(merged.ok).toBe(true);
   });
 
+  it('does not arm auto-merge when the caller opts out (Finalize automation)', async () => {
+    const { project, headSha } = await seed(
+      'training/migrations/0029_optout.py',
+      'training/migrations/0029_optout_base.py',
+      { mode: 'fast', reuseJobs: ['e2e'], mergeCheckJobs: ['backend-checks'] },
+    );
+    const startMergeCheck = vi.fn(async () => true);
+    const service = createNativePrService({ stmts, broadcast: () => {}, startMergeCheck });
+    const row = openPr(service, project, headSha);
+    const out = await service.merge({
+      project,
+      number: row.number,
+      mergeMethod: 'squash',
+      actor: 'finalize-automation',
+      armOnMergeChecks: false,
+    });
+    expect(!out.ok && out.error).toMatch(/Merge checks are running/);
+    const after = stmts.getPullRequestByNumber.get(project.id, row.number) as PullRequestRow;
+    expect(after.auto_merge).toBe(0);
+  });
+
   it('a pass under an older job list does not clear a merge that now needs more jobs', async () => {
     const { project, headSha, baseTip } = await seed(
       'training/migrations/0029_a.py',

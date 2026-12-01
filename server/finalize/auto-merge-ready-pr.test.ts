@@ -51,6 +51,8 @@ describe('autoMergeReadyPr', () => {
       number: 11,
       mergeMethod: 'squash',
       actor: AUTO_MERGE_ACTOR,
+      armOnMergeChecks: false,
+      landGuard: undefined,
     });
     expect(runGh).not.toHaveBeenCalled();
   });

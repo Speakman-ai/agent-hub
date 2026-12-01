@@ -7,7 +7,8 @@ description: >-
   covers.json lastVerifiedCommit, and telling model drift from a real bug.
   TRIGGER when you edit formal/**, a file listed in any formal/*/covers.json
   (server/autonomous.ts, server/kanban-blockers.ts, server/boot-resume-pending.ts,
-  server/orphaned-tasks.ts), server/formal/**,
+  server/orphaned-tasks.ts, the Finalize automation, native PR merge, boot
+  re-trigger and reaper files), server/formal/**,
   scripts/formal/**, or *-conformance.test.ts; when the formal-verify Finalize
   job fails or prints a drift warning; or when asked to "run the formal
   models", "verify:formal", "TLC", "model check", or "add a formal model". DO
@@ -30,6 +31,7 @@ npm run verify:formal                                  # every model, all config
 npm run verify:formal -- --model autonomous-dispatch   # one model
 npm run verify:formal:ci                               # what CI runs: only models the diff touches
 cd server && npx vitest run autonomous-dispatch-conformance   # fast-check, about 10 s
+cd server && npx vitest run finalize-automation                # both Finalize conformance files, about 20 s
 ```
 
 Needs Java 11+ (`java` on `PATH` or `JAVA_HOME`). Exit 0 = every config behaved as expected;
@@ -44,10 +46,11 @@ server test job, on every change.
 
 ## Covered files
 
-| Model                 | covers.json files                                                                                                | Conformance test                                 |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `autonomous-dispatch` | `server/autonomous.ts`, `server/kanban-blockers.ts`, `server/boot-resume-pending.ts`, `server/orphaned-tasks.ts` | `server/autonomous-dispatch-conformance.test.ts` |
-| `_smoke`              | none (toolchain self-test)                                                                                       | none                                             |
+| Model                 | covers.json files                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Conformance test                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `autonomous-dispatch` | `server/autonomous.ts`, `server/kanban-blockers.ts`, `server/boot-resume-pending.ts`, `server/orphaned-tasks.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                              | `server/autonomous-dispatch-conformance.test.ts`                                                                                                  |
+| `finalize-automation` | `server/finalize/automation-runner.ts`, `server/finalize/auto-merge-ready-pr.ts`, `server/auto-merge.ts`, `server/native-pr/service.ts`, `server/native-pr/merge.ts`, `server/native-pr/auto-merge-armed.ts`, `server/finalize/trigger-run.ts`, `server/finalize/post-push-session-lock.ts`, `server/finalize/boot-recovery.ts`, `server/finalize/boot-retrigger.ts`, `server/finalize/stuck-run-reaper.ts`, `server/finalize/finalize-reaper.ts`, `server/finalize/infra-retry.ts`, `server/finalize/review-dispute.ts`, `server/finalize/card-lifecycle.ts` | `server/finalize-automation-conformance.test.ts` (native merge, real git), `server/finalize-automation-gates-conformance.test.ts` (session gates) |
+| `_smoke`              | none (toolchain self-test)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | none                                                                                                                                              |
 
 If you move covered logic into a new file, add that file to `covers.json`. Otherwise the model
 silently stops running when that code changes.
