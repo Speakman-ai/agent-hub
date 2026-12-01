@@ -2711,9 +2711,6 @@ components:
         checkpoint_rewind_supported:
           type: boolean
           description: "True when the session engine supports Claude Code checkpoint file rewind (`POST /api/sessions/{sessionId}/rewind`). Today only `claude-code`. Other engines return HTTP 400 with `code: checkpoint_rewind_unsupported_engine` from that endpoint."
-        can_autopilot_mainline:
-          type: boolean
-          description: 'True when this server accepts an Autopilot start with `target: mainline` for this session. False until the default-branch landing path ships (unless the server opts in), and for workflow or unknown projects. Setup forms disable "Default branch + deploy" when false.'
         model:
           type: string
         use_worktree:
@@ -2732,7 +2729,6 @@ components:
           nullable: true
           enum:
             - chat
-            - autopilot
             - design
             - scoping
             - skill-builder
@@ -2742,10 +2738,10 @@ components:
             - qa
             - no-guardrails
             - null
-          description: "Session mode picker dimension: `chat` (default), `autopilot` (named-branch implement/push/preview-verify loop; never auto-merges), `design`, `scoping`, `skill-builder`, `consult`, or `orchestrate` (parent chat that starts other sessions and does not ship). NULL/absent on legacy rows → treated as `chat`. Set via `PATCH /api/sessions/{sessionId}` or `PUT .../mode`."
+          description: "Session mode picker dimension: `chat` (default), `design`, `scoping`, `skill-builder`, `consult`, or `orchestrate` (parent chat that starts other sessions and does not ship). NULL/absent on legacy rows → treated as `chat`. Set via `PATCH /api/sessions/{sessionId}` or `PUT .../mode`."
         finalize_pushed_count:
           type: integer
-          description: Number of Finalize runs for this session that reached status `pushed` (a PR was opened or updated). Autopilot sessions show this as a committed-PR counter instead of the Finalize button.
+          description: Number of Finalize runs for this session that reached status `pushed` (a PR was opened or updated).
         reasoning_effort:
           type: string
           nullable: true
@@ -2785,158 +2781,6 @@ components:
         pr_base_target_changed:
           type: integer
           nullable: true
-        autopilot:
-          type: object
-          nullable: true
-          properties:
-            durationHours:
-              type: integer
-            brief:
-              type: string
-            goal:
-              type: string
-            escalation:
-              type: string
-              enum:
-                - none
-                - low
-                - medium
-                - high
-            branch:
-              type: string
-            startedAt:
-              type: string
-              nullable: true
-            deadlineAt:
-              type: string
-              nullable: true
-            status:
-              type: string
-              enum:
-                - configuring
-                - running
-                - paused
-                - completed
-                - expired
-                - escalated
-            cycle:
-              type: integer
-            lastPushSha:
-              type: string
-              nullable: true
-            target:
-              type: string
-              enum:
-                - branch
-                - mainline
-              description: "`branch` pushes the named branch for a human to merge; `mainline` lands on the default branch and deploys `mainline.deployEnvironment`. Rows written before targets existed read as `branch`."
-            mainline:
-              type: object
-              nullable: true
-              properties:
-                deployEnvironment:
-                  type: string
-                landedCount:
-                  type: integer
-                lastLandedSha:
-                  type: string
-                  nullable: true
-                  description: Commit of this session's most recent landing. A re-push of it is recognised as already deployed.
-                restartOwed:
-                  type: object
-                  nullable: true
-                  properties:
-                    attemptId:
-                      type: string
-                    sha:
-                      type: string
-                    since:
-                      type: string
-                  required:
-                    - attemptId
-                    - sha
-                    - since
-                  description: Set when the remote confirmed an uncertain push never landed; Finalize owes a fresh run until one is accepted.
-                slot:
-                  type: object
-                  properties:
-                    phase:
-                      type: string
-                      enum:
-                        - idle
-                        - pushing
-                        - uncertain
-                        - landed
-                        - deploying
-                        - reporting
-                    attemptId:
-                      type: string
-                      nullable: true
-                    sha:
-                      type: string
-                      nullable: true
-                    deploymentId:
-                      type: string
-                      nullable: true
-                    outcome:
-                      type: object
-                      nullable: true
-                      properties:
-                        status:
-                          type: string
-                          enum:
-                            - succeeded
-                            - failed
-                            - cancelled
-                            - missing
-                            - undeployable
-                        detail:
-                          type: string
-                          nullable: true
-                        origin:
-                          type: string
-                          nullable: true
-                        readiness:
-                          type: string
-                          nullable: true
-                      required:
-                        - status
-                        - detail
-                        - origin
-                        - readiness
-                    escalatedAt:
-                      type: string
-                      nullable: true
-                    enteredAt:
-                      type: string
-                      nullable: true
-                  required:
-                    - phase
-                    - attemptId
-                    - sha
-                    - deploymentId
-                    - outcome
-                    - escalatedAt
-                    - enteredAt
-              required:
-                - deployEnvironment
-                - landedCount
-                - slot
-              description: Mainline landing slot; set only when `target` is `mainline`. One cycle at a time moves idle → pushing → (uncertain) → landed → deploying → reporting → idle.
-          required:
-            - durationHours
-            - brief
-            - goal
-            - escalation
-            - branch
-            - startedAt
-            - deadlineAt
-            - status
-            - cycle
-            - lastPushSha
-            - target
-            - mainline
-          description: Parsed Autopilot session config when `session_mode` is `autopilot`. Null until the startup card is submitted.
         code_changed_at:
           type: string
           nullable: true
@@ -4289,7 +4133,6 @@ components:
             - consult
             - scoping
             - skill-builder
-            - autopilot
           description: The control the session actually started with. On an `idempotencyKey` repeat this is the first request's mode, which can differ from the mode this request asked for.
         skippedSkills:
           type: array
@@ -21973,8 +21816,7 @@ components:
             - consult
             - scoping
             - skill-builder
-            - autopilot
-          description: Finalize level (`manual`/`review`/`push`/`merge`) or session mode (`consult`/`scoping`/`skill-builder`/`autopilot`). Defaults to the project default.
+          description: Finalize level (`manual`/`review`/`push`/`merge`) or session mode (`consult`/`scoping`/`skill-builder`). Defaults to the project default.
         engine:
           type: string
           minLength: 1
@@ -29072,7 +28914,6 @@ paths:
                   type: string
                   enum:
                     - chat
-                    - autopilot
                     - design
                     - scoping
                     - skill-builder
@@ -29521,7 +29362,6 @@ paths:
                   type: string
                   enum:
                     - chat
-                    - autopilot
                     - design
                     - scoping
                     - skill-builder
@@ -30689,7 +30529,6 @@ paths:
                   type: string
                   enum:
                     - chat
-                    - autopilot
                     - design
                     - scoping
                     - skill-builder
@@ -30721,193 +30560,6 @@ paths:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "503":
           description: Session environment transition support is unavailable.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SessionErrorResponse"
-  /api/sessions/{sessionId}/autopilot:
-    post:
-      tags:
-        - Sessions
-      summary: Configure and start Autopilot on a session
-      description: Persists duration, brief, goal, escalation, and where to ship, pins Finalize to push, and kicks the Autopilot loop on this same session. The `branch` target binds a named feature branch and verifies in the session preview (merge stays human). The `mainline` target keeps the session branch, lands each validated change on the default branch, deploys `deployEnvironment`, and verifies on that live environment.
-      parameters:
-        - schema:
-            type: string
-            description: Session UUID.
-          required: true
-          description: Session UUID.
-          name: sessionId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                durationHours:
-                  type: integer
-                  minimum: 0
-                  maximum: 72
-                brief:
-                  type: string
-                  minLength: 1
-                  maxLength: 8000
-                goal:
-                  type: string
-                  minLength: 1
-                  maxLength: 4000
-                escalation:
-                  type: string
-                  enum:
-                    - none
-                    - low
-                    - medium
-                    - high
-                target:
-                  type: string
-                  enum:
-                    - branch
-                    - mainline
-                  description: Where Autopilot ships. `branch` (default) pushes a named feature branch and a human merges. `mainline` (refused with `autopilot_mainline_unavailable` when the server turned it off) lands each validated change on the repository default branch, deploys `deployEnvironment`, and verifies on it.
-                branch:
-                  type: string
-                  maxLength: 255
-                  description: Feature branch for the `branch` target (required there). Ignored for `mainline`.
-                deployEnvironment:
-                  type: string
-                  maxLength: 64
-                  description: "Required for `mainline`: a deploy.yaml environment declared on the default branch and not paused."
-                images:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      id:
-                        type: string
-                        minLength: 1
-                      filename:
-                        type: string
-                        pattern: ^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$
-                      originalName:
-                        type: string
-                        minLength: 1
-                      contentType:
-                        type: string
-                        minLength: 1
-                      url:
-                        type: string
-                        pattern: ^\/uploads\/[A-Za-z0-9_-]+\.[A-Za-z0-9]+$
-                    required:
-                      - id
-                      - filename
-                      - originalName
-                      - contentType
-                      - url
-                  description: Uploaded brief attachments returned by the upload endpoints. Included in the opening chat turn.
-              required:
-                - durationHours
-                - brief
-                - goal
-                - escalation
-      responses:
-        "200":
-          description: Autopilot started.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Session"
-        "400":
-          description: Validation failed, the named branch could not be bound, `mainline` is turned off on this server (`autopilot_mainline_unavailable`), or (mainline) the default branch deploy.yaml is missing, invalid, does not declare `deployEnvironment`, or has it paused. Preflight errors list `declaredEnvironments`.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  message:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        field:
-                          type: string
-                        message:
-                          type: string
-                      required:
-                        - field
-                        - message
-                  declaredEnvironments:
-                    type: array
-                    items:
-                      type: string
-                required:
-                  - error
-        "404":
-          description: Session not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SessionErrorResponse"
-        "409":
-          description: The session is busy, the opening turn was not accepted, this session's mainline slot still owes a landing (`autopilot_slot_busy`), or another session owns that project/environment (`autopilot_environment_owned`).
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  message:
-                    type: string
-                  ownerSessionId:
-                    type: string
-                required:
-                  - error
-  /api/sessions/{sessionId}/autopilot/unstick:
-    post:
-      tags:
-        - Sessions
-      summary: Unstick a hung Autopilot session and continue
-      description: Kills the in-flight agent process, cancels running Finalize/CI, clears the message queue, and sends a continue prompt so Autopilot resumes from the current worktree. Use after a dropped network leaves the session busy so new messages only queue.
-      parameters:
-        - schema:
-            type: string
-            description: Session UUID.
-          required: true
-          description: Session UUID.
-          name: sessionId
-          in: path
-      responses:
-        "200":
-          description: Autopilot unstuck and a continue turn was accepted.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Session"
-        "400":
-          description: The session is not in Autopilot mode.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SessionErrorResponse"
-        "404":
-          description: Session not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SessionErrorResponse"
-        "409":
-          description: Autopilot is not running, the previous operation has not stopped, or the continue turn was not accepted.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SessionErrorResponse"
-        "500":
-          description: Recovery cleanup failed; no continue turn was started.
           content:
             application/json:
               schema:

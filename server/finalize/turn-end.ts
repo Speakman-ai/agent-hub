@@ -39,9 +39,7 @@ export const finalizeTurnEndSubscriber: TurnEndSubscriber = {
 };
 
 /**
- * Subscribe to every session's turn-end. Autopilot uses this to settle an
- * implementation operation as soon as the worker turn finishes, rather than
- * waiting for the next ticker pulse. Per-session subscribers still work.
+ * Subscribe to every session's turn-end. Per-session subscribers still work.
  */
 export function subscribeAllTurnEnds(
   onTurnEnd: (sessionId: string, outcome: 'turn_ended' | 'spawn_failed') => void,

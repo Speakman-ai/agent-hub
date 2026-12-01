@@ -154,7 +154,7 @@ function canRemember(a: ApprovalRequest): boolean {
   return !!(a.domain && a.userId && a.projectId);
 }
 
-/** Stop / autopilot unstick: end every wait in this session without an answer. */
+/** Stop: end every wait in this session without an answer. */
 export function abortApprovalsForSession(sessionId: string, detail: string): number {
   let n = 0;
   for (const [id, w] of Array.from(waiters)) {

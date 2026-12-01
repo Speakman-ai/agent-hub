@@ -403,7 +403,7 @@ describe('review-environment findings', () => {
     expect(
       allFindingsAreReviewEnvironmentOnly([
         { body: 'Review incomplete: local reads failed (bwrap).' },
-        { body: '**[6/10]** Missing caller for mintAutopilotWorkerCredential.' },
+        { body: '**[6/10]** Missing caller for mintWorkerCredential.' },
       ]),
     ).toBe(false);
   });

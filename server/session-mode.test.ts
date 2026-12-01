@@ -25,7 +25,6 @@ describe('session-mode helpers', () => {
   it('exposes the canonical mode list with chat as the default', () => {
     expect(SESSION_MODES).toEqual([
       'chat',
-      'autopilot',
       'design',
       'scoping',
       'skill-builder',
@@ -46,11 +45,11 @@ describe('session-mode helpers', () => {
       expect(isSessionMode('scoping')).toBe(true);
       expect(isSessionMode('skill-builder')).toBe(true);
       expect(isSessionMode('consult')).toBe(true);
-      expect(isSessionMode('autopilot')).toBe(true);
     });
 
     it('rejects unknown strings and non-strings', () => {
       expect(isSessionMode('build')).toBe(false);
+      expect(isSessionMode('autopilot')).toBe(false);
       expect(isSessionMode('DESIGN')).toBe(false);
       expect(isSessionMode('')).toBe(false);
       expect(isSessionMode(null)).toBe(false);
@@ -123,11 +122,12 @@ describe('session-mode helpers', () => {
     it('is not a session mode, and a stale row normalizes to chat', () => {
       expect(isSessionMode('isolated')).toBe(false);
       expect(normalizeSessionMode('isolated')).toBe('chat');
+      expect(normalizeSessionMode('autopilot')).toBe('chat');
     });
   });
 
   describe('isShippingCompatibleSessionMode', () => {
-    it('is true for chat and autopilot only (a stale isolated row ships like chat)', () => {
+    it('is true for chat (stale isolated and autopilot rows ship like chat)', () => {
       expect(isShippingCompatibleSessionMode('chat')).toBe(true);
       expect(isShippingCompatibleSessionMode('isolated')).toBe(true);
       expect(isShippingCompatibleSessionMode('autopilot')).toBe(true);

@@ -43,9 +43,8 @@
  *     the runtime cap but never raise it.
  *   - `origin` is an optional http(s) origin (scheme://host[:port], no path)
  *     naming where this environment actually deploys. `readiness` is an optional
- *     same-origin probe URL, or a path resolved against `origin`. Autopilot
- *     binds its local target to these fields at start; omitting them is valid
- *     for gated/cloud environments that Autopilot will not use.
+ *     same-origin probe URL, or a path resolved against `origin`. Both are
+ *     recorded on each deployment; omitting them is valid.
  *   - `preview` is an optional block declaring what a PR environment boots
  *     (compose file, exposed service + port, post-up steps, health path,
  *     preview-secret names). See `deploy-preview-config.ts`. When present,
@@ -123,7 +122,7 @@ export interface DeployEnvironmentConfig {
   timeoutMinutes: number;
   /**
    * Where this environment deploys (scheme://host[:port]). Null when the YAML
-   * omits `origin`. Autopilot requires this to match its local target.
+   * omits `origin`.
    */
   origin: string | null;
   /**

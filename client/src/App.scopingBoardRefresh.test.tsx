@@ -166,7 +166,7 @@ describe('App scoping board refresh', () => {
     expect(select).toHaveValue('');
     const scopedBoard = {
       ...EMPTY_BOARD,
-      epics: [{ id: 'e-1', name: 'Project Autopilot', color: '#6366F1' }],
+      epics: [{ id: 'e-1', name: 'Project Alpha', color: '#6366F1' }],
       phases: [{ id: 'phase-1', epic_id: 'e-1', name: 'Initial build', position: 0 }],
       specItems: [
         {
@@ -190,7 +190,7 @@ describe('App scoping board refresh', () => {
     });
 
     await waitFor(() => expect(select).toHaveValue('e-1'));
-    expect(screen.getByRole('option', { name: 'Project Autopilot' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Project Alpha' })).toBeInTheDocument();
     expect(screen.getByTestId('scoping-open-epic')).toBeInTheDocument();
     expect(screen.getByTestId('epic-scope-workbench')).toBeInTheDocument();
     expect(api.getBoard).toHaveBeenLastCalledWith('proj-1', { limit: 'all' });

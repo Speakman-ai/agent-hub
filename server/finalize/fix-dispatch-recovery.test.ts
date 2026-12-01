@@ -94,7 +94,7 @@ describe('dispatchFixWithRecovery', () => {
 describe('fix redispatch helpers', () => {
   it('classifies only non-human kills as recoverable', () => {
     expect(isRecoverableFixTurnFailure(killed())).toBe(true);
-    expect(isRecoverableFixTurnFailure(killed('autopilot_unstick'))).toBe(true);
+    expect(isRecoverableFixTurnFailure(killed('server_shutdown'))).toBe(true);
     expect(isRecoverableFixTurnFailure(killed('user_cancel'))).toBe(false);
     expect(isRecoverableFixTurnFailure(ENDED)).toBe(false);
   });

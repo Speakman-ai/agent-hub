@@ -12,8 +12,8 @@ describe('sessionControlAppIcon', () => {
     expect(sessionControlAppIcon('isolated')).toBe('construct-outline');
   });
 
-  it('maps Autopilot to rocket-outline', () => {
-    expect(sessionControlAppIcon('autopilot')).toBe('rocket-outline');
+  it('maps No Guardrails to flash and a stale autopilot value to the default icon', () => {
+    expect(sessionControlAppIcon('autopilot')).toBe('construct-outline');
     expect(sessionControlAppIcon('no-guardrails')).toBe('flash');
   });
 });

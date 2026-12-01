@@ -6,12 +6,12 @@ import {
 } from './backgroundSessionModes';
 
 describe('backgroundSessionModeOptions', () => {
-  it('offers build levels and non-shipping modes on dev projects, never Design or VM', () => {
+  it('offers build levels and non-shipping modes on dev projects, never Design, VM or Autopilot', () => {
     const values = backgroundSessionModeOptions({ mode: 'dev' }).map((o) => o.value);
     expect(values).toContain('manual');
     expect(values).toContain('merge');
     expect(values).toContain('consult');
-    expect(values).toContain('autopilot');
+    expect(values).not.toContain('autopilot');
     expect(values).not.toContain('design');
     expect(values).not.toContain('isolated');
   });

@@ -24,7 +24,6 @@ import { mkdtempSync, writeFileSync, rmSync, chmodSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { getStmts } from './db.js';
-import { beginSessionRecovery, endSessionRecovery } from './session-recovery.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { ChildProcess } from 'child_process';
 import type { ActiveChatProcess } from './active-chat-process.js';
@@ -204,28 +203,6 @@ describe('turn-error gate lifecycle (sessions.last_turn_error)', () => {
       }
     },
   );
-
-  it('rejects new chat dispatch while recovery is stopping the old operation', async () => {
-    const { agentId, sessionId } = seedSession('recovering');
-    const deps = makeDeps(agentId, slowCleanBin);
-    const accepted = vi.fn();
-    const { handleChat } = createChatHandler(deps);
-    beginSessionRecovery(sessionId);
-    try {
-      await handleChat(null, {
-        type: 'chat',
-        agentId,
-        sessionId,
-        content: 'new work',
-        _onUserMessagePersisted: accepted,
-      });
-      expect(accepted).toHaveBeenCalledWith(false);
-      expect(deps.activeProcesses.has(sessionId)).toBe(false);
-      expect(getStmts().getNextQueuedMessage.get(sessionId)).toBeUndefined();
-    } finally {
-      endSessionRecovery(sessionId);
-    }
-  });
 
   it('sets the error gate before draining after an ENOENT spawn and preserves it on close', async () => {
     const { agentId, sessionId } = seedSession('enoent');

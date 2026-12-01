@@ -1,7 +1,7 @@
 /**
  * Lazy access to saved Deployments settings for modules that must not open the
  * database at import time. `deploy-settings-store.ts` imports `db.ts`, whose
- * module load runs `initDb()`; PR-list, PR environment and Autopilot helpers
+ * module load runs `initDb()`; PR-list and PR environment helpers
  * are imported by routes and tests that never touch the DB, so they load the
  * store on first use instead.
  */

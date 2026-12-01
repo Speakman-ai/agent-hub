@@ -929,7 +929,7 @@ describe('collectLocalDiffInputs', () => {
   });
 
   it('keeps an implementation-scale diff whole under the attached corpus budget', async () => {
-    const body = `diff --git a/server/session-autopilot.ts b/server/session-autopilot.ts\n+${'s'.repeat(300_000)}\n`;
+    const body = `diff --git a/server/session-poller.ts b/server/session-poller.ts\n+${'s'.repeat(300_000)}\n`;
     const runGit = vi.fn().mockImplementation((args: string[]) => {
       if (args[0] === 'rev-parse') {
         return Promise.resolve({
@@ -938,7 +938,7 @@ describe('collectLocalDiffInputs', () => {
         });
       }
       if (args[1] === '--name-only') {
-        return Promise.resolve({ stdout: 'server/session-autopilot.ts\n', stderr: '' });
+        return Promise.resolve({ stdout: 'server/session-poller.ts\n', stderr: '' });
       }
       return Promise.resolve({ stdout: body, stderr: '' });
     });
@@ -2041,11 +2041,8 @@ describe('truncateDiffAtFileBoundary', () => {
 
   it('keeps implementation patches when generated OpenAPI would consume the budget', () => {
     const yaml = patch('docs/api/openapi.yaml', `+${'y'.repeat(4000)}\n`);
-    const tests = patch('server/session-autopilot.test.ts', `+${'t'.repeat(800)}\n`);
-    const impl = patch(
-      'server/session-autopilot.ts',
-      '+export function startAutopilotConfig() {}\n',
-    );
+    const tests = patch('server/session-poller.test.ts', `+${'t'.repeat(800)}\n`);
+    const impl = patch('server/session-poller.ts', '+export function startPollerConfig() {}\n');
     const routes = patch(
       'server/routes/sessions.ts',
       '+export default function createSessionRoutes() {}\n',
@@ -2056,14 +2053,14 @@ describe('truncateDiffAtFileBoundary', () => {
     );
 
     expect(result.severedPatch).toBe(false);
-    expect(result.diff).toContain('startAutopilotConfig');
+    expect(result.diff).toContain('startPollerConfig');
     expect(result.diff).toContain('createSessionRoutes');
     expect(result.diff).not.toContain('docs/api/openapi.yaml');
   });
 
   it('prefers implementation over tests when both cannot fit', () => {
-    const tests = patch('server/session-autopilot.test.ts', `+${'t'.repeat(400)}\n`);
-    const impl = patch('server/session-autopilot.ts', `+${'c'.repeat(400)}\n`);
+    const tests = patch('server/session-poller.test.ts', `+${'t'.repeat(400)}\n`);
+    const impl = patch('server/session-poller.ts', `+${'c'.repeat(400)}\n`);
     const result = truncateDiffAtFileBoundary(
       tests + impl,
       Buffer.byteLength(impl, 'utf8') + DIFF_MARKER_RESERVE_BYTES,
@@ -2106,7 +2103,7 @@ describe('truncateDiffAtFileBoundary', () => {
     // several 1–7 KB helpers filled the budget and omitted the store, which is
     // the file the reviewer has to certify. Largest-first keeps the store.
     const errors = patch('server/session-mode.ts', `+${'e'.repeat(300)}\n`);
-    const schema = patch('server/session-autopilot.ts', `+${'c'.repeat(300)}\n`);
+    const schema = patch('server/session-poller.ts', `+${'c'.repeat(300)}\n`);
     const store = patch('server/worktree.ts', `+${'s'.repeat(800)}\n`);
     const db = patch('server/db.ts', `+${'d'.repeat(300)}\n`);
     const budget =
@@ -2118,7 +2115,7 @@ describe('truncateDiffAtFileBoundary', () => {
     expect(result.diff).toContain('server/worktree.ts');
     expect(result.diff).toContain('ssss');
     expect(result.omittedFiles).toEqual(
-      expect.arrayContaining(['server/session-autopilot.ts', 'server/db.ts']),
+      expect.arrayContaining(['server/session-poller.ts', 'server/db.ts']),
     );
     expect(result.omittedFiles).not.toContain('server/worktree.ts');
   });
@@ -2229,16 +2226,13 @@ describe('orderUnifiedDiffForReviewCorpus', () => {
   it('puts implementation ahead of tests and generated OpenAPI', () => {
     const yaml = patch('docs/api/openapi.yaml', '+generated\n');
     const tests = patch('server/session-env/host-session-env.test.ts', '+describe\n');
-    const impl = patch(
-      'server/session-autopilot.ts',
-      '+export function startAutopilotConfig() {}\n',
-    );
+    const impl = patch('server/session-poller.ts', '+export function startPollerConfig() {}\n');
     const ordered = orderUnifiedDiffForReviewCorpus(yaml + tests + impl);
 
-    expect(ordered.indexOf('session-autopilot.ts')).toBeLessThan(
+    expect(ordered.indexOf('session-poller.ts')).toBeLessThan(
       ordered.indexOf('host-session-env.test.ts'),
     );
-    expect(ordered.indexOf('session-autopilot.ts')).toBeLessThan(ordered.indexOf('openapi.yaml'));
+    expect(ordered.indexOf('session-poller.ts')).toBeLessThan(ordered.indexOf('openapi.yaml'));
   });
 
   it('puts implementation ahead of disposable fixture drivers', () => {
@@ -2412,13 +2406,13 @@ describe('buildLocalDiffReviewerPrompt — partial-input disclosure', () => {
       inputs: {
         ...fakeInputs,
         omittedFileCount: 42,
-        omittedFiles: ['server/session-autopilot.ts', 'server/routes/sessions.ts'],
+        omittedFiles: ['server/session-poller.ts', 'server/routes/sessions.ts'],
       },
     });
     expect(prompt).toContain('Partial input');
     expect(prompt).toContain('42 file patch(es) were omitted');
     expect(prompt).toContain('Omitted patches');
-    expect(prompt).toContain('server/session-autopilot.ts');
+    expect(prompt).toContain('server/session-poller.ts');
     expect(prompt).toContain('when local reads work');
     expect(prompt).toContain('bwrap');
     expect(prompt).toContain('access failure');

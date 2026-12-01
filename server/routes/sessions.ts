@@ -32,7 +32,6 @@ import {
   AddSessionAgentRequestSchema,
   PutSessionAgentModelRequestSchema,
   PutSessionAgentEngineRequestSchema,
-  StartSessionAutopilotRequestSchema,
 } from './sessions.openapi.js';
 import {
   normalizeSessionMode,
@@ -41,7 +40,6 @@ import {
   validateQaSessionMode,
   defaultSessionModeForProject,
   isShippingCompatibleSessionMode,
-  isAutopilotModeActive,
   orchestrateSpawnParentId,
   type SessionMode,
 } from '../session-mode.js';
@@ -176,26 +174,6 @@ import { sessionIsLockedAfterFinalizePush } from '../finalize/post-push-session-
 import { maybeAutoPushReadyFinalizeRun } from '../finalize/automation-runner.js';
 import { parseFinalizeAutomation, shouldAutoPushAfterReady } from '../finalize/automation.js';
 import type { SessionRetargetOutcomeSchema } from './sessions.openapi.js';
-import { kickoffSeededTurn } from '../seeded-session-kickoff.js';
-import {
-  bindAutopilotBranch,
-  serializeAutopilotConfig,
-  startAutopilotConfig,
-  validateAutopilotSetupInput,
-  buildAutopilotStartUserMessage,
-} from '../session-autopilot.js';
-import { unstickAutopilotSession } from '../session-autopilot-unstick.js';
-import {
-  autopilotMainlineStartEnabled,
-  checkMainlineAutopilotTarget,
-  findMainlineEnvironmentOwner,
-  listMainlineAutopilotCandidates,
-} from '../session-autopilot-mainline-start.js';
-import {
-  AUTOPILOT_MAINLINE_UNAVAILABLE_MESSAGE,
-  parseAutopilotSessionConfig,
-} from '../../shared/utils/sessionAutopilot.js';
-import { resolveDefaultBranchIn } from '../git-default-branch.js';
 import { getUserProjectDefaultFinalizeAutomation } from '../user-project-settings.js';
 import {
   enrichSessionForClient,
@@ -849,9 +827,6 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         );
       } else if (requestedMode !== undefined && requestedMode !== 'chat') {
         stmts.updateSessionMode.run(requestedMode, id);
-      }
-      if (requestedMode === 'autopilot') {
-        markSessionFinalizeAutomation(stmts, id, 'push');
       }
       if (
         !isWorkflowProject(found?.project) &&
@@ -1928,16 +1903,6 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     }
 
     const finalMode = nextMode ?? normalizeSessionMode(existing.session_mode);
-    if (
-      isAutopilotModeActive({ session_mode: finalMode }) &&
-      parsed.finalize_automation === 'merge'
-    ) {
-      return res.status(400).json({
-        error: 'autopilot_does_not_merge',
-        message:
-          'Autopilot pushes a named feature branch and never auto-merges. A human merges to the default branch.',
-      });
-    }
     const finalAskMode = parsed.ask_mode !== undefined ? 0 : Number(existing.ask_mode ?? 0);
     const finalModeBlocksFinalize =
       !isShippingCompatibleSessionMode(finalMode) || finalAskMode !== 0;
@@ -1975,8 +1940,6 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         // end-of-turn auto-commit (see maybeAutoStartFinalizeForSession via
         // auto-git.ts).
         stmts.updateSessionFinalizeAutomation.run(parsed.finalize_automation, sessionId);
-      } else if (nextMode === 'autopilot') {
-        stmts.updateSessionFinalizeAutomation.run('push', sessionId);
       } else if (shouldClearFinalizeAutomation) {
         stmts.updateSessionFinalizeAutomation.run('manual', sessionId);
       }
@@ -2753,8 +2716,6 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (enteringNonShippingMode) {
         stmts.updateSessionAskMode.run(0, req.params.sessionId);
         stmts.updateSessionFinalizeAutomation.run('manual', req.params.sessionId);
-      } else if (mode === 'autopilot') {
-        stmts.updateSessionFinalizeAutomation.run('push', req.params.sessionId);
       }
     });
     persistMode();
@@ -2762,300 +2723,6 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     const enriched = enrichSessionForClient(updated, stmts, sessionProject);
     deps.broadcast({ type: 'session-updated', session: enriched });
     res.json(enriched);
-  });
-
-  class AutopilotStartRaceError extends Error {}
-
-  /** Which obligation the stored mainline slot still holds, or null when idle. */
-  function autopilotSlotBusy(raw: string | null | undefined): string | null {
-    const stored = parseAutopilotSessionConfig(raw ?? null);
-    const phase = stored?.target === 'mainline' ? stored.mainline?.slot.phase : 'idle';
-    if (!phase || phase === 'idle') return null;
-    if (phase === 'pushing' || phase === 'uncertain') return 'landing';
-    if (phase === 'reporting') return 'reporting on';
-    return 'deploying';
-  }
-
-  function mainlineOwnerConflict(
-    sessionId: string,
-    projectId: string | null,
-    environment: string,
-  ): Record<string, unknown> | null {
-    if (!projectId) return null;
-    const owner = findMainlineEnvironmentOwner({
-      candidates: listMainlineAutopilotCandidates(getDb()),
-      projectOf: (agentId) => findAgent(agentId)?.project?.id ?? null,
-      projectId,
-      environment,
-      excludeSessionId: sessionId,
-    });
-    if (!owner) return null;
-    return {
-      error: 'autopilot_environment_owned',
-      message:
-        owner.reason === 'owes_landing'
-          ? `Another session is still landing a commit on environment "${environment.trim()}". Start again once its deploy finishes.`
-          : `Another session is already running default-branch Autopilot on environment "${environment.trim()}". Stop it first.`,
-      ownerSessionId: owner.sessionId,
-    };
-  }
-
-  router.post('/api/sessions/:sessionId/autopilot', async (req: Request, res: Response) => {
-    const parsed = parseBody(StartSessionAutopilotRequestSchema, req, res);
-    if (!parsed) return;
-    const sessionId = String(req.params.sessionId);
-    const existing = stmts.getSession.get(sessionId) as SessionRow | undefined;
-    if (!existing) return res.status(404).json({ error: 'Session not found' });
-    if (!userOwnsSession(req as AuthenticatedRequest, sessionId)) {
-      return res.status(404).json({ error: 'Session not found' });
-    }
-    const sessionProject = findAgent(existing.agent_id)?.project ?? null;
-    if (isWorkflowProject(sessionProject)) {
-      return res.status(400).json({
-        error: 'autopilot_not_allowed_on_workflow_project',
-        message: 'Autopilot is a code-shipping session mode. Use a dev project.',
-      });
-    }
-    const validated = validateAutopilotSetupInput(parsed);
-    if (!validated.ok) {
-      return res.status(400).json({ error: 'invalid_autopilot_setup', details: validated.errors });
-    }
-    if (validated.value.target === 'mainline' && !autopilotMainlineStartEnabled()) {
-      return res.status(400).json({
-        error: 'autopilot_mainline_unavailable',
-        message: AUTOPILOT_MAINLINE_UNAVAILABLE_MESSAGE,
-      });
-    }
-
-    // Serialize startup under the same worktree lock the branch picker uses.
-    // Positioning the checkout onto the Autopilot branch and persisting the
-    // config must not race a live turn or Finalize run using the same worktree.
-    if (!tryAcquireSessionWorktreeLock(sessionId, 'autopilot-start')) {
-      return res.status(409).json({
-        error: 'autopilot_session_busy',
-        message: 'The session is already starting or switching a turn',
-      });
-    }
-    let cfgForKickoff: ReturnType<typeof startAutopilotConfig> | null = null;
-    try {
-      const current = stmts.getSession.get(sessionId) as SessionRow | undefined;
-      if (!current) return res.status(404).json({ error: 'Session not found' });
-
-      // A new config replaces the stored one wholesale, so a slot that still
-      // owes a landing (push in flight, deploy owed, report undelivered)
-      // must drain first or that obligation is lost.
-      const slotBusy = autopilotSlotBusy(current.autopilot_session_config);
-      if (slotBusy) {
-        return res.status(409).json({
-          error: 'autopilot_slot_busy',
-          message: `This session's previous default-branch run is still ${slotBusy} a commit. Start again once it finishes.`,
-        });
-      }
-      const mainlineEnv =
-        validated.value.target === 'mainline' ? validated.value.deployEnvironment : null;
-      if (mainlineEnv) {
-        const owner = mainlineOwnerConflict(sessionId, sessionProject?.id ?? null, mainlineEnv);
-        if (owner) return res.status(409).json(owner);
-      }
-
-      // A provisioned worktree may already hold active or unpushed work.
-      // Repositioning it onto the Autopilot branch would strand that work
-      // (the checkout helper's porcelain probe only sees uncommitted changes,
-      // not committed-but-unpushed commits), so gate on both here — mirroring
-      // PUT /worktree-branch.
-      if (current.worktree_path) {
-        const activeTask = stmts.getActiveTask.get(sessionId) as
-          | { status?: string | null }
-          | undefined;
-        if (activeProcesses.has(sessionId) || activeTask?.status === 'running') {
-          return res.status(409).json({
-            error: 'autopilot_session_active',
-            message: 'Cannot start Autopilot while the session is active',
-          });
-        }
-        const activeFinalizeRuns = stmts.getActiveFinalizeRuns.all() as Array<{
-          session_id?: string | null;
-        }>;
-        if (activeFinalizeRuns.some((run) => run.session_id === sessionId)) {
-          return res.status(409).json({
-            error: 'autopilot_finalize_active',
-            message: 'Cannot start Autopilot while Finalize is active',
-          });
-        }
-        let changes;
-        try {
-          const io = await sessionWorktreeIo(current);
-          if (!io) throw new Error('Session has no worktree');
-          changes = await checkWorktreeChanges(io);
-        } catch (err: unknown) {
-          return res.status(409).json({
-            error: 'autopilot_worktree_unverifiable',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-        if (changes.hasUncommitted || changes.hasUnpushed) {
-          return res.status(409).json({
-            error: 'autopilot_worktree_dirty',
-            message: 'The session worktree has changes or commits that must be preserved first',
-          });
-        }
-      }
-
-      const cfg = startAutopilotConfig(validated.value);
-      if (cfg.target === 'mainline' && cfg.mainline) {
-        // Mainline keeps the session's own worktree branch: Finalize lands
-        // each validated commit on the default branch, so there is no
-        // Autopilot branch to bind.
-        if (!sessionProject) return res.status(404).json({ error: 'Project not found' });
-        const checked = await checkMainlineAutopilotTarget(
-          sessionProject,
-          cfg.mainline.deployEnvironment,
-          {
-            sessionDefaultBranch: async () => {
-              const io = current.worktree_path ? await sessionWorktreeIo(current) : null;
-              return io ? resolveDefaultBranchIn(io) : null;
-            },
-          },
-        );
-        if (!checked.ok) {
-          return res.status(400).json({
-            error: checked.error,
-            message: checked.message,
-            declaredEnvironments: checked.declaredEnvironments,
-          });
-        }
-        cfg.branch = checked.defaultBranch;
-      } else {
-        const bound = await bindAutopilotBranch({
-          session: current,
-          branch: cfg.branch,
-          // Record the Autopilot branch as both the fresh-branch name and the
-          // existing-branch checkout target, so a session provisioned later
-          // resumes an existing remote branch from its tip (and a not-yet-created
-          // name still cuts fresh). See worktree.ts requireExactBranch handling.
-          persistBranch: (branch) => {
-            stmts.updateSessionWorktreeBranch.run(branch, sessionId);
-            stmts.setSessionWorktreeCheckoutBranch.run(branch, sessionId);
-          },
-        });
-        if (!bound.ok) {
-          return res.status(400).json({ error: 'autopilot_branch_failed', message: bound.message });
-        }
-        cfg.branch = bound.branch;
-      }
-      // The checks above ran across awaits. Decide again from the stored rows
-      // in the same synchronous transaction as the write, so a concurrent
-      // start cannot claim the environment or refill the slot in between.
-      const persistStart = getDb().transaction((): Record<string, unknown> | null => {
-        const fresh = stmts.getSession.get(sessionId) as SessionRow | undefined;
-        const storedRaw = fresh?.autopilot_session_config ?? null;
-        const busyNow = autopilotSlotBusy(storedRaw);
-        if (busyNow) {
-          return {
-            error: 'autopilot_slot_busy',
-            message: `This session's previous default-branch run is still ${busyNow} a commit. Start again once it finishes.`,
-          };
-        }
-        if (cfg.target === 'mainline' && cfg.mainline) {
-          const owner = mainlineOwnerConflict(
-            sessionId,
-            sessionProject?.id ?? null,
-            cfg.mainline.deployEnvironment,
-          );
-          if (owner) return owner;
-        }
-        stmts.updateSessionMode.run('autopilot', sessionId);
-        stmts.updateSessionFinalizeAutomation.run('push', sessionId);
-        stmts.updateSessionAskMode.run(0, sessionId);
-        stmts.updateSessionReactLoop.run(1, sessionId);
-        const wrote = stmts.casSessionAutopilotConfig.run(
-          serializeAutopilotConfig(cfg),
-          sessionId,
-          storedRaw,
-        );
-        if (wrote.changes !== 1) throw new AutopilotStartRaceError();
-        return null;
-      });
-      let refused: Record<string, unknown> | null;
-      try {
-        refused = persistStart();
-      } catch (err) {
-        if (!(err instanceof AutopilotStartRaceError)) throw err;
-        refused = {
-          error: 'autopilot_session_busy',
-          message: 'The Autopilot config changed while starting. Try again.',
-        };
-      }
-      if (refused) return res.status(409).json(refused);
-      cfgForKickoff = cfg;
-    } finally {
-      releaseSessionWorktreeLock(sessionId, 'autopilot-start');
-      setImmediate(() => deps.drainSessionQueue?.(sessionId));
-    }
-    const cfg = cfgForKickoff;
-    if (!cfg) {
-      return res
-        .status(500)
-        .json({ error: 'autopilot_start_failed', message: 'Autopilot config was not persisted' });
-    }
-    const updatedAfter = stmts.getSession.get(sessionId) as SessionRow;
-    const enrichedAfter = enrichSessionWithAgents(
-      updatedAfter,
-      stmts,
-      getEnrichedAgent,
-      sessionProject,
-      config,
-    );
-    deps.broadcast({ type: 'session-updated', session: enrichedAfter });
-    try {
-      await kickoffSeededTurn({
-        handleChat,
-        agentId: existing.agent_id,
-        sessionId,
-        content: buildAutopilotStartUserMessage(cfg),
-        images: parsed.images,
-      });
-    } catch (err) {
-      return res.status(409).json({
-        error: 'autopilot_start_failed',
-        message: err instanceof Error ? err.message : String(err),
-        session: enrichSessionWithAgents(
-          stmts.getSession.get(sessionId) as SessionRow,
-          stmts,
-          getEnrichedAgent,
-          sessionProject,
-          config,
-        ),
-      });
-    }
-    const after = stmts.getSession.get(sessionId) as SessionRow;
-    res.json(enrichSessionWithAgents(after, stmts, getEnrichedAgent, sessionProject, config));
-  });
-
-  router.post('/api/sessions/:sessionId/autopilot/unstick', async (req: Request, res: Response) => {
-    const sessionId = String(req.params.sessionId);
-    const existing = stmts.getSession.get(sessionId) as SessionRow | undefined;
-    if (!existing) return res.status(404).json({ error: 'Session not found' });
-    if (!userOwnsSession(req as AuthenticatedRequest, sessionId)) {
-      return res.status(404).json({ error: 'Session not found' });
-    }
-    const result = await unstickAutopilotSession({
-      sessionId,
-      stmts,
-      broadcast,
-      activeProcesses,
-      handleChat,
-    });
-    if (!result.ok) {
-      return res.status(result.status).json({ error: result.error, message: result.message });
-    }
-    const sessionProject = findAgent(existing.agent_id)?.project ?? null;
-    const after = stmts.getSession.get(sessionId) as SessionRow;
-    res.json({
-      ...enrichSessionWithAgents(after, stmts, getEnrichedAgent, sessionProject, config),
-      killedProcess: result.killedProcess,
-      cancelledFinalizeRunId: result.cancelledFinalizeRunId,
-    });
   });
 
   /**

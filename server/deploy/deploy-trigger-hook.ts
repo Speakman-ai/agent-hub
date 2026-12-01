@@ -110,11 +110,6 @@ export interface DeployTriggerHookDeps {
   findMatchingTriggers?: typeof defaultFindMatchingTriggers;
   /** Test seam — defaults to {@link defaultIsEnvironmentDeployable}. */
   isEnvironmentDeployable?: typeof defaultIsEnvironmentDeployable;
-  /**
-   * Skip push/schedule deploys for a caller-owned target.
-   * Tests inject this; production leaves it unset (never skip).
-   */
-  skipOwnedTarget?: (projectId: string, environment: string, ref?: string) => boolean;
   /** Orchestrator overrides (runner backend, clock, env, …) for tests. */
   orchestratorDeps?: Partial<DeployOrchestratorDeps>;
   /** Override for tests to capture log lines. */
@@ -242,8 +237,6 @@ async function runTriggeredDeployments(
       continue;
     }
 
-    const skipOwned = deps.skipOwnedTarget ?? (() => false);
-
     const declared = [...config.environments.keys()];
     // The config checkout is reused by the first environment that actually
     // deploys; a spare that no environment consumes is cleaned up at the end.
@@ -253,13 +246,6 @@ async function runTriggeredDeployments(
       if (!isDeployable(project.id, env, declared)) {
         log(
           `[deploy-trigger] ${project.id} ${event}/${branch}: env "${env}" not deployable — skipped`,
-        );
-        continue;
-      }
-
-      if (skipOwned(project.id, env, branch)) {
-        log(
-          `[deploy-trigger] ${project.id} ${event}/${branch}: env "${env}" owned target — skipped`,
         );
         continue;
       }

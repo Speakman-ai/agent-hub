@@ -126,7 +126,7 @@ async function pushedBeforeRestart(
     typeof stampPushedAutomationLevel
   >[2];
   stampPushedAutomationLevel(stmts, runId, session, !opts.byPerson);
-  lockSessionAfterFinalizePush(stmts, sessionId, session as never);
+  lockSessionAfterFinalizePush(stmts, sessionId);
 
   return {
     project,

@@ -170,7 +170,7 @@ export const REVIEWER_DIFF_BYTE_LIMIT = SAFE_ARG_STRLEN_BYTES - REVIEWER_PROMPT_
 /**
  * Byte ceiling for the **attached** review corpus (Cursor session rule,
  * Claude `--system-prompt-file`, Gemini/Codex/Grok stdin). Argv cannot hold
- * Autopilot-scale diffs (~300 KB), and telling the reviewer to Read/cat the
+ * large diffs (~300 KB), and telling the reviewer to Read/cat the
  * omitted files fails in this environment (`bwrap` namespace errors, empty
  * host-terminal, no Read tool). The corpus rides an unbounded channel so the
  * reviewer sees the implementation without tools. Pathological diffs still
@@ -1083,7 +1083,7 @@ export function renderOmittedPatchList(files: string[]): string {
 /**
  * Reorder a unified diff so implementation patches precede tests and
  * generated files. Git emits alphabetical order, which puts a 30 KB
- * `host-session-env.test.ts` ahead of `session-autopilot.ts`.
+ * `host-session-env.test.ts` ahead of `session-env.ts`.
  * When the model only attends to the head of a large always-apply rule,
  * that order is how acceptance-criteria files look "omitted".
  *

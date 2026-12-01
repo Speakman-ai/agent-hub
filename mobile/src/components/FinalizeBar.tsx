@@ -35,7 +35,6 @@ import {
   hidesShipControls,
 } from '../utils/finalizeView';
 import { describeRunPhase } from '../utils/finalizeRun';
-import { autopilotShipCounter } from '@shared/utils/sessionAutopilot';
 import { useApp } from '../context/AppContext';
 import { discardBlockedReason } from '@shared/utils/discardChanges';
 import { isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
@@ -58,7 +57,6 @@ function resolveSessionModeFromRow(session: any) {
     m === 'skill-builder' ||
     m === 'consult' ||
     m === 'orchestrate' ||
-    m === 'autopilot' ||
     m === 'qa' ||
     m === 'no-guardrails'
   )
@@ -92,10 +90,7 @@ export default function FinalizeBar({
   const [busy, setBusy] = useState(false); // finalize/cancel in flight (optimistic)
   const [pushing, setPushing] = useState(false);
   const [mode, setMode] = useState(() => resolveSessionModeFromRow(session));
-  const { lastFinalizeRunEvent, dismissChangesReady } = useApp();
-  const [prCount, setPrCount] = useState(() => Number(session?.finalize_pushed_count) || 0);
-  const [liveAutopilot, setLiveAutopilot] = useState<unknown>(() => session?.autopilot ?? null);
-  const [unsticking, setUnsticking] = useState(false);
+  const { dismissChangesReady } = useApp();
   // Re-sync the dropdown from the session whenever the session changes (the bar
   // is reused across sessions) or these fields change (e.g. session arrived
   // null and loaded later, or another surface updated the mode). Without this,
@@ -112,28 +107,6 @@ export default function FinalizeBar({
     // an in-flight optimistic selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, session?.finalize_automation, session?.ask_mode, session?.session_mode]);
-  useEffect(() => {
-    const next = Number(session?.finalize_pushed_count);
-    if (Number.isFinite(next) && next >= 0) setPrCount(Math.floor(next));
-  }, [sessionId, session?.finalize_pushed_count]);
-  useEffect(() => {
-    setLiveAutopilot(session?.autopilot ?? null);
-  }, [sessionId, session?.autopilot]);
-  useEffect(() => {
-    if (!sessionId) return;
-    if (lastFinalizeRunEvent?.sessionId !== sessionId) return;
-    if (lastFinalizeRunEvent?.status !== 'pushed') return;
-    api
-      .getSession(sessionId)
-      .then((row: { finalize_pushed_count?: unknown; autopilot?: unknown }) => {
-        const next = Number(row?.finalize_pushed_count);
-        if (Number.isFinite(next) && next >= 0) setPrCount(Math.floor(next));
-        if (row && 'autopilot' in row) setLiveAutopilot(row.autopilot);
-      })
-      .catch(() => {
-        /* keep last known count */
-      });
-  }, [sessionId, lastFinalizeRunEvent]);
   // Worktree-backed (dev) OR workflow/no-code project (data-dir design store).
   // Server `can_design_mode` covers the worktree arm; OR in the workflow arm
   // here (the bar has `project`) so stale broadcast rows still enable Design.
@@ -141,7 +114,6 @@ export default function FinalizeBar({
   // Skill Builder is a dev-agent mode; hide it from the picker when this
   // session's agent is a helper (the server rejects it for those roles too).
   const workflowProject = project?.mode === 'workflow';
-  const shipCounter = autopilotShipCounter({ autopilot: liveAutopilot }, prCount);
   const sessionAgent =
     (sessionAgents || []).find((a: any) => a.id === session?.agent_id) ||
     (sessionAgents || [])[0] ||
@@ -206,18 +178,6 @@ export default function FinalizeBar({
     },
     [sessionId, mode, automation, askMode, canDesignMode, project, onChanged, reportError],
   );
-  const handleUnstick = useCallback(async () => {
-    if (!sessionId || unsticking) return;
-    setUnsticking(true);
-    try {
-      await api.unstickSessionAutopilot(sessionId);
-      await onChanged?.();
-    } catch (err: any) {
-      reportError(err?.message || 'Failed to unstick Autopilot');
-    } finally {
-      setUnsticking(false);
-    }
-  }, [sessionId, unsticking, onChanged, reportError]);
   const handleFinalize = useCallback(async () => {
     if (busy) return;
     setBusy(true);
@@ -319,39 +279,7 @@ export default function FinalizeBar({
               <AppIcon name="chevron-down" size={12} color={colors.gray400} />
             </TouchableOpacity>
 
-            {!workflowProject && !shipControlsHidden && mode === 'autopilot' ? (
-              <>
-                <TouchableOpacity
-                  testID="autopilot-unstick-button"
-                  accessibilityRole="button"
-                  accessibilityLabel="Unstick Autopilot"
-                  onPress={() => void handleUnstick()}
-                  disabled={unsticking}
-                  style={[styles.unstickBtn, unsticking && styles.btnDisabled]}
-                >
-                  {unsticking ? (
-                    <ActivityIndicator size="small" color={colors.amber400} />
-                  ) : (
-                    <AppIcon name="arrow-redo-outline" size={12} color={colors.amber400} />
-                  )}
-                  <Text style={styles.unstickBtnText}>
-                    {unsticking ? 'Unsticking…' : 'Unstick'}
-                  </Text>
-                </TouchableOpacity>
-                <View
-                  style={styles.prCounter}
-                  testID="autopilot-pr-counter"
-                  accessibilityLabel={shipCounter.label}
-                >
-                  <AppIcon
-                    name={shipCounter.mainline ? 'git-commit-outline' : 'git-pull-request-outline'}
-                    size={12}
-                    color={colors.emerald300}
-                  />
-                  <Text style={styles.prCounterText}>{shipCounter.label}</Text>
-                </View>
-              </>
-            ) : !workflowProject && !shipControlsHidden ? (
+            {!workflowProject && !shipControlsHidden ? (
               <>
                 {/* Finalize / Stop */}
                 <TouchableOpacity
@@ -433,11 +361,9 @@ export default function FinalizeBar({
       </ScrollView>
 
       {/* Live status line while a run is active */}
-      {showFinalize &&
-        !workflowProject &&
-        !shipControlsHidden &&
-        mode !== 'autopilot' &&
-        btn.inFlight && <Text style={styles.statusLine}>{describeRunPhase(status, phase)}…</Text>}
+      {showFinalize && !workflowProject && !shipControlsHidden && btn.inFlight && (
+        <Text style={styles.statusLine}>{describeRunPhase(status, phase)}…</Text>
+      )}
 
       {showFinalize && inheritedLabel ? (
         <Text
@@ -617,38 +543,6 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '600',
     flexShrink: 1,
-  },
-  prCounter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 5,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: colors.emerald700 || 'rgba(4,120,87,0.6)',
-    backgroundColor: 'rgba(6,78,59,0.4)',
-  },
-  prCounterText: {
-    color: colors.emerald300 || '#6ee7b7',
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  unstickBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 5,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: colors.amber400,
-    backgroundColor: colors.amber900_40,
-  },
-  unstickBtnText: {
-    color: colors.amber400,
-    fontSize: 10,
-    fontWeight: '600',
   },
   btnDisabled: {
     opacity: 0.45,

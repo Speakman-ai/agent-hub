@@ -1,17 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   lockSessionAfterFinalizePush,
-  sessionAllowsRepeatFinalizePush,
   sessionIsLockedAfterFinalizePush,
 } from './post-push-session-lock.js';
 
 describe('post-push session lock', () => {
-  it('lets Autopilot sessions push again', () => {
-    expect(sessionAllowsRepeatFinalizePush({ session_mode: 'autopilot' })).toBe(true);
-    expect(sessionAllowsRepeatFinalizePush({ session_mode: 'chat' })).toBe(false);
-  });
-
-  it('does not lock Autopilot after a successful Finalize push', () => {
+  it('locks a session with a stale autopilot session_mode like any chat session', () => {
     const stmts = {
       getPushedFinalizeRunForSession: {
         get: vi.fn(() => ({ status: 'pushed' })),
@@ -19,12 +13,8 @@ describe('post-push session lock', () => {
       updateSessionAskMode: { run: vi.fn() },
       updateSessionFinalizeAutomation: { run: vi.fn() },
     };
-    expect(sessionIsLockedAfterFinalizePush(stmts, { id: 's1', session_mode: 'autopilot' })).toBe(
-      false,
-    );
-    lockSessionAfterFinalizePush(stmts, 's1', { session_mode: 'autopilot' });
-    expect(stmts.updateSessionAskMode.run).not.toHaveBeenCalled();
-    expect(stmts.updateSessionFinalizeAutomation.run).not.toHaveBeenCalled();
+    const staleRow = { id: 's1', session_mode: 'autopilot' };
+    expect(sessionIsLockedAfterFinalizePush(stmts, staleRow)).toBe(true);
   });
 
   it('still locks a normal chat session after push', () => {
@@ -35,8 +25,8 @@ describe('post-push session lock', () => {
       updateSessionAskMode: { run: vi.fn() },
       updateSessionFinalizeAutomation: { run: vi.fn() },
     };
-    expect(sessionIsLockedAfterFinalizePush(stmts, { id: 's1', session_mode: 'chat' })).toBe(true);
-    lockSessionAfterFinalizePush(stmts, 's1', { session_mode: 'chat' });
+    expect(sessionIsLockedAfterFinalizePush(stmts, { id: 's1' })).toBe(true);
+    lockSessionAfterFinalizePush(stmts, 's1');
     expect(stmts.updateSessionAskMode.run).toHaveBeenCalledWith(1, 's1');
     expect(stmts.updateSessionFinalizeAutomation.run).toHaveBeenCalledWith('manual', 's1');
   });

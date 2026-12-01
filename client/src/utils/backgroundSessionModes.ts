@@ -13,7 +13,6 @@ export const BACKGROUND_SESSION_MODE_VALUES = [
   'consult',
   'scoping',
   'skill-builder',
-  'autopilot',
 ];
 
 const WORKFLOW_MODES = new Set(['consult', 'scoping', 'skill-builder']);

@@ -903,7 +903,7 @@ export function resolveMaxFixRedispatches(env: NodeJS.ProcessEnv = process.env):
 /**
  * A human pressing Stop is a decision, not a fault: the run should end.
  * Every other way a fix turn dies (wall timeout, errored CLI exit, spawn
- * error, interrupt, Autopilot unstick) is something the agent can recover
+ * error, interrupt) is something the agent can recover
  * from by being told what happened and trying again.
  */
 export function isRecoverableFixTurnFailure(result: FixDispatchResult): boolean {

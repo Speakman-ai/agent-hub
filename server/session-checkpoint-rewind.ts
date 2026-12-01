@@ -1,5 +1,4 @@
 import type { BroadcastFn, Project, SessionRow, Stmts } from './types.js';
-import { autopilotMainlineStartEnabled } from './autopilot-mainline-availability.js';
 import {
   DEFAULT_SESSION_STATE,
   gatherSessionStateSignals,
@@ -8,11 +7,8 @@ import {
   type SessionState,
 } from './session-state.js';
 import type { NeedsInputKind } from './session-needs-input.js';
-import { isWorkflowProject, sessionCanUseDesignMode } from './project-mode-guards.js';
-import {
-  parseAutopilotSessionConfig,
-  type AutopilotSessionConfig,
-} from '../shared/utils/sessionAutopilot.js';
+import { sessionCanUseDesignMode } from './project-mode-guards.js';
+import { normalizeSessionMode } from './session-mode.js';
 
 /**
  * File-level checkpoint rewind is implemented by spawning the Claude Code CLI
@@ -45,7 +41,7 @@ export type SessionWireRow = SessionRow & {
   finalize_status: string | null;
   /**
    * How many Finalize runs for this session reached `pushed` (a PR was opened
-   * or updated). Autopilot sessions show this instead of the Finalize button.
+   * or updated).
    * `0` when `stmts` is omitted or the table is missing.
    */
   finalize_pushed_count: number;
@@ -84,13 +80,6 @@ export type SessionWireRow = SessionRow & {
    * degrade on stmts-less broadcast paths).
    */
   can_design_mode: boolean;
-  /**
-   * Whether an Autopilot start may pick "Default branch + deploy" (`target:
-   * mainline`). Mirrors the start route's gate so the setup forms enable the
-   * option exactly when the server would accept it.
-   */
-  can_autopilot_mainline: boolean;
-  autopilot: AutopilotSessionConfig | null;
 };
 
 /**
@@ -217,7 +206,7 @@ function isSessionFinalizeFullyValidated(stmts: Stmts, sessionId: string): boole
  * Owning-project resolver for a session row. Most enrichment call sites —
  * WebSocket broadcasts (`session_created`, `session-updated`) and the routes
  * that reuse them — do not thread the `project` through, yet the client
- * capabilities below (`can_design_mode`, `can_autopilot_mainline`) are project-mode
+ * capabilities below (`can_design_mode`) are project-mode
  * dependent. Rather than plumb `project` through ~40 call sites, `index.ts`
  * installs a resolver at boot (agent registry → project) so every path gets the
  * authoritative owning project. Mirrors `setSessionWorktreeIoResolver`.
@@ -247,8 +236,14 @@ export function enrichSessionForClient(
   const needsInputAt = Date.now();
   const signals = stmts ? gatherSessionStateSignals(stmts, row.id) : null;
   const poller = stmts ? lookupActivePoller(row.id) : null;
+  // Retired column; a stale value stays in the DB but never reaches clients.
+  const wireRow: SessionRow & { autopilot_session_config?: unknown } = { ...row };
+  delete wireRow.autopilot_session_config;
   return {
-    ...row,
+    ...wireRow,
+    // A stored mode the server no longer offers reads as chat on the wire.
+    session_mode:
+      row.session_mode == null ? row.session_mode : normalizeSessionMode(row.session_mode),
     checkpoint_rewind_supported: engineSupportsCheckpointRewind(row.engine),
     card_id: stmts ? lookupCardIdForSession(stmts, row.id) : null,
     finalize_status: signals?.finalizeStatus ?? null,
@@ -262,12 +257,6 @@ export function enrichSessionForClient(
     poller_next_run_at: poller?.nextRunAt ?? null,
     has_running_workers: signals?.hasRunningWorkers === true,
     can_design_mode: sessionCanUseDesignMode(row, resolvedProject),
-    // Same gate as the start route; workflow and unknown projects fail closed.
-    can_autopilot_mainline:
-      autopilotMainlineStartEnabled() &&
-      resolvedProject != null &&
-      !isWorkflowProject(resolvedProject),
-    autopilot: parseAutopilotSessionConfig(row.autopilot_session_config),
   };
 }
 

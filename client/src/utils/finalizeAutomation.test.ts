@@ -35,7 +35,6 @@ describe('SESSION_CONTROL_OPTIONS', () => {
       'design',
       'scoping',
       'skill-builder',
-      'autopilot',
       'no-guardrails',
       'manual',
       'review',
@@ -167,28 +166,13 @@ describe('planSessionControlChange', () => {
     ]);
   });
 
-  it('selecting Autopilot pins Build and Push', () => {
-    expect(
-      planSessionControlChange(
-        { sessionMode: 'chat', askMode: false, automation: 'manual' },
-        'autopilot',
-      ),
-    ).toEqual([
-      { type: 'automation', value: 'push' },
-      { type: 'mode', value: 'autopilot' },
-    ]);
-  });
-
-  it('leaving Autopilot for a ship level returns to chat', () => {
+  it('leaves a stale autopilot session_mode for a ship level without a mode step', () => {
     expect(
       planSessionControlChange(
         { sessionMode: 'autopilot', askMode: false, automation: 'push' },
         'review',
       ),
-    ).toEqual([
-      { type: 'mode', value: 'chat' },
-      { type: 'automation', value: 'review' },
-    ]);
+    ).toEqual([{ type: 'automation', value: 'review' }]);
   });
 
   it('selecting Orchestrate clears ship intent', () => {

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'url';
  * Regression: the server grew `../shared/utils/*` imports but only
  * `electron/`, `server/`, and `client/dist/` were packaged, so the DMG built
  * green in CI and then crashed at launch with
- * `ERR_MODULE_NOT_FOUND ... app.asar.unpacked/shared/utils/sessionAutopilot.js`.
+ * `ERR_MODULE_NOT_FOUND ... app.asar.unpacked/shared/utils/<module>.js`.
  */
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

@@ -77,13 +77,6 @@ export const NO_GUARDRAILS_AUTOMATION_OPTION = {
     'The agent can push and open PRs on its own at any point, for one-off builds and deploys',
 } as Record<string, any>;
 
-export const AUTOPILOT_AUTOMATION_OPTION = {
-  value: 'autopilot',
-  label: 'Autopilot',
-  description:
-    'Named-branch loop: implement, push, verify in preview, repeat until the goal or time runs out — never auto-merge',
-} as Record<string, any>;
-
 /**
  * Session-control values offered on workflow projects (no build/push/finalize).
  * Design is included: worktree-less workflow design sessions store artifacts in
@@ -106,7 +99,6 @@ export const SESSION_CONTROL_OPTIONS = [
   DESIGN_AUTOMATION_OPTION,
   SCOPING_AUTOMATION_OPTION,
   SKILL_BUILDER_AUTOMATION_OPTION,
-  AUTOPILOT_AUTOMATION_OPTION,
   NO_GUARDRAILS_AUTOMATION_OPTION,
   ...FINALIZE_AUTOMATION_OPTIONS,
 ];
@@ -181,7 +173,6 @@ export function sessionControlValue({ sessionMode, askMode, automation }: any = 
   if (sessionMode === 'orchestrate') return 'orchestrate';
   if (sessionMode === 'hub') return 'consult';
   if (sessionMode === 'qa') return 'consult';
-  if (sessionMode === 'autopilot') return 'autopilot';
   if (sessionMode === 'no-guardrails') return 'no-guardrails';
   if (askMode) return 'consult';
   return parseFinalizeAutomation(automation);
@@ -207,11 +198,9 @@ export function planSessionControlChange(current: any, target: any, options: any
               ? 'orchestrate'
               : current?.sessionMode === 'hub'
                 ? 'hub'
-                : current?.sessionMode === 'autopilot'
-                  ? 'autopilot'
-                  : current?.sessionMode === 'no-guardrails'
-                    ? 'no-guardrails'
-                    : 'chat';
+                : current?.sessionMode === 'no-guardrails'
+                  ? 'no-guardrails'
+                  : 'chat';
   const askMode = !!current?.askMode;
   const automation = parseFinalizeAutomation(current?.automation);
   const currentValue = sessionControlValue({ sessionMode, askMode, automation });
@@ -270,13 +259,6 @@ export function planSessionControlChange(current: any, target: any, options: any
     return steps;
   }
 
-  if (target === 'autopilot') {
-    clearLegacyAsk();
-    if (automation !== 'push') steps.push({ type: 'automation', value: 'push' });
-    steps.push({ type: 'mode', value: 'autopilot' });
-    return steps;
-  }
-
   // Ship levels: leaving design/consult/… returns to chat.
   if (
     sessionMode === 'design' ||
@@ -284,7 +266,6 @@ export function planSessionControlChange(current: any, target: any, options: any
     sessionMode === 'skill-builder' ||
     sessionMode === 'consult' ||
     sessionMode === 'orchestrate' ||
-    sessionMode === 'autopilot' ||
     sessionMode === 'no-guardrails'
   ) {
     steps.push({ type: 'mode', value: 'chat' });

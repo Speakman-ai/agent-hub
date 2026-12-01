@@ -452,8 +452,8 @@ export async function resolveRangeMerges(
         sessionIds.add(row.id);
       }
     }
-    // A Finalize run that validated this exact commit pushed it straight to
-    // the default branch (mainline / push-to-default-branch).
+    // A Finalize run that validated this exact commit (it landed unchanged,
+    // e.g. a fast-forward).
     const validated = deps.stmts.getValidatedFinalizeRunForSha.get(args.projectId, c.sha) as
       | { session_id: string | null }
       | undefined;

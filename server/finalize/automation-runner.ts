@@ -25,14 +25,11 @@ import { AUTO_MERGE_ACTOR, autoMergeReadyPr } from './auto-merge-ready-pr.js';
 import { tryAutoMergeArmedNativePr } from '../native-pr/auto-merge-armed.js';
 import { handleGithubCardOnMerge } from '../github-card-on-merge.js';
 import { ensureKanbanCardForSession } from './ensure-kanban-card.js';
-import { isFinalizeRunPushInProgress, runFinalizePush } from './push-run.js';
+import { runFinalizePush } from './push-run.js';
 import { acquirePushLock, type PushLockStmts } from './push-lock.js';
 import { resolveFinalizeBaseBranchForCard } from './resolve-base-branch.js';
 import { startFinalizeRunBackground } from './trigger-run.js';
-import {
-  sessionAllowsRepeatFinalizePush,
-  sessionIsLockedAfterFinalizePush,
-} from './post-push-session-lock.js';
+import { sessionIsLockedAfterFinalizePush } from './post-push-session-lock.js';
 import {
   resolveSessionFinalizeAutomation,
   shouldAutoPushAfterReady,
@@ -47,13 +44,10 @@ import {
   type PrMergeIntent,
   type PrWaitReason,
 } from './pr-merge-intent.js';
-import { enforceAutopilotExpiry } from '../session-autopilot.js';
 import { sessionWorktreeIoFor } from '../session-worktree-io.js';
 import { resolveFinalizeGateBase } from './resolve-base-branch.js';
 import { flakeGateBlocksAutoPush, parseFlakeGate } from './flake-recovery.js';
 import { sessionBlocksFinalize } from '../project-mode-guards.js';
-import { isAutopilotModeActive } from '../session-mode.js';
-import { FINALIZE_TERMINAL_STATUSES as TERMINAL_STATUS_LIST } from './terminal-statuses.js';
 import { isSessionChatBusy } from '../session-chat-busy.js';
 
 const execFileAsync = promisify(execFile);
@@ -470,11 +464,6 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   if (!ctx) return;
   if (sessionBlocksFinalize(ctx.project, ctx.session)) return;
 
-  // Autopilot deadline gate — fires even for a session that never pushed and
-  // for a turn that over-ran the clock. When expired, persists the state and
-  // posts the stop notice (no model turn); no further Finalize starts.
-  if (enforceAutopilotExpiry({ deps: routeDeps, session: ctx.session }).blocked) return;
-
   // Fail-closed turn-error gate: if the session's last turn ended in an
   // upstream engine/API error (e.g. "API Error: The socket connection was
   // closed unexpectedly"), the worktree may hold a half-finished change set.
@@ -517,11 +506,8 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
     void maybeAutoPushReadyFinalizeRun({ sessionId, runId: latest.id });
     return;
   }
-  // Normal sessions Finalize once. Autopilot must start a new run after each
-  // follow-up commit — the post-push lock is already skipped for that mode, and
-  // getSessionCommittableChanges above requires unpushed commits. Same-HEAD
-  // kickoff still reuses the finished run (agent_block idempotency).
-  if (latest?.status === 'pushed' && !sessionAllowsRepeatFinalizePush(ctx.session)) return;
+  // A session Finalizes once; follow-up work belongs in a new session.
+  if (latest?.status === 'pushed') return;
 
   // The worktree probe above awaits git; a message sent meanwhile must win.
   if (sessionPendingChatBlocksAutomation(sessionId)) return;
@@ -588,12 +574,6 @@ export async function autoPushReadyFinalizeRun(args: {
   if (!ctx) return { kind: 'deferred', reason: 'could not load the session context' };
   if (sessionBlocksFinalize(ctx.project, ctx.session)) {
     return { kind: 'blocked', reason: 'this session does not ship through Finalize' };
-  }
-
-  // Autopilot deadline gate — a run parked at ready_to_push must not auto-push
-  // once the session's time is up (or it already stopped).
-  if (enforceAutopilotExpiry({ deps: routeDeps, session: ctx.session }).blocked) {
-    return { kind: 'blocked', reason: 'Autopilot has stopped or its time is up' };
   }
 
   // Same fail-closed gate as auto-start: a ready_to_push run parked before
@@ -730,184 +710,4 @@ function safeReadPrMergeIntent(prUrl: string): PrMergeIntent | null {
 
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-/**
- * A mainline session's landing slot went back to `idle`. If a validated run
- * was refused while the slot was busy, it is still parked at ready_to_push:
- * push it now (subject to the usual auto-push gates).
- */
-export function retryParkedPushAfterSlotFreed(sessionId: string): void {
-  if (!routeDeps) return;
-  const latest = routeDeps.stmts.getLatestFinalizeRunForSession.get(sessionId) as
-    | FinalizeRunRow
-    | undefined;
-  if (latest?.status !== 'ready_to_push') return;
-  void maybeAutoPushReadyFinalizeRun({ sessionId, runId: latest.id });
-}
-
-export type MainlineAbsentRestartDecision = 'start' | 'push_parked' | 'in_flight' | 'cancelled';
-
-/**
- * What an owed Finalize restart should do, given the session's latest run.
- * A parked `ready_to_push` run already holds the validated commit and only
- * needs pushing; an in-flight run will push on its own; a run a human
- * cancelled stays cancelled. Anything else (the failed uncertain run, an
- * `infra_error` from a restart, an older pushed run, no run) starts fresh.
- */
-export function decideMainlineAbsentRestart(
-  latest: Pick<FinalizeRunRow, 'status'> | undefined,
-): MainlineAbsentRestartDecision {
-  if (!latest) return 'start';
-  if (latest.status === 'ready_to_push') return 'push_parked';
-  if (latest.status === 'cancelled') return 'cancelled';
-  if (!FINALIZE_TERMINAL_STATUSES.has(latest.status)) return 'in_flight';
-  return 'start';
-}
-
-const FINALIZE_TERMINAL_STATUSES: ReadonlySet<string> = new Set<string>(TERMINAL_STATUS_LIST);
-
-/**
- * An owed restart that found a parked run is settled by what the push did,
- * not by having asked for it. Only a push that went through is `accepted`;
- * a run still parked afterwards, or a transient gate, is `retry`; a standing
- * gate or a run that pushed and finished failed is `dropped` (the failed run
- * carries its own outcome, and a push that went uncertain is reconciled
- * again as a new attempt).
- */
-export function restartResultFromAutoPush(
-  runId: string,
-  out: AutoPushReadyOutcome,
-): MainlineRestartOutcome {
-  switch (out.kind) {
-    case 'pushed':
-      return { kind: 'accepted', detail: `parked run ${runId} pushed` };
-    case 'push_failed':
-      return out.stillParked
-        ? { kind: 'retry', detail: `push of parked run ${runId} failed: ${out.error}` }
-        : { kind: 'dropped', detail: `the push of run ${runId} failed (${out.error})` };
-    case 'deferred':
-      return { kind: 'retry', detail: `push of parked run ${runId} deferred: ${out.reason}` };
-    case 'blocked':
-      return { kind: 'dropped', detail: out.reason };
-  }
-}
-
-/**
- * Move Finalize forward for an idle mainline slot with no restart owed. The
- * reconciler calls this on every sweep, because nothing else would:
- *
- * - A run parked at `ready_to_push` is pushed. A push refused because its
- *   intent write failed parks the run on a slot that never leaves `idle`, so
- *   {@link retryParkedPushAfterSlotFreed} never fires.
- * - A latest run still at `pushing` with no push in progress in this process
- *   ended without recording its result (the `ready_to_push`, `pushed`, or
- *   `failed` write failed). It is parked again and pushed. A commit that
- *   already landed comes back `=` as this session's last landing and finishes
- *   `pushed` without deploying again.
- * - With no run in flight, the normal end-of-turn auto-start runs again, so
- *   committed work whose run was never created (the insert failed) gets one.
- *   That kickoff is idempotent per head (it reuses any run already created
- *   for it) and keeps every auto-start gate, so it starts nothing new for
- *   work that already has a run, or for a session that stopped or errored.
- *   It waits while an agent turn is running; the turn's end starts Finalize.
- */
-export async function resumeMainlineFinalize(sessionId: string): Promise<MainlineRestartOutcome> {
-  if (!routeDeps) return { kind: 'retry', detail: 'Finalize automation is not ready yet' };
-  let latest = routeDeps.stmts.getLatestFinalizeRunForSession.get(sessionId) as
-    | FinalizeRunRow
-    | undefined;
-  if (latest?.status === 'pushing' && !isFinalizeRunPushInProgress(latest.id)) {
-    const sha = latest.validated_head_sha ?? latest.head_sha;
-    try {
-      routeDeps.stmts.markFinalizeRunReadyToPush.run(sha, latest.id);
-    } catch (err) {
-      return { kind: 'retry', detail: `could not re-park run ${latest.id}: ${errText(err)}` };
-    }
-    latest = routeDeps.stmts.getFinalizeRun.get(latest.id) as FinalizeRunRow | undefined;
-  }
-  if (latest?.status === 'ready_to_push') {
-    return restartResultFromAutoPush(
-      latest.id,
-      await autoPushReadyFinalizeRun({ sessionId, runId: latest.id }),
-    );
-  }
-  if (latest && !FINALIZE_TERMINAL_STATUSES.has(latest.status)) {
-    return { kind: 'accepted', detail: `run ${latest.id} is in flight` };
-  }
-  if (routeDeps.activeProcesses.has(sessionId)) {
-    return { kind: 'accepted', detail: 'an agent turn is running; its end starts Finalize' };
-  }
-  await maybeAutoStartFinalizeForSession(sessionId);
-  return { kind: 'accepted', detail: 'auto-start checked' };
-}
-
-export type MainlineRestartOutcome =
-  | { kind: 'accepted'; detail: string }
-  | { kind: 'dropped'; detail: string }
-  | { kind: 'retry'; detail: string };
-
-/**
- * The reconciler confirmed a mainline push never reached the default branch
- * and freed the slot: validate and push the commit again with a fresh run.
- * The caller keeps the restart owed (and asks again after a backoff) until
- * this returns `accepted` or `dropped`. `ui_button` makes the kickoff open a
- * new attempt instead of de-duping onto the finished run for the same head
- * (same as boot re-trigger).
- */
-export async function restartFinalizeAfterMainlineAbsent(
-  sessionId: string,
-): Promise<MainlineRestartOutcome> {
-  if (!routeDeps) return { kind: 'retry', detail: 'Finalize automation is not ready yet' };
-  const row = routeDeps.stmts.getSession.get(sessionId) as SessionRow | undefined;
-  if (!row) return { kind: 'dropped', detail: 'the session no longer exists' };
-  if (!row.worktree_path) return { kind: 'dropped', detail: 'the session has no worktree' };
-  if (!isAutopilotModeActive(row)) {
-    return { kind: 'dropped', detail: 'the session is no longer in Autopilot mode' };
-  }
-  const latest = routeDeps.stmts.getLatestFinalizeRunForSession.get(sessionId) as
-    | FinalizeRunRow
-    | undefined;
-  const decision = decideMainlineAbsentRestart(latest);
-  if (decision === 'in_flight')
-    return { kind: 'accepted', detail: `run ${latest!.id} is in flight` };
-  if (decision === 'cancelled') {
-    return { kind: 'dropped', detail: 'the latest Finalize run was cancelled' };
-  }
-  const ctx = await loadSessionContext(sessionId);
-  if (!ctx) return { kind: 'retry', detail: 'could not load the session context' };
-  if (sessionBlocksFinalize(ctx.project, ctx.session)) {
-    return { kind: 'dropped', detail: 'this session does not ship through Finalize' };
-  }
-  if (enforceAutopilotExpiry({ deps: routeDeps, session: ctx.session }).blocked) {
-    return { kind: 'dropped', detail: 'Autopilot has stopped or its time is up' };
-  }
-  const level = resolveSessionFinalizeAutomation(ctx.session);
-  if (!shouldAutoStartFinalize(level)) {
-    return { kind: 'dropped', detail: 'Finalize automation is manual for this session' };
-  }
-  if (decision === 'push_parked') {
-    return restartResultFromAutoPush(
-      latest!.id,
-      await autoPushReadyFinalizeRun({ sessionId, runId: latest!.id }),
-    );
-  }
-  const started = await startFinalizeRunBackground(routeDeps, {
-    project: ctx.project,
-    card: ctx.card,
-    session: ctx.session,
-    triggerSource: 'ui_button',
-    triggeredByUserId: 'automation',
-  });
-  if (started.ok) return { kind: 'accepted', detail: `run ${started.runId} started` };
-  if (started.error === 'ready_to_push' && started.runId) {
-    return restartResultFromAutoPush(
-      started.runId,
-      await autoPushReadyFinalizeRun({ sessionId, runId: started.runId }),
-    );
-  }
-  return {
-    kind: 'retry',
-    detail: `Finalize did not start: ${started.error}${started.message ? ` (${started.message})` : ''}`,
-  };
 }
