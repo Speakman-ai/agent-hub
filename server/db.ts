@@ -39,6 +39,7 @@ import { FINALIZE_PARITY_SCHEMA } from './finalize/parity-store.js';
 import { FINALIZE_SERVER_CI_SCHEMA } from './finalize/ci-config-store.js';
 import { stuckRunProgressClockSql } from './finalize/stuck-run-clock-sql.js';
 import {
+  FINALIZE_RUN_INTERRUPTED_SQL,
   FINALIZE_SETTLED_STATUSES_SQL,
   FINALIZE_TERMINAL_STATUSES_SQL,
 } from './finalize/terminal-statuses.js';
@@ -8000,20 +8001,20 @@ function initDb(dataDir: string): void {
               ended_at = unixepoch() * 1000
         WHERE id = ?`,
     ),
-    // Park a run at ready_to_push. The `status != 'cancelled'` guard is load
-    // bearing: the cancel endpoint (POST .../finalize/:runId/cancel) can flip a
-    // row to `cancelled` while the CI/runner phase is still in flight. Without
-    // the guard this unconditional `WHERE id = ?` write would resurrect that
-    // cancelled row back to ready_to_push, and auto-push would then ship a run
-    // the user explicitly stopped. The orchestrator checks `changes === 0` and
-    // bails to the cancelled terminal when the guard refuses the write.
+    // Park a run at ready_to_push. Compare-and-set: only an in-flight run
+    // advances. Something else may have ended the row while the CI/runner
+    // phase was still in flight: the cancel endpoint (`cancelled`) or the
+    // stuck-run reaper (`infra_error`). A plain `WHERE id = ?` write would bring
+    // that run back to ready_to_push and auto-push would ship it. The
+    // orchestrator checks `changes === 0` and goes to its cancelled terminal,
+    // which leaves the row as the other writer left it.
     markFinalizeRunReadyToPush: db.prepare(
       `UPDATE finalize_runs
           SET status = 'ready_to_push',
               phase = NULL,
               validated_head_sha = ?,
               ended_at = unixepoch() * 1000
-        WHERE id = ? AND status != 'cancelled'`,
+        WHERE id = ? AND status NOT IN ${FINALIZE_SETTLED_STATUSES_SQL}`,
     ),
     // Update the session id on a finalize_runs row. The orchestrator calls
     // this when it spawns or resolves a session after the row has been
@@ -8297,12 +8298,15 @@ function initDb(dataDir: string): void {
     // Also re-anchors the stuck-run reaper's idle clock (see phase_changed_at
     // above): a phase write is proof-of-life from the orchestrator, so idleness
     // is measured from here rather than from the run's INSERT.
+    // Neither this nor failFinalizeRun touches a run the reaper or boot sweep
+    // already ended: those are late writes from an orchestrator that was given
+    // up on, and must not revive the row or replace its interrupted reason.
     updateFinalizeRunPhase: db.prepare(
       `UPDATE finalize_runs
           SET phase = ?,
               status = ?,
               phase_changed_at = unixepoch() * 1000
-        WHERE id = ?`,
+        WHERE id = ? AND NOT ${FINALIZE_RUN_INTERRUPTED_SQL}`,
     ),
     updateFinalizeRunActiveSeconds: db.prepare(
       `UPDATE finalize_runs
@@ -8316,7 +8320,7 @@ function initDb(dataDir: string): void {
           SET status = ?,
               failure_reason = ?,
               ended_at = unixepoch() * 1000
-        WHERE id = ?`,
+        WHERE id = ? AND NOT ${FINALIZE_RUN_INTERRUPTED_SQL}`,
     ),
     // Update the reviewer's verdict on a finalize_runs row after the
     // review phase finishes. Used by the reviewer-dispatch helper to

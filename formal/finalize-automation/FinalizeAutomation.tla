@@ -33,6 +33,7 @@ CONSTANTS
     BootNotifiesCard,          \* a reaped run that is not re-run says so on the card
     RestartMidMerge,           \* a restart can land between the git merge and the row update
     MergeIntent,               \* a merge intent written before update-ref, reconciled after a restart
+    ReapIsTerminal,            \* a reaped run's late writes cannot take its row back from infra_error
     \* Mutations; TRUE is the code.
     ChecksGate,                \* branch protection checks the head's checks
     TurnErrorGate,             \* auto-start and auto-push skip after an errored turn
@@ -66,11 +67,14 @@ VARIABLES
     col,         \* card column: "inprogress" | "review" | "done"
     silent,      \* the latest run was reaped, not re-run, and the card says nothing
     restarts,
-    intent       \* native_pr_merge_intents: the landed head, 0 = no row
+    intent,      \* native_pr_merge_intents: the landed head, 0 = no row
+    zombies,     \* reaped runs whose orchestrator is still awaiting a step
+    revived,     \* reaped runs their own orchestrator later parked at ready_to_push
+    reapPush     \* history: automation pushed a run the reaper had ended
 
 vars == <<head, turnErr, runs, nRuns, pr, prHead, branchGone, checks, validated, armed,
           apc, hook, mpc, mhead, mergeCount, badMerge, errMerge, disputePush,
-          col, silent, restarts, intent>>
+          col, silent, restarts, intent, zombies, revived, reapPush>>
 mergeVars == <<mpc, mhead, mergeCount, badMerge, errMerge, intent>>
 
 ChecksOK(h) == h \in Heads /\ (validated[h] \/ checks[h] = "pass")
@@ -173,7 +177,25 @@ Reap(r) ==
     /\ runs[r].st = "active"
     /\ Retrigger(r, [runs EXCEPT ![r].st = "reaped"])
     /\ UNCHANGED <<head, turnErr, pr, prHead, branchGone, checks, validated, armed,
-                   apc, hook, mergeVars, disputePush, restarts>>
+                   apc, hook, mergeVars, disputePush, restarts, revived, reapPush>>
+    \* With ReapIsTerminal every write the orchestrator makes after waking is
+    \* refused, so the model does not track it.
+    /\ zombies' = IF ReapIsTerminal THEN zombies ELSE zombies \cup {r}
+
+\* The reaped run's orchestrator was only awaiting a step, not dead. When the
+\* step returns green it writes ready_to_push. markFinalizeRunReadyToPush is a
+\* compare-and-set on in-flight statuses, so the write only lands when
+\* ReapIsTerminal is FALSE (the old `status != 'cancelled'` guard). A Hub
+\* restart kills the orchestrator, so only zombies wake.
+ReapedRunWakes(r) ==
+    /\ r \in zombies
+    /\ runs[r].st = "reaped"
+    /\ zombies' = zombies \ {r}
+    /\ SetSt(r, "ready")
+    /\ validated' = [validated EXCEPT ![runs[r].h] = TRUE]
+    /\ revived' = revived \cup {r}
+    /\ UNCHANGED <<head, turnErr, nRuns, pr, prHead, branchGone, checks, armed, apc, hook,
+                   mergeVars, disputePush, col, silent, restarts, reapPush>>
 
 ----------------------------------------------------------------------------
 \* Pushes
@@ -198,7 +220,9 @@ AutoPush ==
     /\ Push(r)
     /\ apc' = IF Level = "merge" THEN "pushed" ELSE "idle"
     /\ disputePush' = (disputePush \/ (runs[r].by = "auto" /\ Disputed(runs[r].h)))
-    /\ UNCHANGED <<head, turnErr, nRuns, validated, armed, hook, mergeVars, restarts>>
+    /\ reapPush' = (reapPush \/ r \in revived)
+    /\ UNCHANGED <<head, turnErr, nRuns, validated, armed, hook, mergeVars, restarts, zombies,
+                   revived>>
 
 \* A person clicks Push: overrides the turn-error and flake gates.
 HumanPush ==
@@ -359,6 +383,8 @@ Restart ==
     /\ restarts < MaxRestarts
     /\ RestartMidMerge \/ \A a \in Actors : mpc[a] # "landed"
     /\ restarts' = restarts + 1
+    /\ zombies' = {}
+    /\ UNCHANGED <<revived, reapPush>>
     /\ apc' = "idle"
     /\ hook' = FALSE
     /\ mpc' = [a \in Actors |-> "idle"]
@@ -412,21 +438,31 @@ Init ==
     /\ silent = FALSE
     /\ restarts = 0
     /\ intent = 0
+    /\ zombies = {}
+    /\ revived = {}
+    /\ reapPush = FALSE
 
-Next ==
+\* Actions that never touch the reaped-orchestrator bookkeeping.
+Other ==
     \/ AutoStart \/ HumanRerun
     \/ \E r \in Used : RunReady(r)
     \/ \E r \in Used : RunFails(r)
     \/ \E r \in Used : RunDisputed(r)
     \/ \E r \in Used : RunInfra(r)
-    \/ \E r \in Used : Reap(r)
-    \/ AutoPush \/ HumanPush \/ ExternalPush \/ HumanArm
+    \/ HumanPush \/ ExternalPush \/ HumanArm
     \/ \E h \in Heads : CheckDone(h)
     \/ \E a \in Actors : SessionCheck(a)
     \/ \E a \in Actors : MergeGate(a)
     \/ \E a \in Actors : Land(a)
     \/ \E a \in Actors : Settle(a)
-    \/ TurnClean \/ TurnError \/ Commit \/ Restart \/ Reconcile
+    \/ TurnClean \/ TurnError \/ Commit \/ Reconcile
+
+Next ==
+    \/ Other /\ UNCHANGED <<zombies, revived, reapPush>>
+    \/ \E r \in Used : Reap(r)
+    \/ \E r \in Used : ReapedRunWakes(r)
+    \/ AutoPush
+    \/ Restart
 
 Spec == Init /\ [][Next]_vars
 
@@ -445,6 +481,7 @@ TypeOK ==
     /\ \A a \in Actors : mpc[a] \in {"idle", "checked", "gated", "landed"}
     /\ col \in {"inprogress", "review", "done"}
     /\ intent \in 0..MaxHead
+    /\ zombies \subseteq RunIds /\ revived \subseteq RunIds /\ reapPush \in BOOLEAN
 
 \* Judged on the head the merge actually lands, at the moment it lands.
 NoMergeWithFailedOrPendingChecks == ~badMerge
@@ -461,5 +498,10 @@ ReapedRunNeverStrandsCard == ~(col = "inprogress" /\ nRuns > 0 /\ ~LiveOrParked 
 \* Automation never pushes a head whose review ended in an upheld dispute;
 \* only a person's re-run of that head may.
 NoAutoPushPastDispute == ~disputePush
+
+\* Automation never pushes a run the stuck-run reaper ended. The reap already
+\* re-triggered the head; the reaped run's own orchestrator waking up later
+\* must not park it again for auto-push.
+NoAutoPushOfReapedRun == ~reapPush
 
 =============================================================================

@@ -15,7 +15,9 @@
     "server/finalize/finalize-reaper.ts",
     "server/finalize/infra-retry.ts",
     "server/finalize/review-dispute.ts",
-    "server/finalize/card-lifecycle.ts"
+    "server/finalize/card-lifecycle.ts",
+    "server/finalize/orchestrator.ts",
+    "server/finalize/terminal-statuses.ts"
   ],
-  "lastVerifiedCommit": "dc67882a4d35ba5773342f327eb0cb08979c8901"
+  "lastVerifiedCommit": "d5125b46b9ba8db4ed933279384cd5f0d581763e"
 }
