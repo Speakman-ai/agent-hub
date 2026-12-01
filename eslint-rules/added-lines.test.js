@@ -321,6 +321,59 @@ describe('check-added-lines against a git repo', () => {
   });
 });
 
+describe('check-added-lines when the base commit is present but its parents are not', () => {
+  // A runner checkout can hold FINALIZE_BASE_SHA without its parents and without
+  // a shallow marker; git merge-base then fails reading the missing parent.
+  let src;
+  let clone;
+  let baseSha;
+  const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+
+  beforeAll(() => {
+    src = mkdtempSync(path.join(tmpdir(), 'added-lines-truncated-src-'));
+    mkdirSync(path.join(src, 'client/src'), { recursive: true });
+    git(src, 'init', '-q', '-b', 'main');
+    git(src, 'config', 'user.email', 't@example.com');
+    git(src, 'config', 'user.name', 'T');
+    git(src, 'config', 'core.hooksPath', '/dev/null');
+    writeFileSync(path.join(src, 'client/src/A.tsx'), 'export const a = 1;\n');
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'root');
+    writeFileSync(path.join(src, 'client/src/A.tsx'), 'export const a = 2;\n');
+    git(src, 'commit', '-qam', 'base');
+    baseSha = git(src, 'rev-parse', 'HEAD').trim();
+    writeFileSync(
+      path.join(src, 'client/src/A.tsx'),
+      "export const a = 2;\nexport const b = 'new — copy';\n",
+    );
+    git(src, 'commit', '-qam', 'work');
+    clone = mkdtempSync(path.join(tmpdir(), 'added-lines-truncated-'));
+    rmSync(clone, { recursive: true, force: true });
+    execFileSync('git', ['clone', '-q', '--depth', '2', `file://${src}`, clone]);
+    rmSync(path.join(clone, '.git', 'shallow'), { force: true });
+  });
+  afterAll(() => {
+    rmSync(src, { recursive: true, force: true });
+    rmSync(clone, { recursive: true, force: true });
+  });
+
+  it('diffs against FINALIZE_BASE_SHA even though merge-base cannot run', () => {
+    expect(() =>
+      execFileSync('git', ['merge-base', 'HEAD', baseSha], { cwd: clone, stdio: 'pipe' }),
+    ).toThrow();
+    const out = [];
+    const err = [];
+    const code = main(
+      [],
+      clone,
+      { log: (m) => out.push(m), error: (m) => err.push(m) },
+      { FINALIZE_HEAD_SHA: 'head', FINALIZE_BASE_SHA: baseSha },
+    );
+    expect(code).toBe(1);
+    expect(err.join('\n')).toContain('client/src/A.tsx:2  [copy-dash]');
+  });
+});
+
 describe('check-added-lines under hostile git config', () => {
   // Every setting that changes `git diff` headers or hunk text. Each one used
   // to make violations disappear by turning the post-image path into

@@ -190,3 +190,11 @@ export function normalizeReviewerThreads(resp: any) {
     verdict: resp?.reviewer_verdict ?? null,
   };
 }
+
+/**
+ * Whether the chat bar drops Finalize, Push and Discard. Consult-family modes
+ * do not ship, and Epic mode (`scoping`) plans an epic whose workers ship.
+ */
+export function hidesShipControls(selectedValue: string | null | undefined, mode: any) {
+  return selectedValue === 'consult' || selectedValue === 'orchestrate' || mode === 'scoping';
+}

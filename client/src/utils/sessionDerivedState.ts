@@ -16,6 +16,15 @@ export function isSessionConsultModeEnabled(session: any) {
   return Number(session?.ask_mode ?? 0) !== 0;
 }
 
+/**
+ * True when the toolbar should drop the ship controls (branch picker, Finalize,
+ * Push, Discard). Epic mode plans and starts an epic; its workers ship, never
+ * the planning session itself, and the server refuses Finalize there.
+ */
+export function hidesSessionShipControls(session: any) {
+  return isSessionConsultModeEnabled(session) || session?.session_mode === 'scoping';
+}
+
 /** @deprecated Use isSessionConsultModeEnabled — legacy ask_mode rows map to Consult. */
 export function isSessionAskModeEnabled(session: any) {
   return isSessionConsultModeEnabled(session);
@@ -59,6 +68,7 @@ export function showSessionDiscardAction(args: {
 }) {
   if (args.isWorkflowProject || args.consultActive) return false;
   if (!args.session?.id || args.session.session_mode === 'autopilot') return false;
+  if (args.session.session_mode === 'scoping') return false;
   return !isResolvePrSessionTitle(args.session.name);
 }
 

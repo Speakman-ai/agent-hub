@@ -54,6 +54,8 @@ export function resolveBase(cwd, explicit, env = process.env) {
     envBase: env.FINALIZE_BASE_SHA,
     inFinalize: Boolean(env.FINALIZE_HEAD_SHA),
     mergeBase: (ref) => tryGit(['merge-base', 'HEAD', ref], cwd) || null,
+    commitSha: (ref) =>
+      tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd) || null,
   });
 }
 

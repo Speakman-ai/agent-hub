@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   showSessionDiscardAction,
+  hidesSessionShipControls,
   isSessionConsultModeEnabled,
   isSessionWorktreeEnabled,
   isSessionWorkspaceReady,
@@ -688,5 +689,35 @@ describe('patchSessionInAgentCaches', () => {
     const cache = { a: [{ id: 's1' }, { id: 's2' }] };
     const next = patchSessionInAgentCaches(cache, 's1', () => null);
     expect(next.a.map((s: any) => s.id)).toEqual(['s2']);
+  });
+});
+
+describe('hidesSessionShipControls', () => {
+  it('hides branch, Finalize and Push controls in Epic mode', () => {
+    expect(hidesSessionShipControls({ session_mode: 'scoping' })).toBe(true);
+  });
+
+  it('hides them for Consult-family modes', () => {
+    expect(hidesSessionShipControls({ session_mode: 'consult' })).toBe(true);
+    expect(hidesSessionShipControls({ session_mode: 'orchestrate' })).toBe(true);
+    expect(hidesSessionShipControls({ session_mode: null, ask_mode: 1 })).toBe(true);
+  });
+
+  it('keeps them for build sessions', () => {
+    expect(hidesSessionShipControls({ session_mode: 'chat' })).toBe(false);
+    expect(hidesSessionShipControls({ session_mode: 'isolated' })).toBe(false);
+    expect(hidesSessionShipControls(null)).toBe(false);
+  });
+});
+
+describe('showSessionDiscardAction in Epic mode', () => {
+  it('hides Discard for a scoping session', () => {
+    expect(
+      showSessionDiscardAction({
+        isWorkflowProject: false,
+        consultActive: false,
+        session: { id: 's1', name: 'Plan epic', session_mode: 'scoping' },
+      }),
+    ).toBe(false);
   });
 });

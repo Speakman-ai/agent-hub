@@ -36,6 +36,7 @@ has no `origin/main`, so this env var is what lets the check run there.
 | Situation | Result |
 | --- | --- |
 | `FINALIZE_BASE_SHA` or `--base` resolves | diff against it |
+| `FINALIZE_BASE_SHA` commit is present but `git merge-base` fails (its parents are missing from a truncated runner history) | diff against the commit directly |
 | `FINALIZE_BASE_SHA` is `unresolved`, or does not resolve | exit 2 |
 | Not set, `origin/main` or `main` exists | diff against it |
 | Finalize step (`FINALIZE_HEAD_SHA` set), variable absent, no local base ref | `NOT CHECKED`, exit 0 |

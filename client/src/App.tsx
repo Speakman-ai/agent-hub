@@ -341,6 +341,7 @@ import {
 } from './utils/authModelEngines';
 import {
   isSessionConsultModeEnabled,
+  hidesSessionShipControls,
   isSessionWorkspaceReady,
   isSessionWorktreeEnabled,
   shouldShowSessionChangesButton,
@@ -6352,6 +6353,7 @@ export default function App({ initialView }: any = {}) {
   );
 
   const sessionConsultActive = isSessionConsultModeEnabled(activeSession);
+  const sessionShipControlsHidden = hidesSessionShipControls(activeSession);
 
   const liveStream = resolveLiveStreamIdentity({
     streamingAgent,
@@ -9285,7 +9287,7 @@ export default function App({ initialView }: any = {}) {
                                 />
                               ) : null}
                             </SessionActionsMenu>
-                            {!chatProjectIsWorkflow && !sessionConsultActive && (
+                            {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
                               <SessionBranchPicker
                                 sessionId={activeSessionId}
                                 session={activeSession}
@@ -9327,7 +9329,7 @@ export default function App({ initialView }: any = {}) {
                                   onError={(msg: string) => showToast(msg, 'error', 8000)}
                                 />
                                 {!chatProjectIsWorkflow &&
-                                  !sessionConsultActive &&
+                                  !sessionShipControlsHidden &&
                                   (activeSession?.session_mode === 'autopilot' ? (
                                     <>
                                       <AutopilotUnstickButton
