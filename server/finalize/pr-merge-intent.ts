@@ -21,7 +21,8 @@ import { parseFinalizeAutomation, type FinalizeAutomationLevel } from './automat
 type IntentStmts = Pick<Stmts, 'listPushedFinalizeRunsByPrUrl' | 'getSession'>;
 
 /**
- * Record the level a run pushed under and its push order. Call before the
+ * Record the level a run pushed under, whether automation made the push, and
+ * its push order. Call before the
  * post-push lock resets the level. Best-effort: {@link readPrMergeIntent}
  * refuses an automated merge for a PR with an unstamped push among several,
  * so a missing stamp only drops a merge and must not fail a push that landed.
@@ -30,10 +31,11 @@ export function stampPushedAutomationLevel(
   stmts: Partial<Pick<Stmts, 'setFinalizeRunPushedAutomationLevel'>>,
   runId: string,
   session: Pick<SessionRow, 'finalize_automation'> | null | undefined,
+  automated = false,
 ): void {
   const level = parseFinalizeAutomation(session?.finalize_automation);
   try {
-    stmts.setFinalizeRunPushedAutomationLevel?.run(level, runId);
+    stmts.setFinalizeRunPushedAutomationLevel?.run(level, automated ? 1 : 0, runId);
   } catch (err) {
     console.warn(
       `[finalize-push] could not record the automation level for run=${runId}: ${

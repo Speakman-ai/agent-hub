@@ -1822,6 +1822,8 @@ export interface FinalizeRunRow {
   pushed_automation_level?: string | null;
   /** Global push order, set with {@link pushed_automation_level}. NULL before the run pushed. */
   pushed_seq?: number | null;
+  /** 1 when Finalize automation made the push, 0 when a person did. NULL before the run pushed. */
+  pushed_by_automation?: number | null;
   /** Commit this run published, recorded before the push. NULL if it never pushed. */
   pushed_head_sha?: string | null;
 }

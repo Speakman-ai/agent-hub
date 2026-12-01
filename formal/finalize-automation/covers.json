@@ -22,5 +22,5 @@
     "server/finalize/push-run.ts",
     "server/native-pr/auto-resolve.ts"
   ],
-  "lastVerifiedCommit": "c814fdc909196fc8c7f3bd142eefc1f624131158"
+  "lastVerifiedCommit": "c51f30ed4d41e7d560e8f7a1c93f5460bc72ab9c"
 }

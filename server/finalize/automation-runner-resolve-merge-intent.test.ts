@@ -161,6 +161,8 @@ describe('MergeIntentPreserved: auto-resolve keeps the merge intent of an Auto M
     await maybeAutoPushReadyFinalizeRun({ sessionId: resolve, runId });
 
     expect(runFinalizePush).toHaveBeenCalledTimes(1);
+    // Recorded on the pushed run, so boot can tell an automated push from a person's.
+    expect(runFinalizePush).toHaveBeenCalledWith(expect.objectContaining({ automated: true }));
     expect(merge).toHaveBeenCalledTimes(1);
     expect(merge).toHaveBeenCalledWith(
       expect.objectContaining({ number: PR_NUMBER, actor: 'finalize-automation' }),

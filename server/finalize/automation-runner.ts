@@ -17,6 +17,8 @@ import type {
 } from '../types.js';
 import { resolveShouldAutoMerge } from '../auto-merge.js';
 import { buildNativePrUrl } from '../native-pr/url.js';
+import { bareRepoPath, hostedRepoExists } from '../native-pr/host.js';
+import { revParse } from '../native-pr/git-read.js';
 import { isRetryableMergeBlock } from '../native-pr/merge-block.js';
 import { autoGitChildEnv, resolveOrgOwnerGithubToken } from '../auto-git.js';
 import { AUTO_MERGE_ACTOR, autoMergeReadyPr } from './auto-merge-ready-pr.js';
@@ -218,6 +220,161 @@ export async function maybeAutoMergeAfterChecks(args: {
     `[finalize-automation] checks passed for ${prUrl} — re-attempting deferred auto-merge`,
   );
   await autoMergeFinalizedPr(prUrl, args.project, true, session.worktree_path ?? process.cwd());
+}
+
+export type BootMergeRecoveryOutcome =
+  | { kind: 'merged' }
+  | { kind: 'skipped'; reason: string }
+  | { kind: 'waiting'; reason: string };
+
+export interface BootMergeRecoveryResult {
+  prUrl: string;
+  outcome: BootMergeRecoveryOutcome;
+}
+
+const BOOT_MERGE_PAGE = 200;
+
+function listOpenNativePrs(projectId: string): PullRequestRow[] {
+  const out: PullRequestRow[] = [];
+  for (let offset = 0; ; offset += BOOT_MERGE_PAGE) {
+    const page = routeDeps!.stmts.listPullRequestsForProject.all(
+      projectId,
+      'open',
+      'open',
+      'open',
+      BOOT_MERGE_PAGE,
+      offset,
+    ) as PullRequestRow[];
+    out.push(...page);
+    if (page.length < BOOT_MERGE_PAGE) return out;
+  }
+}
+
+/**
+ * The PR's session already posted this exact note (an earlier boot, or the
+ * push itself): don't repeat it on every restart.
+ */
+function lastNoteIs(sessionId: string | null, prUrl: string, reason: string): boolean {
+  if (!sessionId) return true;
+  const last = routeDeps!.stmts.getLastMessage.get(sessionId) as
+    | { role: string; metadata: string | null }
+    | undefined;
+  if (last?.role !== 'system' || !last.metadata) return false;
+  try {
+    const meta = JSON.parse(last.metadata) as { kind?: string; reason?: string; prUrl?: string };
+    return meta.kind === 'pr_awaiting_merge' && meta.reason === reason && meta.prUrl === prUrl;
+  } catch {
+    return false;
+  }
+}
+
+async function recoverOneDroppedMerge(
+  project: Project,
+  pr: PullRequestRow,
+  prUrl: string,
+): Promise<BootMergeRecoveryOutcome> {
+  const deps = routeDeps!;
+  // An armed PR merges through the PR-level path and its scheduled sweep.
+  if (pr.auto_merge === 1) return { kind: 'skipped', reason: 'armed on the PR itself' };
+
+  const intent = readPrMergeIntent(deps.stmts, prUrl);
+  if (!intent.merge) return { kind: 'skipped', reason: 'no push to it was made at Auto Merge' };
+  if (!intent.headSessionId) {
+    return { kind: 'skipped', reason: "can't tell which push produced the head" };
+  }
+
+  const runs = deps.stmts.listPushedFinalizeRunsByPrUrl.all(prUrl) as FinalizeRunRow[];
+  const last = runs[runs.length - 1];
+  // A person's push of a validated head waits for a person (the push said so).
+  if (last?.pushed_by_automation !== 1) {
+    return { kind: 'skipped', reason: 'the last push was not made by automation' };
+  }
+  const recordedHead = last.pushed_head_sha ?? null;
+  if (!recordedHead) return { kind: 'skipped', reason: 'the last push recorded no head commit' };
+  const liveHead =
+    (await revParse(bareRepoPath(project.id), `refs/heads/${pr.head_branch}`)) ?? pr.head_sha;
+  if (liveHead !== recordedHead) {
+    return {
+      kind: 'skipped',
+      reason: `head ${String(liveHead).slice(0, 12)} is not the one Finalize pushed (${recordedHead.slice(0, 12)})`,
+    };
+  }
+
+  const session = deps.stmts.getSession.get(intent.headSessionId) as SessionRow | undefined;
+  if (!session) return { kind: 'skipped', reason: 'the session that pushed the head is gone' };
+  if (session.last_turn_error) {
+    const sessionIds = [session.id, intent.originSessionId].filter(
+      (id) => !lastNoteIs(id, prUrl, 'turn_error'),
+    );
+    writePrAwaitingMergeTimeline(
+      { stmts: deps.stmts, broadcast: deps.broadcast },
+      { sessionIds, prUrl, reason: { kind: 'turn_error' } },
+    );
+    return { kind: 'skipped', reason: "the pushing session's last turn ended in an error" };
+  }
+
+  const merge = await autoMergeFinalizedPr(
+    prUrl,
+    project,
+    true,
+    session.worktree_path ?? process.cwd(),
+  );
+  switch (merge.kind) {
+    case 'merged':
+      return { kind: 'merged' };
+    case 'checks_pending':
+      return { kind: 'waiting', reason: 'checks on the head are still pending' };
+    case 'blocked':
+      return { kind: 'waiting', reason: merge.detail };
+    default:
+      return { kind: 'skipped', reason: 'auto-merge is off for this project' };
+  }
+}
+
+/**
+ * Boot step: finish automated merges a restart dropped. An automated push
+ * whose head Finalize already validated runs no push CI, so no checks-passed
+ * event would retry a merge the restart cut off, and the PR would wait for a
+ * person. Each open native PR with Auto Merge intent, whose live head is the
+ * one its last Finalize push recorded, goes through the same
+ * `autoMergeFinalizedPr` path as the checks-passed retry, so every gate
+ * applies: the pushing session's turn error, branch protection on that head,
+ * the per-PR merge lock, the land guard and the durable merge intent. A
+ * merged PR is no longer open, so a second boot finds nothing to do.
+ *
+ * Run after `reconcileMergeIntents`, so a merge that landed before the
+ * restart is recorded first.
+ */
+export async function recoverDroppedMergesOnBoot(
+  projects: Project[],
+): Promise<BootMergeRecoveryResult[]> {
+  if (!routeDeps || !routeDeps.nativePr) return [];
+  const results: BootMergeRecoveryResult[] = [];
+  for (const project of projects) {
+    if (project.gitHost !== 'agenthub' || !hostedRepoExists(project.id)) continue;
+    let prs: PullRequestRow[];
+    try {
+      prs = listOpenNativePrs(project.id);
+    } catch (err) {
+      console.warn(`[finalize-automation] boot merge recovery: ${project.id}: ${errText(err)}`);
+      continue;
+    }
+    for (const pr of prs) {
+      const prUrl = buildNativePrUrl(project.id, pr.number);
+      let outcome: BootMergeRecoveryOutcome;
+      try {
+        outcome = await recoverOneDroppedMerge(project, pr, prUrl);
+      } catch (err) {
+        outcome = { kind: 'skipped', reason: errText(err) };
+      }
+      results.push({ prUrl, outcome });
+      console.log(
+        `[finalize-automation] boot merge recovery ${prUrl}: ` +
+          (outcome.kind === 'merged' ? 'merged' : `${outcome.kind}, ${outcome.reason}`),
+      );
+    }
+  }
+  return results;
 }
 
 /**
@@ -513,6 +670,7 @@ export async function autoPushReadyFinalizeRun(args: {
         run,
         card: ctx.card,
         session: ctx.session,
+        automated: true,
       });
     } catch (err) {
       return { kind: 'push_failed', error: errText(err), stillParked: runIsParked(run.id) };
