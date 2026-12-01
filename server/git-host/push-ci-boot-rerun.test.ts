@@ -170,7 +170,7 @@ async function pendingPrCiBeforeRestart(): Promise<World> {
     typeof stampPushedAutomationLevel
   >[2];
   stampPushedAutomationLevel(stmts, runId, session, true);
-  lockSessionAfterFinalizePush(stmts, sessionId, session as never);
+  lockSessionAfterFinalizePush(stmts, sessionId);
 
   const ciRunId = insertCiRun(
     stmts,

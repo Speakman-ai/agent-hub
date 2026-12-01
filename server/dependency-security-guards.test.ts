@@ -878,6 +878,13 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // the 4.x line.
     { pkg: 'zod', min: '4.6.6', advisory: 'GHSA-mrhx-c7xc-m3w5', line: '4.x', only: ['server'] },
 
+    // GHSA-37g9-w4hg-h9qr: memory exhaustion via unbounded automatic pong
+    // responses. Patched per line: 8.23.0 and the 7.5.14 backport. The server
+    // depends on ws directly; mobile's 7.x copy (metro, react-native dev
+    // middleware) and 8.x copy (@expo/cli) re-resolved inside their ranges.
+    { pkg: 'ws', min: '8.23.0', advisory: 'GHSA-37g9-w4hg-h9qr', line: '8.x' },
+    { pkg: 'ws', min: '7.5.14', advisory: 'GHSA-37g9-w4hg-h9qr', line: '7.x' },
+
     // GHSA-ghv9-86vm-4v8m: command injection on Windows when spawning batch
     // files. Patched in 7.1.0; every parent declares `^7.0.x`, so the root,
     // server and mobile `cross-spawn` overrides only pin the floor explicitly.
@@ -1805,10 +1812,13 @@ describe('unpatched advisories (containment guards)', () => {
     // ^10, ^13. The minimatch DoS needs an attacker-chosen pattern and the glob
     // one needs a caller passing `signal`; every pattern here is hardcoded in
     // tooling or in this repo's own config, and no caller passes a signal.
+    // GHSA-c859-jr93-m5j4 (minimatch.escape() output not matching the literal)
+    // is fixed only in minimatch 11.0.8, so it shares these entries; nothing in
+    // this repo calls minimatch.escape().
     {
       workspace: 'root',
       pkg: 'minimatch',
-      advisory: ['GHSA-g3hv-75wg-m249'],
+      advisory: ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
       vulnerableRange: '< 11.0.1',
       // eslint, typescript-eslint and electron-builder tooling.
       dependents: [
@@ -1830,7 +1840,7 @@ describe('unpatched advisories (containment guards)', () => {
     {
       workspace: 'server',
       pkg: 'minimatch',
-      advisory: ['GHSA-g3hv-75wg-m249'],
+      advisory: ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
       vulnerableRange: '< 11.0.1',
       // glob 10 (archiver-utils, rimraf) and readdir-glob (archiver). The
       // instance backup only calls archive.file() with fixed paths, never
@@ -1851,7 +1861,7 @@ describe('unpatched advisories (containment guards)', () => {
     {
       workspace: 'mobile',
       pkg: 'minimatch',
-      advisory: ['GHSA-g3hv-75wg-m249'],
+      advisory: ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
       vulnerableRange: '< 11.0.1',
       // Expo CLI/config tooling; matches globs from Expo itself and this
       // repo's app config on the developer machine. Nothing ships in the app.
