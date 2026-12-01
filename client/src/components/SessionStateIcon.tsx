@@ -8,6 +8,7 @@ import {
   CloudUpload,
   GitMerge,
   CircleAlert,
+  CircleCheck,
   Radio,
   Timer,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ const ICONS = {
   CloudUpload,
   GitMerge,
   CircleAlert,
+  CircleCheck,
   Radio,
   Timer,
 } as Record<string, any>;

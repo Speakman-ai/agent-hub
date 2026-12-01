@@ -22,6 +22,7 @@ export function deriveSessionState(session: any, signals: any = {}) {
     hasRunningBackgroundShell,
     hasActivePoller: sessionHasActivePoller(session),
     merged,
+    epicComplete: session.state === 'epic_complete',
     needsInput,
   });
   if (

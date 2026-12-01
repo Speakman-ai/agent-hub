@@ -188,6 +188,7 @@ export const SessionComponent = registerComponent(
           'pending_push',
           'pushed',
           'merged',
+          'epic_complete',
         ])
         .optional()
         .openapi({

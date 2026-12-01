@@ -57,6 +57,12 @@ describe('deriveSessionState', () => {
     );
   });
 
+  it('keeps the epic_complete seed for an idle epic manager and lets a live turn win', () => {
+    const session = { id: 'm1', state: 'epic_complete' };
+    expect(deriveSessionState(session)).toBe('epic_complete');
+    expect(deriveSessionState(session, { activeTaskSessionIds: { m1: true } })).toBe('working');
+  });
+
   it('defaults to waiting for an idle session with no signals', () => {
     expect(deriveSessionState({ id: 's1' })).toBe('waiting_for_user_input');
   });

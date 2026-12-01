@@ -85,7 +85,7 @@ import {
 } from '../session-ownership.js';
 import { setEpicSessionPlanning } from '../epic-session-planning.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
-import { recomputeSessionState } from '../session-state.js';
+import { recomputeEpicManagerState, recomputeSessionState } from '../session-state.js';
 import { requestReleaseGateSweep } from '../deploy/release-gate-ticker.js';
 import {
   epicsWithComputedState,
@@ -1688,6 +1688,8 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
           // Recompute + push `session_state` so the sidebar icon flips live.
           if (updatedCard.session_id) {
             recomputeSessionState(stmts, updatedCard.session_id, { agentId, broadcast });
+          } else {
+            recomputeEpicManagerState(stmts, updatedCard.epic_id, { broadcast });
           }
           // A card landing in Done can complete the last session/epic a release
           // gate is waiting on — nudge an off-cadence sweep (minute sweep is the

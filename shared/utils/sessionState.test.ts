@@ -68,6 +68,15 @@ describe('resolveSessionState', () => {
     expect(resolveSessionState({ merged: true, finalizeStatus: 'pushed' })).toBe('merged');
   });
 
+  it('a completed epic shows its green check over merged, below live activity', () => {
+    expect(resolveSessionState({ epicComplete: true, merged: true })).toBe('epic_complete');
+    expect(resolveSessionState({ epicComplete: true, hasRunningWorkers: true })).toBe('working');
+    expect(sessionStateMeta('epic_complete')).toMatchObject({
+      icon: 'CircleCheck',
+      color: 'emerald',
+    });
+  });
+
   it('live activity outranks the sticky merged marker', () => {
     expect(resolveSessionState({ merged: true, hasActiveTask: true })).toBe('working');
     expect(resolveSessionState({ merged: true, finalizeStatus: 'running' })).toBe('running_tests');
