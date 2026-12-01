@@ -410,3 +410,22 @@ describe('No Guardrails session control', () => {
     ).toEqual({ session_mode: 'chat', finalize_automation: 'push' });
   });
 });
+
+describe('sessionControlOptionsForProject work-in-place', () => {
+  const agent = { role: 'dev' };
+  it('drops ship levels and worktree-only modes for a local folder project', () => {
+    const values = sessionControlOptionsForProject({}, agent, { worksInPlace: true }).map(
+      (o: any) => o.value,
+    );
+    expect(values).toContain('manual');
+    expect(values).toContain('consult');
+    for (const hidden of ['review', 'push', 'merge', 'isolated', 'autopilot']) {
+      expect(values).not.toContain(hidden);
+    }
+  });
+
+  it('keeps every ship level for a hosted dev project', () => {
+    const values = sessionControlOptionsForProject({}, agent).map((o: any) => o.value);
+    expect(values).toEqual(expect.arrayContaining(['manual', 'review', 'push', 'merge']));
+  });
+});

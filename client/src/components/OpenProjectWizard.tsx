@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { getApiBase, getAuthHeaders, getConnectionConfig } from '../utils/connection';
 import ServerBrowser from './ServerBrowser';
+import { isLocalBundledDeployment } from '../utils/auth';
+import { buildOpenFolderOnboardBody } from '../utils/openFolderProject';
 import PreviewConfirm, { buildPreviewPatch } from './PreviewConfirm';
 
 export const NEW_PROJECT_WIZARD_DRAFT_KEY = 'agentHub:v1:newProjectWizardDraft';
@@ -410,6 +412,38 @@ export default function OpenProjectWizard({
       setCloneError(err.message);
     }
   }, [cloneUrl, cloneTarget]);
+
+  const [openingFolder, setOpeningFolder] = useState(false);
+  const [openFolderError, setOpenFolderError] = useState<string | null>(null);
+  const handleOpenFolder = useCallback(async () => {
+    setOpeningFolder(true);
+    setOpenFolderError(null);
+    try {
+      const res = await fetch(`${getApiBase()}/projects/onboard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify(
+          buildOpenFolderOnboardBody({ projectId, name, path, color, engine: analysisEngine }),
+        ),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+        throw new Error(err.error || `Create failed: ${res.status}`);
+      }
+      const project = await res.json();
+      try {
+        sessionStorage.removeItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
+      } catch {
+        /* ignore */
+      }
+      onProjectCreated(project);
+      onClose();
+    } catch (err: any) {
+      setOpenFolderError(err?.message || String(err));
+    } finally {
+      setOpeningFolder(false);
+    }
+  }, [projectId, name, path, color, analysisEngine, onProjectCreated, onClose]);
 
   const handleAnalyze = useCallback(async () => {
     setStep(2);
@@ -1304,13 +1338,36 @@ export default function OpenProjectWizard({
 
             <div className="pt-2">
               {sourceMode === 'local' ? (
-                <button
-                  onClick={handleAnalyze}
-                  disabled={!path.trim()}
-                  className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:bg-gray-700 disabled:text-gray-500 text-white font-medium py-2.5 px-4 rounded-lg text-sm transition-colors disabled:cursor-not-allowed"
-                >
-                  Analyze Project
-                </button>
+                <div className="space-y-2">
+                  <button
+                    onClick={handleAnalyze}
+                    disabled={!path.trim()}
+                    className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:bg-gray-700 disabled:text-gray-500 text-white font-medium py-2.5 px-4 rounded-lg text-sm transition-colors disabled:cursor-not-allowed"
+                  >
+                    Analyze Project
+                  </button>
+                  {isLocalBundledDeployment() && (
+                    <>
+                      <button
+                        onClick={handleOpenFolder}
+                        disabled={!path.trim() || !projectId.trim() || openingFolder}
+                        data-testid="open-folder-without-analysis"
+                        className="w-full border border-gray-600 hover:bg-gray-800 disabled:text-gray-500 text-gray-200 font-medium py-2.5 px-4 rounded-lg text-sm transition-colors disabled:cursor-not-allowed"
+                      >
+                        {openingFolder ? 'Opening...' : 'Open folder without analysis'}
+                      </button>
+                      <p className="text-xs text-gray-500">
+                        Creates the project with one agent that works directly in this folder. No AI
+                        account needed to set it up.
+                      </p>
+                      {openFolderError && (
+                        <p className="text-xs text-red-400" role="alert">
+                          {openFolderError}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
               ) : !path ? (
                 <button
                   onClick={handleClone}

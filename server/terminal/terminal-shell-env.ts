@@ -19,7 +19,8 @@
  *     another user's terminal. Git and gh keep reading the server's global
  *     config (`GIT_CONFIG_GLOBAL`, `GH_CONFIG_DIR`) so moving HOME does not
  *     change how the shell pushes or talks to GitHub.
- *   - An ownerless (operator) terminal keeps the server HOME.
+ *   - An ownerless (operator) terminal keeps the server HOME, and so does
+ *     every terminal on the local desktop app.
  * The owner's AWS state goes through the same isolation check as every spawn
  * (`mergeProjectAwsSpawnEnv`); when it fails, AWS is disabled in the shell.
  *
@@ -36,6 +37,7 @@ import { existsSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import config from '../config.js';
+import { isLocalBundledServer } from '../local-mode.js';
 import { ensurePerUserHome } from '../per-user-home.js';
 import type { Project } from '../types.js';
 import type { SessionEnvKind } from '../session-env/session-env.js';
@@ -100,7 +102,9 @@ export function buildTerminalShellEnv(
 ): TerminalShellEnvOverlay {
   if (opts.envKind !== 'host') return {};
   const overlay: TerminalShellEnvOverlay = {};
-  const owner = opts.ownerUserId?.trim() || null;
+  // The local desktop app has one user, the person at the machine: their
+  // terminal keeps the real HOME so the login shell reads their own profile.
+  const owner = isLocalBundledServer() ? null : opts.ownerUserId?.trim() || null;
   if (owner) pinOwnerHome(overlay, owner, opts.serverHome ?? process.env.HOME ?? os.homedir());
   if (!project || !projectHasAwsSsoProfiles(project)) return overlay;
 

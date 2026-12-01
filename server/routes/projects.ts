@@ -97,7 +97,11 @@ import type {
 import { isPushConcurrencyMode } from '../git-host/push-concurrency.js';
 import { sanitizeOrchestrationBudgetsPartial } from '../orchestration-budgets.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
-import { getProjectMode, getWorkflowWorkspaceDir } from '../project-mode.js';
+import {
+  getProjectMode,
+  getWorkflowWorkspaceDir,
+  workInPlaceForNewProject,
+} from '../project-mode.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { parseBaseDriftPatch } from '../finalize/base-drift-policy.js';
 import { parsePrePushHookPatch } from '../finalize/pre-push-hook.js';
@@ -437,6 +441,7 @@ interface OnboardBody {
     sessionStartupCommandsAll?: unknown;
     checkHealCommands?: unknown;
     checkHealMaxRounds?: unknown;
+    workInPlace?: unknown;
   };
   agents?: Array<{
     id: string;
@@ -2185,6 +2190,21 @@ This workspace has no git repo and no PR automation — your job is planning, or
       return res.status(400).json({ error: pendingTestSelection.error });
     }
 
+    let pendingWorkInPlace: boolean | null | undefined;
+    if (Object.prototype.hasOwnProperty.call(req.body as object, 'workInPlace')) {
+      const raw = (req.body as Record<string, unknown>).workInPlace;
+      if (raw !== null && typeof raw !== 'boolean') {
+        return res.status(400).json({ error: 'workInPlace must be a boolean or null' });
+      }
+      if (raw !== null && !isLocalBundledServer()) {
+        return res.status(400).json({
+          error: 'workInPlace is only available on the local desktop app.',
+          code: 'work_in_place_requires_local_mode',
+        });
+      }
+      pendingWorkInPlace = raw;
+    }
+
     // Checked before any in-place mutation so a refused toggle cannot leave
     // other fields of the same PATCH half-applied.
     let pendingNoGuardrails: { enabled?: boolean } | null | undefined;
@@ -2495,6 +2515,11 @@ This workspace has no git repo and no PR automation — your job is planning, or
       delete (project as Record<string, unknown>).prePushHook;
     } else if (pendingPrePushHook) {
       project.prePushHook = { ...(project.prePushHook ?? {}), ...pendingPrePushHook };
+    }
+    if (pendingWorkInPlace === null) {
+      delete (project as Record<string, unknown>).workInPlace;
+    } else if (pendingWorkInPlace !== undefined) {
+      project.workInPlace = pendingWorkInPlace;
     }
     if (pendingNoGuardrails === null) {
       delete (project as Record<string, unknown>).noGuardrails;
@@ -3603,6 +3628,8 @@ This workspace has no git repo and no PR automation — your job is planning, or
       ...(icon.data !== undefined ? { icon: icon.data || null } : {}),
       agents: [],
     };
+    const workInPlace = workInPlaceForNewProject(projectData.workInPlace);
+    if (workInPlace !== undefined) project.workInPlace = workInPlace;
     if (commands && typeof commands === 'object') {
       (project as Record<string, unknown>).commands = {
         install: commands.install || null,

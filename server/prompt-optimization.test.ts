@@ -1034,6 +1034,30 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
     expect(prompt).toContain('Do not push or open a PR');
     expect(prompt).toMatch(/Do not merge your own PR/i);
   });
+
+  it('work-in-place: drops Finalize and branch rules and points at the user folder', () => {
+    const project = makeProject({ cwd: gitTmp });
+    const prompt = buildEnrichedPrompt(project, makeAgent(), {
+      isFirstMessage: true,
+      workInPlace: true,
+    });
+    expect(prompt).toContain("Working Directly in the User's Folder");
+    expect(prompt).toContain(`\`${gitTmp}\``);
+    expect(prompt).not.toContain('Finalize Code Changes — No Direct Ship');
+    expect(prompt).not.toContain('Development Lifecycle — GitHub-Connected Project');
+    expect(prompt).not.toContain('Finalize Code Changes ships it');
+    expect(prompt).toContain("Make the change directly in the user's folder.");
+  });
+
+  it('work-in-place is ignored for a worktree session', () => {
+    const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      isFirstMessage: true,
+      useWorktree: true,
+      workInPlace: true,
+    });
+    expect(prompt).not.toContain("Working Directly in the User's Folder");
+    expect(prompt).toContain('Finalize Code Changes — No Direct Ship');
+  });
 });
 
 describe('buildEnrichedPrompt — tasks-only project (no GitHub)', () => {

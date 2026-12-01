@@ -4,6 +4,7 @@ import {
   organizationCapabilityAllows,
   type OrganizationCapability,
 } from './organization-capabilities.js';
+import { isLocalBundledServer as isLocalBundledServerEnv } from './local-mode.js';
 import type { IncomingMessage } from 'http';
 import type { Request, Response, NextFunction } from 'express';
 import config from './config.js';
@@ -132,7 +133,7 @@ export function isPublicPath(pathname: string, method: string): boolean {
  * the default.
  */
 export function isLocalBundledServer(): boolean {
-  return process.env.AGENT_HUB_MODE === 'local';
+  return isLocalBundledServerEnv();
 }
 
 /** Augmented Express request populated by the middleware on success. */

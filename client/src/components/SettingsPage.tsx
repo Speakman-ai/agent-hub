@@ -4,6 +4,7 @@ import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
 import DesktopUpdateCard, { type DesktopUpdateInfo } from './DesktopUpdateCard';
 import { useState, useEffect, useRef, useMemo, Component } from 'react';
+import ProjectWorkInPlaceToggle from './ProjectWorkInPlaceToggle';
 import { api } from '../utils/api';
 import {
   buildOrchestrationBudgetsPayload,
@@ -1547,6 +1548,12 @@ export function ProjectsSection({
           />
         </button>
       </div>
+
+      <ProjectWorkInPlaceToggle
+        project={p}
+        onProjectsChange={onProjectsChange}
+        showToast={showToast}
+      />
 
       {/* No Guardrails toggle: offers the No Guardrails session mode, where the
           agent may push and open PRs directly. Off by default; Admin only. */}

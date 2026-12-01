@@ -1,7 +1,25 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { defaultSessionUseWorktreeFlag } from '../project-mode.js';
+import type { Project } from '../types.js';
 import { resolveSessionWorktreePath } from './workflow-session-env.js';
 
 describe('resolveSessionWorktreePath', () => {
+  it('puts an in-place local folder session (and its terminal) in the picked folder', () => {
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+    const project = { id: 'notes', cwd: '/Users/me/notes', workInPlace: true } as Project;
+    const useWorktree = defaultSessionUseWorktreeFlag(project);
+    vi.unstubAllEnvs();
+    expect(useWorktree).toBe(0);
+    expect(
+      resolveSessionWorktreePath({
+        worktreePath: null,
+        useWorktree,
+        projectCwd: project.cwd,
+        projectMode: 'dev',
+      }),
+    ).toBe('/Users/me/notes');
+  });
+
   const cwd = '/home/node/.agent-hub/projects/3d-models/workspace';
 
   it('returns project cwd for workflow sessions without a worktree_path', () => {

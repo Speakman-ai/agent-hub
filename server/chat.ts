@@ -368,6 +368,7 @@ import {
   getProjectMode,
   defaultSessionUseWorktreeFlag,
   sessionUsesWorktree,
+  sessionWorksInPlace,
 } from './project-mode.js';
 import { isWorkflowProject } from './project-mode-guards.js';
 import { isSetupWizardSession } from './setup-wizard-session.js';
@@ -479,6 +480,11 @@ interface SlashSkillResult {
 
 interface BuildEnrichedPromptOptions {
   useWorktree?: boolean;
+  /**
+   * Local desktop session that edits the project folder directly: no
+   * worktree, no Finalize, and the user owns git (see `sessionWorksInPlace`).
+   */
+  workInPlace?: boolean;
   /** Skills the Server Agent's owner added; listed in Available Skills. */
   serverAgentSkills?: ServerAgentSkillScope | null;
   isFirstMessage?: boolean;
@@ -1086,6 +1092,7 @@ export function buildEnrichedPrompt(
     undefined;
   const projectMode = getProjectMode(project as Project);
   const promptWorktree = !!(options.useWorktree && projectMode !== 'workflow');
+  const workInPlace = options.workInPlace === true && !promptWorktree;
   // The roster is a neutral list of project peers.
   const rosterSection = projectId
     ? formatProjectAgentRosterSection(peersOnProject(projectId, agent.id))
@@ -1403,7 +1410,8 @@ Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start t
       !options.omitDevLifecycle &&
       (isGitHubConnected || promptWorktree) &&
       projectMode !== 'workflow' &&
-      !options.noGuardrails
+      !options.noGuardrails &&
+      !workInPlace
     ) {
       prompt += `\n\n## Finalize Code Changes — No Direct Ship
 **You must not run \`git push\` or \`gh pr create\`** (the session refuses both, with or without \`.agent-hub/ci.yaml\`). Your job ends at a clean local commit; **Finalize Code Changes** and **Push to ${pushTargetLabel}** handle shipping. Do not ask permission to push or open a PR.`;
@@ -1430,6 +1438,9 @@ Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start t
 
     if (options.omitDevLifecycle) {
       // Non-shipping helper (reviewer/advisor): emit no branch/ship guidance.
+    } else if (workInPlace) {
+      prompt += `\n\n## Working Directly in the User's Folder
+This is a local desktop project. You work directly in \`${project.cwd}\`, the folder the user opened: there is no session worktree and no Finalize step, and your edits land in place where the user sees them right away. The user owns git here. Do not create branches, commit, or push unless they ask; when they do, run the git commands yourself.`;
     } else if (isGitHubConnected && projectMode !== 'workflow') {
       const lifecycleStep1 = options.sessionHasLinkedCard
         ? `1. **Kanban Card**: Your session is **already linked to a card** — do NOT create a new one. Move that card to "In Progress" if it isn't already, and treat its acceptance criteria as the contract for this work.`
@@ -1472,12 +1483,17 @@ You are in a git worktree. Never commit to main. Commit to the current feature b
     // the May 2026 prompt-trim audit these were three near-duplicate
     // blocks each restating "do not emit questions like…" and the
     // "ask first" exceptions — saved ~2 KB on the first message.
-    const implementOnBranch = promptWorktree
-      ? "Implement on this session's current branch."
-      : 'Implement on a feature branch.';
-    const commitStep = finalizeConfigured
-      ? 'Rebase and commit locally. Run only tests you added or changed while fixing; existing tests run in Finalize.'
-      : 'Rebase, run tests/lint, and commit locally.';
+    const implementOnBranch = workInPlace
+      ? "Make the change directly in the user's folder."
+      : promptWorktree
+        ? "Implement on this session's current branch."
+        : 'Implement on a feature branch.';
+    const commitStep = workInPlace
+      ? 'Run the relevant tests and lint. Commit only if the user asks.'
+      : finalizeConfigured
+        ? 'Rebase and commit locally. Run only tests you added or changed while fixing; existing tests run in Finalize.'
+        : 'Rebase, run tests/lint, and commit locally.';
+    const shipNote = workInPlace ? '' : ' Finalize Code Changes ships it.';
     const biasToActionSteps =
       projectMode === 'workflow'
         ? `**Just do the work:** implement, test, and commit in the project checkout following team conventions.`
@@ -1485,12 +1501,12 @@ You are in a git worktree. Never commit to main. Commit to the current feature b
           ? `**Just do the work:**
 1. Move your **already-linked** kanban card to In Progress (do NOT create a new card).
 2. ${implementOnBranch}
-3. ${commitStep} Finalize Code Changes ships it.`
+3. ${commitStep}${shipNote}`
           : `**Just do the work:**
 1. Create the kanban card (concise title + acceptance criteria + \`session_id\`).
 2. Move it to In Progress.
 3. ${implementOnBranch}
-4. ${commitStep} Finalize Code Changes ships it.`;
+4. ${commitStep}${shipNote}`;
     const biasToActionScope =
       projectMode === 'workflow'
         ? 'starting implementation'
@@ -3644,6 +3660,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         agent as AgentWithModel,
         {
           useWorktree: sessionUsesWorktree(session!),
+          workInPlace: sessionWorksInPlace(project as Project, session),
           omitDevLifecycle: scopingPlanOnly,
           planningOnly: scopingPlanOnly,
           // Non-resuming engines (grok-cli, gemini-cli) start each spawn with a
@@ -5128,7 +5145,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           });
         }
         applySessionGitGuards(base, session!.worktree_path, {
-          noGuardrails: sessionRunsWithoutGuardrails(project as Project, session),
+          // A folder the user opened on their own machine has no Finalize
+          // path, so the direct-ship gate would only block the user's own push.
+          noGuardrails:
+            sessionRunsWithoutGuardrails(project as Project, session) ||
+            sessionWorksInPlace(project as Project, session),
           blockGitWrites: cliAccess.blockGitWrites,
         });
         return base;

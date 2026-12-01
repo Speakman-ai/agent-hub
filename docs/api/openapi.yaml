@@ -63011,6 +63011,10 @@ paths:
                       type: boolean
                       description: When the default branch moves onto files an open native PR changes, run Update branch on the PR so its checks re-run against the new base.
                   description: Merged over the stored value; `null` clears it.
+                workInPlace:
+                  type: boolean
+                  nullable: true
+                  description: "Local desktop server only: new sessions edit the project folder directly instead of a per-session worktree. A hosted Hub returns `400`. `null` clears it."
                 noGuardrails:
                   type: object
                   nullable: true
@@ -63185,6 +63189,9 @@ paths:
                       nullable: true
                     checkHealMaxRounds:
                       nullable: true
+                    workInPlace:
+                      type: boolean
+                      description: "Local desktop server only: sessions edit `cwd` directly with no per-session worktree. Defaults to `true` on a local server and is ignored on a hosted Hub."
                   required:
                     - id
                   additionalProperties:
@@ -63645,6 +63652,10 @@ paths:
                       type: boolean
                       description: When the default branch moves onto files an open native PR changes, run Update branch on the PR so its checks re-run against the new base.
                   description: Merged over the stored value; `null` clears it.
+                workInPlace:
+                  type: boolean
+                  nullable: true
+                  description: "Local desktop server only: new sessions edit the project folder directly instead of a per-session worktree. A hosted Hub returns `400`. `null` clears it."
                 noGuardrails:
                   type: object
                   nullable: true

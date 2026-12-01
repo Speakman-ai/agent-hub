@@ -1,4 +1,5 @@
 import path from 'path';
+import { isLocalBundledServer } from './local-mode.js';
 import type { Project, ProjectMode } from './types.js';
 
 export type { ProjectMode };
@@ -44,14 +45,61 @@ export function isPlaceholderWorkflowCwd(
 }
 
 /**
- * `sessions.use_worktree` default for new rows. Agent Hub is now
- * worktree-only for all user-facing session flows, so this always
- * returns 1 for user projects. Internal organization workflows return 0. The flag is kept on the
- * row so internal callers (e.g., dev-server wizard) can still spawn
- * shared-checkout sessions when they need to.
+ * A local desktop project whose sessions edit the picked folder directly, the
+ * way an editor opens a folder: no per-session worktree, no Finalize. Only a
+ * local bundled server honors the flag, so a project record copied onto a
+ * hosted Hub keeps worktree isolation.
+ */
+export function projectWorksInPlace(project: Project | null | undefined): boolean {
+  if (!isLocalBundledServer()) return false;
+  if (!project || getProjectMode(project) === 'workflow') return false;
+  return project.workInPlace === true;
+}
+
+/**
+ * `workInPlace` value to stamp on a project created through the API. On a
+ * local bundled server a new project works in place unless the caller asks
+ * for worktrees (`false`); a hosted Hub never stamps it.
+ */
+export function workInPlaceForNewProject(requested: unknown): boolean | undefined {
+  if (!isLocalBundledServer()) return undefined;
+  return requested !== false;
+}
+
+/**
+ * `sessions.use_worktree` default for new rows: 1 for dev projects, 0 for
+ * internal organization workflows and for local projects that work in place.
+ * The flag is kept on the row so internal callers (e.g., dev-server wizard)
+ * can still spawn shared-checkout sessions when they need to.
  */
 export function defaultSessionUseWorktreeFlag(project: Project | null | undefined): 0 | 1 {
-  return project?.workspaceKind === 'organization' || project?.organizationId ? 0 : 1;
+  if (project?.workspaceKind === 'organization' || project?.organizationId) return 0;
+  return projectWorksInPlace(project) ? 0 : 1;
+}
+
+/**
+ * True when this session edits the project folder directly. Keyed on the
+ * session's own `use_worktree = 0`, fixed at creation, not on the project's
+ * current `workInPlace`: flipping the project setting changes only the default
+ * for new sessions, never how an existing session is prompted or guarded. On a
+ * local server every dev session without a worktree (and that is not a
+ * sidebar riding its parent's checkout) runs in the project folder.
+ */
+export function sessionWorksInPlace(
+  project: Project | null | undefined,
+  session:
+    | {
+        use_worktree: number;
+        worktree_path?: string | null;
+        sidebar_parent_id?: string | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!session || !isLocalBundledServer()) return false;
+  if (!project || getProjectMode(project) === 'workflow') return false;
+  if (session.sidebar_parent_id || session.worktree_path) return false;
+  return !sessionUsesWorktree(session);
 }
 
 /** True only when the session row explicitly opted into worktree isolation. */

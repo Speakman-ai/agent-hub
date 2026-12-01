@@ -133,16 +133,32 @@ export function sessionControlOptionsForAgent(agent: any): typeof SESSION_CONTRO
   return SESSION_CONTROL_OPTIONS.filter((o: any) => o.value !== 'skill-builder');
 }
 
+/**
+ * Modes an in-place local folder session cannot run: they ship through
+ * Finalize, need a session worktree, or lift a push gate the folder never has.
+ */
+const WORK_IN_PLACE_HIDDEN_VALUES = new Set([
+  'review',
+  'push',
+  'merge',
+  'autopilot',
+  'no-guardrails',
+]);
+
 /** Workflow projects hide Build→Auto Merge; dev projects show the full list. */
 export function sessionControlOptionsForProject(
   project: { mode?: string } | null | undefined,
   agent: any,
+  capabilities: { worksInPlace?: boolean } = {},
 ): typeof SESSION_CONTROL_OPTIONS {
   const base = sessionControlOptionsForAgent(agent).filter(
     (o: any) => o.value !== 'no-guardrails' || projectAllowsNoGuardrails(project),
   );
   if (project?.mode === 'workflow') {
     return base.filter((o: any) => WORKFLOW_SESSION_CONTROL_VALUES.has(o.value));
+  }
+  if (capabilities.worksInPlace === true) {
+    return base.filter((o: any) => !WORK_IN_PLACE_HIDDEN_VALUES.has(o.value));
   }
   return base;
 }
