@@ -1,32 +1,58 @@
+import { getApiBase, getAuthHeaders } from './connection';
+import { isLocalBundledDeployment } from './auth';
+
 /**
- * Onboard body for opening a local folder as a project without running the AI
- * analysis step: one dev agent, the folder as cwd, and work-in-place sessions.
- * A fresh desktop install has no AI account yet, so analysis cannot run.
+ * Open Folder is a local desktop feature: the server must be a local bundled
+ * deployment (read from the connected server, so it disappears on a hosted
+ * Hub) and there must be a way to pick a folder.
  */
-export function buildOpenFolderOnboardBody(args: {
-  projectId: string;
-  name: string;
+export function isOpenFolderAvailable(
+  localMode: boolean = isLocalBundledDeployment(),
+  electronAPI: Window['electronAPI'] = typeof window === 'undefined'
+    ? undefined
+    : window.electronAPI,
+): boolean {
+  return localMode && typeof electronAPI?.selectDirectory === 'function';
+}
+
+/** Ask the desktop shell for a folder; null when the user cancels. */
+export async function pickFolder(
+  electronAPI: Window['electronAPI'] = window.electronAPI,
+): Promise<string | null> {
+  const dir = await electronAPI?.selectDirectory?.();
+  return typeof dir === 'string' && dir.trim() ? dir : null;
+}
+
+/**
+ * Create a project from a local folder in one step (folder as cwd, one dev
+ * agent, work in place), or get back the project that already uses it.
+ */
+export async function openFolderAsProject(args: {
   path: string;
-  color: string;
+  name?: string;
   engine?: string | null;
-}) {
-  const projectId = args.projectId.trim();
-  const name = args.name.trim() || projectId;
-  return {
-    project: {
-      id: projectId,
-      name,
-      cwd: args.path.trim(),
-      color: args.color,
-      workInPlace: true,
-    },
-    agents: [
-      {
-        id: `${projectId}-dev`,
-        name: `${name} Dev`,
-        engine: args.engine || 'claude-code',
-        systemPrompt: `You work on ${name}, a local folder the user opened. Edit files in place.`,
-      },
-    ],
-  };
+  fetchImpl?: typeof fetch;
+}): Promise<{ project: any; created: boolean }> {
+  const doFetch = args.fetchImpl ?? fetch;
+  const body: Record<string, string> = { path: args.path.trim() };
+  if (args.name?.trim()) body.name = args.name.trim();
+  if (args.engine) body.engine = args.engine;
+  const res = await doFetch(`${getApiBase()}/projects/open-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new Error(err.error || `Open folder failed: ${res.status}`);
+  }
+  return { project: await res.json(), created: res.status === 201 };
+}
+
+/** The dev agent Open Folder creates, falling back to the first dev agent. */
+export function openFolderDevAgentId(project: any): string | null {
+  const agents: any[] = Array.isArray(project?.agents) ? project.agents : [];
+  const preferred = agents.find((a) => a?.id === `${project?.id}-dev`);
+  const dev = preferred || agents.find((a) => a?.role === 'dev') || agents[0];
+  return dev?.id ?? null;
 }

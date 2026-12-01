@@ -44,6 +44,7 @@ import {
 import { resolveEffectiveArch } from './effective-arch.js';
 import { probeInstallerUrl } from './release-asset-probe.js';
 import { probeRemoteConnection } from './remote-connection-probe.js';
+import { OPEN_FOLDER_CHANNEL, fileMenuTemplate } from './app-menu.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -671,6 +672,7 @@ function buildMenu() {
       label: 'Agent Hub',
       submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }],
     },
+    fileMenuTemplate(() => mainWindow?.webContents.send(OPEN_FOLDER_CHANNEL)),
     {
       label: 'Edit',
       submenu: [

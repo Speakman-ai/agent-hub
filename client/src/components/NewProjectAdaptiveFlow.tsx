@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Code2, FolderGit2, Kanban, X } from 'lucide-react';
+import { ArrowLeft, Check, Code2, FolderGit2, FolderOpen, Kanban, X } from 'lucide-react';
 import AdaptiveQuestionnaire from './AdaptiveQuestionnaire';
 import ProvisioningStatus from './ProvisioningStatus';
 import {
@@ -45,6 +45,8 @@ import { DEFAULT_PROJECT_ICON } from '@shared/utils/project-icons';
 export default function NewProjectAdaptiveFlow({
   onClose,
   onProjectCreated,
+  /** Local desktop app only: one-step Open Folder, shown on the type picker. */
+  onOpenFolder,
   provision = defaultProvision,
   subscribe = defaultSubscribe,
   createWorkflowProject = defaultCreateWorkflowProject,
@@ -253,7 +255,9 @@ export default function NewProjectAdaptiveFlow({
   );
 
   if (view === 'type-picker') {
-    return <ProjectTypePicker onPick={handlePickType} onClose={onClose} />;
+    return (
+      <ProjectTypePicker onPick={handlePickType} onClose={onClose} onOpenFolder={onOpenFolder} />
+    );
   }
 
   if (view === 'workflow-form') {
@@ -341,7 +345,7 @@ export function inferWithGithub(payload: any) {
  * routes to OpenProjectWizard), or workflow / non-code project. Exported
  * for tests.
  */
-export function ProjectTypePicker({ onPick, onClose }: any) {
+export function ProjectTypePicker({ onPick, onClose, onOpenFolder }: any) {
   return (
     <div
       className="flex flex-col w-full h-full bg-gray-950 text-white"
@@ -372,6 +376,26 @@ export function ProjectTypePicker({ onPick, onClose }: any) {
               workflow-only space (kanban / wiki / agents with no repo).
             </p>
           </div>
+
+          {onOpenFolder && (
+            <button
+              type="button"
+              onClick={onOpenFolder}
+              data-testid="ptp-open-folder"
+              className="group mb-3 flex w-full items-center gap-3 rounded-xl border border-emerald-600/60 bg-emerald-500/5 p-4 text-left transition-colors hover:border-emerald-500 hover:bg-emerald-500/10"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-900/40 text-emerald-300">
+                <FolderOpen size={20} />
+              </div>
+              <div className="flex-1">
+                <div className="text-sm font-semibold text-white">Open Folder</div>
+                <p className="mt-1 text-xs text-gray-400">
+                  Pick a folder on this computer and start working in it right away. You can analyze
+                  it or connect GitHub later from project settings.
+                </p>
+              </div>
+            </button>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <button

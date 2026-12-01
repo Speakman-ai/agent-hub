@@ -3593,14 +3593,10 @@ This workspace has no git repo and no PR automation — your job is planning, or
     res.json({ analyzeId });
   });
 
-  router.post('/api/projects/onboard', (req: Request, res: Response) => {
-    const {
-      project: projectData,
-      agents: agentDefs,
-      contextFiles,
-      commands,
-      wikiPages,
-    } = req.body as OnboardBody;
+  // Shared by the Open Project wizard and the local one-step Open Folder route,
+  // so both create projects through the same validation, seeding and rollback.
+  const onboardProject = (body: OnboardBody, res: Response) => {
+    const { project: projectData, agents: agentDefs, contextFiles, commands, wikiPages } = body;
 
     if (!projectData?.id || !/^[a-zA-Z0-9-]+$/.test(projectData.id)) {
       return res
@@ -3799,7 +3795,106 @@ This workspace has no git repo and no PR automation — your job is planning, or
       })),
     };
     res.status(201).json(enriched);
+  };
+
+  router.post('/api/projects/onboard', (req: Request, res: Response) =>
+    onboardProject(req.body as OnboardBody, res),
+  );
+
+  router.post('/api/projects/open-folder', (req: Request, res: Response) => {
+    if (!isLocalBundledServer()) {
+      return res.status(400).json({
+        error: 'Open Folder is only available on the local desktop app.',
+        code: 'open_folder_requires_local_mode',
+      });
+    }
+    const raw = (req.body as { path?: unknown } | undefined)?.path;
+    if (typeof raw !== 'string' || !raw.trim()) {
+      return res.status(400).json({ error: 'path is required' });
+    }
+    const expanded = raw.trim().replace(/^~(?=$|\/)/, process.env.HOME || '~');
+    if (!path.isAbsolute(expanded)) {
+      return res.status(400).json({ error: 'path must be absolute' });
+    }
+    const folder = normalizeFolderPath(expanded);
+    let isDir = false;
+    try {
+      isDir = statSync(folder).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) return res.status(400).json({ error: `Not a folder: ${folder}` });
+
+    const existing = getProjects().find(
+      (p) =>
+        !isInternalSystemProject(p) &&
+        getProjectMode(p) !== 'workflow' &&
+        typeof p.cwd === 'string' &&
+        normalizeFolderPath(p.cwd) === folder,
+    );
+    if (existing) {
+      return res.status(200).json({
+        ...existing,
+        agents: existing.agents.map((a) => ({
+          ...a,
+          projectId: existing.id,
+          projectName: existing.name,
+          cwd: existing.cwd,
+          ahw: existing.ahw,
+        })),
+      });
+    }
+
+    const body = req.body as { name?: unknown; engine?: unknown };
+    const requestedName = typeof body.name === 'string' ? body.name.trim() : '';
+    const name = requestedName || path.basename(folder) || 'project';
+    const projectId = uniqueOpenFolderProjectId(
+      slugifyFolderName(name),
+      (id) => !!findProject(id) || !!findAgent(`${id}-dev`),
+    );
+    const engine =
+      typeof body.engine === 'string' && body.engine.trim() ? body.engine.trim() : 'claude-code';
+    return onboardProject(
+      {
+        project: { id: projectId, name, cwd: folder, color: '#6b7280', workInPlace: true },
+        agents: [
+          {
+            id: `${projectId}-dev`,
+            name: `${name} Dev`,
+            engine,
+            systemPrompt: `You work on ${name}, a local folder the user opened. Edit files in place.`,
+          },
+        ],
+      },
+      res,
+    );
   });
 
   return router;
+}
+
+/** Absolute, normalized folder path without a trailing separator. */
+export function normalizeFolderPath(p: string): string {
+  const resolved = path.resolve(p);
+  return resolved.length > 1 ? resolved.replace(/[\\/]+$/, '') : resolved;
+}
+
+/** Project slug from a folder name: lowercase alphanumerics and hyphens. */
+export function slugifyFolderName(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+    .replace(/-+$/g, '');
+  return slug || 'project';
+}
+
+/** First of `base`, `base-2`, `base-3`, ... that `taken` rejects. */
+export function uniqueOpenFolderProjectId(base: string, taken: (id: string) => boolean): string {
+  if (!taken(base)) return base;
+  for (let n = 2; ; n++) {
+    const candidate = `${base}-${n}`;
+    if (!taken(candidate)) return candidate;
+  }
 }

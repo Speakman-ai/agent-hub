@@ -20,7 +20,7 @@ describe('OpenProjectWizard open folder without analysis', () => {
     sessionStorage.removeItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
     (isLocalBundledDeployment as any).mockReturnValue(true);
     fetchMock = vi.fn(async (url: string) => {
-      if (String(url).endsWith('/projects/onboard')) {
+      if (String(url).endsWith('/projects/open-folder')) {
         return new Response(JSON.stringify({ id: 'notes', cwd: '/Users/me/notes' }), {
           status: 201,
         });
@@ -49,12 +49,12 @@ describe('OpenProjectWizard open folder without analysis', () => {
     expect(onClose).toHaveBeenCalled();
     const urls = fetchMock.mock.calls.map((c: any[]) => String(c[0]));
     expect(urls.some((u) => u.endsWith('/projects/analyze'))).toBe(false);
-    const onboard = fetchMock.mock.calls.find((c: any[]) =>
-      String(c[0]).endsWith('/projects/onboard'),
+    expect(urls.some((u) => u.endsWith('/projects/onboard'))).toBe(false);
+    const openFolder = fetchMock.mock.calls.find((c: any[]) =>
+      String(c[0]).endsWith('/projects/open-folder'),
     );
-    const body = JSON.parse(onboard![1].body);
-    expect(body.project).toMatchObject({ cwd: '/Users/me/notes', workInPlace: true });
-    expect(body.agents).toHaveLength(1);
+    const body = JSON.parse(openFolder![1].body);
+    expect(body).toMatchObject({ path: '/Users/me/notes', name: 'Notes' });
   });
 
   it('is not offered on a hosted Hub', () => {

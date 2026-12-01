@@ -63065,6 +63065,56 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectOnboardErrorResponse"
+  /api/projects/open-folder:
+    post:
+      tags:
+        - Projects
+      summary: Open a local folder as a project (local desktop app only)
+      description: One-step project creation for the local desktop app. Creates a project with the folder as cwd, the folder name as its name (slug de-duplicated), one dev agent and work-in-place sessions. When a project already uses the folder as cwd, returns that project instead. Refused on hosted Hubs.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path:
+                  type: string
+                  minLength: 1
+                  description: Absolute path of the folder to open. A leading `~` expands to the home dir.
+                name:
+                  type: string
+                  description: Project name. Defaults to the folder name; the slug is derived from it.
+                engine:
+                  type: string
+                  description: Engine for the single dev agent. Defaults to `claude-code`.
+              required:
+                - path
+              description: Body for POST /api/projects/open-folder.
+      responses:
+        "200":
+          description: A project already uses this folder; it is returned unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetail"
+        "201":
+          description: Project created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetail"
+        "400":
+          description: "Not a local desktop server (`code: open_folder_requires_local_mode`), or the path is missing, relative, or not a folder."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectOnboardErrorResponse"
+        "500":
+          description: Project setup failed after validation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectOnboardErrorResponse"
   /api/projects/{projectId}/user-settings:
     get:
       tags:

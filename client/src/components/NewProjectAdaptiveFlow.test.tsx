@@ -344,6 +344,24 @@ describe('NewProjectAdaptiveFlow — project-type picker (step 0)', () => {
     expect(screen.queryByTestId('workflow-project-form')).not.toBeInTheDocument();
   });
 
+  it('offers Open Folder only when the host passes onOpenFolder', () => {
+    const { unmount } = render(
+      <NewProjectAdaptiveFlow onClose={vi.fn()} onProjectCreated={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('ptp-open-folder')).not.toBeInTheDocument();
+    unmount();
+    const onOpenFolder = vi.fn();
+    render(
+      <NewProjectAdaptiveFlow
+        onClose={vi.fn()}
+        onProjectCreated={vi.fn()}
+        onOpenFolder={onOpenFolder}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('ptp-open-folder'));
+    expect(onOpenFolder).toHaveBeenCalledTimes(1);
+  });
+
   it('signals import via onProjectCreated when the user picks import', () => {
     const onProjectCreated = vi.fn();
     render(<NewProjectAdaptiveFlow onClose={vi.fn()} onProjectCreated={onProjectCreated} />);

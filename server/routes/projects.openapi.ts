@@ -447,6 +447,52 @@ registerPath({
   },
 });
 
+// POST /api/projects/open-folder
+export const ProjectOpenFolderRequestSchema = z
+  .object({
+    path: z.string().min(1).openapi({
+      description: 'Absolute path of the folder to open. A leading `~` expands to the home dir.',
+    }),
+    name: z.string().optional().openapi({
+      description: 'Project name. Defaults to the folder name; the slug is derived from it.',
+    }),
+    engine: z.string().optional().openapi({
+      description: 'Engine for the single dev agent. Defaults to `claude-code`.',
+    }),
+  })
+  .openapi({ description: 'Body for POST /api/projects/open-folder.' });
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/open-folder',
+  tags: ['Projects'],
+  summary: 'Open a local folder as a project (local desktop app only)',
+  description:
+    'One-step project creation for the local desktop app. Creates a project with the folder as cwd, the folder name as its name (slug de-duplicated), one dev agent and work-in-place sessions. When a project already uses the folder as cwd, returns that project instead. Refused on hosted Hubs.',
+  request: {
+    body: { content: jsonContent(ProjectOpenFolderRequestSchema) },
+  },
+  responses: {
+    200: {
+      description: 'A project already uses this folder; it is returned unchanged.',
+      content: jsonContent(ProjectDetailComponent),
+    },
+    201: {
+      description: 'Project created.',
+      content: jsonContent(ProjectDetailComponent),
+    },
+    400: {
+      description:
+        'Not a local desktop server (`code: open_folder_requires_local_mode`), or the path is missing, relative, or not a folder.',
+      content: jsonContent(ProjectOnboardErrorComponent),
+    },
+    500: {
+      description: 'Project setup failed after validation.',
+      content: jsonContent(ProjectOnboardErrorComponent),
+    },
+  },
+});
+
 // Per-user project settings
 
 const FinalizeAutomationLevelSchema = z.enum(['manual', 'review', 'push', 'merge']).openapi({

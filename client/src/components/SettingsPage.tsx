@@ -5,6 +5,7 @@ import DesktopUpdateHint from './DesktopUpdateHint';
 import DesktopUpdateCard, { type DesktopUpdateInfo } from './DesktopUpdateCard';
 import { useState, useEffect, useRef, useMemo, Component } from 'react';
 import ProjectWorkInPlaceToggle from './ProjectWorkInPlaceToggle';
+import ProjectSetupFollowups from './ProjectSetupFollowups';
 import { api } from '../utils/api';
 import {
   buildOrchestrationBudgetsPayload,
@@ -1550,6 +1551,12 @@ export function ProjectsSection({
       </div>
 
       <ProjectWorkInPlaceToggle
+        project={p}
+        onProjectsChange={onProjectsChange}
+        showToast={showToast}
+      />
+
+      <ProjectSetupFollowups
         project={p}
         onProjectsChange={onProjectsChange}
         showToast={showToast}
