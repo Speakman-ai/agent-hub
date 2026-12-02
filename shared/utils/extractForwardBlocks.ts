@@ -200,10 +200,19 @@ function clip(value: string, max: number): string {
 function normalizeForward(value: unknown): ExtractedForward | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
+  // projectId may be left out: consumers resolve it from the agent, which
+  // belongs to exactly one project (see resolveForwardProjectId).
   const projectId = typeof row.projectId === 'string' ? row.projectId.trim() : '';
   const agentId = typeof row.agentId === 'string' ? row.agentId.trim() : '';
-  const prompt = typeof row.prompt === 'string' ? row.prompt.trim() : '';
-  if (!projectId || !agentId || !prompt) return null;
+  // Epic manager wakes ask for a "brief", and models name the field after it.
+  const promptSource =
+    typeof row.prompt === 'string' && row.prompt.trim()
+      ? row.prompt
+      : typeof row.brief === 'string'
+        ? row.brief
+        : '';
+  const prompt = promptSource.trim();
+  if (!agentId || !prompt) return null;
   const summarySource = typeof row.summary === 'string' ? row.summary.trim() : '';
   const summary = clip(summarySource || prompt, MAX_SUMMARY);
   const nameSource = typeof row.name === 'string' ? row.name.trim() : '';
@@ -223,6 +232,17 @@ function normalizeForward(value: unknown): ExtractedForward | null {
     mode: parseSessionForwardMode(row.mode),
     ...(CARD_ID_RE.test(cardId) ? { cardId } : {}),
   };
+}
+
+/**
+ * The project a forward starts in: its own `projectId`, else the project of
+ * its agent. Empty when neither is known yet (agents still loading).
+ */
+export function resolveForwardProjectId(
+  forward: Pick<ExtractedForward, 'projectId' | 'agentId'>,
+  agentProjectId: (agentId: string) => string | null | undefined,
+): string {
+  return forward.projectId || agentProjectId(forward.agentId) || '';
 }
 
 /** String-aware `{...}` parse starting at `start`, which must be `{`. */

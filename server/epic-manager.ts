@@ -1105,6 +1105,18 @@ export class EpicManager implements EpicManagerPort {
       out.push(
         '',
         'On start the server gives the worker the full card (title, description, priority, labels), the epic spec decisions, any session replay, support-ticket comments and image attachments. Descriptions above may be shortened; the worker still gets them whole. Your brief adds what the card cannot say on its own.',
+        '',
+        'Put the brief in `prompt`. Each block has this shape (a block missing `agentId` or `prompt` is shown as plain text and starts nothing):',
+        '',
+        '```agenthub:forward',
+        JSON.stringify({
+          projectId: this.projectIdForEpic(epic) ?? '<project id>',
+          agentId: ready[0].agentId,
+          cardId: ready[0].card.id,
+          name: clip(ready[0].card.title, 120),
+          prompt: '<your brief for the worker>',
+        }),
+        '```',
       );
     }
     if (events.some((e) => e.kind === 'epic_complete')) {

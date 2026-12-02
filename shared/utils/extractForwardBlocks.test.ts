@@ -3,6 +3,7 @@ import {
   createSessionForwardTracker,
   extractForwardBlocks,
   initialSessionForwardMode,
+  resolveForwardProjectId,
   sessionForwardModesFor,
   sessionForwardStorageKey,
 } from './extractForwardBlocks.js';
@@ -74,6 +75,38 @@ describe('extractForwardBlocks', () => {
   it('reuses a supplied id so a reload finds the same card', () => {
     const { forwards } = extractForwardBlocks(fence({ ...PAYLOAD, id: 'fix-login-1' }));
     expect(forwards[0].forwardId).toBe('fix-login-1');
+  });
+
+  it('reads an epic manager block that names the prompt "brief" and omits projectId', () => {
+    const text = fence({
+      cardId: '9f842dd1-dc98-40ca-ab80-a79d1dd9ebb9',
+      agentId: 'survey-tracker-dev',
+      brief: 'Finish pin-setting visibility and assignment for survey jobs.',
+    });
+    const { forwards, strippedText } = extractForwardBlocks(text);
+    expect(forwards).toHaveLength(1);
+    expect(forwards[0]).toMatchObject({
+      projectId: '',
+      agentId: 'survey-tracker-dev',
+      cardId: '9f842dd1-dc98-40ca-ab80-a79d1dd9ebb9',
+      prompt: 'Finish pin-setting visibility and assignment for survey jobs.',
+    });
+    expect(strippedText).toBe('');
+  });
+
+  it('prefers prompt over brief and still needs an agent', () => {
+    const both = extractForwardBlocks(fence({ ...PAYLOAD, brief: 'ignored' })).forwards[0];
+    expect(both.prompt).toBe(PAYLOAD.prompt);
+    expect(extractForwardBlocks(fence({ brief: 'no agent' })).forwards).toEqual([]);
+  });
+});
+
+describe('resolveForwardProjectId', () => {
+  it("keeps the block's project and otherwise uses the agent's", () => {
+    const lookup = (id: string) => (id === 'ada' ? 'app' : null);
+    expect(resolveForwardProjectId({ projectId: 'other', agentId: 'ada' }, lookup)).toBe('other');
+    expect(resolveForwardProjectId({ projectId: '', agentId: 'ada' }, lookup)).toBe('app');
+    expect(resolveForwardProjectId({ projectId: '', agentId: 'ghost' }, lookup)).toBe('');
   });
 });
 

@@ -11,6 +11,7 @@ import {
   type EpicManagerDeps,
 } from './epic-manager.js';
 import type { KanbanCardRow, KanbanEpicRow, SessionRow } from './types.js';
+import { extractForwardBlocks } from '../shared/utils/extractForwardBlocks.js';
 
 const OWNER = 'owner-user';
 
@@ -439,6 +440,9 @@ describe('EpicManager ready offers', () => {
     expect(msg.content).toContain(`\`${card.id}\` Payment form`);
     expect(msg.content).toContain('suggested agent `dev-1`');
     expect(msg.content).not.toContain('# Epic brief');
+    // The shape it shows must be a block the parser accepts, with the card id.
+    const [example] = extractForwardBlocks(msg.content).forwards;
+    expect(example).toMatchObject({ projectId: h.projectId, agentId: 'dev-1', cardId: card.id });
   });
 
   it('leaves a card off the ready list while its forward waits on Auto start', async () => {

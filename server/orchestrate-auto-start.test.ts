@@ -111,6 +111,7 @@ describe('OrchestrateAutoStarter', () => {
       } as unknown as OrchestrateAutoStartDeps['stmts'],
       store,
       findProject: (id) => (id === 'web' ? project : undefined),
+      agentProjectId: (id) => (id === 'web-dev' ? 'web' : null),
       // Every message here was posted after Auto start was switched on.
       messageOrder: () => 100,
       canUseProject: () => true,
@@ -166,6 +167,20 @@ describe('OrchestrateAutoStarter', () => {
     expect(broadcast.mock.calls.map((c) => c[0].type)).not.toContain(
       'orchestrate_auto_start_ended',
     );
+  });
+
+  it("starts an epic manager card that left out projectId in the agent's project", () => {
+    managedEpicBy = 'orch';
+    forwardRows = [
+      { payload: forwardPayload('a', { projectId: '', cardId: 'card-1' }) },
+      { payload: forwardPayload('b', { projectId: '', agentId: 'ghost' }) },
+    ];
+    saveLaunch(store, 'orch', { autoStart: true, mode: 'merge' });
+    starter.noteTurnEnded('orch');
+    fireAll();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0].project).toBe(project);
+    expect(dispatch.mock.calls[0][0].body).toMatchObject({ agentId: 'web-dev' });
   });
 
   it('tells clients when a countdown ends without a start', () => {
