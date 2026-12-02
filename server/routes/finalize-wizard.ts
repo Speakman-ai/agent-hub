@@ -493,8 +493,7 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
       // session that owns the branch). That session's index is routinely
       // pre-populated with unrelated staged work. Plain `git commit -m
       // ...` with no pathspec would sweep every staged file into the
-      // "Add ci.yaml" commit under a misleading message — reviewer
-      // confirmed the repro in PR #1179.
+      // "Add ci.yaml" commit under a misleading message.
       //
       // Fix: `git commit -o -m ... -- <pathspec>`. The `-o`/`--only` flag
       // tells git to commit ONLY the listed paths regardless of what

@@ -1,6 +1,6 @@
 /**
- * Host-enforced approval gate for the `computer` tool (SPEC-4 applied to the
- * desktop). It reuses the browser profile of the same (user, agent, project)
+ * Host-enforced approval gate for the `computer` tool, the browser approval
+ * gate applied to the desktop. It reuses the browser profile of the same (user, agent, project)
  * key: its allow / ask / block policies and its remembered approval rules.
  *
  * Every op that sends input (click, double_click, type, key, scroll, drag,

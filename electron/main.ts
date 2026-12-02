@@ -519,7 +519,7 @@ ipcMain.handle('bug-report:capture-page', async () => {
 
 // Design PDF export — save via native dialog (renderer renders with jsPDF).
 // Content-agnostic: receives PDF bytes + a filename, so it serves both the
-// standalone Design Studio and in-session Design-mode exports (card 1028).
+// standalone Design Studio and in-session Design-mode exports.
 ipcMain.handle('design-pdf:save', async (event, { defaultFilename, data }) => {
   const win =
     BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow() || mainWindow;

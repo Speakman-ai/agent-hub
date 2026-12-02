@@ -16,7 +16,7 @@
  *
  * Design choice — env-var-driven, NOT `/proc/self/mountinfo`:
  *
- *   The reviewer of PR #1074 ([8/10] item) called out two plausible
+ *   There are two plausible
  *   approaches: parse `/proc/self/mountinfo` to auto-derive the host
  *   path, OR have operators declare the mapping via env vars. We
  *   deliberately chose the env-var approach for three reasons:

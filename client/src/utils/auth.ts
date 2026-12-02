@@ -26,8 +26,7 @@ const STORAGE_KEY = 'agent-hub-jwt';
  * read the orgs DB: `org.mode` is editable from the Settings UI, so
  * sourcing an auth bypass from it would let one bad click disable auth
  * for every visitor on a hosted deployment. See the JSDoc on
- * `isLocalBundledServer()` in server/auth.ts, and PR #703 which moved
- * this off `org.mode`.
+ * `isLocalBundledServer()` in server/auth.ts.
  *
  * Consequence for hosted deployments: this is `false` no matter how many
  * orgs have `mode: 'local'`, so auth-dependent behaviour (login gate,

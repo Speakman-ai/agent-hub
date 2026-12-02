@@ -217,8 +217,8 @@ export const CRITICAL_DELIVERY_BASE_DELAY_MS = 1_000;
  * in-flight step promises settle on; a single unretried fetch (the historical
  * behavior) turned any transient blip — one dropped response, one LB 502, one
  * hung socket — into a run stuck `running` for the full Hub-side hard timeout
- * while the agent's heartbeat kept the lease alive (card d8a76929, run
- * 0e803638: electron tests passed in 895ms, step row sat `running` 44 min).
+ * while the agent's heartbeat kept the lease alive (tests that passed in
+ * under a second left the step row `running` for 44 minutes).
  *
  * Throws after the final attempt: the caller aborts the job, its heartbeat
  * stops, the lease expires, and the Hub's lease reaper settles the step as a

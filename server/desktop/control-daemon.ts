@@ -1,5 +1,5 @@
 /**
- * Control daemon that runs inside the desktop container (SPEC-5 container
+ * Control daemon that runs inside the desktop container (the container
  * backend). It is the container's whole control plane: screenshots via scrot,
  * input via xdotool, and shell commands via bash, all against the Xvfb
  * display the entrypoint started.
@@ -11,7 +11,7 @@
  * daemon refuses to start without a token: the host publishes the port, so an
  * unauthenticated daemon would hand a shell to anything that can reach it.
  *
- * The op set mirrors the SPEC-6 computer tool (screenshot, click, double_click,
+ * The op set mirrors the `computer` ReAct tool (screenshot, click, double_click,
  * type, key, scroll, drag, wait, cursor_position, exec) so the host can map
  * tool calls 1:1 without translating.
  *

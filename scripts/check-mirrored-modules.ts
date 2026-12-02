@@ -3,9 +3,9 @@
  * Fail when `client/src/<scope>/X.ts` and `mobile/src/<scope>/X.ts` both exist.
  *
  * A shared basename across the two clients means one module was typed twice.
- * SPEC-3 moved pure logic to `shared/` with the platform seam injected and made
- * this check part of that decision, because without enforcement the mirroring
- * grows back (48 of 50 pairs had already drifted when the spec was written).
+ * Pure logic lives in `shared/` with the platform seam injected. This check
+ * exists because without enforcement the mirroring grows back (48 of 50 pairs
+ * had drifted before it was added).
  *
  * Ratcheted in both directions against `scripts/mirrored-modules-baseline.json`:
  * a pair missing from the baseline fails (new mirroring), and a baseline entry

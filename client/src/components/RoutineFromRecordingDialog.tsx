@@ -22,7 +22,7 @@ const inputClass =
   'w-full bg-gray-950 border border-gray-700 rounded-lg px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-sky-600';
 
 /**
- * Make routine (SPEC-7): the session agent drafts a project skill from a
+ * Make routine: the session agent drafts a project skill from a
  * browser demo recording, and the human edits and saves it. The flow ends once
  * the skill is saved.
  */

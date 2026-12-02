@@ -257,7 +257,7 @@ export default function RumSettingsSection({ projects = [], onOpenSession, showT
   // sampleRate means "unconfigured → fall back to the client default" on the
   // server/recorder side, so dropping a 0 here would make "Off" silently become
   // the default rate. The project's existing `continuous` flag (set by the
-  // opt-in card 1106, never by this UI) is preserved so editing the rate here
+  // continuous-capture opt-in, never by this UI) is preserved so editing the rate here
   // can't clobber it. Optimistic state was already set by the caller; on failure
   // we surface the error and revert to the project's persisted value.
   const saveReplayConfig = useCallback(

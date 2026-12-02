@@ -267,7 +267,7 @@ export async function handleDesignChat(
     // with only per-user browser auth needs `HOME=<dataDir>/per-user-creds/<uid>/home`
     // (synthesised by `buildSpawnEnv({ userId })`) on both spawns — otherwise
     // the new chat id lands in the operator HOME and the resume call can't
-    // find it. See review comment on PR #1072.
+    // find it.
     const spawnEnv = {
       ...resolveSessionCliSpawnEnv({
         cfg: config,

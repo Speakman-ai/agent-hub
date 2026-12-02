@@ -3,7 +3,7 @@
  *
  * Scope note: the full GitHub App integration (reviewer, inbound webhooks,
  * the `/api/pr/review` endpoint, App manifest provisioning) was removed in
- * PR #1205 in favour of strictly per-account AI auth. That removal stays.
+ * favour of strictly per-account AI auth. That removal stays.
  * Restores ONLY the piece needed to mint a short-lived
  * installation access token, so the Hub → GitHub mirror push can use a
  * GitHub App identity that an operator has added to a repository ruleset's

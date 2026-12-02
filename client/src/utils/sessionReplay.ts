@@ -352,9 +352,9 @@ export function resolveReplayRumToken() {
  *
  * Scope note: this module is the record-on-error recorder. Whole-session
  * (continuous) capture — driving the upload path off the `continuous` flag — is
- * the continuous-recorder card (1103); its admin opt-in + privacy guardrails are
- * card 1106. So this card intentionally consumes only `sampleRate` (the
- * server-delivered rate, this card's deliverable) and `maskAllEnforced` (the
+ * handled by the continuous recorder behind its own admin opt-in and privacy
+ * guardrails. This module consumes only `sampleRate` (the
+ * server-delivered rate) and `maskAllEnforced` (the
  * privacy guarantee), and does NOT itself switch to whole-session capture.
  */
 export function applyServerReplayConfig(policy: any) {
@@ -3041,8 +3041,7 @@ export class SessionReplayRecorder {
     // BEFORE the throttle return, so every uncaught error reaches the segment
     // flusher's FrustrationDetector for error-click classification even when the
     // record-on-error FLUSH itself is throttled. Best-effort; a detector failure
-    // must never break the error path. (Completes card #1364's error-click wire-up
-    // now that the SegmentReplayFlusher is live in prod.)
+    // must never break the error path.
     if (_continuousFlusher && typeof _continuousFlusher.notifyError === 'function') {
       try {
         _continuousFlusher.notifyError(now);

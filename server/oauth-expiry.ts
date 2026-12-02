@@ -12,7 +12,7 @@ export function normalizeOAuthExpiresAtMs(expiresAt: number): number {
 /**
  * Per-user Claude credentials are stored as `string | null` in the users table
  * (`claude_code_oauth_expires_at`). Callers may PUT either an ISO-8601 string,
- * a numeric string in Unix seconds (the JWT-style shape that PR #723 fixed on
+ * a numeric string in Unix seconds (the JWT-style shape also accepted on
  * the host-config path), or a numeric string in epoch milliseconds. This helper
  * normalises any of those representations into a single `{ expiresAtMs, iso,
  * expired }` shape so the route layer never has to recompute the seconds-vs-ms

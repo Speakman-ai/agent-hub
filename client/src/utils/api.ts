@@ -878,7 +878,7 @@ async function fetchJSON<T = any>(url: string, options: FetchJsonOptions = {}): 
     // `isLocalBundledDeployment()` is the DEPLOYMENT identity, not an org
     // setting: the server computes the `activeOrgIsLocal` status field as
     // `process.env.AGENT_HUB_MODE === 'local'` and never reads `org.mode`
-    // (which is user-editable — see PR #703 and the JSDoc in
+    // (which is user-editable; see the JSDoc in
     // server/auth.ts). So on a hosted deployment this is false no matter
     // how many orgs are in local mode, and an expired or revoked JWT there
     // still clears the token and bounces to LoginScreen. Pinned by
@@ -3972,7 +3972,7 @@ export const api = {
   getModelConfig: () => fetchJSON('/config/models'),
 
   // Per-user Claude credentials (each Hub user can attach their own
-  // ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN — see PR #717). Distinct
+  // ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN). Distinct
   // from the host-wide `/config/claude-auth` surface above.
   //
   // A 401 from these routes is ambiguous, so the server disambiguates it:
@@ -3986,9 +3986,8 @@ export const api = {
 
   // Per-user Cursor / Gemini / Codex API keys. Each engine carries one
   // key (no OAuth/expiry round-trip), so the helpers share a uniform
-  // shape: `{ apiKey: string | null }` on the wire. See PR #717 for the
-  // matching Claude pattern and the per-user-cli-auth wiki page for
-  // precedence rules.
+  // shape: `{ apiKey: string | null }` on the wire, matching the Claude
+  // pattern above. See the per-user-cli-auth wiki page for precedence rules.
   getMyCursorAuth: () => fetchJSON('/auth/me/cursor-auth'),
   putMyCursorAuth: (body: any) =>
     fetchJSON('/auth/me/cursor-auth', { method: 'PUT', body: JSON.stringify(body) }),

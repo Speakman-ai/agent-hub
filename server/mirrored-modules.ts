@@ -2,9 +2,8 @@
 //
 // `client/src/utils/X.ts` and `mobile/src/utils/X.ts` sharing a basename is the
 // signature of copy-paste parity: one implementation typed twice, drifting with
-// nothing to catch it. SPEC-3 resolved that pure logic belongs in `shared/` with
-// the platform seam injected, and made this check part of the decision rather
-// than a follow-up — without it the mirroring grows back.
+// nothing to catch it. Pure logic belongs in `shared/` with
+// the platform seam injected; without this check the mirroring grows back.
 //
 // The model is a ratchet, matching `openapi-coverage.ts`:
 //   - Every mirrored pair that exists today is listed in

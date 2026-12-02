@@ -175,7 +175,7 @@ export function setSessionOwner(sessionId: string, ownerId: string | null): void
     // db not initialized in some unit-test harnesses — non-fatal.
     // Warn loudly because a misconfigured production DB silently
     // dropping owner writes would let strict-mode reject the actual
-    // creator (see PR #709 review).
+    // creator.
     console.warn(
       `[session-ownership] setSessionOwner(${sessionId}) failed: ${(err as Error).message}`,
     );

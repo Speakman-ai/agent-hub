@@ -2825,7 +2825,7 @@ async function hardlinkCopyDir(source: string, target: string): Promise<void> {
  * `frontend/`) recurse THROUGH the link and delete/mutate packages in the shared
  * donor tree — npm's parallel remover then races to `ENOTEMPTY` on a random
  * nested dir, and, worse, the corruption lands on the inode every other
- * worktree's symlink also points at, so later fresh sessions fail too (#1905).
+ * worktree's symlink also points at, so later fresh sessions fail too.
  *
  * Tiered strategy, each tier giving the session its own dir tree a project
  * `npm ci` can wipe without touching the donor:
@@ -2840,7 +2840,7 @@ async function hardlinkCopyDir(source: string, target: string): Promise<void> {
  *      {@link hardlinkCopyDir}.
  *   3. **copy** — real recursive byte copy. Full isolation when source/target
  *      are cross-device (`EXDEV` from the hardlink tier).
- *   4. **symlink** — the legacy junction, i.e. the #1905 corruption hazard.
+ *   4. **symlink**: a junction, i.e. the shared-donor corruption hazard above.
  *      Last resort only (all copies failed, or a symlinked donor that can't be
  *      cloned without dereferencing). Logged at error level naming the hazard so
  *      it is greppable rather than silent.
@@ -2910,10 +2910,10 @@ async function provisionNodeModules(
     }
   }
 
-  // Tier 4: last resort — the #1905-corrupting junction. Never silent.
+  // Tier 4: last resort, the donor-corrupting junction. Never silent.
   console.error(
     `[Workspace] node_modules provisioning fell back to a junction symlink for ${target} ` +
-      `-> ${absoluteSource}. This is the #1905 corruption hazard: a project-run 'npm ci' in ` +
+      `-> ${absoluteSource}. This is a shared-donor corruption hazard: a project-run 'npm ci' in ` +
       `this dir can delete or mutate the SHARED donor tree, breaking other sessions. ` +
       `(reflink/hardlink/copy all failed, or the donor is itself a symlink.)`,
   );

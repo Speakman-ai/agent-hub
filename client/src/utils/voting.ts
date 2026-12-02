@@ -1,5 +1,5 @@
 // Web adapter for the Customer Support Voting tab. The pure logic lives in
-// shared/ (SPEC-3); this module injects the web platform seam — a synchronous
+// shared/; this module injects the web platform seam: a synchronous
 // per-browser voter token backed by localStorage.
 
 import { VOTER_KEY_STORAGE, randomToken } from '@shared/utils/voting';

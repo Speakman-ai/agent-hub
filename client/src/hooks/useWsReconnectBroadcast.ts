@@ -24,8 +24,7 @@ import { useEffect, useRef } from 'react';
  * no snapshot to recover it. Firing on that first connection closes the gap;
  * the cost is one extra reconcile fetch shortly after mount, which is cheap
  * and idempotent. (Earlier this hook suppressed the first connection to avoid
- * that fetch — a false economy that left the gap open. See review of PR for
- * card b65f2cc5.)
+ * that fetch, a false economy that left the gap open.)
  *
  * The ONLY case that does not fire is the degenerate one where the component
  * mounts with the socket already open (`connected === true` on the first

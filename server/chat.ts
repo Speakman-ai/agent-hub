@@ -1007,7 +1007,7 @@ export function compressSkillDescription(
  * Render the `## Project AWS` system-prompt section for a project that has
  * configured AWS profiles. Returns `''` when there are none.
  *
- * Behavioral contract (see card 3a0a5756): agents must trust the Hub status
+ * Behavioral contract: agents must trust the Hub status
  * endpoint when it reports `loggedIn: true`, because the `ah-api.sh` wrapper
  * sends the acting session id and lets `/aws-sso/status` resolve the session
  * owner's per-user HOME. If the probe reports `loggedIn: false`, agents still
@@ -5138,7 +5138,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         //      to GitHub. Without this isolation, dev/author/lead spawns
         //      were able to post formal PR reviews under the session-owner's
         //      OAuth token, mis-attributing automated reviews to the
-        //      human (see webapp PR #604 evidence).
+        //      human.
         //   2. Inherited GH_TOKEN / GITHUB_TOKEN / GH_ENTERPRISE_TOKEN /
         //      GITHUB_ENTERPRISE_TOKEN vars are scrubbed from the cloned
         //      process.env. `applyGithubSpawnCredentials` below then
@@ -5152,7 +5152,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         //      directory so `gh` cannot fall back to the host operator's
         //      `gh auth login` identity.
         applyReviewerSpawnIsolation(base, config);
-        // Reviewer-role-only structural lock (card 1cb9b461-…). Stacks
+        // Reviewer-role-only structural lock. Stacks
         // on top of the universal AGENT_HUB_REVIEWER_LOCK to block a
         // broader write surface (`gh pr create/merge/close/ready` and
         // `gh api` writes outside the formal-review allowlist) when the

@@ -122,7 +122,7 @@ function appendGitConfigEntry(env: NodeJS.ProcessEnv, key: string, value: string
  * `git push` / `gh pr create` would silently
  * piggy-back on that identity — and PRs that should be authored by the human
  * session owner would instead be opened by the reviewer bot. Same root cause
- * as the spawn-side leak fixed by `applyReviewerSpawnIsolation` (PR #612);
+ * as the spawn-side leak fixed by `applyReviewerSpawnIsolation`;
  * the server-side auto-git path had never been given the equivalent
  * treatment.
  *

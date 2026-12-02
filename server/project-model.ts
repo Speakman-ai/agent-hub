@@ -110,7 +110,7 @@ function migrateWorkflowProjectWorkspaces(): void {
 /**
  * Scrub the retired `Agent.mcpServers` field out of persisted agents.
  *
- * The MCP subsystem was deleted (card 49f2e24e). Dropping the TypeScript
+ * The MCP subsystem was deleted. Dropping the TypeScript
  * property stops new writes but does nothing to `projects.json`, which is
  * parsed with `JSON.parse` and re-serialized wholesale — unknown keys ride
  * along untouched. On an install that ever configured a per-agent server
@@ -377,7 +377,7 @@ function migrateAhwDirectories(): void {
  * One-shot upgrade migration: copy a project's GitHub repo association out of
  * the legacy `webhook_configs.repo_url` column into `project.githubRepo`.
  *
- * GitHub App + inbound-webhook infrastructure was removed (PR #149). Before
+ * GitHub App + inbound-webhook infrastructure was removed. Before
  * that, a project's GitHub repo could live ONLY in `webhook_configs` (set when
  * the operator registered an inbound webhook and never mirrored to
  * `project.githubRepo`). The webhook read path is gone, so an instance

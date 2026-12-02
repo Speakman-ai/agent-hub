@@ -12,7 +12,7 @@ import { hasCommittableChangesFromReady } from '../utils/changesReady';
 import { colors } from '../theme/colors';
 const WORKTREE_POLL_MS = 15000;
 /**
- * Mobile counterpart of the web `<FinalizeButton />` (card 2bce78c2).
+ * Mobile counterpart of the web `<FinalizeButton />`.
  *
  * Renders the "Finalize Code Changes" affordance for a card-linked session.
  * - Idle / no active run → enabled purple button. Tap → `startFinalizeRun`.

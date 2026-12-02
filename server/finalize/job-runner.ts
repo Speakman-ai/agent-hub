@@ -182,7 +182,7 @@ export const MAX_INSTANCE_INFRA_ATTEMPTS = 3;
  * zero, the cap collapses too. A sub-second window can NEVER let the fleet scale
  * up and claim the job, so every attempt fails instantly with "claimed within
  * Nms" and the per-instance infra retry + orchestrator loop spin in
- * milliseconds (the 1ms-floor livelock, card #1243).
+ * milliseconds (the 1ms-floor livelock).
  *
  * Two protections key off this floor (see {@link runJobInstance}):
  *   1. If less than this much budget remains, the run is genuinely out of time —
@@ -699,7 +699,7 @@ async function runJobInstance(
       };
     }
 
-    // Budget-exhaustion guard (card #1243). When earlier attempts have already
+    // Budget-exhaustion guard. When earlier attempts have already
     // consumed the run's CI time budget, the remaining-budget acquire cap
     // collapses toward zero. Acquiring with a sub-floor window is hopeless —
     // the fleet can't scale up and claim the job in time, so the attempt fails

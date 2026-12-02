@@ -155,7 +155,7 @@ export const CI_FAILURE_REASONS = [
  *     can no longer assume "second call sees the same world as
  *     first." Production callers wiring `spawnSession` MUST keep the
  *     dep idempotent or remove `worktree_create_failed` from this
- *     list. See PR #1174 review for the prior art (webhook-worker's
+ *     list. Prior art: webhook-worker's
  *     `handleWorktreeFailure` cleared `use_worktree=0` between
  *     attempts — exactly the side effect that would defeat a retry).
  */

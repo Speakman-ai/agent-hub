@@ -37,7 +37,7 @@ export default function ReviewerThreadsPanel({ sessionId, prefetchedRun }: any) 
   // skips the first REST call entirely and starts straight at the
   // threads-load step. Avoids the duplicate `getLatestFinalizeRunForSession`
   // round trip when the session view also mounts <ChecksPanel /> above
-  // us (PR #1169 reviewer feedback, non-blocking item 1).
+  // us.
   const [latestRun, setLatestRun] = useState(prefetchedRun ?? null);
   const [threadsResp, setThreadsResp] = useState<any>(null);
   const [loadError, setLoadError] = useState<any>(null);

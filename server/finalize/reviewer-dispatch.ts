@@ -36,7 +36,7 @@
  * the COMMIT so subscribers never observe phantom threads.
  *
  * Reviewer comments are **also** included verbatim in the fix-dispatch
- * message body composed downstream (per card `490d6c41` — see
+ * message body composed downstream (see
  * {@link formatThreadsForDispatchBody} below for the canonical shape).
  * The `reviewer_threads` table is the read-only side-panel store; the
  * dispatch body is what the originating session actually sees.
@@ -1769,7 +1769,7 @@ function truncateBody(body: string): string {
 
 /**
  * Render reviewer threads as the verbatim block included in the fix-
- * dispatch message body (per design doc §7 + card `490d6c41`). The
+ * dispatch message body (per design doc §7). The
  * orchestrator concatenates this with the failed-step output tail to
  * build the final message it injects into the originating session.
  *

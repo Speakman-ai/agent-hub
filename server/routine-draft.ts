@@ -1,5 +1,5 @@
 /**
- * Routines from recorded demos (SPEC-7): turn a browser demo recording into a
+ * Routines from recorded demos: turn a browser demo recording into a
  * draft project skill.
  *
  * The recording (`agent-hub.browser-demo` JSON, see `browser-demo-recorder.ts`)

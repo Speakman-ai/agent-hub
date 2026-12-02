@@ -133,7 +133,7 @@ function RunHeader({
   const Icon = headerIconFor(status, isPaused);
   // Map the two known trigger sources to a friendly label; pass anything
   // else through verbatim so a future / unknown source is visible rather
-  // than silently mislabelled as "UI button" (PR #1169 review NB4).
+  // than silently mislabelled as "UI button".
   const trigger = describeTriggerSource(run.trigger_source);
   return (
     <header className="flex flex-col gap-1 px-4 py-2 text-sm">
@@ -448,10 +448,10 @@ function stepToneFor(state: any) {
 
 /**
  * Render `finalize_runs.trigger_source` as a short label. The two known
- * values in v0 are `ui_button` and `agent_block`; anything else (a
+ * values are `ui_button` and `agent_block`; anything else (a
  * future source the server learns about ahead of the client) renders
  * verbatim with underscores swapped for spaces so the user still sees
- * the real value instead of "UI button" by accident (PR #1169 NB4).
+ * the real value instead of "UI button" by accident.
  */
 function describeTriggerSource(source: any) {
   switch (source) {

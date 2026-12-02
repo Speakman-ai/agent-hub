@@ -3,7 +3,7 @@
  *
  * Reliable way for the webhook side to tell whether a GitHub PR was pushed
  * by the Finalize orchestrator (internal) or by an external actor
- * (contributor, dependabot, direct GH push). The push step (card 5c34b2de)
+ * (contributor, dependabot, direct GH push). The push step
  * writes `finalize_runs.pr_url` and stamps the PR body with a hidden
  * marker; the webhook handler reads the registry first and falls back to
  * scanning the body when the registry misses.
@@ -193,7 +193,7 @@ export interface WriteFinalizeRunPrUrlDeps {
 /**
  * Write the PR URL into the finalize_runs row for `runId`.
  *
- * The push step (card 5c34b2de) calls this **inside the same
+ * The push step calls this **inside the same
  * transaction** as the actual `git push` + `gh pr create` sequence so
  * the registry can never get out-of-sync with what's on GitHub. Doing
  * the write here without a transaction is supported (some test paths

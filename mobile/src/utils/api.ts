@@ -833,7 +833,7 @@ export const api = {
   // Attach a replay to a project support ticket (inverse of the ticket-first
   // flow). Returns { replay, ticket }. Forward-scaffolding — unused until the
   // mobile ticket picker is ported; the mobile Link action currently defers to
-  // the web dashboard (see ReplaysScreen). Tracked in follow-up #1392.
+  // the web dashboard (see ReplaysScreen).
   linkReplayToTicket: (projectId: any, replayId: any, supportTicketId: any) =>
     fetchJSON(`/projects/${projectId}/replays/${replayId}/link`, {
       method: 'POST',
