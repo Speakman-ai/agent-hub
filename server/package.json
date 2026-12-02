@@ -1,6 +1,6 @@
 {
   "name": "agent-hub-server",
-  "version": "2.31.288",
+  "version": "2.31.289",
   "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "type": "module",
