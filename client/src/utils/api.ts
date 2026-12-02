@@ -768,6 +768,7 @@ export interface CloudFinalizeStateWire {
     projectId: string;
     projectName: string;
     gitRemoteName: string;
+    githubRepo?: string | null;
   } | null;
   hub: { state: 'ok' | 'signed_out' | 'unreachable' | 'unavailable'; message: string | null };
   isRepo: boolean;

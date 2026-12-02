@@ -46,7 +46,12 @@ import {
   type HandoffTranscriptMessage,
 } from './session-handoff-transcript.js';
 import { FINALIZE_TERMINAL_STATUSES } from './finalize/terminal-statuses.js';
-import { hubProjectGitUrl, linkSource } from './remote-project-link.js';
+import {
+  githubRepoKey,
+  hubProjectGitUrl,
+  linkSource,
+  parseGithubRepo,
+} from './remote-project-link.js';
 import type { MessageRow, Project, ProjectRemoteLink } from './types.js';
 
 export type CloudFinalizeAutomation = 'manual' | 'review' | 'push' | 'merge';
@@ -93,6 +98,12 @@ export type GitRunner = (
      * config, so nothing outside `env` can steer the command.
      */
     isolated?: boolean;
+    /**
+     * Run with the person's own git environment (HOME, SSH agent, credential
+     * helpers, global config) minus anything Agent Hub put there. Used for
+     * pushes to GitHub, which authenticate as the person, never with a Hub key.
+     */
+    userEnv?: boolean;
   },
 ) => Promise<GitResult>;
 
@@ -122,6 +133,22 @@ export function isolatedGitEnv(home: string): Record<string, string> {
   return env;
 }
 
+/**
+ * The server's environment without Agent Hub's own variables (API keys, Hub
+ * URLs, session ids), so git sees the person's setup and no Hub credential.
+ * Prompts stay off: a missing credential fails instead of hanging.
+ */
+export function userGitEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (/^AGENT_HUB_/i.test(name) && name !== 'AGENT_HUB_REAL_GIT') continue;
+    env[name] = value;
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  return env;
+}
+
 export class GitCommandError extends Error {
   constructor(
     message: string,
@@ -144,7 +171,9 @@ const defaultGit: GitRunner = (cwd, args, opts = {}) =>
         maxBuffer: 8 * 1024 * 1024,
         env: opts.isolated
           ? { ...isolatedGitEnv(cwd), ...(opts.env ?? {}) }
-          : { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(opts.env ?? {}) },
+          : opts.userEnv
+            ? { ...userGitEnv(), ...(opts.env ?? {}), GIT_TERMINAL_PROMPT: '0' }
+            : { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(opts.env ?? {}) },
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -221,8 +250,8 @@ export interface PushFailure {
 
 /**
  * Map a failed `git push` to a reason and an explanation. Every push path
- * (the Hub-hosted repo here, GitHub later) runs its git output through this
- * one function. The advice never suggests a force push.
+ * (the Hub-hosted repo and GitHub) runs its git output through this one
+ * function. The advice never suggests a force push.
  */
 export function describePushFailure(
   gitOutput: string,
@@ -234,6 +263,8 @@ export function describePushFailure(
     gitRemoteName?: string | null;
     /** How to fix credentials for this destination. */
     authHint?: string;
+    /** Replaces the whole summary of an auth failure. */
+    authSummary?: string;
     timedOut?: boolean;
   },
 ): PushFailure {
@@ -253,12 +284,14 @@ export function describePushFailure(
     reason = 'diverged';
     summary = `The remote ${branch} has commits that your branch does not. In the terminal, bring them in (git pull --rebase ${remote} ${branch}), then Retry. Finalize never force-pushes.`;
   } else if (
-    /\b(401|403)\b|authentication failed|could not read (username|password)|permission denied|forbidden|unauthorized|not authorized|access denied|invalid credentials/i.test(
+    /\b(401|403)\b|authentication failed|could not read (username|password)|permission denied|permission to \S+ denied|host key verification failed|forbidden|unauthorized|not authorized|access denied|invalid credentials/i.test(
       text,
     )
   ) {
     reason = 'auth';
-    summary = `${destination} refused the push: the credentials have no write access or were revoked. ${where.authHint ?? 'Fix the sign-in'}, then Retry.`;
+    summary =
+      where.authSummary ??
+      `${destination} refused the push: the credentials have no write access or were revoked. ${where.authHint ?? 'Fix the sign-in'}, then Retry.`;
   } else if (
     /repository not found|does not appear to be a git repository|\b404\b|not found|no such repository/i.test(
       text,
@@ -981,6 +1014,7 @@ const NO_HANDOFF_CODES = new Set([
   'base_is_branch',
   'base_not_found',
   'empty_branch',
+  'github_no_access',
 ]);
 
 /**
@@ -1022,6 +1056,8 @@ export interface CloudFinalizeTarget {
   projectId: string;
   projectName: string;
   gitRemoteName: string;
+  /** `owner/repo` when the push goes to GitHub; null when it goes to the Hub. */
+  githubRepo: string | null;
 }
 
 export type HubState = 'ok' | 'signed_out' | 'unreachable' | 'unavailable';
@@ -1057,8 +1093,7 @@ function linkFor(ctx: CloudFinalizeContext): ProjectRemoteLink | null {
   const link = linkedRemoteFor(ctx.project);
   if (!link || !ctx.session) return null;
   if (!sessionWorksInPlace(ctx.project, ctx.session)) return null;
-  // Pushing goes to the Hub-hosted repo; GitHub-linked projects cannot hand off yet.
-  if (linkSource(link) !== 'hub') return null;
+  if (linkSource(link) === 'github' && !linkedGithubRepo(link)) return null;
   return link;
 }
 
@@ -1069,7 +1104,68 @@ function targetOf(link: ProjectRemoteLink): CloudFinalizeTarget {
     projectId: link.projectId,
     projectName: link.projectName || link.projectId,
     gitRemoteName: link.gitRemoteName,
+    githubRepo: linkedGithubRepo(link),
   };
+}
+
+/** `owner/repo` of a GitHub link; null for Hub links. */
+function linkedGithubRepo(link: Pick<ProjectRemoteLink, 'source' | 'githubRepo'>): string | null {
+  if (linkSource(link) !== 'github') return null;
+  const ref = parseGithubRepo(link.githubRepo);
+  return ref ? `${ref.owner}/${ref.repo}` : null;
+}
+
+/** Where the branch is pushed, as people say it. */
+function pushHostLabel(link: ProjectRemoteLink): string {
+  const repo = linkedGithubRepo(link);
+  return repo ? `GitHub (${repo})` : remoteHost(link.hubUrl);
+}
+
+/**
+ * The push URLs of the folder's remote, when every one points at `repo`
+ * (`owner/repo`); null when any points elsewhere or none can be read. The
+ * fetch URL may name another repository, so this is the only destination
+ * Finalize reads from or pushes to.
+ */
+async function githubPushUrls(cwd: string, remote: string, repo: string): Promise<string[] | null> {
+  let urls: string[];
+  try {
+    const { stdout } = await gitRunner(cwd, ['remote', 'get-url', '--push', '--all', remote], {
+      userEnv: true,
+    });
+    urls = stdout
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+  } catch {
+    return null;
+  }
+  const want = repo.toLowerCase();
+  return urls.length > 0 && urls.every((u) => githubRepoKey(u) === want) ? urls : null;
+}
+
+/**
+ * The default branch of the linked GitHub repo, read from the remote's
+ * validated push URL; null when it cannot be read.
+ */
+async function githubDefaultBranch(
+  cwd: string,
+  link: Pick<ProjectRemoteLink, 'gitRemoteName' | 'source' | 'githubRepo'>,
+): Promise<string | null> {
+  const repo = linkedGithubRepo(link);
+  if (!repo) return null;
+  const urls = await githubPushUrls(cwd, link.gitRemoteName, repo);
+  if (!urls) return null;
+  try {
+    const { stdout } = await gitRunner(cwd, ['ls-remote', '--symref', urls[0], 'HEAD'], {
+      userEnv: true,
+      timeoutMs: 15_000,
+    });
+    const m = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(stdout);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
 }
 
 function hubError(err: unknown, link: ProjectRemoteLink): { state: HubState; message: string } {
@@ -1099,6 +1195,7 @@ function hubError(err: unknown, link: ProjectRemoteLink): { state: HubState; mes
  */
 async function probeHub(
   link: ProjectRemoteLink,
+  cwd: string,
 ): Promise<{ state: HubState; message: string | null; defaultBranch: string | null }> {
   const bridge = getRemoteHubBridge();
   if (!bridge.available()) {
@@ -1114,12 +1211,23 @@ async function probeHub(
     if (!hub || hub.status === 'signed_out') {
       return { ...hubError(new RemoteHubBridgeError('signed_out', ''), link), defaultBranch: null };
     }
-    const res = await linkedRemoteFetch(
-      link,
-      `/api/projects/${encodeURIComponent(link.projectId)}/git-host/branches`,
-      { headers: { Accept: 'application/json' } },
-      15_000,
-    );
+    const github = linkSource(link) === 'github';
+    // A GitHub-backed project has no hosted repo on the Hub: the Hub check is
+    // the project itself, and the default branch comes from GitHub.
+    const [res, githubDefault] = await Promise.all([
+      linkedRemoteFetch(
+        link,
+        github
+          ? `/api/projects/${encodeURIComponent(link.projectId)}`
+          : `/api/projects/${encodeURIComponent(link.projectId)}/git-host/branches`,
+        { headers: { Accept: 'application/json' } },
+        15_000,
+      ),
+      github ? githubDefaultBranch(cwd, link) : Promise.resolve(null),
+    ]);
+    if (github && res.ok) {
+      return { state: 'ok', message: null, defaultBranch: githubDefault };
+    }
     if (!res.ok) {
       return {
         state: 'unreachable',
@@ -1159,7 +1267,10 @@ export async function inspectCloudFinalize(ctx: CloudFinalizeContext): Promise<C
   };
   if (!link || !session || !ctx.project) return empty;
   const handoff = await getCloudHandoff(session.id);
-  const [tree, hub] = await Promise.all([readWorkingTree(ctx.project.cwd), probeHub(link)]);
+  const [tree, hub] = await Promise.all([
+    readWorkingTree(ctx.project.cwd),
+    probeHub(link, ctx.project.cwd),
+  ]);
   const defaultBranch = hub.defaultBranch;
   const branchHandedOff =
     !!tree.branch && (await handedOffBranchesIn(ctx.project.cwd, link)).has(tree.branch);
@@ -1380,7 +1491,7 @@ async function runLocked(
   const cwd = project.cwd;
   const automation = input.automation ?? 'merge';
 
-  const hub = await probeHub(link);
+  const hub = await probeHub(link, cwd);
   if (hub.state !== 'ok') {
     throw new CloudFinalizeError(
       hub.state === 'signed_out' ? 'signed_out' : 'remote_unreachable',
@@ -1646,7 +1757,7 @@ async function handOff(
       throw new CloudFinalizeError(
         'head_mismatch',
         409,
-        `Someone else pushed to ${branch} on ${remoteHost(link.hubUrl)} after your push, so it is no longer at ${headSha.slice(0, 10)}. Nothing was handed off. Bring their commits into your branch in the terminal (git pull --rebase ${link.gitRemoteName || '<remote>'} ${branch}), then re-push your current HEAD.`,
+        `Someone else pushed to ${branch} on ${pushHostLabel(link)} after your push, so it is no longer at ${headSha.slice(0, 10)}. Nothing was handed off. Bring their commits into your branch in the terminal (git pull --rebase ${link.gitRemoteName || '<remote>'} ${branch}), then re-push your current HEAD.`,
         { remoteStatus: res.status, step: 'handoff', branch, retry: 'repush' },
       );
     }
@@ -1705,10 +1816,13 @@ async function handOff(
 export async function pushBranch(
   cwd: string,
   link: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'> &
-    Partial<Pick<ProjectRemoteLink, 'projectName' | 'gitRemoteName'>>,
+    Partial<Pick<ProjectRemoteLink, 'projectName' | 'gitRemoteName' | 'source' | 'githubRepo'>>,
   branch: string,
   sha?: string,
 ): Promise<void> {
+  if (linkSource(link) === 'github') {
+    return pushGithubBranch(cwd, link, branch, sha);
+  }
   const repoUrl = hubProjectGitUrl(link.hubUrl, link.projectId);
   const commit =
     sha ?? (await gitOut(cwd, ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`]));
@@ -1765,6 +1879,75 @@ export async function pushBranch(
     );
   } finally {
     await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** What a GitHub push auth failure says before git's own output. */
+export const GITHUB_PUSH_AUTH_MESSAGE =
+  'Push to GitHub failed: check your git credentials for github.com';
+
+/**
+ * Push a commit of the folder to `branch` on the linked GitHub repo, as the
+ * person: git runs in the folder with their own environment, so their SSH
+ * agent, credential helper and ~/.ssh config sign the push. No Hub key or Hub
+ * credential is read or passed. The push goes through the remote the link
+ * names, and only while every push URL of that remote still points at the
+ * linked repo.
+ */
+async function pushGithubBranch(
+  cwd: string,
+  link: Partial<Pick<ProjectRemoteLink, 'gitRemoteName' | 'source' | 'githubRepo'>>,
+  branch: string,
+  sha?: string,
+): Promise<void> {
+  const ref = parseGithubRepo(link.githubRepo);
+  const remote = link.gitRemoteName?.trim();
+  if (!ref || !remote) {
+    throw new CloudFinalizeError(
+      'push_failed',
+      409,
+      'This project is linked to GitHub without a repository or git remote. Link it again in project settings.',
+      { step: 'push', reason: 'remote_missing', branch },
+    );
+  }
+  const repo = `${ref.owner}/${ref.repo}`;
+  const destination = `GitHub (${repo})`;
+  const commit =
+    sha ?? (await gitOut(cwd, ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`]));
+  if (!commit) {
+    throw new CloudFinalizeError('push_failed', 502, `Could not read ${branch} in ${cwd}.`);
+  }
+
+  if (!(await githubPushUrls(cwd, remote, repo))) {
+    throw new CloudFinalizeError(
+      'push_failed',
+      409,
+      `The git remote "${remote}" in this folder no longer pushes to github.com/${repo}. Point it back at that repository (or link the project again), then Retry.`,
+      { step: 'push', reason: 'remote_missing', branch },
+    );
+  }
+
+  try {
+    await gitRunner(cwd, ['push', '--porcelain', remote, `${commit}:refs/heads/${branch}`], {
+      userEnv: true,
+      timeoutMs: PUSH_TIMEOUT_MS,
+    });
+  } catch (err) {
+    const text = err instanceof GitCommandError ? err.message : (err as Error)?.message || '';
+    const timedOut = err instanceof GitCommandError && err.timedOut;
+    const failure = describePushFailure(text || 'git push failed', {
+      branch,
+      destination,
+      gitRemoteName: remote,
+      authSummary: `${GITHUB_PUSH_AUTH_MESSAGE}.`,
+      timedOut,
+    });
+    throw new CloudFinalizeError(
+      timedOut ? 'push_timeout' : 'push_failed',
+      timedOut ? 504 : 502,
+      failure.message,
+      { step: 'push', reason: failure.reason, gitOutput: failure.gitOutput, branch },
+    );
   }
 }
 

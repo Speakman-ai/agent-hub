@@ -170,7 +170,18 @@ export default function CloudFinalizeDialog({
           {state?.available && state.target ? (
             <>
               <p data-testid="cloud-finalize-target" className="text-gray-300">
-                Pushes your branch and hands this session to a cloud session on{' '}
+                {state.target.githubRepo ? (
+                  <>
+                    Pushes your branch to{' '}
+                    <span className="font-medium text-gray-100">
+                      GitHub ({state.target.githubRepo})
+                    </span>{' '}
+                    with your own git credentials, then hands this session to a cloud session
+                    on{' '}
+                  </>
+                ) : (
+                  <>Pushes your branch and hands this session to a cloud session on </>
+                )}
                 <span className="font-medium text-gray-100">
                   {state.target.projectName} on {state.target.host}
                 </span>

@@ -12145,12 +12145,17 @@ components:
               type: string
             gitRemoteName:
               type: string
+            githubRepo:
+              type: string
+              nullable: true
+              description: "`owner/repo` when the branch is pushed to GitHub with your own git credentials; null when it is pushed to the Hub-hosted repo."
           required:
             - hubUrl
             - host
             - projectId
             - projectName
             - gitRemoteName
+            - githubRepo
         hub:
           type: object
           properties:
@@ -19087,7 +19092,7 @@ components:
           type: string
           minLength: 1
           maxLength: 255
-          description: Branch already pushed to this Hub-hosted repo.
+          description: "Branch already pushed to the project's repo: the Hub-hosted repo, or GitHub when the project is backed by a GitHub repo."
         baseBranch:
           type: string
           minLength: 1
@@ -71198,7 +71203,7 @@ paths:
   /api/projects/{projectId}/handoffs:
     post:
       summary: Hand a pushed local branch to a cloud session
-      description: Creates a session owned by the caller whose worktree checks out the pushed branch, imports the local transcript as read-only messages, links the cards, and starts Finalize at the requested automation level. Repeating the same (branch, headSha) returns the first handoff. Requires a per-user identity (JWT or `ahub_` key); the global API key is refused.
+      description: Creates a session owned by the caller whose worktree checks out the pushed branch, imports the local transcript as read-only messages, links the cards, and starts Finalize at the requested automation level. Repeating the same (branch, headSha) returns the first handoff. Requires a per-user identity (JWT or `ahub_` key); the global API key is refused. For a project the Hub hosts, the branch is checked in the hosted repo. For a project backed by GitHub (`githubRepo` or a github.com `repoUrl`), the branch head and default branch are read from GitHub with the caller's own GitHub token, else an org Owner's token that can read the repo, and Finalize then opens and merges the PR on GitHub.
       tags:
         - Sessions
       parameters:
@@ -71226,7 +71231,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SessionHandoff"
         "400":
-          description: Invalid body, unknown agent, or project not hosted on this Hub.
+          description: Invalid body, unknown agent, or a project neither hosted on this Hub nor backed by GitHub.
           content:
             application/json:
               schema:
@@ -71252,7 +71257,7 @@ paths:
                 required:
                   - error
         "403":
-          description: Caller is not a member of the project.
+          description: Caller is not a member of the project, or (`github_no_access`) no GitHub token the Hub holds can read the GitHub repo.
           content:
             application/json:
               schema:
@@ -71265,7 +71270,7 @@ paths:
                 required:
                   - error
         "404":
-          description: Unknown project or branch missing on origin.
+          description: Unknown project, or the branch (`branch_not_found`) or base (`base_not_found`) is missing on origin.
           content:
             application/json:
               schema:
@@ -71305,6 +71310,19 @@ paths:
                   - error
         "422":
           description: Branch is the default branch or has no commits ahead of the base.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+        "502":
+          description: "`github_unavailable`: GitHub could not be read (network, rate limit, outage)."
           content:
             application/json:
               schema:

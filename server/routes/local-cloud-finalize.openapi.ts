@@ -122,6 +122,10 @@ export const CloudFinalizeStateSchema = registerComponent(
         projectId: z.string(),
         projectName: z.string(),
         gitRemoteName: z.string(),
+        githubRepo: z.string().nullable().openapi({
+          description:
+            '`owner/repo` when the branch is pushed to GitHub with your own git credentials; null when it is pushed to the Hub-hosted repo.',
+        }),
       })
       .nullable(),
     hub: z.object({

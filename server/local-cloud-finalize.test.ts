@@ -13,6 +13,10 @@ import {
   buildHandoffTranscript,
   getCloudHandoff,
   gitAuthEnv,
+  GitCommandError,
+  GITHUB_PUSH_AUTH_MESSAGE,
+  userGitEnv,
+  type CloudFinalizeError,
   inspectCloudFinalize,
   pushBranch,
   provesNoHandoff,
@@ -82,7 +86,12 @@ function acceptHandoff(raw: Record<string, unknown>): Response {
   accepted.add(key);
   return json({ ...HANDOFF_OK, created: true }, 201);
 }
-const gitCalls: Array<{ args: string[]; env?: Record<string, string> }> = [];
+const gitCalls: Array<{
+  args: string[];
+  env?: Record<string, string>;
+  isolated?: boolean;
+  userEnv?: boolean;
+}> = [];
 
 function sh(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -127,6 +136,9 @@ function remote(
   fetchMock.mockImplementation(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
     const p = url.slice(HUB.length);
+    if (method === 'GET' && p === '/api/projects/acme') {
+      return json({ id: 'acme', name: 'Acme', githubRepo: 'acme/web' });
+    }
     if (p === '/api/projects/acme/git-host/branches') {
       return json({ defaultBranch: 'main', branches: [] });
     }
@@ -224,7 +236,7 @@ beforeEach(() => {
   const realRunner = setCloudFinalizeGitRunner(null);
   prevGit = realRunner;
   setCloudFinalizeGitRunner(async (cwd, args, opts) => {
-    gitCalls.push({ args, env: opts?.env });
+    gitCalls.push({ args, env: opts?.env, isolated: opts?.isolated, userEnv: opts?.userEnv });
     if (args[0] === 'push') {
       const refspec = args[args.length - 1];
       sh(bare, 'fetch', '-q', work, `+${refspec}`);
@@ -312,8 +324,8 @@ describe('inspectCloudFinalize', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('is unavailable for a GitHub-linked project, which has no Hub repo to push to', async () => {
-    project.remoteLink = { ...project.remoteLink!, source: 'github', githubRepo: 'acme/web' };
+  it('is unavailable for a GitHub link that names no repo', async () => {
+    project.remoteLink = { ...project.remoteLink!, source: 'github' };
     const state = await inspectCloudFinalize(ctx());
     expect(state.available).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -467,6 +479,8 @@ describe('runCloudFinalize', () => {
     const push = gitCalls.find((c) => c.args[0] === 'push')!;
     expect(push.args.join(' ')).not.toContain(SECRET);
     expect(push.args[2]).toBe(REPO_URL);
+    expect(push.isolated).toBe(true);
+    expect(push.userEnv).toBeFalsy();
     expect(push.env?.GIT_CONFIG_KEY_0).toBe(`http.${REPO_URL}.extraHeader`);
     expect(push.env?.GIT_CONFIG_VALUE_0).toBe(`Authorization: Bearer ${SECRET}`);
     expect(fs.readFileSync(path.join(work, '.git', 'config'), 'utf8')).not.toContain(SECRET);
@@ -1052,6 +1066,8 @@ describe('describePushFailure', () => {
       'auth',
     ],
     ['fatal: Authentication failed for https://hub/git/acme.git/', 'auth'],
+    ['remote: Permission to acme/web.git denied to bob.\nfatal: unable to access', 'auth'],
+    ['Host key verification failed.\nfatal: Could not read from remote repository.', 'auth'],
     ['remote: Repository not found.\nfatal: repository not found', 'remote_missing'],
     ["fatal: unable to access 'https://hub/': Could not resolve host: hub", 'network'],
     ['fatal: the remote end hung up unexpectedly', 'network'],
@@ -1365,5 +1381,132 @@ describe('new work after a handoff', () => {
     fs.writeFileSync(path.join(work, 'n.txt'), 'n\n');
     const ok = await runCloudFinalize(other, { branchName: 'next', commitMessage: 'Next' });
     expect(ok.handoff.branch).toBe('next');
+  });
+});
+
+describe('GitHub-linked projects', () => {
+  const GH_URL = 'git@github.com:acme/web.git';
+  let inner: GitRunner;
+  /** HEAD of each repo ls-remote may be pointed at: GitHub, and the fetch-side stand-in. */
+  let githubHead: string;
+
+  beforeEach(() => {
+    project.remoteLink = { ...project.remoteLink!, source: 'github', githubRepo: 'acme/web' };
+    // Fetches still read the local bare repo; pushes are addressed to GitHub.
+    sh(work, 'remote', 'set-url', '--push', 'agenthub', GH_URL);
+    githubHead = 'main';
+    inner = setCloudFinalizeGitRunner(null);
+    setCloudFinalizeGitRunner(async (cwd, args, opts) => {
+      if (args[0] === 'ls-remote') {
+        gitCalls.push({ args, env: opts?.env, isolated: opts?.isolated, userEnv: opts?.userEnv });
+        const head = args[2] === GH_URL ? githubHead : 'fetch-only-default';
+        return { stdout: `ref: refs/heads/${head}\tHEAD\n${'a'.repeat(40)}\tHEAD\n`, stderr: '' };
+      }
+      return inner(cwd, args, opts);
+    });
+  });
+
+  it('is available, names the GitHub repo, and reads the default branch from GitHub', async () => {
+    sh(work, 'switch', '-q', '-c', 'feature');
+    const state = await inspectCloudFinalize(ctx());
+    expect(state.available).toBe(true);
+    expect(state.target?.githubRepo).toBe('acme/web');
+    expect(state.hub.state).toBe('ok');
+    expect(state.defaultBranch).toBe('main');
+    const lsRemote = gitCalls.find((c) => c.args[0] === 'ls-remote')!;
+    expect(lsRemote.args).toEqual(['ls-remote', '--symref', GH_URL, 'HEAD']);
+    expect(lsRemote.userEnv).toBe(true);
+    expect(calls().some((c) => c.url.endsWith('/git-host/branches'))).toBe(false);
+  });
+
+  it("pushes with the person's own git setup and never reads or sends the Hub key", async () => {
+    fs.writeFileSync(path.join(work, 'b.txt'), 'two\n');
+    const result = await runCloudFinalize(ctx(), {
+      commitMessage: 'Fix login',
+      branchName: 'fix-login',
+    });
+    const head = sh(work, 'rev-parse', 'HEAD');
+    expect(sh(bare, 'rev-parse', 'refs/heads/fix-login')).toBe(head);
+
+    const push = gitCalls.find((c) => c.args[0] === 'push')!;
+    expect(push.args).toEqual(['push', '--porcelain', 'agenthub', `${head}:refs/heads/fix-login`]);
+    expect(push.userEnv).toBe(true);
+    expect(push.isolated).toBeFalsy();
+    expect(JSON.stringify(push)).not.toContain(SECRET);
+    expect(JSON.stringify(push)).not.toMatch(/extraHeader|Authorization/i);
+
+    const create = calls().find((c) => c.method === 'POST' && c.url.endsWith('/handoffs'))!;
+    expect(create.body).toMatchObject({ branch: 'fix-login', baseBranch: 'main', headSha: head });
+    expect(result.handoff.status).toBe('handed_off');
+  });
+
+  it('takes the default branch from the push destination when the fetch repo differs', async () => {
+    githubHead = 'trunk';
+    sh(work, 'switch', '-q', '-c', 'main-work');
+    sh(work, 'commit', '-q', '--allow-empty', '-m', 'work');
+    const state = await inspectCloudFinalize(ctx());
+    expect(state.defaultBranch).toBe('trunk');
+    await runCloudFinalize(ctx(), {});
+    const create = calls().find((c) => c.method === 'POST' && c.url.endsWith('/handoffs'))!;
+    expect(create.body).toMatchObject({ branch: 'main-work', baseBranch: 'trunk' });
+  });
+
+  it('reads no default branch when the push URL points at another repo', async () => {
+    sh(work, 'remote', 'set-url', '--push', 'agenthub', 'git@github.com:someone/else.git');
+    const state = await inspectCloudFinalize(ctx());
+    expect(state.defaultBranch).toBeNull();
+    expect(gitCalls.some((c) => c.args[0] === 'ls-remote')).toBe(false);
+  });
+
+  it('refuses to push when the remote no longer points at the linked repo', async () => {
+    sh(work, 'remote', 'set-url', '--push', 'agenthub', 'git@github.com:someone/else.git');
+    sh(work, 'switch', '-q', '-c', 'feature');
+    sh(work, 'commit', '-q', '--allow-empty', '-m', 'work');
+    await expect(runCloudFinalize(ctx(), {})).rejects.toMatchObject({
+      code: 'push_failed',
+      message: expect.stringContaining('github.com/acme/web'),
+    });
+    expect(gitCalls.some((c) => c.args[0] === 'push')).toBe(false);
+    expect(calls().some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it("a credential failure says to check the git credentials for github.com and keeps git's error", async () => {
+    const gitError =
+      'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.';
+    const pass = setCloudFinalizeGitRunner(null);
+    setCloudFinalizeGitRunner(async (cwd, args, opts) => {
+      if (args[0] === 'push') throw new GitCommandError(gitError, gitError);
+      return pass(cwd, args, opts);
+    });
+    sh(work, 'switch', '-q', '-c', 'feature');
+    sh(work, 'commit', '-q', '--allow-empty', '-m', 'work');
+    const err = (await runCloudFinalize(ctx(), {}).catch((e: unknown) => e)) as CloudFinalizeError;
+    expect(err.code).toBe('push_failed');
+    expect(err.message.startsWith(`${GITHUB_PUSH_AUTH_MESSAGE}.`)).toBe(true);
+    expect(err.message).toContain('Permission denied (publickey)');
+    expect(err.details).toMatchObject({ reason: 'auth' });
+  });
+});
+
+describe('userGitEnv', () => {
+  it("keeps the person's git setup, drops Agent Hub variables, and keeps prompts off", () => {
+    const env = userGitEnv({
+      HOME: '/Users/dev',
+      SSH_AUTH_SOCK: '/tmp/agent.sock',
+      GIT_ASKPASS: '/usr/bin/helper',
+      AGENT_HUB_API_KEY: SECRET,
+      AGENT_HUB_URL: HUB,
+      AGENT_HUB_REAL_GIT: '/usr/bin/git',
+      GIT_TERMINAL_PROMPT: '1',
+    });
+    expect(env).toMatchObject({
+      HOME: '/Users/dev',
+      SSH_AUTH_SOCK: '/tmp/agent.sock',
+      GIT_ASKPASS: '/usr/bin/helper',
+      AGENT_HUB_REAL_GIT: '/usr/bin/git',
+      GIT_TERMINAL_PROMPT: '0',
+    });
+    expect(JSON.stringify(env)).not.toContain(SECRET);
+    expect(env.AGENT_HUB_URL).toBeUndefined();
   });
 });
