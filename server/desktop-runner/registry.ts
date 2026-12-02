@@ -19,6 +19,11 @@ import type {
   PtyDataFrame,
   RunnerFolder,
   RunnerPreviewStatusFrame,
+  RunnerScreencastFrame,
+  RunnerScreencastInputResultFrame,
+  RunnerScreencastStateFrame,
+  RunnerVerifyEvidenceFrame,
+  RunnerVerifyRecordFrame,
   RunnerPtyErrorFrame,
   RunnerPtyExitFrame,
   RunnerToHubFrame,
@@ -74,7 +79,15 @@ export interface DesktopRunnerRegistryEvents {
   folders: [DesktopRunnerInfo];
   pty: [{ userId: string; machineId: string; frame: RunnerPtyFrame }];
   preview: [{ userId: string; machineId: string; frame: RunnerPreviewStatusFrame }];
+  screencast: [{ userId: string; machineId: string; frame: RunnerScreencastFrameUp }];
+  verify: [{ userId: string; machineId: string; frame: RunnerVerifyFrame }];
 }
+
+export type RunnerScreencastFrameUp =
+  | RunnerScreencastStateFrame
+  | RunnerScreencastFrame
+  | RunnerScreencastInputResultFrame;
+export type RunnerVerifyFrame = RunnerVerifyRecordFrame | RunnerVerifyEvidenceFrame;
 
 interface PendingTurn {
   sessionId: string;
@@ -265,6 +278,15 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'preview-status':
         this.emit('preview', { userId, machineId, frame });
         return;
+      case 'screencast-state':
+      case 'screencast-frame':
+      case 'screencast-input-result':
+        this.emit('screencast', { userId, machineId, frame });
+        return;
+      case 'verify-record':
+      case 'verify-evidence':
+        this.emit('verify', { userId, machineId, frame });
+        return;
       default:
         return;
     }
@@ -365,6 +387,44 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       return 'not_linked';
     }
     return entry.transport.send(frame) ? 'sent' : 'offline';
+  }
+
+  /** True when the machine is connected and announced `capability`. */
+  supports(userId: string, machineId: string, capability: DesktopRunnerCapability): boolean {
+    return !!this.#byUser.get(userId)?.get(machineId)?.info.capabilities?.includes(capability);
+  }
+
+  /** Send a screencast frame; same checks as `sendPreview`, for the screencast capability. */
+  sendScreencast(
+    userId: string,
+    machineId: string,
+    frame: Extract<
+      HubToRunnerFrame,
+      {
+        type: 'screencast-start' | 'screencast-stop' | 'screencast-input' | 'screencast-navigate';
+      }
+    >,
+  ): PreviewSendResult {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) return 'offline';
+    if (!entry.info.capabilities?.includes('preview-screencast')) return 'unsupported';
+    if (
+      frame.type === 'screencast-start' &&
+      !entry.info.folders.some((f) => f.remoteProjectId === frame.remoteProjectId)
+    ) {
+      return 'not_linked';
+    }
+    return entry.transport.send(frame) ? 'sent' : 'offline';
+  }
+
+  /** Answer a runner's verify request. False when the machine went away. */
+  sendVerifyReply(
+    userId: string,
+    machineId: string,
+    frame: Extract<HubToRunnerFrame, { type: 'verify-reply' }>,
+  ): boolean {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    return entry ? entry.transport.send(frame) : false;
   }
 }
 

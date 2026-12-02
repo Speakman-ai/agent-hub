@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
@@ -19,6 +20,7 @@ function setup() {
     hold: vi.fn(() => () => {}),
     setSpec: vi.fn(),
     hubUrlOf: vi.fn((): string | null => HUB),
+    folderOf: vi.fn((): string | null => '/w/app'),
   };
   let previewSend: ((hubUrl: string, frame: RunnerToHubFrame) => void) | null = null;
   const deps: LocalRunnerHostDeps = {
@@ -137,6 +139,8 @@ describe('local runner host preview', () => {
     expect(req).toMatchObject({
       type: DESKTOP_RUNNER_IPC_PREVIEW_OP,
       origin: 'http://localhost:3000',
+      // The window is bound to the session's Hub so no other Hub can stream it.
+      hubUrl: HUB,
     });
     t.host.handleMessage({
       type: DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
@@ -152,5 +156,48 @@ describe('local runner host preview', () => {
         args: {},
       }),
     ).resolves.toMatchObject({ ok: false, error: expect.stringContaining('did not answer') });
+  });
+});
+
+describe('local runner host verify requests', () => {
+  const reply = (requestId: string) => ({
+    type: 'verify-reply',
+    requestId,
+    sessionId: 's1',
+    ok: true,
+    evidence: [],
+  });
+  const lastFrame = (sent: unknown[]) =>
+    (sent.at(-1) as { hubUrl: string; frame: { type: string; requestId: string } }) ?? null;
+
+  it('sends to the session Hub and resolves only with that Hub reply', async () => {
+    const t = setup();
+    expect(t.host.verification.folderOf('s1')).toBe('/w/app');
+    const pending = t.host.verification.evidence('s1', []);
+    const out = lastFrame(t.sent)!;
+    expect(out).toMatchObject({ hubUrl: HUB, frame: { type: 'verify-evidence' } });
+    // Same request id from another Hub: ignored.
+    t.host.handleMessage({
+      type: DESKTOP_RUNNER_IPC_IN,
+      hubUrl: 'https://other.example.com',
+      hubId: 'x',
+      frame: reply(out.frame.requestId),
+    });
+    t.inbound(reply(out.frame.requestId));
+    await expect(pending).resolves.toEqual({ ok: true, evidence: [] });
+  });
+
+  it('fails a pending request when its Hub connection ends', async () => {
+    const t = setup();
+    const pending = t.host.verification.evidence('s1', []);
+    t.host.handleMessage({ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: HUB });
+    await expect(pending).resolves.toMatchObject({ ok: false });
+  });
+
+  it('refuses a session with no Hub on this computer', async () => {
+    const t = setup();
+    t.manager.hubUrlOf.mockReturnValue(null);
+    await expect(t.host.verification.evidence('s1', [])).resolves.toMatchObject({ ok: false });
+    expect(t.sent).toHaveLength(0);
   });
 });

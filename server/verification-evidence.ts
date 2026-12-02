@@ -455,27 +455,64 @@ export async function getSessionVerificationGate(
   if (!isDevServerConfigured(ctx.project?.prEnv?.devServer)) {
     return skippedGate('no_preview', evidence);
   }
-  const probe = await readWorktreeFeatureMap(ctx.io);
-  if (probe.kind === 'missing') return skippedGate('no_feature_map', evidence);
+  return gateForWorktree(ctx.io, evidence, deps.baseRef);
+}
+
+export type TouchedFeature = { feature: FeatureEntry; files: ChangedFile[]; fingerprint: string };
+
+/** The features a worktree's changes touch, with fingerprints; or why the gate skips. */
+export async function touchedFeaturesInWorktree(
+  io: VerificationWorktreeIo,
+  baseRef?: string,
+): Promise<
+  | { ok: true; touched: TouchedFeature[]; headSha: string | null }
+  | { ok: false; reason: VerificationSkipReason; headSha: string | null; detail?: string }
+> {
+  const probe = await readWorktreeFeatureMap(io);
+  if (probe.kind === 'missing') return { ok: false, reason: 'no_feature_map', headSha: null };
   if (probe.kind === 'invalid') {
-    return skippedGate('feature_map_invalid', evidence, null, probe.message);
+    return { ok: false, reason: 'feature_map_invalid', headSha: null, detail: probe.message };
   }
-  const changes = await collectWorktreeChanges(ctx.io, deps.baseRef);
+  const changes = await collectWorktreeChanges(io, baseRef);
   if (changes.baseError) {
-    return skippedGate('base_unresolved', evidence, changes.headSha, changes.baseError);
+    return {
+      ok: false,
+      reason: 'base_unresolved',
+      headSha: changes.headSha,
+      detail: changes.baseError,
+    };
   }
-  let touched: Array<{ feature: FeatureEntry; files: ChangedFile[]; fingerprint: string }>;
   try {
-    touched = await Promise.all(
+    const touched = await Promise.all(
       featuresTouchedBy(probe.map, changes.files).map(async (t) => ({
         ...t,
-        fingerprint: await featureFingerprint(ctx.io!, t.feature, t.files),
+        fingerprint: await featureFingerprint(io, t.feature, t.files),
       })),
     );
+    return { ok: true, touched, headSha: changes.headSha };
   } catch (err) {
-    return skippedGate('base_unresolved', evidence, changes.headSha, (err as Error).message);
+    return {
+      ok: false,
+      reason: 'base_unresolved',
+      headSha: changes.headSha,
+      detail: (err as Error).message,
+    };
   }
-  return evaluateVerificationGate({ touched, evidence, headSha: changes.headSha });
+}
+
+/**
+ * The gate for a worktree and the session's evidence (newest first). The
+ * Hub reads its own session worktree; a desktop-run session's machine reads
+ * the linked folder and gets the evidence from the Hub.
+ */
+export async function gateForWorktree(
+  io: VerificationWorktreeIo,
+  evidence: VerificationEvidence[],
+  baseRef?: string,
+): Promise<VerificationGate> {
+  const scope = await touchedFeaturesInWorktree(io, baseRef);
+  if (!scope.ok) return skippedGate(scope.reason, evidence, scope.headSha, scope.detail);
+  return evaluateVerificationGate({ touched: scope.touched, evidence, headSha: scope.headSha });
 }
 
 // Recording
@@ -509,14 +546,16 @@ function artifactExtension(contentType: string): string {
   return 'jpg';
 }
 
-export async function recordVerificationEvidence(
-  deps: RecordVerificationDeps,
-  input: RecordVerificationInput,
-): Promise<RecordVerificationOutcome> {
-  const ctx = await sessionContext(deps, input.sessionId);
-  if (!ctx) return { ok: false, error: 'Session not found.' };
-  if (!ctx.io) return { ok: false, error: 'This session has no worktree to verify.' };
-  const probe = await readWorktreeFeatureMap(ctx.io);
+/** Resolve `feature` against a worktree's map and fingerprint it for new evidence. */
+export async function resolveVerificationTarget(
+  io: VerificationWorktreeIo,
+  feature: string,
+  baseRef?: string,
+): Promise<
+  | { ok: true; feature: FeatureEntry; fingerprint: string; headSha: string | null }
+  | { ok: false; error: string }
+> {
+  const probe = await readWorktreeFeatureMap(io);
   if (probe.kind !== 'ok') {
     return {
       ok: false,
@@ -526,53 +565,91 @@ export async function recordVerificationEvidence(
           : `${FEATURE_MAP_RELATIVE_PATH} does not parse: ${probe.message}`,
     };
   }
-  const query = input.feature.trim();
+  const query = feature.trim();
   const match =
     probe.map.features.find((f) => f.id === query.toLowerCase()) ??
     lookupFeature(probe.map, query, 1)[0]?.feature;
   if (!match) {
     return { ok: false, error: `No feature matches "${query}". Use the features list op for ids.` };
   }
-  const changes = await collectWorktreeChanges(ctx.io, deps.baseRef);
+  const changes = await collectWorktreeChanges(io, baseRef);
   const owned = featuresTouchedBy(probe.map, changes.files).find((t) => t.feature.id === match.id);
   if (changes.baseError) {
     return { ok: false, error: `Could not list this session's changes: ${changes.baseError}` };
   }
-  let fingerprint: string;
   try {
-    fingerprint = await featureFingerprint(ctx.io, match, owned?.files ?? []);
+    const fingerprint = await featureFingerprint(io, match, owned?.files ?? []);
+    return { ok: true, feature: match, fingerprint, headSha: changes.headSha };
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
+}
 
+export interface StoreVerificationInput {
+  sessionId: string;
+  feature: { id: string; name: string; proof: string[] };
+  result: VerificationResult;
+  headSha: string | null;
+  fingerprint: string;
+  note?: string | null;
+  createdBy?: string | null;
+  screenshot?: { body: Buffer; contentType: string } | null;
+}
+
+/** Save the screenshot artifact and write the evidence row; returns the row id. */
+export async function storeVerificationEvidence(
+  deps: RecordVerificationDeps,
+  input: StoreVerificationInput,
+): Promise<string> {
   let artifactId: string | null = null;
   if (input.screenshot && input.screenshot.body.length > 0) {
     const save = deps.saveArtifact ?? saveSessionArtifact;
     const view = await save(deps, {
       sessionId: input.sessionId,
-      filename: `verify-${match.id}-${input.result}.${artifactExtension(input.screenshot.contentType)}`,
+      filename: `verify-${input.feature.id}-${input.result}.${artifactExtension(input.screenshot.contentType)}`,
       contentType: input.screenshot.contentType,
       body: input.screenshot.body,
       createdBy: input.createdBy ?? null,
     });
     artifactId = view.id;
   }
-
   const id = uuidv4();
   const note = input.note?.trim().slice(0, 2000) || null;
   deps.stmts.insertVerificationEvidence.run(
     id,
     input.sessionId,
     artifactId,
-    match.id,
-    match.name,
-    JSON.stringify(match.proof),
+    input.feature.id,
+    input.feature.name,
+    JSON.stringify(input.feature.proof),
     input.result,
-    changes.headSha,
-    fingerprint,
+    input.headSha,
+    input.fingerprint,
     note,
     input.createdBy ?? null,
   );
+  return id;
+}
+
+export async function recordVerificationEvidence(
+  deps: RecordVerificationDeps,
+  input: RecordVerificationInput,
+): Promise<RecordVerificationOutcome> {
+  const ctx = await sessionContext(deps, input.sessionId);
+  if (!ctx) return { ok: false, error: 'Session not found.' };
+  if (!ctx.io) return { ok: false, error: 'This session has no worktree to verify.' };
+  const target = await resolveVerificationTarget(ctx.io, input.feature, deps.baseRef);
+  if (!target.ok) return target;
+  const id = await storeVerificationEvidence(deps, {
+    sessionId: input.sessionId,
+    feature: target.feature,
+    result: input.result,
+    headSha: target.headSha,
+    fingerprint: target.fingerprint,
+    note: input.note,
+    createdBy: input.createdBy,
+    screenshot: input.screenshot,
+  });
   const gate = await getSessionVerificationGate(deps, input.sessionId);
   const evidence = listVerificationEvidence(deps.stmts, input.sessionId).find((e) => e.id === id);
   if (!evidence || !gate)

@@ -191,6 +191,7 @@ describe('handlePreviewOpMessage', () => {
     await vi.waitFor(() => expect(reply).toHaveBeenCalled());
     expect(run).toHaveBeenCalledWith({
       sessionId: 's1',
+      hubUrl: null,
       origin: ORIGIN,
       op: 'screenshot',
       args: {},
@@ -234,5 +235,108 @@ describe('closePreviewWindowsWhenUiGone', () => {
       expect(f.request('http://localhost/b')).toBe(false);
       expect(f.request('http://localhost:8080/')).toBe(true);
     });
+  });
+});
+
+describe('preview driver activity', () => {
+  it('reports busy while an agent op runs and notifies on window and op changes', async () => {
+    const w = fakeWindow();
+    let release!: () => void;
+    (w.wc.executeJavaScript as ReturnType<typeof vi.fn>).mockImplementation(
+      () =>
+        new Promise((res) => {
+          release = () => res({ ok: true, data: {} });
+        }),
+    );
+    const changes: string[] = [];
+    const driver = createPreviewDriver({
+      createWindow: () => w.win,
+      onChange: (id) => changes.push(id),
+    });
+    expect(driver.windowOf('s1')).toBeNull();
+    const pending = driver.run({ sessionId: 's1', origin: ORIGIN, op: 'scroll', args: {} });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(driver.isBusy('s1')).toBe(true);
+    expect(driver.windowOf('s1')).toEqual({ win: w.win, origin: ORIGIN, hubUrl: null });
+    release();
+    await pending;
+    expect(driver.isBusy('s1')).toBe(false);
+    // enter, window created, leave
+    expect(changes.length).toBeGreaterThanOrEqual(3);
+    changes.length = 0;
+    await driver.run({ sessionId: 's1', origin: ORIGIN, op: 'close', args: {} });
+    expect(driver.windowOf('s1')).toBeNull();
+    expect(changes).toEqual(['s1']);
+  });
+});
+
+describe('preview driver window failures', () => {
+  it('releases the busy count when the window cannot be created', async () => {
+    const w = fakeWindow();
+    let fail = true;
+    const driver = createPreviewDriver({
+      createWindow: () => {
+        if (fail) throw new Error('GPU process gone');
+        return w.win;
+      },
+    });
+    const r = await driver.run({ sessionId: 's1', origin: ORIGIN, op: 'scroll', args: {} });
+    expect(r).toMatchObject({ ok: false, error: 'GPU process gone', url: null });
+    expect(driver.isBusy('s1')).toBe(false);
+    fail = false;
+    const ok = await driver.run({ sessionId: 's1', origin: ORIGIN, op: 'scroll', args: {} });
+    expect(ok.ok).toBe(true);
+    expect(driver.isBusy('s1')).toBe(false);
+  });
+});
+
+describe('preview driver op lifetime and ownership', () => {
+  it('stays busy while a timed-out op still runs, until its window is closed', async () => {
+    const w = fakeWindow();
+    (w.wc.executeJavaScript as ReturnType<typeof vi.fn>).mockImplementation(
+      () => new Promise(() => {}),
+    );
+    let destroyedWhileBusy: boolean | null = null;
+    const driver = createPreviewDriver({
+      createWindow: () => w.win,
+      opTimeoutMs: 20,
+      onChange: (id) => {
+        if (w.win.isDestroyed() && destroyedWhileBusy === null) {
+          destroyedWhileBusy = driver.isBusy(id);
+        }
+      },
+    });
+    const r = await driver.run({ sessionId: 's1', origin: ORIGIN, op: 'scroll', args: {} });
+    expect(r).toMatchObject({ ok: false });
+    expect(r.error).toContain('timed out');
+    // The stuck op's window went first, while it still counted as busy.
+    expect(w.win.isDestroyed()).toBe(true);
+    expect(destroyedWhileBusy).toBe(true);
+    expect(driver.windowOf('s1')).toBeNull();
+    expect(driver.isBusy('s1')).toBe(false);
+  });
+
+  it('records the owning Hub and never reuses a window across Hubs', async () => {
+    const a = fakeWindow();
+    const b = fakeWindow();
+    const wins = [a, b];
+    const driver = createPreviewDriver({ createWindow: () => wins.shift()!.win });
+    await driver.run({
+      sessionId: 's1',
+      hubUrl: 'https://a',
+      origin: ORIGIN,
+      op: 'scroll',
+      args: {},
+    });
+    expect(driver.windowOf('s1')).toMatchObject({ win: a.win, hubUrl: 'https://a' });
+    await driver.run({
+      sessionId: 's1',
+      hubUrl: 'https://b',
+      origin: ORIGIN,
+      op: 'scroll',
+      args: {},
+    });
+    expect(a.win.isDestroyed()).toBe(true);
+    expect(driver.windowOf('s1')).toMatchObject({ win: b.win, hubUrl: 'https://b' });
   });
 });

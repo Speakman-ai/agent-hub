@@ -165,6 +165,21 @@ describe('agent browser WebSocket route', () => {
     expect(host.attached).toEqual([]);
   });
 
+  it('applies the extra per-session check (desktop-run sessions: owner only)', async () => {
+    const seen: Array<{ userId: string | null; viaApiKey: boolean }> = [];
+    const { url, host } = await makeHarness({
+      authenticate: () => ({ ok: true, viaApiKey: true }),
+      userOwnsSession: () => true,
+      mayAttach: (_id, caller) => {
+        seen.push(caller);
+        return !caller.viaApiKey && caller.userId === 'owner';
+      },
+    });
+    await expect(rejectedStatus(url)).resolves.toBe(404);
+    expect(seen).toEqual([{ userId: null, viaApiKey: true }]);
+    expect(host.attached).toEqual([]);
+  });
+
   it('refuses with 403 when the browser tool is off for the session', async () => {
     const { url, host } = await makeHarness({ browserToolsEnabled: () => false });
     await expect(rejectedStatus(url)).resolves.toBe(403);

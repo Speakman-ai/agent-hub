@@ -23,7 +23,13 @@
 export const DESKTOP_RUNNER_PROTOCOL_VERSION = 1;
 
 /** Optional features a runner can serve, listed in `hello.capabilities`. */
-export const DESKTOP_RUNNER_CAPABILITIES = ['preview'] as const;
+export const DESKTOP_RUNNER_CAPABILITIES = [
+  'preview',
+  /** Streams the hidden preview window to the Agent browser pane and takes human input. */
+  'preview-screencast',
+  /** Records preview `verify` evidence on the Hub. */
+  'preview-verify',
+] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
 export const DESKTOP_RUNNER_WS_PATH = '/api/desktop-runner/ws';
@@ -35,7 +41,7 @@ export const DESKTOP_RUNNER_IPC_IN = 'agenthub:desktop-runner:in';
 export const DESKTOP_RUNNER_IPC_OUT = 'agenthub:desktop-runner:out';
 /** Main to server: `{ type, hubUrl }` when a Hub connection ends; drop what it owned. */
 export const DESKTOP_RUNNER_IPC_HUB_CLOSED = 'agenthub:desktop-runner:hub-closed';
-/** Server to main: drive the local preview browser (`{ type, id, sessionId, origin, op, args }`). */
+/** Server to main: drive the local preview browser (`{ type, id, sessionId, hubUrl, origin, op, args }`). */
 export const DESKTOP_RUNNER_IPC_PREVIEW_OP = 'agenthub:desktop-runner:preview-op';
 /** Main to server: the result of one preview op (`{ type, id, result }`). */
 export const DESKTOP_RUNNER_IPC_PREVIEW_RESULT = 'agenthub:desktop-runner:preview-result';
@@ -172,6 +178,169 @@ export interface LocalDevServerSpec {
   port: number | null;
 }
 
+// Agent browser pane: the hidden preview window, streamed while a Hub viewer watches.
+
+/** Largest screencast frame (base64 chars); bigger frames are dropped, not split. */
+export const SCREENCAST_FRAME_MAX_BASE64 = 1024 * 1024;
+/** Largest verify screenshot (base64 chars). */
+export const VERIFY_SCREENSHOT_MAX_BASE64 = 3 * 1024 * 1024;
+/** Most features a verify request asks about (the features the diff touches). */
+export const VERIFY_FEATURES_MAX = 200;
+/**
+ * Most evidence rows a verify reply carries. The Hub returns at most two per
+ * requested feature (its newest row and its newest row for the current
+ * fingerprint), which is all the gate reads, so this is never a truncation.
+ */
+export const VERIFY_EVIDENCE_MAX_ROWS = 2 * VERIFY_FEATURES_MAX;
+
+/** A feature the diff touches and its current fingerprint. */
+export interface VerifyFeatureRef {
+  featureId: string;
+  fingerprint: string;
+}
+
+export type ScreencastStatus = 'waiting' | 'live' | 'closed';
+
+export interface RunnerScreencastStateFrame {
+  type: 'screencast-state';
+  sessionId: string;
+  status: ScreencastStatus;
+  url: string | null;
+  viewport: { width: number; height: number } | null;
+  /** An agent preview op is running in the window; human input is refused. */
+  busy: boolean;
+}
+
+export interface RunnerScreencastFrame {
+  type: 'screencast-frame';
+  sessionId: string;
+  /** Base64 JPEG. */
+  data: string;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  url: string | null;
+}
+
+export type ScreencastInputErrorCode =
+  | 'no_browser'
+  | 'agent_busy'
+  | 'unsupported'
+  | 'input_failed'
+  | 'refused';
+
+export interface RunnerScreencastInputResultFrame {
+  type: 'screencast-input-result';
+  sessionId: string;
+  inputId: string;
+  ok: boolean;
+  code?: ScreencastInputErrorCode;
+  message?: string;
+  /** The page URL after a navigate. */
+  url?: string | null;
+}
+
+/** Same shape the Agent browser pane sends (`BrowserViewerInput` on the Hub). */
+export type ScreencastViewerInput =
+  | {
+      kind: 'mouse';
+      type: 'move' | 'down' | 'up' | 'click';
+      x: number;
+      y: number;
+      button?: 'left' | 'right' | 'middle';
+      clickCount?: number;
+    }
+  | { kind: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
+  | {
+      kind: 'key';
+      type: 'press' | 'down' | 'up';
+      key: string;
+      modifiers?: { alt?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean };
+    }
+  | { kind: 'text'; text: string };
+
+export interface HubScreencastStartFrame {
+  type: 'screencast-start';
+  sessionId: string;
+  remoteProjectId: string;
+  maxWidth: number;
+  maxHeight: number;
+  quality: number;
+}
+
+export interface HubScreencastStopFrame {
+  type: 'screencast-stop';
+  sessionId: string;
+}
+
+export interface HubScreencastInputFrame {
+  type: 'screencast-input';
+  sessionId: string;
+  inputId: string;
+  input: ScreencastViewerInput;
+}
+
+export interface HubScreencastNavigateFrame {
+  type: 'screencast-navigate';
+  sessionId: string;
+  inputId: string;
+  url: string;
+}
+
+// Preview verify: the machine has the code, the Hub keeps the evidence.
+
+export interface RunnerVerifyRecordFrame {
+  type: 'verify-record';
+  requestId: string;
+  sessionId: string;
+  featureId: string;
+  featureName: string;
+  proof: string[];
+  result: 'pass' | 'fail';
+  headSha: string | null;
+  fingerprint: string;
+  note: string | null;
+  screenshot: { mime: 'image/jpeg' | 'image/png'; data: string } | null;
+  /** The features the reply's evidence is for (the touched ones plus this one). */
+  features: VerifyFeatureRef[];
+}
+
+/** Ask for the session's recorded evidence (verify_status). */
+export interface RunnerVerifyEvidenceFrame {
+  type: 'verify-evidence';
+  requestId: string;
+  sessionId: string;
+  /** The features to answer for; the reply holds the rows the gate needs for each. */
+  features: VerifyFeatureRef[];
+}
+
+export interface VerifyEvidenceEntry {
+  id: string;
+  featureId: string;
+  featureName: string;
+  proof: string[];
+  result: 'pass' | 'fail';
+  commitSha: string | null;
+  fingerprint: string | null;
+  note: string | null;
+  artifactId: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface HubVerifyReplyFrame {
+  type: 'verify-reply';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  error?: string;
+  /** The id of the row a `verify-record` wrote. */
+  recordedId?: string;
+  /** The session's evidence, newest first. */
+  evidence: VerifyEvidenceEntry[];
+}
+
 export interface PingFrame {
   type: 'ping';
   at: number;
@@ -259,6 +428,11 @@ export type RunnerToHubFrame =
   | RunnerPtyExitFrame
   | RunnerPtyErrorFrame
   | RunnerPreviewStatusFrame
+  | RunnerScreencastStateFrame
+  | RunnerScreencastFrame
+  | RunnerScreencastInputResultFrame
+  | RunnerVerifyRecordFrame
+  | RunnerVerifyEvidenceFrame
   | PingFrame
   | PongFrame;
 
@@ -273,6 +447,11 @@ export type HubToRunnerFrame =
   | HubPreviewWatchFrame
   | HubPreviewStartFrame
   | HubPreviewStopFrame
+  | HubScreencastStartFrame
+  | HubScreencastStopFrame
+  | HubScreencastInputFrame
+  | HubScreencastNavigateFrame
+  | HubVerifyReplyFrame
   | PingFrame
   | PongFrame;
 
@@ -432,8 +611,166 @@ function devServerSpec(raw: unknown): LocalDevServerSpec {
   };
 }
 
-function base64(o: Obj, key: string): string {
-  const v = text(o, key);
+function bool(o: Obj, key: string): boolean {
+  const v = o[key];
+  if (typeof v !== 'boolean') throw new FrameError(`${key} must be a boolean`);
+  return v;
+}
+
+function optUrl(o: Obj, key: string): string | null {
+  return optText(o, key, 4096);
+}
+
+function stringList(o: Obj, key: string, maxItems: number, maxChars: number): string[] {
+  const v = o[key];
+  if (!Array.isArray(v) || v.length > maxItems) throw new FrameError(`${key} must be a list`);
+  return v.map((item) => {
+    if (typeof item !== 'string') throw new FrameError(`${key} must hold strings`);
+    return item.length > maxChars ? item.slice(0, maxChars) : item;
+  });
+}
+
+const SCREENCAST_STATUSES = new Set<ScreencastStatus>(['waiting', 'live', 'closed']);
+const SCREENCAST_INPUT_CODES = new Set<ScreencastInputErrorCode>([
+  'no_browser',
+  'agent_busy',
+  'unsupported',
+  'input_failed',
+  'refused',
+]);
+const COORD_MAX = 100_000;
+
+function coord(o: Obj, key: string): number {
+  const v = o[key];
+  if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > COORD_MAX) {
+    throw new FrameError(`${key} must be a coordinate`);
+  }
+  return v;
+}
+
+function oneOf<T extends string>(o: Obj, key: string, allowed: readonly T[]): T {
+  const v = o[key];
+  if (typeof v !== 'string' || !(allowed as readonly string[]).includes(v)) {
+    throw new FrameError(`${key} must be one of ${allowed.join(', ')}`);
+  }
+  return v as T;
+}
+
+function viewerInput(raw: unknown): ScreencastViewerInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('input must be an object');
+  }
+  const i = raw as Obj;
+  switch (i.kind) {
+    case 'mouse':
+      return {
+        kind: 'mouse',
+        type: oneOf(i, 'type', ['move', 'down', 'up', 'click'] as const),
+        x: coord(i, 'x'),
+        y: coord(i, 'y'),
+        ...(i.button !== undefined
+          ? { button: oneOf(i, 'button', ['left', 'right', 'middle'] as const) }
+          : {}),
+        ...(i.clickCount !== undefined ? { clickCount: int(i, 'clickCount', 1, 3) } : {}),
+      };
+    case 'wheel':
+      return {
+        kind: 'wheel',
+        x: coord(i, 'x'),
+        y: coord(i, 'y'),
+        deltaX: coord(i, 'deltaX'),
+        deltaY: coord(i, 'deltaY'),
+      };
+    case 'key': {
+      const key = text(i, 'key', 32);
+      if (!key) throw new FrameError('key is empty');
+      let modifiers: { alt?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean } | undefined;
+      if (i.modifiers !== undefined) {
+        const m = i.modifiers;
+        if (!m || typeof m !== 'object' || Array.isArray(m)) {
+          throw new FrameError('modifiers must be an object');
+        }
+        modifiers = {};
+        for (const name of ['alt', 'ctrl', 'meta', 'shift'] as const) {
+          const v = (m as Obj)[name];
+          if (v === undefined) continue;
+          if (typeof v !== 'boolean') throw new FrameError('modifiers must be booleans');
+          modifiers[name] = v;
+        }
+      }
+      return {
+        kind: 'key',
+        type: oneOf(i, 'type', ['press', 'down', 'up'] as const),
+        key,
+        ...(modifiers ? { modifiers } : {}),
+      };
+    }
+    case 'text': {
+      const t = text(i, 'text', 4000);
+      if (!t) throw new FrameError('text is empty');
+      return { kind: 'text', text: t };
+    }
+    default:
+      throw new FrameError('input kind is not supported');
+  }
+}
+
+function viewport(o: Obj): { width: number; height: number } | null {
+  const v = o.viewport;
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) throw new FrameError('viewport must be an object');
+  return {
+    width: int(v as Obj, 'width', 1, MAX_DIMENSION),
+    height: int(v as Obj, 'height', 1, MAX_DIMENSION),
+  };
+}
+
+function verifyScreenshot(raw: unknown): RunnerVerifyRecordFrame['screenshot'] {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('screenshot must be an object');
+  }
+  const s = raw as Obj;
+  const data = base64(s, 'data', VERIFY_SCREENSHOT_MAX_BASE64);
+  return { mime: oneOf(s, 'mime', ['image/jpeg', 'image/png'] as const), data };
+}
+
+function featureRefs(o: Obj): VerifyFeatureRef[] {
+  const v = o.features;
+  if (!Array.isArray(v) || v.length > VERIFY_FEATURES_MAX) {
+    throw new FrameError('features must be a list');
+  }
+  return v.map((raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new FrameError('features must hold objects');
+    }
+    const f = raw as Obj;
+    return { featureId: text(f, 'featureId', 128), fingerprint: text(f, 'fingerprint', 128) };
+  });
+}
+
+function evidenceEntry(raw: unknown): VerifyEvidenceEntry {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('evidence must hold objects');
+  }
+  const e = raw as Obj;
+  return {
+    id: text(e, 'id', 128),
+    featureId: text(e, 'featureId', 128),
+    featureName: text(e, 'featureName', 256),
+    proof: stringList(e, 'proof', 50, 1000),
+    result: oneOf(e, 'result', ['pass', 'fail'] as const),
+    commitSha: optText(e, 'commitSha', 64),
+    fingerprint: optText(e, 'fingerprint', 128),
+    note: optText(e, 'note', 2000),
+    artifactId: optText(e, 'artifactId', 128),
+    createdBy: optText(e, 'createdBy', 128),
+    createdAt: text(e, 'createdAt', 64),
+  };
+}
+
+function base64(o: Obj, key: string, max = MAX_TEXT): string {
+  const v = text(o, key, max);
   if (v.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(v)) {
     throw new FrameError(`${key} must be base64`);
   }
@@ -541,6 +878,69 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         logTail: logTail(o),
       };
     }
+    case 'screencast-state': {
+      const status = o.status as ScreencastStatus;
+      if (!SCREENCAST_STATUSES.has(status))
+        throw new FrameError('status is not a screencast status');
+      return {
+        type: 'screencast-state',
+        sessionId: id(o, 'sessionId'),
+        status,
+        url: optUrl(o, 'url'),
+        viewport: viewport(o),
+        busy: bool(o, 'busy'),
+      };
+    }
+    case 'screencast-frame':
+      return {
+        type: 'screencast-frame',
+        sessionId: id(o, 'sessionId'),
+        data: base64(o, 'data', SCREENCAST_FRAME_MAX_BASE64),
+        width: int(o, 'width', 1, MAX_DIMENSION),
+        height: int(o, 'height', 1, MAX_DIMENSION),
+        viewportWidth: int(o, 'viewportWidth', 1, MAX_DIMENSION),
+        viewportHeight: int(o, 'viewportHeight', 1, MAX_DIMENSION),
+        url: optUrl(o, 'url'),
+      };
+    case 'screencast-input-result': {
+      const ok = bool(o, 'ok');
+      const code = o.code as ScreencastInputErrorCode | undefined;
+      if (code !== undefined && !SCREENCAST_INPUT_CODES.has(code)) {
+        throw new FrameError('code is not an input error code');
+      }
+      const message = optText(o, 'message', 1000);
+      return {
+        type: 'screencast-input-result',
+        sessionId: id(o, 'sessionId'),
+        inputId: id(o, 'inputId'),
+        ok,
+        ...(code ? { code } : {}),
+        ...(message !== null ? { message } : {}),
+        ...(o.url !== undefined ? { url: optUrl(o, 'url') } : {}),
+      };
+    }
+    case 'verify-record':
+      return {
+        type: 'verify-record',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        featureId: text(o, 'featureId', 128),
+        featureName: text(o, 'featureName', 256),
+        proof: stringList(o, 'proof', 50, 1000),
+        result: oneOf(o, 'result', ['pass', 'fail'] as const),
+        headSha: optText(o, 'headSha', 64),
+        fingerprint: text(o, 'fingerprint', 128),
+        note: optText(o, 'note', 2000),
+        screenshot: verifyScreenshot(o.screenshot),
+        features: featureRefs(o),
+      };
+    case 'verify-evidence':
+      return {
+        type: 'verify-evidence',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        features: featureRefs(o),
+      };
     default:
       throw new FrameError(`unknown frame type ${describeType(o.type)}`);
   }
@@ -605,6 +1005,48 @@ function hubFrame(o: Obj): HubToRunnerFrame {
       };
     case 'preview-stop':
       return { type: 'preview-stop', sessionId: id(o, 'sessionId') };
+    case 'screencast-start':
+      return {
+        type: 'screencast-start',
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+        maxWidth: int(o, 'maxWidth', 16, MAX_DIMENSION),
+        maxHeight: int(o, 'maxHeight', 16, MAX_DIMENSION),
+        quality: int(o, 'quality', 10, 100),
+      };
+    case 'screencast-stop':
+      return { type: 'screencast-stop', sessionId: id(o, 'sessionId') };
+    case 'screencast-input':
+      return {
+        type: 'screencast-input',
+        sessionId: id(o, 'sessionId'),
+        inputId: id(o, 'inputId'),
+        input: viewerInput(o.input),
+      };
+    case 'screencast-navigate':
+      return {
+        type: 'screencast-navigate',
+        sessionId: id(o, 'sessionId'),
+        inputId: id(o, 'inputId'),
+        url: text(o, 'url', 4096),
+      };
+    case 'verify-reply': {
+      const list = o.evidence;
+      if (!Array.isArray(list) || list.length > VERIFY_EVIDENCE_MAX_ROWS) {
+        throw new FrameError('evidence must be a list');
+      }
+      const error = optText(o, 'error', 4096);
+      const recordedId = optText(o, 'recordedId', 128);
+      return {
+        type: 'verify-reply',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        ok: bool(o, 'ok'),
+        ...(error !== null ? { error } : {}),
+        ...(recordedId !== null ? { recordedId } : {}),
+        evidence: list.map(evidenceEntry),
+      };
+    }
     default:
       throw new FrameError(`unknown frame type ${describeType(o.type)}`);
   }

@@ -16,6 +16,8 @@
 
 export interface DriverRequest {
   sessionId: string;
+  /** The Hub whose session this is; the window belongs to it. */
+  hubUrl?: string | null;
   origin: string;
   op: string;
   args: Record<string, unknown>;
@@ -70,6 +72,8 @@ export interface PreviewDriverDeps {
   /** A hidden, sandboxed window in its own in-memory partition. */
   createWindow(sessionId: string): DriverWindow;
   opTimeoutMs?: number;
+  /** A session's window opened or closed, or an agent op started or ended in it. */
+  onChange?: (sessionId: string) => void;
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -232,6 +236,8 @@ const SCRIPTS: Record<string, string> = {
 interface Pinned {
   win: DriverWindow;
   origin: string;
+  /** The Hub whose agent opened the window; only it may watch or drive it from a pane. */
+  hubUrl: string | null;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -253,15 +259,45 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 export function createPreviewDriver(deps: PreviewDriverDeps) {
   const opTimeoutMs = deps.opTimeoutMs ?? 30_000;
   const windows = new Map<string, Pinned>();
+  // Agent ops in flight per session: human input from the pane waits them out.
+  const inFlight = new Map<string, number>();
+  const changed = (sessionId: string) => {
+    try {
+      deps.onChange?.(sessionId);
+    } catch {
+      /* a listener must not fail the op */
+    }
+  };
+  const enter = (sessionId: string) => {
+    inFlight.set(sessionId, (inFlight.get(sessionId) ?? 0) + 1);
+    changed(sessionId);
+  };
+  const leave = (sessionId: string) => {
+    const n = (inFlight.get(sessionId) ?? 1) - 1;
+    if (n > 0) inFlight.set(sessionId, n);
+    else inFlight.delete(sessionId);
+    changed(sessionId);
+  };
 
-  function windowFor(sessionId: string, origin: string): Pinned {
+  function dropWindow(sessionId: string, pinned: Pinned) {
+    if (windows.get(sessionId) !== pinned) return;
+    windows.delete(sessionId);
+    if (!pinned.win.isDestroyed()) pinned.win.destroy();
+    changed(sessionId);
+  }
+
+  function windowFor(sessionId: string, origin: string, hubUrl: string | null): Pinned {
     const existing = windows.get(sessionId);
     if (existing && !existing.win.isDestroyed()) {
-      existing.origin = origin;
-      return existing;
+      if (existing.hubUrl === hubUrl) {
+        existing.origin = origin;
+        return existing;
+      }
+      // Another Hub's session with this id: never hand it the old page.
+      dropWindow(sessionId, existing);
     }
     const win = deps.createWindow(sessionId);
-    const pinned: Pinned = { win, origin };
+    const pinned: Pinned = { win, origin, hubUrl };
     const wc = win.webContents;
     // Request-time pin: a main-frame request off the origin never leaves.
     wc.session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
@@ -276,6 +312,7 @@ export function createPreviewDriver(deps: PreviewDriverDeps) {
     wc.on('will-redirect', guard);
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     windows.set(sessionId, pinned);
+    changed(sessionId);
     return pinned;
   }
 
@@ -345,24 +382,64 @@ export function createPreviewDriver(deps: PreviewDriverDeps) {
         const existing = windows.get(req.sessionId);
         windows.delete(req.sessionId);
         if (existing && !existing.win.isDestroyed()) existing.win.destroy();
+        if (existing) changed(req.sessionId);
         return { ok: true, op, data: { closed: !!existing }, url: null };
       }
-      const pinned = windowFor(req.sessionId, req.origin);
+      enter(req.sessionId);
+      // The busy count ends when the op really stops: when it settles, or when
+      // a timeout tears its window down. Never while its script or load runs on.
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        leave(req.sessionId);
+      };
+      let pinned: Pinned;
       try {
-        return await withTimeout(runOp(pinned, { ...req, args: req.args ?? {} }), opTimeoutMs, op);
+        pinned = windowFor(req.sessionId, req.origin, req.hubUrl ?? null);
       } catch (err) {
-        let current: string | null = null;
+        release();
+        return { ok: false, op, error: (err as Error)?.message || `${op} failed`, url: null };
+      }
+      const current = () => {
         try {
-          current = pinned.win.webContents.getURL() || null;
+          return pinned.win.isDestroyed() ? null : pinned.win.webContents.getURL() || null;
         } catch {
-          current = null;
+          return null;
         }
-        return { ok: false, op, error: (err as Error)?.message || `${op} failed`, url: current };
+      };
+      const work = runOp(pinned, { ...req, args: req.args ?? {} });
+      void work.then(release, release);
+      try {
+        return await withTimeout(work, opTimeoutMs, op);
+      } catch (err) {
+        const timedOut = !released;
+        const url = current();
+        if (timedOut) {
+          // The op is still running in the page; close the window so it stops.
+          dropWindow(req.sessionId, pinned);
+          release();
+        }
+        return { ok: false, op, error: (err as Error)?.message || `${op} failed`, url };
       }
     },
     closeAll() {
+      const ids = [...windows.keys()];
       for (const { win } of windows.values()) if (!win.isDestroyed()) win.destroy();
       windows.clear();
+      for (const id of ids) changed(id);
+    },
+    /** The session's live window and the origin it is pinned to. */
+    windowOf(
+      sessionId: string,
+    ): { win: DriverWindow; origin: string; hubUrl: string | null } | null {
+      const pinned = windows.get(sessionId);
+      if (!pinned || pinned.win.isDestroyed()) return null;
+      return { win: pinned.win, origin: pinned.origin, hubUrl: pinned.hubUrl };
+    },
+    /** True while an agent op runs in the session's window. */
+    isBusy(sessionId: string): boolean {
+      return (inFlight.get(sessionId) ?? 0) > 0;
     },
     /** True for a hidden window this driver created. */
     owns(win: unknown): boolean {
@@ -406,6 +483,7 @@ export function handlePreviewOpMessage(
   const id = msg.id;
   const req: DriverRequest = {
     sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : '',
+    hubUrl: typeof msg.hubUrl === 'string' ? msg.hubUrl : null,
     origin: typeof msg.origin === 'string' ? msg.origin : '',
     op: typeof msg.op === 'string' ? msg.op : '',
     args:

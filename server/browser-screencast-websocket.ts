@@ -226,6 +226,11 @@ const defaultFeedHost: BrowserScreencastFeedHost = {
 export interface BrowserScreencastWebSocketDeps {
   /** Reject unknown ids before ownership, so arbitrary URLs never open feeds. */
   sessionExists: (sessionId: string) => boolean;
+  /**
+   * Extra per-session check after ownership, e.g. desktop-run sessions accept
+   * only their owner (not the global key or other org members).
+   */
+  mayAttach?: (sessionId: string, caller: { userId: string | null; viaApiKey: boolean }) => boolean;
   /** Per-session gate: is the generic browser tool enabled for this session's agent? */
   browserToolsEnabled?: (sessionId: string) => boolean;
   feedHost?: BrowserScreencastFeedHost;
@@ -305,6 +310,16 @@ export function attachBrowserScreencastWebSocket(
     }
     // Mask missing and foreign sessions alike as 404.
     if (!deps.sessionExists(sessionId) || !ownsSession(authOwnerRequest(auth), sessionId)) {
+      denyUpgrade(socket, 'HTTP/1.1 404 Not Found');
+      return;
+    }
+    if (
+      deps.mayAttach &&
+      !deps.mayAttach(sessionId, {
+        userId: auth.userId ?? null,
+        viaApiKey: Boolean(auth.viaApiKey),
+      })
+    ) {
       denyUpgrade(socket, 'HTTP/1.1 404 Not Found');
       return;
     }

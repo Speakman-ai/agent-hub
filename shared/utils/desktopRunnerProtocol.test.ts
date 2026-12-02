@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DESKTOP_RUNNER_CAPABILITIES,
   DESKTOP_RUNNER_PROTOCOL_VERSION,
+  SCREENCAST_FRAME_MAX_BASE64,
+  VERIFY_SCREENSHOT_MAX_BASE64,
   DESKTOP_RUNNER_SUBPROTOCOL,
   encodeFrame,
   keyFromRunnerProtocols,
@@ -223,5 +226,153 @@ describe('desktop runner preview frames', () => {
   it('canonicalizes local preview origins (port 80 has no port)', () => {
     expect(localPreviewOriginForPort(80)).toBe('http://localhost');
     expect(localPreviewOriginForPort(5173)).toBe('http://localhost:5173');
+  });
+});
+
+describe('screencast and verify frames', () => {
+  it('parses screencast state, frames and input results from the runner', () => {
+    const state = parseRunnerToHubFrame({
+      type: 'screencast-state',
+      sessionId: 's1',
+      status: 'live',
+      url: 'http://localhost:5173/',
+      viewport: { width: 1280, height: 800 },
+      busy: true,
+    });
+    expect(state).toMatchObject({ ok: true, frame: { busy: true, status: 'live' } });
+    const frame = {
+      type: 'screencast-frame',
+      sessionId: 's1',
+      data: 'QUJD',
+      width: 640,
+      height: 400,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      url: null,
+    };
+    expect(parseRunnerToHubFrame(frame).ok).toBe(true);
+    const big = parseRunnerToHubFrame({
+      ...frame,
+      data: 'A'.repeat(SCREENCAST_FRAME_MAX_BASE64 + 4),
+    });
+    expect(big).toEqual({ ok: false, error: 'data is too long' });
+    expect(
+      parseRunnerToHubFrame({
+        type: 'screencast-state',
+        sessionId: 's1',
+        status: 'odd',
+        busy: false,
+      }).ok,
+    ).toBe(false);
+    expect(
+      parseRunnerToHubFrame({
+        type: 'screencast-input-result',
+        sessionId: 's1',
+        inputId: 'i1',
+        ok: false,
+        code: 'agent_busy',
+        message: 'wait',
+      }),
+    ).toMatchObject({ ok: true, frame: { code: 'agent_busy', message: 'wait' } });
+  });
+
+  it('parses Hub screencast frames and refuses malformed input', () => {
+    expect(
+      parseHubToRunnerFrame({
+        type: 'screencast-input',
+        sessionId: 's1',
+        inputId: 'i1',
+        input: { kind: 'key', type: 'press', key: 'Enter', modifiers: { shift: true } },
+      }),
+    ).toMatchObject({ ok: true, frame: { input: { key: 'Enter', modifiers: { shift: true } } } });
+    for (const input of [
+      { kind: 'mouse', type: 'click', x: Infinity, y: 0 },
+      { kind: 'mouse', type: 'drag', x: 0, y: 0 },
+      { kind: 'text', text: '' },
+      { kind: 'script', code: 'x' },
+    ]) {
+      expect(
+        parseHubToRunnerFrame({ type: 'screencast-input', sessionId: 's1', inputId: 'i1', input })
+          .ok,
+      ).toBe(false);
+    }
+    expect(
+      parseHubToRunnerFrame({
+        type: 'screencast-start',
+        sessionId: 's1',
+        remoteProjectId: 'p',
+        maxWidth: 1280,
+        maxHeight: 800,
+        quality: 60,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it('round-trips verify frames with a size-capped screenshot', () => {
+    const record = {
+      type: 'verify-record',
+      requestId: 'r1',
+      sessionId: 's1',
+      featureId: 'kanban-board',
+      featureName: 'Kanban board',
+      proof: ['Cards render'],
+      result: 'pass',
+      headSha: 'abc',
+      fingerprint: 'f'.repeat(32),
+      note: null,
+      screenshot: { mime: 'image/jpeg', data: 'QUJD' },
+      features: [{ featureId: 'kanban-board', fingerprint: 'f'.repeat(32) }],
+    };
+    expect(parseRunnerToHubFrame(record)).toMatchObject({ ok: true, frame: { result: 'pass' } });
+    expect(
+      parseRunnerToHubFrame({
+        ...record,
+        screenshot: { mime: 'image/jpeg', data: 'A'.repeat(VERIFY_SCREENSHOT_MAX_BASE64 + 4) },
+      }).ok,
+    ).toBe(false);
+    expect(parseRunnerToHubFrame({ ...record, result: 'maybe' }).ok).toBe(false);
+    expect(parseRunnerToHubFrame({ ...record, features: undefined }).ok).toBe(false);
+    expect(
+      parseRunnerToHubFrame({
+        type: 'verify-evidence',
+        requestId: 'r2',
+        sessionId: 's1',
+        features: Array.from({ length: 201 }, () => ({ featureId: 'a', fingerprint: 'b' })),
+      }).ok,
+    ).toBe(false);
+    const reply = parseHubToRunnerFrame({
+      type: 'verify-reply',
+      requestId: 'r1',
+      sessionId: 's1',
+      ok: true,
+      recordedId: 'e1',
+      evidence: [
+        {
+          id: 'e1',
+          featureId: 'kanban-board',
+          featureName: 'Kanban board',
+          proof: [],
+          result: 'pass',
+          commitSha: null,
+          fingerprint: 'f',
+          note: null,
+          artifactId: 'a1',
+          createdBy: 'agent',
+          createdAt: '2026-12-02 10:00:00',
+        },
+      ],
+    });
+    expect(reply).toMatchObject({
+      ok: true,
+      frame: { recordedId: 'e1', evidence: [{ id: 'e1' }] },
+    });
+  });
+
+  it('lists the screencast and verify capabilities', () => {
+    expect(DESKTOP_RUNNER_CAPABILITIES).toEqual([
+      'preview',
+      'preview-screencast',
+      'preview-verify',
+    ]);
   });
 });
