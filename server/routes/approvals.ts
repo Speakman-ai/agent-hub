@@ -33,6 +33,7 @@ import {
 } from '../approval-requests.js';
 import { getBrowserProfileForUser } from '../browser-profiles-store.js';
 import { normalizeBrowserLoginDomain } from '../browser-login-handoff.js';
+import type { RouteDeps } from '../types.js';
 
 const STATUSES: readonly ApprovalStatus[] = ['pending', 'allowed', 'denied', 'cancelled'];
 
@@ -42,8 +43,19 @@ export function isAgentCaller(req: Request): boolean {
   return !!(r.authViaApiKey || r.authSpawnSessionId || req.get(AGENT_HUB_SESSION_ID_HEADER));
 }
 
-export default function createApprovalsRoutes(): Router {
+export default function createApprovalsRoutes(
+  deps: Partial<Pick<RouteDeps, 'findProject'>> = {},
+): Router {
   const router = Router();
+
+  /** Settings shows the project name; a project that no longer resolves keeps its id. */
+  function projectName(projectId: string): string {
+    try {
+      return deps.findProject?.(projectId)?.name || projectId;
+    } catch {
+      return projectId;
+    }
+  }
 
   /** The human caller's user id, or null after sending the error response. */
   function human(req: Request, res: Response): string | null {
@@ -126,7 +138,10 @@ export default function createApprovalsRoutes(): Router {
     if (!userId) return;
     res.json({
       rules: listApprovalRulesForUser(userId),
-      commandRules: listCommandApprovalRulesForUser(userId),
+      commandRules: listCommandApprovalRulesForUser(userId).map((r) => ({
+        ...r,
+        projectName: projectName(r.projectId),
+      })),
     });
   });
 

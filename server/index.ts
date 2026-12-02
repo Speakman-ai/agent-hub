@@ -2828,7 +2828,7 @@ app.use(createMeServerAgentOfferRoutes(routeDeps));
 app.use(createMeNotificationPreferencesRoutes(routeDeps));
 app.use(createSessionFolderRoutes(routeDeps));
 app.use(createMeBrowserProfilesRoutes(routeDeps));
-app.use(createApprovalsRoutes());
+app.use(createApprovalsRoutes(routeDeps));
 app.use(createLocalRemoteHubsRoutes({ broadcast }));
 app.use(createLocalProjectLinkRoutes(routeDeps));
 app.use(createLocalRemoteProxyRoutes(routeDeps));
