@@ -2029,6 +2029,7 @@ const orchestrateAutoStarter = new OrchestrateAutoStarter({
   stmts: stmts!,
   store: orchestrateLaunchStore,
   findProject: (projectId) => findProject(projectId) ?? undefined,
+  agentProjectId: (agentId) => findAgent(agentId)?.project?.id ?? null,
   canUseProject: (project, ownerUserId) =>
     !isInternalSystemProject(project) && canViewProject(project, serverAgentCaller(ownerUserId)),
   dispatch: (args) =>

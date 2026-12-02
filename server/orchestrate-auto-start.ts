@@ -15,6 +15,7 @@
 import type { BroadcastFn, MessageRow, Project, SessionRow, Stmts } from './types.js';
 import {
   extractForwardBlocks,
+  resolveForwardProjectId,
   parseSessionForwardMode,
   sessionForwardModesFor,
   type ExtractedForward,
@@ -134,6 +135,8 @@ export interface OrchestrateAutoStartDeps {
     Partial<Pick<Stmts, 'getEpicByManagerSession'>>;
   store: OrchestrateLaunchStore;
   findProject: (projectId: string) => Project | undefined;
+  /** The project an agent belongs to, for forward blocks that leave out projectId. */
+  agentProjectId?: (agentId: string) => string | null | undefined;
   /** Whether the session's owner may start a session in this project. */
   canUseProject: (project: Project, ownerUserId: string) => boolean;
   dispatch: (args: {
@@ -506,7 +509,10 @@ export class OrchestrateAutoStarter {
         return;
       }
       const ownerUserId = session.owner_user_id;
-      const project = this.deps.findProject(card.forward.projectId);
+      const projectId = resolveForwardProjectId(card.forward, (agentId) =>
+        this.deps.agentProjectId?.(agentId),
+      );
+      const project = projectId ? this.deps.findProject(projectId) : undefined;
       if (!project || !this.deps.canUseProject(project, ownerUserId)) {
         this.publishEnded(sessionId, ownerUserId, card.dispatchKey);
         return;

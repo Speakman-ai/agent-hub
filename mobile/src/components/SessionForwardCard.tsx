@@ -20,6 +20,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   SESSION_FORWARD_MODE_OPTIONS,
   parseSessionForwardMode,
+  resolveForwardProjectId,
   sessionForwardModeLabel,
   sessionForwardModesFor,
   sessionForwardStorageKey,
@@ -146,7 +147,11 @@ export default function SessionForwardCard({
   projects?: any[];
   onOpenSession?: (agentId: string, sessionId: string) => void;
 }) {
-  const targetProject = (projects || []).find((project: any) => project?.id === forward.projectId);
+  const projectId = resolveForwardProjectId(
+    forward,
+    (agentId) => (agents || []).find((agent: any) => agent?.id === agentId)?.projectId,
+  );
+  const targetProject = (projects || []).find((project: any) => project?.id === projectId);
   const allowedModes = sessionForwardModesFor(
     targetProject ? isWorkflowProject(targetProject) : null,
     forward.mode,
@@ -259,8 +264,8 @@ export default function SessionForwardCard({
         ...(idempotencyKey ? { idempotencyKey } : {}),
       };
       const started = sessionId
-        ? await api.dispatchSession(forward.projectId, request, { parentSessionId: sessionId })
-        : await api.dispatchSession(forward.projectId, request);
+        ? await api.dispatchSession(projectId, request, { parentSessionId: sessionId })
+        : await api.dispatchSession(projectId, request);
       const next: ForwardRecord = {
         sessionId: started.sessionId,
         agentId: started.agentId || forward.agentId,
