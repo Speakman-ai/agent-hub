@@ -8,8 +8,6 @@
  * dual-interceptor bug that folding everything onto one Fetch owner removes.
  */
 
-import type { V3 } from '@browserbasehq/stagehand';
-
 export interface BrowserSessionHardeningOptions {
   allowDownloads: boolean;
 }
@@ -48,11 +46,11 @@ export function resolveRoutableBrowserContext(source: unknown): RoutableBrowserC
 
 /**
  * Install the download listener on a Playwright BrowserContext. Safe to call
- * once per session. No-ops when `source` is a Stagehand v3 instance whose
+ * once per session. No-ops when `source` is an object whose
  * `context` is not Playwright-compatible (`ctx.on is not a function`).
  */
 export async function installBrowserSessionHardening(
-  source: V3 | RoutableBrowserContext | unknown,
+  source: unknown,
   opts: BrowserSessionHardeningOptions,
 ): Promise<void> {
   const ctx = resolveRoutableBrowserContext(source);
