@@ -1,0 +1,167 @@
+/**
+ * Desktop-run sessions over REST: creating one with `runner`, and the routes
+ * that must refuse automation on it (pollers, ship automation, modes).
+ */
+
+import './setup.js';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import supertest from 'supertest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createProject, createAgent, getRequest } from './helpers.js';
+import type { RouteDeps } from '../types.js';
+import type { RunnerRegistration } from '../desktop-runner/registry.js';
+
+let request: supertest.Agent;
+let agentId: string;
+let projectId: string;
+const broadcasts: Record<string, unknown>[] = [];
+let registration: RunnerRegistration;
+
+const as = (user: string) => ({ 'x-test-user': user });
+
+beforeAll(async () => {
+  await getRequest();
+  const createSessionRoutes = (await import('../routes/sessions.js')).default;
+  const createSessionPollerRoutes = (await import('../routes/session-pollers.js')).default;
+  const { getStmts } = await import('../db.js');
+  const { findAgent, findProject, getEnrichedAgent } = await import('../project-model.js');
+  const { desktopRunnerRegistry } = await import('../desktop-runner/registry.js');
+  const app = express();
+  app.use(express.json());
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    const user = req.header('x-test-user');
+    if (user) (req as unknown as { authUserId?: string }).authUserId = user;
+    next();
+  });
+  const deps = {
+    stmts: getStmts(),
+    findAgent,
+    findProject,
+    getEnrichedAgent,
+    broadcast: (e: Record<string, unknown>) => broadcasts.push(e),
+    activeProcesses: new Map(),
+    config: { engineValidModels: {}, engineDefaultModels: {} },
+  };
+  app.use(createSessionRoutes(deps as unknown as RouteDeps));
+  app.use(
+    createSessionPollerRoutes({
+      ...deps,
+      getSessionPollerStore: () => ({}),
+    } as unknown as Parameters<typeof createSessionPollerRoutes>[0]),
+  );
+  request = supertest.agent(app);
+  const project = await createProject({ id: 'desktop-run-proj', name: 'Desktop', cwd: '/tmp' });
+  projectId = project.id as string;
+  agentId = (await createAgent({ projectId, id: 'desktop-run-agent', name: 'Desktop Agent' }))
+    .id as string;
+  registration = desktopRunnerRegistry.register(
+    {
+      userId: 'alice',
+      machineId: 'mac-1',
+      machineName: 'Alice MacBook',
+      appVersion: '1.0.0',
+      folders: [{ remoteProjectId: projectId, folderName: 'desktop-run' }],
+    },
+    { send: () => true, close: () => {} },
+  );
+});
+
+afterAll(() => registration?.unregister());
+
+async function createDesktopSession(): Promise<Record<string, unknown>> {
+  const res = await request
+    .post(`/api/agents/${agentId}/sessions`)
+    .set(as('alice'))
+    .send({ name: 'On my Mac', runner: { kind: 'desktop', machineId: 'mac-1' } })
+    .expect(200);
+  return res.body as Record<string, unknown>;
+}
+
+describe('POST /api/agents/:agentId/sessions with runner', () => {
+  it('stores the runner target and reports the machine online', async () => {
+    const body = await createDesktopSession();
+    expect(body).toMatchObject({
+      runner_kind: 'desktop',
+      runner_machine_id: 'mac-1',
+      runner_machine_name: 'Alice MacBook',
+      runner_online: true,
+      use_worktree: 0,
+    });
+  });
+
+  it('leaves other sessions without a runner', async () => {
+    const res = await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .set(as('alice'))
+      .send({ name: 'Cloud' })
+      .expect(200);
+    expect(res.body.runner_kind ?? null).toBeNull();
+    expect(res.body.runner_online).toBeNull();
+  });
+
+  it('refuses a machine that is not connected', async () => {
+    const res = await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .set(as('alice'))
+      .send({ runner: { kind: 'desktop', machineId: 'mac-2' } })
+      .expect(409);
+    expect(res.body.error).toMatch(/not connected/);
+  });
+
+  it("refuses another user's machine", async () => {
+    await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .set(as('bob'))
+      .send({ runner: { kind: 'desktop', machineId: 'mac-1' } })
+      .expect(409);
+  });
+
+  it('refuses a caller with no user', async () => {
+    const res = await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .send({ runner: { kind: 'desktop', machineId: 'mac-1' } })
+      .expect(403);
+    expect(res.body.error).toMatch(/signed-in user/);
+  });
+
+  it('refuses a seed that would start a turn nobody sent', async () => {
+    await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .set(as('alice'))
+      .send({
+        runner: { kind: 'desktop', machineId: 'mac-1' },
+        seedMessage: 'go',
+        autoStart: true,
+      })
+      .expect(400);
+  });
+});
+
+describe('automation on a desktop-run session', () => {
+  it('refuses a poller', async () => {
+    const session = await createDesktopSession();
+    const res = await request
+      .post(`/api/sessions/${session.id}/pollers`)
+      .set(as('alice'))
+      .send({ pollerId: 'p', task: 'check', intervalMinutes: 5, durationMinutes: 60 })
+      .expect(409);
+    expect(res.body.error).toMatch(
+      /A session poller cannot use this session: it runs on Alice MacBook/,
+    );
+  });
+
+  it('refuses raising ship automation but allows manual', async () => {
+    const session = await createDesktopSession();
+    const res = await request
+      .patch(`/api/sessions/${session.id}`)
+      .set(as('alice'))
+      .send({ finalize_automation: 'merge' })
+      .expect(400);
+    expect(res.body.error).toBe('desktop_run_session');
+    await request
+      .patch(`/api/sessions/${session.id}`)
+      .set(as('alice'))
+      .send({ finalize_automation: 'manual' })
+      .expect(200);
+  });
+});

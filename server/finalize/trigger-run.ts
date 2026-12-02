@@ -1,6 +1,10 @@
 /**
  * Shared Finalize run kickoff for card and session routes.
  */
+import {
+  desktopRunAutomationRefusal,
+  desktopRunnerTarget,
+} from '../desktop-runner/session-runner.js';
 import { settleSessionRetarget } from '../session-retarget.js';
 import {
   isSpikeSession,
@@ -186,6 +190,15 @@ async function kickoffFinalizeRunBody(
   const { stmts } = deps;
   const mode: FinalizeRunMode = args.mode ?? 'full';
 
+  const desktopTarget = desktopRunnerTarget(session);
+  if (desktopTarget) {
+    // The code lives on the owner's machine; the desktop app finalizes it there.
+    return {
+      kind: 'error',
+      error: 'desktop_run_session',
+      message: desktopRunAutomationRefusal(desktopTarget, 'Finalize'),
+    };
+  }
   if (!session.worktree_path) {
     return { kind: 'error', error: 'no_worktree', message: 'Session has no worktree_path.' };
   }

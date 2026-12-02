@@ -105,6 +105,11 @@ export interface TerminalWebSocketDeps {
   sessionExists: (sessionId: string) => boolean;
   authenticate?: (request: IncomingMessage) => WsAuthResult;
   userOwnsSession?: (req: OwnerResolvable | undefined, sessionId: string) => boolean;
+  /**
+   * Extra per-session check after ownership. Desktop-run sessions use it to
+   * refuse every caller but the signed-in owner, the global key included.
+   */
+  mayAttach?: (sessionId: string, caller: { userId: string | null; viaApiKey: boolean }) => boolean;
   maxPayloadBytes?: number;
   maxBufferedBytes?: number;
   maxInputBytes?: number;
@@ -202,7 +207,15 @@ export function attachTerminalWebSocket(
     }
     // Mask both missing and foreign sessions as 404. Authentication is known
     // to be valid at this point, but the caller must not learn which id exists.
-    if (!deps.sessionExists(sessionId) || !ownsSession(authOwnerRequest(auth), sessionId)) {
+    if (
+      !deps.sessionExists(sessionId) ||
+      !ownsSession(authOwnerRequest(auth), sessionId) ||
+      (deps.mayAttach &&
+        !deps.mayAttach(sessionId, {
+          userId: auth.userId ?? null,
+          viaApiKey: Boolean(auth.viaApiKey),
+        }))
+    ) {
       denyUpgrade(socket, 'HTTP/1.1 404 Not Found');
       return;
     }

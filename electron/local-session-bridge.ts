@@ -1,10 +1,12 @@
 /**
- * Start a session on the bundled local server from a remote Hub page.
+ * Prepare this machine to run a cloud session for a remote Hub project.
  *
- * The remote Hub UI, loaded in Electron, asks main to open a local session
- * for one of its projects. Main finds the local folder linked to that remote
- * project (linking one on the spot when there is none), starts a session on
- * the local server and shows it in a window of its own, one per folder.
+ * The remote Hub UI, loaded in Electron, asks main for a local session of
+ * one of its projects. Main finds the local folder linked to that remote
+ * project (linking one on the spot when there is none) and answers with this
+ * machine's runner id. The page then creates the session on the Hub with that
+ * runner as its target and opens it in the same window; the desktop runner
+ * runs its turns in the linked folder.
  *
  * Trust stays one way: the remote page can only ask for this, and only from
  * a Hub the user configured. Nothing here runs code the Hub sends.
@@ -13,7 +15,7 @@ import { normalizeRemoteBase } from './remote-connection-probe.js';
 import { urlOrigin } from './remote-auth-scope.js';
 import { noRepoMessage, type RepoSource } from './hub-repo-clone.js';
 
-export const START_LOCAL_SESSION_CHANNEL = 'local-session:start';
+export const PREPARE_LOCAL_SESSION_CHANNEL = 'local-session:prepare';
 /** Sync query the preload makes to decide whether to expose the bridge. */
 export const LOCAL_SESSION_ALLOWED_CHANNEL = 'local-session:allowed';
 /** Whether a remote project already has a linked folder on this machine. */
@@ -30,7 +32,7 @@ export interface StartLocalSessionRequest {
 }
 
 export type StartLocalSessionResult =
-  | { ok: true; sessionId: string; windowReused: boolean }
+  | { ok: true; machineId: string; machineName: string; folderName: string }
   | { ok: false; error: string; cancelled?: boolean };
 
 // ── input and origin checks ────────────────────────────────────────────────
@@ -74,23 +76,6 @@ export function isAllowedBridgeOrigin(
     const base = normalizeRemoteBase(b);
     return !!base && urlOrigin(base) === origin;
   });
-}
-
-/**
- * Whether a session window may navigate to `url`: its exact origin must be
- * one of the local UI origins. A prefix test would let
- * `http://localhost:3051@evil.example/` or `http://localhost:30510/` through.
- */
-export function isLocalUiUrl(url: string, localOrigins: string[]): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  if (parsed.username || parsed.password) return false;
-  const origin = urlOrigin(parsed.href);
-  return !!origin && localOrigins.some((o) => urlOrigin(o) === origin);
 }
 
 /**
@@ -178,13 +163,6 @@ export interface LocalServerApi {
       gitRemote?: { action: 'add'; name: string };
     },
   ): Promise<void>;
-  createSession(agentId: string): Promise<{ id: string }>;
-  /**
-   * Finish the local server's first run so its setup screen never opens in
-   * a session window: create the local Owner when there is none, else mark
-   * onboarding complete.
-   */
-  ensureSetup(username: string): Promise<void>;
 }
 
 export interface HubRecordLike {
@@ -232,13 +210,15 @@ export interface BridgeDeps {
   }): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   /** Progress for the page that asked, e.g. clone output. */
   progress?(message: string): void;
-  /** Name for the local Owner when the local server has none yet. */
-  localUsername: string;
-  openWindow(args: {
-    folder: string;
-    sessionId: string;
-    agentId: string;
-  }): Promise<{ reused: boolean }>;
+  /** This machine's desktop runner. */
+  runner: {
+    machineId(): string;
+    machineName(): string;
+    /** Whether "Allow local sessions" is on for `hubUrl`. */
+    isAllowed(hubUrl: string): boolean;
+    /** Tell connected Hubs about a folder linked just now. */
+    refreshFolders(): Promise<void>;
+  };
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -252,26 +232,6 @@ function linkMatches(project: LocalProject, req: LocalSessionStatusRequest, hubI
   if (!link || link.projectId !== req.projectId) return false;
   if (link.hubId && hubIds.has(link.hubId)) return true;
   return normalizeRemoteBase(link.hubUrl) === req.hubUrl;
-}
-
-/** A username the local server accepts for its Owner, from the OS account name. */
-export function localOwnerName(raw: string | null | undefined): string {
-  const name = (raw ?? '').replace(/[^A-Za-z0-9._@-]+/g, '').slice(0, 64);
-  return name || 'owner';
-}
-
-/** The requested agent when the project has it (by id or role), else its dev agent. */
-export function chooseLocalAgent(project: LocalProject, requested: string | null): string | null {
-  const agents = Array.isArray(project.agents) ? project.agents : [];
-  if (requested) {
-    const hit = agents.find((a) => a.id === requested) ?? agents.find((a) => a.role === requested);
-    if (hit) return hit.id;
-  }
-  const dev =
-    agents.find((a) => a.id === `${project.id}-dev`) ??
-    agents.find((a) => a.role === 'dev') ??
-    agents[0];
-  return dev?.id ?? null;
 }
 
 /** The local project linked to `req.projectId` on `req.hubUrl`, if any. */
@@ -429,121 +389,30 @@ async function resolveLinkedProject(
   return project;
 }
 
-export async function startLocalSession(
+export async function prepareLocalSession(
   deps: BridgeDeps,
   req: StartLocalSessionRequest,
 ): Promise<StartLocalSessionResult> {
   try {
-    const resolved = await resolveLinkedProject(deps, req);
-    if ('ok' in resolved) return resolved;
-    const project = resolved;
-    const agentId = chooseLocalAgent(project, req.agentId);
-    if (!agentId)
-      return { ok: false, error: `${project.cwd} has no agent to start a session with.` };
-    // The window must never land on the local setup screen, so no setup, no window.
-    try {
-      await deps.api.ensureSetup(deps.localUsername);
-    } catch (err) {
+    if (!deps.runner.isAllowed(req.hubUrl)) {
       return {
         ok: false,
-        error: `Could not finish the local app's first-run setup: ${errorMessage(err, 'unknown error')}. Open the desktop app's own window to finish setup, then try again.`,
+        error:
+          'Local sessions are off for this Hub. Turn on "Allow local sessions" under Settings, Remote Hubs, then try again.',
       };
     }
-    const session = await deps.api.createSession(agentId);
-    const { reused } = await deps.openWindow({
-      folder: project.cwd,
-      sessionId: session.id,
-      agentId,
-    });
-    return { ok: true, sessionId: session.id, windowReused: reused };
+    const resolved = await resolveLinkedProject(deps, req);
+    if ('ok' in resolved) return resolved;
+    await deps.runner.refreshFolders();
+    return {
+      ok: true,
+      machineId: deps.runner.machineId(),
+      machineName: deps.runner.machineName(),
+      folderName: folderBasename(resolved.cwd),
+    };
   } catch (err) {
-    return { ok: false, error: errorMessage(err, 'Could not start the local session.') };
+    return { ok: false, error: errorMessage(err, 'Could not prepare the local session.') };
   }
-}
-
-// ── windows, one per folder ────────────────────────────────────────────────
-
-export interface WindowLike {
-  isDestroyed(): boolean;
-  loadURL(url: string): Promise<unknown>;
-  focus(): void;
-  show?(): void;
-  isMinimized?(): boolean;
-  restore?(): void;
-  once(event: 'closed', listener: () => void): unknown;
-  webContents: { id: number };
-}
-
-export interface LocalSessionWindowDeps<W extends WindowLike> {
-  /** Real path of a folder, so two spellings of one folder share a window. */
-  realpath(folder: string): string;
-  createWindow(title: string): W;
-  /** The local UI URL that opens straight on the session. */
-  sessionUrl(sessionId: string, agentId: string): string;
-  basename(folder: string): string;
-}
-
-/** The local UI hash that opens a session, read by the client's navigation. */
-export function sessionDeepLinkHash(sessionId: string, agentId: string): string {
-  const params = new URLSearchParams({ session: sessionId, agent: agentId });
-  return `#/chat?${params.toString()}`;
-}
-
-export function createLocalSessionWindows<W extends WindowLike>(deps: LocalSessionWindowDeps<W>) {
-  const byFolder = new Map<string, W>();
-
-  function keyFor(folder: string): string {
-    try {
-      return deps.realpath(folder);
-    } catch {
-      return folder;
-    }
-  }
-
-  // A failed load shows Chromium's error page in the window; the session
-  // exists either way, so it is not a reason to report failure.
-  async function load(win: W, url: string): Promise<void> {
-    try {
-      await win.loadURL(url);
-    } catch (err) {
-      console.warn('[local-session] window load failed:', (err as Error)?.message || err);
-    }
-  }
-
-  async function open(args: {
-    folder: string;
-    sessionId: string;
-    agentId: string;
-  }): Promise<{ reused: boolean; window: W }> {
-    const key = keyFor(args.folder);
-    const url = deps.sessionUrl(args.sessionId, args.agentId);
-    const existing = byFolder.get(key);
-    if (existing && !existing.isDestroyed()) {
-      if (existing.isMinimized?.()) existing.restore?.();
-      existing.focus();
-      await load(existing, url);
-      return { reused: true, window: existing };
-    }
-    if (existing) byFolder.delete(key);
-
-    const win = deps.createWindow(deps.basename(key) || key);
-    byFolder.set(key, win);
-    win.once('closed', () => {
-      if (byFolder.get(key) === win) byFolder.delete(key);
-    });
-    await load(win, url);
-    return { reused: false, window: win };
-  }
-
-  /** True for the web contents of a local session window. */
-  function ownsWebContents(id: number): boolean {
-    for (const win of byFolder.values()) {
-      if (!win.isDestroyed() && win.webContents.id === id) return true;
-    }
-    return false;
-  }
-
-  return { open, ownsWebContents, size: () => byFolder.size };
 }
 
 // ── local server REST client ───────────────────────────────────────────────
@@ -616,25 +485,5 @@ export function createLocalServerApi(
         `/local/remote-hubs/${enc(hubId)}/projects/${enc(remoteProjectId)}/repo-source`,
       ),
     link: (id, body) => call<void>('PUT', `/local/projects/${enc(id)}/remote-link`, body),
-    createSession: (agentId) =>
-      call<{ id: string }>('POST', `/agents/${enc(agentId)}/sessions`, {}),
-    ensureSetup: async (username) => {
-      const status = await call<{
-        authConfigured?: boolean;
-        onboardingComplete?: boolean;
-      } | null>('GET', '/setup/status');
-      if (status?.authConfigured === false) {
-        try {
-          await call<unknown>('POST', '/auth/local-setup', { username });
-          return;
-        } catch (err) {
-          // Another window created the Owner first; finish onboarding below.
-          if (!/already configured/i.test(errorMessage(err, ''))) throw err;
-        }
-      } else if (status?.onboardingComplete !== false) {
-        return;
-      }
-      await call<unknown>('POST', '/setup/complete', {});
-    },
   };
 }

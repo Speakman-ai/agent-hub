@@ -1,5 +1,8 @@
 import { logToolError } from './tool-errors.js';
 import { desktopRunnerSystemPromptFor } from './desktop-runner/turn-context.js';
+import { desktopRunnerRegistry } from './desktop-runner/registry.js';
+import { runDesktopRunnerTurn } from './desktop-runner/cloud-turn.js';
+import { desktopRunnerTarget, desktopTurnRefusal } from './desktop-runner/session-runner.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
 import { organizationSessionCwd } from './organization-sessions.js';
@@ -3039,6 +3042,38 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         persistLegacyWikiHybridGateIfNeeded(session, sessionId);
       }
 
+      // A desktop-run session's turns run on its owner's machine, so only the
+      // owner's own messages may reach it. Checked before anything is queued.
+      const desktopTarget = desktopRunnerTarget(session);
+      if (desktopTarget) {
+        const refusal = desktopTurnRefusal(desktopTarget, getSessionOwner(sessionId), {
+          senderUserId: ownerUserIdForChatSpawn(ws),
+          fromServer: ws === null,
+          fromQueue: msg._fromQueue === true,
+          autoContinuation: isAutoContinuation,
+          autoResume: msg._autoResume === true,
+          sessionPollerRun: msg._sessionPollerRun === true,
+          epicManagerWake: msg._epicManagerWake === true,
+          epicManagerRuling: msg._epicManagerRuling === true,
+          backgroundShellWake: msg._backgroundShellWake === true,
+          finalizeInternal: msg._finalizeInternal === true,
+          fromAutonomousDispatch: msg._fromAutonomousDispatch === true,
+          skipUserMessagePersist: msg._skipUserMessagePersist === true,
+        });
+        if (refusal) {
+          console.info(`[desktop-runner] refused turn for ${sessionId}: ${refusal}`);
+          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: refusal }));
+          reportUserMessagePersisted(false);
+          return;
+        }
+        if (sessionHasAdvisors(stmts!, sessionId)) {
+          const error = 'Advisors are not available in a session that runs on a desktop machine.';
+          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));
+          reportUserMessagePersisted(false);
+          return;
+        }
+      }
+
       // A local session handed to the cloud must not edit the branch it pushed,
       // and no in-place session may edit a folder another session is finalizing.
       // An admitted turn reserves its folder until it is in activeProcesses.
@@ -3430,9 +3465,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           .filter((m) => m.role === 'user')
           .map((m) => m.content);
         const titleOwner = getSessionOwner(sessionId);
-        const titleCompleter = shouldRunCliTitleOnTurn(priorUserMessages.length)
-          ? createCliTitleCompleter(config, titleOwner)
-          : null;
+        // A desktop-run session's CLI login lives on the owner's machine.
+        const titleCompleter =
+          !desktopTarget && shouldRunCliTitleOnTurn(priorUserMessages.length)
+            ? createCliTitleCompleter(config, titleOwner)
+            : null;
         const plan = planTurnSessionTitle({
           currentTitle: session.name,
           currentTitleSource: session.title_source ?? null,
@@ -4074,6 +4111,41 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           }
         }
       }
+      // Desktop-run session: the owner's machine runs the turn with this prompt.
+      if (desktopTarget) {
+        const desktopOwner = getSessionOwner(sessionId);
+        if (!desktopOwner) return;
+        await runDesktopRunnerTurn(
+          {
+            registry: desktopRunnerRegistry,
+            stmts,
+            broadcast,
+            activeProcesses,
+            recomputeState: (id) => recomputeSessionState(stmts, id, { agentId, broadcast }),
+            drainQueue,
+          },
+          {
+            sessionId,
+            ownerUserId: desktopOwner,
+            target: desktopTarget,
+            remoteProjectId: (project as Project).id,
+            agent: {
+              id: agent.id,
+              name: agent.name,
+              color: agent.color ?? null,
+              role: (agent as Agent).role ?? null,
+            },
+            engine,
+            model: model || null,
+            message: cliContent,
+            content,
+            systemPrompt: enrichedPrompt,
+            cliSessionId: session!.engine_session_id || null,
+          },
+        );
+        return;
+      }
+
       const assistantMsgId = uuidv4();
       // Seq is shared by host-emitted progress and later CLI stream events.
       let seq = 0;

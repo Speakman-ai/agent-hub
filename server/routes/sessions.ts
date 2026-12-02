@@ -134,6 +134,11 @@ import {
 } from '../session-changes.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from '../session-env/worktree-io.js';
 import { closeBrowserSession } from '../browser.js';
+import { checkDesktopRunnerCreate } from '../desktop-runner/session-create.js';
+import {
+  desktopRunAutomationRefusal,
+  desktopRunnerTarget,
+} from '../desktop-runner/session-runner.js';
 import {
   normalizeOrchestrationMetaInput,
   parseOrchestrationMetaJson,
@@ -750,6 +755,24 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     }
     const ownerUid = resolveOwnerUserId(req as AuthenticatedRequest);
     const agentIdParam = String(req.params.agentId);
+    let desktopRunner: { machineId: string; machineName: string } | null = null;
+    if (parsed.runner) {
+      const runnerCheck = checkDesktopRunnerCreate({
+        callerUserId: (req as AuthenticatedRequest).authUserId ?? null,
+        machineId: parsed.runner.machineId,
+        projectId: found?.project?.id ?? null,
+        agentRole: found?.agent?.role ?? null,
+        seedMessage: parsed.seedMessage,
+        autoStart: parsed.autoStart,
+        sessionMode: parsed.session_mode,
+        askMode: parsed.ask_mode,
+        workflowProject: isWorkflowProject(found?.project),
+      });
+      if ('error' in runnerCheck) {
+        return res.status(runnerCheck.status).json({ error: runnerCheck.error });
+      }
+      desktopRunner = runnerCheck;
+    }
     const { engine, model } = resolveEffectiveEngineAndModel(config, {
       agentId: agentIdParam,
       agentEngine: found?.agent?.engine || 'claude-code',
@@ -791,7 +814,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     }
 
     // QA sessions are read-only on code: no worktree means no commit path.
-    const useWorktree = qaAgent ? 0 : defaultSessionUseWorktreeFlag(found?.project);
+    // A desktop-run session works in the machine's linked folder, never a Hub worktree.
+    const useWorktree =
+      qaAgent || desktopRunner ? 0 : defaultSessionUseWorktreeFlag(found?.project);
     // Optional opening user message (e.g. an email/todo context block, or chat
     // messages sent to an agent). With `autoStart` it runs as the first turn
     // right away (handleChat stores the message itself, below). Otherwise it is
@@ -809,6 +834,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       stmts.createSession.run(id, req.params.agentId, name, engine, model, useWorktree, 0, 1);
       setSessionOwner(id, ownerUid);
       if (idem.key) recordIdempotent(idemScope, CREATE_SESSION_ROUTE, idem.key, idemHash, id);
+      if (desktopRunner) {
+        stmts.setSessionDesktopRunner.run(desktopRunner.machineId, desktopRunner.machineName, id);
+      }
       if (autoTitle) stmts.updateSessionNameWithTitleSource.run(name, 'auto', id);
       if (parsed.simpleChat === true) stmts.markSessionSimpleChat.run(id);
       if (queueSeed && seed) {
@@ -832,6 +860,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         stmts.updateSessionMode.run(requestedMode, id);
       }
       if (
+        !desktopRunner &&
         !isWorkflowProject(found?.project) &&
         found?.project?.id &&
         (requestedMode === undefined || isShippingCompatibleSessionMode(requestedMode))
@@ -1925,6 +1954,19 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
       const modeGuard = validateSessionModeForProject(sessionProject, nextMode);
       if (modeGuard) return res.status(400).json(modeGuard);
+    }
+
+    const desktopTarget = desktopRunnerTarget(existing);
+    if (
+      desktopTarget &&
+      ((parsed.finalize_automation !== undefined && parsed.finalize_automation !== 'manual') ||
+        (nextMode !== undefined && nextMode !== 'chat') ||
+        parsed.ask_mode === true)
+    ) {
+      return res.status(400).json({
+        error: 'desktop_run_session',
+        message: desktopRunAutomationRefusal(desktopTarget, 'Review and ship automation'),
+      });
     }
 
     if (parsed.finalize_automation !== undefined) {

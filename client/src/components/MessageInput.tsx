@@ -31,7 +31,8 @@ function MessageInput(
   {
     onSend,
     onCancel,
-    disabled,
+    disabled: disabledProp,
+    disabledReason = null,
     isProcessing,
     queueLength = 0,
     agentColor,
@@ -56,6 +57,10 @@ function MessageInput(
   // When `draftKey` changes, we stash the current draft under the previous key
   // and load the new key's draft (empty if none). This uses React's
   // "set state during render" pattern to keep the swap in sync with the prop.
+  // A reason (e.g. the session's machine is offline) disables the composer and is shown above it.
+  const disabled = disabledProp || !!disabledReason;
+  // Typing to queue mid-turn is allowed, except when the reason says nothing can be sent.
+  const processingAllowsInput = isProcessing && !disabledReason;
   const draftsRef = useRef<Map<any, any>>(new Map());
   const [activeKey, setActiveKey] = useState(draftKey);
   // Fresh Map on mount means no stored draft is reachable here — start empty.
@@ -305,7 +310,7 @@ function MessageInput(
   // The mic button is disabled when the composer is disabled (and not mid-stream)
   // or while a transcription upload is in flight. Mirror that exact condition so
   // the keyboard shortcut is a true no-op whenever the button itself isn't.
-  const micDisabled = (disabled && !isProcessing) || isTranscribing;
+  const micDisabled = (disabled && !processingAllowsInput) || isTranscribing;
 
   // Human-readable chord for the mic button tooltip (e.g. "⌘⌥M" / "Ctrl+Alt+M").
   const micShortcutLabel = formatShortcut(MIC_TOGGLE_BINDING, getPlatform());
@@ -676,6 +681,15 @@ function MessageInput(
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {disabledReason && (
+        <div
+          role="status"
+          className="mb-2 px-3 py-2 bg-gray-800/60 border border-gray-700 rounded-lg text-xs text-gray-300"
+          data-testid="composer-disabled-reason"
+        >
+          {disabledReason}
+        </div>
+      )}
       {editingQueuedMessage && (
         <div
           className="flex items-center justify-between gap-2 mb-2 px-2 py-1.5 bg-amber-900/20 border border-amber-800/40 rounded-lg text-xs text-amber-200/90"
@@ -851,7 +865,7 @@ function MessageInput(
         {/* Image attach button */}
         <button
           onClick={() => fileInputRef.current?.click()}
-          disabled={(disabled && !isProcessing) || editingQueuedMessage}
+          disabled={(disabled && !processingAllowsInput) || editingQueuedMessage}
           className="px-2 py-3 text-gray-400 hover:text-gray-200 transition-colors disabled:opacity-30"
           title={
             editingQueuedMessage
@@ -968,19 +982,21 @@ function MessageInput(
             refPicker.close();
           }}
           placeholder={
-            disabled
-              ? 'Waiting...'
-              : composerPlaceholder
-                ? composerPlaceholder
-                : consultMode
-                  ? window.innerWidth < 640
-                    ? 'Ask a question...'
-                    : 'Consult on Agent Hub — board, wiki, workflows…'
-                  : window.innerWidth < 640
-                    ? 'Message...'
-                    : 'Type a message... (# to tag a card or PR, paste or drop files)'
+            disabledReason
+              ? disabledReason
+              : disabled
+                ? 'Waiting...'
+                : composerPlaceholder
+                  ? composerPlaceholder
+                  : consultMode
+                    ? window.innerWidth < 640
+                      ? 'Ask a question...'
+                      : 'Consult on Agent Hub: board, wiki, workflows…'
+                    : window.innerWidth < 640
+                      ? 'Message...'
+                      : 'Type a message... (# to tag a card or PR, paste or drop files)'
           }
-          disabled={disabled && !isProcessing}
+          disabled={disabled && !processingAllowsInput}
           rows={1}
           className="min-w-0 flex-1 bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-gray-100 placeholder-gray-500 resize-none focus:outline-none focus:border-gray-600 disabled:opacity-50 transition-colors"
         />

@@ -2949,7 +2949,10 @@ export const api = {
       autoStart,
       autoTitle,
       simpleChat,
+      runner,
     }: {
+      /** Run on one of the caller's connected desktop machines instead of the Hub. */
+      runner?: { kind: 'desktop'; machineId: string };
       consultMode?: boolean;
       /** Opened by the Simple view; kept out of the full Hub sidebar. */
       simpleChat?: boolean;
@@ -2968,6 +2971,7 @@ export const api = {
         ...(seedMessage && autoStart ? { autoStart: true } : {}),
         ...(autoTitle ? { autoTitle: true } : {}),
         ...(simpleChat ? { simpleChat: true } : {}),
+        ...(runner ? { runner } : {}),
       }),
     }),
   /**

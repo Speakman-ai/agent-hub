@@ -27,7 +27,13 @@ export function currentHubUrl(): string {
 export function localSessionBridge(): Bridge | null {
   if (typeof window === 'undefined') return null;
   const bridge = window.electronAPI;
-  if (!bridge || typeof bridge.startLocalSession !== 'function') return null;
+  if (
+    !bridge ||
+    (typeof bridge.prepareLocalSession !== 'function' &&
+      typeof bridge.startLocalSession !== 'function')
+  ) {
+    return null;
+  }
   if (isLocalBundledDeployment()) return null;
   return bridge;
 }
@@ -66,11 +72,47 @@ function LocalSessionButton({
   );
 }
 
+/** Tries and spacing while the Hub learns about a folder linked just now. */
+export const RUNNER_CREATE_ATTEMPTS = 5;
+export const RUNNER_CREATE_RETRY_MS = 1_000;
+
+/**
+ * Create the cloud session on this machine's runner. A folder linked a moment
+ * ago, or a runner that is still connecting, answers 409 until the Hub hears
+ * from it, so a 409 is retried a few times.
+ */
+export async function openRunnerSessionWithRetry(
+  open: (agentId: string, machineId: string) => Promise<unknown>,
+  agentId: string,
+  machineId: string,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await open(agentId, machineId);
+      return;
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status !== 409 || attempt >= RUNNER_CREATE_ATTEMPTS) throw err;
+      await wait(RUNNER_CREATE_RETRY_MS);
+    }
+  }
+}
+
 /**
  * Sidebar wiring for the desktop "New local session" action. Returns null
  * when the bridge is missing so the sidebar renders nothing extra.
+ *
+ * With a current desktop app the bridge only makes sure a folder is linked
+ * and names this machine; `openRunnerSession` then creates the session on
+ * the Hub with this machine as its runner and opens it in this window.
+ * Older desktop apps only offer `startLocalSession`, which opens a window of
+ * their own.
  */
-export function useLocalSessionLauncher(bridge: Bridge | null): {
+export function useLocalSessionLauncher(
+  bridge: Bridge | null,
+  opts: { openRunnerSession?: (agentId: string, machineId: string) => Promise<unknown> } = {},
+): {
   renderAction: (agentId: string, project: SidebarProject) => ReactNode;
   renderFeedback: (agentId: string) => ReactNode;
 } | null {
@@ -121,7 +163,9 @@ export function useLocalSessionLauncher(bridge: Bridge | null): {
   };
 
   const start = async (agentId: string, project: SidebarProject) => {
-    if (!bridge?.startLocalSession || busyAgentId) return;
+    if (!bridge || busyAgentId) return;
+    const prepare = opts.openRunnerSession ? bridge.prepareLocalSession : undefined;
+    if (!prepare && !bridge.startLocalSession) return;
     setBusyAgentId(agentId);
     busyProjectId.current = project.id;
     setProgress(null);
@@ -131,14 +175,19 @@ export function useLocalSessionLauncher(bridge: Bridge | null): {
       delete next[agentId];
       return next;
     });
+    const request = {
+      hubUrl: currentHubUrl(),
+      projectId: project.id,
+      agentId,
+      ...(project.name ? { projectName: project.name } : {}),
+    };
     try {
-      const result = await bridge.startLocalSession({
-        hubUrl: currentHubUrl(),
-        projectId: project.id,
-        agentId,
-        ...(project.name ? { projectName: project.name } : {}),
-      });
-      if (result?.ok) {
+      const result = prepare ? await prepare(request) : await bridge.startLocalSession!(request);
+      if (result?.ok && prepare && 'machineId' in result) {
+        setProgress(`Starting the session on ${result.machineName}...`);
+        await openRunnerSessionWithRetry(opts.openRunnerSession!, agentId, result.machineId);
+        loadStatus(project.id, true);
+      } else if (result?.ok) {
         loadStatus(project.id, true);
       } else if (result && !result.cancelled) {
         setErrors((prev) => ({

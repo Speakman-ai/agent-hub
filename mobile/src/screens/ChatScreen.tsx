@@ -1,4 +1,5 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
+import { desktopRunComposerBlock, runsOnLabel } from '@shared/utils/desktopRunSession';
 import { View, Text, FlatList, StyleSheet, TouchableOpacity, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -816,11 +817,17 @@ export default function ChatScreen({
                 <Text style={styles.sessionsBarText}>Sessions</Text>
               </TouchableOpacity>
             ) : null}
+            {runsOnLabel(activeSession) && !desktopRunComposerBlock(activeSession) ? (
+              <Text style={styles.runsOnLabel} testID="chat-runs-on">
+                {runsOnLabel(activeSession)}
+              </Text>
+            ) : null}
             {/* Input */}
             <MessageInput
               onSend={sendChat}
               onCancel={handleCancel}
               disabled={!activeAgentId || !connected || isProcessing || hubComposerLocked}
+              disabledReason={desktopRunComposerBlock(activeSession)}
               isProcessing={isProcessing}
               agentColor={activeAgent?.color}
               skills={skills}
@@ -918,6 +925,12 @@ export default function ChatScreen({
   );
 }
 const styles = StyleSheet.create({
+  runsOnLabel: {
+    fontSize: 11,
+    color: colors.gray400,
+    paddingHorizontal: 16,
+    paddingTop: 4,
+  },
   container: {
     flex: 1,
     backgroundColor: colors.gray950,

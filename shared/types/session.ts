@@ -62,5 +62,11 @@ export interface SessionWire {
   use_worktree?: number;
   /** Set while the session is pinned to the top of the sidebar. */
   pinned_at?: string | null;
+  /** 'desktop' when the owner's desktop app runs this session's turns. */
+  runner_kind?: 'desktop' | null;
+  runner_machine_id?: string | null;
+  runner_machine_name?: string | null;
+  /** Desktop-run sessions: whether the machine is connected. Null otherwise. */
+  runner_online?: boolean | null;
   [key: string]: unknown;
 }

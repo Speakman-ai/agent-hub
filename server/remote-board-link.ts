@@ -7,14 +7,16 @@
  * allowlisted request to the linked remote project with the key from the
  * desktop app, holding it only for that request.
  *
- * A local session id means nothing on the remote Hub, so it is never
+ * A local session id means nothing on the remote Hub, so it is not
  * forwarded. Cards the session creates or links are recorded locally instead,
  * and `relinkRemoteCardsToSession` points them at the cloud session once the
- * local session is handed off.
+ * local session is handed off. Sessions the cloud Hub runs on this machine
+ * are the exception: their id is the cloud id, so it is forwarded as is.
  */
 import os from 'node:os';
 import type Database from 'better-sqlite3';
 import { isLocalBundledServer } from './local-mode.js';
+import { isCloudRunLocalSession } from './desktop-runner/turn-context.js';
 import { projectWorksInPlace } from './project-mode.js';
 import { RemoteHubBridgeError, remoteHubFetch, remoteKeyRejected } from './remote-hubs.js';
 import { formatEpicSpecDecisionsForContext } from './epic-spec.js';
@@ -545,6 +547,25 @@ export async function proxyRemoteBoardRequest(
   const method = req.method.toUpperCase();
   const hasBody = method !== 'GET' && method !== 'HEAD' && req.body !== undefined;
   const body = hasBody && isPlainObject(req.body) ? { ...req.body } : req.body;
+
+  // A session the cloud Hub runs on this machine already has the cloud id,
+  // so cards link to it directly and there is nothing to relink later.
+  if (req.localSessionId && isCloudRunLocalSession(req.localSessionId)) {
+    if (
+      isPlainObject(body) &&
+      method === 'POST' &&
+      CARD_CREATE_RE.test(req.rest) &&
+      !('sessionId' in body) &&
+      !('session_id' in body)
+    ) {
+      body.session_id = req.localSessionId;
+    }
+    const scope = method !== 'GET' && method !== 'HEAD' ? CARD_SCOPE_RE.exec(req.rest) : null;
+    const scopedCardId = scope ? decodeURIComponent(scope[1]) : null;
+    const forwardDirect = () =>
+      forwardAndRecord(req, link, method, hasBody, body, null, scopedCardId);
+    return scopedCardId ? withCardLock(link.hubUrl, scopedCardId, forwardDirect) : forwardDirect();
+  }
 
   // Session ids are local; strip them and remember what the agent meant.
   let linkIntent: LinkIntent = null;

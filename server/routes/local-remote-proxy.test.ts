@@ -18,6 +18,10 @@ import {
   setRemoteCardLinkDb,
 } from '../remote-board-link.js';
 import type { Project } from '../types.js';
+import {
+  clearDesktopRunnerSystemPrompt,
+  setDesktopRunnerSystemPrompt,
+} from '../desktop-runner/turn-context.js';
 
 const SECRET = 'ahub_personalkey000000';
 const HUB = 'https://hub.example.com';
@@ -269,6 +273,26 @@ describe('cards created from a local session', () => {
         relinkedSessionId: null,
       },
     ]);
+  });
+
+  it('forwards the cloud id of a session the cloud Hub runs on this machine', async () => {
+    setDesktopRunnerSystemPrompt('cloud-s9', 'prompt');
+    clearDesktopRunnerSystemPrompt('cloud-s9');
+    fetchMock.mockResolvedValue(json({ id: 'card-9', session_id: 'cloud-s9' }, 201));
+    await request(makeApp())
+      .post(`${BASE}/board/cards`)
+      .set('X-Agent-Hub-Session-Id', 'cloud-s9')
+      .send({ title: 'Direct', columnId: 'col' });
+    await request(makeApp())
+      .put(`${BASE}/board/cards/card-9`)
+      .set('X-Agent-Hub-Session-Id', 'cloud-s9')
+      .send({ sessionId: 'cloud-s9' });
+    const [create, update] = calls();
+    expect(create.body).toEqual({ title: 'Direct', columnId: 'col', session_id: 'cloud-s9' });
+    expect(update.body).toEqual({ sessionId: 'cloud-s9' });
+    // Linked on the remote already: no comment, nothing for a handoff to relink.
+    expect(calls()).toHaveLength(2);
+    expect(await listRemoteCardsForSession('cloud-s9')).toEqual([]);
   });
 
   it('records a card created with only the session header', async () => {

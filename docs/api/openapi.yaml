@@ -2885,6 +2885,25 @@ components:
           type: string
           nullable: true
           description: When the owner pinned the session to the top of the sidebar; null when unpinned. Session lists put pinned sessions first. Set via `PATCH /api/sessions/{sessionId}` with `pinned`.
+        runner_kind:
+          type: string
+          nullable: true
+          enum:
+            - desktop
+            - null
+          description: "`desktop` when the owner's desktop app runs this session's turns; the Hub never spawns a CLI for it. Null for every other session."
+        runner_machine_id:
+          type: string
+          nullable: true
+          description: Machine id of the desktop runner. Set with `runner_kind`.
+        runner_machine_name:
+          type: string
+          nullable: true
+          description: Machine name when the session was created, shown while it is offline.
+        runner_online:
+          type: boolean
+          nullable: true
+          description: "Desktop-run sessions: whether the machine is connected now. Null for other sessions. Live changes arrive as `desktop_runner_status` WebSocket events."
         worktree_path:
           type: string
           nullable: true
@@ -29859,6 +29878,21 @@ paths:
                 simpleChat:
                   type: boolean
                   description: When true, mark the session as a Simple view chat (`simple_chat = 1`). Clients keep these chats out of the full Hub sidebar and list them in the Simple view.
+                runner:
+                  type: object
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - desktop
+                    machineId:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                  required:
+                    - kind
+                    - machineId
+                  description: Run this session on one of the caller's connected desktop machines instead of the Hub. The machine must be connected (`GET /api/desktop-runners`) and have a folder linked to the agent's project. Only the caller can send the session messages; `seedMessage`, `autoStart` and non-chat modes are refused.
       responses:
         "200":
           description: "New session, or with a reused Idempotency-Key the session the first attempt created (`Idempotent-Replayed: true`)."

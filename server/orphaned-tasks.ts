@@ -1,4 +1,5 @@
 import { existsSync } from 'fs';
+import { desktopRunnerTarget, machineLabel } from './desktop-runner/session-runner.js';
 import { v4 as uuidv4 } from 'uuid';
 import { MAX_RESUME_ATTEMPTS, shouldGiveUpAutoResume } from './resume-attempts.js';
 import {
@@ -49,6 +50,20 @@ export function reconcileOrphanedTasks(deps: OrphanedTaskDeps): ResumeEntry[] {
     const session = stmts.getSession.get(t.session_id) as SessionRow | undefined;
     if (!session) {
       console.log(`[Resume] Session ${t.session_id} no longer exists, skipping`);
+      continue;
+    }
+
+    // A desktop-run turn ran on the owner's machine. Its relay ended with the
+    // restart, and only the owner may start a new turn there.
+    const desktopTarget = desktopRunnerTarget(session);
+    if (desktopTarget) {
+      saveErrorMessage(
+        t.session_id,
+        t.message_id,
+        t.engine,
+        t.model ?? '',
+        `The Hub restarted while ${machineLabel(desktopTarget)} was running this turn, so its output stopped here. Send a message to continue.`,
+      );
       continue;
     }
 

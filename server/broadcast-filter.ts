@@ -234,7 +234,9 @@ export function shouldDeliverBroadcast(
   //    unlike todos a missing owner denies: these are never meant to fan out.
   if (
     typeof data.type === 'string' &&
-    (GOOGLE_CHAT_USER_EVENT_TYPES.has(data.type) || INBOX_EVENT_TYPES.has(data.type))
+    (GOOGLE_CHAT_USER_EVENT_TYPES.has(data.type) ||
+      INBOX_EVENT_TYPES.has(data.type) ||
+      data.type === 'desktop_runner_status')
   ) {
     const owner =
       typeof data.ownerUserId === 'string' && data.ownerUserId ? data.ownerUserId : null;

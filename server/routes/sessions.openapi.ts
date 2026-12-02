@@ -79,6 +79,20 @@ export const SessionComponent = registerComponent(
         description:
           'When the owner pinned the session to the top of the sidebar; null when unpinned. Session lists put pinned sessions first. Set via `PATCH /api/sessions/{sessionId}` with `pinned`.',
       }),
+      runner_kind: z.enum(['desktop']).nullable().optional().openapi({
+        description:
+          "`desktop` when the owner's desktop app runs this session's turns; the Hub never spawns a CLI for it. Null for every other session.",
+      }),
+      runner_machine_id: z.string().nullable().optional().openapi({
+        description: 'Machine id of the desktop runner. Set with `runner_kind`.',
+      }),
+      runner_machine_name: z.string().nullable().optional().openapi({
+        description: 'Machine name when the session was created, shown while it is offline.',
+      }),
+      runner_online: z.boolean().nullable().optional().openapi({
+        description:
+          'Desktop-run sessions: whether the machine is connected now. Null for other sessions. Live changes arrive as `desktop_runner_status` WebSocket events.',
+      }),
       worktree_path: z.string().nullable().optional(),
       worktree_branch: z.string().nullable().optional(),
       worktree_checkout_branch: z.string().nullable().optional(),
@@ -320,6 +334,16 @@ export const CreateSessionRequestSchema = z.object({
     description:
       'When true, mark the session as a Simple view chat (`simple_chat = 1`). Clients keep these chats out of the full Hub sidebar and list them in the Simple view.',
   }),
+  runner: z
+    .object({
+      kind: z.literal('desktop'),
+      machineId: z.string().min(1).max(128),
+    })
+    .optional()
+    .openapi({
+      description:
+        "Run this session on one of the caller's connected desktop machines instead of the Hub. The machine must be connected (`GET /api/desktop-runners`) and have a folder linked to the agent's project. Only the caller can send the session messages; `seedMessage`, `autoStart` and non-chat modes are refused.",
+    }),
 });
 
 /** PATCH /api/sessions/:sessionId — `name`, `max_turns`, and/or `finalize_automation`. */

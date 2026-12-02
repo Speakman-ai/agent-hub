@@ -1,0 +1,254 @@
+/**
+ * Run one turn of a desktop-run session: hand it to the owner's desktop
+ * runner and treat the relayed events like a local CLI stream.
+ *
+ * The Hub never spawns a CLI here. `handleChat` builds the system prompt and
+ * stores the user's message as usual, then calls this instead of spawning.
+ * The runner runs the turn through its own chat path and relays every event
+ * the local server broadcast for the session. Chat events are rebroadcast to
+ * cloud clients and assistant messages are stored in the cloud transcript.
+ * Events that describe the local session row, queue or board are dropped:
+ * the cloud keeps its own.
+ *
+ * Stop maps to the turn's cancel through the `activeProcesses` handle, so the
+ * normal cancel path works unchanged. A runner that is offline when the turn
+ * is sent leaves an error message in the session; there is no spawn fallback.
+ */
+import { v4 as uuidv4 } from 'uuid';
+import { wrapGuestChatProcess, type ActiveChatProcess } from '../active-chat-process.js';
+import type { BroadcastFn } from '../types.js';
+import {
+  DesktopRunnerTurnError,
+  type DesktopRunnerRegistry,
+  type DesktopRunnerTurn,
+} from './registry.js';
+import {
+  desktopRunnerOfflineMessage,
+  machineLabel,
+  type DesktopRunnerTarget,
+} from './session-runner.js';
+
+interface RunStmt {
+  run(...args: unknown[]): unknown;
+}
+
+export interface DesktopTurnDeps {
+  registry: DesktopRunnerRegistry;
+  stmts: {
+    addMessage: RunStmt;
+    touchSession: RunStmt;
+    insertActiveTask: RunStmt;
+    deleteActiveTask: RunStmt;
+  };
+  broadcast: BroadcastFn;
+  activeProcesses: Map<string, ActiveChatProcess>;
+  /** Persist the session's state cache and push `session_state`. */
+  recomputeState(sessionId: string): void;
+  drainQueue(sessionId: string): void;
+  logger?: { warn: (m: string) => void };
+}
+
+export interface DesktopTurnArgs {
+  sessionId: string;
+  ownerUserId: string;
+  target: DesktopRunnerTarget;
+  remoteProjectId: string;
+  agent: { id: string; name?: string | null; color?: string | null; role?: string | null };
+  engine: string;
+  model: string | null;
+  /** What the CLI receives as the user turn (the stored message plus Hub context). */
+  message: string;
+  /** The stored user message, recorded on the active task. */
+  content: string;
+  systemPrompt: string;
+  cliSessionId: string | null;
+}
+
+/** Local events that describe local state the cloud keeps for itself. */
+const LOCAL_STATE_EVENTS = new Set([
+  'session-updated',
+  'session_created',
+  'session_state',
+  'session_needs_input',
+  'sessions-changed',
+  'session-worktree-detected',
+  'queue_updated',
+  'queue_item_processing',
+  'queue_item_edited',
+  'kanban_update',
+  'background_shell_update',
+  'agenthub_preview',
+]);
+
+/** Events whose `message` is a stored row the cloud transcript must also hold. */
+const MESSAGE_EVENTS = new Set(['message', 'message_added', 'done']);
+
+function str(v: unknown): string | null {
+  return typeof v === 'string' && v !== '' ? v : null;
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof DesktopRunnerTurnError) return err.message;
+  return err instanceof Error ? err.message : String(err);
+}
+
+export async function runDesktopRunnerTurn(
+  deps: DesktopTurnDeps,
+  args: DesktopTurnArgs,
+): Promise<void> {
+  const { sessionId, target } = args;
+  const logger = deps.logger ?? { warn: (m: string) => console.warn(m) };
+  const stored = new Set<string>();
+
+  const storeMessage = (row: Record<string, unknown>) => {
+    const id = str(row.id);
+    const role = str(row.role);
+    // The runner echoes the user turn it was given; the cloud already has it.
+    if (!id || !role || role === 'user' || stored.has(id)) return;
+    stored.add(id);
+    const metadata =
+      row.metadata == null
+        ? null
+        : typeof row.metadata === 'string'
+          ? row.metadata
+          : JSON.stringify(row.metadata);
+    try {
+      deps.stmts.addMessage.run(
+        id,
+        sessionId,
+        role,
+        typeof row.content === 'string' ? row.content : '',
+        str(row.engine) ?? args.engine,
+        str(row.model) ?? args.model,
+        typeof row.attachments === 'string' ? row.attachments : null,
+        metadata,
+        null,
+        null,
+        null,
+      );
+      deps.stmts.touchSession.run(sessionId);
+    } catch (err) {
+      // A duplicate id means the row is already stored.
+      logger.warn(`[desktop-runner] could not store message ${id}: ${errorText(err)}`);
+    }
+  };
+
+  const storeError = (messageId: string, text: string) => {
+    if (stored.has(messageId)) return;
+    storeMessage({ id: messageId, role: 'assistant', content: `⚠️ Error: ${text}` });
+  };
+
+  const fail = (text: string) => {
+    const messageId = uuidv4();
+    storeError(messageId, text);
+    deps.broadcast({ type: 'error', messageId, sessionId, error: text });
+  };
+
+  // Streamed text per assistant message, stored if the turn ends before the
+  // runner sends the finished message (disconnect, cancel, runner error).
+  const partials = new Map<string, string>();
+  const storePartials = () => {
+    for (const [id, content] of partials) {
+      if (!stored.has(id) && content) storeMessage({ id, role: 'assistant', content });
+    }
+    partials.clear();
+  };
+
+  const onEvent = (event: Record<string, unknown>) => {
+    const type = str(event.type);
+    if (!type || event.sessionId !== sessionId || LOCAL_STATE_EVENTS.has(type)) return;
+    if (type === 'stream') {
+      const messageId = str(event.messageId);
+      if (messageId) {
+        const so = partials.get(messageId) ?? '';
+        partials.set(
+          messageId,
+          typeof event.content === 'string'
+            ? event.content
+            : so + (typeof event.chunk === 'string' ? event.chunk : ''),
+        );
+      }
+    }
+    const message =
+      event.message && typeof event.message === 'object'
+        ? (event.message as Record<string, unknown>)
+        : null;
+    if (MESSAGE_EVENTS.has(type) && message) {
+      if (message.role === 'user') return;
+      storeMessage(message);
+    }
+    if (type === 'error') {
+      const messageId = str(event.messageId);
+      const text = str(event.error);
+      if (messageId && text) storeError(messageId, text);
+    }
+    deps.broadcast(
+      type === 'done'
+        ? { ...event, sessionId, ownerUserId: args.ownerUserId, message: message ?? undefined }
+        : { ...event, sessionId },
+    );
+  };
+
+  let turn: DesktopRunnerTurn;
+  try {
+    turn = deps.registry.sendTurn(args.ownerUserId, target.machineId, {
+      sessionId,
+      remoteProjectId: args.remoteProjectId,
+      agentId: args.agent.id,
+      agentRole: args.agent.role ?? null,
+      engine: args.engine,
+      model: args.model,
+      message: args.message,
+      systemPrompt: args.systemPrompt,
+      cliSessionId: args.cliSessionId,
+    });
+  } catch (err) {
+    const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';
+    fail(offline ? desktopRunnerOfflineMessage(target) : errorText(err));
+    deps.recomputeState(sessionId);
+    return;
+  }
+
+  const handle = wrapGuestChatProcess(() => turn.cancel());
+  deps.activeProcesses.set(sessionId, handle);
+  try {
+    deps.stmts.insertActiveTask.run(
+      sessionId,
+      turn.turnId,
+      args.agent.id,
+      null,
+      args.content,
+      args.engine,
+      args.model,
+    );
+  } catch (err) {
+    logger.warn(`[desktop-runner] active task for ${sessionId}: ${errorText(err)}`);
+  }
+  deps.recomputeState(sessionId);
+
+  try {
+    for await (const event of turn.events) onEvent(event);
+    const { cancelled } = await turn.done;
+    storePartials();
+    if (cancelled) deps.broadcast({ type: 'interrupted', sessionId });
+  } catch (err) {
+    storePartials();
+    const disconnected =
+      err instanceof DesktopRunnerTurnError &&
+      (err.code === 'disconnected' || err.code === 'offline');
+    fail(
+      disconnected
+        ? `${machineLabel(target)} disconnected before the turn finished. ${errorText(err)}`
+        : errorText(err),
+    );
+  } finally {
+    if (deps.activeProcesses.get(sessionId) === handle) deps.activeProcesses.delete(sessionId);
+    try {
+      deps.stmts.deleteActiveTask.run(sessionId);
+    } catch {
+      /* already gone */
+    }
+    deps.recomputeState(sessionId);
+    deps.drainQueue(sessionId);
+  }
+}

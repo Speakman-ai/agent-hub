@@ -9,6 +9,7 @@ import {
 import type { NeedsInputKind } from './session-needs-input.js';
 import { sessionCanUseDesignMode } from './project-mode-guards.js';
 import { normalizeSessionMode } from './session-mode.js';
+import { desktopRunnerOnline } from './desktop-runner/session-runner.js';
 
 /**
  * File-level checkpoint rewind is implemented by spawning the Claude Code CLI
@@ -80,6 +81,8 @@ export type SessionWireRow = SessionRow & {
    * degrade on stmts-less broadcast paths).
    */
   can_design_mode: boolean;
+  /** Desktop-run sessions: whether the owner's machine is connected now. Null otherwise. */
+  runner_online: boolean | null;
 };
 
 /**
@@ -257,6 +260,7 @@ export function enrichSessionForClient(
     poller_next_run_at: poller?.nextRunAt ?? null,
     has_running_workers: signals?.hasRunningWorkers === true,
     can_design_mode: sessionCanUseDesignMode(row, resolvedProject),
+    runner_online: desktopRunnerOnline(row),
   };
 }
 

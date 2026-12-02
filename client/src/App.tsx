@@ -17,6 +17,11 @@ import OrganizationComputerBar from './components/OrganizationComputerBar';
 import type { OrganizationChatTarget } from './components/OrganizationAgentsPanel';
 import { isOrganizationAgentId } from '@shared/utils/organization-agents';
 import {
+  applyDesktopRunnerStatus,
+  desktopRunComposerBlock,
+  isDesktopRunnerStatusEvent,
+} from '@shared/utils/desktopRunSession';
+import {
   bulkEpicCloseConfirmMessage,
   epicCloseConfirmMessage,
 } from '@shared/utils/epicCloseConfirm';
@@ -2793,6 +2798,21 @@ export default function App({ initialView }: any = {}) {
             });
           }
           break;
+        case 'desktop_runner_status':
+          if (isDesktopRunnerStatusEvent(data)) {
+            setSessions((prev: any) => applyDesktopRunnerStatus(prev, data));
+            setSessionsByAgentId((prev: any) => {
+              let changed = false;
+              const next: Record<string, any[]> = {};
+              for (const [agentId, list] of Object.entries(prev as Record<string, any[]>)) {
+                const patched = Array.isArray(list) ? applyDesktopRunnerStatus(list, data) : list;
+                if (patched !== list) changed = true;
+                next[agentId] = patched;
+              }
+              return changed ? next : prev;
+            });
+          }
+          break;
         case 'session-updated':
           // Raw `sessions` table row from `getSession` (same columns as list endpoints).
           // Unlike `GET /api/sessions/:id`, this payload is not enriched with
@@ -5523,7 +5543,10 @@ export default function App({ initialView }: any = {}) {
     [sessionsByAgentId, archivedSessionsByAgentId],
   );
 
-  const handleNewSession = async (agentIdOverride?: any) => {
+  const handleNewSession = async (
+    agentIdOverride?: any,
+    opts: { runner?: { kind: 'desktop'; machineId: string } } = {},
+  ) => {
     const agentId = agentIdOverride || activeAgentId;
     if (!agentId) return;
     const agent = agents.find((a: any) => a.id === agentId);
@@ -5540,7 +5563,11 @@ export default function App({ initialView }: any = {}) {
     // global — inheriting the previous session's consult flag here made
     // "+ New Session" from a Consult session create another Consult session,
     // overriding the project's default Finalize automation (e.g. auto-merge).
-    const session = await api.createSession(agentId, undefined);
+    const session = await api.createSession(
+      agentId,
+      undefined,
+      opts.runner ? { runner: opts.runner } : {},
+    );
     insertCreatedSession(agentId, session);
     // Pin the agent-change sessions-load effect to the session we just made.
     // A cross-project focus that targeted the already-active agent parks a
@@ -5578,7 +5605,10 @@ export default function App({ initialView }: any = {}) {
     void openFolder();
   };
   const openFolderAvailable = isOpenFolderAvailable();
-  const localSessionLauncher = useLocalSessionLauncher(localSessionBridge());
+  const localSessionLauncher = useLocalSessionLauncher(localSessionBridge(), {
+    openRunnerSession: (agentId, machineId) =>
+      handleNewSession(agentId, { runner: { kind: 'desktop', machineId } }),
+  });
 
   const openServerAgentInSimpleView = useCallback(() => {
     bumpNavGeneration();
@@ -7866,6 +7896,7 @@ export default function App({ initialView }: any = {}) {
                           p.agents?.some((a: any) => a.id === activeAgentId),
                         )?.remoteLink ?? null
                       }
+                      desktopRunSession={activeSession ?? null}
                       showToast={showToast}
                       onOpenForward={() => setShowForward(true)}
                       canForward={
@@ -9611,6 +9642,7 @@ export default function App({ initialView }: any = {}) {
                             connected,
                             workspaceEnsureFailed: !!activeSessionWorkspaceEnsureError,
                           })}
+                          disabledReason={desktopRunComposerBlock(activeSession)}
                           isProcessing={isProcessing}
                           queueLength={(messageQueues[activeSessionId] || []).length}
                           agentColor={chatAccentColor}
