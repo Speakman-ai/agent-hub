@@ -415,6 +415,13 @@ describe('session deep link', () => {
     });
   });
 
+  it('reads a Finalize run to show in that session, one-shot', () => {
+    const route = parseNavigationHash('#/chat?project=acme&session=s-1&agent=dev&run=run-1');
+    expect(route).toMatchObject({ sessionId: 's-1', agentId: 'dev', finalizeRunId: 'run-1' });
+    expect(buildNavigationHash(route!)).not.toContain('run=');
+    expect(parseNavigationHash('#/chat?run=run-1')?.finalizeRunId).toBeUndefined();
+  });
+
   it('ignores a session without its agent or on another view', () => {
     expect(parseNavigationHash('#/chat?session=s-1')?.sessionId).toBeUndefined();
     expect(parseNavigationHash('#/wiki/p?session=s-1&agent=a')?.sessionId).toBeUndefined();

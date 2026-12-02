@@ -10,18 +10,37 @@ const ErrorResponse = registerComponent(
       error: z.string(),
       code: z.string().openapi({
         description:
-          'Machine-readable reason: `requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_session`, `not_linked`, `session_busy`, `folder_busy`, `in_progress`, `pending_elsewhere`, `signed_out`, `remote_unreachable`, `unavailable`, `not_git_repo`, `branch_required`, `invalid_branch`, `branch_failed`, `uncommitted_changes`, `commit_failed`, `no_commits`, `git_status_failed`, `push_failed`, `push_timeout`, `handoff_rejected`, `not_handed_off`.',
+          'Machine-readable reason: `requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_session`, `not_linked`, `session_busy`, `folder_busy`, `in_progress`, `pending_elsewhere`, `signed_out`, `remote_unreachable`, `unavailable`, `not_git_repo`, `branch_required`, `invalid_branch`, `branch_failed`, `uncommitted_changes`, `commit_failed`, `no_commits`, `git_status_failed`, `push_failed`, `push_timeout`, `handoff_rejected`, `head_mismatch`, `not_handed_off`.',
       }),
       changedFiles: z.array(z.string()).optional(),
       suggestedCommitMessage: z.string().optional(),
       suggestedBranch: z.string().optional(),
       remoteStatus: z.number().optional(),
+      step: z.enum(['push', 'handoff']).optional().openapi({
+        description: 'Which step of the handoff failed, for push and handoff failures.',
+      }),
+      reason: z
+        .enum(['diverged', 'auth', 'remote_missing', 'network', 'timeout', 'rejected'])
+        .optional()
+        .openapi({ description: 'With `push_failed` / `push_timeout`: why git refused the push.' }),
+      gitOutput: z
+        .string()
+        .optional()
+        .openapi({ description: "Git's own output for a failed push, with the key redacted." }),
+      branch: z.string().optional(),
+      retry: z.enum(['repush']).optional().openapi({
+        description:
+          'With `head_mismatch`: the remote branch moved after the push; Finalize again pushes the current HEAD.',
+      }),
       busySessionId: z.string().optional().openapi({
         description:
           'With `session_busy`: the session whose agent turn is running in this folder (this session or another in-place session of the project).',
       }),
     })
-    .openapi({ description: 'Error envelope. `push_failed` carries git output verbatim.' }),
+    .openapi({
+      description:
+        'Error envelope. `push_failed` explains the failure and ends with git output verbatim (also in `gitOutput`).',
+    }),
 );
 
 const AutomationSchema = z.enum(['manual', 'review', 'push', 'merge']);
@@ -66,6 +85,29 @@ export const CloudHandoffRecordSchema = registerComponent(
     .openapi({ description: 'A local session handed to a cloud session on the linked project.' }),
 );
 
+export const CloudFinalizeFailureSchema = registerComponent(
+  'CloudFinalizeFailure',
+  z
+    .object({
+      code: z.string(),
+      step: z.enum(['push', 'handoff']).nullable(),
+      reason: z.string().nullable(),
+      message: z.string(),
+      gitOutput: z.string().nullable(),
+      branch: z.string().nullable(),
+      automation: AutomationSchema,
+      retry: z.enum(['retry', 'repush']).openapi({
+        description:
+          '`repush`: the remote branch moved after the push; Finalize again pushes the current HEAD.',
+      }),
+      createdAt: z.string(),
+    })
+    .openapi({
+      description:
+        'The last failed attempt past the preconditions (push, handoff, remote Hub). Takes no lock; cleared by the next success.',
+    }),
+);
+
 export const CloudFinalizeStateSchema = registerComponent(
   'CloudFinalizeState',
   z.object({
@@ -91,13 +133,16 @@ export const CloudFinalizeStateSchema = registerComponent(
     headSha: z.string().nullable(),
     defaultBranch: z.string().nullable(),
     needsBranch: z.boolean().openapi({
-      description: 'True on a detached HEAD or the remote default branch.',
+      description:
+        'True on a detached HEAD, the remote default branch, or a branch a session of this folder already handed off.',
     }),
+    branchHandedOff: z.boolean(),
     suggestedBranch: z.string(),
     dirty: z.boolean(),
     changedFiles: z.array(z.string()),
     suggestedCommitMessage: z.string().nullable(),
     handoff: CloudHandoffRecordSchema.nullable(),
+    lastFailure: CloudFinalizeFailureSchema.nullable(),
   }),
 );
 
@@ -198,17 +243,23 @@ registerPath({
   tags: ['Local'],
   summary: 'Live cloud Finalize status for a handed-off local session',
   description:
-    "Returns the stored handoff, including one that was pushed but not confirmed, with the cloud session's latest Finalize run read from the remote Hub (or the handoff's setup state before a run exists). A remote failure is reported in `pollError` rather than as an error status.",
+    "Returns the stored handoff, including one that was pushed but not confirmed, and the last failed attempt, with the cloud session's latest Finalize run read from the remote Hub (or the handoff's setup state before a run exists). A remote failure is reported in `pollError` rather than as an error status.",
   request: { params: Params },
   responses: {
     200: {
       description: 'Status.',
       content: json(
         z.object({
-          handoff: CloudHandoffRecordSchema,
+          handoff: CloudHandoffRecordSchema.nullable().openapi({
+            description:
+              'Null when the session only has a failed attempt that left nothing behind.',
+          }),
+          failure: CloudFinalizeFailureSchema.nullable(),
           runStatus: z.string().nullable(),
           terminal: z.boolean(),
-          error: z.string().nullable(),
+          error: z.string().nullable().openapi({
+            description: 'Why the cloud run failed, was cancelled or is waiting for a person.',
+          }),
           pollError: z.string().nullable().openapi({
             description:
               'Set when the remote Hub could not be read this time. The stored handoff is still returned.',

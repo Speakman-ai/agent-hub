@@ -201,6 +201,90 @@ export function redactKey(text: string, key: string): string {
   return key ? text.split(key).join('[redacted]') : text;
 }
 
+export type PushFailureReason =
+  | 'diverged'
+  | 'auth'
+  | 'remote_missing'
+  | 'network'
+  | 'timeout'
+  | 'rejected';
+
+export interface PushFailure {
+  reason: PushFailureReason;
+  /** What happened and what to do, in plain words. */
+  summary: string;
+  /** Git's own output, already redacted. */
+  gitOutput: string;
+  /** Summary followed by git's output: the error message to show. */
+  message: string;
+}
+
+/**
+ * Map a failed `git push` to a reason and an explanation. Every push path
+ * (the Hub-hosted repo here, GitHub later) runs its git output through this
+ * one function. The advice never suggests a force push.
+ */
+export function describePushFailure(
+  gitOutput: string,
+  where: {
+    branch: string;
+    /** Where the push went, as the user knows it ("Acme on hub.example.com"). */
+    destination: string;
+    /** The folder's remote for that repo, for the pull command in the advice. */
+    gitRemoteName?: string | null;
+    /** How to fix credentials for this destination. */
+    authHint?: string;
+    timedOut?: boolean;
+  },
+): PushFailure {
+  const text = gitOutput.trim();
+  const { branch, destination } = where;
+  const remote = where.gitRemoteName || '<remote>';
+  let reason: PushFailureReason;
+  let summary: string;
+  if (where.timedOut) {
+    reason = 'timeout';
+    summary = `The push of ${branch} to ${destination} did not finish in time and may still have landed. Retry checks the remote first and pushes again only if it is needed.`;
+  } else if (
+    /non-fast-forward|\(fetch first\)|\[rejected\]|updates were rejected|stale info|tip of your current branch is behind/i.test(
+      text,
+    )
+  ) {
+    reason = 'diverged';
+    summary = `The remote ${branch} has commits that your branch does not. In the terminal, bring them in (git pull --rebase ${remote} ${branch}), then Retry. Finalize never force-pushes.`;
+  } else if (
+    /\b(401|403)\b|authentication failed|could not read (username|password)|permission denied|forbidden|unauthorized|not authorized|access denied|invalid credentials/i.test(
+      text,
+    )
+  ) {
+    reason = 'auth';
+    summary = `${destination} refused the push: the credentials have no write access or were revoked. ${where.authHint ?? 'Fix the sign-in'}, then Retry.`;
+  } else if (
+    /repository not found|does not appear to be a git repository|\b404\b|not found|no such repository/i.test(
+      text,
+    )
+  ) {
+    reason = 'remote_missing';
+    summary = `The repository for ${destination} was not found. Check that the project still exists and is linked to the right repository, then Retry.`;
+  } else if (
+    /could not resolve host|failed to connect|connection (refused|reset|timed out)|operation timed out|network is unreachable|no route to host|ssl|tls|rpc failed|early eof|remote end hung up|unable to access|timed out/i.test(
+      text,
+    )
+  ) {
+    reason = 'network';
+    summary = `Could not reach ${destination} to push ${branch}. Check the network connection, then Retry.`;
+  } else {
+    reason = 'rejected';
+    summary = `${destination} rejected the push of ${branch}. Fix what git reports below in the terminal, then Retry.`;
+  }
+  return {
+    reason,
+    summary,
+    gitOutput: text,
+    message: text ? `${summary}\n\n${text}` : summary,
+  };
+}
+
 /** A branch name git accepts, built from free text. Empty when nothing usable is left. */
 export function sanitizeBranchName(raw: string): string {
   const printable = Array.from(raw, (ch) => {
@@ -412,6 +496,23 @@ async function store(): Promise<Database.Database> {
         db.exec(`ALTER TABLE local_cloud_handoffs ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0`);
       }
     }
+    if (!cols.some((c) => c.name === 'folder')) {
+      db.exec(`ALTER TABLE local_cloud_handoffs ADD COLUMN folder TEXT`);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS local_cloud_finalize_failures (
+        local_session_id TEXT PRIMARY KEY,
+        code TEXT NOT NULL,
+        step TEXT,
+        reason TEXT,
+        message TEXT NOT NULL,
+        git_output TEXT,
+        branch TEXT,
+        automation TEXT NOT NULL,
+        retry TEXT NOT NULL DEFAULT 'retry',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+    `);
     prepared.add(db);
   }
   return db;
@@ -468,6 +569,7 @@ export async function getCloudHandoff(localSessionId: string): Promise<CloudHand
 
 async function savePushed(rec: {
   localSessionId: string;
+  folder: string;
   link: ProjectRemoteLink;
   branch: string;
   baseBranch: string;
@@ -478,9 +580,10 @@ async function savePushed(rec: {
   db.prepare(
     `INSERT INTO local_cloud_handoffs
        (local_session_id, hub_url, remote_project_id, remote_project_name, branch, base_branch,
-        pushed_sha, automation, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pushed')
+        pushed_sha, automation, status, folder)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pushed', ?)
      ON CONFLICT (local_session_id) DO UPDATE SET
+       folder = excluded.folder,
        hub_url = excluded.hub_url,
        remote_project_id = excluded.remote_project_id,
        remote_project_name = excluded.remote_project_name,
@@ -501,6 +604,137 @@ async function savePushed(rec: {
     rec.baseBranch,
     rec.pushedSha,
     rec.automation,
+    rec.folder,
+  );
+}
+
+/**
+ * Branches of this folder that a session pushed for a handoff (confirmed or
+ * not). No other work may land on them: the cloud session owns them now.
+ *
+ * Handoffs saved before the folder was recorded have none, and which
+ * checkout pushed them cannot be told apart when several are linked to the
+ * same remote project. So with the folder's remote link, such a handoff
+ * protects its branch in every folder linked to that remote project, and the
+ * row is left as it is.
+ */
+export async function handedOffBranchesIn(
+  cwd: string,
+  link?: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'> | null,
+): Promise<Set<string>> {
+  const db = await store();
+  const rows = db
+    .prepare(
+      `SELECT branch FROM local_cloud_handoffs
+       WHERE status IN ('pushed', 'handed_off')
+         AND (folder = @folder
+           OR (folder IS NULL AND hub_url = @hubUrl AND remote_project_id = @projectId))`,
+    )
+    .all({
+      folder: folderKey(cwd),
+      hubUrl: link?.hubUrl ?? null,
+      projectId: link?.projectId ?? null,
+    }) as Array<{ branch: string }>;
+  return new Set(rows.map((r) => r.branch));
+}
+
+// ── failures ───────────────────────────────────────────────────────────────
+
+/**
+ * The last Finalize attempt of a session that failed past its preconditions
+ * (push, handoff, remote Hub). It takes no lock and changes nothing remote;
+ * it is what the card shows with Retry. Cleared by the next success.
+ */
+export interface CloudFinalizeFailure {
+  code: string;
+  /** `push` or `handoff`, or null when the remote Hub could not be reached first. */
+  step: 'push' | 'handoff' | null;
+  /** For push failures: see `PushFailureReason`. */
+  reason: string | null;
+  message: string;
+  gitOutput: string | null;
+  branch: string | null;
+  automation: CloudFinalizeAutomation;
+  /** `repush`: the remote branch moved, Retry pushes the current HEAD again. */
+  retry: 'retry' | 'repush';
+  createdAt: string;
+}
+
+/** Codes recorded as a failed attempt; precondition refusals stay in the dialog. */
+const RECORDED_FAILURE_CODES = new Set([
+  'push_failed',
+  'push_timeout',
+  'handoff_rejected',
+  'head_mismatch',
+  'remote_unreachable',
+  'signed_out',
+  'unavailable',
+]);
+
+interface FailureRow {
+  code: string;
+  step: string | null;
+  reason: string | null;
+  message: string;
+  git_output: string | null;
+  branch: string | null;
+  automation: string;
+  retry: string;
+  created_at: string;
+}
+
+export async function getCloudFinalizeFailure(
+  localSessionId: string,
+): Promise<CloudFinalizeFailure | null> {
+  const db = await store();
+  const r = db
+    .prepare(`SELECT * FROM local_cloud_finalize_failures WHERE local_session_id = ?`)
+    .get(localSessionId) as FailureRow | undefined;
+  if (!r) return null;
+  return {
+    code: r.code,
+    step: r.step === 'push' || r.step === 'handoff' ? r.step : null,
+    reason: r.reason,
+    message: r.message,
+    gitOutput: r.git_output,
+    branch: r.branch,
+    automation: (CLOUD_FINALIZE_AUTOMATIONS as readonly string[]).includes(r.automation)
+      ? (r.automation as CloudFinalizeAutomation)
+      : 'merge',
+    retry: r.retry === 'repush' ? 'repush' : 'retry',
+    createdAt: r.created_at,
+  };
+}
+
+async function recordFailure(
+  localSessionId: string,
+  err: CloudFinalizeError,
+  automation: CloudFinalizeAutomation,
+): Promise<void> {
+  const d = err.details ?? {};
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  const db = await store();
+  db.prepare(
+    `INSERT OR REPLACE INTO local_cloud_finalize_failures
+       (local_session_id, code, step, reason, message, git_output, branch, automation, retry)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    localSessionId,
+    err.code,
+    text(d.step),
+    text(d.reason),
+    err.message,
+    text(d.gitOutput),
+    text(d.branch),
+    automation,
+    d.retry === 'repush' ? 'repush' : 'retry',
+  );
+}
+
+async function clearFailure(localSessionId: string): Promise<void> {
+  const db = await store();
+  db.prepare(`DELETE FROM local_cloud_finalize_failures WHERE local_session_id = ?`).run(
+    localSessionId,
   );
 }
 
@@ -612,28 +846,106 @@ export async function cloudHandoffLockReason(
 export async function admitAgentTurn(
   localSessionId: string,
   inPlaceFolder: string | null,
-): Promise<{ reason: string | null; release: () => void }> {
+  opts: {
+    sessionName?: string | null;
+    /** The folder's project link, to find handoffs saved before folders were recorded. */
+    remoteLink?: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'> | null;
+  } = {},
+): Promise<{
+  reason: string | null;
+  release: () => void;
+  /** Set when the folder was on a handed-off branch and the turn moved it to a new one. */
+  branchSwitch?: BranchSwitch | null;
+}> {
   const none = () => {};
   if (!isLocalBundledServer()) return { reason: null, release: none };
   const rec = await getCloudHandoff(localSessionId);
   const folder = inPlaceFolder ? folderKey(inPlaceFolder) : null;
   const reason = lockReasonFor(localSessionId, rec, folder);
-  if (reason || !folder) return { reason, release: none };
+  if (reason || !folder || !inPlaceFolder) return { reason, release: none };
   const turns = admittedTurns.get(folder) ?? new Map<string, number>();
   turns.set(localSessionId, (turns.get(localSessionId) ?? 0) + 1);
   admittedTurns.set(folder, turns);
   let released = false;
-  return {
-    reason: null,
-    release: () => {
-      if (released) return;
-      released = true;
-      const n = (turns.get(localSessionId) ?? 1) - 1;
-      if (n > 0) turns.set(localSessionId, n);
-      else turns.delete(localSessionId);
-      if (turns.size === 0 && admittedTurns.get(folder) === turns) admittedTurns.delete(folder);
-    },
+  const release = () => {
+    if (released) return;
+    released = true;
+    const n = (turns.get(localSessionId) ?? 1) - 1;
+    if (n > 0) turns.set(localSessionId, n);
+    else turns.delete(localSessionId);
+    if (turns.size === 0 && admittedTurns.get(folder) === turns) admittedTurns.delete(folder);
   };
+  // The reservation is held from here, so no Finalize starts while the folder
+  // is moved off a handed-off branch.
+  try {
+    const branchSwitch = await moveOffHandedOffBranch(
+      inPlaceFolder,
+      localSessionId,
+      opts.sessionName,
+      opts.remoteLink,
+    );
+    return { reason: null, release, branchSwitch };
+  } catch (err) {
+    release();
+    return {
+      reason: `This folder is on a branch that was handed off to the cloud, and a new branch could not be created: ${(err as Error)?.message || err}`,
+      release: none,
+    };
+  }
+}
+
+export interface BranchSwitch {
+  from: string;
+  to: string;
+}
+
+const branchMoves = new Map<string, Promise<unknown>>();
+
+/**
+ * New work never lands on a branch that was handed off: when the folder's
+ * current branch is one, create a new branch at HEAD (uncommitted changes
+ * come along) and switch to it. Returns the switch, or null when the branch
+ * was fine. Serialized per folder so two turns starting together create one
+ * branch.
+ */
+export async function moveOffHandedOffBranch(
+  cwd: string,
+  localSessionId: string,
+  sessionName?: string | null,
+  link?: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'> | null,
+): Promise<BranchSwitch | null> {
+  const key = folderKey(cwd);
+  const prev = branchMoves.get(key) ?? Promise.resolve();
+  const run = prev
+    .catch(() => {})
+    .then(async (): Promise<BranchSwitch | null> => {
+      const taken = await handedOffBranchesIn(cwd, link);
+      if (taken.size === 0) return null;
+      const from = await gitOut(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+      if (!from || !taken.has(from)) return null;
+      const base = suggestBranchName(sessionName, localSessionId);
+      let to = '';
+      for (let i = 1; i <= 50 && !to; i++) {
+        const name = i === 1 ? base : `${base}-${i}`;
+        if (taken.has(name)) continue;
+        const exists = await gitOut(cwd, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          `refs/heads/${name}`,
+        ]);
+        if (!exists) to = name;
+      }
+      if (!to) throw new Error(`no free branch name near ${base}`);
+      await gitRunner(cwd, ['switch', '-c', to]);
+      return { from, to };
+    });
+  branchMoves.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (branchMoves.get(key) === run) branchMoves.delete(key);
+  }
 }
 
 /**
@@ -723,13 +1035,16 @@ export interface CloudFinalizeState {
   branch: string | null;
   headSha: string | null;
   defaultBranch: string | null;
-  /** On a detached HEAD or the remote default branch: a new branch is needed. */
+  /** On a detached HEAD, the remote default branch or a handed-off branch: a new branch is needed. */
   needsBranch: boolean;
+  /** The current branch was already handed off by a session of this folder. */
+  branchHandedOff: boolean;
   suggestedBranch: string;
   dirty: boolean;
   changedFiles: string[];
   suggestedCommitMessage: string | null;
   handoff: CloudHandoffRecord | null;
+  lastFailure: CloudFinalizeFailure | null;
 }
 
 export interface CloudFinalizeContext {
@@ -832,17 +1147,22 @@ export async function inspectCloudFinalize(ctx: CloudFinalizeContext): Promise<C
     headSha: null,
     defaultBranch: null,
     needsBranch: false,
+    branchHandedOff: false,
     suggestedBranch: '',
     dirty: false,
     changedFiles: [],
     suggestedCommitMessage: null,
     handoff: null,
+    lastFailure: null,
   };
   if (!link || !session || !ctx.project) return empty;
   const handoff = await getCloudHandoff(session.id);
   const [tree, hub] = await Promise.all([readWorkingTree(ctx.project.cwd), probeHub(link)]);
   const defaultBranch = hub.defaultBranch;
-  const needsBranch = !tree.branch || (defaultBranch !== null && tree.branch === defaultBranch);
+  const branchHandedOff =
+    !!tree.branch && (await handedOffBranchesIn(ctx.project.cwd, link)).has(tree.branch);
+  const needsBranch =
+    !tree.branch || (defaultBranch !== null && tree.branch === defaultBranch) || branchHandedOff;
   const dirty = tree.changedFiles.length > 0;
   return {
     available: true,
@@ -853,6 +1173,7 @@ export async function inspectCloudFinalize(ctx: CloudFinalizeContext): Promise<C
     headSha: tree.headSha,
     defaultBranch,
     needsBranch,
+    branchHandedOff,
     suggestedBranch: suggestBranchName(session.name, session.id),
     dirty,
     changedFiles: tree.changedFiles.slice(0, 200),
@@ -860,6 +1181,7 @@ export async function inspectCloudFinalize(ctx: CloudFinalizeContext): Promise<C
       ? buildCommitMessage(session.name, ctx.messages(), tree.changedFiles)
       : null,
     handoff,
+    lastFailure: await getCloudFinalizeFailure(session.id),
   };
 }
 
@@ -1008,7 +1330,20 @@ export async function runCloudFinalize(
   try {
     const assertIdle = () => assertFolderIdle(project.cwd, session.id, deps);
     assertIdle();
-    return await runLocked(project, session, link, ctx, input, deps, assertIdle);
+    const result = await runLocked(project, session, link, ctx, input, deps, assertIdle);
+    await clearFailure(session.id);
+    return result;
+  } catch (err) {
+    if (err instanceof CloudFinalizeError && RECORDED_FAILURE_CODES.has(err.code)) {
+      const pending = await getCloudHandoff(session.id);
+      await recordFailure(
+        session.id,
+        err,
+        pending?.status === 'pushed' ? pending.automation : (input.automation ?? 'merge'),
+      ).catch(() => {});
+      deps.broadcast?.({ type: 'cloud_finalize_updated', sessionId: session.id });
+    }
+    throw err;
   } finally {
     inFlight.delete(session.id);
     finalizingFolders.delete(folder);
@@ -1099,16 +1434,27 @@ async function runLocked(
     throw new CloudFinalizeError('not_git_repo', 400, `${cwd} is not a git repository.`);
   }
 
-  const needsBranch = !tree.branch || tree.branch === defaultBranch;
+  const handedOff = await handedOffBranchesIn(cwd, link);
+  const branchHandedOff = !!tree.branch && handedOff.has(tree.branch);
+  const needsBranch = !tree.branch || tree.branch === defaultBranch || branchHandedOff;
   const wanted = input.branchName !== undefined ? sanitizeBranchName(input.branchName) : '';
   if (needsBranch && !wanted) {
     throw new CloudFinalizeError(
       'branch_required',
       409,
-      tree.branch
-        ? `You are on ${defaultBranch}, the remote default branch. Name a new branch for this work.`
-        : 'HEAD is detached. Name a branch for this work.',
+      branchHandedOff
+        ? `${tree.branch} was already handed off to the cloud. Name a new branch for this work.`
+        : tree.branch
+          ? `You are on ${defaultBranch}, the remote default branch. Name a new branch for this work.`
+          : 'HEAD is detached. Name a branch for this work.',
       { suggestedBranch: suggestBranchName(session.name, session.id) },
+    );
+  }
+  if (wanted && handedOff.has(wanted)) {
+    throw new CloudFinalizeError(
+      'invalid_branch',
+      400,
+      `${wanted} was already handed off to the cloud. Pick a new branch name.`,
     );
   }
 
@@ -1180,6 +1526,7 @@ async function runLocked(
   assertIdle();
   await savePushed({
     localSessionId: session.id,
+    folder: folderKey(cwd),
     link,
     branch,
     baseBranch: defaultBranch,
@@ -1203,6 +1550,9 @@ async function runLocked(
     automation,
   });
 }
+
+const RETRY_SAME_PUSH =
+  'Retry asks again with the same push; it never creates a second cloud session for it.';
 
 /** Remote answers that mean "no handoff for this push, and the branch is not at its sha". */
 const PUSH_NEEDED_CODES = new Set(['branch_not_found', 'head_mismatch']);
@@ -1270,7 +1620,8 @@ async function handOff(
       throw new CloudFinalizeError(
         h.state === 'signed_out' ? 'signed_out' : 'remote_unreachable',
         h.state === 'signed_out' ? 422 : 502,
-        `Pushed ${branch}, but the handoff did not go through: ${h.message}`,
+        `Pushed ${branch}, but the handoff did not go through: ${h.message}. ${RETRY_SAME_PUSH}`,
+        { step: 'handoff', branch },
       );
     }
     const payload = (await res.json().catch(() => null)) as
@@ -1285,14 +1636,25 @@ async function handOff(
     ({ res, payload, postedBefore } = await post());
   }
   if (!res.ok) {
-    const detail = str(payload?.message) ?? str(payload?.error) ?? `HTTP ${res.status}`;
-    const settled = provesNoHandoff(res.status, str(payload?.error), postedBefore);
+    const code = str(payload?.error);
+    const detail = str(payload?.message) ?? code ?? `HTTP ${res.status}`;
+    const settled = provesNoHandoff(res.status, code, postedBefore);
     if (settled) await dropUnconfirmedHandoff(session.id);
+    if (settled && code === 'head_mismatch') {
+      throw new CloudFinalizeError(
+        'head_mismatch',
+        409,
+        `Someone else pushed to ${branch} on ${remoteHost(link.hubUrl)} after your push, so it is no longer at ${headSha.slice(0, 10)}. Nothing was handed off. Bring their commits into your branch in the terminal (git pull --rebase ${link.gitRemoteName || '<remote>'} ${branch}), then re-push your current HEAD.`,
+        { remoteStatus: res.status, step: 'handoff', branch, retry: 'repush' },
+      );
+    }
     throw new CloudFinalizeError(
       'handoff_rejected',
       settled ? 409 : 502,
-      `Pushed ${branch}, but the remote Hub refused the handoff: ${detail}`,
-      { remoteStatus: res.status },
+      `Pushed ${branch}, but the remote Hub refused the handoff: ${detail}. ${
+        settled ? 'Nothing was created on the remote.' : RETRY_SAME_PUSH
+      }`,
+      { remoteStatus: res.status, step: 'handoff', branch },
     );
   }
   const cloudSessionId = str(payload?.sessionId);
@@ -1340,7 +1702,8 @@ async function handOff(
  */
 export async function pushBranch(
   cwd: string,
-  link: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'>,
+  link: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'> &
+    Partial<Pick<ProjectRemoteLink, 'projectName' | 'gitRemoteName'>>,
   branch: string,
   sha?: string,
 ): Promise<void> {
@@ -1384,10 +1747,19 @@ export async function pushBranch(
   } catch (err) {
     const text = err instanceof GitCommandError ? err.message : (err as Error)?.message || '';
     const timedOut = err instanceof GitCommandError && err.timedOut;
+    const host = remoteHost(link.hubUrl);
+    const failure = describePushFailure(redactKey(text, key) || 'git push failed', {
+      branch,
+      destination: link.projectName ? `${link.projectName} on ${host}` : host,
+      gitRemoteName: link.gitRemoteName,
+      authHint: 'Sign in to that Hub again in Settings > Remote Hubs',
+      timedOut,
+    });
     throw new CloudFinalizeError(
       timedOut ? 'push_timeout' : 'push_failed',
       timedOut ? 504 : 502,
-      redactKey(text, key) || 'git push failed',
+      failure.message,
+      { step: 'push', reason: failure.reason, gitOutput: failure.gitOutput, branch },
     );
   } finally {
     await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
@@ -1441,7 +1813,10 @@ export async function retryCloudRelink(
 // ── status ─────────────────────────────────────────────────────────────────
 
 export interface CloudFinalizeStatus {
-  handoff: CloudHandoffRecord;
+  /** Null when the session only has a failed attempt that left nothing behind. */
+  handoff: CloudHandoffRecord | null;
+  /** The last failed attempt, shown with Retry; null after a success. */
+  failure: CloudFinalizeFailure | null;
   runStatus: string | null;
   /** True when nothing will change any more: Finalize ended or setup failed. */
   terminal: boolean;
@@ -1459,7 +1834,18 @@ export async function pollCloudFinalizeStatus(
   localSessionId: string,
 ): Promise<CloudFinalizeStatus> {
   const rec = await getCloudHandoff(localSessionId);
+  const failure = await getCloudFinalizeFailure(localSessionId);
   if (!rec) {
+    if (failure) {
+      return {
+        handoff: null,
+        failure,
+        runStatus: null,
+        terminal: false,
+        error: null,
+        pollError: null,
+      };
+    }
     throw new CloudFinalizeError('not_handed_off', 404, 'This session was not handed off.');
   }
   const done = (
@@ -1468,13 +1854,16 @@ export async function pollCloudFinalizeStatus(
     error: string | null,
     pollError: string | null = null,
   ) =>
-    getCloudHandoff(localSessionId).then((handoff) => ({
-      handoff: handoff ?? rec,
-      runStatus,
-      terminal,
-      error,
-      pollError,
-    }));
+    Promise.all([getCloudHandoff(localSessionId), getCloudFinalizeFailure(localSessionId)]).then(
+      ([handoff, latestFailure]) => ({
+        handoff: handoff ?? rec,
+        failure: latestFailure,
+        runStatus,
+        terminal,
+        error,
+        pollError,
+      }),
+    );
 
   // Pushed but not confirmed: nothing to ask the cloud about yet.
   if (rec.status !== 'handed_off' || !rec.cloudSessionId) return done(null, false, null);
@@ -1511,16 +1900,18 @@ async function readRemoteStatus(
     throw new Error(`The remote Hub answered HTTP ${res.status} for the cloud session.`);
   }
   const latest = (await res.json().catch(() => null)) as {
-    run?: { id?: unknown; status?: unknown } | null;
+    run?: { id?: unknown; status?: unknown; failure_reason?: unknown } | null;
   } | null;
   const run = latest?.run ?? null;
   if (run && typeof run.status === 'string') {
+    // Why a run failed, was cancelled or was parked for a person.
+    const reason = run.status === 'pushed' ? null : str(run.failure_reason);
     await updateRecord(localSessionId, {
       finalize_run_id: str(run.id) ?? rec.finalizeRunId,
       remote_status: run.status,
-      remote_error: null,
+      remote_error: reason,
     });
-    return done(run.status, TERMINAL.has(run.status), null);
+    return done(run.status, TERMINAL.has(run.status), reason);
   }
 
   // No run yet: the cloud session is still cloning, or its setup failed.

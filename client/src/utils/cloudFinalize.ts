@@ -1,4 +1,5 @@
 import type { CloudFinalizeAutomation } from './api';
+import { parseFinalizeTimelineMetadata } from '@shared/utils/finalizeTimeline';
 import { sessionWorksInPlace } from './sessionDerivedState';
 
 export const CLOUD_FINALIZE_AUTOMATION_OPTIONS: Array<{
@@ -74,6 +75,47 @@ export function cloudFinalizeStatusTone(status: string | null | undefined): Clou
   return 'pending';
 }
 
+/**
+ * The cloud run stopped and waits for a person: a disputed review, a fix loop
+ * nobody answered, or checks that passed and wait for someone to push.
+ */
+export function cloudFinalizeNeedsPerson(status: string | null | undefined): boolean {
+  return status === 'disputed' || status === 'stalled_no_response' || status === 'ready_to_push';
+}
+
+/** The run ended without shipping. */
+export function cloudFinalizeFailed(status: string | null | undefined): boolean {
+  return cloudFinalizeStatusTone(status) === 'bad' && !cloudFinalizeNeedsPerson(status);
+}
+
+/** Headline for a failed handoff attempt. */
+export function cloudFailureTitle(failure: {
+  step: string | null;
+  reason: string | null;
+  code: string;
+}): string {
+  if (failure.code === 'head_mismatch') return 'The remote branch moved after your push';
+  if (failure.step === 'push') {
+    switch (failure.reason) {
+      case 'diverged':
+        return 'Push rejected: the remote branch has other commits';
+      case 'auth':
+        return 'Push refused: sign in again';
+      case 'remote_missing':
+        return 'Push failed: repository not found';
+      case 'network':
+        return 'Push failed: could not reach the remote';
+      case 'timeout':
+        return 'Push did not finish in time';
+      default:
+        return 'Push rejected';
+    }
+  }
+  if (failure.code === 'signed_out') return 'Signed out of the remote Hub';
+  if (failure.step === 'handoff') return 'Pushed, but the handoff did not go through';
+  return 'Could not reach the remote Hub';
+}
+
 export const CLOUD_POLL_INITIAL_MS = 5_000;
 export const CLOUD_POLL_MAX_MS = 60_000;
 
@@ -100,4 +142,37 @@ export function cloudFinalizeSurfaces(
 ): { card: boolean; finalizeButton: boolean } {
   const inPlace = !!session && sessionWorksInPlace(session, project, isLocalDeployment);
   return { card: inPlace, finalizeButton: inPlace && !!project?.remoteLink };
+}
+
+/**
+ * Where the card's link goes: the cloud session, opened on the recorded
+ * Finalize run (`run=` in the chat hash) when there is one.
+ */
+export function cloudRunUrl(handoff: {
+  sessionUrl: string | null;
+  finalizeRunId: string | null;
+}): string | null {
+  const { sessionUrl, finalizeRunId } = handoff;
+  if (!sessionUrl) return null;
+  if (!finalizeRunId) return sessionUrl;
+  const run = `run=${encodeURIComponent(finalizeRunId)}`;
+  const hashAt = sessionUrl.indexOf('#');
+  if (hashAt < 0) return `${sessionUrl}#/chat?${run}`;
+  return sessionUrl.slice(hashAt).includes('?') ? `${sessionUrl}&${run}` : `${sessionUrl}?${run}`;
+}
+
+/**
+ * The last transcript message a Finalize run wrote (its terminal, summary or
+ * latest round block), or null when the run left none in these messages.
+ */
+export function findFinalizeRunMessageId(
+  messages: ReadonlyArray<{ id?: unknown; metadata?: unknown }>,
+  runId: string,
+): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const meta = parseFinalizeTimelineMetadata(messages[i]?.metadata);
+    const id = meta ? (meta.runId ?? meta.run_id) : null;
+    if (id === runId && messages[i].id != null) return String(messages[i].id);
+  }
+  return null;
 }

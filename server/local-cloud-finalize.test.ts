@@ -6,6 +6,10 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import {
   buildCommitMessage,
+  describePushFailure,
+  getCloudFinalizeFailure,
+  handedOffBranchesIn,
+  moveOffHandedOffBranch,
   buildHandoffTranscript,
   getCloudHandoff,
   gitAuthEnv,
@@ -514,15 +518,15 @@ describe('runCloudFinalize', () => {
       const owners = await crashedAfterConfirm();
       const status = await pollCloudFinalizeStatus(session.id);
       expect(owners['card-5']).toBe(CLOUD);
-      expect(status.handoff.relinkPending).toBe(false);
+      expect(status.handoff!.relinkPending).toBe(false);
     });
 
     it('a failed finish leaves Retry instead of an empty list', async () => {
       await crashedAfterConfirm();
       remote({ cards: { 'card-5': null }, failPut: ['card-5'] });
       const status = await pollCloudFinalizeStatus(session.id);
-      expect(status.handoff.relinkPending).toBe(false);
-      expect(status.handoff.failedRelinks).toEqual([{ cardId: 'card-5', error: 'HTTP 500' }]);
+      expect(status.handoff!.relinkPending).toBe(false);
+      expect(status.handoff!.failedRelinks).toEqual([{ cardId: 'card-5', error: 'HTTP 500' }]);
     });
   });
 
@@ -851,7 +855,9 @@ describe('runCloudFinalize', () => {
     });
     const err = await runCloudFinalize(ctx(), {}).catch((e) => e);
     expect(err.code).toBe('push_failed');
-    expect(err.message).toBe('remote: denied for [redacted]\n! [rejected]');
+    expect(err.details.gitOutput).toBe('remote: denied for [redacted]\n! [rejected]');
+    expect(err.message).toContain('remote: denied for [redacted]\n! [rejected]');
+    expect(err.message).not.toContain(SECRET);
     expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/handoffs'))).toBe(false);
     expect(await cloudHandoffLockReason(session.id)).toBeNull();
   });
@@ -913,10 +919,10 @@ describe('two sessions sharing one folder', () => {
     sh(work, 'switch', '-q', '-c', 'feature');
     // Admission and Finalize start in the same tick; admission was first.
     const admitting = admitAgentTurn(other.id, work);
-    const finalizing = runCloudFinalize(ctx(), {});
+    const finalizing = runCloudFinalize(ctx(), {}).catch((e: unknown) => e);
     const admission = await admitting;
     expect(admission.reason).toBeNull();
-    await expect(finalizing).rejects.toMatchObject({
+    await expect(finalizing).resolves.toMatchObject({
       code: 'session_busy',
       details: { busySessionId: other.id },
     });
@@ -983,7 +989,7 @@ describe('pollCloudFinalizeStatus', () => {
     remote({ latest: () => json({ run: { id: 'run-1', status }, steps: [] }) });
     const running = await pollCloudFinalizeStatus(session.id);
     expect(running).toMatchObject({ runStatus: 'running', terminal: false });
-    expect(running.handoff.finalizeRunId).toBe('run-1');
+    expect(running.handoff!.finalizeRunId).toBe('run-1');
 
     status = 'pushed';
     const done = await pollCloudFinalizeStatus(session.id);
@@ -1010,7 +1016,7 @@ describe('pollCloudFinalizeStatus', () => {
     await runCloudFinalize(ctx(), {}).catch(() => null);
     fetchMock.mockClear();
     const status = await pollCloudFinalizeStatus(session.id);
-    expect(status.handoff.status).toBe('pushed');
+    expect(status.handoff!.status).toBe('pushed');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -1018,5 +1024,339 @@ describe('pollCloudFinalizeStatus', () => {
     await expect(pollCloudFinalizeStatus('nope')).rejects.toMatchObject({
       code: 'not_handed_off',
     });
+  });
+});
+
+describe('describePushFailure', () => {
+  const where = {
+    branch: 'feature',
+    destination: 'Acme on hub.example.com',
+    gitRemoteName: 'agenthub',
+    authHint: 'Sign in again',
+  };
+  const cases: Array<[string, string]> = [
+    [
+      ' ! [rejected]        feature -> feature (non-fast-forward)\nerror: failed to push some refs',
+      'diverged',
+    ],
+    [' ! [rejected]        feature -> feature (fetch first)', 'diverged'],
+    [
+      "fatal: unable to access 'https://hub/git/acme.git/': The requested URL returned error: 403",
+      'auth',
+    ],
+    ['fatal: Authentication failed for https://hub/git/acme.git/', 'auth'],
+    ['remote: Repository not found.\nfatal: repository not found', 'remote_missing'],
+    ["fatal: unable to access 'https://hub/': Could not resolve host: hub", 'network'],
+    ['fatal: the remote end hung up unexpectedly', 'network'],
+    [' ! [remote rejected] feature -> feature (pre-receive hook declined)', 'rejected'],
+  ];
+  it.each(cases)('maps %j to %s', (stderr, reason) => {
+    const f = describePushFailure(stderr, where);
+    expect(f.reason).toBe(reason);
+    expect(f.gitOutput).toBe(stderr.trim());
+    expect(f.message.endsWith(stderr.trim())).toBe(true);
+    expect(f.summary).not.toMatch(/[–—]/);
+  });
+
+  it('advises a pull, never a force push, for a diverged branch', () => {
+    const f = describePushFailure('! [rejected] (non-fast-forward)', where);
+    expect(f.summary).toContain('git pull --rebase agenthub feature');
+    expect(f.summary).not.toMatch(/--force|push -f/);
+  });
+
+  it('reports a timeout as possibly landed', () => {
+    expect(describePushFailure('', { ...where, timedOut: true }).reason).toBe('timeout');
+  });
+});
+
+describe('handoff failures and retry', () => {
+  function failPush(stderr: string) {
+    setCloudFinalizeGitRunner(async (cwd, args, opts) => {
+      if (args[0] === 'push') {
+        const { GitCommandError } = await import('./local-cloud-finalize.js');
+        throw new GitCommandError(stderr, stderr);
+      }
+      return prevGit(cwd, args, opts);
+    });
+  }
+  function realPush() {
+    setCloudFinalizeGitRunner(async (cwd, args, opts) => {
+      gitCalls.push({ args, env: opts?.env });
+      if (args[0] === 'push') {
+        // Like a real push: refuse a non-fast-forward.
+        const refspec = args[args.length - 1];
+        const [sha, ref] = refspec.split(':');
+        const current = remoteBranchSha(ref.replace('refs/heads/', ''));
+        if (current) {
+          try {
+            sh(work, 'merge-base', '--is-ancestor', current, sha);
+          } catch {
+            const { GitCommandError } = await import('./local-cloud-finalize.js');
+            const text = ` ! [rejected]        ${sha} -> ${ref} (non-fast-forward)`;
+            throw new GitCommandError(text, text);
+          }
+        }
+        sh(bare, 'fetch', '-q', work, `+${refspec}`);
+        return { stdout: '', stderr: '' };
+      }
+      return prevGit(cwd, args, opts);
+    });
+  }
+
+  it('a diverged push explains it, keeps the git error, records it for Retry, and never forces', async () => {
+    sh(work, 'switch', '-q', '-c', 'feature');
+    // Someone else's commit on the remote branch.
+    sh(bare, 'fetch', '-q', work, 'refs/heads/feature:refs/heads/feature');
+    const other = path.join(tmp, 'other');
+    sh(tmp, 'clone', '-q', '-b', 'feature', bare, other);
+    sh(
+      other,
+      '-c',
+      'user.email=o@example.com',
+      '-c',
+      'user.name=O',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'theirs',
+    );
+    sh(bare, 'fetch', '-q', other, '+refs/heads/feature:refs/heads/feature');
+    fs.writeFileSync(path.join(work, 'mine.txt'), 'mine\n');
+    sh(work, 'add', '-A');
+    sh(work, 'commit', '-q', '-m', 'mine');
+    realPush();
+
+    const err = await runCloudFinalize(ctx(), { automation: 'push' }).catch((e) => e);
+    expect(err.code).toBe('push_failed');
+    expect(err.details).toMatchObject({ step: 'push', reason: 'diverged', branch: 'feature' });
+    expect(err.message).toContain('non-fast-forward');
+    expect(err.message).toContain('git pull --rebase agenthub feature');
+    for (const c of gitCalls.filter((g) => g.args[0] === 'push')) {
+      expect(c.args.join(' ')).not.toMatch(/--force|-f\b|\+/);
+    }
+    // Nothing half-created: no handoff call, no lock, a failure to retry.
+    expect(calls().some((c) => c.url.endsWith('/handoffs'))).toBe(false);
+    expect(await getCloudHandoff(session.id)).toBeNull();
+    expect(await cloudHandoffLockReason(session.id)).toBeNull();
+    expect(await getCloudFinalizeFailure(session.id)).toMatchObject({
+      code: 'push_failed',
+      step: 'push',
+      reason: 'diverged',
+      branch: 'feature',
+      automation: 'push',
+      retry: 'retry',
+    });
+    const polled = await pollCloudFinalizeStatus(session.id);
+    expect(polled.handoff).toBeNull();
+    expect(polled.failure?.reason).toBe('diverged');
+
+    // Fixed in the terminal: rebase onto theirs, then Retry.
+    sh(work, 'fetch', '-q', bare, 'feature');
+    sh(work, '-c', 'user.email=d@example.com', '-c', 'user.name=D', 'rebase', '-q', 'FETCH_HEAD');
+    const ok = await runCloudFinalize(ctx(), { automation: 'push' });
+    expect(ok.handoff.status).toBe('handed_off');
+    expect(ok.handoff.pushedSha).toBe(sh(work, 'rev-parse', 'HEAD'));
+    expect(await getCloudFinalizeFailure(session.id)).toBeNull();
+  });
+
+  it('an auth refusal names the sign-in fix and records the failure', async () => {
+    sh(work, 'switch', '-q', '-c', 'feature');
+    failPush(
+      "fatal: unable to access 'https://hub.example.com/git/acme.git/': The requested URL returned error: 403",
+    );
+    const err = await runCloudFinalize(ctx(), {}).catch((e) => e);
+    expect(err.details.reason).toBe('auth');
+    expect(err.message).toContain('Settings > Remote Hubs');
+    expect(err.message).toContain('returned error: 403');
+    expect((await getCloudFinalizeFailure(session.id))?.reason).toBe('auth');
+  });
+
+  it('an unreachable Hub after the push stays at pushed and Retry is idempotent per branch', async () => {
+    sh(work, 'switch', '-q', '-c', 'feature');
+    const head = sh(work, 'rev-parse', 'HEAD');
+    let down = true;
+    const owners = remote();
+    void owners;
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit = {}) => {
+      if (down && init.method === 'POST') throw new TypeError('fetch failed');
+      return base(url, init);
+    });
+    const err = await runCloudFinalize(ctx(), {}).catch((e) => e);
+    expect(err.code).toBe('remote_unreachable');
+    expect(err.message).toContain('never creates a second cloud session');
+    // Nothing half-created locally: pushed, not handed off.
+    expect((await getCloudHandoff(session.id))?.status).toBe('pushed');
+    expect((await getCloudFinalizeFailure(session.id))?.step).toBe('handoff');
+
+    down = false;
+    const first = await runCloudFinalize(ctx(), {});
+    expect(first.handoff).toMatchObject({ status: 'handed_off', pushedSha: head });
+    expect(await getCloudFinalizeFailure(session.id)).toBeNull();
+    const posts = calls().filter((c) => c.method === 'POST' && c.url.endsWith('/handoffs'));
+    expect(posts.every((p) => p.body?.branch === 'feature' && p.body?.headSha === head)).toBe(true);
+    // A retry after success hands back the same handoff without posting again.
+    fetchMock.mockClear();
+    const again = await runCloudFinalize(ctx(), {});
+    expect(again.created).toBe(false);
+    expect(calls().some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it('a 409 head mismatch after the push explains it and offers a re-push of HEAD', async () => {
+    sh(work, 'switch', '-q', '-c', 'feature');
+    let raced = true;
+    remote({
+      handoff: (body) => {
+        if (raced) {
+          raced = false;
+          return json({ error: 'head_mismatch', message: 'moved' }, 409);
+        }
+        return acceptHandoff(body);
+      },
+    });
+    const err = await runCloudFinalize(ctx(), {}).catch((e) => e);
+    expect(err.code).toBe('head_mismatch');
+    expect(err.details.retry).toBe('repush');
+    expect(err.message).toContain('Someone else pushed to feature');
+    expect(err.message).toContain('re-push your current HEAD');
+    expect(err.message).not.toMatch(/[–—]/);
+    expect(await getCloudHandoff(session.id)).toBeNull();
+    expect(await cloudHandoffLockReason(session.id)).toBeNull();
+    expect((await getCloudFinalizeFailure(session.id))?.retry).toBe('repush');
+
+    fs.writeFileSync(path.join(work, 'c.txt'), 'three\n');
+    sh(work, 'add', '-A');
+    sh(work, 'commit', '-q', '-m', 'more');
+    const ok = await runCloudFinalize(ctx(), {});
+    expect(ok.handoff.pushedSha).toBe(sh(work, 'rev-parse', 'HEAD'));
+  });
+
+  it('keeps the cloud run failure reason for the card', async () => {
+    sh(work, 'switch', '-q', '-c', 'feature');
+    await runCloudFinalize(ctx(), {});
+    remote({
+      latest: () =>
+        json({
+          run: { id: 'run-9', status: 'disputed', failure_reason: 'Reviewer upheld 1 finding' },
+        }),
+    });
+    const status = await pollCloudFinalizeStatus(session.id);
+    expect(status).toMatchObject({
+      runStatus: 'disputed',
+      terminal: true,
+      error: 'Reviewer upheld 1 finding',
+    });
+    expect(status.handoff!.finalizeRunId).toBe('run-9');
+  });
+});
+
+describe('new work after a handoff', () => {
+  const next = { id: 'local-session-2', name: 'Next thing', use_worktree: 0 };
+
+  async function handOffFeature() {
+    sh(work, 'switch', '-q', '-c', 'feature');
+    await runCloudFinalize(ctx(), {});
+  }
+
+  it('records the handed-off branch for the folder', async () => {
+    await handOffFeature();
+    expect([...(await handedOffBranchesIn(work))]).toEqual(['feature']);
+    expect([...(await handedOffBranchesIn(path.join(tmp, 'elsewhere')))]).toEqual([]);
+  });
+
+  it('protects a branch handed off before folders were recorded', async () => {
+    await handOffFeature();
+    // A row as an older release saved it: no folder.
+    db.prepare(`UPDATE local_cloud_handoffs SET folder = NULL`).run();
+    expect([...(await handedOffBranchesIn(work))]).toEqual([]);
+
+    const other = ctx({ session: next });
+    expect(await inspectCloudFinalize(other)).toMatchObject({ branchHandedOff: true });
+    await expect(runCloudFinalize(other, {})).rejects.toMatchObject({ code: 'branch_required' });
+    // The row is not claimed by whichever folder looked first.
+    expect(db.prepare(`SELECT folder FROM local_cloud_handoffs`).get()).toEqual({ folder: null });
+
+    const admission = await admitAgentTurn(next.id, work, {
+      sessionName: next.name,
+      remoteLink: project.remoteLink,
+    });
+    expect(admission.branchSwitch?.from).toBe('feature');
+    admission.release();
+  });
+
+  it('keeps legacy handoffs protected in every checkout linked to the same remote', async () => {
+    // A second checkout of the same repo, linked to the same remote project.
+    const work2 = path.join(tmp, 'work2');
+    sh(tmp, 'clone', '-q', work, work2);
+    sh(work2, 'config', 'user.email', 'dev@example.com');
+    sh(work2, 'config', 'user.name', 'Dev');
+    const project2 = { ...project, id: 'local-acme-2', cwd: work2, ahw: work2 } as Project;
+    const s2 = { id: 'local-session-3', name: 'Second checkout', use_worktree: 0 };
+
+    // Each checkout handed off its own branch under an older release.
+    await handOffFeature();
+    sh(work2, 'switch', '-q', '-c', 'other-feature');
+    await runCloudFinalize(ctx({ project: project2, session: s2 }), {});
+    db.prepare(`UPDATE local_cloud_handoffs SET folder = NULL`).run();
+
+    // The first checkout looks first; the second still sees its own branch.
+    expect(await handedOffBranchesIn(work, project.remoteLink)).toEqual(
+      new Set(['feature', 'other-feature']),
+    );
+    const a = await admitAgentTurn('local-session-4', work2, {
+      sessionName: 'More',
+      remoteLink: project2.remoteLink,
+    });
+    expect(a.branchSwitch?.from).toBe('other-feature');
+    a.release();
+    const b = await admitAgentTurn(next.id, work, {
+      sessionName: next.name,
+      remoteLink: project.remoteLink,
+    });
+    expect(b.branchSwitch?.from).toBe('feature');
+    b.release();
+  });
+
+  it('a turn in a new session moves the folder to a fresh branch from HEAD', async () => {
+    await handOffFeature();
+    const head = sh(work, 'rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(work, 'wip.txt'), 'wip\n');
+    const admission = await admitAgentTurn(next.id, work, { sessionName: next.name });
+    expect(admission.reason).toBeNull();
+    expect(admission.branchSwitch).toEqual({ from: 'feature', to: 'local/next-thing-local-se' });
+    admission.release();
+    expect(sh(work, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('local/next-thing-local-se');
+    expect(sh(work, 'rev-parse', 'HEAD')).toBe(head);
+    expect(fs.existsSync(path.join(work, 'wip.txt'))).toBe(true);
+
+    // Already off it: the next turn changes nothing.
+    const again = await admitAgentTurn(next.id, work, { sessionName: next.name });
+    expect(again.branchSwitch).toBeNull();
+    again.release();
+  });
+
+  it('picks another name when the suggested branch exists', async () => {
+    await handOffFeature();
+    sh(work, 'branch', 'local/next-thing-local-se');
+    const moved = await moveOffHandedOffBranch(work, next.id, next.name);
+    expect(moved?.to).toBe('local/next-thing-local-se-2');
+  });
+
+  it('Finalize from another session refuses the handed-off branch', async () => {
+    await handOffFeature();
+    const other = ctx({ session: next });
+    const state = await inspectCloudFinalize(other);
+    expect(state).toMatchObject({ needsBranch: true, branchHandedOff: true });
+    await expect(runCloudFinalize(other, {})).rejects.toMatchObject({
+      code: 'branch_required',
+      message: expect.stringContaining('feature was already handed off'),
+    });
+    await expect(runCloudFinalize(other, { branchName: 'feature' })).rejects.toMatchObject({
+      code: 'invalid_branch',
+    });
+    fs.writeFileSync(path.join(work, 'n.txt'), 'n\n');
+    const ok = await runCloudFinalize(other, { branchName: 'next', commitMessage: 'Next' });
+    expect(ok.handoff.branch).toBe('next');
   });
 });

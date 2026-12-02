@@ -1,15 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CloudUpload, ExternalLink, Loader2, Plus, RotateCw } from 'lucide-react';
-import { api, type CloudFinalizeStatusWire, type CloudHandoffWire } from '../../utils/api';
+import { AlertTriangle, CloudUpload, ExternalLink, Loader2, Plus, RotateCw } from 'lucide-react';
+import {
+  api,
+  type CloudFinalizeFailureWire,
+  type CloudFinalizeStatusWire,
+  type CloudHandoffWire,
+} from '../../utils/api';
 import {
   CLOUD_HANDOFF_LOCK_COPY,
   CLOUD_HANDOFF_PENDING_COPY,
   CLOUD_POLL_INITIAL_MS,
+  cloudFailureTitle,
+  cloudFinalizeFailed,
+  cloudFinalizeNeedsPerson,
   cloudFinalizeStatusLabel,
   cloudFinalizeStatusTone,
+  cloudRunUrl,
   nextCloudPollDelay,
   shortSha,
 } from '../../utils/cloudFinalize';
+
+/** Error codes the server stores as the session's failed attempt. */
+const RECORDED_FAILURES = new Set([
+  'push_failed',
+  'push_timeout',
+  'handoff_rejected',
+  'head_mismatch',
+  'remote_unreachable',
+  'signed_out',
+  'unavailable',
+]);
 
 function hostOf(url: string): string {
   try {
@@ -19,11 +39,64 @@ function hostOf(url: string): string {
   }
 }
 
+/** Split a stored failure message into the explanation and git's own output. */
+function splitFailure(f: CloudFinalizeFailureWire): { summary: string; gitOutput: string | null } {
+  const git = f.gitOutput?.trim() || null;
+  if (git && f.message.endsWith(git)) {
+    return { summary: f.message.slice(0, -git.length).trim(), gitOutput: git };
+  }
+  return { summary: f.message, gitOutput: git };
+}
+
+function FailurePanel({
+  failure,
+  retrying,
+  retryError,
+  onRetry,
+}: {
+  failure: CloudFinalizeFailureWire;
+  retrying: boolean;
+  retryError: string | null;
+  onRetry: () => void;
+}) {
+  const { summary, gitOutput } = splitFailure(failure);
+  return (
+    <div
+      data-testid="cloud-finalize-failure"
+      className="mt-2 rounded-md border border-red-800/60 bg-red-950/30 px-2 py-1.5 text-xs text-red-200"
+    >
+      <p className="flex items-center gap-1 font-medium">
+        <AlertTriangle size={12} /> {cloudFailureTitle(failure)}
+      </p>
+      <p className="mt-1 whitespace-pre-wrap break-words text-red-100/90">{summary}</p>
+      {gitOutput ? (
+        <pre
+          data-testid="cloud-finalize-git-output"
+          className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-black/40 px-2 py-1 font-mono text-[11px] text-slate-300"
+        >
+          {gitOutput}
+        </pre>
+      ) : null}
+      <button
+        type="button"
+        onClick={onRetry}
+        disabled={retrying}
+        data-testid="cloud-finalize-retry"
+        className="mt-1 flex items-center gap-1 text-blue-300 hover:underline disabled:opacity-60"
+      >
+        {retrying ? <Loader2 size={12} className="animate-spin" /> : <RotateCw size={12} />}
+        {failure.retry === 'repush' ? 'Re-push current HEAD' : 'Retry'}
+      </button>
+      {retryError ? <p className="mt-1 text-red-300">{retryError}</p> : null}
+    </div>
+  );
+}
+
 /**
- * The cloud Finalize card on a local session that was handed off: where the
- * work went, the cloud Finalize status (polled through the local server until
- * it ends), remote cards that could not be moved, and the lock banner.
- * Renders nothing for a session that was not handed off.
+ * The cloud Finalize card on a local session: where the work went, the cloud
+ * Finalize status (polled through the local server until it ends), a failed
+ * attempt with Retry, remote cards that could not be moved, and the lock
+ * banner. Renders nothing for a session with no handoff and no failed attempt.
  */
 export default function CloudFinalizeCard({
   sessionId,
@@ -51,6 +124,9 @@ export default function CloudFinalizeCard({
   const [pollError, setPollError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [retryingHandoff, setRetryingHandoff] = useState(false);
+  const [handoffRetryError, setHandoffRetryError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const onChangeRef = useRef(onHandoffChange);
   onChangeRef.current = onHandoffChange;
 
@@ -92,7 +168,7 @@ export default function CloudFinalizeCard({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [sessionId, refreshKey]);
+  }, [sessionId, refreshKey, reloadNonce]);
 
   const retryRelink = useCallback(async () => {
     setRetrying(true);
@@ -107,6 +183,30 @@ export default function CloudFinalizeCard({
     }
   }, [sessionId]);
 
+  // Finalize again: resumes a pending push, or pushes the current HEAD after
+  // a failed push. The server never force-pushes.
+  const retryHandoff = useCallback(async () => {
+    const automation = status?.failure?.automation ?? status?.handoff?.automation ?? 'merge';
+    setRetryingHandoff(true);
+    setHandoffRetryError(null);
+    try {
+      const result = await api.startCloudFinalize(sessionId, { automation });
+      onChangeRef.current?.(result.handoff);
+    } catch (err: any) {
+      // Push and handoff failures come back as the stored failure on reload.
+      setHandoffRetryError(
+        RECORDED_FAILURES.has(err?.code)
+          ? null
+          : err?.code === 'branch_required' || err?.code === 'uncommitted_changes'
+            ? `${err.message} Use Finalize to finish it.`
+            : err?.message || 'Retry failed.',
+      );
+    } finally {
+      setRetryingHandoff(false);
+      setReloadNonce((n) => n + 1);
+    }
+  }, [sessionId, status?.failure?.automation, status?.handoff?.automation]);
+
   if (!status) {
     return pollError ? (
       <p data-testid="cloud-finalize-poll-error" className="mx-3 mb-2 text-xs text-amber-300">
@@ -114,11 +214,46 @@ export default function CloudFinalizeCard({
       </p>
     ) : null;
   }
-  const { handoff, runStatus, terminal, error } = status;
+  const { handoff, failure, runStatus, terminal, error } = status;
+  const failurePanel = failure ? (
+    <FailurePanel
+      failure={failure}
+      retrying={retryingHandoff}
+      retryError={handoffRetryError}
+      onRetry={retryHandoff}
+    />
+  ) : null;
+
+  if (!handoff) {
+    if (!failure) return null;
+    return (
+      <div
+        data-testid="cloud-finalize-card"
+        className="mx-3 mb-2 rounded-lg border border-slate-700/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-200"
+      >
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <CloudUpload size={16} className="shrink-0 text-slate-400" />
+          <span className="font-medium">Cloud Finalize</span>
+          {failure.branch ? (
+            <span className="font-mono text-xs text-slate-400">{failure.branch}</span>
+          ) : null}
+        </div>
+        {failurePanel}
+      </div>
+    );
+  }
+
   const pending = handoff.status !== 'handed_off';
   const tone = cloudFinalizeStatusTone(runStatus);
   const toneClass =
     tone === 'good' ? 'text-emerald-300' : tone === 'bad' ? 'text-red-300' : 'text-sky-300';
+  const needsPerson = !pending && cloudFinalizeNeedsPerson(runStatus);
+  const runFailed = !pending && cloudFinalizeFailed(runStatus);
+  const linkLabel = runFailed
+    ? 'Open the failed cloud run'
+    : needsPerson
+      ? 'Open the cloud run'
+      : 'Open cloud session';
 
   return (
     <div
@@ -147,22 +282,61 @@ export default function CloudFinalizeCard({
           </span>
           {handoff.sessionUrl ? (
             <a
-              href={handoff.sessionUrl}
+              href={cloudRunUrl(handoff) ?? handoff.sessionUrl}
               target="_blank"
               rel="noopener noreferrer"
               data-testid="cloud-finalize-link"
               className="flex items-center gap-1 text-blue-300 hover:underline"
             >
-              Open cloud session <ExternalLink size={12} />
+              {linkLabel} <ExternalLink size={12} />
             </a>
-          ) : handoff.cloudSessionId ? (
+          ) : null}
+          {handoff.finalizeRunId && (runFailed || needsPerson) ? (
+            <span data-testid="cloud-finalize-run-id" className="font-mono text-xs text-slate-400">
+              Run {handoff.finalizeRunId.slice(0, 8)}
+            </span>
+          ) : null}
+          {!handoff.sessionUrl && handoff.cloudSessionId ? (
             <span className="font-mono text-xs text-slate-400">
               Cloud session {handoff.cloudSessionId}
             </span>
           ) : null}
         </div>
       )}
+      {needsPerson ? (
+        <p data-testid="cloud-finalize-needs-person" className="mt-1 text-xs text-amber-300">
+          {runStatus === 'ready_to_push'
+            ? 'Checks passed. The cloud session waits for someone to push.'
+            : 'The cloud run stopped and waits for a person. Open it to decide what happens next.'}
+        </p>
+      ) : null}
+      {runFailed ? (
+        <p data-testid="cloud-finalize-run-failed" className="mt-1 text-xs text-red-300">
+          Finalize did not ship in the cloud. Open the run to see why and continue there.
+        </p>
+      ) : null}
       {error ? <p className="mt-1 text-xs text-red-300">{error}</p> : null}
+      {pending
+        ? (failurePanel ?? (
+            <button
+              type="button"
+              onClick={retryHandoff}
+              disabled={retryingHandoff}
+              data-testid="cloud-finalize-retry"
+              className="mt-1 flex items-center gap-1 text-xs text-blue-300 hover:underline disabled:opacity-60"
+            >
+              {retryingHandoff ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <RotateCw size={12} />
+              )}
+              Retry the handoff
+            </button>
+          ))
+        : null}
+      {pending && !failurePanel && handoffRetryError ? (
+        <p className="mt-1 text-xs text-red-300">{handoffRetryError}</p>
+      ) : null}
       {pollError ? (
         <p className="mt-1 text-xs text-amber-300" data-testid="cloud-finalize-poll-error">
           {pollError}
