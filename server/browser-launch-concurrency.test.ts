@@ -26,14 +26,6 @@ const concurrencyMock = vi.hoisted(() => {
   };
 });
 
-vi.mock('@browserbasehq/stagehand', () => ({
-  Stagehand: class {
-    constructor() {
-      throw new Error('Stagehand must not launch for navigate/screenshot');
-    }
-  },
-}));
-
 vi.mock('playwright', () => ({
   chromium: {
     executablePath: () => '/tmp/fake-chromium-for-tests',

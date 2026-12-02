@@ -1,5 +1,4 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { V3 } from '@browserbasehq/stagehand';
 import {
   installBrowserSessionHardening,
   resolveRoutableBrowserContext,
@@ -12,7 +11,7 @@ describe('installBrowserSessionHardening', () => {
       if (evt === 'download') downloadHandler = fn;
     });
     const ctx = { on, route: vi.fn(async () => {}) };
-    const stagehand = { context: ctx } as unknown as V3;
+    const stagehand = { context: ctx } as unknown;
 
     await installBrowserSessionHardening(stagehand, { allowDownloads: false });
 
@@ -44,7 +43,7 @@ describe('installBrowserSessionHardening', () => {
         activePage: () => null,
         pages: () => [],
       },
-    } as unknown as V3;
+    } as unknown;
 
     await expect(
       installBrowserSessionHardening(stagehand, { allowDownloads: false }),

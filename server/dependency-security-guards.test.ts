@@ -43,42 +43,6 @@ function compareSemver(a: string, b: string): number {
 }
 
 describe('dependency security guards (PR #272)', () => {
-  // langsmith advisories cleared only at >=0.6.0:
-  //   GHSA-v34v-rq6j-cj6p (SSRF)            fixed in 0.4.6
-  //   GHSA-fw9q-39r9-c252 (proto pollution) fixed in 0.5.18
-  //   GHSA-rr7j-v2q5-chgv (redaction)       fixed in 0.5.19
-  //   GHSA-3644-q5cj-c5c7 (prompt pull)     fixed in 0.6.0
-  const LANGSMITH_MIN = '0.6.0';
-
-  it('pins a langsmith override that clears the high-severity advisories', () => {
-    const pkg = readJson('./package.json');
-    expect(pkg.overrides, 'server/package.json must keep the langsmith override').toBeDefined();
-    expect(pkg.overrides.langsmith, 'langsmith override must be present').toBeTruthy();
-
-    // The override range must start at or above the patched floor. Strip any
-    // leading range operator (^, ~, >=) before comparing the base version.
-    const base = String(pkg.overrides.langsmith).replace(/^[^\d]*/, '');
-    expect(
-      compareSemver(base, LANGSMITH_MIN) >= 0,
-      `langsmith override "${pkg.overrides.langsmith}" must be >= ${LANGSMITH_MIN}`,
-    ).toBe(true);
-  });
-
-  it('resolves every langsmith copy in the lockfile to a patched version', () => {
-    const lock = readJson('./package-lock.json');
-    const entries = Object.entries(lock.packages as Record<string, { version?: string }>).filter(
-      ([name]) => name === 'node_modules/langsmith' || name.endsWith('/node_modules/langsmith'),
-    );
-    expect(entries.length, 'expected at least one resolved langsmith entry').toBeGreaterThan(0);
-    for (const [name, meta] of entries) {
-      expect(meta.version, `${name} must have a resolved version`).toBeDefined();
-      expect(
-        compareSemver(meta.version as string, LANGSMITH_MIN) >= 0,
-        `${name}@${meta.version} must be >= ${LANGSMITH_MIN}`,
-      ).toBe(true);
-    }
-  });
-
   it('keeps client vite within the @vitejs/plugin-react peer range', () => {
     const lock = readJson('../client/package-lock.json');
     const vite = lock.packages['node_modules/vite']?.version as string | undefined;
@@ -328,70 +292,6 @@ describe('dependency security guards (high-severity advisory floors)', () => {
       pkg: 'qs',
       min: '6.16.1',
       advisory: ['GHSA-4mjr-xmp4-gh2g', 'GHSA-x5fp-wj9c-mxmx', 'GHSA-6pq8-jhm2-2vcw'],
-    },
-    // GHSA-f38q-mgvj-vph7 (7.6.3) property shadowing + GHSA-j3f2-48v5-ccww
-    // (7.6.5) infinite loop in .proto option parsing.
-    { pkg: 'protobufjs', min: '7.6.5', advisory: 'GHSA-j3f2-48v5-ccww' },
-    // GHSA-q6x5-8v7m-xcrf: overlong UTF-8 decoding.
-    { pkg: '@protobufjs/utf8', min: '1.1.1', advisory: 'GHSA-q6x5-8v7m-xcrf' },
-    // GHSA-hvrm-45r6-mjfj (cross-request JSX context leak), GHSA-w62v-xxxg-mg59
-    // (cx() escaping bypass), GHSA-xgm2-5f3f-mvvc (header de-dup drop), and
-    // GHSA-8j4g-w8fx-2239 (4.12.34) quadratic backtracking in the hono/cors
-    // preflight parser. The last one is behaviour-preserving on outputs, so it
-    // gets the CPU-footprint guard further down as well as this floor.
-    //
-    // Three more first patched on 4.13.5:
-    //   GHSA-gqvv-2mrq-wpjv  toSSG() still writes files outside the output dir
-    //   GHSA-g6gw-c38x-mqfc  unbounded dot-notation nesting in parseBody() OOM
-    //   GHSA-crvj-82cr-hjcx  query parser reads params after the URL fragment
-    // All three cover `< 4.13.5` with no backport, so the floor is raised to
-    // 4.13.5 (it subsumes the 4.12.34 fix). hono is transitive via
-    // @hono/node-server (`^4`) and @modelcontextprotocol/sdk (`^4.11.4`), both
-    // of which admit 4.13.x, so this is a plain re-resolve with no override.
-    //
-    // GHSA-5r4p-p66f-jhc7 (4.13.11): serveStatic decoded the request path a
-    // second time, so encoded paths slipped past middleware scoped to static
-    // routes. The floor moves to 4.13.11, which subsumes everything above.
-    //
-    // 4.13.16 closed five more: validator('form') skipped multipart bodies
-    // with extra parameters (GHSA-4h7h-rv7c-7m2v), csrf() let hyperlink
-    // auditing `text/ping` through (GHSA-46wx-v44x-9hh2), RegExpRouter skipped
-    // wildcard middleware for some route sets (GHSA-h7mg-cq63-vhpq), mount()
-    // forwarded paths past middleware scoped inside the prefix
-    // (GHSA-4m76-xfj5-7975), and the css helper missed a split closing tag
-    // (GHSA-3gg2-335m-rxc6). Both parents admit 4.13.x; plain re-resolve.
-    {
-      pkg: 'hono',
-      min: '4.13.16',
-      advisory: [
-        'GHSA-8j4g-w8fx-2239',
-        'GHSA-gqvv-2mrq-wpjv',
-        'GHSA-g6gw-c38x-mqfc',
-        'GHSA-crvj-82cr-hjcx',
-        'GHSA-5r4p-p66f-jhc7',
-        'GHSA-4h7h-rv7c-7m2v',
-        'GHSA-46wx-v44x-9hh2',
-        'GHSA-h7mg-cq63-vhpq',
-        'GHSA-4m76-xfj5-7975',
-        'GHSA-3gg2-335m-rxc6',
-      ],
-    },
-    // GHSA-frvp-7c67-39w9: serve-static path traversal via encoded backslash.
-    // The advisory covers `< 2.0.5` with no backport, so the whole 1.x line is
-    // affected. Its sole consumer, @modelcontextprotocol/sdk, declares
-    // `^1.19.9` even at its newest release, so 2.x is reachable only through
-    // the server `@hono/node-server` override asserted below.
-    // GHSA-rmxm-3fg6-px4f (2.1.3): serveStatic decoded the request path a
-    // second time, so an encoded path could skip middleware mounted on the
-    // static route. Range `>= 1.19.10, < 2.1.3`; it subsumes the 2.0.5 fix.
-    // 2.1.6 fixed an unhandled ECONNRESET during an async WebSocket upgrade
-    // that crashed the process (GHSA-qv5m-9pm6-hqp3) and backslashes parsed as
-    // path separators, bypassing path rules at a reverse proxy
-    // (GHSA-jpvv-r467-5p4w).
-    {
-      pkg: '@hono/node-server',
-      min: '2.1.6',
-      advisory: ['GHSA-rmxm-3fg6-px4f', 'GHSA-qv5m-9pm6-hqp3', 'GHSA-jpvv-r467-5p4w'],
     },
     // GHSA-r4q5-vmmm-2653 (1.16.0): Authorization header leaked across a
     // cross-domain redirect. 1.16.1 closed two more stripping gaps: array-form
@@ -716,18 +616,6 @@ describe('dependency security guards (high-severity advisory floors)', () => {
       min: '4.1.12',
       advisory: ['GHSA-82fw-gwwq-j7x9', 'GHSA-qxg6-89mg-rqv8', 'GHSA-xp26-3454-mjgp'],
     },
-    // GHSA-866g-f22w-33x8 (low): uncontrolled resource consumption in
-    // `createJsonResponseHandler`, first patched at 3.0.28 on the 3.x line.
-    // The first-party @ai-sdk family pins provider-utils to an exact 3.0.23, so
-    // the fix is reachable only through the server override asserted in
-    // OVERRIDE_FLOORS. The override is upper-bounded (<3.0.31): the undici-window
-    // guard further down explains why, and asserts the ceiling. Server-only.
-    {
-      pkg: '@ai-sdk/provider-utils',
-      min: '3.0.28',
-      advisory: 'GHSA-866g-f22w-33x8',
-      only: ['server'],
-    },
 
     // --- 11-finding audit (axios; extract-zip & image-size contained) ---
 
@@ -753,22 +641,6 @@ describe('dependency security guards (high-severity advisory floors)', () => {
         'GHSA-9fr6-4gfg-395g',
         'GHSA-vh66-26gq-q6x8',
       ],
-      only: ['server'],
-    },
-
-    // --- 5-finding audit (basic-ftp; extract-zip & image-size contained) ---
-
-    // Quadratic-time backtracking in the Unix directory-listing parser behind
-    // Client.list(). Vulnerable `<= 6.2.0`, no 5.x backport. Server-only, via
-    // stagehand -> puppeteer-core -> @puppeteer/browsers -> proxy-agent ->
-    // pac-proxy-agent -> get-uri (`^5.0.2`), so it is held by an override.
-    // 6.2.3: CR/LF in a password or resumed-download path threw an uncaught
-    // exception (GHSA-r4jh-29pc-gfqr). 6.2.4: a `__proto__` fact name in an
-    // MLSD listing crashed Client.list() (GHSA-5pm8-86m8-9m6r).
-    {
-      pkg: 'basic-ftp',
-      min: '6.2.4',
-      advisory: ['GHSA-c475-qrg2-pj4r', 'GHSA-r4jh-29pc-gfqr', 'GHSA-5pm8-86m8-9m6r'],
       only: ['server'],
     },
 
@@ -805,9 +677,6 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // Event-loop DoS through indexed source-map section offsets. postcss and
     // css-tree consume it (`^1.2.1`) in every workspace.
     { pkg: 'source-map-js', min: '1.2.2', advisory: 'GHSA-68fv-2mgg-jv7q' },
-    // Stack exhaustion copying deeply nested values. Server only, via
-    // pino-pretty (`^4.0.0`).
-    { pkg: 'fast-copy', min: '4.1.0', advisory: 'GHSA-jggr-w7fw-pc2j', only: ['server'] },
 
     // --- 17-finding audit (shell-quote, MCP SDK; the rest contained below) ---
 
@@ -819,15 +688,6 @@ describe('dependency security guards (high-severity advisory floors)', () => {
       min: '1.11.0',
       advisory: 'GHSA-pqg4-j6r4-53mv',
       only: ['root', 'mobile'],
-    },
-    // OAuth client could send credentials to an authorization server chosen by
-    // the MCP server. Server only, via stagehand (`^1.17.2`) and @google/genai
-    // (`^1.25.2`), both in range.
-    {
-      pkg: '@modelcontextprotocol/sdk',
-      min: '1.31.0',
-      advisory: 'GHSA-6qxp-vccf-f47h',
-      only: ['server'],
     },
     // Arbitrary JavaScript execution when opening a malicious PDF
     // (>= 5.6.83, < 6.2.108). Direct client dependency for the attachment
@@ -882,11 +742,9 @@ describe('dependency security guards (high-severity advisory floors)', () => {
 
     // GHSA-mrhx-c7xc-m3w5: memory exhaustion validating oversized constrained
     // collections. Patched only at 4.6.6 (`< 4.6.6`, no 3.x backport). The
-    // server's own zod moved to `^4.6.6`; zod-to-openapi and the @ai-sdk family
-    // all admit 4.x. The 3.x copies that remain cannot take 4.x and are
-    // contained by the zod 3.x guard further down, so this floor is scoped to
-    // the 4.x line.
-    { pkg: 'zod', min: '4.6.6', advisory: 'GHSA-mrhx-c7xc-m3w5', line: '4.x', only: ['server'] },
+    // server's own zod is on `^4.6.6`; the 3.x copies left with stagehand, so the
+    // floor covers every server copy.
+    { pkg: 'zod', min: '4.6.6', advisory: 'GHSA-mrhx-c7xc-m3w5', only: ['server'] },
 
     // GHSA-37g9-w4hg-h9qr: memory exhaustion via unbounded automatic pong
     // responses. Patched per line: 8.23.0 and the 7.5.14 backport. The server
@@ -1149,107 +1007,6 @@ describe('brace-expansion bounds expansion (GHSA-mh99-v99m-4gvg, GHSA-rgw5-rvv9-
       // in the cap, so the run has to produce the full, correct result set.
       expect(child.stdout, detail).toBe(`RESULTS=${PARTS_BOMB_RESULTS}`);
     }, 60_000);
-  }
-});
-
-/**
- * GHSA-8j4g-w8fx-2239: `hono/cors` reflects `Access-Control-Request-Headers` on
- * a preflight when `allowHeaders` is unset (the default), and parsed it with a
- * whitespace-tolerant regex whose backtracking is quadratic in the value's
- * length. A single OPTIONS request carrying one long whitespace run with no
- * delimiter burns seconds of CPU: measured on 4.12.32, 50 000 spaces takes
- * 2.7 s, 100 000 takes 8.5 s and 200 000 takes 39.5 s. 4.12.34 answers all
- * three in ~4 ms.
- *
- * Both versions return the *identical* reflected header, so no output
- * assertion can separate them -- the resource the fix bounds is CPU time. As
- * with the brace-expansion heap guard above, the reliable way to constrain
- * that is a child process under a hard timeout, which turns it into a binary
- * exit-code assertion instead of a flaky in-process wall-clock threshold.
- *
- * The whitespace has to sit *between* two tokens. A leading or trailing run is
- * stripped by the `Headers` constructor before the middleware ever sees it, so
- * `x-a<spaces>x-b` is the shape that actually reaches the parser.
- *
- * 200 000 spaces puts the patched path at ~0.24 s wall (including node boot)
- * and the vulnerable path at ~40 s, so a 10 s cap leaves ~40x headroom on the
- * patched side and still fires ~4x before the vulnerable side could finish.
- */
-describe('hono/cors bounds preflight header parsing (GHSA-8j4g-w8fx-2239)', () => {
-  const WHITESPACE_RUN = 200_000;
-  const CHILD_TIMEOUT_MS = 10_000;
-  /** `x-a` + the run + `x-b`, i.e. what the middleware must reflect back. */
-  const EXPECTED_ALLOW_LENGTH = WHITESPACE_RUN + 6;
-
-  /**
-   * Every `hono` copy installed at the version its lockfile resolved. A
-   * mismatch means the tree predates the lock, so the code on disk says
-   * nothing about what a fresh `npm ci` would install.
-   */
-  const copies: Array<{ workspace: string; key: string; cwd: string; version: string }> = [];
-  for (const { name, lock } of LOCKFILES) {
-    const root = dirname(join(here, lock));
-    for (const [key, meta] of Object.entries(lockPackages(lock))) {
-      if (packageNameOf(key) !== 'hono' || !meta.version) continue;
-      const manifest = join(root, key, 'package.json');
-      if (!existsSync(manifest)) continue;
-      const installed = (JSON.parse(readFileSync(manifest, 'utf8')) as { version?: string })
-        .version;
-      if (installed !== meta.version) continue;
-      // Resolve from the parent of the copy's own `node_modules` so the bare
-      // specifier below can only land on this copy, not a hoisted sibling.
-      const cwd = join(root, key.slice(0, key.lastIndexOf('node_modules/')) || '.');
-      copies.push({ workspace: name, key, cwd, version: meta.version });
-    }
-  }
-
-  if (copies.length === 0) {
-    it.skip('no hono copy is installed at its lockfile version (run npm ci --include=dev)', () => {});
-  }
-
-  for (const { workspace, key, cwd, version } of copies) {
-    // Above the suite-wide 15 s testTimeout: a vulnerable copy has to be
-    // allowed to run into CHILD_TIMEOUT_MS so the failure reads as "the
-    // preflight parse never returned" and not as a bare vitest timeout.
-    it(`${workspace}: ${key}@${version} answers a whitespace-padded preflight promptly`, () => {
-      const child = spawnSync(
-        process.execPath,
-        [
-          '--input-type=module',
-          '-e',
-          `const { Hono } = await import('hono');
-           const { cors } = await import('hono/cors');
-           const app = new Hono();
-           app.use('*', cors());
-           app.get('/probe', (c) => c.text('ok'));
-           const headers = new Headers({
-             Origin: 'https://example.test',
-             'Access-Control-Request-Method': 'GET',
-           });
-           headers.set(
-             'Access-Control-Request-Headers',
-             'x-a' + ' '.repeat(${WHITESPACE_RUN}) + 'x-b',
-           );
-           const res = await app.request('/probe', { method: 'OPTIONS', headers });
-           process.stdout.write(
-             'ALLOW=' + String(res.headers.get('access-control-allow-headers') ?? '').length,
-           );`,
-        ],
-        { cwd, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS },
-      );
-
-      const detail =
-        `${workspace}: ${key}@${version} did not answer a preflight carrying a ` +
-        `${WHITESPACE_RUN}-space run within ${CHILD_TIMEOUT_MS} ms; it is missing the ` +
-        `GHSA-8j4g-w8fx-2239 fix for quadratic backtracking in the Access-Control-Request-` +
-        `Headers parser. exit=${child.status} signal=${child.signal} ` +
-        `stderr=${(child.stderr || '').slice(-400)}`;
-
-      expect(child.status, detail).toBe(0);
-      // Guards the other direction: a middleware that stopped reflecting the
-      // requested headers would also finish inside the timeout.
-      expect(child.stdout, detail).toBe(`ALLOW=${EXPECTED_ALLOW_LENGTH}`);
-    }, 30_000);
   }
 });
 
@@ -1557,26 +1314,6 @@ describe('override-backed advisory floors', () => {
   }> = [
     {
       manifest: 'server',
-      pkg: '@ai-sdk/provider-utils',
-      min: '3.0.28',
-      advisory: 'GHSA-866g-f22w-33x8',
-      // The first-party `ai` / `@ai-sdk/*` family pins provider-utils to an
-      // exact version (3.0.23), so without the override npm keeps the
-      // vulnerable 3.0.23 in place. See the undici-window note below for why
-      // the override is upper-bounded at <3.0.31 rather than an open `^3.0.28`.
-      parentRange: '3.0.23',
-    },
-    {
-      manifest: 'server',
-      pkg: '@hono/node-server',
-      min: '2.1.6',
-      advisory: 'GHSA-jpvv-r467-5p4w',
-      // @modelcontextprotocol/sdk declares `^1.19.9 || ^2.0.5` (>= 1.31), which
-      // still admits a vulnerable 1.x; the override keeps the 2.x floor explicit.
-      parentRange: '^1.19.9 || ^2.0.5',
-    },
-    {
-      manifest: 'server',
       pkg: 'qs',
       min: '6.16.1',
       advisory: 'GHSA-6pq8-jhm2-2vcw',
@@ -1594,17 +1331,6 @@ describe('override-backed advisory floors', () => {
       // the override npm re-resolves back to 0.8.1, inside the vulnerable
       // `>=0.8.0 <0.8.3` range.
       parentRange: '0.8.1',
-    },
-    {
-      manifest: 'server',
-      pkg: 'basic-ftp',
-      min: '6.2.4',
-      advisory: 'GHSA-5pm8-86m8-9m6r',
-      // get-uri 6.x (under pac-proxy-agent) declares `^5.0.2` and the fix only
-      // exists on 6.x. The 6.0 break (separate transfer hosts refused by
-      // default) is a hardening get-uri never relies on; it only calls
-      // access/lastMod/list/downloadTo/close, whose typings are unchanged.
-      parentRange: '^5.0.2',
     },
     {
       manifest: 'client',
@@ -1671,29 +1397,6 @@ describe('unpatched advisories (containment guards)', () => {
     flags?: { dev?: boolean; optional?: boolean };
     why: string;
   }> = [
-    // Vulnerable range `<= 2.0.1`; 2.0.1 is the newest version extract-zip has
-    // ever published. Two advisories of the same shape -- symlink path traversal
-    // while unpacking a zip (GHSA-jmr9-qjv8-65gv arbitrary write,
-    // GHSA-7pqw-9j4j-h8q3 arbitrary file write via symlink entries) -- both
-    // `first_patched_version: null`, so there is nothing to upgrade to. Only
-    // exploitable by an archive an attacker controls.
-    //
-    // Escaping it needs a parent that drops the dependency outright:
-    // `@puppeteer/browsers` 3.x swapped to `modern-tar` (rejected below), and
-    // electron 41.10.x moved to `@electron-internal/extract-zip`, which is how
-    // root got rid of its copy (asserted after this loop).
-    {
-      workspace: 'server',
-      pkg: 'extract-zip',
-      advisory: ['GHSA-jmr9-qjv8-65gv', 'GHSA-7pqw-9j4j-h8q3'],
-      vulnerableRange: '<= 2.0.1',
-      dependents: ['@puppeteer/browsers'],
-      // Optional throughout: @browserbasehq/stagehand -> puppeteer-core ->
-      // @puppeteer/browsers, used only to unpack a browser build downloaded
-      // from Chrome for Testing. The ReAct browser tool runs on Playwright.
-      flags: { optional: true },
-      why: 'puppeteer-core pins @puppeteer/browsers at exactly 2.3.0 (an override to the 3.x line that drops extract-zip breaks that pin), 22.15.0 is the top of the 22.x line stagehand accepts, and the only clean escape is stagehand 3 -> 4, which replaces the whole browser backend',
-    },
     // Memory exhaustion validating oversized constrained collections. Patched
     // only on zod 4.6.6 with no 3.x backport. @expo/cli declares `zod ^3.25.76`
     // and imports the 3.x API, so an override across the major would break the
@@ -1790,16 +1493,6 @@ describe('unpatched advisories (containment guards)', () => {
     // <= 4.3.1`; 4.3.1 (2023) is the newest release and
     // `first_patched_version` is null. Only reachable by merging attacker
     // JSON, and neither consumer below does that.
-    {
-      workspace: 'server',
-      pkg: 'deepmerge',
-      advisory: ['GHSA-gcqx-w48m-w2h4'],
-      vulnerableRange: '>= 4.2.0, <= 4.3.1',
-      // The server imports stagehand for types only (the zod guard below
-      // fails if that changes), so this copy is never loaded.
-      dependents: ['@browserbasehq/stagehand'],
-      why: 'no deepmerge release fixes it; stagehand is a types-only import on the server, so its option merging never runs',
-    },
     {
       workspace: 'mobile',
       pkg: 'deepmerge',
@@ -2083,67 +1776,26 @@ describe('unpatched advisories (containment guards)', () => {
   }
 
   /**
-   * GHSA-mrhx-c7xc-m3w5 is patched only on zod 4.6.6. The server's own copy is
-   * on 4.x and floored above, but three 3.x copies remain nested under parents
-   * that import the 3.x API and declare 3.x-only ranges:
-   *
-   *   @langchain/core 0.3 (`^3.25.32`) and @langchain/openai 0.4 (`^3.22.4`),
-   *     both pulled in by @browserbasehq/stagehand, plus the nested `openai`
-   *   chromium-bidi (exactly `3.23.8`), optional, via puppeteer-core
-   *
-   * Forcing zod 4 under them breaks their schema code. None of it runs: the
-   * server imports stagehand for types only, so neither langchain nor
-   * puppeteer is ever loaded. This guard pins the set of packages that resolve
-   * to a vulnerable copy, so a new consumer (or a runtime stagehand import
-   * that makes these reachable) forces the note to be re-derived.
+   * The server used to depend on @browserbasehq/stagehand for one type it never
+   * needed. Its tree carried extract-zip (GHSA-jmr9-qjv8-65gv,
+   * GHSA-7pqw-9j4j-h8q3, no fix published), zod 3.x under langchain and
+   * chromium-bidi (GHSA-mrhx-c7xc-m3w5, fixed only on 4.6.6) and deepmerge
+   * (GHSA-gcqx-w48m-w2h4, no fix published). Dropping the dependency removed all
+   * of them. A returning copy needs a fresh containment entry, not silence.
    */
-  it('server: zod copies below 4.6.6 stay confined to stagehand internals (GHSA-mrhx-c7xc-m3w5)', () => {
+  it('server: unfixed packages that left with stagehand stay out of the tree', () => {
     const packages = lockPackages(LOCKFILES.find((l) => l.name === 'server')!.lock);
-    const consumers = new Set<string>();
-    for (const [key, meta] of Object.entries(packages)) {
-      const declared = {
-        ...(meta.dependencies ?? {}),
-        ...(meta.optionalDependencies ?? {}),
-        ...(meta.peerDependencies ?? {}),
-      };
-      if (!declared.zod) continue;
-      const resolved = resolveDependency(packages, key, 'zod');
-      const version = resolved ? packages[resolved]?.version : undefined;
-      if (version && compareSemver(version, '4.6.6') < 0) consumers.add(key);
-    }
+    const returned = Object.entries(packages)
+      .filter(([key, meta]) => {
+        const name = packageNameOf(key);
+        if (['@browserbasehq/stagehand', 'extract-zip', 'deepmerge'].includes(name)) return true;
+        return name === 'zod' && !!meta.version && compareSemver(meta.version, '4.6.6') < 0;
+      })
+      .map(([key, meta]) => `${key}@${meta.version}`);
     expect(
-      [...consumers].sort(),
-      'a new package resolves to a zod copy below 4.6.6 (GHSA-mrhx-c7xc-m3w5, no 3.x fix); ' +
-        'the accepted-risk note only covers stagehand-internal consumers the server never loads',
-    ).toEqual(
-      [
-        'node_modules/@langchain/core',
-        'node_modules/@langchain/openai',
-        'node_modules/@langchain/openai/node_modules/openai',
-        'node_modules/chromium-bidi',
-      ].sort(),
-    );
-
-    const listed = spawnSync('git', ['grep', '-l', '@browserbasehq/stagehand', '--', '*.ts'], {
-      cwd: here,
-      encoding: 'utf8',
-    });
-    const runtimeLoad = /(\bfrom|\bimport\s*\(|\brequire\s*\()\s*['"]@browserbasehq\/stagehand/;
-    const runtimeImports = listed.stdout
-      .split('\n')
-      .filter((f) => f && !/\.test\.ts$/.test(f))
-      .filter((f) =>
-        runtimeLoad.test(
-          readFileSync(join(here, f), 'utf8').replace(
-            /import\s+type\s[^;]*?from\s*['"][^'"]+['"]/g,
-            '',
-          ),
-        ),
-      );
-    expect(
-      runtimeImports,
-      'the server now loads stagehand at runtime, which makes its zod 3.x copies reachable ' +
-        '(GHSA-mrhx-c7xc-m3w5); re-assess before shipping',
+      returned,
+      'these copies carry advisories with no compatible fix; write a containment entry ' +
+        '(dependents, install class, why) before shipping them in the server tree',
     ).toEqual([]);
   });
 
@@ -2260,100 +1912,6 @@ describe('unpatched advisories (containment guards)', () => {
       const hits = sources.filter(([, text]) => pattern.test(text)).map(([f]) => f);
       expect(hits, `${advisory}. Bump electron to >= 42.11.9 first.`).toEqual([]);
     }
-  });
-
-  /**
-   * GHSA-866g-f22w-33x8 (low): uncontrolled resource consumption in
-   * `createJsonResponseHandler`. The reachable sink parses responses from
-   * configured, trusted LLM provider endpoints, not attacker-controlled hosts.
-   *
-   * FIXED via an upper-bounded override -- but the bound is the whole point, so
-   * it gets its own guard rather than a bare FLOORS floor. Two facts pull
-   * against each other:
-   *
-   *   1. The advisory is first patched at **3.0.28** on the 3.x line. The
-   *      first-party `ai` / `@ai-sdk/*` family pins provider-utils to an *exact*
-   *      version (3.0.23), so a plain re-resolve leaves 3.0.23 in place; the fix
-   *      is reachable only through the server `@ai-sdk/provider-utils` override.
-   *   2. From **3.0.31** onward the package intermittently declares a hard
-   *      runtime dependency on `undici@^5.29.0` (present in 3.0.31-33, 3.0.35+;
-   *      absent in 3.0.28-30 and, oddly, 3.0.34). undici 5.29.0 is the top of
-   *      the 5.x line and is affected by three *unpatched-on-5.x* HIGH
-   *      advisories -- GHSA-vxpw-j846-p89q (WebSocket fragment-count DoS),
-   *      GHSA-vrm6-8vpv-qv8q (permessage-deflate memory exhaustion),
-   *      GHSA-v9p9-hfj2-hcw8 (WebSocket unhandled exception) -- all first patched
-   *      only on undici 6.x. So an open `^3.0.28` override would clear one LOW
-   *      advisory and import three HIGH ones.
-   *
-   * The override is therefore bounded to the contiguous undici-free patched
-   * window `>=3.0.28 <3.0.31` (resolves to 3.0.30). 3.0.34 is also undici-free
-   * but is an island between undici-carrying releases, so the ceiling stays at
-   * the clean run rather than reaching for it. The FLOORS entry above asserts
-   * the >=3.0.28 patch; the guard below asserts the <3.0.31 ceiling AND that no
-   * `undici` node exists in the server tree -- the two together are what keep
-   * the fix from silently regressing into the undici-carrying line.
-   *
-   * The `pins exactly` assertion records the fact that makes the override
-   * necessary in the first place: if the first-party family ever stops pinning
-   * exactly, a plain bump becomes possible and the override can be revisited.
-   *
-   * Not asserted: that every consumer's *range* stays inside the advisory. It
-   * does not, and should not be forced to -- the third-party
-   * `ollama-ai-provider-v2` declares `^3.0.17`, which formally admits 3.1.0+.
-   */
-  it('server: @ai-sdk/provider-utils stays in the undici-free patched window (>=3.0.28 <3.0.31)', () => {
-    const packages = lockPackages('./package-lock.json');
-
-    const copies = Object.entries(packages).filter(
-      ([key, meta]) => packageNameOf(key) === '@ai-sdk/provider-utils' && meta.version,
-    );
-    expect(
-      copies.length,
-      'expected at least one @ai-sdk/provider-utils copy in the server lockfile',
-    ).toBeGreaterThan(0);
-    for (const [key, meta] of copies) {
-      expect(
-        satisfies(meta.version as string, '>=3.0.28 <3.0.31'),
-        `${key}@${meta.version} is outside the undici-free patched window >=3.0.28 <3.0.31 ` +
-          `(>=3.0.28 clears GHSA-866g-f22w-33x8; <3.0.31 keeps the undici@5.x HIGH advisories ` +
-          `GHSA-vxpw-j846-p89q / GHSA-vrm6-8vpv-qv8q / GHSA-v9p9-hfj2-hcw8 out of the tree)`,
-      ).toBe(true);
-    }
-
-    // The upper bound only matters because the undici-carrying releases pull a
-    // vulnerable transport in. Assert the outcome directly: no undici anywhere
-    // in the server tree. If a re-resolve ever lands provider-utils on an
-    // undici-carrying version this fails here as well as on the version window.
-    const undici = Object.keys(packages).filter((k) => packageNameOf(k) === 'undici');
-    expect(
-      undici,
-      'undici appeared in the server tree; @ai-sdk/provider-utils >=3.0.31 pulls undici@^5.29.0, ' +
-        'which carries unpatched-on-5.x HIGH advisories. Keep the override below 3.0.31.',
-    ).toEqual([]);
-  });
-
-  it('server: the first-party @ai-sdk family pins @ai-sdk/provider-utils exactly', () => {
-    const packages = lockPackages('./package-lock.json');
-    const ranged: string[] = [];
-    let pinned = 0;
-
-    for (const [key, meta] of Object.entries(packages)) {
-      const name = packageNameOf(key);
-      if (name !== 'ai' && !name.startsWith('@ai-sdk/')) continue;
-      const spec = meta.dependencies?.['@ai-sdk/provider-utils'];
-      if (!spec || NON_REGISTRY_SPEC.test(spec)) continue;
-      if (/^\d+\.\d+\.\d+$/.test(spec)) pinned++;
-      else ranged.push(`${name} -> ${spec}`);
-    }
-
-    expect(pinned, 'expected first-party @ai-sdk consumers in the server lockfile').toBeGreaterThan(
-      0,
-    );
-    expect(
-      ranged.sort(),
-      'these first-party @ai-sdk packages no longer pin @ai-sdk/provider-utils exactly; an overrides ' +
-        'entry may now be safe where it previously broke the stack at runtime',
-    ).toEqual([]);
   });
 });
 

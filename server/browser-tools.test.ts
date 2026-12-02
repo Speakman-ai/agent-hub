@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { V3 } from '@browserbasehq/stagehand';
 import { browserScreenshotDirForSession } from './browser-screenshot-store.js';
 import { mergePendingContextWithCap, MAX_PENDING_CONTEXT_BYTES } from './chat.js';
 
@@ -78,10 +77,6 @@ function makeMockStagehand(
     act: vi.fn(async () => {}),
     extract: vi.fn(extras?.extract ?? (async () => ({ ok: true }))),
   };
-}
-
-function asV3(sh: unknown): V3 {
-  return sh as V3;
 }
 
 describe('browser-tools — looksLikeSelectorTarget', () => {
@@ -703,7 +698,7 @@ describe('browser-tools — direct helpers', () => {
 
   it('browserNavigate rejects before goto on private IP', async () => {
     const page = makeMockPage();
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const r = await browserNavigate(sh, 'http://192.168.1.1/');
     expect(r.ok).toBe(false);
     expect(page.goto).not.toHaveBeenCalled();
@@ -713,7 +708,7 @@ describe('browser-tools — direct helpers', () => {
     const page = makeMockPage();
     page.goto.mockResolvedValueOnce(null);
     vi.spyOn(page, 'url').mockReturnValue('http://127.0.0.1/after-redirect');
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const r = await browserNavigate(sh, 'https://example.com/');
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/landed on a disallowed URL/i);
@@ -723,7 +718,7 @@ describe('browser-tools — direct helpers', () => {
     const page = makeMockPage();
     page.goBack.mockResolvedValueOnce(undefined);
     vi.spyOn(page, 'url').mockReturnValue('http://192.168.1.1/');
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const r = await browserBack(sh);
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/History navigation landed on a disallowed URL/i);
@@ -733,7 +728,7 @@ describe('browser-tools — direct helpers', () => {
     const page = makeMockPage();
     page.goForward.mockResolvedValueOnce(undefined);
     vi.spyOn(page, 'url').mockReturnValue('http://127.0.0.1/');
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const r = await browserForward(sh);
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/History navigation landed on a disallowed URL/i);
@@ -741,7 +736,7 @@ describe('browser-tools — direct helpers', () => {
 
   it('browserWaitFixed networkidle vs selector', async () => {
     const page = makeMockPage();
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const a = await browserWaitFixed(sh, 'network_idle');
     expect(a.ok).toBe(true);
     expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: 30_000 });
@@ -756,7 +751,7 @@ describe('browser-tools — direct helpers', () => {
   it('browserScreenshot encodes JPEG and only rejects past the memory ceiling', async () => {
     const page = makeMockPage();
     page.screenshot.mockResolvedValueOnce(Buffer.from([0xff, 0xd8, 0xff]));
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const ok = await browserScreenshot(sh);
     expect(ok.ok).toBe(true);
     expect(page.screenshot).toHaveBeenCalledWith(
@@ -777,7 +772,7 @@ describe('browser-tools — direct helpers', () => {
 
   it('browserScroll rejects unknown direction', async () => {
     const page = makeMockPage();
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const r = await browserScroll(sh, 'nope');
     expect(r.ok).toBe(false);
     expect(page.evaluate).not.toHaveBeenCalled();
@@ -863,7 +858,7 @@ describe('installPersistentDocumentNavigationGuard', () => {
 
   it('fails off-pin Document requests at request time, before egress (real CDP event shape)', async () => {
     const { page, send, handlers } = makeCdpPage();
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const guard = await installPersistentDocumentNavigationGuard(sh, (u) =>
       u.startsWith(`${PIN}/`),
     );
@@ -900,7 +895,7 @@ describe('installPersistentDocumentNavigationGuard', () => {
 
   it('honors a nested request.resourceType as a fallback for shape drift', async () => {
     const { page, send, handlers } = makeCdpPage();
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     await installPersistentDocumentNavigationGuard(sh, () => false);
     const h = handlers.get('Fetch.requestPaused')!;
     h({ requestId: 'n1', request: { url: 'https://example.com/', resourceType: 'Document' } });
@@ -912,7 +907,7 @@ describe('installPersistentDocumentNavigationGuard', () => {
 
   it('does not intercept subresource requests (same scope as navigate-time policy)', async () => {
     const { page, send, handlers } = makeCdpPage();
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     await installPersistentDocumentNavigationGuard(sh, () => false);
     const h = handlers.get('Fetch.requestPaused')!;
     h({
@@ -933,7 +928,7 @@ describe('installPersistentDocumentNavigationGuard', () => {
       expect(handlers.has('Fetch.requestPaused')).toBe(true);
       return {};
     });
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const guard = await installPersistentDocumentNavigationGuard(sh, () => true);
     expect(guard.installed).toBe(true);
     const onOrder = mainSession.on.mock.invocationCallOrder[0]!;
@@ -942,7 +937,7 @@ describe('installPersistentDocumentNavigationGuard', () => {
   });
 
   it('returns installed:false when the page has no CDP session', async () => {
-    const sh = asV3(makeMockStagehand(makeMockPage()));
+    const sh = makeMockStagehand(makeMockPage());
     const guard = await installPersistentDocumentNavigationGuard(sh, () => true);
     expect(guard.installed).toBe(false);
   });
@@ -950,7 +945,7 @@ describe('installPersistentDocumentNavigationGuard', () => {
   it('detaches the handler and returns installed:false when Fetch.enable fails', async () => {
     const { page, send, handlers, mainSession } = makeCdpPage();
     send.mockRejectedValueOnce(new Error('Fetch domain unavailable'));
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const guard = await installPersistentDocumentNavigationGuard(sh, () => true);
     expect(guard.installed).toBe(false);
     // No orphaned handler left behind after the failed enable.
@@ -960,7 +955,7 @@ describe('installPersistentDocumentNavigationGuard', () => {
 
   it('uninstall detaches the handler and disables Fetch', async () => {
     const { page, send, handlers, mainSession } = makeCdpPage();
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const guard = await installPersistentDocumentNavigationGuard(sh, () => true);
     expect(handlers.has('Fetch.requestPaused')).toBe(true);
     await guard.uninstall();
@@ -973,7 +968,7 @@ describe('installPersistentDocumentNavigationGuard', () => {
     const { page, mainSession } = makeCdpPage();
     const detach = vi.fn(async () => {});
     (mainSession as unknown as { detach: () => Promise<void> }).detach = detach;
-    const sh = asV3(makeMockStagehand(page));
+    const sh = makeMockStagehand(page);
     const guard = await installPersistentDocumentNavigationGuard(sh, () => true);
     await guard.uninstall();
     expect(detach).toHaveBeenCalledTimes(1);
