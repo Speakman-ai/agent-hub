@@ -566,7 +566,14 @@ export function createRemoteHubService(deps: RemoteHubServiceDeps) {
 
 export type RemoteHubService = ReturnType<typeof createRemoteHubService>;
 
-type Op = keyof RemoteHubService;
+/** Ops main adds on top of the keystore service (the desktop runner opt-in). */
+export interface RemoteHubBridgeExtras {
+  setRunnerAllowed(args: { id: unknown; allowed: unknown }): unknown;
+}
+
+export type RemoteHubBridgeService = RemoteHubService & Partial<RemoteHubBridgeExtras>;
+
+type Op = keyof RemoteHubService | keyof RemoteHubBridgeExtras;
 const OPS = new Set<Op>([
   'list',
   'candidates',
@@ -576,6 +583,7 @@ const OPS = new Set<Op>([
   'remove',
   'getKey',
   'markSignedOut',
+  'setRunnerAllowed',
 ]);
 
 export interface BridgeResponse {
@@ -592,7 +600,7 @@ export interface BridgeResponse {
  */
 export async function handleRemoteHubBridgeMessage(
   msg: unknown,
-  service: RemoteHubService,
+  service: RemoteHubBridgeService,
 ): Promise<BridgeResponse | null> {
   if (!msg || typeof msg !== 'object') return null;
   const m = msg as { type?: unknown; id?: unknown; op?: unknown; args?: unknown };
@@ -602,7 +610,11 @@ export async function handleRemoteHubBridgeMessage(
     id: m.id as string,
     ...body,
   });
-  if (typeof m.op !== 'string' || !OPS.has(m.op as Op)) {
+  if (
+    typeof m.op !== 'string' ||
+    !OPS.has(m.op as Op) ||
+    typeof service[m.op as Op] !== 'function'
+  ) {
     return reply({
       ok: false,
       error: { code: 'invalid_request', message: `Unknown op ${String(m.op)}` },
@@ -630,7 +642,7 @@ interface IpcChild {
   connected?: boolean;
 }
 
-export function attachRemoteHubBridge(child: IpcChild, service: RemoteHubService): void {
+export function attachRemoteHubBridge(child: IpcChild, service: RemoteHubBridgeService): void {
   child.on('message', (msg) => {
     void handleRemoteHubBridgeMessage(msg, service).then((res) => {
       if (res && child.connected !== false) child.send?.(res);

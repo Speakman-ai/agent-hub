@@ -1,0 +1,552 @@
+/**
+ * The bundled local server's side of a desktop runner.
+ *
+ * Electron main holds the WebSocket to the cloud Hub and forwards turns,
+ * cancels and terminal frames here over the fork IPC channel. Nothing else
+ * can reach this: there is no HTTP route, so a local agent or web page on
+ * this machine cannot start turns, even though local mode skips auth.
+ *
+ * A turn runs through the same `handleChat` path as a normal local chat,
+ * in the folder linked to the cloud project (work in place), with the
+ * user's own environment and CLI login. The Hub supplies only the message,
+ * engine/model and the system prompt it built. The session uses the cloud
+ * session id, so the board/wiki proxy and the terminal key off the same id.
+ */
+import { randomUUID } from 'node:crypto';
+import {
+  DESKTOP_RUNNER_IPC_HUB_CLOSED,
+  DESKTOP_RUNNER_IPC_IN,
+  DESKTOP_RUNNER_IPC_OUT,
+  parseHubToRunnerFrame,
+  type HubPtyCloseFrame,
+  type HubPtyOpenFrame,
+  type HubPtyResizeFrame,
+  type HubTurnFrame,
+  type PtyDataFrame,
+  type RunnerToHubFrame,
+} from '../../shared/utils/desktopRunnerProtocol.js';
+
+export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
+
+export type HostInboundFrame =
+  | HubTurnFrame
+  | { type: 'cancel'; turnId: string }
+  | HubPtyOpenFrame
+  | PtyDataFrame
+  | HubPtyResizeFrame
+  | HubPtyCloseFrame;
+
+/** One IPC message from main: a Hub frame plus which Hub it came from. */
+export interface HostInboundMessage {
+  type: typeof DESKTOP_RUNNER_IPC_IN;
+  hubUrl: string;
+  hubId: string | null;
+  frame: HostInboundFrame;
+}
+
+export interface HostOutboundMessage {
+  type: typeof DESKTOP_RUNNER_IPC_OUT;
+  hubUrl: string;
+  frame: RunnerToHubFrame;
+}
+
+export interface HostProject {
+  id: string;
+  agents: Array<{
+    id: string;
+    role?: string | null;
+    engine?: string | null;
+    model?: string | null;
+  }>;
+  remoteLink?: { hubId?: string; hubUrl?: string; projectId?: string } | null;
+}
+
+export interface HostSessionRow {
+  id: string;
+  agent_id: string;
+  engine?: string | null;
+  model?: string | null;
+  engine_session_id?: string | null;
+  deleted_at?: string | null;
+}
+
+export interface HostPtySession {
+  write(data: string): boolean;
+  resize(viewerId: string, cols: number, rows: number): void;
+  onExit(cb: (e: { exitCode: number; signal?: number }) => void): () => void;
+}
+
+export interface LocalRunnerHostDeps {
+  getProjects(): HostProject[];
+  getSession(sessionId: string): HostSessionRow | undefined;
+  createSession(row: {
+    id: string;
+    agentId: string;
+    name: string;
+    engine: string;
+    model: string | null;
+  }): void;
+  setSessionEngine(sessionId: string, engine: string, model: string | null): void;
+  /** Store the CLI's resume id, or clear it with null. */
+  setEngineSessionId(sessionId: string, cliSessionId: string | null): void;
+  isKnownEngine(engine: string): boolean;
+  handleChat(msg: {
+    type: 'chat';
+    agentId: string;
+    sessionId: string;
+    content: string;
+  }): Promise<void>;
+  handleCancel(sessionId: string): void;
+  /** A CLI is running or a message is queued for the session. */
+  isSessionBusy(sessionId: string): boolean;
+  addBroadcastTap(tap: (data: Record<string, unknown>) => void): () => void;
+  /** Use the Hub's prompt for this session's spawns, continuations included. */
+  setSystemPrompt(sessionId: string, prompt: string): void;
+  /** Back to the locally built prompt; called when the remote turn settles. */
+  clearSystemPrompt(sessionId: string): void;
+  ptyHost: {
+    attach(
+      sessionId: string,
+      viewer: { id: string; cols: number; rows: number; onData: (data: string) => void },
+    ): Promise<{ snapshot: string; detach: () => void }>;
+    get(sessionId: string): HostPtySession | undefined;
+  };
+  send(msg: HostOutboundMessage): void;
+  /** How often to check that a finished turn stays idle. */
+  idlePollMs?: number;
+  /** Consecutive idle checks before a turn counts as done (ReAct continuations restart it). */
+  idleChecks?: number;
+  logger?: { warn: (m: string) => void };
+}
+
+function normalizeHubUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+/** The local project linked to `remoteProjectId` on the Hub the frame came from. */
+export function findLinkedProject(
+  projects: HostProject[],
+  hub: { hubUrl: string; hubId: string | null },
+  remoteProjectId: string,
+): HostProject | null {
+  const hubUrl = normalizeHubUrl(hub.hubUrl);
+  return (
+    projects.find((p) => {
+      const link = p.remoteLink;
+      if (!link || link.projectId !== remoteProjectId) return false;
+      if (hub.hubId && link.hubId === hub.hubId) return true;
+      return !!hubUrl && normalizeHubUrl(link.hubUrl) === hubUrl;
+    }) ?? null
+  );
+}
+
+/** The cloud agent's local counterpart: same id, else same role, else the project's dev agent. */
+export function chooseRunnerAgent(
+  project: HostProject,
+  agentId: string,
+  agentRole: string | null | undefined,
+): HostProject['agents'][number] | null {
+  const agents = project.agents ?? [];
+  return (
+    agents.find((a) => a.id === agentId) ??
+    (agentRole ? agents.find((a) => a.role === agentRole) : undefined) ??
+    agents.find((a) => a.id === `${project.id}-dev`) ??
+    agents.find((a) => a.role === 'dev') ??
+    agents[0] ??
+    null
+  );
+}
+
+function encodePty(data: string): string {
+  return Buffer.from(data, 'utf8').toString('base64');
+}
+
+function decodePty(data: string): string {
+  return Buffer.from(data, 'base64').toString('utf8');
+}
+
+class HostError extends Error {
+  constructor(
+    readonly code: 'not_linked' | 'busy' | 'invalid' | 'failed',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
+  const idlePollMs = deps.idlePollMs ?? 500;
+  const idleChecks = deps.idleChecks ?? 3;
+  const logger = deps.logger ?? { warn: (m: string) => console.warn(m) };
+  // Every turn and terminal belongs to the Hub connection that opened it.
+  // Turns are keyed by Hub and turn id, because turn ids come from the Hub
+  // and two Hubs may pick the same one. Frames from any other Hub are ignored.
+  interface TurnState {
+    turnId: string;
+    sessionId: string;
+    hubKey: string;
+    cancelled: boolean;
+    /** The Hub connection ended: stop relaying, the Hub already failed the turn. */
+    detached: boolean;
+  }
+  const turns = new Map<string, TurnState>();
+  const busySessions = new Set<string>();
+  // One runner viewer per local session. `token` is taken before attach is
+  // awaited; close, hub-closed and a newer open replace or drop the entry,
+  // and an attach that finishes for a stale token is detached at once.
+  interface PtyEntry {
+    hubKey: string;
+    token: symbol;
+    viewerId: string;
+    detach: (() => void) | null;
+    offExit: (() => void) | null;
+  }
+  const ptys = new Map<string, PtyEntry>();
+  const hubKeyOf = (hub: { hubUrl: string }) => normalizeHubUrl(hub.hubUrl) ?? hub.hubUrl;
+  const turnKey = (hubKey: string, turnId: string) => `${hubKey}\n${turnId}`;
+  const ownedPty = (hub: { hubUrl: string }, sessionId: string) => {
+    const entry = ptys.get(sessionId);
+    return entry && entry.hubKey === hubKeyOf(hub) ? entry : undefined;
+  };
+  const currentPty = (sessionId: string, token: symbol) => ptys.get(sessionId)?.token === token;
+
+  const out = (hubUrl: string, frame: RunnerToHubFrame) => {
+    try {
+      deps.send({ type: DESKTOP_RUNNER_IPC_OUT, hubUrl, frame });
+    } catch (err) {
+      logger.warn(`[desktop-runner] IPC send failed: ${(err as Error).message}`);
+    }
+  };
+
+  /** The linked project, and the session row for `sessionId` under it (created when missing). */
+  function ensureSession(
+    hub: { hubUrl: string; hubId: string | null },
+    args: {
+      sessionId: string;
+      remoteProjectId: string;
+      agentId: string;
+      agentRole?: string | null;
+      engine?: string;
+      model?: string | null;
+    },
+  ): { project: HostProject; agentId: string } {
+    const project = findLinkedProject(deps.getProjects(), hub, args.remoteProjectId);
+    if (!project) {
+      throw new HostError(
+        'not_linked',
+        `No folder on this computer is linked to ${args.remoteProjectId}.`,
+      );
+    }
+    const existing = deps.getSession(args.sessionId);
+    if (existing && !existing.deleted_at) {
+      // Never let a cloud id take over a session of another project.
+      if (!project.agents.some((a) => a.id === existing.agent_id)) {
+        throw new HostError('invalid', 'This session id belongs to another local project.');
+      }
+      if (
+        args.engine &&
+        (existing.engine !== args.engine || existing.model !== (args.model ?? null))
+      ) {
+        deps.setSessionEngine(args.sessionId, args.engine, args.model ?? null);
+        // A resume id belongs to the engine that issued it: switching engines
+        // starts a fresh CLI conversation (same rule as the session engine
+        // route). A model-only change keeps it.
+        if (existing.engine !== args.engine) deps.setEngineSessionId(args.sessionId, null);
+      }
+      return { project, agentId: existing.agent_id };
+    }
+    if (existing) throw new HostError('invalid', 'This session was deleted on this computer.');
+    const agent = chooseRunnerAgent(project, args.agentId, args.agentRole);
+    if (!agent) throw new HostError('not_linked', 'The linked local project has no agent.');
+    const engine = args.engine ?? agent.engine ?? 'claude-code';
+    deps.createSession({
+      id: args.sessionId,
+      agentId: agent.id,
+      name: 'Cloud session',
+      engine,
+      model: args.engine ? (args.model ?? null) : (agent.model ?? null),
+    });
+    return { project, agentId: agent.id };
+  }
+
+  async function waitIdle(sessionId: string): Promise<void> {
+    let quiet = 0;
+    while (quiet < idleChecks) {
+      await new Promise((r) => setTimeout(r, idlePollMs));
+      quiet = deps.isSessionBusy(sessionId) ? 0 : quiet + 1;
+    }
+  }
+
+  async function runTurn(hub: { hubUrl: string; hubId: string | null }, frame: HubTurnFrame) {
+    const { turnId, sessionId } = frame;
+    const hubKey = hubKeyOf(hub);
+    const key = turnKey(hubKey, turnId);
+    const fail = (code: HostError['code'], message: string) =>
+      out(hub.hubUrl, { type: 'turn-error', turnId, sessionId, code, message });
+
+    if (!deps.isKnownEngine(frame.engine)) {
+      fail('invalid', `Engine ${frame.engine} is not supported by this desktop app.`);
+      return;
+    }
+    if (turns.has(key)) {
+      fail('invalid', 'A turn with this id is already running.');
+      return;
+    }
+    if (busySessions.has(sessionId) || deps.isSessionBusy(sessionId)) {
+      fail('busy', 'A turn is already running for this session on this computer.');
+      return;
+    }
+    let agentId: string;
+    try {
+      ({ agentId } = ensureSession(hub, frame));
+    } catch (err) {
+      if (err instanceof HostError) fail(err.code, err.message);
+      else fail('failed', (err as Error)?.message || 'Could not prepare the session.');
+      return;
+    }
+    const existing = deps.getSession(sessionId);
+    if (frame.cliSessionId && !existing?.engine_session_id) {
+      deps.setEngineSessionId(sessionId, frame.cliSessionId);
+    }
+
+    // Everything above is synchronous, so no other turn can claim the
+    // session or the key between the checks and these writes.
+    const state: TurnState = { turnId, sessionId, hubKey, cancelled: false, detached: false };
+    busySessions.add(sessionId);
+    turns.set(key, state);
+    const relay = (f: RunnerToHubFrame) => {
+      if (!state.detached) out(hub.hubUrl, f);
+    };
+    deps.setSystemPrompt(sessionId, frame.systemPrompt);
+    const untap = deps.addBroadcastTap((data) => {
+      if (data.sessionId !== sessionId) return;
+      // The Hub knows the cloud agent, not the local one it was mapped to.
+      const event = data.agentId === agentId ? { ...data, agentId: frame.agentId } : data;
+      relay({ type: 'event', turnId, sessionId, event });
+    });
+    try {
+      await deps.handleChat({ type: 'chat', agentId, sessionId, content: frame.message });
+      await waitIdle(sessionId);
+      relay({
+        type: 'turn-done',
+        turnId,
+        sessionId,
+        ...(state.cancelled ? { cancelled: true } : {}),
+      });
+    } catch (err) {
+      relay({
+        type: 'turn-error',
+        turnId,
+        sessionId,
+        code: 'failed',
+        message: (err as Error)?.message || 'The turn failed.',
+      });
+    } finally {
+      untap();
+      // The session is idle again (waitIdle covered ReAct continuations), so
+      // a later ordinary local chat in it builds its own prompt.
+      deps.clearSystemPrompt(sessionId);
+      if (turns.get(key) === state) turns.delete(key);
+      busySessions.delete(sessionId);
+    }
+  }
+
+  function cancelTurn(state: TurnState) {
+    if (state.cancelled) return;
+    state.cancelled = true;
+    deps.handleCancel(state.sessionId);
+  }
+
+  function cancel(hub: { hubUrl: string }, turnId: string) {
+    const state = turns.get(turnKey(hubKeyOf(hub), turnId));
+    if (state) cancelTurn(state);
+  }
+
+  async function openPty(hub: { hubUrl: string; hubId: string | null }, frame: HubPtyOpenFrame) {
+    const { sessionId } = frame;
+    const hubKey = hubKeyOf(hub);
+    const existing = ptys.get(sessionId);
+    if (existing && existing.hubKey !== hubKey) {
+      out(hub.hubUrl, {
+        type: 'pty-error',
+        sessionId,
+        message: 'This terminal is open from another Hub.',
+      });
+      return;
+    }
+    try {
+      ensureSession(hub, { sessionId, remoteProjectId: frame.remoteProjectId, agentId: '' });
+    } catch (err) {
+      out(hub.hubUrl, { type: 'pty-error', sessionId, message: (err as Error).message });
+      return;
+    }
+    // A reopen (the Hub reconnected or a new viewer) re-attaches, so the
+    // viewer gets the current screen as a snapshot instead of a blank pane.
+    if (existing) closePty(sessionId);
+    const token = Symbol(sessionId);
+    const viewerId = randomUUID();
+    const entry: PtyEntry = { hubKey, token, viewerId, detach: null, offExit: null };
+    ptys.set(sessionId, entry);
+    let attached: { snapshot: string; detach: () => void };
+    try {
+      attached = await deps.ptyHost.attach(sessionId, {
+        id: viewerId,
+        cols: frame.cols,
+        rows: frame.rows,
+        onData: (data) => {
+          if (currentPty(sessionId, token)) {
+            out(hub.hubUrl, { type: 'pty-data', sessionId, data: encodePty(data) });
+          }
+        },
+      });
+    } catch (err) {
+      if (!currentPty(sessionId, token)) return;
+      ptys.delete(sessionId);
+      // The pty factory's message names the errno, shell, cwd and helper path.
+      out(hub.hubUrl, {
+        type: 'pty-error',
+        sessionId,
+        message: (err as Error)?.message || 'Could not open the terminal.',
+      });
+      return;
+    }
+    // Closed, Hub gone or superseded while attaching: give the viewer back.
+    if (!currentPty(sessionId, token)) {
+      attached.detach();
+      return;
+    }
+    entry.detach = attached.detach;
+    entry.offExit =
+      deps.ptyHost.get(sessionId)?.onExit((e) => {
+        if (!currentPty(sessionId, token)) return;
+        ptys.delete(sessionId);
+        out(hub.hubUrl, {
+          type: 'pty-exit',
+          sessionId,
+          exitCode: e.exitCode,
+          signal: e.signal ?? null,
+        });
+      }) ?? null;
+    if (attached.snapshot) {
+      out(hub.hubUrl, { type: 'pty-data', sessionId, data: encodePty(attached.snapshot) });
+    }
+  }
+
+  /** Drop the entry; a still-pending attach sees the stale token and detaches itself. */
+  function closePty(sessionId: string) {
+    const entry = ptys.get(sessionId);
+    if (!entry) return;
+    ptys.delete(sessionId);
+    entry.offExit?.();
+    entry.detach?.();
+  }
+
+  /** A Hub connection ended: its terminals detach and its turns are cancelled. */
+  function hubClosed(hub: { hubUrl: string }) {
+    const key = hubKeyOf(hub);
+    for (const [sessionId, entry] of [...ptys]) {
+      if (entry.hubKey === key) closePty(sessionId);
+    }
+    for (const state of turns.values()) {
+      if (state.hubKey !== key) continue;
+      state.detached = true;
+      cancelTurn(state);
+    }
+  }
+
+  /** Handle one IPC message. Returns false when it is not for the runner host. */
+  function handleMessage(raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const closed = raw as { type?: unknown; hubUrl?: unknown };
+    if (closed.type === DESKTOP_RUNNER_IPC_HUB_CLOSED && typeof closed.hubUrl === 'string') {
+      hubClosed({ hubUrl: closed.hubUrl });
+      return true;
+    }
+    const msg = raw as Partial<HostInboundMessage>;
+    if (msg.type !== DESKTOP_RUNNER_IPC_IN || typeof msg.hubUrl !== 'string' || !msg.frame) {
+      return false;
+    }
+    const hub = { hubUrl: msg.hubUrl, hubId: typeof msg.hubId === 'string' ? msg.hubId : null };
+    // Main parsed this already; parse again so the host never trusts its shape.
+    const parsed = parseHubToRunnerFrame(msg.frame);
+    if (!parsed.ok) {
+      logger.warn(`[desktop-runner] dropped malformed frame: ${parsed.error}`);
+      return true;
+    }
+    const frame = parsed.frame;
+    switch (frame.type) {
+      case 'turn':
+        void runTurn(hub, frame);
+        break;
+      case 'cancel':
+        cancel(hub, frame.turnId);
+        break;
+      case 'pty-open':
+        void openPty(hub, frame);
+        break;
+      case 'pty-data':
+        if (ownedPty(hub, frame.sessionId))
+          deps.ptyHost.get(frame.sessionId)?.write(decodePty(frame.data));
+        break;
+      case 'pty-resize': {
+        const entry = ownedPty(hub, frame.sessionId);
+        if (entry)
+          deps.ptyHost.get(frame.sessionId)?.resize(entry.viewerId, frame.cols, frame.rows);
+        break;
+      }
+      case 'pty-close':
+        if (ownedPty(hub, frame.sessionId)) closePty(frame.sessionId);
+        break;
+      default:
+        break;
+    }
+    return true;
+  }
+
+  return {
+    handleMessage,
+    /** Turn ids in flight (tests and diagnostics). */
+    activeTurns: () => [...turns.values()].map((t) => t.turnId),
+    /** Drop every terminal viewer, e.g. when the IPC parent goes away. */
+    closeAllPtys: () => {
+      for (const id of [...ptys.keys()]) closePty(id);
+    },
+  };
+}
+
+export type LocalRunnerHost = ReturnType<typeof createLocalRunnerHost>;
+
+interface IpcParent {
+  send?(msg: unknown): boolean;
+  connected?: boolean;
+  on(event: 'message', listener: (msg: unknown) => void): unknown;
+}
+
+/**
+ * Listen for runner frames from Electron main. Only the desktop app's fork
+ * child has a parent that speaks this channel; elsewhere this is a no-op.
+ */
+export function attachLocalRunnerHostIpc(
+  deps: Omit<LocalRunnerHostDeps, 'send'>,
+  opts: { proc?: IpcParent; enabled: boolean },
+): LocalRunnerHost | null {
+  const proc = opts.proc ?? (process as unknown as IpcParent);
+  if (!opts.enabled || typeof proc.send !== 'function') return null;
+  const host = createLocalRunnerHost({
+    ...deps,
+    send: (msg) => {
+      if (proc.connected !== false) proc.send?.(msg);
+    },
+  });
+  proc.on('message', (msg) => {
+    host.handleMessage(msg);
+  });
+  return host;
+}

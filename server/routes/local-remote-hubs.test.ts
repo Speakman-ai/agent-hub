@@ -51,6 +51,8 @@ beforeEach(() => {
     }
     if (op === 'verify') return hub;
     if (op === 'remove') return { hub, remoteRevoke: { status: 'revoked' } };
+    if (op === 'setRunnerAllowed')
+      return { ...hub, runner: { allowed: true, state: 'connecting', message: null } };
     throw new Error(`unexpected op ${op}`);
   });
   prevBridge = setRemoteHubBridge({
@@ -66,6 +68,27 @@ afterEach(() => {
 });
 
 describe('local remote hubs routes', () => {
+  it('turns local sessions on through main and rejects a non-boolean', async () => {
+    const res = await request(makeApp())
+      .put('/api/local/remote-hubs/h1/runner')
+      .send({ allowed: true });
+    expect(res.status).toBe(200);
+    expect(res.body.hub.runner).toEqual({ allowed: true, state: 'connecting', message: null });
+    expect(requestMock).toHaveBeenCalledWith('setRunnerAllowed', { id: 'h1', allowed: true });
+    expect(broadcast).toHaveBeenCalledWith({ type: 'remote_hubs_updated' });
+
+    const bad = await request(makeApp())
+      .put('/api/local/remote-hubs/h1/runner')
+      .send({ allowed: 'yes' });
+    expect(bad.status).toBe(400);
+
+    const agent = await request(makeApp())
+      .put('/api/local/remote-hubs/h1/runner')
+      .set('x-agent-hub-session-id', 's1')
+      .send({ allowed: true });
+    expect(agent.status).toBe(403);
+  });
+
   it('refuses outside local mode', async () => {
     delete process.env.AGENT_HUB_MODE;
     const res = await request(makeApp()).get('/api/local/remote-hubs');

@@ -1,0 +1,578 @@
+import {
+  clearDesktopRunnerSystemPrompt,
+  desktopRunnerSystemPromptFor,
+  setDesktopRunnerSystemPrompt,
+} from './turn-context.js';
+import {
+  createLocalRunnerHost,
+  DESKTOP_RUNNER_IPC_IN,
+  attachLocalRunnerHostIpc,
+  type HostOutboundMessage,
+  type HostSessionRow,
+  type LocalRunnerHostDeps,
+} from './local-host.js';
+import {
+  DESKTOP_RUNNER_IPC_HUB_CLOSED,
+  type HubTurnFrame,
+} from '../../shared/utils/desktopRunnerProtocol.js';
+
+const HUB = 'https://hub.example.com';
+const OTHER_HUB = 'https://other.example.com';
+
+function makeDeps(overrides: Partial<LocalRunnerHostDeps> = {}) {
+  const sessions = new Map<string, HostSessionRow>();
+  const taps = new Set<(d: Record<string, unknown>) => void>();
+  const sent: HostOutboundMessage[] = [];
+  let busy = false;
+  const prompts = new Map<string, string>();
+  const deps: LocalRunnerHostDeps = {
+    getProjects: () => [
+      {
+        id: 'local-proj',
+        agents: [
+          { id: 'local-proj-dev', role: 'dev', engine: 'claude-code' },
+          { id: 'local-proj-qa', role: 'qa' },
+        ],
+        remoteLink: { hubId: 'hub-1', hubUrl: `${HUB}/`, projectId: 'cloud-proj' },
+      },
+      {
+        id: 'other-proj',
+        agents: [{ id: 'other-proj-dev', role: 'dev' }],
+        remoteLink: { hubId: 'hub-2', hubUrl: OTHER_HUB, projectId: 'other-cloud' },
+      },
+      { id: 'unlinked', agents: [{ id: 'unlinked-dev' }] },
+    ],
+    getSession: (id) => sessions.get(id),
+    createSession: ({ id, agentId, engine, model }) => {
+      sessions.set(id, { id, agent_id: agentId, engine, model });
+    },
+    setSessionEngine: (id, engine, model) => {
+      const row = sessions.get(id)!;
+      sessions.set(id, { ...row, engine, model });
+    },
+    setEngineSessionId: (id, cli) => {
+      const row = sessions.get(id)!;
+      sessions.set(id, { ...row, engine_session_id: cli });
+    },
+    isKnownEngine: (e) => e === 'claude-code' || e === 'codex',
+    handleChat: vi.fn(async (msg) => {
+      busy = true;
+      for (const tap of taps)
+        tap({ type: 'stream', sessionId: msg.sessionId, agentId: msg.agentId, chunk: 'hi' });
+      for (const tap of taps) tap({ type: 'stream', sessionId: 'someone-else', chunk: 'no' });
+      busy = false;
+    }),
+    handleCancel: vi.fn(),
+    isSessionBusy: () => busy,
+    addBroadcastTap: (tap) => {
+      taps.add(tap);
+      return () => taps.delete(tap);
+    },
+    setSystemPrompt: (id, p) => {
+      prompts.set(id, p);
+      setDesktopRunnerSystemPrompt(id, p);
+    },
+    clearSystemPrompt: clearDesktopRunnerSystemPrompt,
+    ptyHost: {
+      attach: vi.fn(),
+      get: vi.fn(),
+    },
+    send: (msg) => sent.push(msg),
+    idlePollMs: 1,
+    idleChecks: 2,
+    logger: { warn: () => {} },
+    ...overrides,
+  };
+  return { deps, sessions, sent, prompts, taps, setBusy: (b: boolean) => (busy = b) };
+}
+
+function turn(overrides: Partial<HubTurnFrame> = {}): HubTurnFrame {
+  return {
+    type: 'turn',
+    turnId: 't1',
+    sessionId: 'cloud-s1',
+    remoteProjectId: 'cloud-proj',
+    agentId: 'cloud-proj-dev',
+    agentRole: 'dev',
+    engine: 'claude-code',
+    model: 'opus',
+    message: 'fix the bug',
+    systemPrompt: 'HUB PROMPT',
+    ...overrides,
+  };
+}
+
+function inbound(frame: unknown, hubUrl = HUB, hubId: string | null = 'hub-1') {
+  return { type: DESKTOP_RUNNER_IPC_IN, hubUrl, hubId, frame };
+}
+
+async function settle(sent: HostOutboundMessage[], turnId = 't1') {
+  await vi.waitFor(() =>
+    expect(
+      sent.some(
+        (m) =>
+          (m.frame.type === 'turn-done' || m.frame.type === 'turn-error') &&
+          'turnId' in m.frame &&
+          m.frame.turnId === turnId,
+      ),
+    ).toBe(true),
+  );
+}
+
+describe('local desktop runner host', () => {
+  it('runs a turn through handleChat in the linked project with the Hub prompt and relays only that session', async () => {
+    const t = makeDeps();
+    const host = createLocalRunnerHost(t.deps);
+    expect(host.handleMessage(inbound(turn()))).toBe(true);
+    await settle(t.sent);
+
+    expect(t.deps.handleChat).toHaveBeenCalledWith({
+      type: 'chat',
+      agentId: 'local-proj-dev',
+      sessionId: 'cloud-s1',
+      content: 'fix the bug',
+    });
+    expect(t.sessions.get('cloud-s1')).toMatchObject({
+      agent_id: 'local-proj-dev',
+      engine: 'claude-code',
+      model: 'opus',
+    });
+    expect(t.prompts.get('cloud-s1')).toBe('HUB PROMPT');
+    expect(t.sent.map((m) => m.frame)).toEqual([
+      {
+        type: 'event',
+        turnId: 't1',
+        sessionId: 'cloud-s1',
+        event: { type: 'stream', sessionId: 'cloud-s1', agentId: 'cloud-proj-dev', chunk: 'hi' },
+      },
+      { type: 'turn-done', turnId: 't1', sessionId: 'cloud-s1' },
+    ]);
+    expect(t.sent.every((m) => m.hubUrl === HUB)).toBe(true);
+    expect(t.taps.size).toBe(0);
+  });
+
+  it('uses the Hub prompt only while the remote turn runs, then a local chat gets its own', async () => {
+    const t = makeDeps();
+    const seen: Array<string | undefined> = [];
+    t.deps.handleChat = vi.fn(async (msg) => {
+      seen.push(desktopRunnerSystemPromptFor(msg.sessionId));
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(turn()));
+    await settle(t.sent);
+    expect(seen).toEqual(['HUB PROMPT']);
+    // chat.ts reads this for every spawn; undefined means the local prompt is built.
+    expect(desktopRunnerSystemPromptFor('cloud-s1')).toBeUndefined();
+  });
+
+  it('clears the Hub prompt when the remote turn fails', async () => {
+    const t = makeDeps();
+    t.deps.handleChat = vi.fn(async () => {
+      throw new Error('spawn failed');
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(turn()));
+    await settle(t.sent);
+    expect(t.sent.at(-1)!.frame).toMatchObject({ type: 'turn-error', code: 'failed' });
+    expect(desktopRunnerSystemPromptFor('cloud-s1')).toBeUndefined();
+  });
+
+  it('drops the resume id when a later turn switches engine, and keeps it for a model change', async () => {
+    const t = makeDeps();
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn({ turnId: 'a', cliSessionId: 'claude-resume-1' })));
+    await settle(t.sent, 'a');
+    expect(t.sessions.get('cloud-s1')).toMatchObject({
+      engine: 'claude-code',
+      engine_session_id: 'claude-resume-1',
+    });
+
+    host.handleMessage(inbound(turn({ turnId: 'b', model: 'sonnet' })));
+    await settle(t.sent, 'b');
+    expect(t.sessions.get('cloud-s1')).toMatchObject({
+      model: 'sonnet',
+      engine_session_id: 'claude-resume-1',
+    });
+
+    host.handleMessage(
+      inbound(turn({ turnId: 'c', engine: 'codex', model: 'gpt', cliSessionId: 'codex-resume-9' })),
+    );
+    await settle(t.sent, 'c');
+    expect(t.sessions.get('cloud-s1')).toMatchObject({
+      engine: 'codex',
+      model: 'gpt',
+      engine_session_id: 'codex-resume-9',
+    });
+
+    host.handleMessage(inbound(turn({ turnId: 'd', engine: 'claude-code', model: 'opus' })));
+    await settle(t.sent, 'd');
+    expect(t.sessions.get('cloud-s1')!.engine_session_id).toBeNull();
+  });
+
+  it('refuses a turn for a project with no linked folder', async () => {
+    const t = makeDeps();
+    createLocalRunnerHost(t.deps).handleMessage(inbound(turn({ remoteProjectId: 'unknown' })));
+    await settle(t.sent);
+    expect(t.sent[0]!.frame).toMatchObject({ type: 'turn-error', code: 'not_linked' });
+    expect(t.deps.handleChat).not.toHaveBeenCalled();
+    expect(t.sessions.size).toBe(0);
+  });
+
+  it('refuses a linked project id that belongs to another Hub', async () => {
+    const t = makeDeps();
+    createLocalRunnerHost(t.deps).handleMessage(
+      inbound(turn(), 'https://other.example.com', 'hub-2'),
+    );
+    await settle(t.sent);
+    expect(t.sent[0]!.frame).toMatchObject({ type: 'turn-error', code: 'not_linked' });
+  });
+
+  it('refuses unknown engines, busy sessions and ids owned by another local project', async () => {
+    const t = makeDeps();
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn({ turnId: 'a', engine: 'bogus' })));
+    await settle(t.sent, 'a');
+    expect(t.sent.at(-1)!.frame).toMatchObject({ code: 'invalid' });
+
+    t.setBusy(true);
+    host.handleMessage(inbound(turn({ turnId: 'b' })));
+    await settle(t.sent, 'b');
+    expect(t.sent.at(-1)!.frame).toMatchObject({ code: 'busy' });
+    t.setBusy(false);
+
+    t.sessions.set('cloud-s2', { id: 'cloud-s2', agent_id: 'unlinked-dev' });
+    host.handleMessage(inbound(turn({ turnId: 'c', sessionId: 'cloud-s2' })));
+    await settle(t.sent, 'c');
+    expect(t.sent.at(-1)!.frame).toMatchObject({ code: 'invalid' });
+    expect(t.deps.handleChat).not.toHaveBeenCalled();
+  });
+
+  it('cancel kills the turn and reports it as cancelled', async () => {
+    let release!: () => void;
+    const t = makeDeps();
+    t.deps.handleChat = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    t.deps.handleCancel = vi.fn(() => release());
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn()));
+    await vi.waitFor(() => expect(host.activeTurns()).toEqual(['t1']));
+    host.handleMessage(inbound({ type: 'cancel', turnId: 't1' }));
+    expect(t.deps.handleCancel).toHaveBeenCalledWith('cloud-s1');
+    await settle(t.sent);
+    expect(t.sent.at(-1)!.frame).toEqual({
+      type: 'turn-done',
+      turnId: 't1',
+      sessionId: 'cloud-s1',
+      cancelled: true,
+    });
+  });
+
+  it('ignores messages for other channels and malformed frames', () => {
+    const t = makeDeps();
+    const host = createLocalRunnerHost(t.deps);
+    expect(host.handleMessage({ type: 'agenthub:remote-hubs:response' })).toBe(false);
+    expect(host.handleMessage(inbound({ type: 'turn', turnId: 'x' }))).toBe(true);
+    expect(t.deps.handleChat).not.toHaveBeenCalled();
+  });
+
+  it('relays the terminal and carries the pty spawn error detail', async () => {
+    const t = makeDeps();
+    const detach = vi.fn();
+    const write = vi.fn();
+    let onData!: (d: string) => void;
+    t.deps.ptyHost = {
+      attach: vi.fn(async (_id, viewer) => {
+        onData = viewer.onData;
+        return { snapshot: 'prompt$ ', detach };
+      }),
+      get: vi.fn(() => ({ write, resize: vi.fn(), onExit: () => () => {} })),
+    };
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(
+      inbound({
+        type: 'pty-open',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        cols: 80,
+        rows: 24,
+      }),
+    );
+    await vi.waitFor(() => expect(t.sent).toHaveLength(1));
+    expect(t.sent[0]!.frame).toEqual({
+      type: 'pty-data',
+      sessionId: 'cloud-s1',
+      data: Buffer.from('prompt$ ').toString('base64'),
+    });
+    onData('ls\r\n');
+    expect(t.sent[1]!.frame).toMatchObject({ data: Buffer.from('ls\r\n').toString('base64') });
+    host.handleMessage(
+      inbound({
+        type: 'pty-data',
+        sessionId: 'cloud-s1',
+        data: Buffer.from('pwd\r').toString('base64'),
+      }),
+    );
+    expect(write).toHaveBeenCalledWith('pwd\r');
+    host.handleMessage(inbound({ type: 'pty-close', sessionId: 'cloud-s1' }));
+    expect(detach).toHaveBeenCalled();
+
+    const failing = makeDeps();
+    failing.deps.ptyHost = {
+      attach: vi.fn(async () => {
+        throw new Error(
+          'Could not start terminal command /bin/zsh in /Users/ana/proj: posix_spawnp failed. (errno ENOENT; spawn-helper /x/spawn-helper is not executable)',
+        );
+      }),
+      get: vi.fn(),
+    };
+    createLocalRunnerHost(failing.deps).handleMessage(
+      inbound({
+        type: 'pty-open',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        cols: 80,
+        rows: 24,
+      }),
+    );
+    await vi.waitFor(() => expect(failing.sent).toHaveLength(1));
+    expect(failing.sent[0]!.frame).toMatchObject({ type: 'pty-error', sessionId: 'cloud-s1' });
+    expect((failing.sent[0]!.frame as { message: string }).message).toMatch(
+      /errno ENOENT.*spawn-helper/,
+    );
+  });
+
+  function ptyHarness() {
+    const t = makeDeps();
+    const detach = vi.fn();
+    const write = vi.fn();
+    const resize = vi.fn();
+    let screen = 'prompt$ ';
+    t.deps.ptyHost = {
+      attach: vi.fn(async () => ({ snapshot: screen, detach })),
+      get: vi.fn(() => ({ write, resize, onExit: () => () => {} })),
+    };
+    const host = createLocalRunnerHost(t.deps);
+    const open = (hubUrl = HUB, hubId = 'hub-1') =>
+      host.handleMessage(
+        inbound(
+          {
+            type: 'pty-open',
+            sessionId: 'cloud-s1',
+            remoteProjectId: 'cloud-proj',
+            cols: 80,
+            rows: 24,
+          },
+          hubUrl,
+          hubId,
+        ),
+      );
+    return { t, host, detach, write, resize, open, setScreen: (v: string) => (screen = v) };
+  }
+
+  it('ignores terminal and cancel frames from a Hub that did not open them', async () => {
+    const h = ptyHarness();
+    h.open();
+    await vi.waitFor(() => expect(h.t.sent).toHaveLength(1));
+    const fromOther = (frame: unknown) => h.host.handleMessage(inbound(frame, OTHER_HUB, 'hub-2'));
+
+    fromOther({
+      type: 'pty-data',
+      sessionId: 'cloud-s1',
+      data: Buffer.from('rm -rf ~\r').toString('base64'),
+    });
+    fromOther({ type: 'pty-resize', sessionId: 'cloud-s1', cols: 1, rows: 1 });
+    fromOther({ type: 'pty-close', sessionId: 'cloud-s1' });
+    expect(h.write).not.toHaveBeenCalled();
+    expect(h.resize).not.toHaveBeenCalled();
+    expect(h.detach).not.toHaveBeenCalled();
+
+    // Reopening another Hub's terminal is refused, not resized or re-attached.
+    h.open(OTHER_HUB, 'hub-2');
+    await vi.waitFor(() =>
+      expect(h.t.sent.at(-1)).toMatchObject({
+        hubUrl: OTHER_HUB,
+        frame: { type: 'pty-error', sessionId: 'cloud-s1' },
+      }),
+    );
+    expect(h.t.deps.ptyHost.attach).toHaveBeenCalledTimes(1);
+
+    let release!: () => void;
+    h.t.deps.handleChat = vi.fn(() => new Promise<void>((r) => (release = r)));
+    h.host.handleMessage(inbound(turn()));
+    await vi.waitFor(() => expect(h.host.activeTurns()).toEqual(['t1']));
+    fromOther({ type: 'cancel', turnId: 't1' });
+    expect(h.t.deps.handleCancel).not.toHaveBeenCalled();
+    h.host.handleMessage(inbound({ type: 'cancel', turnId: 't1' }));
+    expect(h.t.deps.handleCancel).toHaveBeenCalledWith('cloud-s1');
+    release();
+  });
+
+  it('drops a Hub terminals and turns when its connection closes, and a reopen gets a snapshot', async () => {
+    const h = ptyHarness();
+    h.open();
+    await vi.waitFor(() => expect(h.t.sent).toHaveLength(1));
+
+    let release!: () => void;
+    h.t.deps.handleChat = vi.fn(() => new Promise<void>((r) => (release = r)));
+    h.t.deps.handleCancel = vi.fn(() => release());
+    h.host.handleMessage(inbound(turn()));
+    await vi.waitFor(() => expect(h.host.activeTurns()).toEqual(['t1']));
+
+    // Another Hub closing touches nothing of this one.
+    h.host.handleMessage({ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: OTHER_HUB });
+    expect(h.detach).not.toHaveBeenCalled();
+    expect(h.t.deps.handleCancel).not.toHaveBeenCalled();
+
+    h.host.handleMessage({ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: `${HUB}/` });
+    expect(h.detach).toHaveBeenCalledTimes(1);
+    expect(h.t.deps.handleCancel).toHaveBeenCalledWith('cloud-s1');
+
+    h.setScreen('prompt$ make test\r\nok\r\n');
+    const before = h.t.sent.length;
+    h.open();
+    await vi.waitFor(() =>
+      expect(h.t.sent.slice(before).map((m) => m.frame)).toContainEqual({
+        type: 'pty-data',
+        sessionId: 'cloud-s1',
+        data: Buffer.from('prompt$ make test\r\nok\r\n').toString('base64'),
+      }),
+    );
+    expect(h.t.deps.ptyHost.attach).toHaveBeenCalledTimes(2);
+  });
+
+  it('a reopen from the same Hub re-attaches instead of only resizing', async () => {
+    const h = ptyHarness();
+    h.open();
+    await vi.waitFor(() => expect(h.t.sent).toHaveLength(1));
+    h.open();
+    await vi.waitFor(() => expect(h.t.sent).toHaveLength(2));
+    expect(h.detach).toHaveBeenCalledTimes(1);
+    expect(h.t.sent[1]!.frame).toMatchObject({ type: 'pty-data' });
+  });
+
+  it('keeps equal turn ids from two Hubs apart', async () => {
+    const t = makeDeps();
+    const releases = new Map<string, () => void>();
+    t.deps.handleChat = vi.fn((msg) => new Promise<void>((r) => releases.set(msg.sessionId, r)));
+    t.deps.handleCancel = vi.fn((sessionId: string) => releases.get(sessionId)?.());
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn({ turnId: 'same', sessionId: 'a-s' })));
+    host.handleMessage(
+      inbound(
+        turn({ turnId: 'same', sessionId: 'b-s', remoteProjectId: 'other-cloud' }),
+        OTHER_HUB,
+        'hub-2',
+      ),
+    );
+    await vi.waitFor(() => expect(host.activeTurns()).toEqual(['same', 'same']));
+
+    // Same id again from the first Hub is refused, not merged.
+    host.handleMessage(inbound(turn({ turnId: 'same', sessionId: 'a-s2' })));
+    await vi.waitFor(() =>
+      expect(t.sent.at(-1)!.frame).toMatchObject({ type: 'turn-error', code: 'invalid' }),
+    );
+
+    host.handleMessage(inbound({ type: 'cancel', turnId: 'same' }));
+    expect(t.deps.handleCancel).toHaveBeenCalledTimes(1);
+    expect(t.deps.handleCancel).toHaveBeenCalledWith('a-s');
+    await vi.waitFor(() => expect(host.activeTurns()).toEqual(['same']));
+
+    // The first Hub's turn ending did not remove the second Hub's: it can still be cancelled.
+    host.handleMessage({ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: OTHER_HUB });
+    expect(t.deps.handleCancel).toHaveBeenLastCalledWith('b-s');
+    await vi.waitFor(() => expect(host.activeTurns()).toEqual([]));
+    // A turn whose Hub went away reports nothing more on any connection.
+    expect(t.sent.filter((m) => m.hubUrl === OTHER_HUB)).toEqual([]);
+  });
+
+  function deferredPty() {
+    const t = makeDeps();
+    const attaches: Array<{
+      resolve: (v: { snapshot: string; detach: () => void }) => void;
+      onData: (d: string) => void;
+      detach: ReturnType<typeof vi.fn<() => void>>;
+    }> = [];
+    t.deps.ptyHost = {
+      attach: vi.fn(
+        (_id: string, viewer: { onData: (d: string) => void }) =>
+          new Promise<{ snapshot: string; detach: () => void }>((resolve) => {
+            attaches.push({ resolve, onData: viewer.onData, detach: vi.fn<() => void>() });
+          }),
+      ),
+      get: vi.fn(() => ({ write: vi.fn(), resize: vi.fn(), onExit: () => () => {} })),
+    };
+    const host = createLocalRunnerHost(t.deps);
+    const open = () =>
+      host.handleMessage(
+        inbound({
+          type: 'pty-open',
+          sessionId: 'cloud-s1',
+          remoteProjectId: 'cloud-proj',
+          cols: 80,
+          rows: 24,
+        }),
+      );
+    const finish = async (i: number) => {
+      const a = attaches[i]!;
+      a.resolve({ snapshot: `screen-${i}`, detach: a.detach });
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    return { t, host, attaches, open, finish };
+  }
+
+  it('detaches an attach that finishes after pty-close', async () => {
+    const d = deferredPty();
+    d.open();
+    await vi.waitFor(() => expect(d.attaches).toHaveLength(1));
+    d.host.handleMessage(inbound({ type: 'pty-close', sessionId: 'cloud-s1' }));
+    await d.finish(0);
+    expect(d.attaches[0]!.detach).toHaveBeenCalledTimes(1);
+    d.attaches[0]!.onData('late output');
+    expect(d.t.sent).toEqual([]);
+  });
+
+  it('detaches an attach that finishes after its Hub disconnected', async () => {
+    const d = deferredPty();
+    d.open();
+    await vi.waitFor(() => expect(d.attaches).toHaveLength(1));
+    d.host.handleMessage({ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: HUB });
+    await d.finish(0);
+    expect(d.attaches[0]!.detach).toHaveBeenCalledTimes(1);
+    expect(d.t.sent).toEqual([]);
+  });
+
+  it('keeps only the newest of two overlapping opens', async () => {
+    const d = deferredPty();
+    d.open();
+    await vi.waitFor(() => expect(d.attaches).toHaveLength(1));
+    d.open();
+    await vi.waitFor(() => expect(d.attaches).toHaveLength(2));
+    await d.finish(1);
+    await d.finish(0);
+    expect(d.attaches[0]!.detach).toHaveBeenCalledTimes(1);
+    expect(d.attaches[1]!.detach).not.toHaveBeenCalled();
+    d.attaches[0]!.onData('stale');
+    d.attaches[1]!.onData('fresh');
+    expect(d.t.sent.map((m) => m.frame)).toEqual([
+      { type: 'pty-data', sessionId: 'cloud-s1', data: Buffer.from('screen-1').toString('base64') },
+      { type: 'pty-data', sessionId: 'cloud-s1', data: Buffer.from('fresh').toString('base64') },
+    ]);
+    d.host.handleMessage(inbound({ type: 'pty-close', sessionId: 'cloud-s1' }));
+    expect(d.attaches[1]!.detach).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches to IPC only when enabled and the process has a parent', () => {
+    const t = makeDeps();
+    const on = vi.fn();
+    expect(attachLocalRunnerHostIpc(t.deps, { proc: { on }, enabled: true })).toBeNull();
+    expect(
+      attachLocalRunnerHostIpc(t.deps, { proc: { on, send: () => true }, enabled: false }),
+    ).toBeNull();
+    expect(
+      attachLocalRunnerHostIpc(t.deps, { proc: { on, send: () => true }, enabled: true }),
+    ).not.toBeNull();
+    expect(on).toHaveBeenCalledTimes(1);
+  });
+});

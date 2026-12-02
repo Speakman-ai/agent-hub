@@ -15,6 +15,24 @@ const STATUS_LABEL: Record<RemoteHubWire['status'], string> = {
   unreachable: 'Unreachable',
 };
 
+type RunnerState = NonNullable<RemoteHubWire['runner']>['state'];
+
+const RUNNER_LABEL: Record<RunnerState, string> = {
+  off: 'Off',
+  connecting: 'Connecting',
+  connected: 'Connected',
+  retrying: 'Reconnecting',
+  stopped: 'Stopped',
+};
+
+function hubHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 const STATUS_CLASS: Record<RemoteHubWire['status'], string> = {
   ok: 'border-emerald-800 text-emerald-300',
   signed_out: 'border-amber-800 text-amber-300',
@@ -201,6 +219,22 @@ export default function RemoteHubsSection({
     }
   }
 
+  async function setRunnerAllowed(hub: RemoteHubWire, allowed: boolean) {
+    setBusy(hub.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.setRemoteHubRunnerAllowed(hub.id, allowed);
+      setData((prev) =>
+        prev ? { ...prev, hubs: prev.hubs.map((h) => (h.id === hub.id ? res.hub : h)) } : prev,
+      );
+    } catch (err) {
+      setError(errorMessage(err, 'Could not change local sessions for this Hub'));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function remove(hub: RemoteHubWire) {
     const revokeNote = hub.mintedByUs ? ' The key this app created is revoked on the Hub too.' : '';
     if (!window.confirm(`Remove ${hub.url} from this computer?${revokeNote}`)) return;
@@ -317,6 +351,24 @@ export default function RemoteHubsSection({
                 </div>
                 {hub.status !== 'ok' && hub.statusMessage && (
                   <div className="text-xs text-amber-300">{hub.statusMessage}</div>
+                )}
+                {hub.runner && (
+                  <label className="flex items-center gap-2 pt-1 text-xs text-gray-300">
+                    <input
+                      type="checkbox"
+                      checked={hub.runner.allowed}
+                      disabled={busy !== null}
+                      onChange={(e) => void setRunnerAllowed(hub, e.target.checked)}
+                      data-testid={`remote-hub-runner-${hub.id}`}
+                    />
+                    Allow local sessions from {hubHost(hub.url)}
+                    {hub.runner.allowed && (
+                      <span className="text-gray-500">
+                        {RUNNER_LABEL[hub.runner.state]}
+                        {hub.runner.message ? `: ${hub.runner.message}` : ''}
+                      </span>
+                    )}
+                  </label>
                 )}
               </div>
               <div className="flex shrink-0 gap-2">

@@ -1,0 +1,595 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DESKTOP_RUNNER_CLOSE,
+  DESKTOP_RUNNER_IPC_HUB_CLOSED,
+  DESKTOP_RUNNER_SUBPROTOCOL,
+  encodeFrame,
+  parseRunnerToHubFrame,
+  type HubToRunnerFrame,
+  type RunnerToHubFrame,
+} from '../shared/utils/desktopRunnerProtocol.js';
+import {
+  DESKTOP_RUNNER_IPC_IN,
+  DESKTOP_RUNNER_IPC_OUT,
+  createDesktopRunner,
+  createDesktopRunnerSettings,
+  linkedFolders,
+  runnerSocketUrl,
+  sendToServerProcess,
+  withRunnerOps,
+  type DesktopRunnerDeps,
+  type DesktopRunnerSettings,
+  type RunnerSocket,
+} from './desktop-runner.js';
+import type { RemoteHubService } from './remote-hub-service.js';
+
+const KEY = `ahub_${'k'.repeat(43)}`;
+const HUB = { id: 'hub-1', url: 'https://hub.example.com', status: 'ok' };
+
+class FakeSocket implements RunnerSocket {
+  readyState = 0;
+  sent: RunnerToHubFrame[] = [];
+  closedWith: number | null = null;
+  #handlers: Record<string, Array<(ev: unknown) => void>> = {};
+  constructor(
+    readonly url: string,
+    readonly protocols: string[],
+  ) {}
+  addEventListener(type: string, fn: (ev: never) => void) {
+    (this.#handlers[type] ??= []).push(fn as (ev: unknown) => void);
+  }
+  #emit(type: string, ev?: unknown) {
+    for (const fn of this.#handlers[type] ?? []) fn(ev);
+  }
+  send(data: string) {
+    const parsed = parseRunnerToHubFrame(data);
+    if (!parsed.ok) throw new Error(parsed.error);
+    this.sent.push(parsed.frame);
+  }
+  close(code = 1000) {
+    this.closedWith = code;
+    this.readyState = 3;
+  }
+  open() {
+    this.readyState = 1;
+    this.#emit('open');
+  }
+  receive(frame: HubToRunnerFrame) {
+    this.#emit('message', { data: encodeFrame(frame) });
+  }
+  /** A failed handshake: Node's WebSocket emits error and no close. */
+  fail() {
+    this.#emit('error', {});
+  }
+  drop(code = 1006, reason = '') {
+    this.readyState = 3;
+    this.#emit('close', { code, reason });
+  }
+}
+
+function memorySettings(allowed: string[] = []): DesktopRunnerSettings {
+  const allow = new Set(allowed);
+  return {
+    machineId: () => 'machine-1',
+    isAllowed: (url) => allow.has(url),
+    setAllowed: (url, on) => {
+      if (on) allow.add(url);
+      else allow.delete(url);
+    },
+  };
+}
+
+function setup(overrides: Partial<DesktopRunnerDeps> = {}) {
+  const sockets: FakeSocket[] = [];
+  const timers: Array<{ fn: () => void; ms: number }> = [];
+  const forwarded: unknown[] = [];
+  const deps: DesktopRunnerDeps = {
+    settings: memorySettings([HUB.url]),
+    hubs: () => [HUB],
+    getKey: () => KEY,
+    listFolders: async () => [{ remoteProjectId: 'proj', folderName: 'proj' }],
+    forwardToServer: (msg) => {
+      forwarded.push(msg);
+      return true;
+    },
+    checkKey: async () => 'ok',
+    createSocket: (url, protocols) => {
+      const s = new FakeSocket(url, protocols);
+      sockets.push(s);
+      return s;
+    },
+    machineName: () => 'Ana Mac',
+    appVersion: () => '9.9.9',
+    setTimer: (fn, ms) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+    clearTimer: () => {},
+    backoffBaseMs: 100,
+    backoffMaxMs: 400,
+    logger: { info: () => {}, warn: () => {} },
+    ...overrides,
+  };
+  return { runner: createDesktopRunner(deps), deps, sockets, timers, forwarded };
+}
+
+async function connected(t: ReturnType<typeof setup>, index = 0): Promise<FakeSocket> {
+  await vi.waitFor(() => expect(t.sockets.length).toBeGreaterThan(index));
+  const socket = t.sockets[index]!;
+  socket.open();
+  socket.receive({ type: 'welcome', protocolVersion: 1, userId: 'u1' });
+  return socket;
+}
+
+describe('desktop runner (Electron main)', () => {
+  it('opens no connection unless the user allowed local sessions for that Hub', async () => {
+    const t = setup({ settings: memorySettings([]) });
+    t.runner.sync();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(t.sockets).toHaveLength(0);
+    expect(t.runner.status(HUB.url)).toEqual({ allowed: false, state: 'off', message: null });
+
+    t.runner.setAllowed(HUB.url, true);
+    const socket = await connected(t);
+    expect(t.runner.status(HUB.url)).toMatchObject({ allowed: true, state: 'connected' });
+
+    t.runner.setAllowed(HUB.url, false);
+    expect(socket.closedWith).toBe(1000);
+    expect(t.runner.status(HUB.url).state).toBe('off');
+  });
+
+  it('skips signed-out Hubs', async () => {
+    const t = setup({ hubs: () => [{ ...HUB, status: 'signed_out' }] });
+    t.runner.sync();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(t.sockets).toHaveLength(0);
+  });
+
+  it('authenticates with the key in the subprotocol list and says hello with linked folders', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    expect(socket.url).toBe('wss://hub.example.com/api/desktop-runner/ws');
+    expect(socket.protocols).toEqual([DESKTOP_RUNNER_SUBPROTOCOL, `agenthub.key.${KEY}`]);
+    expect(socket.url).not.toContain(KEY);
+    expect(socket.sent[0]).toEqual({
+      type: 'hello',
+      protocolVersion: 1,
+      machineId: 'machine-1',
+      machineName: 'Ana Mac',
+      appVersion: '9.9.9',
+      folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
+    });
+  });
+
+  it('reconnects with exponential backoff, capped, and resets after a welcome', async () => {
+    const t = setup();
+    t.runner.sync();
+    // Failed handshakes re-check the key first, so the retry timer is async.
+    const dropAndRetry = async (i: number) => {
+      t.sockets[i]!.drop();
+      await vi.waitFor(() => expect(t.timers).toHaveLength(1));
+      t.timers.shift()!.fn();
+      await vi.waitFor(() => expect(t.sockets).toHaveLength(i + 2));
+    };
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+    await dropAndRetry(0);
+    await dropAndRetry(1);
+    await dropAndRetry(2);
+    t.sockets[3]!.drop();
+    await vi.waitFor(() => expect(t.timers).toHaveLength(1));
+    expect(t.runner.status(HUB.url).state).toBe('retrying');
+    const delays = [100, 200, 400, 400];
+    expect(t.timers.map((x) => x.ms)).toEqual(delays.slice(3));
+    t.timers.shift()!.fn();
+    await connected(t, 4);
+    t.sockets[4]!.drop();
+    expect(t.timers.at(-1)!.ms).toBe(100);
+  });
+
+  it('tells the local server when a Hub connection drops or is turned off', async () => {
+    const t = setup();
+    t.runner.sync();
+    const first = await connected(t);
+    first.drop();
+    expect(t.forwarded).toEqual([{ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: HUB.url }]);
+
+    t.timers.shift()!.fn();
+    await connected(t, 1);
+    t.runner.setAllowed(HUB.url, false);
+    expect(t.forwarded).toEqual([
+      { type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: HUB.url },
+      { type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: HUB.url },
+    ]);
+  });
+
+  it('drops a message that arrives on a connection after it was turned off', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    t.runner.setAllowed(HUB.url, false);
+    const before = t.forwarded.length;
+    socket.receive({
+      type: 'turn',
+      turnId: 'late',
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      agentId: 'a',
+      engine: 'claude-code',
+      model: null,
+      message: 'go',
+      systemPrompt: 'sys',
+    });
+    socket.receive({
+      type: 'pty-open',
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      cols: 80,
+      rows: 24,
+    });
+    expect(t.forwarded.slice(before)).toEqual([]);
+  });
+
+  it('reports a turn whose IPC delivery fails later, and only then', async () => {
+    let fail!: (err: Error) => void;
+    const t = setup({
+      forwardToServer: (_msg, onFailed) => {
+        fail = onFailed!;
+        return true;
+      },
+    });
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive({
+      type: 'turn',
+      turnId: 't1',
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      agentId: 'a',
+      engine: 'claude-code',
+      model: null,
+      message: 'go',
+      systemPrompt: 'sys',
+    });
+    expect(socket.sent.some((f) => f.type === 'turn-error')).toBe(false);
+    fail(new Error('channel closed'));
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: 'turn-error',
+      code: 'local_server_unavailable',
+    });
+  });
+
+  it('stops retrying when a failed handshake is explained by a rejected key', async () => {
+    const checkKey = vi.fn(async () => 'rejected' as const);
+    const t = setup({ checkKey });
+    t.runner.sync();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+    t.sockets[0]!.drop(1006);
+    await vi.waitFor(() =>
+      expect(t.runner.status(HUB.url)).toMatchObject({
+        state: 'stopped',
+        message: 'The Hub rejected the saved key. Sign in again.',
+      }),
+    );
+    expect(checkKey).toHaveBeenCalledWith(HUB);
+    expect(t.timers).toHaveLength(0);
+  });
+
+  it('ends a socket once whether the handshake fails with error alone or error then close', async () => {
+    const t = setup();
+    t.runner.sync();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+    t.sockets[0]!.fail();
+    await vi.waitFor(() => expect(t.timers).toHaveLength(1));
+    t.sockets[0]!.drop(1006);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(t.timers).toHaveLength(1);
+    expect(t.forwarded).toEqual([{ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: HUB.url }]);
+  });
+
+  it('reconnects as soon as the user signs in again after a rejected key', async () => {
+    let hubStatus = 'ok';
+    let verdict: 'ok' | 'rejected' = 'rejected';
+    const t = setup({
+      hubs: () => [{ ...HUB, status: hubStatus }],
+      checkKey: async () => {
+        if (verdict === 'rejected') hubStatus = 'signed_out';
+        return verdict;
+      },
+    });
+    t.runner.sync();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+    t.sockets[0]!.drop(1006);
+    await vi.waitFor(() => expect(t.runner.status(HUB.url).state).toBe('stopped'));
+
+    // Signing in again stores a working key; the Remote Hubs add/verify
+    // wrapper then calls sync, before any periodic sync runs.
+    hubStatus = 'ok';
+    verdict = 'ok';
+    t.runner.sync({ retryStopped: true });
+    const socket = await connected(t, 1);
+    expect(socket).toBe(t.sockets[1]);
+    expect(t.runner.status(HUB.url)).toMatchObject({ state: 'connected', message: null });
+  });
+
+  it('keeps a protocol-incompatible Hub stopped across routine syncs', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.drop(DESKTOP_RUNNER_CLOSE.protocolError, 'Protocol 1 is not supported');
+    expect(t.runner.status(HUB.url)).toEqual({
+      allowed: true,
+      state: 'stopped',
+      message: 'Protocol 1 is not supported',
+    });
+    for (let i = 0; i < 3; i++) t.runner.sync();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(t.sockets).toHaveLength(1);
+    expect(t.timers).toHaveLength(0);
+    expect(t.runner.status(HUB.url).state).toBe('stopped');
+
+    // Turning local sessions off and on is an explicit retry.
+    t.runner.setAllowed(HUB.url, false);
+    t.runner.setAllowed(HUB.url, true);
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(2));
+  });
+
+  it('keeps a rejected key stopped on routine syncs and retries it after a re-verify', async () => {
+    const t = setup({ checkKey: async () => 'rejected' });
+    t.runner.sync();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+    t.sockets[0]!.drop(1006);
+    await vi.waitFor(() => expect(t.runner.status(HUB.url).state).toBe('stopped'));
+    t.runner.sync();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(t.sockets).toHaveLength(1);
+
+    const bridge = withRunnerOps(
+      { list: () => [HUB], verify: async () => HUB } as unknown as RemoteHubService,
+      t.runner,
+    );
+    await bridge.verify({ id: HUB.id });
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(2));
+  });
+
+  it('does not re-check the key when an authenticated connection drops', async () => {
+    const checkKey = vi.fn(async () => 'rejected' as const);
+    const t = setup({ checkKey });
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.drop(1006);
+    expect(checkKey).not.toHaveBeenCalled();
+    expect(t.timers).toHaveLength(1);
+  });
+
+  it('forwards turns for linked projects to the local server and refuses the rest', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    const turn: HubToRunnerFrame = {
+      type: 'turn',
+      turnId: 't1',
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      agentId: 'proj-dev',
+      agentRole: 'dev',
+      engine: 'claude-code',
+      model: null,
+      message: 'go',
+      systemPrompt: 'sys',
+      cliSessionId: null,
+    };
+    socket.receive(turn);
+    expect(t.forwarded).toEqual([
+      { type: DESKTOP_RUNNER_IPC_IN, hubUrl: HUB.url, hubId: HUB.id, frame: turn },
+    ]);
+
+    socket.receive({ ...turn, turnId: 't2', remoteProjectId: 'elsewhere' });
+    expect(t.forwarded).toHaveLength(1);
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: 'turn-error',
+      turnId: 't2',
+      code: 'not_linked',
+    });
+
+    socket.receive({
+      type: 'pty-open',
+      sessionId: 's1',
+      remoteProjectId: 'elsewhere',
+      cols: 80,
+      rows: 24,
+    });
+    expect(socket.sent.at(-1)).toMatchObject({ type: 'pty-error', sessionId: 's1' });
+    expect(t.forwarded).toHaveLength(1);
+  });
+
+  it('reports a missing local server instead of dropping the turn', async () => {
+    const t = setup({ forwardToServer: () => false });
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive({
+      type: 'turn',
+      turnId: 't1',
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      agentId: 'a',
+      engine: 'claude-code',
+      model: null,
+      message: 'go',
+      systemPrompt: 'sys',
+    });
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: 'turn-error',
+      code: 'local_server_unavailable',
+    });
+  });
+
+  it('relays the local server replies to the right Hub and drops malformed ones', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    const frame: RunnerToHubFrame = { type: 'turn-done', turnId: 't1', sessionId: 's1' };
+    expect(
+      t.runner.handleServerMessage({ type: DESKTOP_RUNNER_IPC_OUT, hubUrl: HUB.url, frame }),
+    ).toBe(true);
+    expect(socket.sent.at(-1)).toEqual(frame);
+    t.runner.handleServerMessage({
+      type: DESKTOP_RUNNER_IPC_OUT,
+      hubUrl: HUB.url,
+      frame: { type: 'nope' },
+    });
+    expect(socket.sent.at(-1)).toEqual(frame);
+    expect(t.runner.handleServerMessage({ type: 'agenthub:remote-hubs:request' })).toBe(false);
+  });
+});
+
+describe('desktop runner settings', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'runner-settings-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('persists one machine id and the per-Hub opt-in, off by default', () => {
+    let n = 0;
+    const settings = createDesktopRunnerSettings(dir, () => `id-${++n}`);
+    expect(settings.machineId()).toBe('id-1');
+    expect(createDesktopRunnerSettings(dir, () => 'other').machineId()).toBe('id-1');
+    expect(settings.isAllowed('https://hub.example.com')).toBe(false);
+    settings.setAllowed('https://hub.example.com/', true);
+    expect(createDesktopRunnerSettings(dir).isAllowed('https://hub.example.com')).toBe(true);
+    settings.setAllowed('https://hub.example.com', false);
+    expect(settings.isAllowed('https://hub.example.com')).toBe(false);
+    expect(readFileSync(path.join(dir, 'desktop-runner.json'), 'utf8')).not.toContain('ahub_');
+  });
+});
+
+describe('helpers', () => {
+  it('builds the socket URL from the Hub base, keeping a path prefix', () => {
+    expect(runnerSocketUrl('http://localhost:3051')).toBe(
+      'ws://localhost:3051/api/desktop-runner/ws',
+    );
+    expect(runnerSocketUrl('https://example.com/hub/')).toBe(
+      'wss://example.com/hub/api/desktop-runner/ws',
+    );
+    expect(runnerSocketUrl('ftp://x')).toBeNull();
+  });
+
+  it('lists only folders linked to the given Hub, by basename', () => {
+    expect(
+      linkedFolders(
+        [
+          { cwd: '/Users/ana/code/proj', remoteLink: { hubId: 'hub-1', projectId: 'proj' } },
+          {
+            cwd: '/Users/ana/other',
+            remoteLink: { hubUrl: 'https://other.example.com', projectId: 'x' },
+          },
+          { cwd: '/Users/ana/plain' },
+        ],
+        HUB,
+      ),
+    ).toEqual([{ remoteProjectId: 'proj', folderName: 'proj' }]);
+  });
+
+  it('keeps the runner status on Hubs returned by re-verify and add', async () => {
+    const order: string[] = [];
+    const runner = {
+      status: vi.fn(() => {
+        order.push('status');
+        return { allowed: true, state: 'connecting' as const, message: null };
+      }),
+      setAllowed: vi.fn(),
+      sync: vi.fn(() => {
+        order.push('sync');
+      }),
+    };
+    const service = {
+      list: () => [HUB],
+      verify: vi.fn(async () => HUB),
+      addManual: vi.fn(async () => ({ hub: HUB, replacedKeyRevoke: { status: 'skipped' } })),
+    } as unknown as RemoteHubService;
+    const bridge = withRunnerOps(service, runner);
+
+    const verified = (await bridge.verify({ id: HUB.id })) as { runner?: unknown };
+    expect(verified.runner).toEqual({ allowed: true, state: 'connecting', message: null });
+    // The status is read after the sync, so a retried runner shows as connecting.
+    expect(order).toEqual(['sync', 'status']);
+
+    const added = (await bridge.addManual({ url: HUB.url, apiKey: 'k' })) as {
+      hub: { runner?: unknown };
+      replacedKeyRevoke: unknown;
+    };
+    expect(added.hub.runner).toMatchObject({ allowed: true });
+    expect(added.replacedKeyRevoke).toEqual({ status: 'skipped' });
+  });
+
+  it('adds the runner status and opt-in op to the Remote Hubs bridge', async () => {
+    const runner = {
+      status: vi.fn(() => ({ allowed: true, state: 'connected' as const, message: null })),
+      setAllowed: vi.fn(),
+      sync: vi.fn(),
+    };
+    const service = {
+      list: () => [HUB],
+      remove: vi.fn(async () => ({ ok: true })),
+    } as unknown as RemoteHubService;
+    const bridge = withRunnerOps(service, runner);
+    expect(bridge.list()[0]).toMatchObject({ id: 'hub-1', runner: { state: 'connected' } });
+    expect(bridge.setRunnerAllowed!({ id: 'hub-1', allowed: true })).toMatchObject({ id: 'hub-1' });
+    expect(runner.setAllowed).toHaveBeenCalledWith(HUB.url, true);
+    expect(() => bridge.setRunnerAllowed!({ id: 'nope', allowed: true })).toThrow(/No remote Hub/);
+    expect(() => bridge.setRunnerAllowed!({ id: 'hub-1', allowed: 'yes' })).toThrow(
+      /true or false/,
+    );
+    await bridge.remove({ id: 'hub-1' });
+    expect(runner.sync).toHaveBeenCalled();
+  });
+});
+
+describe('sendToServerProcess', () => {
+  const msg = { type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: HUB.url } as const;
+
+  it('treats send() returning false as queued backpressure, not failure', () => {
+    const onFailed = vi.fn();
+    let cb!: (err: Error | null) => void;
+    const proc = {
+      connected: true,
+      send: vi.fn((_m: unknown, callback: (err: Error | null) => void) => {
+        cb = callback;
+        return false;
+      }),
+    };
+    expect(sendToServerProcess(proc, msg, onFailed)).toBe(true);
+    cb(null);
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it('reports a delivery error from the callback, and refuses when not connected', () => {
+    const onFailed = vi.fn();
+    const proc = {
+      connected: true,
+      send: (_m: unknown, callback: (err: Error | null) => void) => {
+        callback(new Error('EPIPE'));
+        return true;
+      },
+    };
+    expect(sendToServerProcess(proc, msg, onFailed)).toBe(true);
+    expect(onFailed).toHaveBeenCalledWith(expect.objectContaining({ message: 'EPIPE' }));
+    expect(sendToServerProcess({ connected: false, send: proc.send }, msg)).toBe(false);
+    expect(sendToServerProcess(null, msg)).toBe(false);
+    expect(
+      sendToServerProcess(
+        {
+          connected: true,
+          send: () => {
+            throw new Error('channel closed');
+          },
+        },
+        msg,
+      ),
+    ).toBe(false);
+  });
+});

@@ -47,6 +47,7 @@ function isSharedReadableSession(sessionId: string): boolean {
 import { parsePreviewProxySessionId } from './preview/preview-proxy.js';
 import { parseTerminalWebSocketSessionId } from './terminal/terminal-websocket.js';
 import { parseBrowserScreencastWebSocketSessionId } from './browser-screencast-websocket.js';
+import { isDesktopRunnerWebSocketPath } from './desktop-runner/hub-websocket.js';
 import { canViewProject } from './project-visibility.js';
 import { getMembershipRole } from './memberships-store.js';
 import {
@@ -151,7 +152,8 @@ export default function createWebSocket(
       isUpgradeClaimed(request) ||
       parsePreviewProxySessionId(request.url) ||
       parseTerminalWebSocketSessionId(request.url) ||
-      parseBrowserScreencastWebSocketSessionId(request.url)
+      parseBrowserScreencastWebSocketSessionId(request.url) ||
+      isDesktopRunnerWebSocketPath(request.url)
     ) {
       return;
     }

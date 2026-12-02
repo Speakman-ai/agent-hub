@@ -1,0 +1,48 @@
+/**
+ * Per-session state the local server keeps for desktop-run turns.
+ *
+ * A desktop-run session lives on a cloud Hub, which builds its system prompt
+ * (agent config, CLAUDE.md, skills). The local server runs the turn through
+ * the normal chat path but must spawn the CLI with that prompt, not one built
+ * from local files. The prompt is held here, keyed by session id, so ReAct
+ * continuations of the same turn keep using it. Only the desktop runner host
+ * writes it.
+ *
+ * The broadcast tap lets the host follow a session's events without going
+ * through a WebSocket client.
+ */
+
+const hubPrompts = new Map<string, string>();
+
+export function setDesktopRunnerSystemPrompt(sessionId: string, prompt: string): void {
+  hubPrompts.set(sessionId, prompt);
+}
+
+export function desktopRunnerSystemPromptFor(sessionId: string): string | undefined {
+  return hubPrompts.get(sessionId);
+}
+
+export function clearDesktopRunnerSystemPrompt(sessionId: string): void {
+  hubPrompts.delete(sessionId);
+}
+
+type Tap = (data: Record<string, unknown>) => void;
+const taps = new Set<Tap>();
+
+export function addBroadcastTap(tap: Tap): () => void {
+  taps.add(tap);
+  return () => {
+    taps.delete(tap);
+  };
+}
+
+/** Called from the server's broadcast. A throwing tap never breaks the broadcast. */
+export function emitBroadcastTap(data: Record<string, unknown>): void {
+  for (const tap of taps) {
+    try {
+      tap(data);
+    } catch {
+      /* the tap owner logs its own failures */
+    }
+  }
+}

@@ -45,6 +45,19 @@ export const RemoteHubSchema = registerComponent(
       lastVerifiedAt: z.string().nullable(),
       status: z.enum(['ok', 'signed_out', 'unreachable']),
       statusMessage: z.string().nullable(),
+      runner: z
+        .object({
+          allowed: z
+            .boolean()
+            .openapi({ description: 'The user allowed this Hub to run local sessions here.' }),
+          state: z.enum(['off', 'connecting', 'connected', 'retrying', 'stopped']),
+          message: z.string().nullable(),
+        })
+        .optional()
+        .openapi({
+          description:
+            "This machine's desktop runner connection to the Hub. `stopped` needs the user: the key was rejected or the versions differ.",
+        }),
     })
     .openapi({
       description:
@@ -77,6 +90,10 @@ export const AddRemoteHubBody = z
     }),
   ])
   .openapi({ description: 'Body for POST /api/local/remote-hubs.' });
+
+export const SetRemoteHubRunnerBody = z
+  .object({ allowed: z.boolean() })
+  .openapi({ description: 'Body for PUT /api/local/remote-hubs/{hubId}/runner.' });
 
 const HubIdParams = z.object({ hubId: z.string() });
 
@@ -233,6 +250,28 @@ registerPath({
           }),
         },
       },
+    },
+    400: localOnly,
+    403: agentCaller,
+    ...bridgeErrors,
+  },
+});
+
+registerPath({
+  method: 'put',
+  path: '/api/local/remote-hubs/{hubId}/runner',
+  tags: ['Local'],
+  summary: 'Allow or stop local sessions from a remote Hub on this machine',
+  description:
+    "Off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login.",
+  request: {
+    params: HubIdParams,
+    body: { content: { 'application/json': { schema: SetRemoteHubRunnerBody } } },
+  },
+  responses: {
+    200: {
+      description: 'The Hub with its updated `runner` status.',
+      content: { 'application/json': { schema: z.object({ hub: RemoteHubSchema }) } },
     },
     400: localOnly,
     403: agentCaller,

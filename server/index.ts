@@ -337,6 +337,19 @@ import createSessionFolderRoutes from './routes/session-folders.js';
 import createMeBrowserProfilesRoutes from './routes/me-browser-profiles.js';
 import createApprovalsRoutes from './routes/approvals.js';
 import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
+import createDesktopRunnersRoutes from './routes/desktop-runners.js';
+import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
+import { desktopRunnerRegistry } from './desktop-runner/registry.js';
+import {
+  addBroadcastTap,
+  clearDesktopRunnerSystemPrompt,
+  emitBroadcastTap,
+  setDesktopRunnerSystemPrompt,
+} from './desktop-runner/turn-context.js';
+import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
+import { SELECTABLE_ENGINES } from './engine-availability.js';
+import { isLocalBundledServer } from './local-mode.js';
+import { verifyApiKey as verifyPersonalApiKey } from './api-keys-store.js';
 import createLocalProjectLinkRoutes from './routes/local-project-link.js';
 import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
@@ -925,6 +938,8 @@ app.use(createJsonCompression());
 let _broadcast: BroadcastFn;
 function broadcast(data: Record<string, unknown>): void {
   _broadcast(data);
+  // Desktop-run turns relay their session's events to the cloud Hub.
+  emitBroadcastTap(data);
   // Agent chat channels post the agent's reply when its turn settles.
   try {
     observeBroadcastForAgentChannels(data);
@@ -2830,6 +2845,7 @@ app.use(createSessionFolderRoutes(routeDeps));
 app.use(createMeBrowserProfilesRoutes(routeDeps));
 app.use(createApprovalsRoutes(routeDeps));
 app.use(createLocalRemoteHubsRoutes({ broadcast }));
+app.use(createDesktopRunnersRoutes());
 app.use(createLocalProjectLinkRoutes(routeDeps));
 app.use(createLocalRemoteProxyRoutes(routeDeps));
 app.use(createLocalCloudFinalizeRoutes(routeDeps));
@@ -2890,6 +2906,17 @@ const terminalWebSocket = attachTerminalWebSocket(server, {
     } catch {
       return false;
     }
+  },
+});
+
+// Desktop apps that run cloud sessions on the user's machine. Only personal
+// keys are accepted; the global key has no user to own the machine.
+const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
+  registry: desktopRunnerRegistry,
+  verifyKey: (key) => {
+    const verified = verifyPersonalApiKey(key);
+    if (!verified || !getUserById(verified.userId)) return null;
+    return { userId: verified.userId };
   },
 });
 
@@ -3017,6 +3044,35 @@ const chatHandler = createChatHandler({
 handleChat = chatHandler.handleChat as (ws: unknown, msg: ChatMessage) => Promise<void>;
 saveErrorMessage = chatHandler.saveErrorMessage;
 chatHandler.initMultiAgent();
+
+// Desktop app only: run turns and terminals for cloud sessions that Electron
+// main relays from a cloud Hub (see desktop-runner/local-host.ts).
+attachLocalRunnerHostIpc(
+  {
+    getProjects: () => getProjects() as unknown as HostProject[],
+    getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+    createSession: ({ id, agentId, name, engine, model }) => {
+      stmts!.createSession.run(id, agentId, name, engine, model, 0, 0, 1);
+    },
+    setSessionEngine: (sessionId, engine, model) => {
+      stmts!.updateSessionEngine.run(engine, sessionId);
+      stmts!.updateSessionModel.run(model, sessionId);
+    },
+    setEngineSessionId: (sessionId, cliSessionId) => {
+      stmts!.updateSessionEngineSessionId.run(cliSessionId, sessionId);
+    },
+    isKnownEngine: (engine) => (SELECTABLE_ENGINES as readonly string[]).includes(engine),
+    handleChat: (msg) => handleChat!(null, msg as unknown as ChatMessage),
+    handleCancel,
+    isSessionBusy: (sessionId) =>
+      activeProcesses.has(sessionId) || Boolean(stmts!.getNextQueuedMessage.get(sessionId)),
+    addBroadcastTap,
+    setSystemPrompt: setDesktopRunnerSystemPrompt,
+    clearSystemPrompt: clearDesktopRunnerSystemPrompt,
+    ptyHost,
+  },
+  { enabled: isLocalBundledServer() && process.env.ELECTRON === '1' },
+);
 
 prepareAutonomousSessionEnv = async (sessionId: string) => {
   const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
@@ -3272,6 +3328,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     if (!terminalShutdownStarted) {
       terminalShutdownStarted = true;
       terminalWebSocket.close();
+      desktopRunnerWebSocket.close();
       browserScreencastWebSocket.close();
       agentPaneFeedHost.dispose();
       desktopScreencastHub.dispose();

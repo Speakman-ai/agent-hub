@@ -14,7 +14,7 @@ import {
   type RemoteRevokeOutcome,
   type ReuseCandidate,
 } from '../remote-hubs.js';
-import { AddRemoteHubBody } from './local-remote-hubs.openapi.js';
+import { AddRemoteHubBody, SetRemoteHubRunnerBody } from './local-remote-hubs.openapi.js';
 
 const STATUS_BY_CODE: Record<string, number> = {
   invalid_url: 400,
@@ -188,6 +188,27 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
       res
         .status(502)
         .json({ error: (err as Error)?.message || 'network error', code: 'unreachable' });
+    }
+  });
+
+  // Per-machine opt-in for running this Hub's desktop sessions here. Main
+  // opens or closes the runner connection to the Hub when it changes.
+  router.put('/api/local/remote-hubs/:hubId/runner', async (req: Request, res: Response) => {
+    if (!guard(req, res) || !requireBridge(res)) return;
+    const parsed = SetRemoteHubRunnerBody.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'allowed must be true or false', code: 'invalid_request' });
+      return;
+    }
+    try {
+      const hub = await getRemoteHubBridge().request<RemoteHub>('setRunnerAllowed', {
+        id: req.params.hubId,
+        allowed: parsed.data.allowed,
+      });
+      changed();
+      res.json({ hub });
+    } catch (err) {
+      sendBridgeError(res, err);
     }
   });
 

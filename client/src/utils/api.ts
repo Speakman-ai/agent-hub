@@ -697,6 +697,12 @@ export interface RemoteHubWire {
   lastVerifiedAt: string | null;
   status: 'ok' | 'signed_out' | 'unreachable';
   statusMessage: string | null;
+  /** This machine's desktop runner connection to the Hub (absent outside the desktop app). */
+  runner?: {
+    allowed: boolean;
+    state: 'off' | 'connecting' | 'connected' | 'retrying' | 'stopped';
+    message: string | null;
+  };
 }
 
 export interface RemoteHubReuseCandidateWire {
@@ -1583,6 +1589,11 @@ export const api = {
     fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/verify`, {
       method: 'POST',
       timeout: 130_000,
+    }),
+  setRemoteHubRunnerAllowed: (hubId: string, allowed: boolean) =>
+    fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/runner`, {
+      method: 'PUT',
+      body: JSON.stringify({ allowed }),
     }),
   removeRemoteHub: (hubId: string) =>
     fetchJSON<{ ok: true; remoteRevoke: RemoteRevokeWire }>(
