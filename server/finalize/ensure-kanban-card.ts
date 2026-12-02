@@ -31,7 +31,7 @@ export interface EnsureKanbanCardResult {
   created: boolean;
 }
 
-function resolveInProgressColumnId(columns: KanbanColumnRow[]): string {
+export function resolveInProgressColumnId(columns: KanbanColumnRow[]): string {
   const inProgress = columns.find((c) => c.name.toLowerCase() === 'in progress');
   if (inProgress) return inProgress.id;
   const sorted = [...columns].sort((a, b) => a.position - b.position);

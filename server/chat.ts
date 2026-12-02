@@ -1,4 +1,5 @@
 import { logToolError } from './tool-errors.js';
+import { historyForBootstrap } from './session-handoff-messages.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
 import { organizationSessionCwd } from './organization-sessions.js';
 import { agentComputerDenial, sessionDesktopComputerIdentity } from './session-computer-access.js';
@@ -4484,13 +4485,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         cliContent = `${verificationNotice}\n\n${cliContent}`;
       }
 
+      const historyMessages = historyForBootstrap(priorMessages);
       const needsHistoryBootstrap =
-        !isOrganizationWorkspace(project) && isNewEngineSession && priorMessages.length > 0;
+        !isOrganizationWorkspace(project) && isNewEngineSession && historyMessages.length > 0;
       // A forwarded / pre-seeded session stores its context as message rows
       // before any engine session exists, so this is the only chance the CLI
       // gets to see it. Trim to fit rather than dropping the whole history.
       const bootstrap = needsHistoryBootstrap
-        ? buildHistoryBootstrapPrompt(priorMessages, cliContent, SAFE_ARG_STRLEN_BYTES)
+        ? buildHistoryBootstrapPrompt(historyMessages, cliContent, SAFE_ARG_STRLEN_BYTES)
         : null;
       if (bootstrap?.truncated) {
         logArgvCapTruncation(

@@ -162,6 +162,12 @@ type KickoffFinalizeRunArgs = {
   triggerSource: 'ui_button' | 'agent_block';
   triggeredByUserId: string;
   mode?: FinalizeRunMode;
+  /**
+   * Judge the gate on HEAD's net diff vs base instead of on commits missing
+   * from the upstream. A handoff session checks out a branch that is already
+   * pushed, so it has no unpushed commits yet still has work to ship.
+   */
+  allowPushedHead?: boolean;
   onFinalizeStarted?: () => void;
   onFinalizeSettled?: () => void;
 };
@@ -226,7 +232,10 @@ async function kickoffFinalizeRunBody(
     const blocked = refuseIfPushed();
     if (blocked) return blocked;
   }
-  const committable = await getSessionCommittableChanges(io, { base: gateBase });
+  const committable = await getSessionCommittableChanges(io, {
+    base: gateBase,
+    requirePushableHead: args.allowPushedHead === true,
+  });
   if (!committable.ok) {
     return { kind: 'error', error: committable.error, message: committable.message };
   }
@@ -543,6 +552,7 @@ export async function startFinalizeRunBackground(
     session: SessionRow;
     triggerSource?: 'ui_button' | 'agent_block';
     triggeredByUserId?: string;
+    allowPushedHead?: boolean;
   },
 ): Promise<StartFinalizeRunBackgroundResult> {
   const outcome = await kickoffFinalizeRun(deps, {
@@ -551,6 +561,7 @@ export async function startFinalizeRunBackground(
     session: args.session,
     triggerSource: args.triggerSource ?? 'agent_block',
     triggeredByUserId: args.triggeredByUserId ?? 'automation',
+    allowPushedHead: args.allowPushedHead,
   });
   switch (outcome.kind) {
     case 'started':
