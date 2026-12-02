@@ -40,6 +40,20 @@ export interface ApprovalRuleWire {
   createdAt: string;
 }
 
+/** One Always allow rule saved from an Ask before commands approval. */
+export interface CommandApprovalRuleWire {
+  id: string;
+  userId: string;
+  projectId: string;
+  projectName: string;
+  /** Claude tool name, e.g. `Bash` or `Edit`. */
+  tool: string;
+  /** Command prefix, file path, host, or `*`, depending on the tool. */
+  ruleKey: string;
+  sourceRequestId: string | null;
+  createdAt: string;
+}
+
 /** WS broadcast types the approval surfaces react to. */
 export const APPROVAL_REQUESTED_EVENT = 'approval_requested';
 export const APPROVAL_RESOLVED_EVENT = 'approval_resolved';
@@ -209,4 +223,29 @@ export function groupApprovalRules(
 /** "Always allow" / "Always ask" for a rule's effect. */
 export function ruleEffectLabel(effect: ApprovalRuleWire['effect']): string {
   return effect === 'require' ? 'Always ask' : 'Always allow';
+}
+
+export interface CommandApprovalRuleGroup {
+  projectId: string;
+  label: string;
+  rules: CommandApprovalRuleWire[];
+}
+
+/** Group command rules by project for Settings, ordered by project name, then tool and key. */
+export function groupCommandApprovalRules(
+  rules: readonly CommandApprovalRuleWire[],
+): CommandApprovalRuleGroup[] {
+  const groups = new Map<string, CommandApprovalRuleGroup>();
+  for (const r of rules) {
+    let g = groups.get(r.projectId);
+    if (!g) {
+      g = { projectId: r.projectId, label: r.projectName || r.projectId, rules: [] };
+      groups.set(r.projectId, g);
+    }
+    g.rules.push(r);
+  }
+  for (const g of groups.values()) {
+    g.rules.sort((a, b) => a.tool.localeCompare(b.tool) || a.ruleKey.localeCompare(b.ruleKey));
+  }
+  return [...groups.values()].sort((a, b) => a.label.localeCompare(b.label));
 }

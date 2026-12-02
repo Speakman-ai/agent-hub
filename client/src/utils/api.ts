@@ -45,7 +45,12 @@ import type { DeployTriggerEvent } from './deployTriggers';
 import type { InfraServicePackWire } from '@shared/utils/infraPacks';
 import type { InfraSpendTrendWire } from '@shared/utils/infraSpend';
 import type { BrowserDomainPolicy, BrowserProfileWire } from '@shared/utils/browserProfiles';
-import type { ApprovalDecision, ApprovalRuleWire, ApprovalWire } from '@shared/utils/approvals';
+import type {
+  ApprovalDecision,
+  ApprovalRuleWire,
+  ApprovalWire,
+  CommandApprovalRuleWire,
+} from '@shared/utils/approvals';
 import type { InfraFleetWire } from '@shared/utils/infraFleet';
 import type { InboxNotification } from './notificationTarget';
 import type {
@@ -1624,7 +1629,10 @@ export const api = {
       `/local/sessions/${encodeURIComponent(sessionId)}/cloud-finalize/status`,
       { timeout: 30_000 },
     ),
-  listApprovalRules: () => fetchJSON<{ rules: ApprovalRuleWire[] }>('/me/approval-rules'),
+  listApprovalRules: () =>
+    fetchJSON<{ rules: ApprovalRuleWire[]; commandRules?: CommandApprovalRuleWire[] }>(
+      '/me/approval-rules',
+    ),
   deleteApprovalRule: (ruleId: string) =>
     fetchJSON<{ ok: true }>(`/me/approval-rules/${encodeURIComponent(ruleId)}`, {
       method: 'DELETE',

@@ -37,7 +37,12 @@ import { isDeadSessionResponse } from '@shared/utils/authErrorCodes';
 import type { SessionContextUsage } from '@shared/utils/contextUsage';
 import type { InboxNotification } from '@shared/utils/notificationInbox';
 import type { BrowserDomainPolicy, BrowserProfileWire } from '@shared/utils/browserProfiles';
-import type { ApprovalDecision, ApprovalRuleWire, ApprovalWire } from '@shared/utils/approvals';
+import type {
+  ApprovalDecision,
+  ApprovalRuleWire,
+  ApprovalWire,
+  CommandApprovalRuleWire,
+} from '@shared/utils/approvals';
 import type {
   QaCaseDraft,
   QaPlan,
@@ -1759,7 +1764,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ decision }),
     }),
-  listApprovalRules: (): Promise<{ rules: ApprovalRuleWire[] }> => fetchJSON('/me/approval-rules'),
+  listApprovalRules: (): Promise<{
+    rules: ApprovalRuleWire[];
+    commandRules?: CommandApprovalRuleWire[];
+  }> => fetchJSON('/me/approval-rules'),
   deleteApprovalRule: (ruleId: string): Promise<{ ok: true }> =>
     fetchJSON(`/me/approval-rules/${encodeURIComponent(ruleId)}`, { method: 'DELETE' }),
   setBrowserDomainPolicy: (

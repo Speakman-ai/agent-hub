@@ -5,6 +5,7 @@ import {
   describeApproval,
   formatApprovalExpiry,
   groupApprovalRules,
+  groupCommandApprovalRules,
   pushActionDecision,
   pushCategoryIdFor,
   reconcilePendingApprovals,
@@ -127,5 +128,35 @@ describe('groupApprovalRules', () => {
     );
     expect(groups.map((g) => g.label)).toEqual(['Browser profile', 'Researcher · Hub']);
     expect(groups[1].rules.map((r) => r.id)).toEqual(['r3', 'r1']);
+  });
+});
+
+describe('groupCommandApprovalRules', () => {
+  const cmd = (
+    id: string,
+    projectId: string,
+    projectName: string,
+    tool: string,
+    ruleKey: string,
+  ) => ({
+    id,
+    userId: 'u1',
+    projectId,
+    projectName,
+    tool,
+    ruleKey,
+    sourceRequestId: null,
+    createdAt: '2026-12-01 00:00:00',
+  });
+
+  it('groups by project name and sorts rules by tool then key', () => {
+    const groups = groupCommandApprovalRules([
+      cmd('c1', 'p-z', 'Zeta', 'Bash', 'npm test'),
+      cmd('c2', 'p-a', 'Alpha', 'Edit', '/b.ts'),
+      cmd('c3', 'p-a', 'Alpha', 'Bash', 'ls'),
+      cmd('c4', 'p-a', '', 'Bash', 'a'),
+    ]);
+    expect(groups.map((g) => g.label)).toEqual(['Alpha', 'Zeta']);
+    expect(groups[0].rules.map((r) => r.id)).toEqual(['c4', 'c3', 'c2']);
   });
 });

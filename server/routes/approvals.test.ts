@@ -35,7 +35,7 @@ interface Caller {
   spawnSessionId?: string;
 }
 
-function makeApp(caller: Caller) {
+function makeApp(caller: Caller, findProject?: (id: string) => { name: string } | null) {
   const app = express();
   app.use(express.json());
   app.use((req: Request, _res: Response, next: NextFunction) => {
@@ -46,7 +46,7 @@ function makeApp(caller: Caller) {
     if (caller.spawnSessionId) r.authSpawnSessionId = caller.spawnSessionId;
     next();
   });
-  app.use(createApprovalsRoutes());
+  app.use(createApprovalsRoutes({ findProject: findProject as never }));
   return app;
 }
 
@@ -196,6 +196,38 @@ describe('/api/me/approvals', () => {
       .send({ decision: 'allow_once' })
       .expect(200);
     expect((await done).hostDetail).toBe('allow_once');
+  });
+});
+
+describe('GET /api/me/approval-rules command rules', () => {
+  it('labels each command rule with its project name, falling back to the id', async () => {
+    const kept = store.saveCommandApprovalRule({
+      userId: alice,
+      projectId: 'proj-1',
+      tool: 'Bash',
+      ruleKey: 'npm test',
+    });
+    store.saveCommandApprovalRule({
+      userId: alice,
+      projectId: 'gone',
+      tool: 'Edit',
+      ruleKey: '/repo/a.ts',
+    });
+    store.saveCommandApprovalRule({
+      userId: bob,
+      projectId: 'proj-1',
+      tool: 'Bash',
+      ruleKey: 'ls',
+    });
+    const app = makeApp({ userId: alice }, (id) => (id === 'proj-1' ? { name: 'Hub' } : null));
+    const res = await request(app).get('/api/me/approval-rules').expect(200);
+    expect(res.body.commandRules).toEqual([
+      expect.objectContaining({ projectId: 'gone', projectName: 'gone', tool: 'Edit' }),
+      expect.objectContaining({ id: kept.id, projectName: 'Hub', ruleKey: 'npm test' }),
+    ]);
+    await request(app).delete(`/api/me/approval-rules/${kept.id}`).expect(200);
+    const after = await request(app).get('/api/me/approval-rules').expect(200);
+    expect(after.body.commandRules).toHaveLength(1);
   });
 });
 

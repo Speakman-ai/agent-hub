@@ -332,6 +332,9 @@ components:
           type: string
         projectId:
           type: string
+        projectName:
+          type: string
+          description: Display name of the project, or its id when the project no longer exists.
         tool:
           type: string
           description: Claude tool name, e.g. `Bash` or `Edit`.
@@ -347,6 +350,7 @@ components:
         - id
         - userId
         - projectId
+        - projectName
         - tool
         - ruleKey
         - sourceRequestId

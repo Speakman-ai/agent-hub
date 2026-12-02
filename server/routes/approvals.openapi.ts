@@ -84,6 +84,9 @@ export const CommandApprovalRuleSchema = registerComponent(
     id: z.string(),
     userId: z.string(),
     projectId: z.string(),
+    projectName: z.string().openapi({
+      description: 'Display name of the project, or its id when the project no longer exists.',
+    }),
     tool: z.string().openapi({ description: 'Claude tool name, e.g. `Bash` or `Edit`.' }),
     ruleKey: z.string().openapi({
       description:

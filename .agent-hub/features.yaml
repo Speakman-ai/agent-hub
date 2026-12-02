@@ -555,16 +555,20 @@ features:
       - In project settings, turn on "Ask before commands" (below "Work directly in the folder")
       - Start a Claude session and ask it to run a shell command
       - Answer the approval card in chat with Allow once, Always allow, or Deny
+      - Open Settings, Approvals and find the saved rule under Command rules, grouped by project name
     proof:
       - The Claude argv has --permission-mode default and --settings pointing under <dataDir>/ask-before-commands/<sessionId>/
       - The command waits for the approval card; Deny makes Claude report the call was blocked and the command never runs
       - Always allow on "npm test" lets the next "npm test ..." run without a card; a compound command offers no Always allow
       - A Codex or Cursor session on the project fails with "Ask before commands is on for this project"
       - A Claude Code older than 2.1.295 (no onFailure block support) fails the turn with "needs Claude Code 2.1.295 or later"
+      - Removing the rule under Settings, Approvals, Command rules makes the next "npm test" ask again
     paths:
       - server/ask-before-commands.ts
       - server/routes/tool-approval.ts
       - client/src/components/ProjectAskBeforeCommandsToggle.tsx
+      - client/src/components/ApprovalRulesSection.tsx
+      - mobile/src/components/settings/ApprovalRulesSection.tsx
 
   - id: session-changes-pane
     name: Session Changes pane
