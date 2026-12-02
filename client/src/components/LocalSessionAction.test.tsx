@@ -151,6 +151,34 @@ describe('useLocalSessionLauncher', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
+  it('shows clone progress for the starting project while busy, then clears it', async () => {
+    const pending = deferred<any>();
+    let emit: (data: { projectId: string; message: string }) => void = () => {};
+    const off = vi.fn();
+    const bridge = makeBridge({
+      startLocalSession: vi.fn(() => pending.promise),
+      onLocalSessionProgress: vi.fn((cb: typeof emit) => {
+        emit = cb;
+        return off;
+      }),
+    });
+    const { unmount } = render(<Harness bridge={bridge} />);
+    fireEvent.click(await screen.findByRole('button', { name: LOCAL_SESSION_PICK_LABEL }));
+
+    act(() => emit({ projectId: 'other', message: 'Receiving objects: 10%' }));
+    expect(screen.queryByTestId('session-new-local-progress-acme-dev')).toBeNull();
+    act(() => emit({ projectId: 'acme', message: 'Receiving objects: 42%' }));
+    expect(screen.getByRole('status').textContent).toContain('Receiving objects: 42%');
+
+    await act(async () =>
+      pending.resolve({ ok: false, error: 'Could not clone: repository not found' }),
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toContain('repository not found');
+    unmount();
+    expect(off).toHaveBeenCalled();
+  });
+
   it('stays quiet when the user cancels the folder picker', async () => {
     const bridge = makeBridge({
       startLocalSession: vi.fn(async () => ({

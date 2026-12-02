@@ -17,6 +17,8 @@ export const START_LOCAL_SESSION_CHANNEL = 'local-session:start';
 export const LOCAL_SESSION_ALLOWED_CHANNEL = 'local-session:allowed';
 /** Whether a remote project already has a linked folder on this machine. */
 export const LOCAL_SESSION_STATUS_CHANNEL = 'local-session:status';
+/** Main to page: `{ projectId, message }` while a local session starts (clone output). */
+export const LOCAL_SESSION_PROGRESS_CHANNEL = 'local-session:progress';
 
 export interface StartLocalSessionRequest {
   hubUrl: string;
@@ -171,6 +173,12 @@ export interface LocalServerApi {
     },
   ): Promise<void>;
   createSession(agentId: string): Promise<{ id: string }>;
+  /**
+   * Finish the local server's first run so its setup screen never opens in
+   * a session window: create the local Owner when there is none, else mark
+   * onboarding complete.
+   */
+  ensureSetup(username: string): Promise<void>;
 }
 
 export interface HubRecordLike {
@@ -185,7 +193,11 @@ export interface BridgeHubs {
   addReuse(args: { url: string }): Promise<{ hub: HubRecordLike }>;
 }
 
+export type FolderSource = 'pick' | 'clone';
+
 export interface BridgeDialogs {
+  /** Pick an existing checkout or clone the repo; null when cancelled. */
+  chooseFolderSource(args: { projectName: string }): Promise<FolderSource | null>;
   pickFolder(title: string): Promise<string | null>;
   confirmAddRemote(args: {
     projectName: string;
@@ -199,6 +211,20 @@ export interface BridgeDeps {
   api: LocalServerApi;
   hubs: BridgeHubs;
   dialogs: BridgeDialogs;
+  /**
+   * Clone the Hub's repo for `projectId` into `<parent>/<project id>` with the
+   * stored key for `hubUrl`. Never throws; a failure has removed what it wrote.
+   */
+  cloneRepo(args: {
+    hubUrl: string;
+    projectId: string;
+    parent: string;
+    onProgress: (line: string) => void;
+  }): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
+  /** Progress for the page that asked, e.g. clone output. */
+  progress?(message: string): void;
+  /** Name for the local Owner when the local server has none yet. */
+  localUsername: string;
   openWindow(args: {
     folder: string;
     sessionId: string;
@@ -217,6 +243,12 @@ function linkMatches(project: LocalProject, req: LocalSessionStatusRequest, hubI
   if (!link || link.projectId !== req.projectId) return false;
   if (link.hubId && hubIds.has(link.hubId)) return true;
   return normalizeRemoteBase(link.hubUrl) === req.hubUrl;
+}
+
+/** A username the local server accepts for its Owner, from the OS account name. */
+export function localOwnerName(raw: string | null | undefined): string {
+  const name = (raw ?? '').replace(/[^A-Za-z0-9._@-]+/g, '').slice(0, 64);
+  return name || 'owner';
 }
 
 /** The requested agent when the project has it (by id or role), else its dev agent. */
@@ -302,8 +334,26 @@ async function resolveLinkedProject(
   if (typeof hub === 'string') return { ok: false, error: hub };
 
   const label = req.projectName || req.projectId;
-  const folder = await deps.dialogs.pickFolder(`Choose the local folder for ${label}`);
-  if (!folder) return { ok: false, cancelled: true, error: 'No folder was chosen.' };
+  const source = await deps.dialogs.chooseFolderSource({ projectName: label });
+  if (!source) return { ok: false, cancelled: true, error: 'No folder was chosen.' };
+  let folder: string | null;
+  if (source === 'clone') {
+    const parent = await deps.dialogs.pickFolder(`Choose where to clone ${label}`);
+    if (!parent) return { ok: false, cancelled: true, error: 'No folder was chosen.' };
+    deps.progress?.(`Cloning ${label}...`);
+    const cloned = await deps.cloneRepo({
+      hubUrl: hub.url,
+      projectId: req.projectId,
+      parent,
+      onProgress: (line) => deps.progress?.(line),
+    });
+    if (!cloned.ok) return { ok: false, error: cloned.error };
+    deps.progress?.('Linking the clone...');
+    folder = cloned.path;
+  } else {
+    folder = await deps.dialogs.pickFolder(`Choose the local folder for ${label}`);
+    if (!folder) return { ok: false, cancelled: true, error: 'No folder was chosen.' };
+  }
 
   const { project, created } = await deps.api.openFolder(folder);
   const abort = async (error: string, cancelled = false): Promise<StartLocalSessionResult> => {
@@ -358,6 +408,15 @@ export async function startLocalSession(
     const agentId = chooseLocalAgent(project, req.agentId);
     if (!agentId)
       return { ok: false, error: `${project.cwd} has no agent to start a session with.` };
+    // The window must never land on the local setup screen, so no setup, no window.
+    try {
+      await deps.api.ensureSetup(deps.localUsername);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Could not finish the local app's first-run setup: ${errorMessage(err, 'unknown error')}. Open the desktop app's own window to finish setup, then try again.`,
+      };
+    }
     const session = await deps.api.createSession(agentId);
     const { reused } = await deps.openWindow({
       folder: project.cwd,
@@ -522,5 +581,23 @@ export function createLocalServerApi(
     link: (id, body) => call<void>('PUT', `/local/projects/${enc(id)}/remote-link`, body),
     createSession: (agentId) =>
       call<{ id: string }>('POST', `/agents/${enc(agentId)}/sessions`, {}),
+    ensureSetup: async (username) => {
+      const status = await call<{
+        authConfigured?: boolean;
+        onboardingComplete?: boolean;
+      } | null>('GET', '/setup/status');
+      if (status?.authConfigured === false) {
+        try {
+          await call<unknown>('POST', '/auth/local-setup', { username });
+          return;
+        } catch (err) {
+          // Another window created the Owner first; finish onboarding below.
+          if (!/already configured/i.test(errorMessage(err, ''))) throw err;
+        }
+      } else if (status?.onboardingComplete !== false) {
+        return;
+      }
+      await call<unknown>('POST', '/setup/complete', {});
+    },
   };
 }

@@ -511,19 +511,21 @@ features:
   - id: local-session-from-remote-hub
     name: Start a local session from the remote Hub UI (desktop bridge)
     aliases: [start local session, local session window, electron bridge, startLocalSession]
-    description: Desktop app only. A remote Hub page loaded in Electron calls window.electronAPI.startLocalSession({hubUrl, projectId, agentId?, projectName?}). Main answers only for pages served by a configured remote Hub (remote-mode URL, saved servers, Remote Hubs keystore) and only for that Hub's own projects; the local UI and other pages get ok false. It finds the local project linked to that remote project, or (signing in with a saved sign-in when the Hub is not in Remote Hubs yet) asks for a folder, opens it as a work-in-place project and links it, confirming before it adds the agenthub git remote. A folder that is not a git repo or a project with no hosted repo aborts and removes a project it just created. The session starts on the bundled server with the requested agent (by id or role) or the dev agent, in a window titled with the folder name; the next session for the same folder reuses that window. The window always talks to the local server, whatever the main window is connected to. The UI button that calls it is a separate feature.
+    description: Desktop app only. A remote Hub page loaded in Electron calls window.electronAPI.startLocalSession({hubUrl, projectId, agentId?, projectName?}). Main answers only for pages served by a configured remote Hub (remote-mode URL, saved servers, Remote Hubs keystore) and only for that Hub's own projects; the local UI and other pages get ok false. It finds the local project linked to that remote project, or (signing in with a saved sign-in when the Hub is not in Remote Hubs yet) asks whether to pick an existing folder or clone the repo. Clone picks a parent folder and runs git clone of the Hub git URL into <parent>/<project id> with the stored ahub_ key passed only for that command (never in .git/config or the remote URL); progress streams to the calling page over local-session:progress, and a failed clone removes what it wrote. The chosen or cloned folder is opened as a work-in-place project and linked, confirming before it adds the agenthub git remote (a fresh clone already matches). Before the window opens, main finishes the local server's first run (creates the local Owner from the OS user name, or marks onboarding complete) so the setup screen never shows. A folder that is not a git repo or a project with no hosted repo aborts and removes a project it just created. The session starts on the bundled server with the requested agent (by id or role) or the dev agent, in a window titled with the folder name; the next session for the same folder reuses that window. The window always talks to the local server, whatever the main window is connected to. The UI button that calls it is a separate feature.
     route: /#/chat?session=<session-id>&agent=<agent-id>
     steps:
       - Run the desktop app in remote mode against a Hub that is also added under Remote Hubs
       - From the remote page's devtools console, call window.electronAPI.startLocalSession({hubUrl:location.origin, projectId:'<remote project id>'})
-      - Pick a git folder when asked, and confirm adding the remote if offered
+      - Choose Pick existing folder and pick a git folder, confirming the remote if offered; or choose Clone it and pick a parent folder
       - Call it again for the same project
     proof:
-      - The call resolves ok true with a sessionId, and a window titled with the folder name opens on that session
+      - The call resolves ok true with a sessionId, and a window titled with the folder name opens on that session, with no setup screen
+      - With Clone it, <parent>/<project id> holds the repo and its .git/config has no ahub_ key
       - The second call resolves windowReused true and the same window shows the new session
       - Calling it from the local UI window resolves ok false
     paths:
       - electron/local-session-bridge.ts
+      - electron/hub-repo-clone.ts
       - electron/main.ts
       - electron/preload.cjs
       - client/src/utils/navigation.ts
@@ -531,15 +533,15 @@ features:
   - id: new-local-session
     name: New local session from a remote Hub
     aliases: [new local session, local session button, start local session, laptop icon, work locally]
-    description: Desktop app only, on a remote Hub page. A laptop icon next to New session in the sidebar starts a session for that project on the app's bundled local server, in a window of its own for the linked folder. The tooltip reads "New local session" when the project already has a linked folder on this machine, and "New local session (pick a folder)" when it does not, in which case the app asks for a folder and links it first. The button spins while the app works; a failure shows inline under the row until dismissed or the next attempt. Plain browsers, mobile and the local UI's own sidebar do not show the icon. Sessions in the local window carry a Local badge in the header.
+    description: Desktop app only, on a remote Hub page. A laptop icon next to New session in the sidebar starts a session for that project on the app's bundled local server, in a window of its own for the linked folder. The tooltip reads "New local session" when the project already has a linked folder on this machine, and "New local session (pick or clone a folder)" when it does not, in which case the app offers Pick existing folder or Clone it and links the result first. The button spins while the app works, and clone progress shows under the row; a failure shows inline under the row until dismissed or the next attempt. Plain browsers, mobile and the local UI's own sidebar do not show the icon. Sessions in the local window carry a Local badge in the header.
     route: /#/chat
     steps:
       - Run the desktop app connected to a remote Hub that is also added under Settings, Remote Hubs
       - In the sidebar, expand a project agent and hover the laptop icon next to New session
-      - Click it, pick a git folder for the project if asked, and confirm adding the git remote
+      - Click it, then either pick a git folder for the project (confirming the git remote) or choose Clone it and pick a parent folder
       - Click the icon again for the same project
     proof:
-      - The tooltip is "New local session (pick a folder)" before linking and "New local session" after
+      - The tooltip is "New local session (pick or clone a folder)" before linking and "New local session" after
       - A window titled with the folder name opens on a new session whose header shows the Local badge and "Linked to <project> on <host>"
       - The second click reuses the same window without asking for a folder
       - The same Hub opened in a plain browser shows no laptop icon

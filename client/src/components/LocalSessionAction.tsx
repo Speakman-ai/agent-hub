@@ -9,7 +9,7 @@ type LinkStatus = { linked: boolean; folderName?: string };
 type SidebarProject = { id: string; name?: string };
 
 export const LOCAL_SESSION_LABEL = 'New local session';
-export const LOCAL_SESSION_PICK_LABEL = 'New local session (pick a folder)';
+export const LOCAL_SESSION_PICK_LABEL = 'New local session (pick or clone a folder)';
 
 /** The Hub base this page is served from, e.g. `https://hub.example.com`. */
 export function currentHubUrl(): string {
@@ -77,6 +77,18 @@ export function useLocalSessionLauncher(bridge: Bridge | null): {
   const [statusByProject, setStatusByProject] = useState<Record<string, LinkStatus>>({});
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [progress, setProgress] = useState<string | null>(null);
+  const busyProjectId = useRef<string | null>(null);
+
+  useEffect(() => {
+    const subscribe = bridge?.onLocalSessionProgress;
+    if (typeof subscribe !== 'function') return;
+    const off = subscribe((data) => {
+      if (!data || data.projectId !== busyProjectId.current) return;
+      if (typeof data.message === 'string' && data.message) setProgress(data.message);
+    });
+    return typeof off === 'function' ? off : undefined;
+  }, [bridge]);
   const requested = useRef(new Set<string>());
   const visibleHandlers = useRef(new Map<string, () => void>());
 
@@ -111,6 +123,8 @@ export function useLocalSessionLauncher(bridge: Bridge | null): {
   const start = async (agentId: string, project: SidebarProject) => {
     if (!bridge?.startLocalSession || busyAgentId) return;
     setBusyAgentId(agentId);
+    busyProjectId.current = project.id;
+    setProgress(null);
     setErrors((prev) => {
       if (!(agentId in prev)) return prev;
       const next = { ...prev };
@@ -138,6 +152,8 @@ export function useLocalSessionLauncher(bridge: Bridge | null): {
         [agentId]: (err as Error)?.message || 'Could not start the local session.',
       }));
     } finally {
+      busyProjectId.current = null;
+      setProgress(null);
       setBusyAgentId(null);
     }
   };
@@ -155,6 +171,20 @@ export function useLocalSessionLauncher(bridge: Bridge | null): {
       />
     ),
     renderFeedback: (agentId) => {
+      if (busyAgentId === agentId && progress) {
+        return (
+          <div
+            role="status"
+            className="mt-1 ml-1 mr-1 flex items-center gap-1.5 rounded border border-gray-800 bg-gray-900/60 px-2 py-1 text-[11px] text-gray-400"
+            data-testid={`session-new-local-progress-${agentId}`}
+          >
+            <Loader2 size={12} className="flex-shrink-0 animate-spin" />
+            <span className="flex-1 min-w-0 truncate" title={progress}>
+              {progress}
+            </span>
+          </div>
+        );
+      }
       const error = errors[agentId];
       if (!error) return null;
       return (

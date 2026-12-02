@@ -147,6 +147,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ? {
         startLocalSession: (payload) => ipcRenderer.invoke('local-session:start', payload),
         localSessionStatus: (payload) => ipcRenderer.invoke('local-session:status', payload),
+        // Progress while a local session starts, e.g. clone output:
+        // callback({ projectId, message }). Returns an unsubscribe function.
+        onLocalSessionProgress: (callback) => {
+          const handler = (_event, data) => callback(data);
+          ipcRenderer.on('local-session:progress', handler);
+          return () => ipcRenderer.removeListener('local-session:progress', handler);
+        },
       }
     : {}),
 });
