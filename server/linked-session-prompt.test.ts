@@ -47,6 +47,7 @@ import {
   clearRemoteBoardContextCache,
   listRemoteCardsForSession,
   loadRemoteBoardContext,
+  mergeRemoteBoardContext,
   currentClaimSeq,
   recordRemoteCard,
   setRemoteCardLinkDb,
@@ -59,6 +60,7 @@ import {
 import type { Project } from './types.js';
 
 const HUB = 'https://hub.example.com';
+const TARGET = { hubUrl: HUB, projectId: 'acme' };
 const fetchMock = vi.fn();
 let prevBridge: RemoteHubBridge;
 let prevMode: string | undefined;
@@ -117,12 +119,15 @@ function remoteHub(url: string) {
 
 async function buildFor(sessionId: string) {
   await refreshRemoteWikiContext(project);
-  const board = await loadRemoteBoardContext(project, sessionId);
+  const board = mergeRemoteBoardContext(
+    { card: null, epicSpecContext: null },
+    await loadRemoteBoardContext(project, sessionId),
+  );
   return buildEnrichedPrompt(project as never, agent as never, {
     isFirstMessage: true,
     sessionId,
-    sessionHasLinkedCard: !!board?.card,
-    epicSpecContext: board?.epicSpecContext ?? null,
+    sessionHasLinkedCard: board.hasLinkedCard,
+    epicSpecContext: board.epicSpecContext,
   });
 }
 
@@ -215,6 +220,119 @@ describe('prompt for a session of a linked local project', () => {
     expect(prompt).toContain(
       "The remote Hub (hub.example.com) that holds this project's wiki could not be reached",
     );
+    // The card is on record, so the session still counts as linked.
+    expect(prompt).toContain('**This session is already linked to a kanban card**');
+  });
+
+  it('says signed out when the remote key is gone', async () => {
+    await recordRemoteCard('local-s1', TARGET, 'card-1', await currentClaimSeq());
+    fetchMock.mockImplementation(async () => json({ error: 'unauthorized' }, 401));
+    const board = await loadRemoteBoardContext(project, 'local-s1');
+    expect(board).toEqual({
+      card: null,
+      hasRecordedCard: true,
+      epicSpecContext:
+        "## Epic spec decisions\nThis app is signed out of the remote Hub (hub.example.com), so this session's card and its epic decisions are left out this turn.",
+    });
+  });
+
+  it('picks the most recently linked card, then the newest created', async () => {
+    for (const id of ['a', 'b', 'c']) {
+      await recordRemoteCard('local-s1', TARGET, id, await currentClaimSeq());
+    }
+    const setClaimed = (id: string, at: string) =>
+      db.prepare(`UPDATE remote_card_claims SET claimed_at = ? WHERE card_id = ?`).run(at, id);
+    setClaimed('a', '2026-12-01T10:00:00.000');
+    setClaimed('b', '2026-12-01T09:00:00.000');
+    setClaimed('c', '2026-12-01T10:00:00.000');
+    fetchMock.mockImplementation(async (url: string) =>
+      url === `${HUB}/api/projects/acme/board/cards`
+        ? json([
+            { id: 'a', epic_id: null, created_at: '2026-11-01 00:00:00' },
+            { id: 'b', epic_id: null, created_at: '2026-11-30 00:00:00' },
+            { id: 'c', epic_id: null, created_at: '2026-11-02 00:00:00' },
+          ])
+        : remoteHub(url),
+    );
+    expect((await loadRemoteBoardContext(project, 'local-s1'))?.card?.id).toBe('c');
+  });
+
+  it('does not cache a read that a concurrent claim made stale', async () => {
+    await recordRemoteCard('local-s1', TARGET, 'other', await currentClaimSeq());
+    let claimDuringRead = true;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === `${HUB}/api/projects/acme/board/cards` && claimDuringRead) {
+        claimDuringRead = false;
+        await recordRemoteCard('local-s1', TARGET, 'card-1', await currentClaimSeq());
+        db.prepare(`UPDATE remote_card_claims SET claimed_at = ? WHERE card_id = 'card-1'`).run(
+          '2099-01-01T00:00:00.000',
+        );
+      }
+      return remoteHub(url);
+    });
+    expect((await loadRemoteBoardContext(project, 'local-s1'))?.card?.id).toBe('other');
+    const board = await loadRemoteBoardContext(project, 'local-s1');
+    expect(board?.card?.id).toBe('card-1');
+    expect(board?.card?.pr_url).toBe('https://hub.example.com/acme/pulls/7');
+    expect(board?.epicSpecContext).toContain('### shape: Local first');
+  });
+
+  it('does not serve a cached read once a claim lands after its remote calls', async () => {
+    await recordRemoteCard('local-s1', TARGET, 'card-1', await currentClaimSeq());
+    let claimDuringSpecRead = true;
+    fetchMock.mockImplementation(async (url: string) => {
+      const res = remoteHub(url);
+      if (url === `${HUB}/api/projects/acme/board?limit=1` && claimDuringSpecRead) {
+        claimDuringSpecRead = false;
+        await recordRemoteCard('local-s1', TARGET, 'other', await currentClaimSeq());
+        db.prepare(`UPDATE remote_card_claims SET claimed_at = ? WHERE card_id = 'other'`).run(
+          '2099-01-01T00:00:00.000',
+        );
+      }
+      return res;
+    });
+    expect((await loadRemoteBoardContext(project, 'local-s1'))?.card?.id).toBe('card-1');
+    const board = await loadRemoteBoardContext(project, 'local-s1');
+    expect(board?.card?.id).toBe('other');
+    expect(board?.epicSpecContext).toBeNull();
+  });
+
+  it("does not serve one remote target's cached card after the project relinks", async () => {
+    await recordRemoteCard('local-s1', TARGET, 'card-1', await currentClaimSeq());
+    await recordRemoteCard(
+      'local-s1',
+      { hubUrl: HUB, projectId: 'beta' },
+      'beta-card',
+      await currentClaimSeq(),
+    );
+    fetchMock.mockImplementation(async (url: string) =>
+      url === `${HUB}/api/projects/beta/board/cards`
+        ? json([{ id: 'beta-card', epic_id: null, pr_url: 'https://hub.example.com/beta/pulls/2' }])
+        : remoteHub(url),
+    );
+    expect((await loadRemoteBoardContext(project, 'local-s1'))?.card?.id).toBe('card-1');
+    project.remoteLink = { ...project.remoteLink!, projectId: 'beta', projectName: 'Beta' };
+    const board = await loadRemoteBoardContext(project, 'local-s1');
+    expect(board?.card?.id).toBe('beta-card');
+    expect(board?.card?.pr_url).toBe('https://hub.example.com/beta/pulls/2');
+    expect(board?.epicSpecContext).toBeNull();
+  });
+
+  it('caches within the TTL and reloads when the session links another card', async () => {
+    await recordRemoteCard('local-s1', TARGET, 'other', await currentClaimSeq());
+    const boardCalls = () =>
+      fetchMock.mock.calls.filter(([u]) => u === `${HUB}/api/projects/acme/board/cards`).length;
+    expect((await loadRemoteBoardContext(project, 'local-s1'))?.card?.id).toBe('other');
+    await loadRemoteBoardContext(project, 'local-s1');
+    expect(boardCalls()).toBe(1);
+
+    await recordRemoteCard('local-s1', TARGET, 'card-1', await currentClaimSeq());
+    db.prepare(`UPDATE remote_card_claims SET claimed_at = ? WHERE card_id = 'card-1'`).run(
+      '2099-01-01T00:00:00.000',
+    );
+    const board = await loadRemoteBoardContext(project, 'local-s1');
+    expect(boardCalls()).toBe(2);
+    expect(board?.card?.id).toBe('card-1');
   });
 
   it('drops a card the remote deleted or gave to a remote session and uses the next one', async () => {
@@ -239,5 +357,29 @@ describe('prompt for a session of a linked local project', () => {
     delete project.remoteLink;
     expect(await loadRemoteBoardContext(project, 'local-s1')).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('leaves the prompt of an unlinked session byte-identical', async () => {
+    delete project.remoteLink;
+    await recordRemoteCard('local-s1', TARGET, 'card-1', await currentClaimSeq());
+    const localCard = { id: 'local-card', epic_id: 'e', pr_url: null } as never;
+    const local = { card: localCard, epicSpecContext: '## Epic spec decisions\nLocal.' };
+    const merged = mergeRemoteBoardContext(
+      local,
+      await loadRemoteBoardContext(project, 'local-s1'),
+    );
+    const opts = { isFirstMessage: true, sessionId: 'local-s1' };
+    const before = buildEnrichedPrompt(project as never, agent as never, {
+      ...opts,
+      sessionHasLinkedCard: true,
+      epicSpecContext: local.epicSpecContext,
+    });
+    const after = buildEnrichedPrompt(project as never, agent as never, {
+      ...opts,
+      sessionHasLinkedCard: merged.hasLinkedCard,
+      epicSpecContext: merged.epicSpecContext,
+    });
+    expect(after).toBe(before);
+    expect(merged.card).toBe(localCard);
   });
 });
