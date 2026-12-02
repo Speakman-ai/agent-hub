@@ -709,15 +709,26 @@ export const REMOTE_BOARD_CONTEXT_TTL_MS = 30_000;
 const REMOTE_BOARD_CONTEXT_TIMEOUT_MS = 5_000;
 
 export interface RemoteBoardContext {
-  /** The remote card this local session created or linked first, if any. */
+  /** The remote card this local session works on, if the remote returned it. */
   card: KanbanCardRow | null;
+  /**
+   * The session has a remote card on record, even when the remote could not be
+   * read this turn.
+   */
+  hasRecordedCard: boolean;
   /** Epic spec decisions for that card's epic, or a one-line note when unreachable. */
   epicSpecContext: string | null;
 }
 
-const boardContextCache = new Map<string, { at: number; value: RemoteBoardContext }>();
+interface BoardContextEntry {
+  at: number;
+  /** The session's claim rows the read was based on; see `sessionClaimSnapshot`. */
+  claims: string;
+  value: RemoteBoardContext;
+}
 
-/** Test seam. */
+const boardContextCache = new Map<string, BoardContextEntry>();
+
 export function clearRemoteBoardContextCache(): void {
   boardContextCache.clear();
 }
@@ -733,10 +744,60 @@ async function remoteJson(target: RemoteTarget, rest: string): Promise<unknown> 
   return res.json();
 }
 
+interface ClaimSnapshot {
+  /** The session's cards on this link, oldest claim first. */
+  recorded: Array<{ cardId: string; claimedAt: string }>;
+  /** Every claim row of the session, serialized; equal strings mean no claim changed. */
+  claims: string;
+  /** The claim number as of the snapshot. */
+  seq: number;
+}
+
+/**
+ * The session's claim rows and the claim number, read together with no await
+ * in between, so no claim can land between the two.
+ */
+async function sessionClaimSnapshot(
+  localSessionId: string,
+  link: ProjectRemoteLink,
+): Promise<ClaimSnapshot> {
+  const db = await cardLinkDb();
+  const rows = db
+    .prepare(
+      `SELECT hub_url, remote_project_id, card_id, relinked_session_id, claimed_at, claim_seq
+       FROM remote_card_claims WHERE local_session_id = ? ORDER BY claimed_at, card_id`,
+    )
+    .all(localSessionId) as Array<{
+    hub_url: string;
+    remote_project_id: string;
+    card_id: string;
+    relinked_session_id: string | null;
+    claimed_at: string;
+    claim_seq: number;
+  }>;
+  return {
+    recorded: rows
+      .filter((r) => r.hub_url === link.hubUrl && r.remote_project_id === link.projectId)
+      .map((r) => ({ cardId: r.card_id, claimedAt: r.claimed_at })),
+    claims: JSON.stringify(rows),
+    seq: claimSeq,
+  };
+}
+
+function boardContextNote(link: ProjectRemoteLink, err: unknown): string {
+  const host = remoteHost(link.hubUrl);
+  const why =
+    err instanceof RemoteBoardError && err.code === 'signed_out'
+      ? `This app is signed out of the remote Hub (${host})`
+      : `The remote Hub (${host}) could not be reached`;
+  return `## Epic spec decisions\n${why}, so this session's card and its epic decisions are left out this turn.`;
+}
+
 /**
  * Board context for a session of a linked project, read from the remote
- * project: the session's card (the first one it created or linked) and its
- * epic's spec decisions. Null when the project is not linked, so the caller
+ * project: the session's card and its epic's spec decisions. With several
+ * recorded cards the session's card is the one it linked most recently, then
+ * the newest by creation. Null when the project is not linked, so the caller
  * reads the local board. A session with no recorded card makes no request.
  */
 export async function loadRemoteBoardContext(
@@ -746,25 +807,35 @@ export async function loadRemoteBoardContext(
 ): Promise<RemoteBoardContext | null> {
   const link = linkedRemoteFor(project);
   if (!project || !link) return null;
-  const recorded = (await listRemoteCardsForSession(localSessionId)).filter(
-    (c) => c.hubUrl === link.hubUrl && c.remoteProjectId === link.projectId,
-  );
-  if (recorded.length === 0) return { card: null, epicSpecContext: null };
+  const snapshot = await sessionClaimSnapshot(localSessionId, link);
+  const { recorded } = snapshot;
+  if (recorded.length === 0) return { card: null, hasRecordedCard: false, epicSpecContext: null };
 
-  const key = `${project.id}\0${localSessionId}\0${recorded.map((c) => c.cardId).join(',')}`;
+  // An entry holds only while the session's claim rows are exactly the ones
+  // its read started from. The check runs on every lookup against the rows as
+  // they are now, so a claim made during or after that read always misses.
+  // Identity is every input of the read: the session, and the remote target it
+  // reads (a relinked project must not see the old target's card).
+  const key = JSON.stringify([project.id, localSessionId, link.hubUrl, link.projectId]);
   const cached = boardContextCache.get(key);
-  if (cached && now() - cached.at < REMOTE_BOARD_CONTEXT_TTL_MS) return cached.value;
+  if (
+    cached &&
+    cached.claims === snapshot.claims &&
+    now() - cached.at < REMOTE_BOARD_CONTEXT_TTL_MS
+  ) {
+    return cached.value;
+  }
 
   let value: RemoteBoardContext;
   try {
-    const seenBefore = await currentClaimSeq();
+    const seenBefore = snapshot.seq;
     const list = await remoteJson(link, 'board/cards');
     const remoteCards = new Map(
       (Array.isArray(list) ? (list as KanbanCardRow[]) : [])
         .filter((c) => typeof c?.id === 'string')
         .map((c) => [c.id, c]),
     );
-    let card: KanbanCardRow | null = null;
+    const owned: KanbanCardRow[] = [];
     for (const r of recorded) {
       const remote = remoteCards.get(r.cardId);
       if (!remote) {
@@ -774,12 +845,21 @@ export async function loadRemoteBoardContext(
         );
         continue;
       }
-      // Reconcile every recorded card, not just the first, so stale ones go.
-      const owned = await withCardLock(link.hubUrl, r.cardId, () =>
+      // Reconcile every recorded card, not just the chosen one, so stale ones go.
+      const mine = await withCardLock(link.hubUrl, r.cardId, () =>
         reconcileRemoteCardOwner(link, remote, seenBefore, localSessionId),
       );
-      if (owned && !card) card = remote;
+      if (mine) owned.push(remote);
     }
+    const claimed = new Map(recorded.map((r) => [r.cardId, r.claimedAt]));
+    const claimedAt = (c: KanbanCardRow) => claimed.get(c.id) ?? '';
+    owned.sort(
+      (a, b) =>
+        claimedAt(b).localeCompare(claimedAt(a)) ||
+        String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')) ||
+        b.id.localeCompare(a.id),
+    );
+    const card = owned[0] ?? null;
     let epicSpecContext: string | null = null;
     if (card?.epic_id) {
       const board = (await remoteJson(link, 'board?limit=1')) as {
@@ -790,13 +870,30 @@ export async function loadRemoteBoardContext(
         items.filter((i) => i?.epic_id === card.epic_id),
       );
     }
-    value = { card, epicSpecContext };
-  } catch {
-    value = {
-      card: null,
-      epicSpecContext: `## Epic spec decisions\nThe remote Hub (${remoteHost(link.hubUrl)}) could not be reached, so this session's card and its epic decisions are left out this turn.`,
-    };
+    value = { card, hasRecordedCard: card !== null, epicSpecContext };
+  } catch (err) {
+    value = { card: null, hasRecordedCard: true, epicSpecContext: boardContextNote(link, err) };
   }
-  boardContextCache.set(key, { at: now(), value });
+  const at = now();
+  for (const [k, v] of boardContextCache) {
+    if (at - v.at >= REMOTE_BOARD_CONTEXT_TTL_MS) boardContextCache.delete(k);
+  }
+  boardContextCache.set(key, { at, claims: snapshot.claims, value });
   return value;
+}
+
+/**
+ * The prompt's linked-card inputs: the local board's for an unlinked project
+ * (`remote` null), the remote project's otherwise.
+ */
+export function mergeRemoteBoardContext(
+  local: { card: KanbanCardRow | null; epicSpecContext: string | null },
+  remote: RemoteBoardContext | null,
+): { card: KanbanCardRow | null; epicSpecContext: string | null; hasLinkedCard: boolean } {
+  if (!remote) return { ...local, hasLinkedCard: !!local.card };
+  return {
+    card: remote.card,
+    epicSpecContext: remote.epicSpecContext,
+    hasLinkedCard: remote.hasRecordedCard,
+  };
 }

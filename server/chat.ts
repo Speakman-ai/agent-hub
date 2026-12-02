@@ -58,7 +58,11 @@ import {
   resolveWorkspaceSkillsDir,
 } from './project-paths.js';
 import { getWikiContext } from './wiki.js';
-import { applyRemoteBoardSpawnEnv, loadRemoteBoardContext } from './remote-board-link.js';
+import {
+  applyRemoteBoardSpawnEnv,
+  loadRemoteBoardContext,
+  mergeRemoteBoardContext,
+} from './remote-board-link.js';
 import { refreshRemoteWikiContext, remoteWikiContextFor } from './remote-wiki-context.js';
 import { WRITING_STYLE_BLOCK, WRITING_STYLE_FOLLOW_UP_BLOCK } from './writing-style-prompt.js';
 import { getMemoryContext, appendDailyNote, reconcileMemoryAfterSession } from './memory.js';
@@ -3672,7 +3676,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         epicSpecContext = null;
       }
 
-      if (remoteBoard) epicSpecContext = remoteBoard.epicSpecContext;
+      const boardContext = mergeRemoteBoardContext(
+        { card: linkedCardForPr, epicSpecContext },
+        remoteBoard,
+      );
 
       // Scoping is planning-only unless the session is a spike: the build
       // lifecycle and "just build" sections would otherwise outweigh the
@@ -3706,8 +3713,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           branchPrUrl: resolvedBranchPrUrl,
           branchPrBase: session!.pr_base_branch?.trim() || linkedCardForPr?.pr_base_branch || null,
           defaultBranch: resolvedDefaultBranch,
-          sessionHasLinkedCard: !!linkedCardForPr,
-          epicSpecContext,
+          sessionHasLinkedCard: boardContext.hasLinkedCard,
+          epicSpecContext: boardContext.epicSpecContext,
           finalizeConfigured: worktreeHasFinalizeCi(session!.worktree_path),
           noGuardrails: sessionRunsWithoutGuardrails(project as Project, session),
           sessionWorktreePath: session!.worktree_path ?? null,
@@ -5180,9 +5187,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // assembly happens in its own closure further down the function and
         // doesn't see the prompt-builder closure's locals.
         try {
-          const cardForEnv = (stmts as Stmts).getKanbanCardBySession?.get(sessionId) as
-            | KanbanCardRow
-            | undefined;
+          // A linked local project's card lives on the remote (cached read).
+          const remoteForEnv = await loadRemoteBoardContext(project, sessionId).catch(() => null);
+          const cardForEnv = remoteForEnv
+            ? (remoteForEnv.card ?? undefined)
+            : ((stmts as Stmts).getKanbanCardBySession?.get(sessionId) as
+                | KanbanCardRow
+                | undefined);
           if (cardForEnv?.pr_url) {
             base.AGENT_HUB_BRANCH_PR_URL = cardForEnv.pr_url;
             if (cardForEnv.pr_base_branch) {
