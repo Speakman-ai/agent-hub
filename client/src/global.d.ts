@@ -18,6 +18,8 @@ interface ElectronAPI {
    * Desktop only: make sure a project of the remote Hub this page is served by
    * has a linked folder here, and return this machine's runner id.
    */
+  /** This machine's desktop runner id (Hub pages and the local UI only). */
+  desktopRunnerMachineId?: string | null;
   prepareLocalSession?: (payload: {
     hubUrl: string;
     projectId: string;

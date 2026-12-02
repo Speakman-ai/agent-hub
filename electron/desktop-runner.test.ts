@@ -162,6 +162,7 @@ describe('desktop runner (Electron main)', () => {
       machineName: 'Ana Mac',
       appVersion: '9.9.9',
       folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
+      capabilities: ['preview'],
     });
   });
 
@@ -404,6 +405,17 @@ describe('desktop runner (Electron main)', () => {
     });
     expect(socket.sent.at(-1)).toMatchObject({ type: 'pty-error', sessionId: 's1' });
     expect(t.forwarded).toHaveLength(1);
+
+    socket.receive({ type: 'preview-watch', sessionId: 's1', remoteProjectId: 'elsewhere' });
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: 'preview-status',
+      sessionId: 's1',
+      server: 'failed',
+      ports: [],
+    });
+    expect(t.forwarded).toHaveLength(1);
+    socket.receive({ type: 'preview-watch', sessionId: 's1', remoteProjectId: 'proj' });
+    expect(t.forwarded).toHaveLength(2);
   });
 
   it('reports a missing local server instead of dropping the turn', async () => {

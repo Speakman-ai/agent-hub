@@ -1526,7 +1526,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Stop worktree preview for a chat session',
   description:
-    'Tears down compose/legacy preview runtimes for this session. Safe while boot is still in progress.',
+    "Tears down compose/legacy preview runtimes for this session. Safe while boot is still in progress. For a desktop-run session (`runner_kind: desktop`), asks the owner's desktop app to stop the dev server it started in the linked folder; owner only.",
   request: { params: sessionIdParams },
   responses: {
     200: {
@@ -1534,6 +1534,9 @@ registerPath({
       content: jsonContent(z.object({ ok: z.literal(true), stopped: z.literal(true) })),
     },
     404: errorResponse('Session not found.'),
+    409: errorResponse(
+      'Desktop-run session whose machine is offline, has no linked folder, or runs an app too old to preview.',
+    ),
     500: errorResponse('Unexpected server error.'),
   },
 });
@@ -1593,7 +1596,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Start worktree preview for a chat session',
   description:
-    'Boots the project preview runtime for this session (human-initiated only; agent `<agenthub:preview>` blocks are ignored). Progress and iframe URL are delivered over WebSocket as `agenthub_preview` events.',
+    "Boots the project preview runtime for this session (human-initiated only; agent `<agenthub:preview>` blocks are ignored). Progress and iframe URL are delivered over WebSocket as `agenthub_preview` events. A desktop-run session (`runner_kind: desktop`) never boots on the Hub: its owner's desktop app runs `prEnv.devServer` (plain env only, no secrets) in the linked folder, and the event carries `fullUrl: http://localhost:<port>` plus `runsOn`. Owner only.",
   request: {
     params: sessionIdParams,
     body: {
@@ -1619,8 +1622,13 @@ registerPath({
       description: 'Preview boot kicked off.',
       content: jsonContent(z.object({ ok: z.literal(true), started: z.literal(true) })),
     },
+    400: errorResponse(
+      'Desktop-run session in a project without `prEnv.devServer`; the machine still watches for an app the user starts.',
+    ),
     404: errorResponse('Session not found.'),
-    409: errorResponse('Session workspace is not ready yet.'),
+    409: errorResponse(
+      'Session workspace is not ready yet, or a desktop-run session whose machine is offline, has no linked folder, or runs an app too old to preview.',
+    ),
     500: errorResponse('Unexpected server error.'),
   },
 });
@@ -1652,6 +1660,24 @@ registerPath({
               screenshotPath: z.string().nullable(),
               logTail: z.array(z.string()),
               error: z.string().optional(),
+              ports: z
+                .array(
+                  z.object({
+                    internalPort: z.number(),
+                    label: z.string(),
+                    primary: z.boolean(),
+                    url: z.string(),
+                  }),
+                )
+                .optional()
+                .openapi({ description: 'Every detected port, for a desktop-run session.' }),
+              runsOn: z
+                .object({ machineId: z.string(), machineName: z.string().nullable() })
+                .optional()
+                .openapi({
+                  description:
+                    'Set for a desktop-run session: the app listens on this machine, so `fullUrl` is its localhost and only the desktop app on that machine can load it. Asking also keeps that machine detecting ports for a few minutes.',
+                }),
             })
             .nullable()
             .openapi({

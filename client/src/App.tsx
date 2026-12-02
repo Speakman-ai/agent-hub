@@ -96,6 +96,8 @@ import {
   shouldShowSessionPreviewPane,
   previewStateApiPath,
   resolvePreviewHydration,
+  LOCAL_PREVIEW_POLL_MS,
+  nextLocalPreviewEvents,
 } from './utils/sessionPreviewState';
 import {
   resolveSessionRightPaneFlags,
@@ -6774,6 +6776,34 @@ export default function App({ initialView }: any = {}) {
   const activeSessionSeedStarting = !!(
     activeSessionId && previewStartingBySession[activeSessionId]
   );
+
+  // A desktop-run session's app runs on its owner's machine, which reports
+  // the ports it listens on. While the session is open, re-ask now and then:
+  // the answer is the current localhost preview, and asking keeps the
+  // machine's port detection running.
+  const activeRunsOnDesktop = activeSession?.runner_kind === 'desktop';
+  useEffect(() => {
+    const sid = activeSessionId;
+    if (!sid || !connected || !activeRunsOnDesktop) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await api.get(previewStateApiPath(sid));
+        if (cancelled) return;
+        setPreviewEventBySession((prev: any) =>
+          nextLocalPreviewEvents(prev, sid, res?.event ?? null),
+        );
+      } catch {
+        /* the next poll retries */
+      }
+    };
+    void poll();
+    const id = setInterval(poll, LOCAL_PREVIEW_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [activeSessionId, connected, activeRunsOnDesktop]);
 
   // Self-heal a preview pane stuck on "Booting preview…". The pane's
   // status is driven purely by live `agenthub_preview` WS events; the

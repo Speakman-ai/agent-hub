@@ -69,8 +69,18 @@ import {
   isAllowedBridgeOrigin,
   prepareLocalSession,
   LOCAL_SESSION_PROGRESS_CHANNEL,
+  LOCAL_MACHINE_ID_CHANNEL,
   type StartLocalSessionResult,
 } from './local-session-bridge.js';
+import {
+  closePreviewWindowsWhenUiGone,
+  createPreviewDriver,
+  handlePreviewOpMessage,
+} from './preview-driver.js';
+import {
+  DESKTOP_RUNNER_IPC_PREVIEW_OP,
+  DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
+} from '../shared/utils/desktopRunnerProtocol.js';
 import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -254,6 +264,30 @@ const desktopRunner = createDesktopRunner({
 });
 const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner);
 
+// Local preview for desktop-run sessions: the agent's preview tool drives a
+// hidden window per session, pinned to the app's localhost origin. Not
+// off-screen rendering: the pinned Electron has advisories in that path (see
+// dependency-security-guards.test.ts); a hidden window still paints, so
+// capturePage works.
+const previewDriver = createPreviewDriver({
+  createWindow: (sessionId) =>
+    new BrowserWindow({
+      show: false,
+      paintWhenInitiallyHidden: true,
+      width: 1280,
+      height: 800,
+      webPreferences: {
+        // In-memory partition per session: no cookies shared with the Hub UI.
+        partition: `preview-driver:${sessionId}`,
+        // Keep rendering while hidden so screenshots and timers are current.
+        backgroundThrottling: false,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    }),
+});
+
 function isRemoteMode() {
   const config = readConnectionConfig();
   return config.mode === 'remote' && !!config.remoteUrl;
@@ -321,7 +355,20 @@ function startServer(): Promise<void> {
     }
 
     attachRemoteHubBridge(serverProcess, remoteHubBridgeService);
+    const proc = serverProcess;
     serverProcess.on('message', (msg) => {
+      if (
+        handlePreviewOpMessage(
+          msg,
+          previewDriver,
+          (reply) => {
+            if (proc.connected) proc.send(reply);
+          },
+          { op: DESKTOP_RUNNER_IPC_PREVIEW_OP, result: DESKTOP_RUNNER_IPC_PREVIEW_RESULT },
+        )
+      ) {
+        return;
+      }
       desktopRunner.handleServerMessage(msg);
     });
 
@@ -734,6 +781,21 @@ ipcMain.on(LOCAL_SESSION_ALLOWED_CHANNEL, (event) => {
   }
 });
 
+// Same gate as LOCAL_SESSION_ALLOWED_CHANNEL: only configured Hub pages and
+// the local UI learn the machine id; anything else gets null.
+ipcMain.on(LOCAL_MACHINE_ID_CHANNEL, (event) => {
+  try {
+    event.returnValue = isAllowedBridgeOrigin(event.senderFrame?.origin, {
+      remoteBases: configuredRemoteBases(),
+      localOrigins: localUiOrigins(),
+    })
+      ? desktopRunnerSettings.machineId()
+      : null;
+  } catch {
+    event.returnValue = null;
+  }
+});
+
 ipcMain.handle(
   PREPARE_LOCAL_SESSION_CHANNEL,
   async (event, payload): Promise<StartLocalSessionResult> => {
@@ -1037,12 +1099,24 @@ app.whenReady().then(async () => {
   });
 });
 
+// Every user-facing window: when the last one closes, drop the hidden preview
+// windows too, so window-all-closed still fires.
+app.on('browser-window-created', (_event, win) => {
+  win.on('closed', () => {
+    closePreviewWindowsWhenUiGone(
+      BrowserWindow.getAllWindows().filter((w) => w !== win && !w.isDestroyed()),
+      previewDriver,
+    );
+  });
+});
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
 app.on('before-quit', () => {
   desktopRunner.stopAll();
+  previewDriver.closeAll();
   if (serverProcess) {
     serverProcess.kill();
     serverProcess = null;

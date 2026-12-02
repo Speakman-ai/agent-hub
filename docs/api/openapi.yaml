@@ -31813,7 +31813,7 @@ paths:
       tags:
         - Sessions
       summary: Stop worktree preview for a chat session
-      description: Tears down compose/legacy preview runtimes for this session. Safe while boot is still in progress.
+      description: "Tears down compose/legacy preview runtimes for this session. Safe while boot is still in progress. For a desktop-run session (`runner_kind: desktop`), asks the owner's desktop app to stop the dev server it started in the linked folder; owner only."
       parameters:
         - schema:
             type: string
@@ -31843,6 +31843,12 @@ paths:
                   - stopped
         "404":
           description: Session not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "409":
+          description: Desktop-run session whose machine is offline, has no linked folder, or runs an app too old to preview.
           content:
             application/json:
               schema:
@@ -31971,7 +31977,7 @@ paths:
       tags:
         - Sessions
       summary: Start worktree preview for a chat session
-      description: Boots the project preview runtime for this session (human-initiated only; agent `<agenthub:preview>` blocks are ignored). Progress and iframe URL are delivered over WebSocket as `agenthub_preview` events.
+      description: "Boots the project preview runtime for this session (human-initiated only; agent `<agenthub:preview>` blocks are ignored). Progress and iframe URL are delivered over WebSocket as `agenthub_preview` events. A desktop-run session (`runner_kind: desktop`) never boots on the Hub: its owner's desktop app runs `prEnv.devServer` (plain env only, no secrets) in the linked folder, and the event carries `fullUrl: http://localhost:<port>` plus `runsOn`. Owner only."
       parameters:
         - schema:
             type: string
@@ -32017,6 +32023,12 @@ paths:
                 required:
                   - ok
                   - started
+        "400":
+          description: Desktop-run session in a project without `prEnv.devServer`; the machine still watches for an app the user starts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
         "404":
           description: Session not found.
           content:
@@ -32024,7 +32036,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "409":
-          description: Session workspace is not ready yet.
+          description: Session workspace is not ready yet, or a desktop-run session whose machine is offline, has no linked folder, or runs an app too old to preview.
           content:
             application/json:
               schema:
@@ -32096,6 +32108,37 @@ paths:
                           type: string
                       error:
                         type: string
+                      ports:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            internalPort:
+                              type: number
+                            label:
+                              type: string
+                            primary:
+                              type: boolean
+                            url:
+                              type: string
+                          required:
+                            - internalPort
+                            - label
+                            - primary
+                            - url
+                        description: Every detected port, for a desktop-run session.
+                      runsOn:
+                        type: object
+                        properties:
+                          machineId:
+                            type: string
+                          machineName:
+                            type: string
+                            nullable: true
+                        required:
+                          - machineId
+                          - machineName
+                        description: "Set for a desktop-run session: the app listens on this machine, so `fullUrl` is its localhost and only the desktop app on that machine can load it. Asking also keeps that machine detecting ports for a few minutes."
                     required:
                       - type
                       - kind

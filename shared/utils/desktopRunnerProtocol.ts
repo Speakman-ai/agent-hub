@@ -12,8 +12,19 @@
  * proxy access logs. The Hub echoes only `DESKTOP_RUNNER_SUBPROTOCOL`.
  */
 
-/** Bump when a frame changes incompatibly. Both ends refuse other versions. */
+/**
+ * Bump when a frame changes incompatibly. Both ends refuse other versions.
+ *
+ * New frame types are added compatibly instead: after hello, either end drops
+ * a frame it cannot parse with a warning. A feature that needs replies from
+ * the runner is gated on a capability the runner lists in its hello, so a Hub
+ * never waits on an app too old to answer.
+ */
 export const DESKTOP_RUNNER_PROTOCOL_VERSION = 1;
+
+/** Optional features a runner can serve, listed in `hello.capabilities`. */
+export const DESKTOP_RUNNER_CAPABILITIES = ['preview'] as const;
+export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
 export const DESKTOP_RUNNER_WS_PATH = '/api/desktop-runner/ws';
 export const DESKTOP_RUNNER_SUBPROTOCOL = `agenthub-desktop-runner.v${DESKTOP_RUNNER_PROTOCOL_VERSION}`;
@@ -24,6 +35,10 @@ export const DESKTOP_RUNNER_IPC_IN = 'agenthub:desktop-runner:in';
 export const DESKTOP_RUNNER_IPC_OUT = 'agenthub:desktop-runner:out';
 /** Main to server: `{ type, hubUrl }` when a Hub connection ends; drop what it owned. */
 export const DESKTOP_RUNNER_IPC_HUB_CLOSED = 'agenthub:desktop-runner:hub-closed';
+/** Server to main: drive the local preview browser (`{ type, id, sessionId, origin, op, args }`). */
+export const DESKTOP_RUNNER_IPC_PREVIEW_OP = 'agenthub:desktop-runner:preview-op';
+/** Main to server: the result of one preview op (`{ type, id, result }`). */
+export const DESKTOP_RUNNER_IPC_PREVIEW_RESULT = 'agenthub:desktop-runner:preview-result';
 
 /** Close codes the Hub uses; the runner reads them to decide whether to retry. */
 export const DESKTOP_RUNNER_CLOSE = {
@@ -70,6 +85,8 @@ export interface RunnerHelloFrame {
   machineName: string;
   appVersion: string;
   folders: RunnerFolder[];
+  /** Features this app serves beyond turns and terminals. Absent on older apps. */
+  capabilities?: DesktopRunnerCapability[];
 }
 
 /** Sent when folders are linked or unlinked while connected. */
@@ -130,6 +147,31 @@ export interface RunnerPtyErrorFrame {
   message: string;
 }
 
+/** Local preview state for one session: listening ports and the dev server the Hub started. */
+export type LocalPreviewServerStatus = 'idle' | 'starting' | 'ready' | 'failed' | 'stopped';
+
+export interface RunnerPreviewStatusFrame {
+  type: 'preview-status';
+  sessionId: string;
+  /** TCP ports listening from processes in the session's folder, ascending. */
+  ports: number[];
+  server: LocalPreviewServerStatus;
+  message: string | null;
+  /** Last dev-server output lines, oldest first. */
+  logTail: string[];
+}
+
+/** What the runner needs to run a project's `prEnv.devServer` locally. Secrets are never sent. */
+export interface LocalDevServerSpec {
+  startCommand: string;
+  buildCommand: string | null;
+  /** Relative to the linked folder. */
+  cwd: string | null;
+  env: Record<string, string>;
+  /** The primary port; injected as PORT and used for readiness. */
+  port: number | null;
+}
+
 export interface PingFrame {
   type: 'ping';
   at: number;
@@ -159,6 +201,8 @@ export interface HubTurnFrame {
   message: string;
   systemPrompt: string;
   cliSessionId?: string | null;
+  /** The project's dev server, so the agent's `preview` start can run it locally. */
+  devServer?: LocalDevServerSpec | null;
 }
 
 export interface HubCancelFrame {
@@ -186,6 +230,25 @@ export interface HubPtyCloseFrame {
   sessionId: string;
 }
 
+/** Someone is looking at the session's preview: detect its ports for a while. */
+export interface HubPreviewWatchFrame {
+  type: 'preview-watch';
+  sessionId: string;
+  remoteProjectId: string;
+}
+
+export interface HubPreviewStartFrame {
+  type: 'preview-start';
+  sessionId: string;
+  remoteProjectId: string;
+  devServer: LocalDevServerSpec;
+}
+
+export interface HubPreviewStopFrame {
+  type: 'preview-stop';
+  sessionId: string;
+}
+
 export type RunnerToHubFrame =
   | RunnerHelloFrame
   | RunnerFoldersFrame
@@ -195,6 +258,7 @@ export type RunnerToHubFrame =
   | PtyDataFrame
   | RunnerPtyExitFrame
   | RunnerPtyErrorFrame
+  | RunnerPreviewStatusFrame
   | PingFrame
   | PongFrame;
 
@@ -206,6 +270,9 @@ export type HubToRunnerFrame =
   | PtyDataFrame
   | HubPtyResizeFrame
   | HubPtyCloseFrame
+  | HubPreviewWatchFrame
+  | HubPreviewStartFrame
+  | HubPreviewStopFrame
   | PingFrame
   | PongFrame;
 
@@ -225,6 +292,19 @@ const TURN_ERROR_CODES = new Set<TurnErrorCode>([
   'local_server_unavailable',
   'failed',
 ]);
+
+const PREVIEW_STATUSES = new Set<LocalPreviewServerStatus>([
+  'idle',
+  'starting',
+  'ready',
+  'failed',
+  'stopped',
+]);
+const MAX_PORTS = 64;
+export const PREVIEW_LOG_TAIL_MAX_LINES = 200;
+export const PREVIEW_LOG_LINE_MAX_CHARS = 2000;
+const MAX_ENV_ENTRIES = 64;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 class FrameError extends Error {}
 
@@ -282,6 +362,76 @@ function folders(o: Obj): RunnerFolder[] {
   });
 }
 
+function ports(o: Obj): number[] {
+  const v = o.ports;
+  if (!Array.isArray(v) || v.length > MAX_PORTS) throw new FrameError('ports must be a list');
+  for (const p of v) {
+    if (typeof p !== 'number' || !Number.isInteger(p) || p < 1 || p > 65535) {
+      throw new FrameError('ports must be TCP ports');
+    }
+  }
+  return [...new Set(v as number[])].sort((a, b) => a - b);
+}
+
+function logTail(o: Obj): string[] {
+  const v = o.logTail;
+  if (!Array.isArray(v) || v.length > PREVIEW_LOG_TAIL_MAX_LINES) {
+    throw new FrameError('logTail must be a list');
+  }
+  return v.map((line) => {
+    if (typeof line !== 'string') throw new FrameError('logTail lines must be strings');
+    return line.length > PREVIEW_LOG_LINE_MAX_CHARS
+      ? line.slice(0, PREVIEW_LOG_LINE_MAX_CHARS)
+      : line;
+  });
+}
+
+function capabilities(o: Obj): DesktopRunnerCapability[] | undefined {
+  const v = o.capabilities;
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v) || v.length > 32) throw new FrameError('capabilities must be a list');
+  // Unknown capabilities come from newer apps; keep only the ones this build knows.
+  const known = new Set<string>(DESKTOP_RUNNER_CAPABILITIES);
+  return v.filter((c): c is DesktopRunnerCapability => typeof c === 'string' && known.has(c));
+}
+
+function devServerSpec(raw: unknown): LocalDevServerSpec {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('devServer must be an object');
+  }
+  const d = raw as Obj;
+  const startCommand = text(d, 'startCommand', 2000);
+  if (!startCommand.trim()) throw new FrameError('devServer.startCommand is empty');
+  const cwd = optText(d, 'cwd', 512);
+  if (cwd && (cwd.startsWith('/') || cwd.startsWith('\\') || /^[A-Za-z]:/.test(cwd))) {
+    throw new FrameError('devServer.cwd must be relative');
+  }
+  if (cwd && cwd.split(/[\\/]+/).includes('..')) {
+    throw new FrameError('devServer.cwd must stay inside the folder');
+  }
+  const envRaw = d.env ?? {};
+  if (!envRaw || typeof envRaw !== 'object' || Array.isArray(envRaw)) {
+    throw new FrameError('devServer.env must be an object');
+  }
+  const entries = Object.entries(envRaw as Obj);
+  if (entries.length > MAX_ENV_ENTRIES) throw new FrameError('devServer.env has too many entries');
+  const env: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (!ENV_KEY_RE.test(k) || typeof v !== 'string' || v.length > 4096) {
+      throw new FrameError('devServer.env must map names to strings');
+    }
+    env[k] = v;
+  }
+  const port = d.port === undefined || d.port === null ? null : int(d, 'port', 1, 65535);
+  return {
+    startCommand,
+    buildCommand: optText(d, 'buildCommand', 2000),
+    cwd,
+    env,
+    port,
+  };
+}
+
 function base64(o: Obj, key: string): string {
   const v = text(o, key);
   if (v.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(v)) {
@@ -322,7 +472,8 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
   const common = shared(o);
   if (common) return common;
   switch (o.type) {
-    case 'hello':
+    case 'hello': {
+      const caps = capabilities(o);
       return {
         type: 'hello',
         protocolVersion: int(o, 'protocolVersion', 1, 1_000_000),
@@ -330,7 +481,9 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         machineName: text(o, 'machineName', 255),
         appVersion: text(o, 'appVersion', 64),
         folders: folders(o),
+        ...(caps ? { capabilities: caps } : {}),
       };
+    }
     case 'folders':
       return { type: 'folders', folders: folders(o) };
     case 'event': {
@@ -376,6 +529,18 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         sessionId: id(o, 'sessionId'),
         message: text(o, 'message', 4096),
       };
+    case 'preview-status': {
+      const server = o.server as LocalPreviewServerStatus;
+      if (!PREVIEW_STATUSES.has(server)) throw new FrameError('server is not a preview status');
+      return {
+        type: 'preview-status',
+        sessionId: id(o, 'sessionId'),
+        ports: ports(o),
+        server,
+        message: optText(o, 'message', 4096),
+        logTail: logTail(o),
+      };
+    }
     default:
       throw new FrameError(`unknown frame type ${describeType(o.type)}`);
   }
@@ -404,6 +569,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         message: text(o, 'message'),
         systemPrompt: text(o, 'systemPrompt'),
         cliSessionId: optText(o, 'cliSessionId', 256),
+        ...(o.devServer ? { devServer: devServerSpec(o.devServer) } : {}),
       };
     case 'cancel':
       return { type: 'cancel', turnId: id(o, 'turnId') };
@@ -424,6 +590,21 @@ function hubFrame(o: Obj): HubToRunnerFrame {
       };
     case 'pty-close':
       return { type: 'pty-close', sessionId: id(o, 'sessionId') };
+    case 'preview-watch':
+      return {
+        type: 'preview-watch',
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+      };
+    case 'preview-start':
+      return {
+        type: 'preview-start',
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+        devServer: devServerSpec(o.devServer),
+      };
+    case 'preview-stop':
+      return { type: 'preview-stop', sessionId: id(o, 'sessionId') };
     default:
       throw new FrameError(`unknown frame type ${describeType(o.type)}`);
   }
@@ -446,6 +627,39 @@ export function parseRunnerToHubFrame(raw: unknown): ParseResult<RunnerToHubFram
 /** Parse a frame a runner received from the Hub (string or already-decoded object). */
 export function parseHubToRunnerFrame(raw: unknown): ParseResult<HubToRunnerFrame> {
   return parseWith(raw, hubFrame);
+}
+
+/**
+ * The port a desktop-run session's preview is on, or null when it is not
+ * ready. With a configured dev-server port only that port counts (an API on
+ * another port is not the preview); without one, the lowest listening port.
+ * The runner, its agent tool and the Hub all decide readiness with this.
+ */
+export function localPreviewPort(
+  ports: readonly number[],
+  configuredPort: number | null,
+): number | null {
+  if (configuredPort !== null) return ports.includes(configuredPort) ? configuredPort : null;
+  return ports.length > 0 ? Math.min(...ports) : null;
+}
+
+/**
+ * The canonical origin of a local preview port: what `new URL(...).origin`
+ * returns, so port 80 is `http://localhost`. Every origin comparison (Electron's
+ * pin, the agent tool's backstop) uses this form.
+ */
+export function localPreviewOriginForPort(port: number): string {
+  return new URL(`http://localhost:${port}`).origin;
+}
+
+/** Validate a dev-server spec built elsewhere; null when it is not usable. */
+export function parseLocalDevServerSpec(raw: unknown): LocalDevServerSpec | null {
+  try {
+    return devServerSpec(raw);
+  } catch (err) {
+    if (err instanceof FrameError) return null;
+    throw err;
+  }
 }
 
 export function encodeFrame(frame: RunnerToHubFrame | HubToRunnerFrame): string {

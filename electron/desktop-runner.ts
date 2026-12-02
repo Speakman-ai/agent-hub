@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
+  DESKTOP_RUNNER_CAPABILITIES,
   DESKTOP_RUNNER_CLOSE,
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
@@ -328,6 +329,26 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
           if (!forward(unavailable)) unavailable();
         }
         return;
+      case 'preview-watch':
+      case 'preview-start': {
+        const failed = (message: string) =>
+          send(conn, {
+            type: 'preview-status',
+            sessionId: frame.sessionId,
+            ports: [],
+            server: 'failed',
+            message,
+            logTail: [],
+          });
+        if (!linked(conn, frame.remoteProjectId)) {
+          failed(`No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`);
+          return;
+        }
+        const unavailable = () =>
+          failed('The Agent Hub desktop app is not running its local server.');
+        if (!forward(unavailable)) unavailable();
+        return;
+      }
       default:
         forward();
     }
@@ -371,6 +392,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         machineName: deps.machineName().slice(0, 255),
         appVersion: deps.appVersion().slice(0, 64),
         folders: conn.folders,
+        capabilities: [...DESKTOP_RUNNER_CAPABILITIES],
       });
     });
     socket.addEventListener('message', (ev) => {

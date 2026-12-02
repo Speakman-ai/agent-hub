@@ -357,6 +357,18 @@ import {
   setDesktopRunnerSystemPrompt,
 } from './desktop-runner/turn-context.js';
 import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
+import { backgroundShellDevServerHost } from './desktop-runner/dev-server-host.js';
+import {
+  createDesktopPreviewHub,
+  localDevServerSpecFromConfig,
+  setDesktopPreviewHub,
+} from './desktop-runner/hub-preview.js';
+import {
+  createLocalPreviewManager,
+  LOCAL_PREVIEW_SHELL_LABEL,
+  nodeLocalPreviewDeps,
+  setLocalPreviewContext,
+} from './desktop-runner/local-preview.js';
 import { SELECTABLE_ENGINES } from './engine-availability.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { verifyApiKey as verifyPersonalApiKey } from './api-keys-store.js';
@@ -2955,6 +2967,21 @@ const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
 
 setDesktopRunnerOwnerLookup(getSessionOwner);
 attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
+// Desktop-run sessions preview the owner's localhost: the runner reports
+// ports and dev-server state, and the session preview routes go through here.
+setDesktopPreviewHub(
+  createDesktopPreviewHub({
+    registry: desktopRunnerRegistry,
+    getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+    ownerOf: getSessionOwner,
+    broadcast,
+    preferredPort: (sessionId) => {
+      const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+      const project = session ? findAgent(session.agent_id)?.project : null;
+      return localDevServerSpecFromConfig(project?.prEnv?.devServer)?.port ?? null;
+    },
+  }),
+);
 
 // Live mirror of what the agent is driving (its `browser` / `preview` Chromium
 // or its desktop computer) for the Agent browser pane. Same auth + ownership
@@ -3083,7 +3110,7 @@ chatHandler.initMultiAgent();
 
 // Desktop app only: run turns and terminals for cloud sessions that Electron
 // main relays from a cloud Hub (see desktop-runner/local-host.ts).
-attachLocalRunnerHostIpc(
+const localRunnerHost = attachLocalRunnerHostIpc(
   {
     getProjects: () => getProjects() as unknown as HostProject[],
     getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
@@ -3106,9 +3133,32 @@ attachLocalRunnerHostIpc(
     setSystemPrompt: setDesktopRunnerSystemPrompt,
     clearSystemPrompt: clearDesktopRunnerSystemPrompt,
     ptyHost,
+    createPreview: (send) => {
+      const nodeDeps = nodeLocalPreviewDeps();
+      if (!nodeDeps) return null;
+      return createLocalPreviewManager({
+        ...nodeDeps,
+        send,
+        devServers: backgroundShellDevServerHost(backgroundShellRuntime, LOCAL_PREVIEW_SHELL_LABEL),
+        sessionRootPids: (sessionId) =>
+          [
+            ptyHost.get(sessionId)?.pid,
+            activeProcesses.get(sessionId)?.hostChild?.pid,
+            ...backgroundShellRuntime
+              .list(sessionId)
+              .filter((row) => row.status === 'running')
+              .map((row) => row.pid),
+          ].filter((pid): pid is number => typeof pid === 'number'),
+      });
+    },
   },
   { enabled: isLocalBundledServer() && process.env.ELECTRON === '1' },
 );
+if (localRunnerHost?.preview) {
+  const localPreview = localRunnerHost.preview;
+  setLocalPreviewContext({ manager: localPreview, drive: localRunnerHost.drivePreview });
+  process.once('exit', () => localPreview.stopAll());
+}
 
 prepareAutonomousSessionEnv = async (sessionId: string) => {
   const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;

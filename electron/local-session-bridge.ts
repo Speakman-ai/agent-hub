@@ -22,6 +22,11 @@ export const LOCAL_SESSION_ALLOWED_CHANNEL = 'local-session:allowed';
 export const LOCAL_SESSION_STATUS_CHANNEL = 'local-session:status';
 /** Main to page: `{ projectId, message }` while a local session starts (clone output). */
 export const LOCAL_SESSION_PROGRESS_CHANNEL = 'local-session:progress';
+/**
+ * Sync query: this machine's desktop runner id, so a Hub page can tell that a
+ * desktop-run session's localhost preview is reachable from this window.
+ */
+export const LOCAL_MACHINE_ID_CHANNEL = 'local-session:machine-id';
 
 export interface StartLocalSessionRequest {
   hubUrl: string;

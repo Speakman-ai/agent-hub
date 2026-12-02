@@ -147,6 +147,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...(ipcRenderer.sendSync('local-session:allowed') === true
     ? {
         prepareLocalSession: (payload) => ipcRenderer.invoke('local-session:prepare', payload),
+        // This machine's desktop runner id. A desktop-run session whose
+        // `runsOn.machineId` matches can show its localhost preview here.
+        desktopRunnerMachineId: ipcRenderer.sendSync('local-session:machine-id') || null,
         localSessionStatus: (payload) => ipcRenderer.invoke('local-session:status', payload),
         // Progress while a local session starts, e.g. clone output:
         // callback({ projectId, message }). Returns an unsubscribe function.

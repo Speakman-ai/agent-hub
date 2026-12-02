@@ -2,6 +2,7 @@
  * Start a worktree preview for a chat session (toolbar REST, or ReAct
  * `preview` `op: "start"`).
  */
+import { desktopRunnerTarget, machineLabel } from '../desktop-runner/session-runner.js';
 import { sessionUsesWorktree } from '../project-mode.js';
 import { effectiveCwdForSession } from '../routes/hooks.js';
 import { isDevServerConfigured } from '../dev-server-config.js';
@@ -107,6 +108,17 @@ export async function startSessionPreview(
   // pointing at a provisioning step that is not running and never will.
   if (!session || session.deleted_at) {
     return { ok: false, error: 'Session not found', statusCode: 404 };
+  }
+
+  // A desktop-run session's app lives on the owner's machine; this host
+  // never boots one for it (the session routes start it there instead).
+  const desktopTarget = desktopRunnerTarget(session);
+  if (desktopTarget) {
+    return {
+      ok: false,
+      error: `This session runs on ${machineLabel(desktopTarget)}; its preview runs there, not on the Hub.`,
+      statusCode: 409,
+    };
   }
 
   const found = findAgent(session.agent_id);

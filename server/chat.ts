@@ -1,5 +1,11 @@
 import { logToolError } from './tool-errors.js';
-import { desktopRunnerSystemPromptFor } from './desktop-runner/turn-context.js';
+import {
+  desktopRunnerSystemPromptFor,
+  isCloudRunLocalSession,
+} from './desktop-runner/turn-context.js';
+import { getLocalPreviewContext } from './desktop-runner/local-preview.js';
+import { desktopRunPreviewStep } from './desktop-runner/local-preview-react.js';
+import { localDevServerSpecFromConfig } from './desktop-runner/hub-preview.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import { runDesktopRunnerTurn } from './desktop-runner/cloud-turn.js';
 import { desktopRunnerTarget, desktopTurnRefusal } from './desktop-runner/session-runner.js';
@@ -4149,6 +4155,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             content,
             systemPrompt: enrichedPrompt,
             cliSessionId: session!.engine_session_id || null,
+            devServer: localDevServerSpecFromConfig((project as Project).prEnv?.devServer),
           },
         );
         return;
@@ -7075,51 +7082,56 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 // A QA run session drives the preview of the session hosting its target.
                 const previewOwner = qaRunPreviewOwnerSessionId(stmts, sessionId);
                 let p: Awaited<ReturnType<typeof runPreviewReActStep>>;
+                const previewInput = {
+                  op: opName,
+                  route: action.route,
+                  reason: action.reason,
+                  tail: action.tail,
+                  target: action.target,
+                  text: actionText,
+                  instruction: action.instruction,
+                  schema: action.schema,
+                  direction: action.direction,
+                  condition: action.condition,
+                  feature: action.feature,
+                  result: action.result,
+                  note: action.note,
+                };
+                // A cloud session running on this desktop app previews the
+                // user's own localhost, through Electron, not this host's runtime.
+                const desktopPreview = desktopRunPreviewStep(sessionId, previewInput, {
+                  isCloudRunSession: isCloudRunLocalSession,
+                  context: getLocalPreviewContext(),
+                });
                 try {
-                  p = redactQa(
-                    await runPreviewReActStep(
-                      sessionId,
-                      {
-                        op: opName,
-                        route: action.route,
-                        reason: action.reason,
-                        tail: action.tail,
-                        target: action.target,
-                        text: actionText,
-                        instruction: action.instruction,
-                        schema: action.schema,
-                        direction: action.direction,
-                        condition: action.condition,
-                        feature: action.feature,
-                        result: action.result,
-                        note: action.note,
-                      },
-                      {
-                        verification: previewVerificationDeps(sessionId, agent.id),
-                        runtime: resolvePreviewReactRuntime(previewOwner ?? sessionId, [
-                          getDevServerRuntime?.(),
-                        ]),
-                        launchOpts: browserLaunchOpts,
-                        ...(previewOwner ? { previewOwnerSessionId: previewOwner } : {}),
-                        startPreview: async ({ route, reason }) =>
-                          previewOwner
-                            ? qaBorrowedPreviewStartRefusal(previewOwner)
-                            : startSessionPreview({
-                                sessionId,
-                                body: { route, reason },
-                                broadcast,
-                                findAgent,
-                                getDevServerRuntime,
-                                getSession: (id) =>
-                                  stmts.getSession.get(id) as SessionRow | undefined,
-                                routing: {
-                                  publicUrl: config.publicUrl,
-                                  subdomainBase: config.previewSubdomainBase,
-                                },
-                              }),
-                      },
-                    ),
-                  );
+                  p = desktopPreview
+                    ? await desktopPreview
+                    : redactQa(
+                        await runPreviewReActStep(sessionId, previewInput, {
+                          verification: previewVerificationDeps(sessionId, agent.id),
+                          runtime: resolvePreviewReactRuntime(previewOwner ?? sessionId, [
+                            getDevServerRuntime?.(),
+                          ]),
+                          launchOpts: browserLaunchOpts,
+                          ...(previewOwner ? { previewOwnerSessionId: previewOwner } : {}),
+                          startPreview: async ({ route, reason }) =>
+                            previewOwner
+                              ? qaBorrowedPreviewStartRefusal(previewOwner)
+                              : startSessionPreview({
+                                  sessionId,
+                                  body: { route, reason },
+                                  broadcast,
+                                  findAgent,
+                                  getDevServerRuntime,
+                                  getSession: (id) =>
+                                    stmts.getSession.get(id) as SessionRow | undefined,
+                                  routing: {
+                                    publicUrl: config.publicUrl,
+                                    subdomainBase: config.previewSubdomainBase,
+                                  },
+                                }),
+                        }),
+                      );
                 } catch (err: unknown) {
                   if (err instanceof Error) err.message = redactQa(err.message);
                   emitBrowserActivityEvent(

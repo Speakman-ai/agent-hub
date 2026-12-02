@@ -651,12 +651,62 @@ export function shouldShowSessionPreviewPane({
   if (!activeSessionId) return false;
   // Share the Start-button gate so the two can never disagree: a project the
   // button lets you start must have a pane to render the streamed boot and
-  // terminal output into.
-  if (!isPreviewConfigured(project)) return false;
+  // terminal output into. A desktop-run session's preview is an app the user
+  // runs on their machine, detected by port, so it needs no project config.
+  if (!isPreviewConfigured(project) && !localPreviewMachine(activePreviewEvent)) return false;
   if (!activePreviewEvent) return false;
   if (paneOpenBySession && paneOpenBySession[activeSessionId] === false) return false;
   return true;
 }
+
+/** The machine a desktop-run session's preview runs on, or null for a Hub preview. */
+export function localPreviewMachine(
+  event: any,
+): { machineId: string; machineName: string | null } | null {
+  const runsOn = event && typeof event === 'object' ? event.runsOn : null;
+  if (!runsOn || typeof runsOn.machineId !== 'string' || !runsOn.machineId) return null;
+  return {
+    machineId: runsOn.machineId,
+    machineName: typeof runsOn.machineName === 'string' ? runsOn.machineName : null,
+  };
+}
+
+/**
+ * Where this window can show a preview event from:
+ * - `hub`: a normal Hub preview (proxy or rewritten loopback URL).
+ * - `here`: a desktop-run session on this machine; load `http://localhost:<port>` as is.
+ * - `elsewhere`: a desktop-run session on another machine, or a plain browser
+ *   that cannot reach that machine's localhost.
+ */
+export function previewAccess(
+  event: any,
+  electronApi?: { desktopRunnerMachineId?: unknown } | null,
+): 'hub' | 'here' | 'elsewhere' {
+  const machine = localPreviewMachine(event);
+  if (!machine) return 'hub';
+  const here = electronApi?.desktopRunnerMachineId;
+  return typeof here === 'string' && here === machine.machineId ? 'here' : 'elsewhere';
+}
+
+/**
+ * Apply a polled desktop-run preview event to the per-session map: store a
+ * fetched event, and clear a stored desktop preview when nothing runs any more.
+ * Returns `prev` unchanged when nothing changed, so React skips the render.
+ */
+export function nextLocalPreviewEvents(prev: Record<string, any>, sessionId: string, fetched: any) {
+  const current = prev[sessionId];
+  if (fetched && typeof fetched === 'object') {
+    if (current && JSON.stringify(current) === JSON.stringify(fetched)) return prev;
+    return { ...prev, [sessionId]: fetched };
+  }
+  if (!localPreviewMachine(current)) return prev;
+  const next = { ...prev };
+  delete next[sessionId];
+  return next;
+}
+
+/** How often an open desktop-run session re-asks for its preview (also keeps port detection on). */
+export const LOCAL_PREVIEW_POLL_MS = 20_000;
 
 /**
  * REST path (relative to the `/api` base) for the preview-state

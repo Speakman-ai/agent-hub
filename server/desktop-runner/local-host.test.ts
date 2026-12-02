@@ -77,7 +77,7 @@ function makeDeps(overrides: Partial<LocalRunnerHostDeps> = {}) {
       attach: vi.fn(),
       get: vi.fn(),
     },
-    send: (msg) => sent.push(msg),
+    send: (msg) => sent.push(msg as HostOutboundMessage),
     idlePollMs: 1,
     idleChecks: 2,
     logger: { warn: () => {} },

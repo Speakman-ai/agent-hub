@@ -113,3 +113,15 @@ export function previewEventUrl(event: any): string {
   const url = event.fullUrl || event.previewUrl || '';
   return typeof url === 'string' ? url : '';
 }
+
+/** The machine a desktop-run session's preview runs on, or null for a Hub preview. */
+export function previewRunsOn(
+  event: any,
+): { machineId: string; machineName: string | null } | null {
+  const runsOn = event && typeof event === 'object' ? event.runsOn : null;
+  if (!runsOn || typeof runsOn.machineId !== 'string' || !runsOn.machineId) return null;
+  return {
+    machineId: runsOn.machineId,
+    machineName: typeof runsOn.machineName === 'string' ? runsOn.machineName : null,
+  };
+}

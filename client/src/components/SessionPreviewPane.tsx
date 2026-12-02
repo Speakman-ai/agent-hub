@@ -22,6 +22,8 @@ import {
   paneWidthStorageKey,
   PREVIEW_DEVICE_PRESETS,
   DEFAULT_PANE_WIDTH,
+  localPreviewMachine,
+  previewAccess,
   previewIframeSrc,
   previewProxySessionIdFromUrl,
   resolvePreviewBrowserUrl,
@@ -117,6 +119,13 @@ export default function SessionPreviewPane({
   defaultFooterTab = 'boot',
 }: any) {
   const state = useMemo(() => derivePaneState(event), [event]);
+  // A desktop-run session's app listens on its owner's machine. Only the
+  // desktop app on that machine can load `http://localhost:<port>`.
+  const access = previewAccess(
+    event,
+    electronApi ?? (typeof window !== 'undefined' ? window.electronAPI : null),
+  );
+  const runsOnMachine = localPreviewMachine(event);
   const bootLogRef = useRef<any>(null);
   const [iframeKey, setIframeKey] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -373,6 +382,9 @@ export default function SessionPreviewPane({
   const refreshAt = event?.refreshAt;
   const browserPreviewUrl = useMemo(() => {
     if (state.status !== 'ready' || !activeRawUrl) return '';
+    // Desktop-run session: the URL is the owner's own localhost, never rewritten.
+    if (access === 'here') return activeRawUrl;
+    if (access === 'elsewhere') return '';
     // Local-dev URLs (`http://localhost:<port>`) bypass Hub proxy/subdomain
     // routing — safe to render immediately without waiting on /api/config.
     // Rewrite a bare loopback host to the host the SPA is loaded from so a
@@ -394,7 +406,7 @@ export default function SessionPreviewPane({
       subdomainBase: previewSubdomainBase,
       insecure: previewInsecure,
     });
-  }, [state.status, activeRawUrl, previewSubdomainBase, previewInsecure]);
+  }, [state.status, activeRawUrl, previewSubdomainBase, previewInsecure, access]);
 
   const baseIframeSrc = useMemo(() => {
     if (!browserPreviewUrl) return '';
@@ -665,7 +677,7 @@ export default function SessionPreviewPane({
         <input
           type="text"
           readOnly
-          value={state.status === 'ready' ? browserPreviewUrl : ''}
+          value={state.status === 'ready' ? browserPreviewUrl || activeRawUrl : ''}
           placeholder={state.status === 'ready' ? '' : 'No preview running'}
           className="flex-1 min-w-0 bg-gray-800 border border-gray-700 rounded px-2 py-1 text-xs font-mono text-gray-200 disabled:opacity-50"
           aria-label="Preview URL"
@@ -762,7 +774,21 @@ export default function SessionPreviewPane({
 
       {/* Body — iframe / placeholder / failure / unavailable */}
       <div className="flex-1 min-h-0 relative">
-        {state.status === 'ready' && popMode === null && (
+        {state.status === 'ready' && access === 'elsewhere' && (
+          <div
+            className="flex flex-col items-center justify-center h-full p-6 text-center text-gray-300"
+            data-testid="session-preview-pane-elsewhere"
+          >
+            <p className="text-sm font-medium mb-1 text-gray-200">
+              Preview runs on {runsOnMachine?.machineName || 'another computer'}
+            </p>
+            <p className="text-xs text-gray-500 max-w-xs">
+              The app is listening on <span className="font-mono">{activeRawUrl}</span> on that
+              computer. Open this session in the Agent Hub desktop app there to see it.
+            </p>
+          </div>
+        )}
+        {state.status === 'ready' && popMode === null && access !== 'elsewhere' && (
           <iframe
             key={`${state.previewId}:${iframeKey}`}
             src={iframeSrc}

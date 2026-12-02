@@ -557,6 +557,31 @@ features:
       - server/desktop-runner/session-runner.ts
       - shared/utils/desktopRunSession.ts
 
+  - id: desktop-local-preview
+    name: Local preview for desktop-run sessions
+    aliases: [local preview, desktop preview, localhost preview, preview runs on, detected port]
+    description: >-
+      A desktop-run session's app runs on its owner's machine, so its preview does too. While the session is open (pane open, a turn running, its terminal open, or a dev server running) the desktop app finds the TCP ports that processes in the linked folder listen on (macOS lsof, Linux /proc, Windows netstat) and the preview pane shows http://localhost:<port>, with a port picker when there are several. On macOS and Linux, Start preview runs the project's prEnv.devServer command in the linked folder on that machine as a background shell labelled "preview" (plain env only, no secrets) and streams its output to the boot log; Stop ends it. On Windows, Start preview says it is not available yet and points to running the dev server in the session terminal, which detection picks up. The Hub never boots a preview for these sessions on its own host. The agent's preview tool (screenshot, navigate, click, type, select, scroll, wait, read_page, extract, logs, state, start) runs in a hidden Electron window pinned to that localhost origin. Anywhere but the desktop app on that machine (other machines, plain browsers, mobile), the pane reads "Preview runs on <machine>".
+    route: /#/chat
+    steps:
+      - Open a desktop-run session (see New local session from a remote Hub) in the desktop app on its machine
+      - In the session terminal, start an app in the folder (for example npm run dev), or press Start preview when the project has a dev server configured
+      - Wait up to 20 seconds and look at the preview pane
+      - Ask the agent to take a preview screenshot
+      - Open the same session in a plain browser
+    proof:
+      - The pane shows http://localhost:<port> and renders the app; with two listening ports a port picker appears
+      - 'The agent''s screenshot observation ends with "Surface: preview (... pinned to http://localhost:<port> ...)"'
+      - In the plain browser the pane reads "Preview runs on <machine>" instead of loading the app
+    paths:
+      - server/desktop-runner/port-detect.ts
+      - server/desktop-runner/local-preview.ts
+      - server/desktop-runner/local-preview-react.ts
+      - server/desktop-runner/hub-preview.ts
+      - electron/preview-driver.ts
+      - client/src/components/SessionPreviewPane.tsx
+      - shared/utils/desktopRunnerProtocol.ts
+
   - id: ask-before-commands
     name: Ask before commands (local work-in-place projects)
     aliases: [ask before commands, command approvals, tool approvals, permission prompts, local approvals]
