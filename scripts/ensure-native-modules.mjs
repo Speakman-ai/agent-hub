@@ -29,6 +29,7 @@ import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { nodePtyAsarPatchOk, patchNodePtyAsarPaths } from './lib/node-pty-asar-patch.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -201,9 +202,33 @@ export function healNodePty(opts = {}) {
   return true;
 }
 
+/**
+ * Apply the node-pty asar path fix to every installed copy. Runs after the donor
+ * heal so a copied-in donor gets patched too. Returns the per-module results.
+ */
+export function patchNodePtyInstalls(opts = {}) {
+  const dirs = opts.dirs ?? targets.map((d) => path.join(d, NODE_PTY_MODULE_REL));
+  const log = opts.log ?? console.error;
+  const out = [];
+  for (const dir of dirs) {
+    if (!fs.existsSync(path.join(dir, 'package.json'))) continue;
+    const results = patchNodePtyAsarPaths(dir);
+    if (!nodePtyAsarPatchOk(results)) {
+      log(
+        `[native] Could not apply the node-pty asar path fix in ${dir}: node-pty changed its spawn-helper path code. The packaged macOS terminal may fail.`,
+      );
+    } else if (results.some((r) => r.status === 'patched')) {
+      log(`[native] Patched node-pty's asar path rewrite in ${dir}.`);
+    }
+    out.push({ dir, results });
+  }
+  return out;
+}
+
 function main() {
   healBetterSqlite();
   healNodePty();
+  patchNodePtyInstalls();
 }
 
 // Only run side effects when executed directly (`node scripts/ensure-native-modules.mjs`),

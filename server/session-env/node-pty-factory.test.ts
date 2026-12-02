@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node-pty', () => ({ spawn: vi.fn() }));
-vi.mock('./node-pty-spawn-helper.js', () => ({ prepareNodePtySpawnHelper: vi.fn() }));
+vi.mock('./node-pty-spawn-helper.js', () => ({
+  prepareNodePtySpawnHelper: vi.fn(),
+  resolveNodePtySpawnHelper: vi.fn(),
+  spawnHelperProblem: vi.fn(),
+}));
 
 import { spawn } from 'node-pty';
-import { prepareNodePtySpawnHelper } from './node-pty-spawn-helper.js';
-import { defaultPtyFactory } from './node-pty-factory.js';
+import {
+  prepareNodePtySpawnHelper,
+  resolveNodePtySpawnHelper,
+  spawnHelperProblem,
+} from './node-pty-spawn-helper.js';
+import { createPtyFactory, defaultPtyFactory, ptyFailureLog } from './node-pty-factory.js';
 
 const opts = {
   command: '/bin/bash',
@@ -17,8 +25,11 @@ const opts = {
   name: 'xterm-256color',
 };
 
+let logged: string[];
 beforeEach(() => {
   vi.resetAllMocks();
+  logged = [];
+  vi.spyOn(ptyFailureLog, 'error').mockImplementation((msg) => void logged.push(msg));
 });
 
 describe('defaultPtyFactory', () => {
@@ -47,11 +58,26 @@ describe('defaultPtyFactory', () => {
     );
   });
 
-  it('does not spawn after launcher preparation fails', async () => {
+  it('does not spawn after launcher preparation fails, and logs why', async () => {
     vi.mocked(prepareNodePtySpawnHelper).mockImplementation(() => {
       throw new Error('Cannot execute terminal launcher');
     });
     await expect(defaultPtyFactory(opts)).rejects.toThrow('Cannot execute terminal launcher');
     expect(spawn).not.toHaveBeenCalled();
+    expect(logged).toEqual(['[terminal] Cannot execute terminal launcher']);
+  });
+
+  it('names the macOS launcher path and errno on posix_spawnp failure and logs it', async () => {
+    const helper =
+      '/Applications/Agent Hub.app/Contents/Resources/app.asar.unpacked.unpacked/server/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper';
+    vi.mocked(resolveNodePtySpawnHelper).mockReturnValue(helper);
+    vi.mocked(spawnHelperProblem).mockReturnValue('ENOENT');
+    vi.mocked(spawn).mockImplementation(() => {
+      throw new Error('posix_spawnp failed.');
+    });
+    const run = createPtyFactory('darwin')({ ...opts, cwd: '/' });
+    await expect(run).rejects.toThrow(`posix_spawnp failed. (launcher ${helper}: ENOENT)`);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain(`launcher ${helper}: ENOENT`);
   });
 });
