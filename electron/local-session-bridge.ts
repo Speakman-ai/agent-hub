@@ -15,6 +15,8 @@ import { urlOrigin } from './remote-auth-scope.js';
 export const START_LOCAL_SESSION_CHANNEL = 'local-session:start';
 /** Sync query the preload makes to decide whether to expose the bridge. */
 export const LOCAL_SESSION_ALLOWED_CHANNEL = 'local-session:allowed';
+/** Whether a remote project already has a linked folder on this machine. */
+export const LOCAL_SESSION_STATUS_CHANNEL = 'local-session:status';
 
 export interface StartLocalSessionRequest {
   hubUrl: string;
@@ -108,6 +110,27 @@ export function authorizeStartLocalSession(
   return parsed;
 }
 
+export interface LocalSessionStatusRequest {
+  hubUrl: string;
+  projectId: string;
+}
+
+export interface LocalSessionStatus {
+  linked: boolean;
+  folderName?: string;
+}
+
+/** Same gate as starting a session: a configured remote Hub, asking about its own projects. */
+export function authorizeLocalSessionStatus(
+  senderOrigin: string | null | undefined,
+  raw: unknown,
+  opts: { remoteBases: Array<string | null | undefined>; localOrigins: string[] },
+): { ok: true; value: LocalSessionStatusRequest } | { ok: false; error: string } {
+  const parsed = authorizeStartLocalSession(senderOrigin, raw, opts);
+  if (!parsed.ok) return parsed;
+  return { ok: true, value: { hubUrl: parsed.value.hubUrl, projectId: parsed.value.projectId } };
+}
+
 // ── the flow ───────────────────────────────────────────────────────────────
 
 export interface LocalAgent {
@@ -189,7 +212,7 @@ function errorMessage(err: unknown, fallback: string): string {
 }
 
 /** Same hub as the request: the stored id when present, else the URL. */
-function linkMatches(project: LocalProject, req: StartLocalSessionRequest, hubIds: Set<string>) {
+function linkMatches(project: LocalProject, req: LocalSessionStatusRequest, hubIds: Set<string>) {
   const link = project.remoteLink;
   if (!link || link.projectId !== req.projectId) return false;
   if (link.hubId && hubIds.has(link.hubId)) return true;
@@ -208,6 +231,44 @@ export function chooseLocalAgent(project: LocalProject, requested: string | null
     agents.find((a) => a.role === 'dev') ??
     agents[0];
   return dev?.id ?? null;
+}
+
+/** The local project linked to `req.projectId` on `req.hubUrl`, if any. */
+async function findLinkedProject(
+  deps: { api: Pick<LocalServerApi, 'listProjects'>; hubs: Pick<BridgeHubs, 'list'> },
+  req: LocalSessionStatusRequest,
+): Promise<LocalProject | null> {
+  // Only ids of the requested Hub: another Hub may have a project with the same id.
+  const hubIds = new Set(
+    deps.hubs
+      .list()
+      .filter((h) => normalizeRemoteBase(h.url) === req.hubUrl)
+      .map((h) => h.id),
+  );
+  const projects = await deps.api.listProjects();
+  return projects.find((p) => linkMatches(p, req, hubIds)) ?? null;
+}
+
+function folderBasename(folder: string): string {
+  const parts = folder.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? folder;
+}
+
+/**
+ * Whether the remote project has a linked folder here. A local server that
+ * does not answer reads as not linked: the button still works, it just asks
+ * for a folder.
+ */
+export async function localSessionStatus(
+  deps: { api: Pick<LocalServerApi, 'listProjects'>; hubs: Pick<BridgeHubs, 'list'> },
+  req: LocalSessionStatusRequest,
+): Promise<LocalSessionStatus> {
+  try {
+    const linked = await findLinkedProject(deps, req);
+    return linked ? { linked: true, folderName: folderBasename(linked.cwd) } : { linked: false };
+  } catch {
+    return { linked: false };
+  }
 }
 
 async function ensureHub(deps: BridgeDeps, hubUrl: string): Promise<HubRecordLike | string> {
@@ -234,15 +295,7 @@ async function resolveLinkedProject(
   deps: BridgeDeps,
   req: StartLocalSessionRequest,
 ): Promise<LocalProject | StartLocalSessionResult> {
-  // Only ids of the requested Hub: another Hub may have a project with the same id.
-  const hubIds = new Set(
-    deps.hubs
-      .list()
-      .filter((h) => normalizeRemoteBase(h.url) === req.hubUrl)
-      .map((h) => h.id),
-  );
-  const projects = await deps.api.listProjects();
-  const linked = projects.find((p) => linkMatches(p, req, hubIds));
+  const linked = await findLinkedProject(deps, req);
   if (linked) return linked;
 
   const hub = await ensureHub(deps, req.hubUrl);

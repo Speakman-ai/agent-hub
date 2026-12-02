@@ -173,6 +173,8 @@ export default function Sidebar({
   onMoveSessionToFolder,
   /** Optional extra action rendered in a reserved slot after New session (desktop only). */
   renderLocalSessionAction,
+  /** Optional feedback (an inline error) rendered under an agent's session actions row. */
+  renderLocalSessionFeedback,
   onNavigate,
   /** Open an organization agent's chat. Organization agents are not project agents. */
   onOpenOrganizationChat,
@@ -2063,7 +2065,7 @@ export default function Sidebar({
                                             className="inline-flex w-6 h-6 items-center justify-center"
                                             data-testid={`session-action-slot-${agent.id}`}
                                           >
-                                            {renderLocalSessionAction?.(agent.id)}
+                                            {renderLocalSessionAction?.(agent.id, project)}
                                           </span>
                                           {onCreateSessionFolder &&
                                             (creatingFolderAgentId === agent.id ? (
@@ -2134,6 +2136,7 @@ export default function Sidebar({
                                             </div>
                                           )}
                                         </div>
+                                        {renderLocalSessionFeedback?.(agent.id)}
                                         {/* Archived (soft-deleted) sessions —
                                             recovery window is 24 hours, server
                                             enforces the cut-off. Collapsed by

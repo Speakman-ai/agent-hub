@@ -4,13 +4,16 @@ import { fileURLToPath } from 'url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   LOCAL_SESSION_ALLOWED_CHANNEL,
+  LOCAL_SESSION_STATUS_CHANNEL,
   START_LOCAL_SESSION_CHANNEL,
+  authorizeLocalSessionStatus,
   authorizeStartLocalSession,
   chooseLocalAgent,
   createLocalServerApi,
   createLocalSessionWindows,
   isAllowedBridgeOrigin,
   isLocalUiUrl,
+  localSessionStatus,
   sessionDeepLinkHash,
   startLocalSession,
   type BridgeDeps,
@@ -95,13 +98,41 @@ describe('origin gating', () => {
       return { api, invoke };
     };
 
-    expect('startLocalSession' in run(false).api).toBe(false);
+    const denied = run(false).api;
+    expect('startLocalSession' in denied).toBe(false);
+    expect('localSessionStatus' in denied).toBe(false);
     const { api, invoke } = run(true);
     (api.startLocalSession as (p: unknown) => void)({ hubUrl: HUB, projectId: 'p' });
     expect(invoke).toHaveBeenCalledWith(START_LOCAL_SESSION_CHANNEL, {
       hubUrl: HUB,
       projectId: 'p',
     });
+    (api.localSessionStatus as (p: unknown) => void)({ hubUrl: HUB, projectId: 'p' });
+    expect(invoke).toHaveBeenCalledWith(LOCAL_SESSION_STATUS_CHANNEL, {
+      hubUrl: HUB,
+      projectId: 'p',
+    });
+  });
+
+  it('gates the status call like starting a session', () => {
+    expect(authorizeLocalSessionStatus(HUB, { hubUrl: HUB, projectId: 'p' }, gate)).toEqual({
+      ok: true,
+      value: { hubUrl: HUB, projectId: 'p' },
+    });
+    expect(
+      authorizeLocalSessionStatus('http://localhost:3051', { hubUrl: HUB, projectId: 'p' }, gate)
+        .ok,
+    ).toBe(false);
+    expect(
+      authorizeLocalSessionStatus(
+        HUB,
+        { hubUrl: 'https://other.example.com/prefix', projectId: 'p' },
+        gate,
+      ).ok,
+    ).toBe(false);
+    expect(authorizeLocalSessionStatus(HUB, { hubUrl: HUB, projectId: '../x' }, gate).ok).toBe(
+      false,
+    );
   });
 
   it('keeps session windows on the exact local UI origins', () => {
@@ -329,6 +360,43 @@ describe('link resolution', () => {
       ok: false,
       error: 'The local Agent Hub server did not answer',
     });
+  });
+});
+
+describe('link status', () => {
+  const STATUS_REQ = { hubUrl: HUB, projectId: 'remote-app' };
+
+  it('reports a linked folder by name', async () => {
+    const linked = project({
+      cwd: '/Users/me/work/app',
+      remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'remote-app' },
+    });
+    const deps = makeDeps({ projects: [project({ id: 'x', cwd: '/x' }), linked] });
+    expect(await localSessionStatus(deps, STATUS_REQ)).toEqual({
+      linked: true,
+      folderName: 'app',
+    });
+  });
+
+  it('is not linked for the same project id on another Hub', async () => {
+    const OTHER = 'https://other.example.com';
+    const deps = makeDeps({
+      projects: [
+        project({ remoteLink: { hubId: 'hub-b', hubUrl: OTHER, projectId: 'remote-app' } }),
+      ],
+    });
+    deps.hubs.list.mockReturnValue([
+      { id: 'hub-1', url: HUB, status: 'ok' },
+      { id: 'hub-b', url: OTHER, status: 'ok' },
+    ]);
+    expect(await localSessionStatus(deps, STATUS_REQ)).toEqual({ linked: false });
+  });
+
+  it('reads as not linked when nothing matches or the local server fails', async () => {
+    expect(await localSessionStatus(makeDeps(), STATUS_REQ)).toEqual({ linked: false });
+    const deps = makeDeps();
+    deps.api.listProjects.mockRejectedValueOnce(new Error('down'));
+    expect(await localSessionStatus(deps, STATUS_REQ)).toEqual({ linked: false });
   });
 });
 

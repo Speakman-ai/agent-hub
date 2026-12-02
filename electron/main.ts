@@ -56,6 +56,10 @@ import {
   createLocalServerApi,
   createLocalSessionWindows,
   authorizeStartLocalSession,
+  authorizeLocalSessionStatus,
+  localSessionStatus,
+  LOCAL_SESSION_STATUS_CHANNEL,
+  type LocalSessionStatus,
   isAllowedBridgeOrigin,
   isLocalUiUrl,
   sessionDeepLinkHash,
@@ -791,6 +795,32 @@ ipcMain.handle(
         ok: false,
         error: (err as Error)?.message || 'Could not start the local session.',
       };
+    }
+  },
+);
+
+ipcMain.handle(
+  LOCAL_SESSION_STATUS_CHANNEL,
+  async (event, payload): Promise<LocalSessionStatus> => {
+    try {
+      const parsed = authorizeLocalSessionStatus(event.senderFrame?.origin, payload, {
+        remoteBases: configuredRemoteBases(),
+        localOrigins: localUiOrigins(),
+      });
+      if (!parsed.ok) return { linked: false };
+      return await localSessionStatus(
+        {
+          api: createLocalServerApi(
+            `http://127.0.0.1:${process.env.AGENT_HUB_PORT || 3051}/api`,
+            fetch,
+            5_000,
+          ),
+          hubs: remoteHubService,
+        },
+        parsed.value,
+      );
+    } catch {
+      return { linked: false };
     }
   },
 );

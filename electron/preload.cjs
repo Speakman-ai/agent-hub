@@ -140,7 +140,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * @param {{ hubUrl: string, projectId: string, agentId?: string, projectName?: string }} payload
    * @returns {Promise<{ ok: true, sessionId: string, windowReused: boolean } | { ok: false, error: string, cancelled?: true }>}
    */
+  //
+  // localSessionStatus({ hubUrl, projectId }) answers whether that remote
+  // project already has a linked folder here: { linked, folderName? }.
   ...(ipcRenderer.sendSync('local-session:allowed') === true
-    ? { startLocalSession: (payload) => ipcRenderer.invoke('local-session:start', payload) }
+    ? {
+        startLocalSession: (payload) => ipcRenderer.invoke('local-session:start', payload),
+        localSessionStatus: (payload) => ipcRenderer.invoke('local-session:status', payload),
+      }
     : {}),
 });
