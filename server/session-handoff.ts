@@ -17,21 +17,16 @@ import { HANDOFF_IMPORTED_KEY } from './session-handoff-messages.js';
 
 export { HANDOFF_IMPORTED_KEY, isHandoffImportedMessage } from './session-handoff-messages.js';
 
-export const HANDOFF_TRANSCRIPT_MAX_MESSAGES = 2000;
-export const HANDOFF_TRANSCRIPT_MAX_BYTES = 5 * 1024 * 1024;
-export const HANDOFF_SUMMARY_MAX_CHARS = 20_000;
+import { type HandoffTranscriptMessage } from './session-handoff-transcript.js';
 
-export interface HandoffTranscriptMessage {
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  created_at?: string | null;
-}
-
-export function transcriptBytes(messages: readonly HandoffTranscriptMessage[]): number {
-  let total = 0;
-  for (const m of messages) total += Buffer.byteLength(m.content, 'utf8');
-  return total;
-}
+export {
+  HANDOFF_SUMMARY_MAX_CHARS,
+  HANDOFF_TRANSCRIPT_MAX_BYTES,
+  HANDOFF_TRANSCRIPT_MAX_MESSAGES,
+  buildHandoffDigest,
+  transcriptBytes,
+  type HandoffTranscriptMessage,
+} from './session-handoff-transcript.js';
 
 function toSqliteTimestamp(ms: number): string {
   return new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
@@ -57,30 +52,6 @@ export function importedTimestamps(
     out.push(toSqliteTimestamp(ms));
   }
   return out;
-}
-
-const DIGEST_SNIPPET_CHARS = 600;
-
-function snippet(text: string, max = DIGEST_SNIPPET_CHARS): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
-
-/** Summary built from the transcript when the client sent none. */
-export function buildHandoffDigest(messages: readonly HandoffTranscriptMessage[]): string {
-  const userAsks = messages.filter((m) => m.role === 'user' && m.content.trim());
-  const lastAssistant = [...messages]
-    .reverse()
-    .find((m) => m.role === 'assistant' && m.content.trim());
-  const lines: string[] = [];
-  if (userAsks.length > 0) {
-    lines.push('What the user asked for:');
-    for (const m of userAsks.slice(-5)) lines.push(`- ${snippet(m.content, 300)}`);
-  }
-  if (lastAssistant) {
-    lines.push('', "The agent's last reply:", snippet(lastAssistant.content));
-  }
-  return lines.join('\n').trim();
 }
 
 export function buildHandoffBanner(args: {

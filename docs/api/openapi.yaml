@@ -11931,6 +11931,207 @@ components:
         - alarmSegments
         - alerts
       description: A bounded, bucketed metric range plus the alert timeline over the same window. Read by REST polling — there is no metric WebSocket (decision INFRA-UI).
+    CloudFinalizeErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          description: "Machine-readable reason: `requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_session`, `not_linked`, `session_busy`, `folder_busy`, `in_progress`, `pending_elsewhere`, `signed_out`, `remote_unreachable`, `unavailable`, `not_git_repo`, `branch_required`, `invalid_branch`, `branch_failed`, `uncommitted_changes`, `commit_failed`, `no_commits`, `git_status_failed`, `push_failed`, `push_timeout`, `handoff_rejected`, `not_handed_off`."
+        changedFiles:
+          type: array
+          items:
+            type: string
+        suggestedCommitMessage:
+          type: string
+        suggestedBranch:
+          type: string
+        remoteStatus:
+          type: number
+        busySessionId:
+          type: string
+          description: "With `session_busy`: the session whose agent turn is running in this folder (this session or another in-place session of the project)."
+      required:
+        - error
+        - code
+      description: Error envelope. `push_failed` carries git output verbatim.
+    CloudHandoffRecord:
+      type: object
+      properties:
+        localSessionId:
+          type: string
+        hubUrl:
+          type: string
+        remoteProjectId:
+          type: string
+        remoteProjectName:
+          type: string
+        branch:
+          type: string
+        baseBranch:
+          type: string
+        pushedSha:
+          type: string
+        automation:
+          type: string
+          enum:
+            - manual
+            - review
+            - push
+            - merge
+        status:
+          type: string
+          enum:
+            - pushed
+            - handed_off
+          description: "`pushed`: the branch was pushed (or the push may have landed) but the handoff is not confirmed; agent turns are refused and finalizing again resumes with the recorded branch and sha. `handed_off`: the cloud session exists and the local session is locked."
+        handoffId:
+          type: string
+          nullable: true
+        cloudSessionId:
+          type: string
+          nullable: true
+        sessionUrl:
+          type: string
+          nullable: true
+        finalizeRunId:
+          type: string
+          nullable: true
+        remoteStatus:
+          type: string
+          nullable: true
+          description: Last cloud Finalize run status, or the handoff setup state.
+        remoteError:
+          type: string
+          nullable: true
+        relinkPending:
+          type: boolean
+          description: The handoff is confirmed but moving the remote cards onto the cloud session has not finished. Reading the status or finalizing again finishes it.
+        failedRelinks:
+          type: array
+          items:
+            type: object
+            properties:
+              cardId:
+                type: string
+              error:
+                type: string
+            required:
+              - cardId
+              - error
+          description: Remote cards that could not be moved onto the cloud session.
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+      required:
+        - localSessionId
+        - hubUrl
+        - remoteProjectId
+        - remoteProjectName
+        - branch
+        - baseBranch
+        - pushedSha
+        - automation
+        - status
+        - handoffId
+        - cloudSessionId
+        - sessionUrl
+        - finalizeRunId
+        - remoteStatus
+        - remoteError
+        - relinkPending
+        - failedRelinks
+        - createdAt
+        - updatedAt
+      description: A local session handed to a cloud session on the linked project.
+    CloudFinalizeState:
+      type: object
+      properties:
+        available:
+          type: boolean
+          description: False unless the session works in place in a local project linked to a remote Hub.
+        target:
+          type: object
+          nullable: true
+          properties:
+            hubUrl:
+              type: string
+            host:
+              type: string
+            projectId:
+              type: string
+            projectName:
+              type: string
+            gitRemoteName:
+              type: string
+          required:
+            - hubUrl
+            - host
+            - projectId
+            - projectName
+            - gitRemoteName
+        hub:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - ok
+                - signed_out
+                - unreachable
+                - unavailable
+            message:
+              type: string
+              nullable: true
+          required:
+            - state
+            - message
+        isRepo:
+          type: boolean
+        branch:
+          type: string
+          nullable: true
+          description: Null on a detached HEAD.
+        headSha:
+          type: string
+          nullable: true
+        defaultBranch:
+          type: string
+          nullable: true
+        needsBranch:
+          type: boolean
+          description: True on a detached HEAD or the remote default branch.
+        suggestedBranch:
+          type: string
+        dirty:
+          type: boolean
+        changedFiles:
+          type: array
+          items:
+            type: string
+        suggestedCommitMessage:
+          type: string
+          nullable: true
+        handoff:
+          allOf:
+            - $ref: "#/components/schemas/CloudHandoffRecord"
+            - nullable: true
+      required:
+        - available
+        - target
+        - hub
+        - isRepo
+        - branch
+        - headSha
+        - defaultBranch
+        - needsBranch
+        - suggestedBranch
+        - dirty
+        - changedFiles
+        - suggestedCommitMessage
+        - handoff
     ProjectLinkErrorResponse:
       type: object
       properties:
@@ -48918,6 +49119,306 @@ paths:
                     type: string
                 required:
                   - error
+  /api/local/sessions/{sessionId}/cloud-finalize:
+    get:
+      tags:
+        - Local
+      summary: Cloud Finalize preconditions for a local session
+      description: Reads the folder (branch, uncommitted changes) and checks the linked remote Hub. Changes nothing.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Preconditions and any earlier handoff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeState"
+        "400":
+          description: Not the local desktop server, or the session is not in a linked local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "404":
+          description: Unknown session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+    post:
+      tags:
+        - Local
+      summary: Hand a local session to a cloud session that runs Finalize
+      description: Commits (when `commitMessage` is given), creates a branch (when `branchName` is given), pushes the branch to the linked project's hosted repo URL (never a URL from the folder's git config) with the saved personal key scoped to that URL, then calls the remote handoff API with the transcript and the session's remote cards, and moves those cards onto the cloud session. Calling it again after a failure resumes; after success it returns the stored handoff.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                automation:
+                  type: string
+                  enum:
+                    - manual
+                    - review
+                    - push
+                    - merge
+                  default: merge
+                  description: Finalize automation level for the cloud session.
+                commitMessage:
+                  type: string
+                  maxLength: 10000
+                  description: Commit every change with this message first. Required when the tree is dirty.
+                branchName:
+                  type: string
+                  maxLength: 200
+                  description: Create and switch to this branch at HEAD first (sanitized). Required on a detached HEAD or the remote default branch.
+              additionalProperties: false
+      responses:
+        "200":
+          description: Handed off.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  handoff:
+                    $ref: "#/components/schemas/CloudHandoffRecord"
+                  relink:
+                    type: object
+                    properties:
+                      relinked:
+                        type: array
+                        items:
+                          type: string
+                      skipped:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            cardId:
+                              type: string
+                            reason:
+                              type: string
+                              enum:
+                                - deleted
+                                - claimed
+                          required:
+                            - cardId
+                            - reason
+                      failed:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            cardId:
+                              type: string
+                            error:
+                              type: string
+                          required:
+                            - cardId
+                            - error
+                    required:
+                      - relinked
+                      - skipped
+                      - failed
+                  created:
+                    type: boolean
+                required:
+                  - handoff
+                  - relink
+                  - created
+        "400":
+          description: Not the local desktop server, or the session is not in a linked local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "404":
+          description: Unknown session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "409":
+          description: A precondition is not met (`uncommitted_changes`, `branch_required`, `session_busy`, ...) or the remote refused the handoff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "422":
+          description: Signed out of the remote Hub.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "502":
+          description: The push failed or the remote Hub could not be reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+  /api/local/sessions/{sessionId}/cloud-finalize/relink:
+    post:
+      tags:
+        - Local
+      summary: Retry moving remote cards onto the cloud session
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Relink result.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  handoff:
+                    $ref: "#/components/schemas/CloudHandoffRecord"
+                  relink:
+                    type: object
+                    properties:
+                      relinked:
+                        type: array
+                        items:
+                          type: string
+                      skipped:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            cardId:
+                              type: string
+                            reason:
+                              type: string
+                              enum:
+                                - deleted
+                                - claimed
+                          required:
+                            - cardId
+                            - reason
+                      failed:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            cardId:
+                              type: string
+                            error:
+                              type: string
+                          required:
+                            - cardId
+                            - error
+                    required:
+                      - relinked
+                      - skipped
+                      - failed
+                required:
+                  - handoff
+                  - relink
+        "400":
+          description: Not the local desktop server, or the session is not in a linked local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "404":
+          description: Unknown session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+  /api/local/sessions/{sessionId}/cloud-finalize/status:
+    get:
+      tags:
+        - Local
+      summary: Live cloud Finalize status for a handed-off local session
+      description: Returns the stored handoff, including one that was pushed but not confirmed, with the cloud session's latest Finalize run read from the remote Hub (or the handoff's setup state before a run exists). A remote failure is reported in `pollError` rather than as an error status.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  handoff:
+                    $ref: "#/components/schemas/CloudHandoffRecord"
+                  runStatus:
+                    type: string
+                    nullable: true
+                  terminal:
+                    type: boolean
+                  error:
+                    type: string
+                    nullable: true
+                  pollError:
+                    type: string
+                    nullable: true
+                    description: Set when the remote Hub could not be read this time. The stored handoff is still returned.
+                required:
+                  - handoff
+                  - runStatus
+                  - terminal
+                  - error
+                  - pollError
+        "400":
+          description: Not the local desktop server, or the session is not in a linked local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+        "404":
+          description: Unknown session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudFinalizeErrorResponse"
   /api/local/projects/{projectId}/remote-link/check:
     get:
       tags:
