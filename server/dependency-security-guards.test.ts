@@ -446,7 +446,14 @@ describe('dependency security guards (high-severity advisory floors)', () => {
       line: '2.x',
     },
     // GHSA-r292-9mhp-454m: uncatchable stack-overflow DoS via a crafted long-path tar.
-    { pkg: 'tar', min: '7.5.21', advisory: 'GHSA-r292-9mhp-454m' },
+    // GHSA-ph3c-p786-j4rp (non-finite PAX size) then raised it to 7.5.24, the
+    // only one of the late-2026 tar advisories backported to 7.x; the rest are
+    // contained below. node-gyp and app-builder-lib declare ^7.5.x.
+    {
+      pkg: 'tar',
+      min: '7.5.24',
+      advisory: ['GHSA-r292-9mhp-454m', 'GHSA-ph3c-p786-j4rp'],
+    },
     // GHSA-c2j3-45gr-mqc4 (3.4.12): CUSTOM_ELEMENT_HANDLING bypasses
     // afterSanitizeElements. GHSA-55q2-fjhq-7xh7 (3.4.13) supersedes it: on the
     // IN_PLACE path a node detached by an uponSanitizeElement/beforeSanitizeElements
@@ -787,11 +794,14 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // it, so no override is needed.
     {
       pkg: 'node-forge',
-      min: '1.4.3',
+      min: '1.4.4',
       advisory:
-        'GHSA-86w9-cpqp-85rv, GHSA-6cv4-p8m7-4r25, GHSA-j8rw-jp99-435v, GHSA-w4xr-hqv8-ch44, GHSA-6889-vf6x-f3g5',
+        'GHSA-86w9-cpqp-85rv, GHSA-6cv4-p8m7-4r25, GHSA-j8rw-jp99-435v, GHSA-w4xr-hqv8-ch44, GHSA-6889-vf6x-f3g5, GHSA-w73w-hhm4-q25p',
       only: ['mobile'],
     },
+    // Input sourcemap sourcesContent leaks into the output map. Mobile only,
+    // via metro-minify-terser (`^5.15.0`), so no override is needed.
+    { pkg: 'terser', min: '5.51.3', advisory: 'GHSA-6jpm-p5cq-9q44', only: ['mobile'] },
     // Event-loop DoS through indexed source-map section offsets. postcss and
     // css-tree consume it (`^1.2.1`) in every workspace.
     { pkg: 'source-map-js', min: '1.2.2', advisory: 'GHSA-68fv-2mgg-jv7q' },
@@ -1867,6 +1877,41 @@ describe('unpatched advisories (containment guards)', () => {
       // repo's app config on the developer machine. Nothing ships in the app.
       dependents: ['@expo/fingerprint', 'glob'],
       why: 'the fix is only on minimatch 11 and glob 13 / @expo/fingerprint declare ^10; patterns come from Expo tooling and committed config',
+    },
+    // Patched but incompatible. Thirteen node-tar advisories (PAX header
+    // parsing, symlink containment escapes, extraction deadlocks and DoS) are
+    // fixed only in tar 8, a rewrite to promises and web streams that drops
+    // callbacks, Node streams and the `sync` option. node-gyp (`^7.5.4`) and
+    // app-builder-lib (`^7.5.7`) call the 7.x stream API, so an override would
+    // install and then break native rebuilds and Electron packaging. Both
+    // only extract archives they download themselves (Node headers, Electron
+    // and builder binaries); no user-supplied tarball reaches either.
+    {
+      workspace: 'root',
+      pkg: 'tar',
+      advisory: [
+        'GHSA-wpwg-r92p-fjjh',
+        'GHSA-7c32-79xj-j3jp',
+        'GHSA-rgjp-p5j7-w36x',
+        'GHSA-98v3-7xjr-fg83',
+        'GHSA-6wwr-g865-f46r',
+        'GHSA-25mm-r35j-6hgm',
+        'GHSA-ffhw-4r4q-5cwv',
+        'GHSA-hqgx-p3r3-2cfg',
+        'GHSA-qv2w-fc3h-pm27',
+        'GHSA-3wwj-8j6r-q339',
+        'GHSA-mpg7-vg3p-wc3m',
+        'GHSA-72fp-85cc-g945',
+        'GHSA-mhqm-9wj8-w7r4',
+        'GHSA-jmj2-9c5q-vw73',
+        'GHSA-gvrf-jx37-rjv5',
+        'GHSA-4pf9-5fpx-xmr6',
+        'GHSA-p96f-8xj2-g85p',
+      ],
+      vulnerableRange: '< 8.0.2',
+      dependents: ['app-builder-lib', 'node-gyp'],
+      flags: { dev: true },
+      why: 'the fixes are only on the tar 8 rewrite (promises/web streams, no callbacks or Node streams) and node-gyp / app-builder-lib declare ^7.5.x; dev-only extraction of archives those tools download themselves',
     },
     // GHSA-3g3m-2fjr-6pw4 is fixed on the 13.0.7 backport (floor above), but
     // GHSA-qxr8-q827-836c (`ignore` patterns skip the braceExpandMax limit) is
