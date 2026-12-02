@@ -353,6 +353,35 @@ describe('OrchestrateAutoStarter', () => {
     expect(starter.pendingKeys()).toEqual(['session-forward:orch:7:a:0']);
   });
 
+  it('tells clients a card waiting for an epic slot is queued, not counting down to a start', () => {
+    // Seen live: a card added to a full epic showed "Starting in 57s" that
+    // reset every minute, and its Start button only got the same 409.
+    managedEpicBy = 'orch';
+    forwardRows = [{ payload: forwardPayload('a', { cardId: 'card-1' }) }];
+    saveLaunch(store, 'orch', { autoStart: true });
+    dispatch.mockImplementation(() => ({
+      status: 409,
+      body: { error: 'Epic "Desktop" is at its concurrency cap', code: 'epic_card_cap' },
+    }));
+    starter.noteTurnEnded('orch');
+    const first = broadcast.mock.calls.at(-1)![0];
+    expect(first.type).toBe('orchestrate_auto_start_scheduled');
+    expect(first.waiting).toBeUndefined();
+    fireAll();
+    const retry = broadcast.mock.calls.at(-1)![0];
+    expect(retry).toMatchObject({
+      type: 'orchestrate_auto_start_scheduled',
+      dispatchKey: 'session-forward:orch:7:a:0',
+      waiting: 'Epic "Desktop" is at its concurrency cap',
+    });
+    expect(starter.pendingCountdowns('orch')).toEqual([
+      expect.objectContaining({
+        dispatchKey: 'session-forward:orch:7:a:0',
+        waiting: 'Epic "Desktop" is at its concurrency cap',
+      }),
+    ]);
+  });
+
   it('does not retry a refusal that will not clear on its own', () => {
     managedEpicBy = 'orch';
     saveLaunch(store, 'orch', { autoStart: true });

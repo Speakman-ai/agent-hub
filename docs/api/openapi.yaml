@@ -54653,6 +54653,9 @@ paths:
                           type: string
                         remainingMs:
                           type: integer
+                        waiting:
+                          type: string
+                          description: Set when an earlier start was refused and the server is retrying, e.g. the epic has no free worker slot. remainingMs is then the next retry, not a start time.
                       required:
                         - dispatchKey
                         - remainingMs

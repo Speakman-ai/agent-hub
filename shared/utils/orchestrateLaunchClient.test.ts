@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createOrchestrateLaunchClient } from './orchestrateLaunchClient.js';
+import { createOrchestrateLaunchClient, forwardWaitingLabel } from './orchestrateLaunchClient.js';
 
 const useSync = ((_s: unknown, get: () => unknown) => get()) as never;
 
@@ -152,6 +152,45 @@ describe('createOrchestrateLaunchClient', () => {
     expect(client.getDeadline('k1')).toBeNull();
     expect(client.getDeadline('k2')).toBeNull();
     expect(client.useStarted('k2')).toMatchObject({ sessionId: 's' });
+  });
+
+  it('tracks why the server is holding a card, from events and loads', async () => {
+    const { api, client } = setup();
+    client.handleEvent({
+      type: 'orchestrate_auto_start_scheduled',
+      dispatchKey: 'session-forward:chat:m:a:0',
+      remainingMs: 60_000,
+      waiting: 'Epic is at its concurrency cap',
+    });
+    expect(client.getWaiting('session-forward:chat:m:a:0')).toBe('Epic is at its concurrency cap');
+    // A plain countdown for the same card clears it.
+    client.handleEvent({
+      type: 'orchestrate_auto_start_scheduled',
+      dispatchKey: 'session-forward:chat:m:a:0',
+      remainingMs: 0,
+    });
+    expect(client.getWaiting('session-forward:chat:m:a:0')).toBeNull();
+
+    api.getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'manual', autoStart: true, revision: 1 },
+      pending: [{ dispatchKey: 'session-forward:chat:m:b:0', remainingMs: 1, waiting: 'busy' }],
+    });
+    await client.load('chat');
+    expect(client.getWaiting('session-forward:chat:m:b:0')).toBe('busy');
+    client.handleEvent({
+      type: 'orchestrate_auto_start_ended',
+      dispatchKey: 'session-forward:chat:m:b:0',
+    });
+    expect(client.getWaiting('session-forward:chat:m:b:0')).toBeNull();
+  });
+
+  it('words a held card as queued in the epic', () => {
+    expect(forwardWaitingLabel('Epic "X" is at its concurrency cap.')).toBe(
+      'Queued: Epic "X" is at its concurrency cap. It starts on its own when a worker slot opens.',
+    );
+    expect(forwardWaitingLabel('  ')).toBe(
+      'Queued. It starts on its own when a worker slot opens.',
+    );
   });
 
   it("replaces the chat's countdowns with the server's list on load", async () => {

@@ -68,10 +68,21 @@ const OrchestrateLaunchResponse = z.object({
   cancelled: z.array(z.string()).openapi({
     description: 'Dispatch keys of cards whose auto start was cancelled on any device.',
   }),
-  pending: z.array(z.object({ dispatchKey: z.string(), remainingMs: z.number().int() })).openapi({
-    description:
-      'Cards the server will start on its own, with the time left before it does. An epic run reports 0 and starts immediately.',
-  }),
+  pending: z
+    .array(
+      z.object({
+        dispatchKey: z.string(),
+        remainingMs: z.number().int(),
+        waiting: z.string().optional().openapi({
+          description:
+            'Set when an earlier start was refused and the server is retrying, e.g. the epic has no free worker slot. remainingMs is then the next retry, not a start time.',
+        }),
+      }),
+    )
+    .openapi({
+      description:
+        'Cards the server will start on its own, with the time left before it does. An epic run reports 0 and starts immediately.',
+    }),
   epicWorkerModes: z.record(z.string(), z.enum(BUILD_MODES)).nullable().openapi({
     description:
       "When this chat manages an epic: the level each of the epic's kanban cards starts its worker at, keyed by card id, from the card's phase (or the epic) Auto Merge setting and the project's auto-merge. Default build does not apply to these workers. Null for any other chat.",

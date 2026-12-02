@@ -25,6 +25,16 @@ export const SESSION_FORWARD_STARTED_EVENT = 'session_forward_started';
 export const ORCHESTRATE_AUTO_START_ENDED_EVENT = 'orchestrate_auto_start_ended';
 export const ORCHESTRATE_AUTO_START_CANCELLED_EVENT = 'orchestrate_auto_start_cancelled';
 
+/**
+ * Card copy while the server holds a forward card instead of starting it,
+ * for example because its epic already runs as many workers as it allows.
+ */
+export function forwardWaitingLabel(reason: string): string {
+  const detail = reason.trim().replace(/[.\s]+$/, '');
+  const prefix = detail ? `Queued: ${detail}.` : 'Queued.';
+  return `${prefix} It starts on its own when a worker slot opens.`;
+}
+
 export interface OrchestrateLaunchSettingsView {
   mode: SessionForwardMode;
   autoStart: boolean;
@@ -49,7 +59,7 @@ export interface OrchestrateLaunchSnapshot {
   settings: { mode: SessionForwardMode; autoStart: boolean; revision: number };
   launched?: Array<ServerStartedForward & { dispatchKey: string }>;
   cancelled?: string[];
-  pending?: Array<{ dispatchKey: string; remainingMs: number }>;
+  pending?: Array<{ dispatchKey: string; remainingMs: number; waiting?: string }>;
   /** Per kanban card, the level the chat's epic starts its worker at; null outside an epic. */
   epicWorkerModes?: Record<string, string> | null;
 }
@@ -106,6 +116,8 @@ export function createOrchestrateLaunchClient(deps: {
   const cancelled = new Set<string>();
   // When the server will start each card, on this device's clock.
   const deadlines = new Map<string, number>();
+  // Why the server is retrying a card instead of counting down to its start.
+  const waiting = new Map<string, string>();
   const loads = new Map<string, Promise<void>>();
   // Countdowns changed by WebSocket events while a load of their chat is in
   // flight, per chat. Events arrive in the order the server sent them, so
@@ -153,6 +165,7 @@ export function createOrchestrateLaunchClient(deps: {
   }
 
   function dropCountdown(dispatchKey: string): void {
+    waiting.delete(dispatchKey);
     if (dispatchKey && deadlines.delete(dispatchKey)) notify(dispatchKey);
   }
 
@@ -168,6 +181,7 @@ export function createOrchestrateLaunchClient(deps: {
     if (!dispatchKey || !record?.sessionId) return;
     started.set(dispatchKey, record);
     deadlines.delete(dispatchKey);
+    waiting.delete(dispatchKey);
     notify(dispatchKey);
   }
 
@@ -175,12 +189,15 @@ export function createOrchestrateLaunchClient(deps: {
     if (!dispatchKey) return;
     cancelled.add(dispatchKey);
     deadlines.delete(dispatchKey);
+    waiting.delete(dispatchKey);
     notify(dispatchKey);
   }
 
-  function markCountdown(dispatchKey: string, remainingMs: number): void {
+  function markCountdown(dispatchKey: string, remainingMs: number, reason?: unknown): void {
     if (!dispatchKey || started.has(dispatchKey) || cancelled.has(dispatchKey)) return;
     deadlines.set(dispatchKey, now() + Math.max(0, remainingMs));
+    if (typeof reason === 'string' && reason.trim()) waiting.set(dispatchKey, reason.trim());
+    else waiting.delete(dispatchKey);
     notify(dispatchKey);
   }
 
@@ -207,7 +224,9 @@ export function createOrchestrateLaunchClient(deps: {
       // event has touched since the request went out.
       const pending = (snapshot.pending ?? []).filter((p) => !touched.has(p.dispatchKey));
       dropCountdowns(sessionId, new Set([...pending.map((p) => p.dispatchKey), ...touched]));
-      for (const { dispatchKey, remainingMs } of pending) markCountdown(dispatchKey, remainingMs);
+      for (const { dispatchKey, remainingMs, waiting: reason } of pending) {
+        markCountdown(dispatchKey, remainingMs, reason);
+      }
     })().finally(() => {
       loads.delete(sessionId);
       if (touchedDuringLoad.get(sessionId) === touched) touchedDuringLoad.delete(sessionId);
@@ -274,7 +293,9 @@ export function createOrchestrateLaunchClient(deps: {
           if (chat) applySettings(chat, event.settings);
           return;
         case ORCHESTRATE_AUTO_START_SCHEDULED_EVENT:
-          if (typeof event.remainingMs === 'number') markCountdown(key, event.remainingMs);
+          if (typeof event.remainingMs === 'number') {
+            markCountdown(key, event.remainingMs, event.waiting);
+          }
           break;
         case SESSION_FORWARD_STARTED_EVENT: {
           const s = event.started as Partial<ServerStartedForward> | undefined;
@@ -363,6 +384,19 @@ export function createOrchestrateLaunchClient(deps: {
     },
     getDeadline: (dispatchKey: string): number | null => deadlines.get(dispatchKey) ?? null,
 
+    /**
+     * Why the server is holding this card (for example, the epic has no free
+     * worker slot), or null when it is counting down to a start.
+     */
+    useWaiting(dispatchKey: string | null): string | null {
+      return useSyncExternalStore(
+        (listener) => subscribe(dispatchKey, listener),
+        () => (dispatchKey ? (waiting.get(dispatchKey) ?? null) : null),
+        () => null,
+      );
+    },
+    getWaiting: (dispatchKey: string): string | null => waiting.get(dispatchKey) ?? null,
+
     useCancelled(dispatchKey: string | null): boolean {
       return useSyncExternalStore(
         (listener) => subscribe(dispatchKey, listener),
@@ -404,6 +438,7 @@ export function createOrchestrateLaunchClient(deps: {
       started.clear();
       cancelled.clear();
       deadlines.clear();
+      waiting.clear();
       loads.clear();
       touchedDuringLoad.clear();
       listeners.clear();

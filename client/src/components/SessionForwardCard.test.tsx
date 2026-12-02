@@ -24,13 +24,14 @@ function serverSettings(sessionId: string, mode: string, autoStart: boolean, rev
 }
 
 /** The server started counting down this card, with `remainingMs` left. */
-function serverCountdown(dispatchKey: string, remainingMs: number) {
+function serverCountdown(dispatchKey: string, remainingMs: number, waiting?: string) {
   act(() => {
     orchestrateLaunch.handleEvent({
       type: 'orchestrate_auto_start_scheduled',
       sessionId: 'chat-1',
       dispatchKey,
       remainingMs,
+      ...(waiting ? { waiting } : {}),
     });
   });
 }
@@ -496,6 +497,35 @@ describe('SessionForwardCard', () => {
       });
       expect(screen.getByText('Forwarded as Build and Push.')).toBeTruthy();
       vi.useRealTimers();
+    });
+
+    it('shows a card waiting for an epic slot as queued, with no countdown or Start', () => {
+      setOrchestrateSessionActive('chat-1', true);
+      serverCountdown(CARD_KEY, 0);
+      render(<SessionForwardCard {...props} />);
+      expect(screen.getByTestId('session-forward-start-now')).toBeTruthy();
+
+      // The start was refused for lack of a slot; the server retries in a minute.
+      serverCountdown(CARD_KEY, 60_000, 'Epic "Desktop" is at its concurrency cap');
+      expect(screen.queryByTestId('session-forward-countdown')).toBeNull();
+      expect(screen.getByTestId('session-forward-waiting').textContent).toBe(
+        'Queued: Epic "Desktop" is at its concurrency cap. It starts on its own when a worker slot opens.',
+      );
+      expect(screen.queryByTestId('session-forward-start-now')).toBeNull();
+      expect(screen.getByTestId('session-forward-cancel-auto')).toBeTruthy();
+    });
+
+    it('shows why a Start press during the countdown failed', async () => {
+      setOrchestrateSessionActive('chat-1', true);
+      serverCountdown(CARD_KEY, 20_000);
+      dispatchSession.mockRejectedValueOnce(new Error('Epic is at its concurrency cap'));
+      render(<SessionForwardCard {...props} />);
+      fireEvent.click(screen.getByTestId('session-forward-start-now'));
+      await waitFor(() =>
+        expect(screen.getByTestId('session-forward-error').textContent).toBe(
+          'Epic is at its concurrency cap',
+        ),
+      );
     });
 
     it('shows no countdown without one from the server or outside Orchestrate', () => {

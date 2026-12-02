@@ -229,7 +229,10 @@ function restoreCard(raw: unknown): ForwardCard | null {
 
 export class OrchestrateAutoStarter {
   // The authoritative countdowns: clients count down to these deadlines.
-  private readonly timers = new Map<string, { handle: unknown; deadline: number }>();
+  private readonly timers = new Map<
+    string,
+    { handle: unknown; deadline: number; waiting?: string }
+  >();
   // When each card was first refused for lack of room, to bound its retries.
   private readonly refusedSince = new Map<string, number>();
   private readonly rescans = new Map<string, unknown>();
@@ -262,7 +265,9 @@ export class OrchestrateAutoStarter {
    * This chat's running countdowns as time left, not a timestamp, so a client
    * with a skewed clock still ends its countdown when the server fires.
    */
-  pendingCountdowns(sessionId: string): Array<{ dispatchKey: string; remainingMs: number }> {
+  pendingCountdowns(
+    sessionId: string,
+  ): Array<{ dispatchKey: string; remainingMs: number; waiting?: string }> {
     const prefix = `session-forward:${sessionId}:`;
     const now = this.now();
     return [...this.timers.entries()]
@@ -270,6 +275,7 @@ export class OrchestrateAutoStarter {
       .map(([dispatchKey, timer]) => ({
         dispatchKey,
         remainingMs: Math.max(0, timer.deadline - now),
+        ...(timer.waiting ? { waiting: timer.waiting } : {}),
       }));
   }
 
@@ -377,11 +383,16 @@ export class OrchestrateAutoStarter {
     }
   }
 
-  private arm(session: SessionRow, card: ForwardCard, deadline: number): void {
+  /**
+   * `waiting` is why an earlier start was refused (the epic has no free worker
+   * slot, or another start holds the claim). Clients show it instead of a
+   * countdown, since the retry deadline is not when the card will start.
+   */
+  private arm(session: SessionRow, card: ForwardCard, deadline: number, waiting?: string): void {
     const sessionId = session.id;
     const remainingMs = Math.max(0, deadline - this.now());
     const handle = this.setTimer(() => this.fire(sessionId, card), remainingMs);
-    this.timers.set(card.dispatchKey, { handle, deadline });
+    this.timers.set(card.dispatchKey, { handle, deadline, ...(waiting ? { waiting } : {}) });
     this.deps.store.savePending(card.dispatchKey, sessionId, card, deadline);
     this.deps.broadcast?.({
       type: ORCHESTRATE_AUTO_START_SCHEDULED_EVENT,
@@ -389,6 +400,7 @@ export class OrchestrateAutoStarter {
       ownerUserId: session.owner_user_id,
       dispatchKey: card.dispatchKey,
       remainingMs,
+      ...(waiting ? { waiting } : {}),
     });
   }
 
@@ -524,7 +536,8 @@ export class OrchestrateAutoStarter {
           console.info(
             `[orchestrate-auto-start] card ${card.dispatchKey} waits (${code}): ${String(outcome.body.error ?? '')}; retrying in ${CLAIM_RETRY_MS / 1000}s`,
           );
-          this.arm(session, card, this.now() + CLAIM_RETRY_MS);
+          const reason = String(outcome.body.error ?? '').trim();
+          this.arm(session, card, this.now() + CLAIM_RETRY_MS, reason || 'Waiting to start');
           return;
         }
       }

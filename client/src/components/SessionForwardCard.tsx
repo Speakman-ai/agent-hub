@@ -5,6 +5,7 @@ import {
   startedForwardMode,
 } from '@shared/utils/orchestrateForwardMode';
 import { sessionForwardDispatchKey } from '@shared/utils/sessionForwardDispatchKey';
+import { forwardWaitingLabel } from '@shared/utils/orchestrateLaunchClient';
 import {
   createContext,
   memo,
@@ -216,6 +217,8 @@ function SessionForwardCard({
   // The server runs the countdown and starts the card; the card shows it.
   const serverStarted = orchestrateLaunch.useStarted(dispatchKey);
   const deadline = orchestrateLaunch.useDeadline(dispatchKey);
+  // Set while the server retries a card it could not start yet (no free epic slot).
+  const waitingReason = orchestrateLaunch.useWaiting(dispatchKey);
   const serverCancelled = orchestrateLaunch.useCancelled(dispatchKey);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [cancelling, setCancelling] = useState(false);
@@ -383,20 +386,28 @@ function SessionForwardCard({
           </>
         ) : counting ? (
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <p data-testid="session-forward-countdown" className="text-xs text-amber-100">
-              {remaining > 0
-                ? `Starting in ${remaining}s as ${autoStartModeLabel(sessionForwardModeLabel(autoStartMode), epicMode)}`
-                : 'Starting…'}
-            </p>
-            <button
-              type="button"
-              data-testid="session-forward-start-now"
-              disabled={pending || cancelling}
-              onClick={() => void start(autoStartMode)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-amber-700/50 bg-amber-900/40 px-2.5 py-1 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-800/60 disabled:opacity-60"
-            >
-              Start
-            </button>
+            {waitingReason ? (
+              <p data-testid="session-forward-waiting" className="text-xs text-amber-100">
+                {forwardWaitingLabel(waitingReason)}
+              </p>
+            ) : (
+              <p data-testid="session-forward-countdown" className="text-xs text-amber-100">
+                {remaining > 0
+                  ? `Starting in ${remaining}s as ${autoStartModeLabel(sessionForwardModeLabel(autoStartMode), epicMode)}`
+                  : 'Starting…'}
+              </p>
+            )}
+            {!waitingReason && (
+              <button
+                type="button"
+                data-testid="session-forward-start-now"
+                disabled={pending || cancelling}
+                onClick={() => void start(autoStartMode)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-amber-700/50 bg-amber-900/40 px-2.5 py-1 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-800/60 disabled:opacity-60"
+              >
+                Start
+              </button>
+            )}
             <button
               type="button"
               data-testid="session-forward-cancel-auto"
@@ -410,6 +421,11 @@ function SessionForwardCard({
             >
               Cancel
             </button>
+            {error && (
+              <p data-testid="session-forward-error" className="w-full text-xs text-red-300">
+                {error}
+              </p>
+            )}
             {cancelError && (
               <p data-testid="session-forward-cancel-error" className="w-full text-xs text-red-300">
                 {cancelError}
