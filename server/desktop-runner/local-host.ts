@@ -27,8 +27,12 @@ import {
   type HubPtyOpenFrame,
   type HubPtyResizeFrame,
   type HubTurnFrame,
+  type HubVerifyReplyFrame,
   type PtyDataFrame,
   type RunnerToHubFrame,
+  type RunnerVerifyRecordFrame,
+  type VerifyEvidenceEntry,
+  type VerifyFeatureRef,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import type {
   LocalPreviewDriveRequest,
@@ -47,7 +51,8 @@ export type HostInboundFrame =
   | HubPtyCloseFrame
   | HubPreviewWatchFrame
   | HubPreviewStartFrame
-  | HubPreviewStopFrame;
+  | HubPreviewStopFrame
+  | HubVerifyReplyFrame;
 
 /** One IPC message from main: a Hub frame plus which Hub it came from. */
 export interface HostInboundMessage {
@@ -67,6 +72,8 @@ export interface HostOutboundMessage {
 export interface HostPreviewOpMessage extends LocalPreviewDriveRequest {
   type: typeof DESKTOP_RUNNER_IPC_PREVIEW_OP;
   id: string;
+  /** The Hub the session belongs to; null when this machine no longer knows it. */
+  hubUrl: string | null;
 }
 
 export interface HostProject {
@@ -142,6 +149,8 @@ export interface LocalRunnerHostDeps {
   ) => LocalPreviewManager | null;
   /** How long a preview op may take in Electron before it fails. */
   previewOpTimeoutMs?: number;
+  /** How long to wait for the Hub to answer a verify request. */
+  verifyTimeoutMs?: number;
   /** How often to check that a finished turn stays idle. */
   idlePollMs?: number;
   /** Consecutive idle checks before a turn counts as done (ReAct continuations restart it). */
@@ -225,6 +234,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     cancelled: boolean;
     /** The Hub connection ended: stop relaying, the Hub already failed the turn. */
     detached: boolean;
+    hubUrl: string;
+    /** The linked folder the turn runs in. */
+    folder: string | null;
   }
   const turns = new Map<string, TurnState>();
   const busySessions = new Set<string>();
@@ -246,6 +258,16 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     { resolve: (r: LocalPreviewDriveResult) => void; timer: ReturnType<typeof setTimeout> }
   >();
   const previewOpTimeoutMs = deps.previewOpTimeoutMs ?? 90_000;
+  const verifyTimeoutMs = deps.verifyTimeoutMs ?? 30_000;
+  const pendingVerify = new Map<
+    string,
+    {
+      hubKey: string;
+      sessionId: string;
+      resolve: (r: LocalVerifyReply) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
   const hubKeyOf = (hub: { hubUrl: string }) => normalizeHubUrl(hub.hubUrl) ?? hub.hubUrl;
   const turnKey = (hubKey: string, turnId: string) => `${hubKey}\n${turnId}`;
   const ownedPty = (hub: { hubUrl: string }, sessionId: string) => {
@@ -414,7 +436,13 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }, previewOpTimeoutMs);
       pendingOps.set(id, { resolve, timer });
       try {
-        deps.send({ type: DESKTOP_RUNNER_IPC_PREVIEW_OP, id, ...req });
+        // The window belongs to the session's Hub: only that Hub's pane may watch or drive it.
+        deps.send({
+          type: DESKTOP_RUNNER_IPC_PREVIEW_OP,
+          id,
+          ...req,
+          hubUrl: sessionLink(req.sessionId)?.hubUrl ?? null,
+        });
       } catch (err) {
         clearTimeout(timer);
         pendingOps.delete(id);
@@ -486,10 +514,18 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
 
     // Everything above is synchronous, so no other turn can claim the
     // session or the key between the checks and these writes.
-    const state: TurnState = { turnId, sessionId, hubKey, cancelled: false, detached: false };
+    const folder = projectFolder(hub, frame.remoteProjectId);
+    const state: TurnState = {
+      turnId,
+      sessionId,
+      hubKey,
+      cancelled: false,
+      detached: false,
+      hubUrl: hub.hubUrl,
+      folder,
+    };
     busySessions.add(sessionId);
     turns.set(key, state);
-    const folder = projectFolder(hub, frame.remoteProjectId);
     let releasePreview: (() => void) | null = null;
     if (preview && folder) {
       preview.setSpec(
@@ -649,6 +685,66 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       state.detached = true;
       cancelTurn(state);
     }
+    for (const [requestId, p] of [...pendingVerify]) {
+      if (p.hubKey !== key) continue;
+      pendingVerify.delete(requestId);
+      clearTimeout(p.timer);
+      p.resolve({ ok: false, error: 'The connection to the Hub ended before it answered.' });
+    }
+  }
+
+  /** The Hub and folder of a session this machine runs: its live turn, else its preview. */
+  function sessionLink(sessionId: string): { hubUrl: string; folder: string | null } | null {
+    for (const t of turns.values()) {
+      if (t.sessionId === sessionId && !t.detached) return { hubUrl: t.hubUrl, folder: t.folder };
+    }
+    const hubUrl = preview?.hubUrlOf(sessionId) ?? null;
+    return hubUrl ? { hubUrl, folder: preview?.folderOf(sessionId) ?? null } : null;
+  }
+
+  /** Send a verify frame to the session's Hub and wait for its `verify-reply`. */
+  function requestVerify(
+    sessionId: string,
+    body:
+      | Omit<RunnerVerifyRecordFrame, 'requestId' | 'sessionId'>
+      | { type: 'verify-evidence'; features: VerifyFeatureRef[] },
+  ): Promise<LocalVerifyReply> {
+    const link = sessionLink(sessionId);
+    if (!link) {
+      return Promise.resolve({
+        ok: false,
+        error: 'This session is not connected to its Hub on this computer.',
+      });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingVerify.delete(requestId);
+        resolve({
+          ok: false,
+          error:
+            'The Hub did not answer in time. It may be too old to record verification from the desktop app.',
+        });
+      }, verifyTimeoutMs);
+      pendingVerify.set(requestId, { hubKey: hubKeyOf(link), sessionId, resolve, timer });
+      out(link.hubUrl, { ...body, requestId, sessionId } as RunnerToHubFrame);
+    });
+  }
+
+  function verifyReply(hub: { hubUrl: string }, frame: HubVerifyReplyFrame) {
+    const p = pendingVerify.get(frame.requestId);
+    if (!p || p.hubKey !== hubKeyOf(hub) || p.sessionId !== frame.sessionId) return;
+    pendingVerify.delete(frame.requestId);
+    clearTimeout(p.timer);
+    p.resolve(
+      frame.ok
+        ? {
+            ok: true,
+            evidence: frame.evidence,
+            ...(frame.recordedId ? { recordedId: frame.recordedId } : {}),
+          }
+        : { ok: false, error: frame.error || 'The Hub refused the request.' },
+    );
   }
 
   /** Handle one IPC message. Returns false when it is not for the runner host. */
@@ -703,15 +799,27 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'preview-stop':
         handlePreviewFrame(hub, frame);
         break;
+      case 'verify-reply':
+        verifyReply(hub, frame);
+        break;
       default:
         break;
     }
     return true;
   }
 
+  const verification: LocalVerifyClient = {
+    folderOf: (sessionId) => sessionLink(sessionId)?.folder ?? null,
+    record: (sessionId, input) => requestVerify(sessionId, { type: 'verify-record', ...input }),
+    evidence: (sessionId, features) =>
+      requestVerify(sessionId, { type: 'verify-evidence', features }),
+  };
+
   return {
     handleMessage,
     drivePreview,
+    /** Preview verify through the session's Hub. */
+    verification,
     /** The local preview manager, when preview is wired. */
     preview,
     /** Turn ids in flight (tests and diagnostics). */
@@ -724,6 +832,22 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
 }
 
 export type LocalRunnerHost = ReturnType<typeof createLocalRunnerHost>;
+
+export type LocalVerifyReply =
+  | { ok: true; evidence: VerifyEvidenceEntry[]; recordedId?: string }
+  | { ok: false; error: string };
+
+/** What the local `preview` tool needs to record and read verify evidence on the Hub. */
+export interface LocalVerifyClient {
+  /** The linked folder the session's code is in. */
+  folderOf(sessionId: string): string | null;
+  record(
+    sessionId: string,
+    input: Omit<RunnerVerifyRecordFrame, 'type' | 'requestId' | 'sessionId'>,
+  ): Promise<LocalVerifyReply>;
+  /** The evidence the gate reads for `features` (touched features and their fingerprints). */
+  evidence(sessionId: string, features: VerifyFeatureRef[]): Promise<LocalVerifyReply>;
+}
 
 interface IpcParent {
   send?(msg: unknown): boolean;

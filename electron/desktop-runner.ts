@@ -167,6 +167,23 @@ export interface DesktopRunnerDeps {
   backoffMaxMs?: number;
   onStatusChange?: () => void;
   logger?: { info: (m: string) => void; warn: (m: string) => void };
+  /** Streams the preview window to the Agent browser pane; main serves these frames itself. */
+  screencast?: RunnerScreencastHandler;
+}
+
+export type HubScreencastFrame = Extract<
+  HubToRunnerFrame,
+  { type: 'screencast-start' | 'screencast-stop' | 'screencast-input' | 'screencast-navigate' }
+>;
+
+export interface RunnerScreencastHandler {
+  /** `send` reaches the Hub the frame came from, while its connection lasts. */
+  handleHubFrame(
+    hubUrl: string,
+    frame: HubScreencastFrame,
+    send: (frame: RunnerToHubFrame) => boolean,
+  ): void;
+  hubClosed(hubUrl: string): void;
 }
 
 export type ServerBoundMessage =
@@ -349,6 +366,41 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         if (!forward(unavailable)) unavailable();
         return;
       }
+      case 'screencast-start':
+      case 'screencast-stop':
+      case 'screencast-input':
+      case 'screencast-navigate': {
+        const refuse = () => {
+          if (frame.type === 'screencast-input' || frame.type === 'screencast-navigate') {
+            send(conn, {
+              type: 'screencast-input-result',
+              sessionId: frame.sessionId,
+              inputId: frame.inputId,
+              ok: false,
+              code: 'no_browser',
+              message: 'This desktop app cannot stream its preview.',
+            });
+          } else if (frame.type === 'screencast-start') {
+            send(conn, {
+              type: 'screencast-state',
+              sessionId: frame.sessionId,
+              status: 'closed',
+              url: null,
+              viewport: null,
+              busy: false,
+            });
+          }
+        };
+        if (
+          !deps.screencast ||
+          (frame.type === 'screencast-start' && !linked(conn, frame.remoteProjectId))
+        ) {
+          refuse();
+          return;
+        }
+        deps.screencast.handleHubFrame(conn.hub.url, frame, (f) => send(conn, f));
+        return;
+      }
       default:
         forward();
     }
@@ -392,7 +444,9 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         machineName: deps.machineName().slice(0, 255),
         appVersion: deps.appVersion().slice(0, 64),
         folders: conn.folders,
-        capabilities: [...DESKTOP_RUNNER_CAPABILITIES],
+        capabilities: DESKTOP_RUNNER_CAPABILITIES.filter(
+          (c) => c !== 'preview-screencast' || !!deps.screencast,
+        ),
       });
     });
     socket.addEventListener('message', (ev) => {
@@ -486,6 +540,11 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   }
 
   function hubClosed(conn: Connection) {
+    try {
+      deps.screencast?.hubClosed(conn.hub.url);
+    } catch (err) {
+      logger.warn(`[desktop-runner] screencast cleanup failed: ${(err as Error).message}`);
+    }
     try {
       deps.forwardToServer({ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: conn.hub.url });
     } catch {

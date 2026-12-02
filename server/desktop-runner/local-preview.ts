@@ -21,6 +21,7 @@
  * the pane's Stop button) ends the dev server. The agent's `preview` tool can
  * start it but has no stop.
  */
+import type { LocalVerifyClient } from './local-host.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -482,6 +483,10 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
     hubUrlOf(sessionId: string): string | null {
       return sessions.get(sessionId)?.hubUrl ?? null;
     },
+    /** The linked folder the session's preview watches. */
+    folderOf(sessionId: string): string | null {
+      return sessions.get(sessionId)?.folder ?? null;
+    },
     /** Stop polling, e.g. when the local server exits; the shell runtime owns the processes. */
     stopAll() {
       if (timer !== null) clearIntervalFn(timer);
@@ -521,18 +526,20 @@ export type LocalPreviewDriveFn = (
  * Process-wide handles, set at boot by the desktop runner host so chat's
  * `preview` tool can reach them. Null outside the desktop app.
  */
-let current: { manager: LocalPreviewManager; drive: LocalPreviewDriveFn } | null = null;
+export interface LocalPreviewContext {
+  manager: LocalPreviewManager;
+  drive: LocalPreviewDriveFn;
+  /** Records verify evidence on the session's Hub. */
+  verification?: LocalVerifyClient;
+}
 
-export function setLocalPreviewContext(
-  ctx: { manager: LocalPreviewManager; drive: LocalPreviewDriveFn } | null,
-): void {
+let current: LocalPreviewContext | null = null;
+
+export function setLocalPreviewContext(ctx: LocalPreviewContext | null): void {
   current = ctx;
 }
 
-export function getLocalPreviewContext(): {
-  manager: LocalPreviewManager;
-  drive: LocalPreviewDriveFn;
-} | null {
+export function getLocalPreviewContext(): LocalPreviewContext | null {
   return current;
 }
 

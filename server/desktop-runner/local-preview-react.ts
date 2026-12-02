@@ -14,6 +14,10 @@
  *   origin; this module re-checks the landed URL and drops captured content
  *   from a foreign page, with the same message as the cloud tool.
  *
+ * - `verify` / `verify_status` read the feature map and the diff in the
+ *   linked folder, and record or read the evidence on the Hub over the
+ *   runner connection (the Hub keeps it; this machine has the code).
+ *
  * Observations keep the cloud tool's format and `Surface: preview (...)`
  * trailer, so prompts and clients need no changes.
  */
@@ -31,6 +35,7 @@ import {
   screenshotObservationLines,
 } from '../browser-screenshot-store.js';
 import type {
+  LocalPreviewContext,
   LocalPreviewDriveFn,
   LocalPreviewDriveResult,
   LocalPreviewManager,
@@ -40,7 +45,24 @@ import type { PreviewReActActionInput } from '../preview/preview-react.js';
 import {
   localPreviewOriginForPort,
   localPreviewPort,
+  VERIFY_FEATURES_MAX,
+  VERIFY_SCREENSHOT_MAX_BASE64,
+  type VerifyEvidenceEntry,
+  type VerifyFeatureRef,
 } from '../../shared/utils/desktopRunnerProtocol.js';
+import { HostWorktreeIo } from '../session-env/worktree-io.js';
+import {
+  evaluateVerificationGate,
+  formatVerificationGateMarkdown,
+  resolveVerificationTarget,
+  skippedGate,
+  touchedFeaturesInWorktree,
+  type TouchedFeature,
+  type VerificationGate,
+  type VerificationEvidence,
+  type VerificationWorktreeIo,
+} from '../verification-evidence.js';
+import type { LocalVerifyClient } from './local-host.js';
 
 export const LOCAL_PREVIEW_LOGS_DEFAULT_TAIL = 200;
 const LOGS_MARKDOWN_MAX_BYTES = 48_000;
@@ -66,7 +88,58 @@ export interface LocalPreviewReActDeps {
   drive: LocalPreviewDriveFn;
   /** Persist a screenshot; returns the observation lines describing where it went. */
   saveScreenshot?: (imageBase64: string, mime: string) => string[];
+  /** Verify evidence on the Hub. Absent: `verify` / `verify_status` report unavailable. */
+  verification?: LocalVerifyClient;
+  /** Git and file access for the linked folder (test seam). */
+  worktreeIo?: (folder: string) => VerificationWorktreeIo;
 }
+
+/** What the Hub needs to return the gate's rows: each touched feature and its fingerprint. */
+export function featureRefs(touched: TouchedFeature[]): VerifyFeatureRef[] {
+  return touched.map((t) => ({ featureId: t.feature.id, fingerprint: t.fingerprint }));
+}
+
+/**
+ * The evidence the gate reads for every touched feature. One request carries
+ * at most `VERIFY_FEATURES_MAX` features, so a larger scope is asked for in
+ * batches and merged. Each feature's rows come from one batch, newest first,
+ * which is the order the gate reads them in.
+ */
+export async function gateEvidence(
+  verification: LocalVerifyClient,
+  sessionId: string,
+  touched: TouchedFeature[],
+): Promise<{ ok: true; evidence: VerificationEvidence[] } | { ok: false; error: string }> {
+  const refs = featureRefs(touched);
+  const rows: VerificationEvidence[] = [];
+  for (let i = 0; i < refs.length; i += VERIFY_FEATURES_MAX) {
+    const reply = await verification.evidence(sessionId, refs.slice(i, i + VERIFY_FEATURES_MAX));
+    if (!reply.ok) return reply;
+    rows.push(...evidenceFromHub(sessionId, reply.evidence));
+  }
+  return { ok: true, evidence: rows };
+}
+
+/** The Hub's evidence rows in the gate's shape. */
+export function evidenceFromHub(
+  sessionId: string,
+  rows: VerifyEvidenceEntry[],
+): VerificationEvidence[] {
+  return rows.map((e) => ({
+    ...e,
+    sessionId,
+    artifactUrl: e.artifactId
+      ? `/api/sessions/${sessionId}/artifacts/${e.artifactId}/content`
+      : null,
+  }));
+}
+
+const VERIFY_UNAVAILABLE_MARKDOWN = [
+  '## Preview tool',
+  '',
+  "This session runs on the user's computer, and its Hub connection cannot record verification evidence.",
+  'Describe what you checked in your reply instead.',
+].join('\n');
 
 function outcome(
   markdown: string,
@@ -154,18 +227,68 @@ export async function runLocalPreviewReActStep(
 ): Promise<BrowserReActStepOutcome> {
   const op = typeof input.op === 'string' ? input.op.trim().toLowerCase() : '';
 
-  if (op === 'verify' || op === 'verify_status') {
+  if (op === 'verify_status') {
+    const v = deps.verification;
+    const folder = v?.folderOf(sessionId) ?? null;
+    if (!v || !folder) {
+      return outcome(
+        VERIFY_UNAVAILABLE_MARKDOWN,
+        2,
+        'verify_unavailable_desktop',
+        'Verification unavailable on the desktop',
+      );
+    }
+    const io = (deps.worktreeIo ?? ((f: string) => new HostWorktreeIo(f)))(folder);
+    const scope = await touchedFeaturesInWorktree(io);
+    let gate: VerificationGate;
+    if (!scope.ok) {
+      gate = skippedGate(scope.reason, [], scope.headSha, scope.detail);
+    } else {
+      const reply = await gateEvidence(v, sessionId, scope.touched);
+      if (!reply.ok) {
+        return outcome(
+          `## Verification status\nCould not read the recorded evidence: ${reply.error}`,
+          1,
+          'verify_status_failed',
+          'Verification status unavailable',
+          { errorLine: reply.error },
+        );
+      }
+      gate = evaluateVerificationGate({
+        touched: scope.touched,
+        evidence: reply.evidence,
+        headSha: scope.headSha,
+      });
+    }
     return outcome(
-      [
-        '## Preview tool',
-        '',
-        "This session runs on the user's computer, where verification evidence is not recorded.",
-        'Describe what you checked in your reply instead.',
-      ].join('\n'),
-      2,
-      'verify_unavailable_desktop',
-      'Verification unavailable on the desktop',
+      formatVerificationGateMarkdown(gate),
+      0,
+      `verify_status:${gate.status}`,
+      gate.message,
     );
+  }
+
+  if (op === 'verify') {
+    const result = (input.result ?? '').trim().toLowerCase();
+    if (!input.feature?.trim() || (result !== 'pass' && result !== 'fail')) {
+      return outcome(
+        '## Preview tool error\n`verify` requires `feature` (id, name or alias) and `result` ("pass" or "fail").',
+        1,
+        'bad_verify',
+        'Invalid verify action',
+      );
+    }
+    const v = deps.verification;
+    const folder = v?.folderOf(sessionId) ?? null;
+    if (!v || !folder) {
+      return outcome(
+        VERIFY_UNAVAILABLE_MARKDOWN,
+        2,
+        'verify_unavailable_desktop',
+        'Verification unavailable on the desktop',
+      );
+    }
+    return runLocalVerify(sessionId, input, result, v, folder, deps);
   }
 
   if (op === 'start') {
@@ -380,6 +503,133 @@ export async function runLocalPreviewReActStep(
   );
 }
 
+function offOriginError(url: string, origin: string): string | null {
+  if (sameOrigin(url, origin)) return null;
+  let landed: string;
+  try {
+    landed = new URL(url).origin;
+  } catch {
+    landed = url.slice(0, 120);
+  }
+  return (
+    `Action navigated off the preview origin (to ${landed}); the preview drive ` +
+    'browser is pinned to the preview app, so the navigation was reverted to the preview root. ' +
+    PREVIEW_OFF_ORIGIN_HINT
+  );
+}
+
+/**
+ * `verify` for a desktop-run session: resolve and fingerprint the feature in
+ * the linked folder, screenshot the preview window, and record both on the
+ * Hub, which answers with the session's evidence. The gate and observation
+ * match the cloud tool's.
+ */
+async function runLocalVerify(
+  sessionId: string,
+  input: PreviewReActActionInput,
+  result: 'pass' | 'fail',
+  verification: LocalVerifyClient,
+  folder: string,
+  deps: LocalPreviewReActDeps,
+): Promise<BrowserReActStepOutcome> {
+  const io = (deps.worktreeIo ?? ((f: string) => new HostWorktreeIo(f)))(folder);
+  const target = await resolveVerificationTarget(io, input.feature!.trim());
+  if (!target.ok) {
+    return outcome(
+      `## Preview: verify\nEvidence not recorded: ${target.error}`,
+      1,
+      'verify_failed',
+      'Verification not recorded',
+      { errorLine: target.error },
+    );
+  }
+  const snap = await deps.manager.refresh(sessionId);
+  const port = snap ? primaryLocalPort(snap) : null;
+  if (port === null)
+    return outcome(NO_LOCAL_PREVIEW_MARKDOWN, 2, 'no_preview', 'No preview running');
+  const origin = localPreviewOrigin(port);
+
+  // Capture what the preview shows right now; that image is the evidence.
+  const r = await deps.drive({ sessionId, origin, op: 'screenshot', args: {} });
+  const escaped = r.ok && r.url ? offOriginError(r.url, origin) : null;
+  if (escaped) void deps.drive({ sessionId, origin, op: 'navigate', args: { route: '/' } });
+  let error = escaped ?? (r.ok && r.imageBase64 ? null : (r.error ?? 'screenshot failed'));
+  if (!error && r.imageBase64!.length > VERIFY_SCREENSHOT_MAX_BASE64) {
+    error = 'the screenshot is too large to send to the Hub';
+  }
+  if (error) {
+    return outcome(
+      `## Preview: verify\nCould not capture the preview, so nothing was recorded: ${error}`,
+      1,
+      r.error ?? 'verify_screenshot_failed',
+      'Verification screenshot failed',
+      { errorLine: error },
+    );
+  }
+  const mime =
+    (r.data as { mime?: string } | undefined)?.mime === 'image/png' ? 'image/png' : 'image/jpeg';
+  const reply = await verification.record(sessionId, {
+    // The gate's evidence is read back below, in batches, for the whole scope.
+    features: [{ featureId: target.feature.id, fingerprint: target.fingerprint }],
+    featureId: target.feature.id,
+    featureName: target.feature.name,
+    proof: target.feature.proof,
+    result,
+    headSha: target.headSha,
+    fingerprint: target.fingerprint,
+    note: input.note?.trim().slice(0, 2000) || null,
+    screenshot: { mime, data: r.imageBase64! },
+  });
+  if (!reply.ok) {
+    return outcome(
+      `## Preview: verify\nEvidence not recorded: ${reply.error}`,
+      1,
+      'verify_failed',
+      'Verification not recorded',
+      { errorLine: reply.error },
+    );
+  }
+  const name = target.feature.name;
+  const scope = await touchedFeaturesInWorktree(io);
+  let gate: VerificationGate;
+  if (!scope.ok) {
+    gate = skippedGate(scope.reason, [], scope.headSha, scope.detail);
+  } else {
+    const read = await gateEvidence(verification, sessionId, scope.touched);
+    if (!read.ok) {
+      return outcome(
+        `## Preview: verify\nRecorded **${result}** for ${name}, but could not read the verification status back: ${read.error}`,
+        1,
+        `verify:${target.feature.id}:${result}`,
+        `Verification ${result}: ${name}`,
+        { errorLine: read.error },
+      );
+    }
+    gate = evaluateVerificationGate({
+      touched: scope.touched,
+      evidence: read.evidence,
+      headSha: scope.headSha,
+    });
+  }
+  const header =
+    result === 'fail'
+      ? `Recorded **fail** for ${name}. Fix the code before committing, then re-run the steps and record \`verify\` again.`
+      : `Recorded **pass** for ${name} (screenshot saved as verification evidence).`;
+  return outcome(
+    [
+      '## Preview: verify',
+      '',
+      header,
+      '',
+      formatVerificationGateMarkdown(gate),
+      ...surfaceObservationLines('preview', r.url ?? null, origin),
+    ].join('\n'),
+    result === 'fail' ? 1 : 0,
+    `verify:${target.feature.id}:${result}`,
+    `Verification ${result}: ${name}`,
+  );
+}
+
 /**
  * Chat's entry point: the local preview step when `sessionId` is a cloud
  * session this desktop app runs turns for, else null (use the normal tool).
@@ -389,14 +639,15 @@ export function desktopRunPreviewStep(
   input: PreviewReActActionInput,
   ctx: {
     isCloudRunSession: (sessionId: string) => boolean;
-    context: { manager: LocalPreviewManager; drive: LocalPreviewDriveFn } | null;
+    context: LocalPreviewContext | null;
   },
 ): Promise<BrowserReActStepOutcome> | null {
   if (!ctx.isCloudRunSession(sessionId) || !ctx.context) return null;
-  const { manager, drive } = ctx.context;
+  const { manager, drive, verification } = ctx.context;
   return runLocalPreviewReActStep(sessionId, input, {
     manager,
     drive,
+    ...(verification ? { verification } : {}),
     saveScreenshot: (imageBase64, mime) =>
       screenshotObservationLines(
         saveBrowserScreenshot({

@@ -77,6 +77,7 @@ import {
   createPreviewDriver,
   handlePreviewOpMessage,
 } from './preview-driver.js';
+import { createPreviewScreencaster, type ScreencastWindow } from './preview-screencast.js';
 import {
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
@@ -232,8 +233,26 @@ const remoteHubService = createRemoteHubService({
 // Main holds the Hub connections and keys; the server only sees the frames.
 const DESKTOP_RUNNER_FOLDER_REFRESH_MS = 60_000;
 const desktopRunnerSettings = createDesktopRunnerSettings(USER_DATA);
+// Streams a desktop-run session's hidden preview window to the Hub's Agent
+// browser pane while a pane is open there. `previewDriver` is defined below;
+// these callbacks only run once frames arrive.
+const previewScreencaster = createPreviewScreencaster({
+  windowOf: (sessionId) => {
+    const target = previewDriver.windowOf(sessionId);
+    // The driver's windows are real BrowserWindows; it types only what it uses.
+    return target
+      ? {
+          win: target.win as unknown as ScreencastWindow,
+          origin: target.origin,
+          hubUrl: target.hubUrl,
+        }
+      : null;
+  },
+  isBusy: (sessionId) => previewDriver.isBusy(sessionId),
+});
 const desktopRunner = createDesktopRunner({
   settings: desktopRunnerSettings,
+  screencast: previewScreencaster,
   hubs: () => remoteHubService.list(),
   getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
   listFolders: async (hub) =>
@@ -270,6 +289,7 @@ const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner);
 // dependency-security-guards.test.ts); a hidden window still paints, so
 // capturePage works.
 const previewDriver = createPreviewDriver({
+  onChange: (sessionId) => previewScreencaster.windowChanged(sessionId),
   createWindow: (sessionId) =>
     new BrowserWindow({
       show: false,
@@ -1116,6 +1136,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   desktopRunner.stopAll();
+  previewScreencaster.stopAll();
   previewDriver.closeAll();
   if (serverProcess) {
     serverProcess.kill();

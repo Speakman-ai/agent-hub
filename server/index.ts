@@ -363,6 +363,12 @@ import {
   localDevServerSpecFromConfig,
   setDesktopPreviewHub,
 } from './desktop-runner/hub-preview.js';
+import { createDesktopVerifyHub } from './desktop-runner/hub-verify.js';
+import {
+  createDesktopPreviewScreencast,
+  routeDesktopRunBrowserSource,
+} from './desktop-runner/hub-screencast.js';
+import { listVerificationEvidence, storeVerificationEvidence } from './verification-evidence.js';
 import {
   createLocalPreviewManager,
   LOCAL_PREVIEW_SHELL_LABEL,
@@ -467,7 +473,7 @@ import { attachTerminalWebSocket } from './terminal/terminal-websocket.js';
 import { attachBrowserScreencastWebSocket } from './browser-screencast-websocket.js';
 import { browserDemoRecorder, demoRecordingFilename } from './browser-demo-recorder.js';
 import { saveSessionArtifact } from './artifacts/save-session-artifact.js';
-import { createAgentPaneFeedHost } from './agent-pane-screencast.js';
+import { createAgentPaneFeedHost, defaultAgentPaneBrowserSource } from './agent-pane-screencast.js';
 import { ownerComputerAllowed, sessionDesktopComputerIdentity } from './session-computer-access.js';
 import { createDesktopScreencastHub } from './desktop/desktop-screencast.js';
 import { effectiveBrowserToolsEnabled } from './browser-agent-settings.js';
@@ -2983,11 +2989,32 @@ setDesktopPreviewHub(
   }),
 );
 
+// Desktop-run sessions record preview verify evidence here; the machine
+// supplies the code side (touched features, fingerprints).
+createDesktopVerifyHub({
+  registry: desktopRunnerRegistry,
+  getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+  ownerOf: getSessionOwner,
+  store: (input) => storeVerificationEvidence(routeDeps, input),
+  list: (sessionId) => listVerificationEvidence(stmts!, sessionId),
+});
+
 // Live mirror of what the agent is driving (its `browser` / `preview` Chromium
 // or its desktop computer) for the Agent browser pane. Same auth + ownership
-// handshake as the terminal.
+// handshake as the terminal. A desktop-run session's preview window streams
+// from its machine instead.
 const desktopScreencastHub = createDesktopScreencastHub({ runtime: getLiveViewDesktopRuntime });
+const desktopPreviewScreencast = createDesktopPreviewScreencast({
+  registry: desktopRunnerRegistry,
+  getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+  ownerOf: getSessionOwner,
+  projectIdOf: (sessionId) => {
+    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+    return session ? (findAgent(session.agent_id)?.project?.id ?? null) : null;
+  },
+});
 const agentPaneFeedHost = createAgentPaneFeedHost({
+  browser: routeDesktopRunBrowserSource(defaultAgentPaneBrowserSource, desktopPreviewScreencast),
   desktop: {
     hub: desktopScreencastHub,
     runtime: getLiveViewDesktopRuntime,
@@ -3020,6 +3047,12 @@ browserDemoRecorder.configure({
 });
 const browserScreencastWebSocket = attachBrowserScreencastWebSocket(server, {
   feedHost: agentPaneFeedHost,
+  // The preview window is on the owner's machine: only the owner may watch or drive it.
+  mayAttach: (sessionId, caller) => {
+    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+    if (!desktopRunnerTarget(session)) return true;
+    return !caller.viaApiKey && !!caller.userId && caller.userId === getSessionOwner(sessionId);
+  },
   sessionExists: (sessionId) => {
     try {
       const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
@@ -3156,7 +3189,11 @@ const localRunnerHost = attachLocalRunnerHostIpc(
 );
 if (localRunnerHost?.preview) {
   const localPreview = localRunnerHost.preview;
-  setLocalPreviewContext({ manager: localPreview, drive: localRunnerHost.drivePreview });
+  setLocalPreviewContext({
+    manager: localPreview,
+    drive: localRunnerHost.drivePreview,
+    verification: localRunnerHost.verification,
+  });
   process.once('exit', () => localPreview.stopAll());
 }
 

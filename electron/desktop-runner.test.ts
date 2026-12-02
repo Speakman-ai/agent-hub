@@ -162,8 +162,88 @@ describe('desktop runner (Electron main)', () => {
       machineName: 'Ana Mac',
       appVersion: '9.9.9',
       folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
-      capabilities: ['preview'],
+      capabilities: ['preview', 'preview-verify'],
     });
+  });
+
+  it('announces the screencast only when main can serve it', async () => {
+    const t = setup({ screencast: { handleHubFrame: () => {}, hubClosed: () => {} } });
+    t.runner.sync();
+    const socket = await connected(t);
+    expect(socket.sent[0]).toMatchObject({
+      capabilities: ['preview', 'preview-screencast', 'preview-verify'],
+    });
+  });
+
+  it('serves screencast frames in main, never forwarding them to the local server', async () => {
+    const handled: Array<{ hubUrl: string; type: string }> = [];
+    const closed: string[] = [];
+    const t = setup({
+      screencast: {
+        handleHubFrame: (hubUrl, frame, send) => {
+          handled.push({ hubUrl, type: frame.type });
+          if (frame.type === 'screencast-input') {
+            send({
+              type: 'screencast-input-result',
+              sessionId: frame.sessionId,
+              inputId: frame.inputId,
+              ok: true,
+            });
+          }
+        },
+        hubClosed: (hubUrl) => closed.push(hubUrl),
+      },
+    });
+    t.runner.sync();
+    const socket = await connected(t);
+    const start = {
+      type: 'screencast-start' as const,
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      maxWidth: 1280,
+      maxHeight: 800,
+      quality: 60,
+    };
+    socket.receive({ ...start, remoteProjectId: 'elsewhere' });
+    expect(socket.sent.at(-1)).toMatchObject({ type: 'screencast-state', status: 'closed' });
+    expect(handled).toHaveLength(0);
+
+    socket.receive(start);
+    socket.receive({
+      type: 'screencast-input',
+      sessionId: 's1',
+      inputId: 'i1',
+      input: { kind: 'mouse', type: 'click', x: 1, y: 2 },
+    });
+    expect(handled.map((h) => h.type)).toEqual(['screencast-start', 'screencast-input']);
+    expect(handled[0]!.hubUrl).toBe(HUB.url);
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: 'screencast-input-result',
+      inputId: 'i1',
+      ok: true,
+    });
+    expect(t.forwarded).toHaveLength(0);
+
+    socket.drop();
+    expect(closed).toEqual([HUB.url]);
+  });
+
+  it('refuses screencast input when main has no screencaster', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive({
+      type: 'screencast-navigate',
+      sessionId: 's1',
+      inputId: 'i1',
+      url: 'http://localhost:3000/',
+    });
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: 'screencast-input-result',
+      ok: false,
+      code: 'no_browser',
+    });
+    expect(t.forwarded).toHaveLength(0);
   });
 
   it('reconnects with exponential backoff, capped, and resets after a welcome', async () => {
