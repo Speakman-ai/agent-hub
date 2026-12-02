@@ -1,0 +1,341 @@
+/**
+ * In-memory registry of desktop runners connected to this Hub.
+ *
+ * A desktop runner is the Agent Hub desktop app on a user's machine. It holds
+ * one WebSocket to the Hub (see `hub-websocket.ts`) and serves the cloud
+ * projects it has a linked folder for. Connections are keyed by the user who
+ * owns the key and the machine id the app persisted, so a user's machines are
+ * never visible to, or drivable by, another user.
+ *
+ * `sendTurn` hands a turn to a runner and returns its events as an async
+ * stream that ends on `turn-done` and throws on `turn-error` or disconnect.
+ */
+import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import type {
+  HubToRunnerFrame,
+  HubTurnFrame,
+  PtyDataFrame,
+  RunnerFolder,
+  RunnerPtyErrorFrame,
+  RunnerPtyExitFrame,
+  RunnerToHubFrame,
+  TurnErrorCode,
+} from '../../shared/utils/desktopRunnerProtocol.js';
+
+export interface DesktopRunnerInfo {
+  userId: string;
+  machineId: string;
+  machineName: string;
+  appVersion: string;
+  folders: RunnerFolder[];
+  connectedAt: string;
+}
+
+/** The transport behind one registered runner. */
+export interface RunnerTransport {
+  send(frame: HubToRunnerFrame): boolean;
+  close(code: number, reason: string): void;
+}
+
+export type DesktopRunnerTurnErrorCode = TurnErrorCode | 'offline' | 'disconnected';
+
+export class DesktopRunnerTurnError extends Error {
+  constructor(
+    readonly code: DesktopRunnerTurnErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'DesktopRunnerTurnError';
+  }
+}
+
+export type TurnRequest = Omit<HubTurnFrame, 'type' | 'turnId'> & { turnId?: string };
+
+export interface DesktopRunnerTurn {
+  turnId: string;
+  sessionId: string;
+  /** Stream events in order; ends on `turn-done`, throws `DesktopRunnerTurnError`. */
+  events: AsyncIterable<Record<string, unknown>>;
+  /** Resolves with whether the runner reported the turn as cancelled. */
+  done: Promise<{ cancelled: boolean }>;
+  cancel(): void;
+}
+
+export type RunnerPtyFrame = PtyDataFrame | RunnerPtyExitFrame | RunnerPtyErrorFrame;
+
+export interface DesktopRunnerRegistryEvents {
+  connect: [DesktopRunnerInfo];
+  disconnect: [DesktopRunnerInfo];
+  folders: [DesktopRunnerInfo];
+  pty: [{ userId: string; machineId: string; frame: RunnerPtyFrame }];
+}
+
+interface PendingTurn {
+  sessionId: string;
+  push(event: Record<string, unknown>): void;
+  finish(cancelled: boolean): void;
+  fail(err: DesktopRunnerTurnError): void;
+}
+
+interface Entry {
+  info: DesktopRunnerInfo;
+  transport: RunnerTransport;
+  turns: Map<string, PendingTurn>;
+}
+
+/** Minimal unbounded async queue backing a turn's event stream. */
+function createTurnStream() {
+  const buffered: Record<string, unknown>[] = [];
+  let waiter: {
+    resolve: (r: IteratorResult<Record<string, unknown>>) => void;
+    reject: (e: Error) => void;
+  } | null = null;
+  let ended: { error: Error | null } | null = null;
+
+  const iterator: AsyncIterableIterator<Record<string, unknown>> = {
+    [Symbol.asyncIterator]() {
+      return iterator;
+    },
+    next() {
+      const head = buffered.shift();
+      if (head) return Promise.resolve({ value: head, done: false });
+      if (ended) {
+        return ended.error
+          ? Promise.reject(ended.error)
+          : Promise.resolve({ value: undefined, done: true });
+      }
+      return new Promise((resolve, reject) => {
+        waiter = { resolve, reject };
+      });
+    },
+    return() {
+      ended ??= { error: null };
+      buffered.length = 0;
+      return Promise.resolve({ value: undefined, done: true });
+    },
+  };
+
+  return {
+    iterator,
+    push(event: Record<string, unknown>) {
+      if (ended) return;
+      if (waiter) {
+        const w = waiter;
+        waiter = null;
+        w.resolve({ value: event, done: false });
+      } else buffered.push(event);
+    },
+    end(error: Error | null) {
+      if (ended) return;
+      ended = { error };
+      if (waiter && buffered.length === 0) {
+        const w = waiter;
+        waiter = null;
+        if (error) w.reject(error);
+        else w.resolve({ value: undefined, done: true });
+      }
+    },
+  };
+}
+
+/**
+ * One registered connection. Frames and unregister go through this handle,
+ * which is bound to the connection itself: once a newer connection from the
+ * same machine replaces it, everything the old one sends is ignored.
+ */
+export interface RunnerRegistration {
+  /** True while this connection is the machine's registered one. */
+  readonly active: boolean;
+  handleFrame(frame: RunnerToHubFrame): void;
+  unregister(): void;
+}
+
+export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEvents> {
+  readonly #byUser = new Map<string, Map<string, Entry>>();
+
+  /** Register a connection after its hello. Replaces an older one for the same machine. */
+  register(
+    info: Omit<DesktopRunnerInfo, 'connectedAt'>,
+    transport: RunnerTransport,
+  ): RunnerRegistration {
+    const previous = this.#byUser.get(info.userId)?.get(info.machineId);
+    if (previous) {
+      this.#drop(previous, 'disconnected', 'This machine reconnected; the turn was lost.');
+      previous.transport.close(4409, 'Replaced by a newer connection from this machine');
+    }
+    // Read after the drop: dropping the user's last machine removes the map.
+    const machines = this.#byUser.get(info.userId) ?? new Map<string, Entry>();
+    this.#byUser.set(info.userId, machines);
+    const entry: Entry = {
+      info: { ...info, folders: [...info.folders], connectedAt: new Date().toISOString() },
+      transport,
+      turns: new Map(),
+    };
+    machines.set(info.machineId, entry);
+    this.emit('connect', { ...entry.info });
+    const isCurrent = () => this.#current(entry);
+    return {
+      get active() {
+        return isCurrent();
+      },
+      handleFrame: (frame) => {
+        if (this.#current(entry)) this.#handleFrame(entry, frame);
+      },
+      unregister: () => {
+        if (!this.#current(entry)) return;
+        this.#drop(
+          entry,
+          'disconnected',
+          `${entry.info.machineName} disconnected during the turn.`,
+        );
+      },
+    };
+  }
+
+  #current(entry: Entry): boolean {
+    return this.#byUser.get(entry.info.userId)?.get(entry.info.machineId) === entry;
+  }
+
+  #drop(entry: Entry, code: DesktopRunnerTurnErrorCode, message: string): void {
+    const machines = this.#byUser.get(entry.info.userId);
+    if (machines?.get(entry.info.machineId) === entry) {
+      machines.delete(entry.info.machineId);
+      if (machines.size === 0) this.#byUser.delete(entry.info.userId);
+    }
+    for (const turn of entry.turns.values()) turn.fail(new DesktopRunnerTurnError(code, message));
+    entry.turns.clear();
+    this.emit('disconnect', { ...entry.info });
+  }
+
+  getRunner(userId: string, machineId: string): DesktopRunnerInfo | null {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    return entry ? { ...entry.info, folders: [...entry.info.folders] } : null;
+  }
+
+  listRunners(userId: string): DesktopRunnerInfo[] {
+    return [...(this.#byUser.get(userId)?.values() ?? [])].map((e) => ({
+      ...e.info,
+      folders: [...e.info.folders],
+    }));
+  }
+
+  /** Route one frame from the machine's current connection. */
+  #handleFrame(entry: Entry, frame: RunnerToHubFrame): void {
+    const { userId, machineId } = entry.info;
+    switch (frame.type) {
+      case 'folders':
+        entry.info.folders = [...frame.folders];
+        this.emit('folders', { ...entry.info });
+        return;
+      case 'event': {
+        const turn = entry.turns.get(frame.turnId);
+        if (turn && turn.sessionId === frame.sessionId) turn.push(frame.event);
+        return;
+      }
+      case 'turn-done': {
+        const turn = entry.turns.get(frame.turnId);
+        if (!turn || turn.sessionId !== frame.sessionId) return;
+        entry.turns.delete(frame.turnId);
+        turn.finish(frame.cancelled === true);
+        return;
+      }
+      case 'turn-error': {
+        const turn = entry.turns.get(frame.turnId);
+        if (!turn || turn.sessionId !== frame.sessionId) return;
+        entry.turns.delete(frame.turnId);
+        turn.fail(new DesktopRunnerTurnError(frame.code, frame.message));
+        return;
+      }
+      case 'pty-data':
+      case 'pty-exit':
+      case 'pty-error':
+        this.emit('pty', { userId, machineId, frame });
+        return;
+      default:
+        return;
+    }
+  }
+
+  /**
+   * Send a turn to `machineId`. Throws `offline` when it is not connected and
+   * `not_linked` when it has no folder for the turn's project, so a turn is
+   * never sent to a machine that would have to guess where to run it.
+   */
+  sendTurn(userId: string, machineId: string, req: TurnRequest): DesktopRunnerTurn {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) {
+      throw new DesktopRunnerTurnError('offline', `Machine ${machineId} is not connected.`);
+    }
+    if (!entry.info.folders.some((f) => f.remoteProjectId === req.remoteProjectId)) {
+      throw new DesktopRunnerTurnError(
+        'not_linked',
+        `${entry.info.machineName} has no folder linked to ${req.remoteProjectId}.`,
+      );
+    }
+    const turnId = req.turnId ?? randomUUID();
+    if (entry.turns.has(turnId)) {
+      throw new DesktopRunnerTurnError('invalid', `Turn ${turnId} is already running.`);
+    }
+    const stream = createTurnStream();
+    let settle!: (v: { cancelled: boolean }) => void;
+    let reject!: (e: Error) => void;
+    const done = new Promise<{ cancelled: boolean }>((res, rej) => {
+      settle = res;
+      reject = rej;
+    });
+    // Callers that only iterate events must not see an unhandled rejection.
+    done.catch(() => {});
+    entry.turns.set(turnId, {
+      sessionId: req.sessionId,
+      push: (event) => stream.push(event),
+      finish: (cancelled) => {
+        stream.end(null);
+        settle({ cancelled });
+      },
+      fail: (err) => {
+        stream.end(err);
+        reject(err);
+      },
+    });
+    const { turnId: _ignored, ...rest } = req;
+    const sent = entry.transport.send({ type: 'turn', turnId, ...rest });
+    if (!sent) {
+      const pending = entry.turns.get(turnId);
+      entry.turns.delete(turnId);
+      pending?.fail(new DesktopRunnerTurnError('disconnected', 'Could not reach the machine.'));
+    }
+    return {
+      turnId,
+      sessionId: req.sessionId,
+      events: stream.iterator,
+      done,
+      cancel: () => {
+        if (entry.turns.has(turnId)) entry.transport.send({ type: 'cancel', turnId });
+      },
+    };
+  }
+
+  /** Send a terminal frame. False when the machine is offline or lacks the project. */
+  sendPty(
+    userId: string,
+    machineId: string,
+    frame: Extract<
+      HubToRunnerFrame,
+      { type: 'pty-open' | 'pty-data' | 'pty-resize' | 'pty-close' }
+    >,
+  ): boolean {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) return false;
+    if (
+      frame.type === 'pty-open' &&
+      !entry.info.folders.some((f) => f.remoteProjectId === frame.remoteProjectId)
+    ) {
+      return false;
+    }
+    return entry.transport.send(frame);
+  }
+}
+
+/** The process-wide registry the Hub's runner socket and routes share. */
+export const desktopRunnerRegistry = new DesktopRunnerRegistry();

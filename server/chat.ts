@@ -1,4 +1,5 @@
 import { logToolError } from './tool-errors.js';
+import { desktopRunnerSystemPromptFor } from './desktop-runner/turn-context.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
 import { organizationSessionCwd } from './organization-sessions.js';
@@ -4604,6 +4605,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           return;
         }
       }
+
+      // A desktop-run turn uses the prompt its cloud Hub built, not a local one.
+      const hubSystemPrompt = desktopRunnerSystemPromptFor(sessionId);
+      if (hubSystemPrompt !== undefined) enrichedPrompt = hubSystemPrompt;
 
       const finalPrompt = promptWithHistory + imagePromptSuffix;
 

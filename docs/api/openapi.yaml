@@ -5922,6 +5922,39 @@ components:
         - projectId
         - environmentName
         - secrets
+    DesktopRunner:
+      type: object
+      properties:
+        machineId:
+          type: string
+          description: Stable id the desktop app keeps per install.
+        machineName:
+          type: string
+        appVersion:
+          type: string
+        connectedAt:
+          type: string
+        folders:
+          type: array
+          items:
+            type: object
+            properties:
+              remoteProjectId:
+                type: string
+              folderName:
+                type: string
+                description: Basename of the linked local folder. No full path.
+            required:
+              - remoteProjectId
+              - folderName
+          description: Projects on this Hub the machine has a linked folder for.
+      required:
+        - machineId
+        - machineName
+        - appVersion
+        - connectedAt
+        - folders
+      description: A desktop app connected to this Hub with the caller's key.
     DesktopRuntimeStatus:
       type: object
       properties:
@@ -12475,6 +12508,28 @@ components:
         statusMessage:
           type: string
           nullable: true
+        runner:
+          type: object
+          properties:
+            allowed:
+              type: boolean
+              description: The user allowed this Hub to run local sessions here.
+            state:
+              type: string
+              enum:
+                - off
+                - connecting
+                - connected
+                - retrying
+                - stopped
+            message:
+              type: string
+              nullable: true
+          required:
+            - allowed
+            - state
+            - message
+          description: "This machine's desktop runner connection to the Hub. `stopped` needs the user: the key was rejected or the versions differ."
       required:
         - id
         - url
@@ -36648,6 +36703,37 @@ paths:
           description: 'Import could not proceed. `error: "design_import_failed"` (e.g. no eligible target agent in a linked project) is terminal; `error: "import_in_progress"` (`retryable: true`) means a concurrent import holds the lock — retry shortly.'
         "503":
           description: Worktree provisioning is not wired.
+  /api/desktop-runners:
+    get:
+      tags:
+        - Desktop runners
+      summary: List the caller's desktop apps connected to this Hub
+      description: Machines connected over `/api/desktop-runner/ws` with one of the caller's personal API keys and with "Allow local sessions" on. Other users' machines are never listed.
+      responses:
+        "200":
+          description: Connected machines.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runners:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DesktopRunner"
+                required:
+                  - runners
+        "401":
+          description: No per-user identity on the request (for example the global API key).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/desktop/runtime:
     get:
       tags:
@@ -50326,6 +50412,89 @@ paths:
                 required:
                   - ok
                   - remoteRevoke
+        "400":
+          description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "404":
+          description: No remote Hub with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "409":
+          description: "Another change to the same Hub is still running (`code: busy`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "422":
+          description: "The Hub rejected the key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "502":
+          description: The Hub could not be reached or did not create a key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "503":
+          description: Not running inside the desktop app, or no secure storage on this computer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "504":
+          description: The desktop app did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+  /api/local/remote-hubs/{hubId}/runner:
+    put:
+      tags:
+        - Local
+      summary: Allow or stop local sessions from a remote Hub on this machine
+      description: Off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: hubId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                allowed:
+                  type: boolean
+              required:
+                - allowed
+              description: Body for PUT /api/local/remote-hubs/{hubId}/runner.
+      responses:
+        "200":
+          description: The Hub with its updated `runner` status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hub:
+                    $ref: "#/components/schemas/RemoteHub"
+                required:
+                  - hub
         "400":
           description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
           content:

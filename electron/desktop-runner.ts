@@ -1,0 +1,636 @@
+/**
+ * Desktop runner: lets a cloud Hub run session turns and terminals on this
+ * machine, in folders linked to its projects.
+ *
+ * Main keeps one outbound WebSocket per signed-in Hub the user opted in for
+ * ("Allow local sessions from <Hub>", off by default). The personal `ahub_`
+ * key is read from the keystore here in main and offered as a WebSocket
+ * subprotocol; it never reaches the local server or an agent process.
+ *
+ * Main does not run anything itself. Turns and terminal frames are checked
+ * against the linked folders and forwarded to the bundled local server over
+ * the fork IPC channel (server/desktop-runner/local-host.ts), which runs them
+ * through its normal chat and terminal paths with the user's own env and CLI
+ * login. Replies come back on the same channel and are relayed to the Hub.
+ */
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  DESKTOP_RUNNER_CLOSE,
+  DESKTOP_RUNNER_IPC_HUB_CLOSED,
+  DESKTOP_RUNNER_IPC_IN,
+  DESKTOP_RUNNER_IPC_OUT,
+  DESKTOP_RUNNER_PROTOCOL_VERSION,
+  DESKTOP_RUNNER_SUBPROTOCOL,
+  DESKTOP_RUNNER_WS_PATH,
+  encodeFrame,
+  parseHubToRunnerFrame,
+  parseRunnerToHubFrame,
+  runnerKeyProtocol,
+  type HubToRunnerFrame,
+  type RunnerFolder,
+  type RunnerToHubFrame,
+} from '../shared/utils/desktopRunnerProtocol.js';
+import { normalizeRemoteBase } from './remote-connection-probe.js';
+import {
+  RemoteHubError,
+  type RemoteHubBridgeService,
+  type RemoteHubService,
+} from './remote-hub-service.js';
+
+export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
+
+// ── settings: machine id + per-Hub opt-in ───────────────────────────────────
+
+interface SettingsFile {
+  machineId?: string;
+  /** Normalized Hub URL -> allowed. Absent means off. */
+  allow?: Record<string, boolean>;
+}
+
+export interface DesktopRunnerSettings {
+  machineId(): string;
+  isAllowed(hubUrl: string): boolean;
+  setAllowed(hubUrl: string, allowed: boolean): void;
+}
+
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+export function createDesktopRunnerSettings(
+  dataDir: string,
+  newId: () => string = randomUUID,
+): DesktopRunnerSettings {
+  const file = path.join(dataDir, 'desktop-runner.json');
+
+  function read(): SettingsFile {
+    if (!existsSync(file)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+      return parsed && typeof parsed === 'object' ? (parsed as SettingsFile) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function write(next: SettingsFile): void {
+    mkdirSync(dataDir, { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+  }
+
+  return {
+    machineId() {
+      const current = read();
+      if (typeof current.machineId === 'string' && ID_RE.test(current.machineId)) {
+        return current.machineId;
+      }
+      const machineId = newId();
+      write({ ...current, machineId });
+      return machineId;
+    },
+    isAllowed(hubUrl) {
+      const base = normalizeRemoteBase(hubUrl);
+      return !!base && read().allow?.[base] === true;
+    },
+    setAllowed(hubUrl, allowed) {
+      const base = normalizeRemoteBase(hubUrl);
+      if (!base) throw new Error('Not a Hub URL.');
+      const current = read();
+      const allow = { ...(current.allow ?? {}) };
+      if (allowed) allow[base] = true;
+      else delete allow[base];
+      write({ ...current, allow });
+    },
+  };
+}
+
+// ── connections ─────────────────────────────────────────────────────────────
+
+/** The slice of the WHATWG WebSocket main uses (Node's global WebSocket in Electron). */
+export interface RunnerSocket {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: 'open', fn: () => void): void;
+  addEventListener(type: 'message', fn: (ev: { data: unknown }) => void): void;
+  addEventListener(type: 'close', fn: (ev: { code: number; reason: string }) => void): void;
+  addEventListener(type: 'error', fn: (ev: unknown) => void): void;
+}
+
+export type RunnerSocketFactory = (url: string, protocols: string[]) => RunnerSocket;
+
+const OPEN = 1;
+
+export interface RunnerHub {
+  id: string;
+  url: string;
+  status: string;
+}
+
+export type RunnerState = 'off' | 'connecting' | 'connected' | 'retrying' | 'stopped';
+
+export interface RunnerStatus {
+  allowed: boolean;
+  state: RunnerState;
+  message: string | null;
+}
+
+export interface DesktopRunnerDeps {
+  settings: DesktopRunnerSettings;
+  hubs(): RunnerHub[];
+  /** The stored personal key for a Hub. Throws when there is none. */
+  getKey(hubUrl: string): string;
+  /** Folders linked to projects on this Hub (basenames only). */
+  listFolders(hub: RunnerHub): Promise<RunnerFolder[]>;
+  /**
+   * Send to the bundled local server: a Hub frame, or notice that a Hub
+   * connection ended. False only when it could not be handed to IPC at all
+   * (server not running). A later delivery failure calls `onFailed`.
+   */
+  forwardToServer(msg: ServerBoundMessage, onFailed?: (err: Error) => void): boolean;
+  /**
+   * Re-check the stored key over HTTP. The Hub refuses a bad key before the
+   * WebSocket upgrade, which a WHATWG WebSocket only sees as close code 1006,
+   * so a connection that fails before `welcome` asks here why.
+   */
+  checkKey(hub: RunnerHub): Promise<'ok' | 'rejected' | 'unknown'>;
+  createSocket: RunnerSocketFactory;
+  machineName(): string;
+  appVersion(): string;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  /** Reconnect delay: base * 2^attempt, capped. */
+  backoffBaseMs?: number;
+  backoffMaxMs?: number;
+  onStatusChange?: () => void;
+  logger?: { info: (m: string) => void; warn: (m: string) => void };
+}
+
+export type ServerBoundMessage =
+  | {
+      type: typeof DESKTOP_RUNNER_IPC_IN;
+      hubUrl: string;
+      hubId: string;
+      frame: HubToRunnerFrame;
+    }
+  | { type: typeof DESKTOP_RUNNER_IPC_HUB_CLOSED; hubUrl: string };
+
+/** The slice of a forked ChildProcess used to reach the local server. */
+export interface ServerProcessLike {
+  connected?: boolean;
+  send?(msg: unknown, callback: (err: Error | null) => void): boolean;
+}
+
+/**
+ * Hand a message to the local server over IPC. `send()` returning false
+ * means the IPC backlog is over its threshold, not that the message was
+ * dropped: it is still queued and will run. Only a thrown error or the
+ * callback's error means it was not delivered.
+ */
+export function sendToServerProcess(
+  proc: ServerProcessLike | null | undefined,
+  msg: ServerBoundMessage,
+  onFailed?: (err: Error) => void,
+): boolean {
+  if (!proc?.connected || typeof proc.send !== 'function') return false;
+  try {
+    proc.send(msg, (err) => {
+      if (err) onFailed?.(err);
+    });
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+export function runnerSocketUrl(hubUrl: string): string | null {
+  const base = normalizeRemoteBase(hubUrl);
+  if (!base) return null;
+  const u = new URL(`${base}${DESKTOP_RUNNER_WS_PATH}`);
+  u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+  return u.href;
+}
+
+interface Connection {
+  hub: RunnerHub;
+  socket: RunnerSocket | null;
+  state: RunnerState;
+  message: string | null;
+  attempt: number;
+  timer: unknown;
+  folders: RunnerFolder[];
+  /** Set by `stop`, so the close handler does not reconnect. */
+  closing: boolean;
+  /** The current socket got the Hub's `welcome`, so it passed authentication. */
+  welcomed: boolean;
+}
+
+export function createDesktopRunner(deps: DesktopRunnerDeps) {
+  const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as NodeJS.Timeout));
+  const baseMs = deps.backoffBaseMs ?? 1_000;
+  const maxMs = deps.backoffMaxMs ?? 60_000;
+  const logger = deps.logger ?? { info: console.info, warn: console.warn };
+  const connections = new Map<string, Connection>();
+  // Why a Hub's runner stopped (rejected key, version mismatch, no key). A
+  // stop is terminal for routine syncs; only a user action that can fix the
+  // cause (sign in, re-verify, toggle local sessions) retries it, through
+  // `sync({ retryStopped: true })`.
+  const stopped = new Map<string, string>();
+
+  const notify = () => deps.onStatusChange?.();
+
+  function setState(conn: Connection, state: RunnerState, message: string | null = null) {
+    conn.state = state;
+    conn.message = message;
+    notify();
+  }
+
+  function send(conn: Connection, frame: RunnerToHubFrame): boolean {
+    if (!conn.socket || conn.socket.readyState !== OPEN) return false;
+    conn.socket.send(encodeFrame(frame));
+    return true;
+  }
+
+  function scheduleReconnect(conn: Connection) {
+    const delay = Math.min(maxMs, baseMs * 2 ** conn.attempt);
+    conn.attempt += 1;
+    setState(conn, 'retrying', conn.message);
+    conn.timer = setTimer(() => {
+      conn.timer = null;
+      if (connections.get(conn.hub.url) === conn) void open(conn);
+    }, delay);
+  }
+
+  /** Refuse frames for projects this machine has no folder for, before the server sees them. */
+  function linked(conn: Connection, remoteProjectId: string): boolean {
+    return conn.folders.some((f) => f.remoteProjectId === remoteProjectId);
+  }
+
+  function onHubFrame(conn: Connection, frame: HubToRunnerFrame) {
+    const forward = (onFailed?: () => void) =>
+      deps.forwardToServer(
+        { type: DESKTOP_RUNNER_IPC_IN, hubUrl: conn.hub.url, hubId: conn.hub.id, frame },
+        onFailed,
+      );
+    switch (frame.type) {
+      case 'welcome':
+        conn.welcomed = true;
+        conn.attempt = 0;
+        setState(conn, 'connected');
+        return;
+      case 'ping':
+        send(conn, { type: 'pong', at: frame.at });
+        return;
+      case 'pong':
+        return;
+      case 'turn':
+        if (!linked(conn, frame.remoteProjectId)) {
+          send(conn, {
+            type: 'turn-error',
+            turnId: frame.turnId,
+            sessionId: frame.sessionId,
+            code: 'not_linked',
+            message: `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
+          });
+          return;
+        }
+        {
+          const unavailable = () =>
+            send(conn, {
+              type: 'turn-error',
+              turnId: frame.turnId,
+              sessionId: frame.sessionId,
+              code: 'local_server_unavailable',
+              message: 'The Agent Hub desktop app is not running its local server.',
+            });
+          if (!forward(unavailable)) unavailable();
+        }
+        return;
+      case 'pty-open':
+        if (!linked(conn, frame.remoteProjectId)) {
+          send(conn, {
+            type: 'pty-error',
+            sessionId: frame.sessionId,
+            message: `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
+          });
+          return;
+        }
+        {
+          const unavailable = () =>
+            send(conn, {
+              type: 'pty-error',
+              sessionId: frame.sessionId,
+              message: 'The Agent Hub desktop app is not running its local server.',
+            });
+          if (!forward(unavailable)) unavailable();
+        }
+        return;
+      default:
+        forward();
+    }
+  }
+
+  async function open(conn: Connection) {
+    const url = runnerSocketUrl(conn.hub.url);
+    if (!url) {
+      halt(conn, 'The Hub URL is not valid.');
+      return;
+    }
+    let protocols: string[];
+    try {
+      protocols = [DESKTOP_RUNNER_SUBPROTOCOL, runnerKeyProtocol(deps.getKey(conn.hub.url))];
+    } catch {
+      halt(conn, 'No personal key is stored for this Hub. Sign in again.');
+      return;
+    }
+    try {
+      conn.folders = await deps.listFolders(conn.hub);
+    } catch {
+      conn.folders = [];
+    }
+    if (connections.get(conn.hub.url) !== conn || conn.closing) return;
+    setState(conn, 'connecting');
+    let socket: RunnerSocket;
+    try {
+      socket = deps.createSocket(url, protocols);
+    } catch (err) {
+      conn.message = (err as Error)?.message || 'Could not open the connection.';
+      scheduleReconnect(conn);
+      return;
+    }
+    conn.socket = socket;
+    conn.welcomed = false;
+    socket.addEventListener('open', () => {
+      send(conn, {
+        type: 'hello',
+        protocolVersion: DESKTOP_RUNNER_PROTOCOL_VERSION,
+        machineId: deps.settings.machineId(),
+        machineName: deps.machineName().slice(0, 255),
+        appVersion: deps.appVersion().slice(0, 64),
+        folders: conn.folders,
+      });
+    });
+    socket.addEventListener('message', (ev) => {
+      // A message already queued on a stopped or replaced connection must not
+      // start work after the server was told this Hub is gone.
+      if (conn.socket !== socket || conn.closing || connections.get(conn.hub.url) !== conn) {
+        return;
+      }
+      if (typeof ev.data !== 'string') return;
+      const parsed = parseHubToRunnerFrame(ev.data);
+      if (!parsed.ok) {
+        logger.warn(`[desktop-runner] dropped frame from ${conn.hub.url}: ${parsed.error}`);
+        return;
+      }
+      onHubFrame(conn, parsed.frame);
+    });
+    // Node's WHATWG WebSocket reports a failed handshake (e.g. the Hub's 401)
+    // with `error` and no `close`, so both events end the socket, once.
+    let ended = false;
+    const onEnd = (code: number, reason: string) => {
+      if (ended) return;
+      ended = true;
+      if (conn.socket !== socket) return;
+      conn.socket = null;
+      // The Hub that owned this connection's terminals and turns is gone;
+      // a reconnect reopens terminals and gets a fresh snapshot.
+      hubClosed(conn);
+      if (conn.closing || connections.get(conn.hub.url) !== conn) return;
+      if (code === DESKTOP_RUNNER_CLOSE.protocolError) {
+        halt(conn, reason || 'This app and the Hub speak different versions.');
+        return;
+      }
+      conn.message = reason || null;
+      if (conn.welcomed) {
+        scheduleReconnect(conn);
+        return;
+      }
+      void retryOrStopAfterFailedHandshake(conn);
+    };
+    socket.addEventListener('error', () => {
+      // An open socket's error is followed by close. A failed handshake's is
+      // not, and calling close() on it would only raise another error.
+      if (socket.readyState === OPEN) return;
+      onEnd(1006, '');
+    });
+    socket.addEventListener('close', (ev) => onEnd(ev.code, ev.reason));
+  }
+
+  /** Never authenticated: stop when the Hub now rejects the key, else back off and retry. */
+  async function retryOrStopAfterFailedHandshake(conn: Connection) {
+    let verdict: 'ok' | 'rejected' | 'unknown' = 'unknown';
+    try {
+      verdict = await deps.checkKey(conn.hub);
+    } catch {
+      verdict = 'unknown';
+    }
+    if (conn.closing || connections.get(conn.hub.url) !== conn || conn.socket) return;
+    if (verdict === 'rejected') {
+      halt(conn, 'The Hub rejected the saved key. Sign in again.');
+      return;
+    }
+    scheduleReconnect(conn);
+  }
+
+  /** Stop for good until something changes: drop the connection, keep the reason. */
+  function halt(conn: Connection, message: string) {
+    if (connections.get(conn.hub.url) !== conn) return;
+    conn.closing = true;
+    connections.delete(conn.hub.url);
+    if (conn.timer) clearTimer(conn.timer);
+    conn.timer = null;
+    stopped.set(conn.hub.url, message);
+    notify();
+  }
+
+  function stop(url: string) {
+    const conn = connections.get(url);
+    if (!conn) return;
+    conn.closing = true;
+    connections.delete(url);
+    if (conn.timer) clearTimer(conn.timer);
+    const hadSocket = conn.socket !== null;
+    try {
+      conn.socket?.close(1000, 'Local sessions turned off');
+    } catch {
+      /* already closed */
+    }
+    conn.socket = null;
+    if (hadSocket) hubClosed(conn);
+    notify();
+  }
+
+  function hubClosed(conn: Connection) {
+    try {
+      deps.forwardToServer({ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: conn.hub.url });
+    } catch {
+      /* the server is gone, and so is what it held */
+    }
+  }
+
+  /**
+   * Open connections for allowed, signed-in Hubs and close the rest. Routine
+   * calls leave stopped Hubs stopped; pass `retryStopped` after a user action
+   * that may have fixed why they stopped.
+   */
+  function sync(opts: { retryStopped?: boolean } = {}) {
+    if (opts.retryStopped) stopped.clear();
+    const wanted = new Map<string, RunnerHub>();
+    for (const hub of deps.hubs()) {
+      if (hub.status !== 'signed_out' && deps.settings.isAllowed(hub.url)) wanted.set(hub.url, hub);
+    }
+    for (const url of [...connections.keys()]) {
+      const conn = connections.get(url)!;
+      if (!wanted.has(url) || wanted.get(url)!.id !== conn.hub.id) stop(url);
+    }
+    for (const [url, hub] of wanted) {
+      if (connections.has(url) || stopped.has(url)) continue;
+      const conn: Connection = {
+        hub,
+        socket: null,
+        state: 'connecting',
+        message: null,
+        attempt: 0,
+        timer: null,
+        folders: [],
+        closing: false,
+        welcomed: false,
+      };
+      connections.set(url, conn);
+      void open(conn);
+    }
+    notify();
+  }
+
+  /** A frame the local server sent for a Hub. */
+  function handleServerMessage(raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const msg = raw as { type?: unknown; hubUrl?: unknown; frame?: unknown };
+    if (msg.type !== DESKTOP_RUNNER_IPC_OUT || typeof msg.hubUrl !== 'string') return false;
+    const conn = connections.get(msg.hubUrl);
+    const parsed = parseRunnerToHubFrame(msg.frame);
+    if (!conn || !parsed.ok) return true;
+    send(conn, parsed.frame);
+    return true;
+  }
+
+  /** Re-read linked folders and tell connected Hubs. */
+  async function refreshFolders() {
+    for (const conn of connections.values()) {
+      try {
+        conn.folders = await deps.listFolders(conn.hub);
+      } catch {
+        continue;
+      }
+      send(conn, { type: 'folders', folders: conn.folders });
+    }
+  }
+
+  function status(hubUrl: string): RunnerStatus {
+    const base = normalizeRemoteBase(hubUrl) ?? hubUrl;
+    const allowed = deps.settings.isAllowed(base);
+    const conn = connections.get(base);
+    if (!conn) {
+      const reason = allowed ? stopped.get(base) : undefined;
+      if (reason) return { allowed, state: 'stopped', message: reason };
+      return { allowed, state: 'off', message: allowed ? 'Signed out of this Hub.' : null };
+    }
+    return { allowed, state: conn.state, message: conn.message };
+  }
+
+  function setAllowed(hubUrl: string, allowed: boolean) {
+    deps.settings.setAllowed(hubUrl, allowed);
+    sync({ retryStopped: true });
+  }
+
+  return {
+    sync,
+    stopAll: () => {
+      for (const url of [...connections.keys()]) stop(url);
+    },
+    handleServerMessage,
+    refreshFolders,
+    status,
+    setAllowed,
+  };
+}
+
+export type DesktopRunner = ReturnType<typeof createDesktopRunner>;
+
+/** Folders linked to `hub`'s projects, from the local server's project list. */
+export function linkedFolders(
+  projects: Array<{
+    cwd: string;
+    remoteLink?: { hubId?: string; hubUrl?: string; projectId?: string } | null;
+  }>,
+  hub: RunnerHub,
+): RunnerFolder[] {
+  const out = new Map<string, RunnerFolder>();
+  for (const p of projects) {
+    const link = p.remoteLink;
+    if (!link?.projectId || !ID_RE.test(link.projectId)) continue;
+    const sameHub =
+      (link.hubId && link.hubId === hub.id) || normalizeRemoteBase(link.hubUrl) === hub.url;
+    if (!sameHub) continue;
+    const parts = p.cwd.split(/[\\/]+/).filter(Boolean);
+    out.set(link.projectId, {
+      remoteProjectId: link.projectId,
+      folderName: (parts[parts.length - 1] ?? p.cwd).slice(0, 255),
+    });
+  }
+  return [...out.values()];
+}
+
+/**
+ * The Remote Hubs bridge service with the runner opt-in added: each listed
+ * Hub carries its `runner` status, `setRunnerAllowed` flips the opt-in, and
+ * changes to the stored Hubs resync the connections.
+ */
+export function withRunnerOps(
+  service: RemoteHubService,
+  runner: Pick<DesktopRunner, 'status' | 'setAllowed' | 'sync'>,
+): RemoteHubBridgeService {
+  const withStatus = <T extends { url: string }>(hub: T) => ({
+    ...hub,
+    runner: runner.status(hub.url),
+  });
+  // Every op that changes a Hub resyncs first (signing in or re-verifying may
+  // have fixed a stopped runner), then returns Hubs with the status as it is
+  // after that sync, so the Remote Hubs row never loses its runner controls.
+  const thenSync =
+    <A, R>(fn: (args: A) => Promise<R>, decorate: (result: R) => R = (r) => r) =>
+    async (args: A): Promise<R> => {
+      let result: R;
+      try {
+        result = await fn(args);
+      } finally {
+        runner.sync({ retryStopped: true });
+      }
+      return decorate(result);
+    };
+  const withHubStatus = <R extends { hub: { url: string } }>(result: R): R => ({
+    ...result,
+    hub: withStatus(result.hub),
+  });
+  return {
+    ...service,
+    list: () => service.list().map(withStatus),
+    addManual: thenSync(service.addManual, withHubStatus),
+    addReuse: thenSync(service.addReuse, withHubStatus),
+    verify: thenSync(service.verify, withStatus),
+    // The removed Hub has no runner any more; its row disappears.
+    remove: thenSync(service.remove),
+    setRunnerAllowed: ({ id, allowed }) => {
+      if (typeof allowed !== 'boolean') {
+        throw new RemoteHubError('invalid_request', 'allowed must be true or false.');
+      }
+      const hub = service.list().find((h) => h.id === id);
+      if (!hub) throw new RemoteHubError('unknown_hub', 'No remote Hub with that id.');
+      runner.setAllowed(hub.url, allowed);
+      return withStatus(hub);
+    },
+  };
+}

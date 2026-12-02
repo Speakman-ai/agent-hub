@@ -7,6 +7,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
     addRemoteHub: vi.fn(),
     verifyRemoteHub: vi.fn(),
     removeRemoteHub: vi.fn(),
+    setRemoteHubRunnerAllowed: vi.fn(),
   },
 }));
 
@@ -58,6 +59,32 @@ describe('RemoteHubsSection', () => {
     const row = await screen.findByTestId('remote-hub-h1');
     expect(row).toHaveTextContent('Signed out');
     expect(row).toHaveTextContent('The Hub rejected the saved key.');
+  });
+
+  it('turns local sessions on for a Hub and shows the connection state', async () => {
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ runner: { allowed: false, state: 'off', message: null } })],
+      reuseCandidates: [],
+    });
+    mocked.setRemoteHubRunnerAllowed.mockResolvedValue({
+      hub: hub({ runner: { allowed: true, state: 'connected', message: null } }),
+    });
+    render(<RemoteHubsSection />);
+    const toggle = (await screen.findByTestId('remote-hub-runner-h1')) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(screen.getByTestId('remote-hub-h1')).toHaveTextContent(
+      'Allow local sessions from hub.example.com',
+    );
+    fireEvent.click(toggle);
+    await waitFor(() => expect(mocked.setRemoteHubRunnerAllowed).toHaveBeenCalledWith('h1', true));
+    await waitFor(() => expect(screen.getByTestId('remote-hub-h1')).toHaveTextContent('Connected'));
+  });
+
+  it('hides the local sessions toggle outside the desktop app', async () => {
+    render(<RemoteHubsSection />);
+    await screen.findByTestId('remote-hub-h1');
+    expect(screen.queryByTestId('remote-hub-runner-h1')).toBeNull();
   });
 
   it('re-verifies and updates the row', async () => {

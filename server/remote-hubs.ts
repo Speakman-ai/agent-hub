@@ -38,6 +38,12 @@ export interface RemoteHub {
   lastVerifiedAt: string | null;
   status: RemoteHubStatus;
   statusMessage: string | null;
+  /** The desktop runner opt-in and connection state, set by Electron main. */
+  runner?: {
+    allowed: boolean;
+    state: 'off' | 'connecting' | 'connected' | 'retrying' | 'stopped';
+    message: string | null;
+  };
 }
 
 export interface ReuseCandidate {

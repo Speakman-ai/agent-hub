@@ -51,6 +51,14 @@ import { OPEN_FOLDER_CHANNEL, fileMenuTemplate } from './app-menu.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
 import {
+  createDesktopRunner,
+  createDesktopRunnerSettings,
+  linkedFolders,
+  sendToServerProcess,
+  withRunnerOps,
+  type RunnerSocket,
+} from './desktop-runner.js';
+import {
   LOCAL_SESSION_ALLOWED_CHANNEL,
   START_LOCAL_SESSION_CHANNEL,
   createLocalServerApi,
@@ -214,6 +222,42 @@ const remoteHubService = createRemoteHubService({
   hostname: () => os.hostname(),
 });
 
+// Desktop runner: cloud Hubs the user opted in for ("Allow local sessions")
+// run session turns and terminals here, through the bundled local server.
+// Main holds the Hub connections and keys; the server only sees the frames.
+const DESKTOP_RUNNER_FOLDER_REFRESH_MS = 60_000;
+const desktopRunner = createDesktopRunner({
+  settings: createDesktopRunnerSettings(USER_DATA),
+  hubs: () => remoteHubService.list(),
+  getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
+  listFolders: async (hub) =>
+    linkedFolders(
+      await createLocalServerApi(
+        `http://127.0.0.1:${process.env.AGENT_HUB_PORT || 3051}/api`,
+        fetch,
+        10_000,
+      ).listProjects(),
+      hub,
+    ),
+  forwardToServer: (msg, onFailed) => sendToServerProcess(serverProcess, msg, onFailed),
+  // Re-verifying marks the Hub signed out when the key is rejected, which also
+  // keeps the next sync from reconnecting with it.
+  checkKey: async (hub) => {
+    try {
+      const record = await remoteHubService.verify({ id: hub.id });
+      if (record.status === 'signed_out') return 'rejected';
+      return record.status === 'ok' ? 'ok' : 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  },
+  // Node's WHATWG WebSocket: the key rides in the subprotocol list, not a header.
+  createSocket: (url, protocols) => new WebSocket(url, protocols) as unknown as RunnerSocket,
+  machineName: () => os.hostname(),
+  appVersion: () => app.getVersion(),
+});
+const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner);
+
 function isRemoteMode() {
   const config = readConnectionConfig();
   return config.mode === 'remote' && !!config.remoteUrl;
@@ -280,7 +324,10 @@ function startServer(): Promise<void> {
       });
     }
 
-    attachRemoteHubBridge(serverProcess, remoteHubService);
+    attachRemoteHubBridge(serverProcess, remoteHubBridgeService);
+    serverProcess.on('message', (msg) => {
+      desktopRunner.handleServerMessage(msg);
+    });
 
     let started = false;
 
@@ -1034,6 +1081,12 @@ app.whenReady().then(async () => {
     );
   }
 
+  desktopRunner.sync();
+  setInterval(() => {
+    desktopRunner.sync();
+    void desktopRunner.refreshFolders();
+  }, DESKTOP_RUNNER_FOLDER_REFRESH_MS).unref();
+
   createWindow();
 
   app.on('activate', () => {
@@ -1046,6 +1099,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  desktopRunner.stopAll();
   if (serverProcess) {
     serverProcess.kill();
     serverProcess = null;
