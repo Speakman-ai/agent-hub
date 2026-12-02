@@ -458,6 +458,30 @@ features:
       - server/routes/local-remote-hubs.openapi.ts
       - client/src/components/RemoteHubsSection.tsx
 
+  - id: local-cloud-finalize
+    name: Finalize a local session in the cloud
+    aliases: [cloud finalize, local finalize, hand off to cloud, finalize linked local session, cloud finalize card]
+    description: Desktop app in local mode, work-in-place sessions of a project linked to a remote Hub. The session toolbar has a Finalize button that opens a dialog with the target ("<project> on <host>") and an automation picker (Build, Build and Review, Build and Push, Auto Merge; default Auto Merge). Uncommitted changes get a "Commit all and finalize" step with a generated, editable message; a detached HEAD or the remote default branch asks for a new branch name. A signed-out or unreachable Hub blocks with a link to Remote Hubs settings. Finalize pushes the branch with the personal key passed only in the git command environment, calls the remote handoff API with the transcript and the session's remote cards, and moves those cards onto the cloud session. The session then shows a Cloud Finalize card (branch, link to the cloud session, live Finalize status, failed card moves with Retry) and refuses further agent turns. Unlinked local projects have no Finalize.
+    route: /#/chat
+    steps:
+      - Link a local work-in-place project to a remote Hub project (project settings, Remote Hub)
+      - Open a session in it, have the agent change a file, then click Finalize in the session toolbar
+      - Edit the commit message (and branch name if on the default branch), keep Auto Merge, click "Commit all and finalize"
+      - Send another message in the same session
+    proof:
+      - The Cloud Finalize card appears with the branch, "Open cloud session", and a status that moves from setting up to the Finalize phases and stops when the run ends
+      - The branch exists on the remote Hub's hosted repo and .git/config holds no key
+      - The cards the session created on the remote board now belong to the cloud session
+      - The new message is refused with "Handed off to the cloud. Start a new local session for more work."
+      - In an unlinked local project the Finalize button is absent
+    paths:
+      - server/local-cloud-finalize.ts
+      - server/routes/local-cloud-finalize.ts
+      - server/routes/local-cloud-finalize.openapi.ts
+      - client/src/components/finalize/CloudFinalizeDialog.tsx
+      - client/src/components/finalize/CloudFinalizeCard.tsx
+      - client/src/utils/cloudFinalize.ts
+
   - id: project-remote-link
     name: Link a local project to a remote Hub project
     aliases: [remote link, link to remote hub, linked project, unlink remote project, hub git remote]

@@ -379,6 +379,7 @@ import {
   sessionWorksInPlace,
 } from './project-mode.js';
 import { isWorkflowProject } from './project-mode-guards.js';
+import { admitAgentTurn } from './local-cloud-finalize.js';
 import { isSetupWizardSession } from './setup-wizard-session.js';
 import { isVotingScaffolderSession } from './voting-integration/scaffolder-session.js';
 import { mergeAllowlistedExtraEnv } from './extra-env-allowlist.js';
@@ -2927,6 +2928,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
   async function handleChat(ws: WebSocketLike | null, msg: InternalChatMessage): Promise<void> {
     let turnStartLockHeld = false;
+    // Cloud Finalize folder reservation for this turn (see admitAgentTurn).
+    let releaseCloudReservation: () => void = () => {};
     const { sessionId } = msg;
     const persistHook = msg._onUserMessagePersisted;
     let persistReported = false;
@@ -3028,6 +3031,25 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       if (session) {
         persistLegacyWikiHybridGateIfNeeded(session, sessionId);
+      }
+
+      // A local session handed to the cloud must not edit the branch it pushed,
+      // and no in-place session may edit a folder another session is finalizing.
+      // An admitted turn reserves its folder until it is in activeProcesses.
+      if (session) {
+        const admission = await admitAgentTurn(
+          sessionId,
+          sessionWorksInPlace(project as Project, session) ? (project as Project).cwd : null,
+        );
+        releaseCloudReservation = admission.release;
+        if (admission.reason) {
+          const error = admission.reason;
+          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));
+          else broadcast({ type: 'error', sessionId, error });
+          reportUserMessagePersisted(false);
+          drainQueue(sessionId);
+          return;
+        }
       }
 
       if (session && !msg._multiAgentInternal && sessionHasAdvisors(stmts!, sessionId)) {
@@ -5328,6 +5350,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       cliIo.onSpawned(() => clearEphemeralBackgroundBash(sessionId));
 
       activeProcesses.set(sessionId, activeHandle);
+      releaseCloudReservation();
       if (turnStartLockHeld) {
         releaseSessionWorktreeLock(sessionId, 'turn-start');
         turnStartLockHeld = false;
@@ -7940,6 +7963,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         drainQueue(sessionId);
       });
     } finally {
+      releaseCloudReservation();
       if (turnStartLockHeld) {
         releaseSessionWorktreeLock(sessionId, 'turn-start');
         turnStartLockHeld = false;

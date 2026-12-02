@@ -98,6 +98,9 @@ import {
 } from './utils/sessionRightPaneFlags';
 import { readTerminalPaneChoice, writeTerminalPaneChoice } from './utils/terminalPanePrefs';
 import FinalizeButton from './components/finalize/FinalizeButton';
+import CloudFinalizeDialog from './components/finalize/CloudFinalizeDialog';
+import CloudFinalizeCard from './components/finalize/CloudFinalizeCard';
+import { cloudFinalizeSurfaces } from './utils/cloudFinalize';
 import SessionDiscardMenuItem from './components/finalize/SessionDiscardMenuItem';
 import type { DiscardResult } from './components/finalize/DiscardChangesButton';
 import { markSessionDiscarded, withoutChangesReady } from './utils/sessionDiscardState';
@@ -294,6 +297,7 @@ import {
   Globe,
   MessageCircleQuestion,
   Gauge,
+  CloudUpload,
 } from 'lucide-react';
 import { readSidebarCollapsed, writeSidebarCollapsed } from './utils/sidebarCollapse';
 import { getServerBase } from './utils/connection';
@@ -601,6 +605,10 @@ export default function App({ initialView }: any = {}) {
   const [subagents, setSubagents] = useState<Record<string, any>>({});
   // Ad-hoc PR creation: Map of sessionId -> { agentId, branch, hasUncommitted, hasUnpushed }
   const [changesReady, setChangesReady] = useState<Record<string, any>>({});
+  // Local sessions of a linked project: whether each was handed to the cloud.
+  const [cloudHandedOff, setCloudHandedOff] = useState<Record<string, boolean>>({});
+  const [cloudFinalizeOpen, setCloudFinalizeOpen] = useState(false);
+  const [cloudHandoffRefresh, setCloudHandoffRefresh] = useState(0);
   const applySessionDiscarded = useCallback((sessionId: string, discardedAt: string | null) => {
     setChangesReady((prev) => withoutChangesReady(prev, sessionId));
     setSessions((prev) => markSessionDiscarded(prev, sessionId, discardedAt));
@@ -6463,6 +6471,14 @@ export default function App({ initialView }: any = {}) {
   const sessionShipControlsHidden =
     hidesSessionShipControls(activeSession) ||
     sessionWorksInPlace(activeSession, activeChatProject, isLocalBundledDeployment());
+  // In-place sessions of a project linked to a remote Hub finalize by handing
+  // the branch to a cloud session on the linked project.
+  const cloudSurfaces = cloudFinalizeSurfaces(
+    activeSession,
+    activeChatProject,
+    isLocalBundledDeployment(),
+  );
+  const cloudFinalizeAvailable = cloudSurfaces.finalizeButton;
 
   const liveStream = resolveLiveStreamIdentity({
     streamingAgent,
@@ -9435,6 +9451,19 @@ export default function App({ initialView }: any = {}) {
                                   }}
                                   onError={(msg: string) => showToast(msg, 'error', 8000)}
                                 />
+                                {cloudFinalizeAvailable && !cloudHandedOff[activeSessionId] ? (
+                                  <button
+                                    type="button"
+                                    data-testid="cloud-finalize-open"
+                                    disabled={!connected}
+                                    onClick={() => setCloudFinalizeOpen(true)}
+                                    title={`Push this branch and finalize it on ${activeChatProject.remoteLink.projectName}`}
+                                    className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-900/50 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800/70 disabled:opacity-60"
+                                  >
+                                    <CloudUpload size={14} className="shrink-0" />
+                                    Finalize
+                                  </button>
+                                ) : null}
                                 {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
                                   <FinalizeButton
                                     projectId={activeChatProject.id}
@@ -9471,6 +9500,34 @@ export default function App({ initialView }: any = {}) {
                         </div>
                       )}
 
+                      {/* A stored handoff stays visible (and keeps its lock explained)
+                          after the project is unlinked; only starting one needs the link. */}
+                      {cloudSurfaces.card && activeSessionId ? (
+                        <CloudFinalizeCard
+                          key={activeSessionId}
+                          sessionId={activeSessionId}
+                          refreshKey={cloudHandoffRefresh}
+                          onHandoffChange={(handoff) => {
+                            const handed = handoff?.status === 'handed_off';
+                            setCloudHandedOff((prev) =>
+                              prev[activeSessionId] === handed
+                                ? prev
+                                : { ...prev, [activeSessionId]: handed },
+                            );
+                          }}
+                          onNewSession={() => handleNewSession()}
+                        />
+                      ) : null}
+                      {cloudFinalizeOpen && cloudFinalizeAvailable && activeSessionId ? (
+                        <CloudFinalizeDialog
+                          sessionId={activeSessionId}
+                          onClose={() => setCloudFinalizeOpen(false)}
+                          onHandedOff={() => {
+                            setCloudHandedOff((prev) => ({ ...prev, [activeSessionId]: true }));
+                          }}
+                          onAttempted={() => setCloudHandoffRefresh((n) => n + 1)}
+                        />
+                      ) : null}
                       {/* Input */}
                       <div className="shrink-0">
                         {activeSessionWorkspaceEnsureError && messages.length > 0 && (

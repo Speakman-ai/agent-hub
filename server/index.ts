@@ -339,6 +339,7 @@ import createApprovalsRoutes from './routes/approvals.js';
 import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
 import createLocalProjectLinkRoutes from './routes/local-project-link.js';
 import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
+import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
 import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
 import {
@@ -2831,6 +2832,7 @@ app.use(createApprovalsRoutes());
 app.use(createLocalRemoteHubsRoutes({ broadcast }));
 app.use(createLocalProjectLinkRoutes(routeDeps));
 app.use(createLocalRemoteProxyRoutes(routeDeps));
+app.use(createLocalCloudFinalizeRoutes(routeDeps));
 setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
 app.use(createDesktopRuntimeRoutes());
 // PR-env settings/provisioning routes and the `pr_env_config` DB row
