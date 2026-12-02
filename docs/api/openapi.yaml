@@ -18744,6 +18744,126 @@ components:
       required:
         - folderId
       additionalProperties: false
+    CreateSessionHandoffRequest:
+      type: object
+      properties:
+        branch:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Branch already pushed to this Hub-hosted repo.
+        baseBranch:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: PR target branch. Defaults to the repo's default branch.
+        headSha:
+          type: string
+          pattern: ^[0-9a-f]{40}([0-9a-f]{24})?$
+          description: Commit the client pushed. The branch head must still be this.
+        automation:
+          type: string
+          enum:
+            - manual
+            - review
+            - push
+            - merge
+          default: merge
+          description: Finalize automation level for the new session.
+        agentId:
+          type: string
+          minLength: 1
+          description: Agent for the session. Defaults to the project's dev agent.
+        cardIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+          maxItems: 50
+          description: Cards on this project to link to the new session.
+        title:
+          type: string
+          maxLength: 200
+          description: Session name.
+        sourceHost:
+          type: string
+          maxLength: 200
+          description: Machine the work came from, shown in the handoff banner.
+        transcript:
+          type: array
+          items:
+            type: object
+            properties:
+              role:
+                type: string
+                enum:
+                  - user
+                  - assistant
+                  - system
+              content:
+                type: string
+              created_at:
+                type: string
+                nullable: true
+                description: When the message was sent locally (ISO 8601).
+            required:
+              - role
+              - content
+          maxItems: 2000
+          default: []
+          description: Local transcript, oldest first. At most 2000 messages and 5242880 bytes of content.
+        summary:
+          type: string
+          maxLength: 20000
+          description: What the local work did. Built from the transcript when omitted.
+      required:
+        - branch
+        - headSha
+      additionalProperties: false
+      description: Hand a pushed local branch to a cloud session that runs Finalize.
+    SessionHandoff:
+      type: object
+      properties:
+        handoffId:
+          type: string
+        sessionId:
+          type: string
+        finalizeRunId:
+          type: string
+          nullable: true
+          description: Set once Finalize starts. Setup clones the branch first, so it is usually null in the create response; poll `GET /api/sessions/{sessionId}/finalize-runs/latest` or this handoff.
+        status:
+          type: string
+          enum:
+            - provisioning
+            - finalize_started
+            - failed
+        error:
+          type: string
+          nullable: true
+        sessionUrl:
+          type: string
+          nullable: true
+          description: Web link to the session when the Hub has a public URL.
+        ignoredCardIds:
+          type: array
+          items:
+            type: string
+          description: Requested card ids that are missing or on another project.
+        created:
+          type: boolean
+          description: False when an earlier handoff of the same push was returned.
+      required:
+        - handoffId
+        - sessionId
+        - finalizeRunId
+        - status
+        - error
+        - sessionUrl
+        - ignoredCardIds
+        - created
+      description: A handoff and the cloud session it created.
     SessionPoller:
       type: object
       properties:
@@ -70399,6 +70519,177 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionFolderErrorResponse"
+  /api/projects/{projectId}/handoffs:
+    post:
+      summary: Hand a pushed local branch to a cloud session
+      description: Creates a session owned by the caller whose worktree checks out the pushed branch, imports the local transcript as read-only messages, links the cards, and starts Finalize at the requested automation level. Repeating the same (branch, headSha) returns the first handoff. Requires a per-user identity (JWT or `ahub_` key); the global API key is refused.
+      tags:
+        - Sessions
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSessionHandoffRequest"
+      responses:
+        "200":
+          description: An earlier handoff of this push.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionHandoff"
+        "201":
+          description: Session created; setup is running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionHandoff"
+        "400":
+          description: Invalid body, unknown agent, or project not hosted on this Hub.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: No per-user identity.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Caller is not a member of the project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project or branch missing on origin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The branch head is not `headSha`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+        "413":
+          description: Transcript over the size cap.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+        "422":
+          description: Branch is the default branch or has no commits ahead of the base.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/handoffs/{handoffId}:
+    get:
+      summary: Get a handoff
+      description: Setup progress for a handoff. Only the user who created it can read it.
+      tags:
+        - Sessions
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: handoffId
+          in: path
+      responses:
+        "200":
+          description: The handoff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionHandoff"
+        "401":
+          description: No per-user identity.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+                required:
+                  - error
   /api/sessions/{sessionId}/pollers:
     get:
       summary: List session pollers
