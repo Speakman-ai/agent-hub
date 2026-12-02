@@ -11,6 +11,7 @@
  */
 import { normalizeRemoteBase } from './remote-connection-probe.js';
 import { urlOrigin } from './remote-auth-scope.js';
+import { noRepoMessage, type RepoSource } from './hub-repo-clone.js';
 
 export const START_LOCAL_SESSION_CHANNEL = 'local-session:start';
 /** Sync query the preload makes to decide whether to expose the bridge. */
@@ -156,6 +157,9 @@ export interface LinkCheckResult {
   message: string;
 }
 
+/** Where a remote project's repo can be cloned from (local server's repo-source route). */
+export type RemoteRepoSourceInfo = RepoSource & { remoteProject: { id: string; name: string } };
+
 export class LocalApiError extends Error {}
 
 /** The bundled local server's REST API, as main calls it. */
@@ -164,6 +168,8 @@ export interface LocalServerApi {
   openFolder(path: string): Promise<{ project: LocalProject; created: boolean }>;
   deleteProject(projectId: string): Promise<void>;
   checkLink(projectId: string, hubId: string, remoteProjectId: string): Promise<LinkCheckResult>;
+  /** Where the remote project's repo lives, before any local project exists for it. */
+  repoSource(hubId: string, remoteProjectId: string): Promise<RemoteRepoSourceInfo>;
   link(
     projectId: string,
     body: {
@@ -212,12 +218,15 @@ export interface BridgeDeps {
   hubs: BridgeHubs;
   dialogs: BridgeDialogs;
   /**
-   * Clone the Hub's repo for `projectId` into `<parent>/<project id>` with the
-   * stored key for `hubUrl`. Never throws; a failure has removed what it wrote.
+   * Clone the project's repo into `<parent>/<project id>` from where `repo`
+   * says it lives: the Hub with the stored key for `hubUrl`, or GitHub with
+   * the user's own git auth. Never throws; a failure has removed what it wrote.
    */
   cloneRepo(args: {
     hubUrl: string;
     projectId: string;
+    projectName: string;
+    repo: RepoSource;
     parent: string;
     onProgress: (line: string) => void;
   }): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
@@ -338,12 +347,35 @@ async function resolveLinkedProject(
   if (!source) return { ok: false, cancelled: true, error: 'No folder was chosen.' };
   let folder: string | null;
   if (source === 'clone') {
+    // Before the folder picker, so a project with nothing to clone fails fast.
+    let repo: RemoteRepoSourceInfo;
+    try {
+      repo = await deps.api.repoSource(hub.id, req.projectId);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Could not find where ${label}'s repository lives: ${errorMessage(err, 'unknown error')}`,
+      };
+    }
+    const name = req.projectName || repo.remoteProject?.name || req.projectId;
+    if (repo.source !== 'hub' && repo.source !== 'github') {
+      return { ok: false, error: noRepoMessage(name, hub.url) };
+    }
     const parent = await deps.dialogs.pickFolder(`Choose where to clone ${label}`);
     if (!parent) return { ok: false, cancelled: true, error: 'No folder was chosen.' };
-    deps.progress?.(`Cloning ${label}...`);
+    deps.progress?.(
+      repo.source === 'github'
+        ? `Cloning ${label} from GitHub (${repo.githubRepo})...`
+        : `Cloning ${label}...`,
+    );
     const cloned = await deps.cloneRepo({
       hubUrl: hub.url,
       projectId: req.projectId,
+      projectName: name,
+      repo:
+        repo.source === 'github'
+          ? { source: 'github', githubRepo: repo.githubRepo, githubUrls: repo.githubUrls }
+          : { source: 'hub' },
       parent,
       onProgress: (line) => deps.progress?.(line),
     });
@@ -577,6 +609,11 @@ export function createLocalServerApi(
       call<LinkCheckResult>(
         'GET',
         `/local/projects/${enc(id)}/remote-link/check?${new URLSearchParams({ hubId, remoteProjectId })}`,
+      ),
+    repoSource: (hubId, remoteProjectId) =>
+      call<RemoteRepoSourceInfo>(
+        'GET',
+        `/local/remote-hubs/${enc(hubId)}/projects/${enc(remoteProjectId)}/repo-source`,
       ),
     link: (id, body) => call<void>('PUT', `/local/projects/${enc(id)}/remote-link`, body),
     createSession: (agentId) =>

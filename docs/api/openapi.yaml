@@ -12371,6 +12371,48 @@ components:
         - remotes
         - suggestedRemoteName
         - message
+    RemoteRepoSource:
+      type: object
+      properties:
+        remoteProject:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+          required:
+            - id
+            - name
+        source:
+          type: string
+          nullable: true
+          enum:
+            - hub
+            - github
+            - null
+          description: "`hub` when the remote Hub hosts the repo, else `github` from the remote project's `githubRepo` or github.com `repoUrl`. Null when neither exists, so there is nothing to clone."
+        githubRepo:
+          type: string
+          nullable: true
+          description: "`owner/repo` for a GitHub source."
+        githubUrls:
+          type: object
+          nullable: true
+          properties:
+            https:
+              type: string
+            ssh:
+              type: string
+          required:
+            - https
+            - ssh
+          description: "GitHub source: the clone URL per transport."
+      required:
+        - remoteProject
+        - source
+        - githubRepo
+        - githubUrls
     RemoteHubErrorResponse:
       type: object
       properties:
@@ -49787,6 +49829,66 @@ paths:
                 $ref: "#/components/schemas/ProjectLinkErrorResponse"
         "404":
           description: Unknown local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+  /api/local/remote-hubs/{hubId}/projects/{remoteProjectId}/repo-source:
+    get:
+      tags:
+        - Local
+      summary: Where a remote Hub project's repo can be cloned from
+      description: Used by the desktop app before cloning a remote project for its first local session. Reads the remote project with the stored key. Saves nothing.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: hubId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: remoteProjectId
+          in: path
+      responses:
+        "200":
+          description: The repo source.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteRepoSource"
+        "400":
+          description: Not a local desktop server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "404":
+          description: Unknown remote Hub or remote project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "502":
+          description: The remote Hub could not be reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "503":
+          description: Not running inside the desktop app.
           content:
             application/json:
               schema:

@@ -1,11 +1,14 @@
 /**
- * Clone a remote Hub project's hosted repo onto this machine, for the first
- * local session of a project that has no linked folder yet.
+ * Clone a remote Hub project's repo onto this machine, for the first local
+ * session of a project that has no linked folder yet.
  *
- * The user's `ahub_` key authenticates the clone, but only for the one git
- * command: it goes in through GIT_CONFIG_COUNT env vars as an
+ * A Hub-hosted repo is cloned with the user's `ahub_` key, but only for the
+ * one git command: it goes in through GIT_CONFIG_COUNT env vars as an
  * `http.<url>.extraHeader`, so it never lands in `.git/config`, the remote
  * URL, argv, or any error text this returns.
+ *
+ * A repo that lives only on GitHub is cloned with the user's own git setup
+ * (credential helper, gh, SSH agent). The Hub key is never sent to GitHub.
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'fs';
 import path from 'path';
@@ -114,6 +117,161 @@ export async function cloneHubRepo(deps: CloneDeps, req: CloneRequest): Promise<
   const url = hubProjectCloneUrl(req.hubUrl, req.projectId);
   if (!url) return { ok: false, error: `${req.hubUrl} is not a Hub URL this app can clone from.` };
   if (!req.key) return { ok: false, error: 'No key is stored for that Hub.' };
+  const result = await runClone(deps, {
+    url,
+    parent: req.parent,
+    projectId: req.projectId,
+    authEnv: gitAuthEnv(url, req.key),
+    secret: req.key,
+    onProgress: req.onProgress,
+  });
+  if (result.ok) return result;
+  return result.detail === undefined
+    ? { ok: false, error: result.error }
+    : { ok: false, error: `Could not clone ${url}: ${result.detail}` };
+}
+
+export type GitTransport = 'https' | 'ssh';
+
+export interface GithubCloneRequest {
+  /** `owner/repo`, for messages. */
+  githubRepo: string;
+  urls: Record<GitTransport, string>;
+  projectId: string;
+  parent: string;
+  onProgress?: (line: string) => void;
+}
+
+export interface GithubCloneDeps extends CloneDeps {
+  /**
+   * The transport the user's GitHub setup prefers (gh's git_protocol). Any
+   * failure means https.
+   */
+  preferredTransport?: () => Promise<GitTransport | null>;
+}
+
+/** `gh config get git_protocol` output as a transport; anything else is null. */
+export function parseGhGitProtocol(stdout: string): GitTransport | null {
+  const value = stdout.trim().toLowerCase();
+  return value === 'ssh' || value === 'https' ? value : null;
+}
+
+const GITHUB_AUTH_RE =
+  /authentication failed|could not read username|terminal prompts disabled|permission denied \(publickey|host key verification failed|repository not found|could not read from remote repository|returned error: 40[13]/i;
+
+/** What to tell the user when git could not sign in to GitHub. */
+export function githubAuthHelp(transport: GitTransport): string {
+  return transport === 'ssh'
+    ? 'This app clones GitHub repos with your own git setup. Check that your SSH key is added to GitHub and loaded in your SSH agent, then try again.'
+    : 'This app clones GitHub repos with your own git setup. Sign in with gh auth login and run gh auth setup-git (or set up another git credential helper), then try again.';
+}
+
+/**
+ * Clone a repo that lives on GitHub. Only the user's own git config, gh
+ * credential helper and SSH agent authenticate it: no Hub key, no extra auth
+ * env. Prompts are off so a missing credential fails instead of hanging.
+ */
+export async function cloneGithubRepo(
+  deps: GithubCloneDeps,
+  req: GithubCloneRequest,
+): Promise<CloneResult> {
+  let transport: GitTransport = 'https';
+  try {
+    if ((await deps.preferredTransport?.()) === 'ssh') transport = 'ssh';
+  } catch {
+    // https it is.
+  }
+  const url = req.urls[transport];
+  const result = await runClone(deps, {
+    url,
+    parent: req.parent,
+    projectId: req.projectId,
+    authEnv: { GIT_TERMINAL_PROMPT: '0' },
+    secret: '',
+    onProgress: req.onProgress,
+  });
+  if (result.ok) return result;
+  if (result.detail === undefined) return { ok: false, error: result.error };
+  const help = GITHUB_AUTH_RE.test(result.detail) ? ` ${githubAuthHelp(transport)}` : '';
+  return {
+    ok: false,
+    error: `Could not clone ${req.githubRepo} from GitHub (${url}): ${result.detail}${help}`,
+  };
+}
+
+/** Where the remote project's repo lives, as the local server reports it. */
+export type RepoSource =
+  | { source: 'hub' }
+  | { source: 'github'; githubRepo: string; githubUrls: Record<GitTransport, string> }
+  | { source: null };
+
+export interface ProjectCloneRequest {
+  hubUrl: string;
+  projectId: string;
+  /** Display name, for messages. */
+  projectName: string;
+  repo: RepoSource;
+  parent: string;
+  onProgress?: (line: string) => void;
+}
+
+export interface ProjectCloneDeps extends GithubCloneDeps {
+  /** The stored key for a Hub; only read for a Hub-hosted repo. */
+  getKey(hubUrl: string): string;
+}
+
+export function noRepoMessage(projectName: string, hubUrl: string): string {
+  return `${projectName} has no repository hosted on ${hubUrl} and no GitHub repository set, so there is nothing to clone. Host its repo on the Hub or set its GitHub repository in the project's settings there, or use Pick existing folder.`;
+}
+
+/** Clone from wherever the repo lives: the Hub with its key, or GitHub with the user's own auth. */
+export async function cloneProjectRepo(
+  deps: ProjectCloneDeps,
+  req: ProjectCloneRequest,
+): Promise<CloneResult> {
+  const { repo } = req;
+  if (repo.source === 'github') {
+    return cloneGithubRepo(deps, {
+      githubRepo: repo.githubRepo,
+      urls: repo.githubUrls,
+      projectId: req.projectId,
+      parent: req.parent,
+      onProgress: req.onProgress,
+    });
+  }
+  if (repo.source === 'hub') {
+    let key: string;
+    try {
+      key = deps.getKey(req.hubUrl);
+    } catch (err) {
+      return { ok: false, error: (err as Error)?.message || 'No key is stored for that Hub.' };
+    }
+    return cloneHubRepo(deps, {
+      hubUrl: req.hubUrl,
+      projectId: req.projectId,
+      parent: req.parent,
+      key,
+      onProgress: req.onProgress,
+    });
+  }
+  return { ok: false, error: noRepoMessage(req.projectName, req.hubUrl) };
+}
+
+interface RunCloneRequest {
+  url: string;
+  parent: string;
+  projectId: string;
+  authEnv: Record<string, string>;
+  /** Redacted from progress and errors; empty when there is none. */
+  secret: string;
+  onProgress?: (line: string) => void;
+}
+
+/** A failure either before git ran (`error` is the whole message) or from git (`detail`). */
+type RunCloneResult = { ok: true; path: string } | { ok: false; error: string; detail?: string };
+
+async function runClone(deps: CloneDeps, req: RunCloneRequest): Promise<RunCloneResult> {
+  const url = req.url;
   const parent = path.resolve(req.parent);
   if (!isDirectory(parent)) return { ok: false, error: `${parent} is not a folder.` };
 
@@ -132,7 +290,7 @@ export async function cloneHubRepo(deps: CloneDeps, req: CloneRequest): Promise<
   }
 
   req.onProgress?.(`Cloning into ${target}`);
-  const env = { ...(deps.env ?? process.env), ...gitAuthEnv(url, req.key) };
+  const env = { ...(deps.env ?? process.env), ...req.authEnv };
   const result = await new Promise<CloneOutcome>((resolve) => {
     let tail = '';
     let settled = false;
@@ -183,7 +341,7 @@ export async function cloneHubRepo(deps: CloneDeps, req: CloneRequest): Promise<
     child.stderr?.on('data', (chunk) => {
       tail = (tail + chunk.toString()).slice(-4000);
       const line = lastProgressLine(chunk.toString());
-      if (line) req.onProgress?.(redactSecret(line, req.key));
+      if (line) req.onProgress?.(redactSecret(line, req.secret));
     });
     child.on('error', (err) => {
       // After a kill request, wait for 'close' instead.
@@ -211,7 +369,8 @@ export async function cloneHubRepo(deps: CloneDeps, req: CloneRequest): Promise<
 
   if (!result.ok) {
     if (!result.stillRunning) clearDir(target, existedBefore);
-    return { ok: false, error: `Could not clone ${url}: ${redactSecret(result.detail, req.key)}` };
+    const detail = redactSecret(result.detail, req.secret);
+    return { ok: false, error: detail, detail };
   }
   return { ok: true, path: target };
 }

@@ -11,6 +11,7 @@ import {
   checkLocalProjectLink,
   linkLocalProject,
   ProjectLinkError,
+  remoteProjectRepoSource,
   unlinkLocalProject,
 } from '../remote-project-link.js';
 import type { Project } from '../types.js';
@@ -79,6 +80,23 @@ export default function createLocalProjectLinkRoutes(deps: LocalProjectLinkDeps)
       }
       try {
         res.json(await checkLocalProjectLink({ project: project(req), ...parsed.data }));
+      } catch (e) {
+        sendError(res, e);
+      }
+    },
+  );
+
+  router.get(
+    '/api/local/remote-hubs/:hubId/projects/:remoteProjectId/repo-source',
+    async (req: Request, res: Response) => {
+      if (!localOnly(res) || !person(req, res)) return;
+      try {
+        res.json(
+          await remoteProjectRepoSource(
+            String(req.params.hubId),
+            String(req.params.remoteProjectId),
+          ),
+        );
       } catch (e) {
         sendError(res, e);
       }

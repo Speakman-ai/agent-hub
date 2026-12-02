@@ -382,3 +382,55 @@ describe('local project link routes', () => {
     expect(res.body.check.source).toBe('hub');
   });
 });
+
+describe('remote project repo source', () => {
+  const url = '/api/local/remote-hubs/h1/projects/acme/repo-source';
+
+  it('reports a Hub-hosted repo', async () => {
+    const res = await request(makeApp()).get(url);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      remoteProject: { id: 'acme', name: 'Acme' },
+      source: 'hub',
+      githubRepo: null,
+      githubUrls: null,
+    });
+    expect(JSON.stringify(res.body)).not.toContain(SECRET);
+  });
+
+  it('reports the GitHub repo with both clone URLs when the Hub hosts none', async () => {
+    gitHostBody = { enabled: false };
+    remoteEntry = { id: 'acme', name: 'Acme', githubRepo: 'Octo/acme' };
+    const res = await request(makeApp()).get(url);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      source: 'github',
+      githubRepo: 'Octo/acme',
+      githubUrls: {
+        https: 'https://github.com/Octo/acme.git',
+        ssh: 'git@github.com:Octo/acme.git',
+      },
+    });
+  });
+
+  it('reports a null source when there is nothing to clone', async () => {
+    gitHostBody = { enabled: false };
+    const res = await request(makeApp()).get(url);
+    expect(res.status).toBe(200);
+    expect(res.body.source).toBeNull();
+    expect(res.body.githubUrls).toBeNull();
+  });
+
+  it('refuses outside local mode, agent callers, and unknown Hubs', async () => {
+    expect((await request(makeApp()).get(url).set('X-Agent-Hub-Session-Id', 's1')).status).toBe(
+      403,
+    );
+    const unknown = await request(makeApp()).get(
+      '/api/local/remote-hubs/nope/projects/acme/repo-source',
+    );
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.code).toBe('unknown_hub');
+    delete process.env.AGENT_HUB_MODE;
+    expect((await request(makeApp()).get(url)).status).toBe(400);
+  });
+});

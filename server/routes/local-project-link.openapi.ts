@@ -178,3 +178,38 @@ registerPath({
     404: err('Unknown local project.'),
   },
 });
+
+export const RemoteRepoSourceSchema = registerComponent(
+  'RemoteRepoSource',
+  z.object({
+    remoteProject: z.object({ id: z.string(), name: z.string() }),
+    source: z.enum(['hub', 'github']).nullable().openapi({
+      description:
+        "`hub` when the remote Hub hosts the repo, else `github` from the remote project's `githubRepo` or github.com `repoUrl`. Null when neither exists, so there is nothing to clone.",
+    }),
+    githubRepo: z.string().nullable().openapi({ description: '`owner/repo` for a GitHub source.' }),
+    githubUrls: z
+      .object({ https: z.string(), ssh: z.string() })
+      .nullable()
+      .openapi({ description: 'GitHub source: the clone URL per transport.' }),
+  }),
+);
+
+registerPath({
+  method: 'get',
+  path: '/api/local/remote-hubs/{hubId}/projects/{remoteProjectId}/repo-source',
+  tags: ['Local'],
+  summary: "Where a remote Hub project's repo can be cloned from",
+  description:
+    'Used by the desktop app before cloning a remote project for its first local session. Reads the remote project with the stored key. Saves nothing.',
+  request: { params: z.object({ hubId: z.string(), remoteProjectId: z.string() }) },
+  responses: {
+    200: { description: 'The repo source.', content: json(RemoteRepoSourceSchema) },
+    400: err('Not a local desktop server.'),
+    403: err('Called with agent credentials.'),
+    404: err('Unknown remote Hub or remote project.'),
+    422: err('The remote Hub rejected the saved key (`code: signed_out`).'),
+    502: err('The remote Hub could not be reached.'),
+    503: err('Not running inside the desktop app.'),
+  },
+});
