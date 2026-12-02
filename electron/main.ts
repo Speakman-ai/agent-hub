@@ -64,8 +64,11 @@ import {
   isLocalUiUrl,
   sessionDeepLinkHash,
   startLocalSession,
+  localOwnerName,
+  LOCAL_SESSION_PROGRESS_CHANNEL,
   type StartLocalSessionResult,
 } from './local-session-bridge.js';
+import { cloneHubRepo } from './hub-repo-clone.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -724,6 +727,14 @@ const localSessionWindows = createLocalSessionWindows<BrowserWindow>({
 
 let localSessionInFlight = false;
 
+function safeOsUsername(): string | null {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return null;
+  }
+}
+
 // The preload exposes startLocalSession only when this answers true for the
 // page it runs in. The handler below still checks every call.
 ipcMain.on(LOCAL_SESSION_ALLOWED_CHANNEL, (event) => {
@@ -751,14 +762,68 @@ ipcMain.handle(
       }
       localSessionInFlight = true;
       const parent = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+      const projectId = parsed.value.projectId;
+      const progress = (message: string) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send(LOCAL_SESSION_PROGRESS_CHANNEL, { projectId, message });
+        }
+      };
       try {
         return await startLocalSession(
           {
             api: createLocalServerApi(`http://127.0.0.1:${process.env.AGENT_HUB_PORT || 3051}/api`),
             hubs: remoteHubService,
+            localUsername: localOwnerName(safeOsUsername()),
+            progress,
+            cloneRepo: async ({ hubUrl, projectId: remoteProjectId, parent: into, onProgress }) => {
+              let key: string;
+              try {
+                key = remoteHubService.getKey({ url: hubUrl }).key;
+              } catch (err) {
+                return { ok: false, error: (err as Error)?.message || 'No key for that Hub.' };
+              }
+              parent?.setProgressBar(2);
+              try {
+                return await cloneHubRepo(
+                  {
+                    env: { ...process.env, PATH: mergeElectronServerPath(process.env.PATH) },
+                    spawnGit: (args, opts) =>
+                      spawn('git', args, {
+                        cwd: opts.cwd,
+                        env: opts.env,
+                        stdio: ['ignore', 'ignore', 'pipe'],
+                        windowsHide: true,
+                      }),
+                  },
+                  { hubUrl, projectId: remoteProjectId, parent: into, key, onProgress },
+                );
+              } finally {
+                if (parent && !parent.isDestroyed()) parent.setProgressBar(-1);
+              }
+            },
             dialogs: {
+              chooseFolderSource: async ({ projectName }) => {
+                const opts = {
+                  type: 'question' as const,
+                  buttons: ['Pick existing folder', 'Clone it', 'Cancel'],
+                  defaultId: 0,
+                  cancelId: 2,
+                  message: `Where is ${projectName} on this computer?`,
+                  detail:
+                    'Local sessions run in a checkout of the project. Pick a folder that ' +
+                    'already has it, or clone it from the Hub into a folder you choose.',
+                };
+                const result = parent
+                  ? await dialog.showMessageBox(parent, opts)
+                  : await dialog.showMessageBox(opts);
+                return result.response === 0 ? 'pick' : result.response === 1 ? 'clone' : null;
+              },
               pickFolder: async (title) => {
-                const opts = { properties: ['openDirectory' as const], title, message: title };
+                const opts = {
+                  properties: ['openDirectory' as const, 'createDirectory' as const],
+                  title,
+                  message: title,
+                };
                 const result = parent
                   ? await dialog.showOpenDialog(parent, opts)
                   : await dialog.showOpenDialog(opts);

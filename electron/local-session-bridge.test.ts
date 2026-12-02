@@ -13,6 +13,7 @@ import {
   createLocalSessionWindows,
   isAllowedBridgeOrigin,
   isLocalUiUrl,
+  localOwnerName,
   localSessionStatus,
   sessionDeepLinkHash,
   startLocalSession,
@@ -183,6 +184,7 @@ function makeDeps(
       checkLink: vi.fn(async () => check(over.verdict ?? 'matched')),
       link: vi.fn(async () => {}),
       createSession: vi.fn(async () => ({ id: 'sess-1' })),
+      ensureSetup: vi.fn(async () => {}),
     },
     hubs: {
       list: vi.fn(() => [{ id: 'hub-1', url: HUB, status: 'ok' }]),
@@ -190,10 +192,21 @@ function makeDeps(
       addReuse: vi.fn(async () => ({ hub: { id: 'hub-2', url: HUB, status: 'ok' } })),
     },
     dialogs: {
+      chooseFolderSource: vi.fn(async () => 'pick' as 'pick' | 'clone' | null),
       pickFolder: vi.fn(async () => '/work/app' as string | null),
       confirmAddRemote: vi.fn(async () => true),
     },
     openWindow: vi.fn(async () => ({ reused: false })),
+    cloneRepo: vi.fn(
+      async (
+        _args: Parameters<BridgeDeps['cloneRepo']>[0],
+      ): Promise<{ ok: true; path: string } | { ok: false; error: string }> => ({
+        ok: true,
+        path: '/work/app',
+      }),
+    ),
+    progress: vi.fn(),
+    localUsername: 'ryan',
   } satisfies BridgeDeps;
   return deps;
 }
@@ -360,6 +373,160 @@ describe('link resolution', () => {
       ok: false,
       error: 'The local Agent Hub server did not answer',
     });
+  });
+});
+
+describe('first local session: pick or clone', () => {
+  it('offers both choices and stops quietly when cancelled', async () => {
+    const deps = makeDeps();
+    deps.dialogs.chooseFolderSource.mockResolvedValueOnce(null);
+    expect(await startLocalSession(deps, REQ)).toMatchObject({ ok: false, cancelled: true });
+    expect(deps.dialogs.chooseFolderSource).toHaveBeenCalledWith({ projectName: 'Remote App' });
+    expect(deps.dialogs.pickFolder).not.toHaveBeenCalled();
+    expect(deps.cloneRepo).not.toHaveBeenCalled();
+  });
+
+  it('does not ask when the project is already linked', async () => {
+    const deps = makeDeps({
+      projects: [project({ remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'remote-app' } })],
+    });
+    expect((await startLocalSession(deps, REQ)).ok).toBe(true);
+    expect(deps.dialogs.chooseFolderSource).not.toHaveBeenCalled();
+  });
+
+  it('clones into a chosen parent, then links the clone without the add-remote prompt', async () => {
+    const deps = makeDeps();
+    deps.dialogs.chooseFolderSource.mockResolvedValueOnce('clone');
+    deps.dialogs.pickFolder.mockResolvedValueOnce('/work');
+    deps.cloneRepo.mockImplementationOnce(async (args) => {
+      args.onProgress('Receiving objects: 50%');
+      return { ok: true as const, path: '/work/remote-app' };
+    });
+    const result = await startLocalSession(deps, REQ);
+    expect(result).toEqual({ ok: true, sessionId: 'sess-1', windowReused: false });
+    expect(deps.dialogs.pickFolder).toHaveBeenCalledWith('Choose where to clone Remote App');
+    expect(deps.cloneRepo).toHaveBeenCalledWith(
+      expect.objectContaining({ hubUrl: HUB, projectId: 'remote-app', parent: '/work' }),
+    );
+    expect(deps.progress).toHaveBeenCalledWith('Receiving objects: 50%');
+    expect(deps.api.openFolder).toHaveBeenCalledWith('/work/remote-app');
+    expect(deps.dialogs.confirmAddRemote).not.toHaveBeenCalled();
+    expect(deps.api.link).toHaveBeenCalledWith('app', {
+      hubId: 'hub-1',
+      remoteProjectId: 'remote-app',
+    });
+  });
+
+  it('cancelling the parent picker clones nothing', async () => {
+    const deps = makeDeps();
+    deps.dialogs.chooseFolderSource.mockResolvedValueOnce('clone');
+    deps.dialogs.pickFolder.mockResolvedValueOnce(null);
+    expect(await startLocalSession(deps, REQ)).toMatchObject({ ok: false, cancelled: true });
+    expect(deps.cloneRepo).not.toHaveBeenCalled();
+  });
+
+  it('returns the clone error and opens nothing when the clone fails', async () => {
+    const deps = makeDeps();
+    deps.dialogs.chooseFolderSource.mockResolvedValueOnce('clone');
+    deps.dialogs.pickFolder.mockResolvedValueOnce('/work');
+    deps.cloneRepo.mockResolvedValueOnce({ ok: false, error: 'Could not clone: not found' });
+    expect(await startLocalSession(deps, REQ)).toEqual({
+      ok: false,
+      error: 'Could not clone: not found',
+    });
+    expect(deps.api.openFolder).not.toHaveBeenCalled();
+    expect(deps.api.createSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('local server setup screen', () => {
+  it('finishes local setup before opening the session window', async () => {
+    const deps = makeDeps();
+    const order: string[] = [];
+    deps.api.ensureSetup.mockImplementationOnce(async () => {
+      order.push('setup');
+    });
+    deps.api.createSession.mockImplementationOnce(async () => {
+      order.push('session');
+      return { id: 'sess-1' };
+    });
+    expect((await startLocalSession(deps, REQ)).ok).toBe(true);
+    expect(deps.api.ensureSetup).toHaveBeenCalledWith('ryan');
+    expect(order).toEqual(['setup', 'session']);
+  });
+
+  it('opens no window and creates no session when setup cannot be finished', async () => {
+    const deps = makeDeps();
+    deps.api.ensureSetup.mockRejectedValueOnce(new Error('HTTP 500'));
+    expect(await startLocalSession(deps, REQ)).toEqual({
+      ok: false,
+      error: expect.stringContaining('first-run setup: HTTP 500'),
+    });
+    expect(deps.api.createSession).not.toHaveBeenCalled();
+    expect(deps.openWindow).not.toHaveBeenCalled();
+  });
+
+  it('local Owner name keeps only characters the server accepts', () => {
+    expect(localOwnerName('Ryan Speakman')).toBe('RyanSpeakman');
+    expect(localOwnerName('r.s@x')).toBe('r.s@x');
+    expect(localOwnerName('')).toBe('owner');
+    expect(localOwnerName(null)).toBe('owner');
+  });
+
+  function setupApi(status: unknown, ...rest: Response[]) {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(status)));
+    for (const r of rest) fetchImpl.mockResolvedValueOnce(r);
+    const api = createLocalServerApi(
+      'http://127.0.0.1:3051/api',
+      fetchImpl as unknown as typeof fetch,
+    );
+    const calls = () =>
+      fetchImpl.mock.calls.map((c) => [c[1].method, c[0], c[1].body ?? null] as const);
+    return { api, calls };
+  }
+
+  it('creates the local Owner on a fresh install', async () => {
+    const { api, calls } = setupApi(
+      { authConfigured: false, onboardingComplete: false },
+      new Response(JSON.stringify({ ok: true, username: 'ryan' })),
+    );
+    await api.ensureSetup('ryan');
+    expect(calls()).toEqual([
+      ['GET', 'http://127.0.0.1:3051/api/setup/status', null],
+      ['POST', 'http://127.0.0.1:3051/api/auth/local-setup', JSON.stringify({ username: 'ryan' })],
+    ]);
+  });
+
+  it('marks onboarding complete when the Owner exists but setup was not finished', async () => {
+    const { api, calls } = setupApi(
+      { authConfigured: true, onboardingComplete: false },
+      new Response(JSON.stringify({ ok: true, onboardingComplete: true })),
+    );
+    await api.ensureSetup('ryan');
+    expect(calls().map((c) => c[1])).toEqual([
+      'http://127.0.0.1:3051/api/setup/status',
+      'http://127.0.0.1:3051/api/setup/complete',
+    ]);
+  });
+
+  it('falls back to completing onboarding when another window created the Owner first', async () => {
+    const { api, calls } = setupApi(
+      { authConfigured: false, onboardingComplete: false },
+      new Response(JSON.stringify({ error: 'Auth already configured' }), { status: 409 }),
+      new Response(JSON.stringify({ ok: true, onboardingComplete: true })),
+    );
+    await api.ensureSetup('ryan');
+    expect(calls().map((c) => c[1])).toEqual([
+      'http://127.0.0.1:3051/api/setup/status',
+      'http://127.0.0.1:3051/api/auth/local-setup',
+      'http://127.0.0.1:3051/api/setup/complete',
+    ]);
+  });
+
+  it('does nothing when setup is already done', async () => {
+    const { api, calls } = setupApi({ authConfigured: true, onboardingComplete: true });
+    await api.ensureSetup('ryan');
+    expect(calls()).toHaveLength(1);
   });
 });
 

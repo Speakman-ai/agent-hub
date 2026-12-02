@@ -29,6 +29,10 @@ interface ElectronAPI {
     hubUrl: string;
     projectId: string;
   }) => Promise<{ linked: boolean; folderName?: string }>;
+  /** Desktop only: progress while a local session starts (clone output). Returns an unsubscribe. */
+  onLocalSessionProgress?: (
+    callback: (data: { projectId: string; message: string }) => void,
+  ) => () => void;
   [key: string]: any;
 }
 
