@@ -221,6 +221,7 @@ export default function SpawnedSessionsRail({
   const [restoringId, setRestoringId] = useState<string | null>(null);
   // Default build and Auto start live on the server; null until loaded.
   const launch = orchestrateLaunch.useSettings(parentSessionId);
+  const managesEpic = orchestrateLaunch.useManagesEpic(parentSessionId);
   const [launchSaving, setLaunchSaving] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [scopedBoard, setScopedBoard] = useState<{
@@ -620,6 +621,15 @@ export default function SpawnedSessionsRail({
               />
               Auto start
             </label>
+            {managesEpic ? (
+              <p
+                data-testid="orchestrate-default-build-epic-note"
+                className="w-full text-[11px] text-gray-500"
+              >
+                Default build doesn&apos;t apply to epic workers. They start at their phase&apos;s
+                level.
+              </p>
+            ) : null}
           </div>
         ) : null}
       </div>

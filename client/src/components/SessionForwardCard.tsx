@@ -1,6 +1,7 @@
 import {
+  autoStartForwardMode,
+  autoStartModeLabel,
   forwardCardMode,
-  orchestrateLaunchMode,
   startedForwardMode,
 } from '@shared/utils/orchestrateForwardMode';
 import { sessionForwardDispatchKey } from '@shared/utils/sessionForwardDispatchKey';
@@ -173,14 +174,22 @@ function SessionForwardCard({
   // Auto start belongs to Orchestrate: once the chat leaves that mode, the
   // rail holding the switch is gone and cards go back to a manual press.
   const orchestrating = useOrchestrateSessionActive(sessionId);
+  // A card for one of the epic's kanban cards starts at the epic's level, not Default build.
+  const epicMode = orchestrateLaunch.useEpicWorkerMode(sessionId, forward.cardId);
+  const managesEpic = orchestrateLaunch.useManagesEpic(sessionId);
+  useEffect(() => {
+    if (managesEpic) orchestrateLaunch.refreshEpicCard(sessionId, forward.cardId);
+  }, [managesEpic, sessionId, forward.cardId]);
   // The level the server starts this card at; a workflow target resolves to consult.
-  const autoStartMode = orchestrateLaunchMode(allowedModes, railMode);
+  const autoStartMode = autoStartForwardMode(allowedModes, railMode, epicMode);
+  const chosenMode = chosen?.key === identity ? chosen.mode : null;
   const mode = forwardCardMode({
     allowed: allowedModes,
-    chosen: chosen?.key === identity ? chosen.mode : null,
+    chosen: chosenMode,
     suggested: forward.mode,
     orchestrating,
     railMode,
+    epicMode,
   });
   const setMode = (next: SessionForwardMode) => setChosen({ key: identity, mode: next });
   // `loaded` is the saved record for one identity. Until it matches the
@@ -227,6 +236,8 @@ function SessionForwardCard({
     // that is still in flight and cannot start a second one.
     if (!hydrated || record || dismissed || !forwardStore.claim(key)) return false;
     const ship = modeOverride ?? mode;
+    // Only a pick on the card overrides an epic worker's level on the server.
+    const modeChosen = !modeOverride && chosenMode != null;
     try {
       // The server starts at most one session per card for this user, so a
       // second tab or device pressing or auto-starting it gets the same one.
@@ -241,6 +252,7 @@ function SessionForwardCard({
         agentId: forward.agentId,
         name: forward.name,
         mode: ship,
+        ...(modeChosen ? { modeChosen: true } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
       };
       const started = sessionId
@@ -373,7 +385,7 @@ function SessionForwardCard({
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             <p data-testid="session-forward-countdown" className="text-xs text-amber-100">
               {remaining > 0
-                ? `Starting in ${remaining}s as ${sessionForwardModeLabel(autoStartMode)}`
+                ? `Starting in ${remaining}s as ${autoStartModeLabel(sessionForwardModeLabel(autoStartMode), epicMode)}`
                 : 'Starting…'}
             </p>
             <button

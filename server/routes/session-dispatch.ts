@@ -36,6 +36,10 @@ import {
   orchestrateSpawnParentId,
 } from '../session-mode.js';
 import { getEpicWorkerStarter, resolveEpicForwardTarget } from '../epic-worker-dispatch.js';
+import {
+  FINALIZE_AUTOMATION_LEVELS,
+  type FinalizeAutomationLevel,
+} from '../finalize/automation.js';
 
 const MAX_PROMPT_CHARS = 50_000;
 const MAX_NAME_CHARS = 120;
@@ -56,6 +60,10 @@ export const DispatchSessionRequestSchema = z
     mode: z.enum(BACKGROUND_SESSION_MODES).optional().openapi({
       description:
         'Finalize level (`manual`/`review`/`push`/`merge`) or session mode (`consult`/`scoping`/`skill-builder`). Defaults to the project default.',
+    }),
+    modeChosen: z.boolean().optional().openapi({
+      description:
+        "True when the person picked `mode` on the forward card. An epic manager's forward card starts its worker at the epic's level unless the mode was chosen.",
     }),
     engine: z.string().min(1).optional(),
     model: z.string().min(1).optional(),
@@ -301,6 +309,16 @@ const reply = (status: number, body: Record<string, unknown>): SessionDispatchOu
   body,
 });
 
+const WORKER_LEVELS = new Set<string>(FINALIZE_AUTOMATION_LEVELS);
+
+/** The level a person picked on an epic forward card, or null to use the epic's. */
+export function chosenEpicWorkerLevel(
+  body: Pick<DispatchSessionRequest, 'mode' | 'modeChosen'>,
+): FinalizeAutomationLevel | null {
+  if (!body.modeChosen || !body.mode || !WORKER_LEVELS.has(body.mode)) return null;
+  return body.mode as FinalizeAutomationLevel;
+}
+
 /**
  * Start a session on a project agent as `ownerUserId`. Shared by the dispatch
  * route and the server-side Orchestrate auto start, so both honor the same
@@ -397,6 +415,7 @@ export function dispatchProjectSession(
         prompt: body.prompt,
         ownerUserId,
         parentSessionId: callingSession?.id ?? null,
+        finalizeLevel: chosenEpicWorkerLevel(body),
       });
       if (started.status === 'refused') {
         if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);

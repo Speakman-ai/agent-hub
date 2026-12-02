@@ -13,6 +13,7 @@ import { userOwnsSession } from '../session-ownership.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { sessionForwardDispatchKey } from '../../shared/utils/sessionForwardDispatchKey.js';
 import type { OrchestrateLaunchStore } from '../orchestrate-launch-store.js';
+import { epicWorkerLevelsForManager } from '../epic-worker-level.js';
 import {
   ORCHESTRATE_AUTO_START_CANCELLED_EVENT,
   ORCHESTRATE_LAUNCH_UPDATED_EVENT,
@@ -21,6 +22,7 @@ import {
 
 export interface OrchestrateLaunchRouteDeps extends Pick<RouteDeps, 'stmts'> {
   broadcast?: RouteDeps['broadcast'];
+  findProject?: RouteDeps['findProject'];
   getOrchestrateLaunchStore: () => OrchestrateLaunchStore | null;
   getOrchestrateAutoStarter: () => OrchestrateAutoStarter | null;
 }
@@ -69,6 +71,10 @@ const OrchestrateLaunchResponse = z.object({
   pending: z.array(z.object({ dispatchKey: z.string(), remainingMs: z.number().int() })).openapi({
     description:
       'Cards the server will start on its own, with the time left before it does. An epic run reports 0 and starts immediately.',
+  }),
+  epicWorkerModes: z.record(z.string(), z.enum(BUILD_MODES)).nullable().openapi({
+    description:
+      "When this chat manages an epic: the level each of the epic's kanban cards starts its worker at, keyed by card id, from the card's phase (or the epic) Auto Merge setting and the project's auto-merge. Default build does not apply to these workers. Null for any other chat.",
   }),
 });
 
@@ -151,7 +157,8 @@ registerPath({
 });
 
 export default function createOrchestrateLaunchRoutes(deps: OrchestrateLaunchRouteDeps): Router {
-  const { stmts, broadcast, getOrchestrateLaunchStore, getOrchestrateAutoStarter } = deps;
+  const { stmts, broadcast, findProject, getOrchestrateLaunchStore, getOrchestrateAutoStarter } =
+    deps;
   const router = Router();
 
   const requireContext = (
@@ -182,6 +189,7 @@ export default function createOrchestrateLaunchRoutes(deps: OrchestrateLaunchRou
       launched: ctx.store.listLaunched(ctx.session.id, ctx.session.owner_user_id ?? null),
       cancelled: ctx.store.listCancelled(ctx.session.id),
       pending: getOrchestrateAutoStarter()?.pendingCountdowns(ctx.session.id) ?? [],
+      epicWorkerModes: epicWorkerLevelsForManager(stmts, ctx.session.id, findProject),
     });
   });
 

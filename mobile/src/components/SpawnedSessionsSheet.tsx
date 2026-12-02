@@ -115,6 +115,7 @@ export default function SpawnedSessionsSheet({
   } = useApp() as any;
   // Default build and Auto start live on the server; null until loaded.
   const launch = orchestrateLaunch.useSettings(parentSessionId);
+  const managesEpic = orchestrateLaunch.useManagesEpic(parentSessionId);
   const [launchSaving, setLaunchSaving] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const loadLaunch = () => {
@@ -339,6 +340,11 @@ export default function SpawnedSessionsSheet({
                 </View>
                 <Text style={styles.checkLabel}>Auto start</Text>
               </Pressable>
+              {managesEpic ? (
+                <Text testID="orchestrate-default-build-epic-note" style={styles.launchNote}>
+                  Default build doesn't apply to epic workers. They start at their phase's level.
+                </Text>
+              ) : null}
               {launchError ? (
                 <Pressable
                   testID="orchestrate-launch-error"

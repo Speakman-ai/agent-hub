@@ -116,6 +116,7 @@ describe('SessionForwardCard', () => {
       agentId: 'ada',
       name: 'Fix login',
       mode: 'merge',
+      modeChosen: true,
     });
     fireEvent.click(screen.getByTestId('session-forward-open'));
     expect(onOpenSession).toHaveBeenCalledWith('ada', 'sess-1');
@@ -715,6 +716,84 @@ describe('SessionForwardCard', () => {
         { parentSessionId: 'chat-1' },
       ),
     );
+  });
+
+  describe('epic manager chat', () => {
+    const epicForward: ExtractedForward = { ...forward, cardId: 'card-7' };
+    const props = {
+      forward: epicForward,
+      sessionId: 'chat-1',
+      messageId: 'm-1',
+      projects: [{ id: 'app', mode: 'dev' }],
+    };
+
+    async function loadEpicChat(defaultBuild: string) {
+      getOrchestrateLaunch.mockResolvedValue({
+        settings: { mode: defaultBuild, autoStart: true, configured: true, revision: 3 },
+        launched: [],
+        cancelled: [],
+        pending: [],
+        epicWorkerModes: { 'card-7': 'merge' },
+      });
+      await act(async () => {
+        await orchestrateLaunch.load('chat-1');
+      });
+      setOrchestrateSessionActive('chat-1', true);
+    }
+
+    beforeEach(() => {
+      getOrchestrateLaunch.mockReset();
+      dispatchSession.mockResolvedValue({
+        sessionId: 'sess-1',
+        agentId: 'ada',
+        projectId: 'app',
+        name: 'Fix login',
+        skippedSkills: [],
+        ref: '',
+      });
+    });
+
+    it("counts down at the epic's level, not the chat's Default build", async () => {
+      await loadEpicChat('manual');
+      serverCountdown(CARD_KEY, 10_000);
+      render(<SessionForwardCard {...props} />);
+      expect(screen.getByTestId('session-forward-countdown').textContent).toBe(
+        'Starting in 10s as Auto Merge (from epic)',
+      );
+    });
+
+    it("presses at the epic's level without overriding it on the server", async () => {
+      await loadEpicChat('manual');
+      render(<SessionForwardCard {...props} />);
+      expect(await screen.findByTestId('session-forward-mode')).toHaveValue('merge');
+      fireEvent.click(screen.getByTestId('session-forward'));
+      await waitFor(() => expect(dispatchSession).toHaveBeenCalled());
+      const body = dispatchSession.mock.calls[0][1];
+      expect(body.mode).toBe('merge');
+      expect(body.modeChosen).toBeUndefined();
+    });
+
+    it('sends a level picked on the card as the override', async () => {
+      await loadEpicChat('manual');
+      render(<SessionForwardCard {...props} />);
+      fireEvent.change(await screen.findByTestId('session-forward-mode'), {
+        target: { value: 'review' },
+      });
+      fireEvent.click(screen.getByTestId('session-forward'));
+      await waitFor(() =>
+        expect(dispatchSession).toHaveBeenCalledWith(
+          'app',
+          expect.objectContaining({ mode: 'review', modeChosen: true }),
+          { parentSessionId: 'chat-1' },
+        ),
+      );
+    });
+
+    it('keeps Default build for a forward that names no epic card', async () => {
+      await loadEpicChat('push');
+      render(<SessionForwardCard {...props} forward={forward} />);
+      expect(await screen.findByTestId('session-forward-mode')).toHaveValue('push');
+    });
   });
 
   it('remembers the mode the session started with when another tab started it first', async () => {

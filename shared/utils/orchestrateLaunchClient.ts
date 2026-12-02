@@ -50,6 +50,8 @@ export interface OrchestrateLaunchSnapshot {
   launched?: Array<ServerStartedForward & { dispatchKey: string }>;
   cancelled?: string[];
   pending?: Array<{ dispatchKey: string; remainingMs: number }>;
+  /** Per kanban card, the level the chat's epic starts its worker at; null outside an epic. */
+  epicWorkerModes?: Record<string, string> | null;
 }
 
 export interface OrchestrateLaunchApi {
@@ -69,6 +71,17 @@ type UseSyncExternalStore = <T>(
 
 const BUILD_MODES: readonly SessionForwardMode[] = ['manual', 'review', 'push', 'merge'];
 
+function epicModesFrom(raw: unknown): Map<string, SessionForwardMode> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const modes = new Map<string, SessionForwardMode>();
+  for (const [cardId, mode] of Object.entries(raw as Record<string, unknown>)) {
+    if (BUILD_MODES.includes(mode as SessionForwardMode)) {
+      modes.set(cardId, mode as SessionForwardMode);
+    }
+  }
+  return modes;
+}
+
 function settingsFrom(raw: unknown): OrchestrateLaunchSettingsView | null {
   const value = raw as { mode?: unknown; autoStart?: unknown; revision?: unknown } | null;
   if (!value || typeof value.revision !== 'number') return null;
@@ -86,6 +99,9 @@ export function createOrchestrateLaunchClient(deps: {
   const { api, useSyncExternalStore } = deps;
   const now = deps.now ?? (() => Date.now());
   const settings = new Map<string, OrchestrateLaunchSettingsView>();
+  // Per chat that manages an epic: card id to the level its worker starts at.
+  const epicModes = new Map<string, Map<string, SessionForwardMode>>();
+  const epicCardsRequested = new Set<string>();
   const started = new Map<string, ServerStartedForward>();
   const cancelled = new Set<string>();
   // When the server will start each card, on this device's clock.
@@ -119,6 +135,12 @@ export function createOrchestrateLaunchClient(deps: {
     };
   };
   const settingsKey = (sessionId: string) => `settings:${sessionId}`;
+  const epicKey = (sessionId: string) => `epic:${sessionId}`;
+  const epicModeFor = (
+    sessionId: string | null | undefined,
+    cardId: string | null | undefined,
+  ): SessionForwardMode | null =>
+    sessionId && cardId ? (epicModes.get(sessionId)?.get(cardId) ?? null) : null;
 
   /** Keep a server value unless one with a newer revision is already held. */
   function applySettings(sessionId: string, raw: unknown): void {
@@ -173,6 +195,10 @@ export function createOrchestrateLaunchClient(deps: {
       // Settings are ordered by revision; started and cancelled only ever
       // accumulate, so applying them late is always safe.
       applySettings(sessionId, snapshot.settings);
+      const modes = epicModesFrom(snapshot.epicWorkerModes);
+      if (modes) epicModes.set(sessionId, modes);
+      else epicModes.delete(sessionId);
+      notify(epicKey(sessionId));
       for (const { dispatchKey, ...record } of snapshot.launched ?? []) {
         markStarted(dispatchKey, record);
       }
@@ -286,6 +312,47 @@ export function createOrchestrateLaunchClient(deps: {
     getSettings: (sessionId: string): OrchestrateLaunchSettingsView | null =>
       settings.get(sessionId) ?? null,
 
+    /** Whether the chat manages an epic, whose workers ignore Default build. */
+    useManagesEpic(sessionId: string | null | undefined): boolean {
+      const key = sessionId ? epicKey(sessionId) : null;
+      return useSyncExternalStore(
+        (listener) => subscribe(key, listener),
+        () => Boolean(sessionId && epicModes.has(sessionId)),
+        () => false,
+      );
+    },
+
+    /**
+     * The level the chat's epic starts this card's worker at, or null when the
+     * chat manages no epic or the card is not on it.
+     */
+    useEpicWorkerMode(
+      sessionId: string | null | undefined,
+      cardId: string | null | undefined,
+    ): SessionForwardMode | null {
+      const key = sessionId ? epicKey(sessionId) : null;
+      return useSyncExternalStore(
+        (listener) => subscribe(key, listener),
+        () => epicModeFor(sessionId, cardId),
+        () => null,
+      );
+    },
+    getEpicWorkerMode: epicModeFor,
+
+    /**
+     * A forward card for a kanban card the chat's epic levels do not list yet
+     * (added after the last load): reload once so it shows the epic's level.
+     */
+    refreshEpicCard(sessionId: string | null | undefined, cardId: string | null | undefined): void {
+      if (!sessionId || !cardId) return;
+      const modes = epicModes.get(sessionId);
+      if (!modes || modes.has(cardId)) return;
+      const asked = `${sessionId}:${cardId}`;
+      if (epicCardsRequested.has(asked)) return;
+      epicCardsRequested.add(asked);
+      void load(sessionId).catch(() => {});
+    },
+
     /** When the server will start this card (this device's clock), or null. */
     useDeadline(dispatchKey: string | null): number | null {
       return useSyncExternalStore(
@@ -332,6 +399,8 @@ export function createOrchestrateLaunchClient(deps: {
     resetForTests(): void {
       orchestrating.clear();
       settings.clear();
+      epicModes.clear();
+      epicCardsRequested.clear();
       started.clear();
       cancelled.clear();
       deadlines.clear();
