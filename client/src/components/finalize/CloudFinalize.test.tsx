@@ -96,6 +96,19 @@ describe('CloudFinalizeDialog', () => {
     expect(mocked.startCloudFinalize).toHaveBeenCalledWith('s1', { automation: 'review' });
   });
 
+  it("says a GitHub-linked branch is pushed to GitHub with the person's own credentials", async () => {
+    const base = state();
+    mocked.getCloudFinalize.mockResolvedValue({
+      ...base,
+      target: { ...base.target, githubRepo: 'acme/web' },
+    });
+    render(<CloudFinalizeDialog sessionId="s1" onClose={vi.fn()} onHandedOff={vi.fn()} />);
+    const target = await screen.findByTestId('cloud-finalize-target');
+    expect(target).toHaveTextContent('GitHub (acme/web)');
+    expect(target).toHaveTextContent('with your own git credentials');
+    expect(target).toHaveTextContent('Acme on hub.example.com');
+  });
+
   it('asks for a commit message and a branch name when needed', async () => {
     mocked.getCloudFinalize.mockResolvedValue(
       state({

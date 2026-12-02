@@ -24,11 +24,10 @@ export const CreateHandoffBodySchema = registerComponent(
   'CreateSessionHandoffRequest',
   z
     .object({
-      branch: z
-        .string()
-        .min(1)
-        .max(255)
-        .openapi({ description: 'Branch already pushed to this Hub-hosted repo.' }),
+      branch: z.string().min(1).max(255).openapi({
+        description:
+          "Branch already pushed to the project's repo: the Hub-hosted repo, or GitHub when the project is backed by a GitHub repo.",
+      }),
       baseBranch: z
         .string()
         .min(1)
@@ -108,23 +107,36 @@ registerPath({
   path: '/api/projects/{projectId}/handoffs',
   summary: 'Hand a pushed local branch to a cloud session',
   description:
-    'Creates a session owned by the caller whose worktree checks out the pushed branch, imports the local transcript as read-only messages, links the cards, and starts Finalize at the requested automation level. Repeating the same (branch, headSha) returns the first handoff. Requires a per-user identity (JWT or `ahub_` key); the global API key is refused.',
+    "Creates a session owned by the caller whose worktree checks out the pushed branch, imports the local transcript as read-only messages, links the cards, and starts Finalize at the requested automation level. Repeating the same (branch, headSha) returns the first handoff. Requires a per-user identity (JWT or `ahub_` key); the global API key is refused. For a project the Hub hosts, the branch is checked in the hosted repo. For a project backed by GitHub (`githubRepo` or a github.com `repoUrl`), the branch head and default branch are read from GitHub with the caller's own GitHub token, else an org Owner's token that can read the repo, and Finalize then opens and merges the PR on GitHub.",
   tags: ['Sessions'],
   request: { params: ProjectIdParam, body: json(CreateHandoffBodySchema) },
   responses: {
     200: { description: 'An earlier handoff of this push.', ...json(SessionHandoffSchema) },
     201: { description: 'Session created; setup is running.', ...json(SessionHandoffSchema) },
     400: {
-      description: 'Invalid body, unknown agent, or project not hosted on this Hub.',
+      description:
+        'Invalid body, unknown agent, or a project neither hosted on this Hub nor backed by GitHub.',
       ...json(ErrorSchema),
     },
     401: { description: 'No per-user identity.', ...json(ErrorSchema) },
-    403: { description: 'Caller is not a member of the project.', ...json(ErrorSchema) },
-    404: { description: 'Unknown project or branch missing on origin.', ...json(ErrorSchema) },
+    403: {
+      description:
+        'Caller is not a member of the project, or (`github_no_access`) no GitHub token the Hub holds can read the GitHub repo.',
+      ...json(ErrorSchema),
+    },
+    404: {
+      description:
+        'Unknown project, or the branch (`branch_not_found`) or base (`base_not_found`) is missing on origin.',
+      ...json(ErrorSchema),
+    },
     409: { description: 'The branch head is not `headSha`.', ...json(ErrorSchema) },
     413: { description: 'Transcript over the size cap.', ...json(ErrorSchema) },
     422: {
       description: 'Branch is the default branch or has no commits ahead of the base.',
+      ...json(ErrorSchema),
+    },
+    502: {
+      description: '`github_unavailable`: GitHub could not be read (network, rate limit, outage).',
       ...json(ErrorSchema),
     },
   },

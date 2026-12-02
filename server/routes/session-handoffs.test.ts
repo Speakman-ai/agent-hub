@@ -5,7 +5,7 @@
  */
 import '../test/setup.js';
 import type supertest from 'supertest';
-import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import path from 'path';
@@ -26,6 +26,16 @@ const startFinalizeMock = vi.hoisted(() => vi.fn());
 vi.mock('../finalize/trigger-run.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../finalize/trigger-run.js')>()),
   startFinalizeRunBackground: startFinalizeMock,
+}));
+
+const githubTokens = vi.hoisted(() => ({
+  user: vi.fn<(userId: string | null | undefined) => Promise<string | null>>(),
+  owner: vi.fn<(repo?: string | null) => Promise<string | null>>(),
+}));
+vi.mock('../auto-git.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../auto-git.js')>()),
+  resolveUserGithubToken: (userId: string | null | undefined) => githubTokens.user(userId),
+  resolveOrgOwnerGithubToken: (_config: unknown, repo?: string | null) => githubTokens.owner(repo),
 }));
 
 let request: supertest.Agent;
@@ -71,6 +81,8 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  githubTokens.user.mockReset().mockResolvedValue(null);
+  githubTokens.owner.mockReset().mockResolvedValue(null);
   startFinalizeMock.mockReset();
   startFinalizeMock.mockResolvedValue({ ok: true, runId: 'run-handoff-1', status: 'queued' });
 });
@@ -396,6 +408,176 @@ describe('POST /api/projects/:projectId/handoffs', () => {
     expect(empty.status).toBe(422);
     expect(empty.body.error).toBe('empty_branch');
     expect((await post({ branch, headSha: 'not-a-sha' })).status).toBe(400);
+    expect(startFinalizeMock).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A project the Hub does not host, backed by GitHub. Its checkout's origin is
+ * a local bare repo standing in for GitHub, so the session clone works
+ * offline; GitHub's REST answers are served from that same bare repo.
+ */
+async function githubProjectWithBranch(): Promise<{
+  id: string;
+  branch: string;
+  headSha: string;
+  mainSha: string;
+  work: string;
+  bare: string;
+}> {
+  const id = `handoff-gh-${uuidv4().slice(0, 8)}`;
+  const jwt = { Authorization: `Bearer ${member.jwt}` };
+  const root = path.join(os.tmpdir(), `handoff-gh-${uuidv4().slice(0, 8)}`);
+  const work = path.join(root, 'work');
+  const bare = path.join(root, 'github.git');
+  mkdirSync(work, { recursive: true });
+  execSync(`git init -q --bare --initial-branch=main "${bare}"`, { stdio: 'pipe' });
+  await request
+    .post('/api/projects')
+    .set(jwt)
+    .send({ id, name: id, cwd: work, color: '#3B82F6' })
+    .expect(201);
+  await request.patch(`/api/projects/${id}`).set(jwt).send({ githubRepo: 'acme/web' }).expect(200);
+  await request
+    .post('/api/agents')
+    .set(jwt)
+    .send({ id: `${id}-dev`, projectId: id, name: 'Dev', engine: 'claude-code', role: 'dev' })
+    .expect((r) => expect(r.status).toBeLessThan(300));
+  execSync('git init --initial-branch=main', { cwd: work, stdio: 'pipe' });
+  git(work, 'config user.email "t@example.com"');
+  git(work, 'config user.name "T"');
+  writeFileSync(path.join(work, 'a.txt'), 'a\n');
+  git(work, 'add a.txt');
+  git(work, 'commit -m base');
+  git(work, `remote add origin "${bare}"`);
+  git(work, 'push -u origin main');
+  const mainSha = git(work, 'rev-parse HEAD');
+  const branch = 'local/feature-gh';
+  git(work, `checkout -b ${branch}`);
+  writeFileSync(path.join(work, 'b.txt'), 'b\n');
+  git(work, 'add b.txt');
+  git(work, 'commit -m "add b"');
+  git(work, `push -u origin ${branch}`);
+  const headSha = git(work, 'rev-parse HEAD');
+  git(work, 'checkout main');
+  return { id, branch, headSha, mainSha, work, bare };
+}
+
+/** GitHub's REST API for `acme/web`, answered from `bare`, for requests carrying `token`. */
+function fakeGithub(bare: string, token: string) {
+  const ghJson = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  const sha = (ref: string): string | null => {
+    try {
+      return git(bare, `rev-parse --verify --quiet refs/heads/${ref}`) || null;
+    } catch {
+      return null;
+    }
+  };
+  const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    if (url.hostname !== 'api.github.com') return ghJson({ message: 'Not Found' }, 404);
+    const auth = new Headers(init?.headers).get('authorization');
+    if (auth !== `Bearer ${token}`) return ghJson({ message: 'Bad credentials' }, 401);
+    const p = decodeURIComponent(url.pathname);
+    if (p === '/repos/acme/web') return ghJson({ full_name: 'acme/web', default_branch: 'main' });
+    const br = /^\/repos\/acme\/web\/branches\/(.+)$/.exec(p);
+    if (br) {
+      const head = sha(br[1]);
+      return head ? ghJson({ name: br[1], commit: { sha: head } }) : ghJson({}, 404);
+    }
+    const cmp = /^\/repos\/acme\/web\/compare\/(.+)\.\.\.([0-9a-f]{40})$/.exec(p);
+    if (cmp) {
+      const ahead = Number(git(bare, `rev-list --count refs/heads/${cmp[1]}..${cmp[2]}`));
+      return ghJson({ status: ahead > 0 ? 'ahead' : 'identical', ahead_by: ahead, behind_by: 0 });
+    }
+    return ghJson({ message: 'Not Found' }, 404);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+describe('POST /api/projects/:projectId/handoffs on a GitHub-backed project', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("checks the branch on GitHub with the caller's token, then clones it and starts Finalize", async () => {
+    const { id, branch, headSha, bare } = await githubProjectWithBranch();
+    githubTokens.user.mockResolvedValue('gho_member');
+    const fetchMock = fakeGithub(bare, 'gho_member');
+    const { awaitHandoffSetup } = await import('../session-handoff.js');
+
+    const res = await asMember(request.post(`/api/projects/${id}/handoffs`))
+      .send({ branch, headSha, automation: 'merge' })
+      .expect(201);
+    expect(githubTokens.user).toHaveBeenCalledWith(member.id);
+    const urls = fetchMock.mock.calls.map(([u]) => decodeURIComponent(String(u)));
+    expect(urls).toContain('https://api.github.com/repos/acme/web');
+    expect(urls).toContain(`https://api.github.com/repos/acme/web/branches/${branch}`);
+
+    const { handoffId, sessionId } = res.body as { handoffId: string; sessionId: string };
+    await awaitHandoffSetup(handoffId);
+    const session = await getSession(sessionId);
+    expect(session.worktree_checkout_branch).toBe(branch);
+    expect(session.worktree_branch).toBe(branch);
+    expect(git(session.worktree_path!, 'rev-parse HEAD')).toBe(headSha);
+    expect(startFinalizeMock).toHaveBeenCalledTimes(1);
+    expect(startFinalizeMock.mock.calls[0][1]).toMatchObject({
+      triggeredByUserId: member.id,
+      allowPushedHead: true,
+      session: expect.objectContaining({ id: sessionId }),
+    });
+
+    // The same push again returns the first handoff without asking GitHub.
+    fetchMock.mockClear();
+    const again = await asMember(request.post(`/api/projects/${id}/handoffs`))
+      .send({ branch, headSha })
+      .expect(200);
+    expect(again.body).toMatchObject({ handoffId, created: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('answers missing, moved, default and empty branches with the hosted codes', async () => {
+    const { id, branch, headSha, mainSha, work, bare } = await githubProjectWithBranch();
+    // The caller has no GitHub connection; an org Owner's token can read the repo.
+    githubTokens.owner.mockResolvedValue('gho_owner');
+    fakeGithub(bare, 'gho_owner');
+    const post = (body: Record<string, unknown>) =>
+      asMember(request.post(`/api/projects/${id}/handoffs`)).send(body);
+
+    const missing = await post({ branch: 'never-pushed', headSha });
+    expect(missing.status).toBe(404);
+    expect(missing.body.error).toBe('branch_not_found');
+    expect(missing.body.message).toContain('GitHub (acme/web)');
+    const stale = await post({ branch, headSha: mainSha });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toBe('head_mismatch');
+    const onDefault = await post({ branch: 'main', headSha: mainSha });
+    expect(onDefault.status).toBe(422);
+    expect(onDefault.body.error).toBe('default_branch');
+
+    git(work, 'checkout -b local/empty-gh main');
+    git(work, 'push -u origin local/empty-gh');
+    const empty = await post({ branch: 'local/empty-gh', headSha: mainSha });
+    expect(empty.status).toBe(422);
+    expect(empty.body.error).toBe('empty_branch');
+    expect(githubTokens.owner).toHaveBeenCalledWith('acme/web');
+    expect(startFinalizeMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses with a clear message when no Hub token can read the repo', async () => {
+    const { id, branch, headSha, bare } = await githubProjectWithBranch();
+    githubTokens.user.mockResolvedValue('gho_wrong_account');
+    fakeGithub(bare, 'gho_someone_else');
+    const res = await asMember(request.post(`/api/projects/${id}/handoffs`))
+      .send({ branch, headSha })
+      .expect(403);
+    expect(res.body.error).toBe('github_no_access');
+    expect(res.body.message).toContain('The Hub has no GitHub access to acme/web');
     expect(startFinalizeMock).not.toHaveBeenCalled();
   });
 });
