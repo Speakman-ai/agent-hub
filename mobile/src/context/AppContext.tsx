@@ -3172,7 +3172,7 @@ export function AppProvider({ children }: any) {
     handleReorderProjects,
     changesReady,
     dismissChangesReady,
-    // Finalize Code Changes (card 2bce78c2)
+    // Finalize Code Changes
     startFinalizeRun,
     startFinalizeRunForSession,
     cancelFinalizeRun,

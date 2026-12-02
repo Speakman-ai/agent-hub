@@ -575,8 +575,7 @@ export function isTerminalStatus(status: any) {
 }
 
 /**
- * Set of statuses during which a "Finalize" affordance must be disabled —
- * mirrors the card acceptance criteria.
+ * Set of statuses during which a "Finalize" affordance must be disabled.
  */
 const FINALIZE_BLOCKED_STATUSES = new Set([
   'queued',

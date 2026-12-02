@@ -1,5 +1,5 @@
 /**
- * Finalize Code Changes button — E2E spec (card 2bce78c2).
+ * Finalize Code Changes button E2E spec.
  *
  * Verifies that the <FinalizeButton /> mounted in the session view
  * exposes the contract documented

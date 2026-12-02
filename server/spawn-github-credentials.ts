@@ -152,7 +152,7 @@ export function ensureReviewerGhConfigDir(config: Pick<AppConfig, 'dataDir'>): s
  * name ("reviewer" isolation), this is invoked on EVERY agent spawn —
  * reviewer and non-reviewer roles alike. The naming is preserved
  * because the function originated to fix the reviewer-pipeline identity
- * leak; option-A universal application (card 1f9c8215-…) extended it
+ * leak; applying it universally extended it
  * to close the symmetric leak on non-reviewer spawns where dev/author/
  * lead agents could post formal PR reviews under the session owner's
  * OAuth token.
@@ -168,7 +168,7 @@ export function ensureReviewerGhConfigDir(config: Pick<AppConfig, 'dataDir'>): s
  *
  *   2. `AGENT_HUB_REVIEWER_LOCK=1` — a sentinel the GitHub skill's
  *      `_common.sh` reads to disable its `gh auth status` host-auth
- *      fallback (PR #612 leak). Formal `gh pr review` is disabled
+ *      fallback. Formal `gh pr review` is disabled
  *      outright in `gh-pr.sh::cmd_review`: the reviewer is an in-session
  *      advisor that emits its verdict in session output, so Agent Hub
  *      never posts a formal review to GitHub under any identity. Applied
@@ -206,9 +206,9 @@ export function ensureReviewerGhConfigDir(config: Pick<AppConfig, 'dataDir'>): s
  *      `applyGithubSpawnCredentials` appends the working bot/user
  *      helper at index 1 (or higher). Net: with no token injected,
  *      `git push` to github.com fails with "could not read Username";
- *      with a token, only the injected helper runs. Closed PR #612
- *      leak (reviewer pushed `review/pr-609` + opened #612 as
- *      `speakmanra` because host gh credential helper was reachable).
+ *      with a token, only the injected helper runs. Without it, a
+ *      reviewer could push and open PRs as the host operator because the
+ *      host gh credential helper was reachable.
  *
  * Caller should pre-create the directory at startup via
  * `ensureReviewerGhConfigDir(config)`. Idempotent on env mutation.
@@ -269,9 +269,8 @@ export function applyReviewerSpawnIsolation(
  *   reintroduces a user token into the spawn env (e.g. someone adds a
  *   new fallback branch to `resolveGithubSpawnToken`, or a future
  *   helper forwards a user token to reviewers) and makes sure the spawn
- *   still cannot use it to forge commits or open PRs — the failure mode
- *   documented in acme/webapp PR #622 where
- *   `agent-hub-reviewer-main[bot]` opened a PR with bot-authored commits.
+ *   still cannot use it to forge commits or open PRs (the reviewer bot
+ *   once opened a PR with bot-authored commits this way).
  *
  * Env mutation; no filesystem effect. Call AFTER
  * `applyReviewerSpawnIsolation` (which sets the universal lock).
@@ -319,8 +318,7 @@ export function appendGitConfigEntry(env: NodeJS.ProcessEnv, key: string, value:
 // The helper was kept exported during the transition (so existing
 // tests would still pass) but it had no production callers — `chat.ts`
 // only imports `applyReviewerSpawnIsolation`, `applyGithubSpawnCredentials`,
-// and `applyReviewerRoleLock` from this module. The reviewer (PR #1069
-// review) flagged it as a "dead-code trap": a future contributor adding
+// and `applyReviewerRoleLock` from this module. It was a "dead-code trap": a future contributor adding
 // a new spawn path would be tempted to reach for the synchronous,
 // well-documented function and silently reintroduce the pre-fix
 // behaviour (no installation-token preference, no autonomous-dispatch

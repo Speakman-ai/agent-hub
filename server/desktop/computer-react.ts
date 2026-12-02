@@ -1,5 +1,5 @@
 /**
- * The `computer` ReAct tool (SPEC-6): host-executed ops against the agent's
+ * The `computer` ReAct tool: host-executed ops against the agent's
  * persistent Linux desktop, so every engine drives it the same way through
  * `<agenthub:react>`. The op set mirrors the control daemon's (and roughly
  * Anthropic's computer-use tool) in a fixed DESKTOP_SCREEN coordinate space.
@@ -96,7 +96,7 @@ export interface ComputerReactDeps {
   resolveRuntime: () => DesktopRuntime | Promise<DesktopRuntime>;
   dataDir?: string;
   sleep?: (ms: number) => Promise<void>;
-  /** Host approval gate (SPEC-4). Absent means no gating. */
+  /** Host approval gate. Absent means no gating. */
   gate?: ComputerApprovalGate;
   /**
    * Current authorization for this session's computer, re-checked before the

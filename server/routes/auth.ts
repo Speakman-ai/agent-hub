@@ -3297,7 +3297,7 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
     // immediately on save without waiting for a follow-up GET. Without
     // this, a client that PUTs Unix-seconds expiry would see the raw
     // value echoed back and recompute `expired` against an un-normalised
-    // numeric string — the exact bug PR #723 fixed for the host path.
+    // numeric string, the same bug the host path guards against.
     const expiryAfter = parseClaudeOAuthExpiry(updated.claudeCodeOAuthExpiresAt);
     res.json({
       anthropicApiKey: maskCredential(updated.anthropicApiKey),

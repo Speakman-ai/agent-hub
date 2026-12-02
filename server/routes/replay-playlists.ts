@@ -29,7 +29,7 @@ import {
  * leaked id can't be smuggled into another tenant's playlist.
  *
  * Retention: flagging a playlist for extended retention reuses the per-session
- * two-tier model (card 1369) — it stamps an absolute `retained_until` on the
+ * two-tier model: it stamps an absolute `retained_until` on the
  * playlist AND every member's `session_replays` row, so the sweeper keeps the
  * whole playlist until the window lapses. Adding a capture to a flagged playlist
  * inherits the flag. See server/replays/replay-playlist-store.ts.

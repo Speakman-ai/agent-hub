@@ -916,7 +916,7 @@ function scopeAgentActiveCounts(
   // created, so any session linked to a card with that flag is autonomous
   // by construction. Sessions without a linked card (interactive chat,
   // cron-spawned, ad-hoc heartbeats) are never autonomous-dispatched by
-  // this loop. (See PR #1064 history if a reviewer flags this filter again.)
+  // this loop.
   for (const [sid] of activeProcesses) {
     const session = d.stmts.getSession.get(sid) as { agent_id: string } | undefined;
     if (!session) continue;

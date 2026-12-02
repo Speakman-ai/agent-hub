@@ -371,9 +371,8 @@ async function currentDesired(cfg: FleetScalerConfig): Promise<number> {
  * Deliberately independent of the ECS fleet-scaler config: deployments running
  * a static/manual runner fleet (no FINALIZE_FLEET_ECS_* env) still need dead
  * runners reaped. `startFleetScaler` runs this on its tick whether or not
- * scaling is configured (card d8a76929 — a dead-runner zombie step previously
- * hung for the full hard timeout on non-ECS fleets because nothing ever
- * called the reaper).
+ * scaling is configured (otherwise a dead runner's zombie step hangs for the
+ * full hard timeout on non-ECS fleets because nothing calls the reaper).
  */
 export function reapDeadRunnerJobs(now: number = Date.now()): ReapedRunnerJob[] {
   // Reap dead leases first so the depth signal is honest: a job whose agent
@@ -530,7 +529,7 @@ let timer: ReturnType<typeof setInterval> | null = null;
  * is the liveness backstop that settles in-flight remote steps when a
  * runner-agent dies, and it must run for static/manual runner fleets too —
  * previously nothing called the reaper off-ECS, so a dead runner's step hung
- * until the per-step hard timeout (card d8a76929).
+ * until the per-step hard timeout.
  */
 export function startFleetScaler(intervalMs = 30_000): void {
   if (timer) return;

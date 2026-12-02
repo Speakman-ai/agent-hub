@@ -1,5 +1,5 @@
 /**
- * Routines from recorded demos (SPEC-7).
+ * Routines from recorded demos.
  *
  * `POST /api/sessions/:sessionId/routines/draft` hands a browser demo
  * recording (a session artifact) to the session's agent, which drafts a

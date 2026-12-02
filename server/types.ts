@@ -3189,7 +3189,7 @@ export interface Stmts {
   updateFinalizeRunReviewerVerdict: Stmt;
   /**
    * Set `finalize_runs.pr_url` for a run id. Written atomically with
-   * the push step (card 5c34b2de) so the webhook-side provenance lookup
+   * the push step so the webhook-side provenance lookup
    * via {@link getFinalizeRunByPrUrl} can never see an orphan row.
    * See `server/finalize/provenance.ts` (design §11).
    */
@@ -4281,8 +4281,8 @@ export interface GitHubAppInstallation {
 }
 
 /**
- * MINIMAL server-global GitHub App config — restored (PR #1205 removed the
- * full App integration) for exactly ONE purpose: minting an installation
+ * MINIMAL server-global GitHub App config, kept (the full App integration was
+ * removed) for exactly ONE purpose: minting an installation
  * access token the Hub → GitHub mirror push can use. An operator adds this
  * App to a repository ruleset's bypass list so the mirror can push a
  * branch-protected default branch while other pushers stay blocked.

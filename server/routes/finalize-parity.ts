@@ -18,7 +18,7 @@
  *       runs (GitHub check-suite webhook) is tracked as a separate card.
  *
  *   - `POST /api/projects/:projectId/finalize/parity/seed`
- *       Seed the project's dataset with the known false-greens (PR#1001).
+ *       Seed the project's dataset with the known false-greens.
  *       Idempotent.
  */
 import { Router, Request, Response } from 'express';

@@ -3,7 +3,7 @@
  * (`server/routes/replay-playlists.ts`).
  *
  * Named, project-scoped groups of saved replay captures, plus playlist-level
- * extended retention (reuses the per-session two-tier model from card 1369).
+ * extended retention (reuses the per-session two-tier model).
  */
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 

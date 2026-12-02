@@ -40,8 +40,8 @@
  *     all hit the event loop in the same instant.
  *
  * This is a defensive layer on top of the underlying execSync→execFile
- * migration in `server/worktree.ts` (PR #689). Both fixes target the
- * same symptom from different angles: that PR removed one large source
+ * migration in `server/worktree.ts`. Both fixes target the
+ * same symptom from different angles: that migration removed one large source
  * of sync git work from the cron path; this wrapper prevents any
  * remaining (or future) sync work in a tick from cascading into a burst
  * of "missed execution" warnings on neighbouring tasks.

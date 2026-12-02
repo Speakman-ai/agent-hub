@@ -2,7 +2,7 @@
  * CRUD + view mappers for replay playlists (Datadog
  * "playlist"): named, project-scoped groups of saved replay captures.
  *
- * Playlists reuse the per-session two-tier retention model (card 1369): flagging
+ * Playlists reuse the per-session two-tier retention model: flagging
  * a whole playlist for extended retention stamps an absolute `retained_until`
  * (enable-time + the tenant's extension window) on the playlist AND fans the same
  * flag out onto every member capture's `session_replays` row, so the retention

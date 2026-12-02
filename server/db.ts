@@ -8270,7 +8270,7 @@ function initDb(dataDir: string): void {
     ),
     // Latest finalize run per session for an explicit set of session ids (JSON
     // array). Used by `GET /api/projects/:id/board` to fold per-card badge state
-    // into the payload without a per-card GET storm (PR #1169). Scoped to the
+    // into the payload without a per-card GET storm. Scoped to the
     // sessions on the cards being enriched (the page) via the
     // finalize_runs.session_id index — O(page), not a board-wide
     // `DISTINCT session_id FROM kanban_cards` scan.
@@ -8397,7 +8397,7 @@ function initDb(dataDir: string): void {
     ),
     // Record the GitHub PR URL the push step opened for a finalize run.
     // Written atomically with the `git push` + `gh pr create` sequence
-    // by the push gate (card 5c34b2de) so the webhook handler can use
+    // by the push gate so the webhook handler can use
     // a registry hit to mean "internal PR" with no risk of orphan rows.
     // See `server/finalize/provenance.ts` (design §11).
     updateFinalizeRunPrUrl: db.prepare(

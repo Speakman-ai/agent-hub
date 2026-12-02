@@ -15,7 +15,6 @@
  *   §3 phase 6  fix dispatch     → `./fix-dispatch.ts`
  *   §3 phase 7  push gate        → this file (head_sha invariant)
  *   §3 phase 8  push             → injected `pushAndCreatePr` dep
- *                                  (sibling card `5c34b2de`)
  *
  * Loop invariant (§3): every fix dispatch re-enters from rebase. Prior
  * reviewer verdicts and step results are stale after a new commit; the
@@ -374,11 +373,9 @@ export function resolveMaxNoProgressNudges(): number {
 // Types
 
 /**
- * Push-step seam. Sibling card `5c34b2de` will land the real
- * implementation (Reviewer App auth, `git push --force-with-lease`,
- * `gh pr create`, body-marker injection via `ensurePrBodyMarker`). Until
- * then the orchestrator only invokes this via the injected dep so the
- * state machine can be exercised end-to-end against a fake.
+ * Push-step seam. The real implementation (`git push --force-with-lease`,
+ * PR creation, body-marker injection via `ensurePrBodyMarker`) is injected
+ * as a dep so the state machine can be exercised end-to-end against a fake.
  */
 export interface PushAndCreatePrArgs {
   runId: string;
@@ -529,8 +526,7 @@ export interface OrchestratorDeps {
   /** Turn-end signal subscriber — see {@link TurnEndSubscriber}. */
   turnEnd: TurnEndSubscriber;
   /**
-   * Push step. Injected so the sibling card `5c34b2de` (Reviewer App
-   * push) can land independently; tests inject a fake. Required at
+   * Push step. Injected so tests can supply a fake. Required at
    * production wiring time — there is no sensible default.
    */
   pushAndCreatePr: PushAndCreatePrFn;
@@ -2988,8 +2984,8 @@ export async function runFinalize(
       // this broadcast surfaces the combined running total.
       broadcastActiveSeconds(deps, runId);
       trace('fix_dispatch', { round: loopCount, phase: 'settled', outcome: fix.outcome });
-      // stalled → mirror the stall onto the card (the "human walked away" branch,
-      // card `490d6c41`) and record the §14 24-hour terminal counter; cancel →
+      // stalled → mirror the stall onto the card (the "human walked away" branch)
+      // and record the §14 24-hour terminal counter; cancel →
       // cancelTerminal; spawn_failed → dispatch_failure. All handled uniformly.
       const settledOutcome = settleFixDispatchOutcome(fix);
       if (settledOutcome) return settledOutcome;

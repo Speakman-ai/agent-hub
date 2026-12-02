@@ -692,7 +692,7 @@ export default function ReplaysScreen({ route }: any) {
         { label: 'Size', value: formatBytes(it.size) },
       ],
     });
-  // The ticket picker isn't ported to mobile yet (follow-up #1392). The Link
+  // The ticket picker isn't ported to mobile yet. The Link
   // action opens the web Replays dashboard — where a capture can be linked to a
   // support ticket — rather than the playback modal. Falls back to a no-op when
   // the server base/project is unknown.

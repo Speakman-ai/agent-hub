@@ -1222,8 +1222,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     // session id on the assigned card. If the agent then follows the
     // "Bias to Action" prompt and POSTs a new card with `session_id` set
     // to its own session, we end up with two cards covering the same
-    // logical task with the same session_id (see card ddfa8ba5 for the
-    // 2026-05 repro). Return the originally-linked card instead of
+    // logical task with the same session_id. Return the originally-linked card instead of
     // creating a duplicate. Title-dedup above already runs first so
     // legitimate "rename a card" flows aren't affected.
     // sessionId above is already merged (body !== undefined ? body : header/spawn key)

@@ -20,7 +20,7 @@ function nonEmptyCredential(value: unknown): string | null {
  * on-disk config, with a back-compat fallback to the removed GitHub App block.
  *
  * Why the fallback exists:
- *   GitHub App + inbound-webhook infrastructure was removed (PR #149). Personal
+ *   GitHub App + inbound-webhook infrastructure was removed. Personal
  *   OAuth now lives under `config.personalOAuth`. But installs that previously
  *   authenticated through a GitHub App still carry their OAuth client id/secret
  *   under the legacy `githubApp.{clientId,clientSecret}` block in config.json.

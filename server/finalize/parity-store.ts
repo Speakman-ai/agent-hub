@@ -299,8 +299,7 @@ export function summarizeParity(records: ReadonlyArray<ParityRecord>): ParitySum
 
 /**
  * Known parity observations to seed a fresh dataset with. The first entry is
- * PR webapp#1001 (commit 6ad87ec) — the documented false-green that
- * motivated this harness: Finalize green (0 failing jobs), GitHub red (3
+ * the documented false-green that motivated this harness: Finalize green (0 failing jobs), GitHub red (3
  * failing jobs).
  */
 export const KNOWN_PARITY_SEEDS: ReadonlyArray<Omit<ParityObservationInput, 'projectId'>> = [

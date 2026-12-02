@@ -1,5 +1,5 @@
 // Mobile adapter for the Customer Support Voting tab. The pure logic lives in
-// shared/ (SPEC-3); this module injects the mobile platform seam — an
+// shared/; this module injects the mobile platform seam: an
 // asynchronous per-device voter token backed by AsyncStorage.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';

@@ -26,7 +26,7 @@
  *   - `onStepFailed` — every step failure that's about to be fix-dispatched.
  *   - `onPushed` — terminal success.
  *   - `onStalled` — terminal stalled-no-response (the "human walked away"
- *     branch, see card `490d6c41`).
+ *     branch).
  *   - `onTerminalFailed` — any other terminal failure (review_failed,
  *     step_failed, ci_config_invalid, timed_out, infra_error, …).
  *

@@ -22,8 +22,7 @@
  *   npx tsx scripts/check-openapi-coverage.ts --strict   # no allowed debt (zero tolerance)
  *
  * Side note: this script does NOT enforce that the *generated*
- * `docs/api/openapi.yaml` matches the registry — that's the second
- * acceptance criterion of card 3ed3bfc9, handled by
+ * `docs/api/openapi.yaml` matches the registry; that is handled by
  * `scripts/check-openapi-freshness.ts`. Both are wired into CI.
  */
 
