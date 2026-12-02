@@ -4,7 +4,9 @@ import {
   DESKTOP_RUNNER_SUBPROTOCOL,
   encodeFrame,
   keyFromRunnerProtocols,
+  localPreviewOriginForPort,
   parseHubToRunnerFrame,
+  parseLocalDevServerSpec,
   parseRunnerToHubFrame,
   runnerKeyProtocol,
   type HubToRunnerFrame,
@@ -111,5 +113,115 @@ describe('desktop runner protocol', () => {
     expect(keyFromRunnerProtocols([DESKTOP_RUNNER_SUBPROTOCOL])).toBeNull();
     expect(keyFromRunnerProtocols(['agenthub.key.not-a-key'])).toBeNull();
     expect(() => runnerKeyProtocol('global-break-glass')).toThrow();
+  });
+});
+
+describe('desktop runner preview frames', () => {
+  const spec = {
+    startCommand: 'npm run dev',
+    buildCommand: null,
+    cwd: 'web',
+    env: { NODE_ENV: 'development' },
+    port: 5173,
+  };
+
+  it('round-trips preview frames both ways', () => {
+    const toHub: RunnerToHubFrame[] = [
+      {
+        type: 'preview-status',
+        sessionId: 's1',
+        ports: [3000, 5173],
+        server: 'ready',
+        message: null,
+        logTail: ['ready in 300ms'],
+      },
+      {
+        type: 'hello',
+        protocolVersion: DESKTOP_RUNNER_PROTOCOL_VERSION,
+        machineId: 'm1',
+        machineName: 'laptop',
+        appVersion: '1.0.0',
+        folders: [],
+        capabilities: ['preview'],
+      },
+    ];
+    for (const frame of toHub) {
+      expect(parseRunnerToHubFrame(encodeFrame(frame))).toEqual({ ok: true, frame });
+    }
+    const toRunner: HubToRunnerFrame[] = [
+      { type: 'preview-watch', sessionId: 's1', remoteProjectId: 'p1' },
+      { type: 'preview-start', sessionId: 's1', remoteProjectId: 'p1', devServer: spec },
+      { type: 'preview-stop', sessionId: 's1' },
+    ];
+    for (const frame of toRunner) {
+      expect(parseHubToRunnerFrame(encodeFrame(frame))).toEqual({ ok: true, frame });
+    }
+  });
+
+  it('sorts and dedupes ports and refuses bad ones', () => {
+    const base = {
+      type: 'preview-status',
+      sessionId: 's1',
+      server: 'idle',
+      message: null,
+      logTail: [],
+    };
+    expect(parseRunnerToHubFrame({ ...base, ports: [5173, 3000, 5173] })).toMatchObject({
+      ok: true,
+      frame: { ports: [3000, 5173] },
+    });
+    expect(parseRunnerToHubFrame({ ...base, ports: [0] }).ok).toBe(false);
+    expect(parseRunnerToHubFrame({ ...base, ports: [], server: 'exploded' }).ok).toBe(false);
+  });
+
+  it('keeps known capabilities and drops unknown ones from newer apps', () => {
+    const parsed = parseRunnerToHubFrame({
+      type: 'hello',
+      protocolVersion: DESKTOP_RUNNER_PROTOCOL_VERSION,
+      machineId: 'm1',
+      machineName: 'laptop',
+      appVersion: '1.0.0',
+      folders: [],
+      capabilities: ['preview', 'teleport'],
+    });
+    expect(parsed).toMatchObject({ ok: true, frame: { capabilities: ['preview'] } });
+  });
+
+  it('refuses dev-server specs that escape the folder', () => {
+    for (const cwd of ['/etc', '..', 'web/../../x', 'C:\\Windows', '\\\\server\\share']) {
+      const r = parseHubToRunnerFrame({
+        type: 'preview-start',
+        sessionId: 's1',
+        remoteProjectId: 'p1',
+        devServer: { ...spec, cwd },
+      });
+      expect(r.ok, cwd).toBe(false);
+    }
+    expect(parseLocalDevServerSpec({ ...spec, env: { 'BAD KEY': 'x' } })).toBeNull();
+    expect(parseLocalDevServerSpec({ ...spec, startCommand: '  ' })).toBeNull();
+    expect(parseLocalDevServerSpec(spec)).toEqual(spec);
+  });
+
+  it('carries the dev server on a turn', () => {
+    const frame: HubToRunnerFrame = {
+      type: 'turn',
+      turnId: 't1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      agentId: 'a1',
+      agentRole: null,
+      engine: 'claude-code',
+      model: null,
+      message: 'hi',
+      systemPrompt: 'sp',
+      cliSessionId: null,
+      devServer: spec,
+    };
+    expect(parseHubToRunnerFrame(encodeFrame(frame))).toEqual({ ok: true, frame });
+  });
+
+  it('canonicalizes local preview origins (port 80 has no port)', () => {
+    expect(localPreviewOriginForPort(80)).toBe('http://localhost');
+    expect(localPreviewOriginForPort(5173)).toBe('http://localhost:5173');
   });
 });

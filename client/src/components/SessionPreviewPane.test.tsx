@@ -572,4 +572,53 @@ describe('SessionPreviewPane', () => {
     aside = container.querySelector('aside[data-testid="session-preview-pane"]');
     expect((aside as any).style.width).toBe('900px');
   });
+
+  describe('desktop-run session previews', () => {
+    const localEvent = {
+      type: 'agenthub_preview',
+      kind: 'preview',
+      sessionId: 's-1',
+      previewId: 'local:s-1',
+      fullUrl: 'http://localhost:5173',
+      previewUrl: 'http://localhost:5173',
+      port: 5173,
+      ports: [
+        { internalPort: 3000, label: 'localhost', primary: false, url: 'http://localhost:3000' },
+        { internalPort: 5173, label: 'localhost', primary: true, url: 'http://localhost:5173' },
+      ],
+      route: '/',
+      runsOn: { machineId: 'm-1', machineName: 'Ana Mac' },
+    };
+
+    it("loads the owner's localhost directly inside the desktop app on that machine", async () => {
+      render(
+        <SessionPreviewPane
+          sessionId="s-1"
+          event={localEvent}
+          onClose={() => {}}
+          electronApi={{ desktopRunnerMachineId: 'm-1' }}
+        />,
+      );
+      const iframe = screen.getByTestId('session-preview-pane-iframe');
+      expect(iframe.getAttribute('src')).toMatch(/^http:\/\/localhost:5173\/?/);
+      expect(screen.getByTestId('session-preview-pane-port-select')).toBeInTheDocument();
+      expect(screen.queryByTestId('session-preview-pane-elsewhere')).toBeNull();
+    });
+
+    it('says where the preview runs anywhere else', () => {
+      render(
+        <SessionPreviewPane
+          sessionId="s-1"
+          event={localEvent}
+          onClose={() => {}}
+          electronApi={{ desktopRunnerMachineId: 'other-machine' }}
+        />,
+      );
+      expect(screen.queryByTestId('session-preview-pane-iframe')).toBeNull();
+      expect(screen.getByTestId('session-preview-pane-elsewhere')).toHaveTextContent(
+        'Preview runs on Ana Mac',
+      );
+      expect(screen.getByTestId('session-preview-pane-url')).toHaveValue('http://localhost:5173');
+    });
+  });
 });

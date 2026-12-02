@@ -17,7 +17,12 @@ import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_OUT,
+  DESKTOP_RUNNER_IPC_PREVIEW_OP,
+  DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
   parseHubToRunnerFrame,
+  type HubPreviewStartFrame,
+  type HubPreviewStopFrame,
+  type HubPreviewWatchFrame,
   type HubPtyCloseFrame,
   type HubPtyOpenFrame,
   type HubPtyResizeFrame,
@@ -25,6 +30,11 @@ import {
   type PtyDataFrame,
   type RunnerToHubFrame,
 } from '../../shared/utils/desktopRunnerProtocol.js';
+import type {
+  LocalPreviewDriveRequest,
+  LocalPreviewDriveResult,
+  LocalPreviewManager,
+} from './local-preview.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -34,7 +44,10 @@ export type HostInboundFrame =
   | HubPtyOpenFrame
   | PtyDataFrame
   | HubPtyResizeFrame
-  | HubPtyCloseFrame;
+  | HubPtyCloseFrame
+  | HubPreviewWatchFrame
+  | HubPreviewStartFrame
+  | HubPreviewStopFrame;
 
 /** One IPC message from main: a Hub frame plus which Hub it came from. */
 export interface HostInboundMessage {
@@ -50,8 +63,16 @@ export interface HostOutboundMessage {
   frame: RunnerToHubFrame;
 }
 
+/** Server to main: run one op in Electron's preview browser. */
+export interface HostPreviewOpMessage extends LocalPreviewDriveRequest {
+  type: typeof DESKTOP_RUNNER_IPC_PREVIEW_OP;
+  id: string;
+}
+
 export interface HostProject {
   id: string;
+  /** The linked local folder. */
+  cwd?: string;
   agents: Array<{
     id: string;
     role?: string | null;
@@ -111,7 +132,16 @@ export interface LocalRunnerHostDeps {
     ): Promise<{ snapshot: string; detach: () => void }>;
     get(sessionId: string): HostPtySession | undefined;
   };
-  send(msg: HostOutboundMessage): void;
+  send(msg: HostOutboundMessage | HostPreviewOpMessage): void;
+  /**
+   * Build the local preview manager (port watch and dev server), given how to
+   * send its frames to a Hub. Absent in tests that do not cover preview.
+   */
+  createPreview?: (
+    send: (hubUrl: string, frame: RunnerToHubFrame) => void,
+  ) => LocalPreviewManager | null;
+  /** How long a preview op may take in Electron before it fails. */
+  previewOpTimeoutMs?: number;
   /** How often to check that a finished turn stays idle. */
   idlePollMs?: number;
   /** Consecutive idle checks before a turn counts as done (ReAct continuations restart it). */
@@ -209,6 +239,13 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     offExit: (() => void) | null;
   }
   const ptys = new Map<string, PtyEntry>();
+  // Releases of preview polling holds: one per running turn and open terminal.
+  const previewHolds = new Map<string, () => void>();
+  const pendingOps = new Map<
+    string,
+    { resolve: (r: LocalPreviewDriveResult) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+  const previewOpTimeoutMs = deps.previewOpTimeoutMs ?? 90_000;
   const hubKeyOf = (hub: { hubUrl: string }) => normalizeHubUrl(hub.hubUrl) ?? hub.hubUrl;
   const turnKey = (hubKey: string, turnId: string) => `${hubKey}\n${turnId}`;
   const ownedPty = (hub: { hubUrl: string }, sessionId: string) => {
@@ -224,6 +261,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       logger.warn(`[desktop-runner] IPC send failed: ${(err as Error).message}`);
     }
   };
+
+  const preview: LocalPreviewManager | null = deps.createPreview?.(out) ?? null;
 
   /** The linked project, and the session row for `sessionId` under it (created when missing). */
   function ensureSession(
@@ -276,6 +315,135 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     return { project, agentId: agent.id };
   }
 
+  function projectFolder(
+    hub: { hubUrl: string; hubId: string | null },
+    remoteProjectId: string,
+  ): string | null {
+    const project = findLinkedProject(deps.getProjects(), hub, remoteProjectId);
+    return project?.cwd || null;
+  }
+
+  /** The linked folder for a preview frame, refusing a session id another local project owns. */
+  function previewFolder(
+    hub: { hubUrl: string; hubId: string | null },
+    sessionId: string,
+    remoteProjectId: string,
+  ): string | null {
+    const project = findLinkedProject(deps.getProjects(), hub, remoteProjectId);
+    if (!project?.cwd) return null;
+    const existing = deps.getSession(sessionId);
+    if (
+      existing &&
+      !existing.deleted_at &&
+      !project.agents.some((a) => a.id === existing.agent_id)
+    ) {
+      return null;
+    }
+    return project.cwd;
+  }
+
+  function previewOwnedBy(hub: { hubUrl: string }, sessionId: string): boolean {
+    const url = preview?.hubUrlOf(sessionId);
+    return !!url && hubKeyOf({ hubUrl: url }) === hubKeyOf(hub);
+  }
+
+  function handlePreviewFrame(
+    hub: { hubUrl: string; hubId: string | null },
+    frame: HubPreviewWatchFrame | HubPreviewStartFrame | HubPreviewStopFrame,
+  ) {
+    if (!preview) return;
+    if (frame.type === 'preview-stop') {
+      if (previewOwnedBy(hub, frame.sessionId)) preview.stop(frame.sessionId);
+      return;
+    }
+    // A session another Hub is watching stays with that Hub.
+    const owner = preview.hubUrlOf(frame.sessionId);
+    if (owner && hubKeyOf({ hubUrl: owner }) !== hubKeyOf(hub)) return;
+    const folder = previewFolder(hub, frame.sessionId, frame.remoteProjectId);
+    if (!folder) {
+      out(hub.hubUrl, {
+        type: 'preview-status',
+        sessionId: frame.sessionId,
+        ports: [],
+        server: 'failed',
+        message: `No folder on this computer is linked to ${frame.remoteProjectId}.`,
+        logTail: [],
+      });
+      return;
+    }
+    if (frame.type === 'preview-watch') {
+      preview.watch(frame.sessionId, hub.hubUrl, folder);
+      return;
+    }
+    // The dev server is a background shell of the local session, so the
+    // session row must exist even when no turn has run in it yet.
+    let projectId: string;
+    try {
+      ({
+        project: { id: projectId },
+      } = ensureSession(hub, {
+        sessionId: frame.sessionId,
+        remoteProjectId: frame.remoteProjectId,
+        agentId: '',
+      }));
+    } catch (err) {
+      out(hub.hubUrl, {
+        type: 'preview-status',
+        sessionId: frame.sessionId,
+        ports: [],
+        server: 'failed',
+        message: (err as Error).message,
+        logTail: [],
+      });
+      return;
+    }
+    preview.start(frame.sessionId, { hubUrl: hub.hubUrl, folder, projectId }, frame.devServer);
+  }
+
+  /** Run one op in Electron's preview browser; resolves with a failed result on timeout. */
+  function drivePreview(req: LocalPreviewDriveRequest): Promise<LocalPreviewDriveResult> {
+    const id = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingOps.delete(id);
+        resolve({
+          ok: false,
+          op: req.op,
+          error: 'The desktop preview browser did not answer in time.',
+        });
+      }, previewOpTimeoutMs);
+      pendingOps.set(id, { resolve, timer });
+      try {
+        deps.send({ type: DESKTOP_RUNNER_IPC_PREVIEW_OP, id, ...req });
+      } catch (err) {
+        clearTimeout(timer);
+        pendingOps.delete(id);
+        resolve({ ok: false, op: req.op, error: (err as Error).message || 'IPC send failed.' });
+      }
+    });
+  }
+
+  function previewResult(raw: { id?: unknown; result?: unknown }) {
+    if (typeof raw.id !== 'string') return;
+    const pending = pendingOps.get(raw.id);
+    if (!pending) return;
+    pendingOps.delete(raw.id);
+    clearTimeout(pending.timer);
+    const r = raw.result as Partial<LocalPreviewDriveResult> | null | undefined;
+    if (!r || typeof r !== 'object' || typeof r.ok !== 'boolean') {
+      pending.resolve({ ok: false, op: 'unknown', error: 'Malformed preview result.' });
+      return;
+    }
+    pending.resolve({
+      ok: r.ok,
+      op: typeof r.op === 'string' ? r.op : 'unknown',
+      ...(r.data !== undefined ? { data: r.data } : {}),
+      ...(typeof r.error === 'string' ? { error: r.error } : {}),
+      ...(typeof r.imageBase64 === 'string' ? { imageBase64: r.imageBase64 } : {}),
+      ...(typeof r.url === 'string' || r.url === null ? { url: r.url } : {}),
+    });
+  }
+
   async function waitIdle(sessionId: string): Promise<void> {
     let quiet = 0;
     while (quiet < idleChecks) {
@@ -321,6 +489,18 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const state: TurnState = { turnId, sessionId, hubKey, cancelled: false, detached: false };
     busySessions.add(sessionId);
     turns.set(key, state);
+    const folder = projectFolder(hub, frame.remoteProjectId);
+    let releasePreview: (() => void) | null = null;
+    if (preview && folder) {
+      preview.setSpec(
+        sessionId,
+        hub.hubUrl,
+        folder,
+        frame.devServer ?? null,
+        findLinkedProject(deps.getProjects(), hub, frame.remoteProjectId)?.id ?? null,
+      );
+      releasePreview = preview.hold(sessionId, hub.hubUrl, folder);
+    }
     const relay = (f: RunnerToHubFrame) => {
       if (!state.detached) out(hub.hubUrl, f);
     };
@@ -349,6 +529,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         message: (err as Error)?.message || 'The turn failed.',
       });
     } finally {
+      releasePreview?.();
       untap();
       // The session is idle again (waitIdle covered ReAct continuations), so
       // a later ordinary local chat in it builds its own prompt.
@@ -423,10 +604,17 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       return;
     }
     entry.detach = attached.detach;
+    const folder = projectFolder(hub, frame.remoteProjectId);
+    if (preview && folder) {
+      previewHolds.get(sessionId)?.();
+      previewHolds.set(sessionId, preview.hold(sessionId, hub.hubUrl, folder));
+    }
     entry.offExit =
       deps.ptyHost.get(sessionId)?.onExit((e) => {
         if (!currentPty(sessionId, token)) return;
         ptys.delete(sessionId);
+        previewHolds.get(sessionId)?.();
+        previewHolds.delete(sessionId);
         out(hub.hubUrl, {
           type: 'pty-exit',
           sessionId,
@@ -444,6 +632,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const entry = ptys.get(sessionId);
     if (!entry) return;
     ptys.delete(sessionId);
+    previewHolds.get(sessionId)?.();
+    previewHolds.delete(sessionId);
     entry.offExit?.();
     entry.detach?.();
   }
@@ -467,6 +657,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const closed = raw as { type?: unknown; hubUrl?: unknown };
     if (closed.type === DESKTOP_RUNNER_IPC_HUB_CLOSED && typeof closed.hubUrl === 'string') {
       hubClosed({ hubUrl: closed.hubUrl });
+      return true;
+    }
+    if (closed.type === DESKTOP_RUNNER_IPC_PREVIEW_RESULT) {
+      previewResult(raw as { id?: unknown; result?: unknown });
       return true;
     }
     const msg = raw as Partial<HostInboundMessage>;
@@ -504,6 +698,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'pty-close':
         if (ownedPty(hub, frame.sessionId)) closePty(frame.sessionId);
         break;
+      case 'preview-watch':
+      case 'preview-start':
+      case 'preview-stop':
+        handlePreviewFrame(hub, frame);
+        break;
       default:
         break;
     }
@@ -512,6 +711,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
 
   return {
     handleMessage,
+    drivePreview,
+    /** The local preview manager, when preview is wired. */
+    preview,
     /** Turn ids in flight (tests and diagnostics). */
     activeTurns: () => [...turns.values()].map((t) => t.turnId),
     /** Drop every terminal viewer, e.g. when the IPC parent goes away. */

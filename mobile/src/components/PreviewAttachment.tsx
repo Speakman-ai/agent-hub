@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, Linking, Image, ScrollView, StyleSheet } from 'react-native';
 import { colors } from '../theme/colors';
+import { previewRunsOn } from '../utils/previewEvents';
 /**
  * Mobile mirror of `client/src/components/PreviewAttachment.jsx`.
  *
@@ -65,7 +66,10 @@ export default function PreviewAttachment({ event, onRetry, onTouch }: any) {
     );
   }
   // Default: preview ready.
-  const renderUrl = event.fullUrl || event.previewUrl || '';
+  // A desktop-run session's app listens on its owner's computer; a phone
+  // cannot open that localhost, so name the machine instead.
+  const runsOn = previewRunsOn(event);
+  const renderUrl = runsOn ? '' : event.fullUrl || event.previewUrl || '';
   return (
     <View style={styles.ready}>
       <View style={styles.chipRow}>
@@ -75,6 +79,12 @@ export default function PreviewAttachment({ event, onRetry, onTouch }: any) {
         {event.target ? <Chip label={event.target.toUpperCase()} tone="muted" /> : null}
       </View>
       {event.agentReason ? <Text style={styles.reason}>{event.agentReason}</Text> : null}
+      {runsOn ? (
+        <Text style={styles.reason} testID="preview-runs-on">
+          Preview runs on {runsOn.machineName || 'another computer'}. Open this session in the Agent
+          Hub desktop app there to see it.
+        </Text>
+      ) : null}
       {event.screenshotPath ? (
         <Image
           source={{ uri: event.screenshotPath }}

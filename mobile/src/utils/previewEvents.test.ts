@@ -5,6 +5,7 @@ import {
   previewPaneStatus,
   previewLifecycleSeq,
   resolvePreviewEvent,
+  previewRunsOn,
 } from './previewEvents';
 
 describe('applyPreviewEvent', () => {
@@ -187,5 +188,15 @@ describe('applyPreviewEvent', () => {
     expect(previewPaneStatus({ kind: 'preview_unavailable' })).toBe('unavailable');
     expect(previewPaneStatus(null)).toBe('idle');
     expect(previewEventUrl({ kind: 'preview_starting' })).toBe('');
+  });
+});
+
+describe('previewRunsOn', () => {
+  it('names the machine of a desktop-run preview and ignores Hub previews', () => {
+    expect(
+      previewRunsOn({ kind: 'preview', runsOn: { machineId: 'm1', machineName: 'Ana Mac' } }),
+    ).toEqual({ machineId: 'm1', machineName: 'Ana Mac' });
+    expect(previewRunsOn({ kind: 'preview', fullUrl: 'https://hub/preview' })).toBeNull();
+    expect(previewRunsOn(null)).toBeNull();
   });
 });

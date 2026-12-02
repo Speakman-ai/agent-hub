@@ -17,6 +17,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { wrapGuestChatProcess, type ActiveChatProcess } from '../active-chat-process.js';
 import type { BroadcastFn } from '../types.js';
+import type { LocalDevServerSpec } from '../../shared/utils/desktopRunnerProtocol.js';
 import {
   DesktopRunnerTurnError,
   type DesktopRunnerRegistry,
@@ -62,6 +63,8 @@ export interface DesktopTurnArgs {
   content: string;
   systemPrompt: string;
   cliSessionId: string | null;
+  /** The project's dev server, so the agent's `preview` start can run it on the machine. */
+  devServer?: LocalDevServerSpec | null;
 }
 
 /** Local events that describe local state the cloud keeps for itself. */
@@ -201,6 +204,7 @@ export async function runDesktopRunnerTurn(
       message: args.message,
       systemPrompt: args.systemPrompt,
       cliSessionId: args.cliSessionId,
+      ...(args.devServer ? { devServer: args.devServer } : {}),
     });
   } catch (err) {
     const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';

@@ -22,6 +22,8 @@ import {
   derivePreviewIndicator,
   previewIndicatorTitle,
   PREVIEW_DEVICE_PRESETS,
+  previewAccess,
+  nextLocalPreviewEvents,
 } from './sessionPreviewState';
 
 describe('derivePaneState', () => {
@@ -989,5 +991,49 @@ describe('resolvePreviewHydration', () => {
         currentSeq: 1,
       }),
     ).toBeNull();
+  });
+});
+
+describe('desktop-run session previews', () => {
+  const local = {
+    kind: 'preview',
+    fullUrl: 'http://localhost:5173',
+    runsOn: { machineId: 'm-1', machineName: 'Ana Mac' },
+  };
+
+  it('previewAccess picks the Hub path, this machine, or elsewhere', () => {
+    expect(previewAccess({ kind: 'preview', fullUrl: 'http://localhost:4101' }, null)).toBe('hub');
+    expect(previewAccess(local, { desktopRunnerMachineId: 'm-1' })).toBe('here');
+    expect(previewAccess(local, { desktopRunnerMachineId: 'm-2' })).toBe('elsewhere');
+    expect(previewAccess(local, null)).toBe('elsewhere');
+  });
+
+  it('shows the pane for a detected local app even without preview config', () => {
+    expect(
+      shouldShowSessionPreviewPane({
+        activeSessionId: 's1',
+        project: { prEnv: {} },
+        activePreviewEvent: local,
+        paneOpenBySession: {},
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowSessionPreviewPane({
+        activeSessionId: 's1',
+        project: { prEnv: {} },
+        activePreviewEvent: { kind: 'preview', fullUrl: 'http://localhost:1' },
+        paneOpenBySession: {},
+      }),
+    ).toBe(false);
+  });
+
+  it('nextLocalPreviewEvents stores fetched events and clears a stale local one', () => {
+    const prev = { s1: local, s2: { kind: 'preview_starting' } };
+    expect(nextLocalPreviewEvents(prev, 's1', local)).toBe(prev);
+    const moved = { ...local, fullUrl: 'http://localhost:3000' };
+    expect(nextLocalPreviewEvents(prev, 's1', moved).s1).toBe(moved);
+    expect(nextLocalPreviewEvents(prev, 's1', null)).toEqual({ s2: { kind: 'preview_starting' } });
+    // A Hub preview is not this poll's to clear.
+    expect(nextLocalPreviewEvents(prev, 's2', null)).toBe(prev);
   });
 });

@@ -13,10 +13,12 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type {
+  DesktopRunnerCapability,
   HubToRunnerFrame,
   HubTurnFrame,
   PtyDataFrame,
   RunnerFolder,
+  RunnerPreviewStatusFrame,
   RunnerPtyErrorFrame,
   RunnerPtyExitFrame,
   RunnerToHubFrame,
@@ -30,6 +32,8 @@ export interface DesktopRunnerInfo {
   appVersion: string;
   folders: RunnerFolder[];
   connectedAt: string;
+  /** Optional features the app announced in its hello. */
+  capabilities?: DesktopRunnerCapability[];
 }
 
 /** The transport behind one registered runner. */
@@ -69,6 +73,7 @@ export interface DesktopRunnerRegistryEvents {
   disconnect: [DesktopRunnerInfo];
   folders: [DesktopRunnerInfo];
   pty: [{ userId: string; machineId: string; frame: RunnerPtyFrame }];
+  preview: [{ userId: string; machineId: string; frame: RunnerPreviewStatusFrame }];
 }
 
 interface PendingTurn {
@@ -168,7 +173,12 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     const machines = this.#byUser.get(info.userId) ?? new Map<string, Entry>();
     this.#byUser.set(info.userId, machines);
     const entry: Entry = {
-      info: { ...info, folders: [...info.folders], connectedAt: new Date().toISOString() },
+      info: {
+        ...info,
+        folders: [...info.folders],
+        ...(info.capabilities ? { capabilities: [...info.capabilities] } : {}),
+        connectedAt: new Date().toISOString(),
+      },
       transport,
       turns: new Map(),
     };
@@ -251,6 +261,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'pty-exit':
       case 'pty-error':
         this.emit('pty', { userId, machineId, frame });
+        return;
+      case 'preview-status':
+        this.emit('preview', { userId, machineId, frame });
         return;
       default:
         return;
@@ -335,7 +348,27 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     }
     return entry.transport.send(frame);
   }
+
+  /** Send a preview frame, checking the machine is connected, linked and new enough. */
+  sendPreview(
+    userId: string,
+    machineId: string,
+    frame: Extract<HubToRunnerFrame, { type: 'preview-watch' | 'preview-start' | 'preview-stop' }>,
+  ): PreviewSendResult {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) return 'offline';
+    if (!entry.info.capabilities?.includes('preview')) return 'unsupported';
+    if (
+      frame.type !== 'preview-stop' &&
+      !entry.info.folders.some((f) => f.remoteProjectId === frame.remoteProjectId)
+    ) {
+      return 'not_linked';
+    }
+    return entry.transport.send(frame) ? 'sent' : 'offline';
+  }
 }
+
+export type PreviewSendResult = 'sent' | 'offline' | 'not_linked' | 'unsupported';
 
 /** The process-wide registry the Hub's runner socket and routes share. */
 export const desktopRunnerRegistry = new DesktopRunnerRegistry();

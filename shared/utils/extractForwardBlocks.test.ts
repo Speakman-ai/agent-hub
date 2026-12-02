@@ -80,14 +80,14 @@ describe('extractForwardBlocks', () => {
   it('reads an epic manager block that names the prompt "brief" and omits projectId', () => {
     const text = fence({
       cardId: '9f842dd1-dc98-40ca-ab80-a79d1dd9ebb9',
-      agentId: 'survey-tracker-dev',
+      agentId: 'demo-app-dev',
       brief: 'Finish pin-setting visibility and assignment for survey jobs.',
     });
     const { forwards, strippedText } = extractForwardBlocks(text);
     expect(forwards).toHaveLength(1);
     expect(forwards[0]).toMatchObject({
       projectId: '',
-      agentId: 'survey-tracker-dev',
+      agentId: 'demo-app-dev',
       cardId: '9f842dd1-dc98-40ca-ab80-a79d1dd9ebb9',
       prompt: 'Finish pin-setting visibility and assignment for survey jobs.',
     });

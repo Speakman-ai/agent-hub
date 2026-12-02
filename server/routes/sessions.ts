@@ -163,6 +163,7 @@ import {
   startSessionPreview,
   type StartSessionPreviewDeps,
 } from '../preview/start-session-preview.js';
+import { getDesktopPreviewHub } from '../desktop-runner/hub-preview.js';
 import { createPreviewProxyHandler } from '../preview/preview-proxy.js';
 import { getSessionPreviewPort } from '../preview/session-preview-port.js';
 import {
@@ -3065,6 +3066,16 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         if (!userOwnsSession(req as AuthenticatedRequest, sessionId)) {
           return res.status(404).json({ error: 'Session not found' });
         }
+        const desktopPreview = getDesktopPreviewHub();
+        if (desktopPreview?.handles(sessionId)) {
+          // The app runs on the owner's machine; its dev server stops there.
+          const stopped = desktopPreview.stop(
+            sessionId,
+            (req as AuthenticatedRequest).authUserId ?? null,
+          );
+          if (!stopped.ok) return res.status(stopped.statusCode).json({ error: stopped.error });
+          return res.json({ ok: true, stopped: true });
+        }
         await stopPreviewOnlyForSession(sessionId);
         deps.broadcast({
           type: 'agenthub_preview',
@@ -3169,6 +3180,20 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           reason?: string;
           mode?: 'rebuild' | 'restart-server';
         };
+        const desktopPreview = getDesktopPreviewHub();
+        if (desktopPreview?.handles(sessionId)) {
+          // Runs the project's dev server in the linked folder on the owner's machine.
+          const found = findAgent(session.agent_id);
+          if (!found) return res.status(404).json({ error: 'Agent not found' });
+          const started = desktopPreview.start(
+            sessionId,
+            (req as AuthenticatedRequest).authUserId ?? null,
+            found.project.id,
+            found.project.prEnv?.devServer,
+          );
+          if (!started.ok) return res.status(started.statusCode).json({ error: started.error });
+          return res.json({ ok: true, started: true });
+        }
         const result = await startSessionPreview({
           sessionId,
           body,
@@ -3242,6 +3267,18 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       const sessionId = req.params.sessionId as string;
       if (!userOwnsSession(req as AuthenticatedRequest, sessionId)) {
         return res.status(404).json({ error: 'Session not found' });
+      }
+      const desktopPreview = getDesktopPreviewHub();
+      if (desktopPreview?.handles(sessionId)) {
+        const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+        const found = session ? findAgent(session.agent_id) : null;
+        return res.json({
+          event: desktopPreview.stateEvent(
+            sessionId,
+            (req as AuthenticatedRequest).authUserId ?? null,
+            found?.project.id ?? null,
+          ),
+        });
       }
       const runtime = deps.getDevServerRuntime?.() as SessionPreviewStateRuntime | null | undefined;
       const event = getSessionPreviewStateEvent(runtime, sessionId);

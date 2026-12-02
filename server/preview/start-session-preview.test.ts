@@ -68,6 +68,27 @@ describe('startSessionPreview', () => {
     expect(handlePreviewBlock).not.toHaveBeenCalled();
   });
 
+  it('never boots a preview on this host for a desktop-run session', async () => {
+    const result = await startSessionPreview({
+      sessionId: 'sess-1',
+      broadcast: vi.fn(),
+      findAgent: () => ({ project, agent: { id: 'a1' } }),
+      getSession: () =>
+        ({
+          ...session,
+          runner_kind: 'desktop',
+          runner_machine_id: 'm1',
+          runner_machine_name: 'Laptop',
+        }) as SessionRow,
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: 'This session runs on Laptop; its preview runs there, not on the Hub.',
+      statusCode: 409,
+    });
+    expect(handlePreviewBlock).not.toHaveBeenCalled();
+  });
+
   it('adapts the managed dev-server runtime and preserves the worktree cwd', async () => {
     const broadcast = vi.fn();
     const runtime = {
