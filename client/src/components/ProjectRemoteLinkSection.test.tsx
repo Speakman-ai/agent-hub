@@ -102,6 +102,60 @@ describe('ProjectRemoteLinkSection', () => {
     expect(onProjectsChange).toHaveBeenCalled();
   });
 
+  it('offers a GitHub remote in the default transport and links with the chosen one', async () => {
+    const githubCheck = {
+      ...missingCheck,
+      remotes: [{ name: 'origin', url: 'git@github.com:me/notes.git' }],
+      source: 'github',
+      githubRepo: 'acme/web',
+      expectedUrl: 'git@github.com:acme/web.git',
+      github: {
+        transport: 'ssh',
+        urls: {
+          https: 'https://github.com/acme/web.git',
+          ssh: 'git@github.com:acme/web.git',
+        },
+      },
+      message: 'Acme lives on GitHub (acme/web). No remote in this folder points at it.',
+    };
+    (api.checkProjectRemoteLink as any).mockResolvedValue(githubCheck);
+    render(<ProjectRemoteLinkSection project={project} />);
+    const select = await screen.findByTestId('project-remote-link-project');
+    await waitFor(() => expect(screen.getByText('Acme')).toBeTruthy());
+    fireEvent.change(select, { target: { value: 'acme' } });
+    const transport = (await screen.findByTestId(
+      'project-remote-link-transport',
+    )) as HTMLSelectElement;
+    expect(transport.value).toBe('ssh');
+    expect(screen.getByTestId('project-remote-link-url').textContent).toBe(
+      'git@github.com:acme/web.git',
+    );
+    fireEvent.change(transport, { target: { value: 'https' } });
+    expect(screen.getByTestId('project-remote-link-url').textContent).toBe(
+      'https://github.com/acme/web.git',
+    );
+    fireEvent.click(screen.getByTestId('project-remote-link-add'));
+    await waitFor(() =>
+      expect(api.linkProjectRemote).toHaveBeenCalledWith('notes', {
+        hubId: 'h1',
+        remoteProjectId: 'acme',
+        transport: 'https',
+        gitRemote: { action: 'add', name: 'agenthub' },
+      }),
+    );
+  });
+
+  it('shows the GitHub repo of a GitHub link in settings', async () => {
+    render(
+      <ProjectRemoteLinkSection
+        project={{ ...project, remoteLink: { ...link, source: 'github', githubRepo: 'acme/web' } }}
+      />,
+    );
+    expect((await screen.findByTestId('project-remote-link-github')).textContent).toBe(
+      'GitHub: acme/web',
+    );
+  });
+
   it('drops a slow check for an earlier selection and links the shown one', async () => {
     (api.listRemoteHubProjects as any).mockResolvedValue({
       projects: [
@@ -188,6 +242,13 @@ describe('RemoteLinkBadge', () => {
     const badge = await screen.findByTestId('topbar-remote-link');
     expect(badge.textContent).toBe('LocalLinked to Acme on hub.example.com');
     expect(screen.getByTestId('topbar-local-badge').textContent).toBe('Local');
+  });
+
+  it('shows the GitHub repo in the header for a GitHub link only', async () => {
+    render(<RemoteLinkBadge link={{ ...link, source: 'github', githubRepo: 'acme/web' }} />);
+    expect((await screen.findByTestId('topbar-remote-link-github')).textContent).toBe(
+      'GitHub: acme/web',
+    );
   });
 
   it('shows a signed-out state', async () => {

@@ -32,6 +32,7 @@ let prevBridge: RemoteHubBridge;
 let prevMode: string | undefined;
 let gitHostBody: Record<string, unknown>;
 let projectsStatus: number;
+let remoteEntry: Record<string, unknown>;
 const saveProjects = vi.fn();
 const broadcast = vi.fn();
 const fetchMock = vi.fn();
@@ -74,11 +75,12 @@ beforeEach(() => {
     cloneUrl: 'https://bob@hub.example.com/git/acme.git',
   };
   projectsStatus = 200;
+  remoteEntry = { id: 'acme', name: 'Acme' };
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
     expect(new Headers(init.headers).get('X-API-Key')).toBe(SECRET);
     if (url === 'https://hub.example.com/api/projects') {
-      return new Response(JSON.stringify([{ id: 'acme', name: 'Acme' }]), {
+      return new Response(JSON.stringify([remoteEntry]), {
         status: projectsStatus,
       });
     }
@@ -266,5 +268,117 @@ describe('local project link routes', () => {
     expect(project.remoteLink).toBeUndefined();
     expect(saveProjects).toHaveBeenCalled();
     expect(git('remote', 'get-url', 'origin').trim()).toBe(HOSTED);
+  });
+
+  describe('GitHub-hosted remote project', () => {
+    beforeEach(() => {
+      gitHostBody = { enabled: false, repoExists: false, cloneUrl: null };
+      remoteEntry = { id: 'acme', name: 'Acme', githubRepo: 'Acme/Web' };
+    });
+
+    it('reports the GitHub source and matches an ssh remote', async () => {
+      git('remote', 'add', 'origin', 'git@github.com:acme/web.git');
+      const check = await request(makeApp()).get(`${linkUrl}/check?hubId=h1&remoteProjectId=acme`);
+      expect(check.body).toMatchObject({
+        verdict: 'matched',
+        source: 'github',
+        githubRepo: 'Acme/Web',
+        matchedRemote: 'origin',
+        expectedUrl: 'git@github.com:Acme/Web.git',
+        github: {
+          transport: 'ssh',
+          urls: {
+            https: 'https://github.com/Acme/Web.git',
+            ssh: 'git@github.com:Acme/Web.git',
+          },
+        },
+      });
+      const res = await request(makeApp())
+        .put(linkUrl)
+        .send({ hubId: 'h1', remoteProjectId: 'acme' });
+      expect(res.status).toBe(200);
+      expect(project.remoteLink).toMatchObject({
+        source: 'github',
+        githubRepo: 'Acme/Web',
+        gitRemoteName: 'origin',
+      });
+    });
+
+    it('takes the repo from a github.com repoUrl when githubRepo is unset', async () => {
+      remoteEntry = { id: 'acme', name: 'Acme', repoUrl: 'https://github.com/acme/web.git' };
+      const check = await request(makeApp()).get(`${linkUrl}/check?hubId=h1&remoteProjectId=acme`);
+      expect(check.body).toMatchObject({
+        verdict: 'missing',
+        source: 'github',
+        githubRepo: 'acme/web',
+        expectedUrl: 'https://github.com/acme/web.git',
+      });
+    });
+
+    it('adds a missing remote in the transport the folder already uses', async () => {
+      git('remote', 'add', 'fork', 'ssh://git@github.com/me/web.git');
+      const res = await request(makeApp())
+        .put(linkUrl)
+        .send({ hubId: 'h1', remoteProjectId: 'acme', gitRemote: { action: 'add', name: 'up' } });
+      expect(res.status).toBe(200);
+      expect(git('remote', 'get-url', 'up').trim()).toBe('git@github.com:Acme/Web.git');
+      expect(res.body.remoteLink).toMatchObject({ source: 'github', gitRemoteName: 'up' });
+    });
+
+    it('adds a missing remote over https by default, or the transport asked for', async () => {
+      const res = await request(makeApp())
+        .put(linkUrl)
+        .send({
+          hubId: 'h1',
+          remoteProjectId: 'acme',
+          gitRemote: { action: 'add', name: 'agenthub' },
+        });
+      expect(res.status).toBe(200);
+      expect(git('remote', 'get-url', 'agenthub').trim()).toBe('https://github.com/Acme/Web.git');
+
+      git('remote', 'remove', 'agenthub');
+      delete project.remoteLink;
+      const ssh = await request(makeApp())
+        .put(linkUrl)
+        .send({
+          hubId: 'h1',
+          remoteProjectId: 'acme',
+          transport: 'ssh',
+          gitRemote: { action: 'add', name: 'agenthub' },
+        });
+      expect(ssh.status).toBe(200);
+      expect(git('remote', 'get-url', 'agenthub').trim()).toBe('git@github.com:Acme/Web.git');
+    });
+
+    it('prefers the Hub-hosted repo when the Hub hosts one too', async () => {
+      gitHostBody = { enabled: true, repoExists: true, cloneUrl: HOSTED };
+      git('remote', 'add', 'origin', 'git@github.com:acme/web.git');
+      const check = await request(makeApp()).get(`${linkUrl}/check?hubId=h1&remoteProjectId=acme`);
+      expect(check.body).toMatchObject({
+        verdict: 'missing',
+        source: 'hub',
+        githubRepo: null,
+        github: null,
+        expectedUrl: HOSTED,
+      });
+    });
+
+    it('is not_hosted, naming both options, when neither exists', async () => {
+      remoteEntry = { id: 'acme', name: 'Acme', repoUrl: 'https://gitlab.com/acme/web.git' };
+      const check = await request(makeApp()).get(`${linkUrl}/check?hubId=h1&remoteProjectId=acme`);
+      expect(check.body.verdict).toBe('not_hosted');
+      expect(check.body.source).toBeNull();
+      expect(check.body.message).toMatch(/hosted on that Hub and no GitHub repository/);
+    });
+  });
+
+  it('records a Hub source on Hub-hosted links', async () => {
+    git('remote', 'add', 'origin', HOSTED);
+    const res = await request(makeApp())
+      .put(linkUrl)
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    expect(res.body.remoteLink.source).toBe('hub');
+    expect(res.body.remoteLink.githubRepo).toBeUndefined();
+    expect(res.body.check.source).toBe('hub');
   });
 });

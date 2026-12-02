@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import {
   api,
+  type GitTransportWire,
   type ProjectLinkCheckWire,
   type ProjectRemoteLinkWire,
   type RemoteHubWire,
@@ -18,6 +19,11 @@ export function hubHost(url: string): string {
   }
 }
 
+/** `GitHub: owner/repo` for a GitHub-linked project, else null. */
+export function githubLinkLabel(link: ProjectRemoteLinkWire | null | undefined): string | null {
+  return link?.source === 'github' && link.githubRepo ? `GitHub: ${link.githubRepo}` : null;
+}
+
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
@@ -25,7 +31,8 @@ function errorMessage(err: unknown, fallback: string): string {
 /**
  * Local desktop app, work-in-place projects only: link the folder to a project
  * on a signed-in remote Hub. Linking needs a git remote pointing at the remote
- * project's hosted repo; when there is none it can be added here.
+ * project's repo (Hub-hosted or on GitHub); when there is none it can be added
+ * here.
  */
 export default function ProjectRemoteLinkSection({ project, onProjectsChange, showToast }: any) {
   const eligible =
@@ -43,6 +50,7 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
   const [check, setCheck] = useState<ProjectLinkCheckWire | null>(null);
   const [remoteName, setRemoteName] = useState('');
   const [repointName, setRepointName] = useState('');
+  const [transport, setTransport] = useState<GitTransportWire>('https');
   const [checking, setChecking] = useState(false);
   // A link or unlink request in flight. Kept apart from `checking` so a check
   // never ends a mutation's lock; the ref blocks a second submit before the
@@ -112,6 +120,7 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
         setCheck(res);
         setRemoteName(res.suggestedRemoteName);
         setRepointName(res.remotes[0]?.name ?? '');
+        if (res.github) setTransport(res.github.transport);
       } catch (err) {
         if (seq !== checkSeq.current) return;
         setError(errorMessage(err, 'Could not check the git remotes'));
@@ -135,6 +144,7 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
       await api.linkProjectRemote(project.id, {
         hubId: check.hubId,
         remoteProjectId: check.remoteProject.id,
+        ...(check.github ? { transport } : {}),
         gitRemote,
       });
       onProjectsChange?.();
@@ -166,6 +176,8 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
   };
 
   const linkedHub = link ? hubs.find((h) => h.id === link.hubId) : null;
+  const linkedGithub = githubLinkLabel(link);
+  const newRemoteUrl = check?.github ? check.github.urls[transport] : check?.expectedUrl;
 
   return (
     <div className="space-y-2" data-testid={`project-remote-link-${project.id}`}>
@@ -184,6 +196,11 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
               Linked to <span className="font-medium text-gray-100">{link.projectName}</span> on{' '}
               {hubHost(link.hubUrl)}
             </div>
+            {linkedGithub && (
+              <div className="truncate text-gray-400" data-testid="project-remote-link-github">
+                {linkedGithub}
+              </div>
+            )}
             <div className="text-gray-500">
               Git remote <code>{link.gitRemoteName}</code>
               {(!linkedHub || linkedHub.status === 'signed_out') && (
@@ -287,7 +304,22 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
                       className="w-28 rounded-md border border-gray-700 bg-gray-900 px-2 py-1 text-gray-200"
                       aria-label="New remote name"
                     />
-                    <span className="truncate text-gray-500">{check.expectedUrl}</span>
+                    {check.github && (
+                      <select
+                        value={transport}
+                        onChange={(e) => setTransport(e.target.value as GitTransportWire)}
+                        disabled={mutating !== null}
+                        className="rounded-md border border-gray-700 bg-gray-900 px-2 py-1 text-gray-200"
+                        aria-label="Remote transport"
+                        data-testid="project-remote-link-transport"
+                      >
+                        <option value="https">HTTPS</option>
+                        <option value="ssh">SSH</option>
+                      </select>
+                    )}
+                    <span className="truncate text-gray-500" data-testid="project-remote-link-url">
+                      {newRemoteUrl}
+                    </span>
                     <button
                       type="button"
                       onClick={() => doLink({ action: 'add', name: remoteName.trim() })}

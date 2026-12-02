@@ -12249,7 +12249,16 @@ components:
           type: string
         gitRemoteName:
           type: string
-          description: Remote in the folder that points at the project's hosted repo.
+          description: Remote in the folder that points at the project's repo.
+        source:
+          type: string
+          enum:
+            - hub
+            - github
+          description: "Where the repo lives: hosted on the remote Hub, or on GitHub. Absent on older links, which are Hub-hosted."
+        githubRepo:
+          type: string
+          description: "`owner/repo` when `source` is `github`."
         linkedAt:
           type: string
       required:
@@ -12270,7 +12279,7 @@ components:
             - missing
             - not_git_repo
             - not_hosted
-          description: "`matched`: a remote already points at the hosted repo. `missing`: none does; the remote project has a hosted repo, so one can be added. `not_git_repo`: the folder is not a git repo, linking is refused. `not_hosted`: the remote project has no hosted repo."
+          description: "`matched`: a remote already points at the project's repo. `missing`: none does, so one can be added. `not_git_repo`: the folder is not a git repo, linking is refused. `not_hosted`: the remote project has neither a Hub-hosted repo nor a GitHub repository."
         hubId:
           type: string
         hubUrl:
@@ -12285,9 +12294,45 @@ components:
           required:
             - id
             - name
+        source:
+          type: string
+          nullable: true
+          enum:
+            - hub
+            - github
+            - null
+          description: "`hub` when the remote Hub hosts the repo, else `github` from the remote project's `githubRepo` or github.com `repoUrl`. Null when neither exists or the folder was not checked."
+        githubRepo:
+          type: string
+          nullable: true
+          description: "`owner/repo` for a GitHub source."
         expectedUrl:
           type: string
-          description: Plain URL (`<hub>/git/<projectId>.git`) a new remote points at.
+          description: "Plain URL a new remote points at: `<hub>/git/<projectId>.git`, or the GitHub URL in `github.transport`."
+        github:
+          type: object
+          nullable: true
+          properties:
+            transport:
+              type: string
+              enum:
+                - https
+                - ssh
+              description: The folder's other GitHub remotes' transport, else https.
+            urls:
+              type: object
+              properties:
+                https:
+                  type: string
+                ssh:
+                  type: string
+              required:
+                - https
+                - ssh
+          required:
+            - transport
+            - urls
+          description: "GitHub source: the remote URL per transport."
         matchedRemote:
           type: string
           nullable: true
@@ -12313,7 +12358,10 @@ components:
         - hubId
         - hubUrl
         - remoteProject
+        - source
+        - githubRepo
         - expectedUrl
+        - github
         - matchedRemote
         - remotes
         - suggestedRemoteName
@@ -49542,6 +49590,16 @@ paths:
           required: true
           name: remoteProjectId
           in: query
+        - schema:
+            type: string
+            enum:
+              - https
+              - ssh
+            description: "GitHub source: build `expectedUrl` with this transport instead of the default."
+          required: false
+          description: "GitHub source: build `expectedUrl` with this transport instead of the default."
+          name: transport
+          in: query
       responses:
         "200":
           description: The git-remote verdict.
@@ -49602,6 +49660,12 @@ paths:
                 remoteProjectId:
                   type: string
                   minLength: 1
+                transport:
+                  type: string
+                  enum:
+                    - https
+                    - ssh
+                  description: "GitHub source: the transport of the URL `gitRemote` writes. Defaults to the folder's other GitHub remotes, else https."
                 gitRemote:
                   type: object
                   properties:
@@ -49617,7 +49681,7 @@ paths:
                   required:
                     - action
                     - name
-                  description: "When no remote points at the hosted repo: `add` a new remote, or `set-url` to repoint an existing one. Only the plain URL is written; the key never is."
+                  description: "When no remote points at the project's repo: `add` a new remote, or `set-url` to repoint an existing one. Only the plain URL is written; the key never is."
               required:
                 - hubId
                 - remoteProjectId
@@ -49656,7 +49720,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProjectLinkErrorResponse"
         "409":
-          description: No remote points at the hosted repo and `gitRemote` was not given, the name is taken, or the remote project has no hosted repo.
+          description: No remote points at the project's repo and `gitRemote` was not given, the name is taken, or the remote project has neither a hosted repo nor a GitHub repository.
           content:
             application/json:
               schema:

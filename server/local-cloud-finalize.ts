@@ -46,7 +46,7 @@ import {
   type HandoffTranscriptMessage,
 } from './session-handoff-transcript.js';
 import { FINALIZE_TERMINAL_STATUSES } from './finalize/terminal-statuses.js';
-import { hubProjectGitUrl } from './remote-project-link.js';
+import { hubProjectGitUrl, linkSource } from './remote-project-link.js';
 import type { MessageRow, Project, ProjectRemoteLink } from './types.js';
 
 export type CloudFinalizeAutomation = 'manual' | 'review' | 'push' | 'merge';
@@ -1057,6 +1057,8 @@ function linkFor(ctx: CloudFinalizeContext): ProjectRemoteLink | null {
   const link = linkedRemoteFor(ctx.project);
   if (!link || !ctx.session) return null;
   if (!sessionWorksInPlace(ctx.project, ctx.session)) return null;
+  // Pushing goes to the Hub-hosted repo; GitHub-linked projects cannot hand off yet.
+  if (linkSource(link) !== 'hub') return null;
   return link;
 }
 
