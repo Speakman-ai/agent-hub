@@ -26,8 +26,9 @@
  *   - **All IO is injectable.** `spawn`, the log sink, `kill`, `clock`, and
  *     the WebSocket `broadcast` all flow through the constructor so tests
  *     inject fakes without touching the OS or `vi.mock('child_process')`.
- *   - **Own process group.** Children are spawned `detached: true` so
- *     `kill(-pid)` reaches the whole shell → grandchild tree on stop.
+ *   - **Whole tree.** Launching, liveness, and termination go through a
+ *     {@link ShellProcessTree}: a POSIX process group (`sh -c`, `kill(-pid)`)
+ *     or, on Windows, `cmd.exe` supervised inside a named Job Object.
  *   - **Status model.** `running → exited` (code 0) | `failed` (code ≠ 0
  *     or spawn/child error) | `stopped` (we SIGTERMed it). A row never
  *     leaves a terminal status.
@@ -35,9 +36,9 @@
 
 import type { Database } from 'better-sqlite3';
 import type { ChildProcess, SpawnOptions } from 'child_process';
-import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
+import os from 'os';
+import path from 'path';
 import { BACKGROUND_SHELLS_SCHEMA } from './background-shell-schema.js';
 import {
   BACKGROUND_SHELL_DEFAULT_TIMEOUT_MS,
@@ -45,67 +46,23 @@ import {
   formatBackgroundShellTimeoutCap,
 } from './background-shell-timeout.js';
 import { sanitizeSpawnPythonEnv } from '../spawn-python-env.js';
-
-/**
- * Default `/proc/<pid>/cmdline` reader for the boot-orphan reaper. argv is
- * NUL-separated in procfs, so preserve each argument as a separate value for
- * the PID-reuse identity check. Returns `null` when the process is gone /
- * unreadable or the platform has no `/proc` (e.g. macOS).
- */
-function defaultReadProcArgv(pid: number): string[] | null {
-  try {
-    const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-    if (argv.at(-1) === '') argv.pop();
-    return argv;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Read a process-instance token that remains stable across exec. Linux uses
- * the kernel start-time field; macOS falls back to ps(1)'s full start time.
- */
-function defaultReadProcStartTime(pid: number): string | null {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const close = stat.lastIndexOf(')');
-    if (close < 0) return null;
-    // Field 3 starts immediately after the comm field; field 22 is index 19.
-    return (
-      stat
-        .slice(close + 2)
-        .trim()
-        .split(/\s+/)[19] ?? null
-    );
-  } catch {
-    // Continue to the portable fallback below when /proc is unavailable.
-  }
-  if (existsSync('/proc')) return null;
-  try {
-    const start = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    return start || null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Probe whether the process group led by `pid` is still alive via the
- * signal-0 `kill(-pid, 0)` trick: it delivers no signal but performs the
- * existence/permission check. ESRCH ⇒ gone; EPERM ⇒ alive but not ours.
- */
-function defaultProbeGroupAlive(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
+import {
+  whenResolved,
+  type OrphanReapResult,
+  type ShellProcessTree,
+  type ShellTreeHandle,
+} from './shell-process-tree.js';
+import {
+  PosixShellProcessTree,
+  defaultProbeGroupAlive,
+  defaultReadProcArgv,
+  defaultReadProcStartTime,
+} from './shell-process-tree-posix.js';
+import {
+  WindowsShellProcessTree,
+  fileLaunchTokens,
+  probeWindowsJob,
+} from './shell-process-tree-windows.js';
 
 // Types & contracts
 
@@ -154,7 +111,7 @@ export interface BackgroundShellRow {
 export interface StartBackgroundShellInput {
   sessionId: string;
   projectId: string;
-  /** Shell command run via `sh -c`. */
+  /** Shell command line, run by `sh -c` (POSIX) or `cmd.exe /d /s /c` (Windows). */
   command: string;
   /** Absolute cwd for the child (typically the session worktree root). */
   cwd: string;
@@ -230,8 +187,6 @@ export type BackgroundShellBroadcast = (
   event: BackgroundShellUpdateEvent | BackgroundShellLogEvent,
 ) => void;
 
-type OrphanReapResult = 'reaped' | 'already-gone' | 'unverified';
-
 export interface BackgroundShellRuntimeConfig {
   /** Lines retained in the in-memory tail per shell. Default 500. */
   logTailLines?: number;
@@ -275,13 +230,25 @@ export interface BackgroundShellRuntimeDeps {
    * tests can fire the cap without waiting 30 minutes (or even 50ms).
    */
   schedule?: (fn: () => void, delayMs: number) => () => void;
+  /**
+   * Durable directory for Windows launch tokens (see the Windows strategy).
+   * Must survive a Hub restart; defaults to a folder under the OS temp dir.
+   */
+  launchTokenDir?: string;
+  /** Platform used to pick the default process-tree strategy. Defaults to `process.platform`. */
+  platform?: NodeJS.Platform;
+  /**
+   * Launch / liveness / terminate strategy. Defaults to the POSIX process
+   * group strategy built from `kill` / `probeGroupAlive` / `readProc*`, or the
+   * Windows strategy when `platform` is `win32`.
+   */
+  processTree?: ShellProcessTree;
 }
 
 // Constants
 
 const DEFAULT_LOG_TAIL_LINES = 500;
 const DEFAULT_KILL_GRACE_MS = 3_000;
-const NATURAL_EXIT_POLL_MS = 100;
 
 // Implementation
 
@@ -294,6 +261,8 @@ interface ShellHandle {
   id: string;
   sessionId: string;
   child: ChildProcess | null;
+  /** Process tree of `child`; null until spawn succeeds. */
+  tree: ShellTreeHandle | null;
   tail: string[];
   outputBytes: number;
   lastOutputAt: string | null;
@@ -321,10 +290,7 @@ export class BackgroundShellRuntime {
   private readonly killGraceMs: number;
   private readonly broadcast: BackgroundShellBroadcast | null;
   private readonly logger: NonNullable<BackgroundShellRuntimeDeps['logger']>;
-  private readonly kill: (target: number, signal: NodeJS.Signals) => void;
-  private readonly readProcArgv: (pid: number) => string[] | null;
-  private readonly readProcStartTime: (pid: number) => string | null;
-  private readonly probeGroupAlive: (pid: number) => boolean;
+  private readonly processTree: ShellProcessTree;
   private readonly schedule: (fn: () => void, delayMs: number) => () => void;
 
   /**
@@ -363,10 +329,6 @@ export class BackgroundShellRuntime {
       warn: (m) => console.warn(m),
       error: (m) => console.error(m),
     };
-    this.kill = deps.kill ?? ((t, s) => process.kill(t, s));
-    this.readProcArgv = deps.readProcArgv ?? defaultReadProcArgv;
-    this.readProcStartTime = deps.readProcStartTime ?? defaultReadProcStartTime;
-    this.probeGroupAlive = deps.probeGroupAlive ?? defaultProbeGroupAlive;
     this.schedule =
       deps.schedule ??
       ((fn, delayMs) => {
@@ -374,6 +336,7 @@ export class BackgroundShellRuntime {
         timer.unref?.();
         return () => clearTimeout(timer);
       });
+    this.processTree = deps.processTree ?? this.defaultProcessTree(deps);
     // Apply schema so a caller can pass a hand-built DB (tests) without a
     // separate init step — same convention as other managed runtimes.
     this.db.exec(BACKGROUND_SHELLS_SCHEMA);
@@ -438,6 +401,7 @@ export class BackgroundShellRuntime {
       id,
       sessionId: input.sessionId,
       child: null,
+      tree: null,
       tail: [],
       outputBytes: 0,
       lastOutputAt: null,
@@ -465,12 +429,12 @@ export class BackgroundShellRuntime {
 
     let child: ChildProcess;
     try {
-      child = this.spawn('sh', ['-c', input.command], {
+      const spec = this.processTree.spawnSpec(input.command, id);
+      child = this.spawn(spec.file, spec.args, {
         cwd: input.cwd,
-        env: sanitizeSpawnPythonEnv(this.buildEnv(input)),
+        env: sanitizeSpawnPythonEnv({ ...this.buildEnv(input), ...spec.env }),
         stdio: ['ignore', 'pipe', 'pipe'],
-        // Own process-group leader so `kill(-pid)` reaches the whole tree.
-        detached: true,
+        ...spec.options,
       });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -486,9 +450,19 @@ export class BackgroundShellRuntime {
 
     handle.child = child;
     if (typeof child.pid === 'number') {
-      this.db
-        .prepare(`UPDATE background_shells SET pid = ?, pid_start_time = ? WHERE id = ?`)
-        .run(child.pid, this.readProcStartTime(child.pid), id);
+      const pid = child.pid;
+      const tree = this.processTree.track(child, id);
+      handle.tree = tree;
+      this.db.prepare(`UPDATE background_shells SET pid = ? WHERE id = ?`).run(pid, id);
+      whenResolved(
+        tree.startTime,
+        (startTime) => {
+          this.db
+            .prepare(`UPDATE background_shells SET pid_start_time = ? WHERE id = ? AND pid = ?`)
+            .run(startTime, id, pid);
+        },
+        () => {},
+      );
     }
     child.stdout?.on('data', (b: Buffer) => append(b.toString('utf8')));
     child.stderr?.on('data', (b: Buffer) => append(b.toString('utf8')));
@@ -569,11 +543,10 @@ export class BackgroundShellRuntime {
   /** Activity since launch; liveness alone does not establish useful progress. */
   getProgress(shellId: string): BackgroundShellProgress {
     const handle = this.handles.get(shellId);
-    const pid = handle?.child?.pid;
     let processGroupAlive: boolean | null = null;
-    if (typeof pid === 'number') {
+    if (handle?.child && handle.tree) {
       try {
-        processGroupAlive = this.probeGroupAlive(pid);
+        processGroupAlive = handle.tree.aliveHint();
       } catch {
         // A failed probe is unknown, not evidence that the command died.
       }
@@ -727,14 +700,22 @@ export class BackgroundShellRuntime {
       // reconcile. Reap the recorded process group before changing status.
       const row = this.getById(shellId);
       if (row && row.status === 'running') {
-        if (row.pid != null) {
-          const reapResult = await this.reapOrphanProcessGroup(
-            row.pid,
-            row.command,
-            row.pid_start_time,
+        // Always ask the strategy, even without a pid: Windows reaps by
+        // shell id, and a crash can land between spawn and the pid write.
+        let reapResult: OrphanReapResult = 'unverified';
+        try {
+          reapResult = await this.processTree.reapOrphan({
+            id: row.id,
+            pid: row.pid,
+            command: row.command,
+            startTime: row.pid_start_time,
+          });
+        } catch (err) {
+          this.logger.warn(
+            `[bg-shell ${shellId}] reap failed: ${err instanceof Error ? err.message : String(err)}`,
           );
-          if (reapResult === 'unverified') return row;
         }
+        if (reapResult === 'unverified') return row;
         this.db
           .prepare(
             `UPDATE background_shells SET status = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
@@ -756,14 +737,52 @@ export class BackgroundShellRuntime {
     // signal-triggered exit; the trailing finalize covers the no-child /
     // already-exited case where no exit event will fire.
     const child = handle.child;
-    if (child && typeof child.pid === 'number') {
+    const tree = handle.tree;
+    if (child && tree) {
       handle.stopping = true;
       if (handle.naturalExitTimer) clearTimeout(handle.naturalExitTimer);
-      this.killGroup(child, 'SIGTERM');
-      await this.waitForExit(child);
+      const signalled = tree.signal('SIGTERM');
+      if (signalled instanceof Promise) await signalled;
+      await this.waitForExit(child, tree);
+      if (this.processTree.confirmsStop && !handle.finalized) {
+        const alive = await new Promise<boolean>((resolve) => this.isTreeAlive(tree, resolve));
+        if (alive && !handle.finalized) {
+          this.logger.warn(
+            `[bg-shell ${shellId}] process tree not confirmed gone after stop; keeping it running and retrying`,
+          );
+          this.retryStopUntilGone(handle, tree, status);
+          return this.getById(shellId);
+        }
+      }
     }
     if (!handle.finalized) this.finalize(handle, status, null);
     return this.getById(shellId);
+  }
+
+  /**
+   * Keep terminating a tree whose end could not be confirmed, and record the
+   * requested terminal status only once it is confirmed gone. Shares the
+   * natural-exit timer slot, so `finalize` and a repeated stop clear it.
+   */
+  private retryStopUntilGone(
+    handle: ShellHandle,
+    tree: ShellTreeHandle,
+    status: Extract<BackgroundShellStatus, 'stopped' | 'timed_out'>,
+  ): void {
+    const check = (): void => {
+      if (handle.finalized) return;
+      this.isTreeAlive(tree, (alive) => {
+        if (handle.finalized) return;
+        if (!alive) {
+          this.finalize(handle, status, null);
+          return;
+        }
+        const signalled = tree.signal('SIGKILL');
+        if (signalled instanceof Promise) signalled.catch(() => {});
+        handle.naturalExitTimer = setTimeout(check, this.processTree.exitPollMs);
+      });
+    };
+    handle.naturalExitTimer = setTimeout(check, this.processTree.exitPollMs);
   }
 
   /** True while any shell for `sessionId` is still running. */
@@ -885,6 +904,8 @@ export class BackgroundShellRuntime {
       // ignore fd-close failures
     }
     handle.child = null;
+    handle.tree?.dispose();
+    handle.tree = null;
     const row = this.getById(handle.id);
     if (row) {
       this.emit(row);
@@ -938,22 +959,57 @@ export class BackgroundShellRuntime {
   ): void {
     const check = (): void => {
       if (handle.finalized || handle.stopping) return;
-      const pid = handle.child?.pid;
-      if (typeof pid !== 'number' || !this.isProcessGroupAlive(pid)) {
+      const tree = handle.tree;
+      if (!tree) {
         this.finalize(handle, status, exitCode);
         return;
       }
-      handle.naturalExitTimer = setTimeout(check, NATURAL_EXIT_POLL_MS);
+      this.isTreeAlive(tree, (alive) => {
+        if (handle.finalized || handle.stopping) return;
+        if (!alive) {
+          this.finalize(handle, status, exitCode);
+          return;
+        }
+        handle.naturalExitTimer = setTimeout(check, this.processTree.exitPollMs);
+      });
     };
     check();
   }
 
-  private isProcessGroupAlive(pid: number): boolean {
+  /** Liveness of a tree; a failed probe counts as gone so a row never pins `running`. */
+  private isTreeAlive(tree: ShellTreeHandle, done: (alive: boolean) => void): void {
+    let result: ReturnType<ShellTreeHandle['isAlive']>;
     try {
-      return this.probeGroupAlive(pid);
+      result = tree.isAlive();
     } catch {
-      return false;
+      done(false);
+      return;
     }
+    whenResolved(result, done, () => done(false));
+  }
+
+  private defaultProcessTree(deps: BackgroundShellRuntimeDeps): ShellProcessTree {
+    const sleep = (ms: number): Promise<void> => this.sleep(ms);
+    if ((deps.platform ?? process.platform) === 'win32') {
+      return new WindowsShellProcessTree({
+        probeJob: probeWindowsJob,
+        launchTokens: fileLaunchTokens(
+          deps.launchTokenDir ?? path.join(os.tmpdir(), 'agent-hub-bg-launch'),
+        ),
+        killGraceMs: this.killGraceMs,
+        sleep,
+        logger: this.logger,
+      });
+    }
+    return new PosixShellProcessTree({
+      kill: deps.kill ?? ((t, s) => process.kill(t, s)),
+      readProcArgv: deps.readProcArgv ?? defaultReadProcArgv,
+      readProcStartTime: deps.readProcStartTime ?? defaultReadProcStartTime,
+      probeGroupAlive: deps.probeGroupAlive ?? defaultProbeGroupAlive,
+      killGraceMs: this.killGraceMs,
+      sleep,
+      logger: this.logger,
+    });
   }
 
   private ensurePidStartTimeColumn(): void {
@@ -1032,11 +1088,15 @@ export class BackgroundShellRuntime {
       `UPDATE background_shells SET status = 'failed', updated_at = ? WHERE id = ? AND status = 'running'`,
     );
     for (const row of rows) {
-      let reapResult: OrphanReapResult = row.pid == null ? 'already-gone' : 'unverified';
+      let reapResult: OrphanReapResult = 'unverified';
       try {
-        if (row.pid != null) {
-          reapResult = await this.reapOrphanProcessGroup(row.pid, row.command, row.pid_start_time);
-        }
+        // No pid gate: see `terminate`; the strategy decides what a missing pid means.
+        reapResult = await this.processTree.reapOrphan({
+          id: row.id,
+          pid: row.pid,
+          command: row.command,
+          startTime: row.pid_start_time,
+        });
       } catch (err) {
         this.logger.warn(
           `[bg-shell] boot reconcile reap failed for ${row.id}: ${err instanceof Error ? err.message : String(err)}`,
@@ -1054,129 +1114,26 @@ export class BackgroundShellRuntime {
     }
   }
 
-  /**
-   * Reap a prior-process orphan's process group, escalating SIGTERM→SIGKILL
-   * with a settle window so a child that ignores SIGTERM is still killed.
-   *
-   * Guarded against PID reuse: after a restart the recorded pid may have been
-   * recycled to an unrelated process, and signalling `-pid` would hit that
-   * innocent group. So when we *can* read the live process's argv
-   * (`/proc/<pid>/cmdline` on Linux), require the stored process start time;
-   * this remains stable when sh execs a simple command. Legacy rows without a
-   * start time require exact structured `sh -c <command>` argv and are not
-   * signalled when argv is unreadable, avoiding a reused-pid kill.
-   */
-  private async reapOrphanProcessGroup(
-    pid: number,
-    command: string,
-    pidStartTime: string | null,
-  ): Promise<OrphanReapResult> {
-    // A dead group needs no identity check: nothing can be signalled, and the
-    // row must still go terminal or it pins `running` forever (blocking
-    // Finalize, which waits for the session's shells to settle). This is the
-    // common case after a container restart, where every prior pid is gone.
-    if (!this.probeGroupAlive(pid)) return 'already-gone';
-    if (pidStartTime !== null) {
-      const liveStartTime = this.readProcStartTime(pid);
-      // A different start time means the pid now belongs to another process.
-      // The kernel never reuses a pid still held as a pgid, so our group is gone.
-      if (liveStartTime !== null && liveStartTime !== pidStartTime) return 'already-gone';
-    }
-    if (!this.matchesProcessIdentity(pid, command, pidStartTime)) {
-      this.logger.warn(
-        `[bg-shell] boot reconcile: pid ${pid} identity is unverified or reused; not signalling`,
-      );
-      return 'unverified';
-    }
-    this.trySignalGroup(pid, 'SIGTERM');
-    await this.sleep(this.killGraceMs);
-    if (this.probeGroupAlive(pid)) {
-      // Trapped/ignored SIGTERM — escalate. SIGKILL can't be caught.
-      this.trySignalGroup(pid, 'SIGKILL');
-      await this.sleep(this.killGraceMs);
-      if (this.probeGroupAlive(pid)) return 'unverified';
-    }
-    return 'reaped';
-  }
-
-  private matchesProcessIdentity(
-    pid: number,
-    command: string,
-    pidStartTime: string | null,
-  ): boolean {
-    if (pidStartTime !== null) {
-      // The kernel start time is stable across exec, including sh's optimized
-      // exec of simple commands, but changes when the numeric pid is reused.
-      return this.readProcStartTime(pid) === pidStartTime;
-    }
-    // Legacy rows have no process-instance token. Signal only when the old
-    // shell argv is exact; if /proc is unavailable, skipping is safer than
-    // risking a kill against an unrelated reused pid.
-    const argv = this.readProcArgv(pid);
-    return argv !== null && this.matchesShellArgv(argv, command);
-  }
-
-  private matchesShellArgv(argv: string[], command: string): boolean {
-    const executable = argv[0] ?? '';
-    return (
-      argv.length === 3 &&
-      (executable === 'sh' || executable.endsWith('/sh')) &&
-      argv[1] === '-c' &&
-      argv[2] === command
-    );
-  }
-
-  /** Best-effort group signal; swallows ESRCH/EPERM (gone or not ours). */
-  private trySignalGroup(pid: number, signal: NodeJS.Signals): void {
-    try {
-      this.kill(-pid, signal);
-    } catch {
-      // ESRCH / EPERM — nothing to do.
-    }
-  }
-
   private sleep(ms: number): Promise<void> {
     if (ms <= 0) return Promise.resolve();
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /**
-   * Send `signal` to the entire process group headed by `proc`. Spawned
-   * `detached`, so `kill(-pid)` reaches every grandchild.
-   */
-  private killGroup(proc: ChildProcess, signal: 'SIGTERM' | 'SIGKILL'): void {
-    if (typeof proc.pid === 'number') {
-      try {
-        this.kill(-proc.pid, signal);
-        return;
-      } catch {
-        // ESRCH: group already gone — fall through to direct kill.
-      }
-    }
-    try {
-      proc.kill(signal);
-    } catch {
-      // ignore — process may have already exited
-    }
-  }
-
-  /**
-   * Wait for the entire process group, not just the shell leader. SIGKILLs the
-   * group after `killGraceMs` if descendants remain, then resolves
+   * Wait for the entire process tree, not just the shell leader. SIGKILLs the
+   * tree after `killGraceMs` if descendants remain, then resolves
    * unconditionally after a further grace window even if no `exit` event or
    * liveness change arrives. Teardown (`stop` / `stopBySessionId` / session
    * reap) must never hang on a wedged or unresponsive process group — so this
    * *always* settles. The caller finalizes the row as `stopped` afterward.
    */
-  private waitForExit(proc: ChildProcess): Promise<void> {
+  private waitForExit(proc: ChildProcess, tree: ShellTreeHandle): Promise<void> {
     return new Promise<void>((resolve) => {
       let settled = false;
-      const groupAlive = (): boolean => {
-        if (typeof proc.pid !== 'number') return false;
-        return this.isProcessGroupAlive(proc.pid);
-      };
       const onLeaderExit = (): void => {
-        if (!groupAlive()) finish();
+        this.isTreeAlive(tree, (alive) => {
+          if (!alive) finish();
+        });
       };
       const finish = (): void => {
         if (settled) return;
@@ -1187,11 +1144,16 @@ export class BackgroundShellRuntime {
         resolve();
       };
       const killTimer = setTimeout(() => {
-        if (groupAlive()) {
-          this.killGroup(proc, 'SIGKILL');
-        } else {
-          finish();
-        }
+        if (settled) return;
+        this.isTreeAlive(tree, (alive) => {
+          if (settled) return;
+          if (alive) {
+            const signalled = tree.signal('SIGKILL');
+            if (signalled instanceof Promise) signalled.catch(() => {});
+          } else {
+            finish();
+          }
+        });
       }, this.killGraceMs);
       // Absolute cap: even if SIGKILL yields no `exit` event (uninterruptible
       // sleep, PID namespace quirks, a signal that silently no-ops), stop

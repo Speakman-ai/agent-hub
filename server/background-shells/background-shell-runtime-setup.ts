@@ -109,5 +109,6 @@ export function createBackgroundShellRuntime(
     logSink,
     broadcast: deps.broadcast,
     config: deps.config,
+    launchTokenDir: path.join(logsDir, 'launch'),
   });
 }
