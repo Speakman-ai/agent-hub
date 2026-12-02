@@ -13,9 +13,18 @@
  */
 
 const hubPrompts = new Map<string, string>();
+// Local sessions a cloud Hub has run turns in. Their id is the cloud session
+// id, so the board/wiki proxy may forward it (see remote-board-link.ts).
+const cloudRunSessions = new Set<string>();
 
 export function setDesktopRunnerSystemPrompt(sessionId: string, prompt: string): void {
   hubPrompts.set(sessionId, prompt);
+  cloudRunSessions.add(sessionId);
+}
+
+/** True when `sessionId` is a cloud session id this desktop app has run turns for. */
+export function isCloudRunLocalSession(sessionId: string): boolean {
+  return cloudRunSessions.has(sessionId);
 }
 
 export function desktopRunnerSystemPromptFor(sessionId: string): string | undefined {

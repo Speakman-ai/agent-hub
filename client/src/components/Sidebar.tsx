@@ -52,6 +52,7 @@ import {
   MessageSquarePlus,
   FolderPlus,
   CheckCheck,
+  Laptop,
 } from 'lucide-react';
 import { isSessionPinned, pinnedSessionsFirst } from '@shared/utils/sessionPins';
 import {
@@ -116,6 +117,7 @@ import { rosterAgents, type OrganizationAgent } from '@shared/utils/organization
 import { hubPaneFromLegacyView, parseHubPane, type HubWorkspacePane } from '@shared/utils/hub';
 import type { OrganizationChatTarget } from './OrganizationAgentsPanel';
 import { hubSidebarSessions } from '../utils/shellMode';
+import { desktopRunComposerBlock, runsOnLabel } from '@shared/utils/desktopRunSession';
 
 /**
  * The one API call the collapsed-project saver makes. Module scope so every
@@ -1912,6 +1914,24 @@ export default function Sidebar({
                                                 aria-label="Pinned"
                                                 data-testid={`session-pinned-icon-${session.id}`}
                                               />
+                                            )}
+                                            {runsOnLabel(session) && (
+                                              <span
+                                                className={`flex items-center flex-shrink-0 ${
+                                                  session.runner_online === false
+                                                    ? 'text-gray-600'
+                                                    : 'text-sky-400'
+                                                }`}
+                                                title={
+                                                  desktopRunComposerBlock(session) ??
+                                                  runsOnLabel(session) ??
+                                                  undefined
+                                                }
+                                                aria-label={runsOnLabel(session) ?? undefined}
+                                                data-testid={`session-runs-on-${session.id}`}
+                                              >
+                                                <Laptop size={10} />
+                                              </span>
                                             )}
                                             <span className="truncate">{session.name}</span>
                                             {session.advisor_count > 0 && (

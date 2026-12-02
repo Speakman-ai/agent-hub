@@ -95,6 +95,12 @@ export interface SessionRow {
   simple_chat?: number;
   /** When the owner pinned the session to the top of the sidebar; NULL when unpinned. */
   pinned_at?: string | null;
+  /** 'desktop' when the owner's desktop app runs this session's turns; null otherwise. */
+  runner_kind?: 'desktop' | null;
+  /** Machine id of the desktop runner, set with `runner_kind`. */
+  runner_machine_id?: string | null;
+  /** Machine name when the session was created, shown while the runner is offline. */
+  runner_machine_name?: string | null;
   /** Claude Code session id the SideBar's first turn forks (`--fork-session`). */
   fork_from_engine_session_id?: string | null;
   /** Per-parent SideBar creation order (1, 2, …). */
@@ -2464,6 +2470,7 @@ export interface Stmts {
   getSession: Stmt;
   markSessionHidden: Stmt;
   markSessionSimpleChat: Stmt;
+  setSessionDesktopRunner: Stmt;
   getRecentLiveSessions: Stmt;
   updateSessionName: Stmt;
   updateSessionNameWithTitleSource: Stmt;

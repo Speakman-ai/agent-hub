@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import RemoteLinkBadge from './RemoteLinkBadge';
+import { desktopRunComposerBlock, runsOnLabel } from '@shared/utils/desktopRunSession';
 import HubChatBacklinks from './HubChatBacklinks';
 import {
   formatSessionExport,
@@ -7,7 +8,7 @@ import {
   buildNoteTitle,
   saveConversationAsNote,
 } from '../utils/export';
-import { Radio } from 'lucide-react';
+import { Laptop, Radio } from 'lucide-react';
 import { api } from '../utils/api';
 import { computerToolResetLabel, computerToolSourceLabel } from '@shared/utils/computerTool';
 import SessionStateIcon from './SessionStateIcon';
@@ -146,6 +147,7 @@ export default function TopBar({
   projectId,
   /** Remote Hub link of the session's local project, when it has one. */
   remoteLink = null,
+  desktopRunSession = null,
   showToast,
   onOpenForward,
   canForward,
@@ -292,6 +294,26 @@ export default function TopBar({
                   <HubChatBacklinks kind="session" targetId={activeSessionId} variant="menu" />
                 )}
                 {!simple && <RemoteLinkBadge link={remoteLink} />}
+                {!simple && runsOnLabel(desktopRunSession) && (
+                  <span
+                    className={`hidden sm:inline-flex flex-shrink min-w-0 max-w-[16rem] items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
+                      desktopRunComposerBlock(desktopRunSession)
+                        ? 'border-amber-800 bg-amber-950/40 text-amber-300'
+                        : 'border-gray-700 bg-gray-800 text-gray-300'
+                    }`}
+                    title={
+                      desktopRunComposerBlock(desktopRunSession) ??
+                      runsOnLabel(desktopRunSession) ??
+                      undefined
+                    }
+                    data-testid="topbar-runs-on"
+                  >
+                    <Laptop size={11} className="flex-shrink-0" />
+                    <span className="truncate">
+                      {desktopRunComposerBlock(desktopRunSession) ?? runsOnLabel(desktopRunSession)}
+                    </span>
+                  </span>
+                )}
               </div>
             </div>
           </>

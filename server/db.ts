@@ -3861,6 +3861,17 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE sessions ADD COLUMN simple_chat INTEGER NOT NULL DEFAULT 0');
   }
 
+  // Desktop-run sessions: the Hub hands turns to the owner's desktop app on
+  // this machine and never spawns a CLI. Null for every other session. The
+  // name is kept so an offline session can still say which machine it needs.
+  try {
+    db.prepare('SELECT runner_kind FROM sessions LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE sessions ADD COLUMN runner_kind TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE sessions ADD COLUMN runner_machine_id TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE sessions ADD COLUMN runner_machine_name TEXT DEFAULT NULL');
+  }
+
   // Set while the owner has the session pinned to the top of the sidebar.
   try {
     db.prepare('SELECT pinned_at FROM sessions LIMIT 1').get();
@@ -5889,6 +5900,9 @@ function initDb(dataDir: string): void {
     getSession: db.prepare('SELECT * FROM sessions WHERE id = ?'),
     markSessionHidden: db.prepare('UPDATE sessions SET hidden = 1 WHERE id = ?'),
     markSessionSimpleChat: db.prepare('UPDATE sessions SET simple_chat = 1 WHERE id = ?'),
+    setSessionDesktopRunner: db.prepare(
+      "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = ?, runner_machine_name = ? WHERE id = ?",
+    ),
     // Used by the awaiting-input snapshot to bound the scan: only sessions a
     // user has plausibly touched in the last week can be "blocked waiting for
     // a reply." The LIMIT keeps the worst-case bootstrap O(few hundred) row

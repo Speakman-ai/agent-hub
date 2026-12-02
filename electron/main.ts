@@ -25,7 +25,6 @@ import { execFile, fork, spawn, type ChildProcess } from 'child_process';
 import {
   mkdirSync,
   createWriteStream,
-  realpathSync,
   readFileSync,
   writeFileSync,
   existsSync,
@@ -60,19 +59,15 @@ import {
 } from './desktop-runner.js';
 import {
   LOCAL_SESSION_ALLOWED_CHANNEL,
-  START_LOCAL_SESSION_CHANNEL,
+  PREPARE_LOCAL_SESSION_CHANNEL,
   createLocalServerApi,
-  createLocalSessionWindows,
   authorizeStartLocalSession,
   authorizeLocalSessionStatus,
   localSessionStatus,
   LOCAL_SESSION_STATUS_CHANNEL,
   type LocalSessionStatus,
   isAllowedBridgeOrigin,
-  isLocalUiUrl,
-  sessionDeepLinkHash,
-  startLocalSession,
-  localOwnerName,
+  prepareLocalSession,
   LOCAL_SESSION_PROGRESS_CHANNEL,
   type StartLocalSessionResult,
 } from './local-session-bridge.js';
@@ -226,8 +221,9 @@ const remoteHubService = createRemoteHubService({
 // run session turns and terminals here, through the bundled local server.
 // Main holds the Hub connections and keys; the server only sees the frames.
 const DESKTOP_RUNNER_FOLDER_REFRESH_MS = 60_000;
+const desktopRunnerSettings = createDesktopRunnerSettings(USER_DATA);
 const desktopRunner = createDesktopRunner({
-  settings: createDesktopRunnerSettings(USER_DATA),
+  settings: desktopRunnerSettings,
   hubs: () => remoteHubService.list(),
   getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
   listFolders: async (hub) =>
@@ -468,18 +464,12 @@ function createWindow() {
 // IPC handlers
 
 // Connection config IPC — file-backed persistence for remote mode
-// Local session windows always talk to the bundled server, whatever the main
-// window is connected to, and must not switch the main window's connection.
-const LOCAL_CONNECTION: ConnectionConfig = { mode: 'local', remoteUrl: '', apiKey: '' };
-
 ipcMain.on('get-connection-config', (event) => {
-  event.returnValue = localSessionWindows.ownsWebContents(event.sender.id)
-    ? LOCAL_CONNECTION
-    : readConnectionConfig();
+  event.returnValue = readConnectionConfig();
 });
 
 ipcMain.on('save-connection-config', (event, config) => {
-  if (!localSessionWindows.ownsWebContents(event.sender.id)) writeConnectionConfig(config);
+  writeConnectionConfig(config);
   event.returnValue = true;
 });
 
@@ -703,14 +693,10 @@ ipcMain.handle('preview:pop-out', async (event, payload) => {
 
 // Local sessions started from the remote Hub UI
 //
-// The remote Hub page asks for a session on the bundled local server for
-// one of its projects. Only pages served by a configured remote Hub may ask;
-// the local UI itself may not. See local-session-bridge.ts for the flow.
-
-function localUiBase(): string {
-  const port = process.env.AGENT_HUB_PORT || 3051;
-  return isDev ? 'http://localhost:3050' : `http://localhost:${port}`;
-}
+// The remote Hub page asks this machine to run a session of one of its
+// projects: main makes sure a folder is linked and answers with the runner's
+// machine id. Only pages served by a configured remote Hub may ask; the local
+// UI itself may not. See local-session-bridge.ts for the flow.
 
 function localUiOrigins(): string[] {
   const port = process.env.AGENT_HUB_PORT || 3051;
@@ -733,56 +719,9 @@ function configuredRemoteBases(): string[] {
   return bases;
 }
 
-function guardLocalSessionNavigation(win: BrowserWindow) {
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http')) shell.openExternal(url);
-    return { action: 'deny' };
-  });
-  win.webContents.on('will-navigate', (event, url) => {
-    if (isLocalUiUrl(url, localUiOrigins())) return;
-    event.preventDefault();
-    if (url.startsWith('http')) shell.openExternal(url);
-  });
-}
-
-const localSessionWindows = createLocalSessionWindows<BrowserWindow>({
-  realpath: (folder) => realpathSync(folder),
-  basename: (folder) => path.basename(folder),
-  sessionUrl: (sessionId, agentId) => `${localUiBase()}/${sessionDeepLinkHash(sessionId, agentId)}`,
-  createWindow: (title) => {
-    const win = new BrowserWindow({
-      width: 1400,
-      height: 900,
-      minWidth: 800,
-      minHeight: 600,
-      title,
-      backgroundColor: '#030712',
-      titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 16, y: 16 },
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.cjs'),
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
-    // Keep the folder name: the page title would otherwise replace it.
-    win.on('page-title-updated', (event) => event.preventDefault());
-    guardLocalSessionNavigation(win);
-    return win;
-  },
-});
-
 let localSessionInFlight = false;
 
-function safeOsUsername(): string | null {
-  try {
-    return os.userInfo().username;
-  } catch {
-    return null;
-  }
-}
-
-// The preload exposes startLocalSession only when this answers true for the
+// The preload exposes prepareLocalSession only when this answers true for the
 // page it runs in. The handler below still checks every call.
 ipcMain.on(LOCAL_SESSION_ALLOWED_CHANNEL, (event) => {
   try {
@@ -796,7 +735,7 @@ ipcMain.on(LOCAL_SESSION_ALLOWED_CHANNEL, (event) => {
 });
 
 ipcMain.handle(
-  START_LOCAL_SESSION_CHANNEL,
+  PREPARE_LOCAL_SESSION_CHANNEL,
   async (event, payload): Promise<StartLocalSessionResult> => {
     try {
       const parsed = authorizeStartLocalSession(event.senderFrame?.origin, payload, {
@@ -816,12 +755,17 @@ ipcMain.handle(
         }
       };
       try {
-        return await startLocalSession(
+        return await prepareLocalSession(
           {
             api: createLocalServerApi(`http://127.0.0.1:${process.env.AGENT_HUB_PORT || 3051}/api`),
             hubs: remoteHubService,
-            localUsername: localOwnerName(safeOsUsername()),
             progress,
+            runner: {
+              machineId: () => desktopRunnerSettings.machineId(),
+              machineName: () => os.hostname(),
+              isAllowed: (hubUrl) => desktopRunner.status(hubUrl).allowed,
+              refreshFolders: () => desktopRunner.refreshFolders(),
+            },
             cloneRepo: async ({
               hubUrl,
               projectId: remoteProjectId,
@@ -914,7 +858,6 @@ ipcMain.handle(
                 return result.response === 0;
               },
             },
-            openWindow: async (args) => ({ reused: (await localSessionWindows.open(args)).reused }),
           },
           parsed.value,
         );

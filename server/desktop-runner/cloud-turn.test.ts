@@ -1,0 +1,181 @@
+import { describe, it, expect, vi } from 'vitest';
+import { DesktopRunnerRegistry, type RunnerRegistration } from './registry.js';
+import { runDesktopRunnerTurn, type DesktopTurnArgs, type DesktopTurnDeps } from './cloud-turn.js';
+import type { HubToRunnerFrame } from '../../shared/utils/desktopRunnerProtocol.js';
+import type { ActiveChatProcess } from '../active-chat-process.js';
+
+const target = { kind: 'desktop' as const, machineId: 'mac-1', machineName: 'Alice Mac' };
+
+function setup(opts: { connect?: boolean } = {}) {
+  const registry = new DesktopRunnerRegistry();
+  const sent: HubToRunnerFrame[] = [];
+  let reg: RunnerRegistration | null = null;
+  if (opts.connect !== false) {
+    reg = registry.register(
+      {
+        userId: 'alice',
+        machineId: 'mac-1',
+        machineName: 'Alice Mac',
+        appVersion: '1',
+        folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
+      },
+      { send: (f) => (sent.push(f), true), close: () => {} },
+    );
+  }
+  const messages: unknown[][] = [];
+  const broadcasts: Record<string, unknown>[] = [];
+  const activeProcesses = new Map<string, ActiveChatProcess>();
+  const deps: DesktopTurnDeps = {
+    registry,
+    stmts: {
+      addMessage: { run: (...a: unknown[]) => messages.push(a) },
+      touchSession: { run: () => {} },
+      insertActiveTask: { run: vi.fn() },
+      deleteActiveTask: { run: vi.fn() },
+    },
+    broadcast: (e) => broadcasts.push(e as Record<string, unknown>),
+    activeProcesses,
+    recomputeState: vi.fn(),
+    drainQueue: vi.fn(),
+    logger: { warn: () => {} },
+  };
+  const args: DesktopTurnArgs = {
+    sessionId: 's1',
+    ownerUserId: 'alice',
+    target,
+    remoteProjectId: 'proj',
+    agent: { id: 'proj-dev', name: 'Dev', role: 'dev' },
+    engine: 'claude-code',
+    model: 'opus',
+    message: 'hello plus hub context',
+    content: 'hello',
+    systemPrompt: 'SYSTEM',
+    cliSessionId: null,
+  };
+  return { registry, sent, reg, messages, broadcasts, activeProcesses, deps, args };
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+describe('runDesktopRunnerTurn', () => {
+  it('sends the turn, relays chat events, stores assistant messages and drops local state', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turn = t.sent.find((f) => f.type === 'turn');
+    expect(turn).toMatchObject({
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      agentId: 'proj-dev',
+      engine: 'claude-code',
+      message: 'hello plus hub context',
+      systemPrompt: 'SYSTEM',
+    });
+    const turnId = (turn as { turnId: string }).turnId;
+    expect(t.activeProcesses.has('s1')).toBe(true);
+    expect(t.deps.stmts.insertActiveTask.run).toHaveBeenCalled();
+
+    const event = (e: Record<string, unknown>) =>
+      t.reg!.handleFrame({ type: 'event', turnId, sessionId: 's1', event: e });
+    event({
+      type: 'message',
+      sessionId: 's1',
+      message: { id: 'u-local', role: 'user', content: 'x' },
+    });
+    event({ type: 'session-updated', sessionId: 's1', session: { id: 's1', name: 'local' } });
+    event({ type: 'stream', sessionId: 's1', messageId: 'a1', chunk: 'hi' });
+    event({
+      type: 'done',
+      sessionId: 's1',
+      ownerUserId: null,
+      message: { id: 'a1', role: 'assistant', content: 'hi there', metadata: { k: 1 } },
+    });
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
+    await run;
+
+    const types = t.broadcasts.map((b) => b.type);
+    expect(types).toEqual(['stream', 'done']);
+    expect(t.broadcasts[1]).toMatchObject({ ownerUserId: 'alice' });
+    expect(t.messages).toHaveLength(1);
+    expect(t.messages[0]!.slice(0, 4)).toEqual(['a1', 's1', 'assistant', 'hi there']);
+    expect(t.messages[0]![7]).toBe('{"k":1}');
+    expect(t.activeProcesses.has('s1')).toBe(false);
+    expect(t.deps.stmts.deleteActiveTask.run).toHaveBeenCalledWith('s1');
+    expect(t.deps.drainQueue).toHaveBeenCalledWith('s1');
+  });
+
+  it('maps Stop to the turn cancel', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    t.activeProcesses.get('s1')!.kill('SIGTERM');
+    expect(t.sent).toContainEqual({ type: 'cancel', turnId });
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1', cancelled: true });
+    await run;
+    expect(t.broadcasts).toContainEqual({ type: 'interrupted', sessionId: 's1' });
+  });
+
+  it('leaves an offline message and spawns nothing when the machine is not connected', async () => {
+    const t = setup({ connect: false });
+    await runDesktopRunnerTurn(t.deps, t.args);
+    expect(t.broadcasts).toHaveLength(1);
+    expect(t.broadcasts[0]).toMatchObject({ type: 'error', sessionId: 's1' });
+    expect(String(t.broadcasts[0]!.error)).toMatch(/^Offline: Alice Mac is not connected/);
+    expect(t.messages[0]![3]).toMatch(/Offline: Alice Mac/);
+    expect(t.activeProcesses.size).toBe(0);
+    expect(t.deps.stmts.insertActiveTask.run).not.toHaveBeenCalled();
+  });
+
+  it('reports a disconnect during the turn and clears the busy state', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    t.reg!.unregister();
+    await run;
+    const err = t.broadcasts.find((b) => b.type === 'error');
+    expect(String(err?.error)).toMatch(/Alice Mac disconnected/);
+    expect(t.activeProcesses.size).toBe(0);
+  });
+
+  it('stores a runner error under its message id', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    t.reg!.handleFrame({
+      type: 'event',
+      turnId,
+      sessionId: 's1',
+      event: { type: 'error', sessionId: 's1', messageId: 'e1', error: 'CLI not logged in' },
+    });
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
+    await run;
+    expect(t.messages[0]!.slice(0, 4)).toEqual([
+      'e1',
+      's1',
+      'assistant',
+      '⚠️ Error: CLI not logged in',
+    ]);
+  });
+
+  it('keeps streamed text in the transcript when the runner disconnects before done', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    const stream = (chunk: string, content: string) =>
+      t.reg!.handleFrame({
+        type: 'event',
+        turnId,
+        sessionId: 's1',
+        event: { type: 'stream', sessionId: 's1', messageId: 'a1', chunk, content },
+      });
+    stream('Half ', 'Half ');
+    stream('a reply', 'Half a reply');
+    t.reg!.unregister();
+    await run;
+    expect(t.messages[0]!.slice(0, 4)).toEqual(['a1', 's1', 'assistant', 'Half a reply']);
+    expect(String(t.messages[1]![3])).toMatch(/Alice Mac disconnected/);
+  });
+});

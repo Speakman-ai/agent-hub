@@ -341,6 +341,16 @@ import createDesktopRunnersRoutes from './routes/desktop-runners.js';
 import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import {
+  attachDesktopRunnerStatusBroadcast,
+  setDesktopRunnerOwnerLookup,
+  desktopRunnerTarget,
+  machineLabel,
+} from './desktop-runner/session-runner.js';
+import {
+  createDesktopRunnerPtyHost,
+  routeDesktopPtyHost,
+} from './desktop-runner/terminal-bridge.js';
+import {
   addBroadcastTap,
   clearDesktopRunnerSystemPrompt,
   emitBroadcastTap,
@@ -2897,8 +2907,30 @@ setLogBroadcast(_wsBroadcast);
 // AHLOG_TOKEN is configured. No-op otherwise, so dev/test stay offline.
 initLogShipperFromEnv();
 
+// Desktop-run sessions open their shell on the owner's machine.
+const desktopRunnerPtyHost = createDesktopRunnerPtyHost({
+  registry: desktopRunnerRegistry,
+  resolve: (sessionId) => {
+    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+    const target = desktopRunnerTarget(session);
+    const owner = target ? getSessionOwner(sessionId) : null;
+    const found = session && target ? findAgent(session.agent_id) : null;
+    if (!target || !owner || !found) return null;
+    return {
+      userId: owner,
+      machineId: target.machineId,
+      machineName: machineLabel(target),
+      remoteProjectId: found.project.id,
+    };
+  },
+});
 const terminalWebSocket = attachTerminalWebSocket(server, {
-  ptyHost,
+  ptyHost: routeDesktopPtyHost(ptyHost, desktopRunnerPtyHost),
+  mayAttach: (sessionId, caller) => {
+    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+    if (!desktopRunnerTarget(session)) return true;
+    return !caller.viaApiKey && !!caller.userId && caller.userId === getSessionOwner(sessionId);
+  },
   sessionExists: (sessionId) => {
     try {
       const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
@@ -2919,6 +2951,9 @@ const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
     return { userId: verified.userId };
   },
 });
+
+setDesktopRunnerOwnerLookup(getSessionOwner);
+attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
 
 // Live mirror of what the agent is driving (its `browser` / `preview` Chromium
 // or its desktop computer) for the Agent browser pane. Same auth + ownership

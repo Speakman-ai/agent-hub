@@ -5,6 +5,10 @@ import {
   reseedNeedsInputFromSessions,
   type NeedsInputMap,
 } from '@shared/utils/sessionState';
+import {
+  applyDesktopRunnerStatus,
+  isDesktopRunnerStatusEvent,
+} from '@shared/utils/desktopRunSession';
 import { createUseAiSignInGuide } from '@shared/hooks/useAiSignInGuide';
 import {
   describeComputerToolSetting,
@@ -768,6 +772,11 @@ export function AppProvider({ children }: any) {
                 return [...prev, data.message];
               });
             }
+          }
+          break;
+        case 'desktop_runner_status':
+          if (isDesktopRunnerStatusEvent(data)) {
+            setSessions((prev: any) => applyDesktopRunnerStatus(prev, data));
           }
           break;
         case 'session-updated':

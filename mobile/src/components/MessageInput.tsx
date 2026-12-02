@@ -48,7 +48,8 @@ function guessMimeFromName(name: any, fallback: any) {
 export default function MessageInput({
   onSend,
   onCancel,
-  disabled,
+  disabled: disabledProp,
+  disabledReason = null,
   isProcessing,
   agentColor,
   skills,
@@ -59,6 +60,10 @@ export default function MessageInput({
   readOnly,
   toolbarStart,
 }: any) {
+  // A reason (e.g. the session's machine is offline) disables the composer and is shown above it.
+  const disabled = disabledProp || !!disabledReason;
+  // Typing to queue mid-turn is allowed, except when the reason says nothing can be sent.
+  const processingAllowsInput = isProcessing && !disabledReason;
   const [value, setValue] = useState('');
   // `#` tags (cards, sessions, tickets, PRs) picked in the composer, tracked by
   // offset and swapped for `@[label](kind:id)` tokens on send.
@@ -261,6 +266,17 @@ export default function MessageInput({
   }
   return (
     <View style={styles.container}>
+      {disabledReason ? (
+        <View style={styles.askModeBanner} testID="composer-disabled-reason">
+          <AppIcon
+            name="information-circle"
+            size={14}
+            color={colors.blue400}
+            style={{ marginRight: 4 }}
+          />
+          <Text style={styles.askModeBannerText}>{disabledReason}</Text>
+        </View>
+      ) : null}
       {/* Slash-command autocomplete popup */}
       {slashQuery !== null && filteredSkills.length > 0 && (
         <View style={styles.slashPopup}>
@@ -336,7 +352,7 @@ export default function MessageInput({
         <TouchableOpacity
           style={styles.imageButton}
           onPress={openAttachMenu}
-          disabled={disabled && !isProcessing}
+          disabled={disabled && !processingAllowsInput}
           activeOpacity={0.7}
           accessibilityLabel="Add attachment"
           accessibilityRole="button"
@@ -344,7 +360,7 @@ export default function MessageInput({
           <AppIcon
             name="attach"
             size={22}
-            color={disabled && !isProcessing ? colors.gray600 : colors.gray400}
+            color={disabled && !processingAllowsInput ? colors.gray600 : colors.gray400}
           />
         </TouchableOpacity>
 
@@ -393,12 +409,17 @@ export default function MessageInput({
             setSlashCaret({ text, caret });
           }}
           onSelectionChange={handleSelectionChange}
-          placeholder={composerPlaceholderText({ disabled, consultMode, composerPlaceholder })}
+          placeholder={composerPlaceholderText({
+            disabled,
+            disabledReason,
+            consultMode,
+            composerPlaceholder,
+          })}
           placeholderTextColor={colors.gray500}
-          editable={!disabled || isProcessing}
+          editable={!disabled || processingAllowsInput}
           multiline
           maxLength={10000}
-          style={[styles.input, disabled && !isProcessing && styles.inputDisabled]}
+          style={[styles.input, disabled && !processingAllowsInput && styles.inputDisabled]}
           onSubmitEditing={handleSubmit}
           blurOnSubmit={false}
           returnKeyType="send"

@@ -4,7 +4,9 @@ import {
   LOCAL_SESSION_LABEL,
   LOCAL_SESSION_PICK_LABEL,
   currentHubUrl,
+  RUNNER_CREATE_ATTEMPTS,
   localSessionBridge,
+  openRunnerSessionWithRetry,
   useLocalSessionLauncher,
 } from './LocalSessionAction';
 import { isLocalBundledDeployment } from '../utils/auth';
@@ -194,5 +196,76 @@ describe('useLocalSessionLauncher', () => {
       expect(screen.getByRole('button', { name: LOCAL_SESSION_PICK_LABEL })).not.toBeDisabled(),
     );
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('same-window desktop-run sessions', () => {
+  function RunnerHarness({ bridge, open }: { bridge: any; open: any }) {
+    const launcher = useLocalSessionLauncher(bridge, { openRunnerSession: open });
+    if (!launcher) return null;
+    return (
+      <div>
+        {launcher.renderAction('acme-dev', PROJECT)}
+        {launcher.renderFeedback('acme-dev')}
+      </div>
+    );
+  }
+
+  it('links a folder through the bridge, then opens a cloud session on this machine', async () => {
+    const bridge: any = makeBridge({
+      prepareLocalSession: vi.fn(async () => ({
+        ok: true,
+        machineId: 'mac-1',
+        machineName: 'Alice Mac',
+        folderName: 'acme',
+      })),
+    });
+    const open = vi.fn(async () => undefined);
+    render(<RunnerHarness bridge={bridge} open={open} />);
+    fireEvent.click(await screen.findByTestId('session-new-local-acme-dev'));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('acme-dev', 'mac-1'));
+    expect(bridge.prepareLocalSession).toHaveBeenCalledWith({
+      hubUrl: currentHubUrl(),
+      projectId: 'acme',
+      agentId: 'acme-dev',
+      projectName: 'Acme',
+    });
+    expect(bridge.startLocalSession).not.toHaveBeenCalled();
+  });
+
+  it('shows the error when the Hub refuses the session', async () => {
+    const bridge = makeBridge({
+      prepareLocalSession: vi.fn(async () => ({
+        ok: true,
+        machineId: 'mac-1',
+        machineName: 'Alice Mac',
+        folderName: 'acme',
+      })),
+    });
+    const open = vi.fn(async () => {
+      throw Object.assign(new Error('Only a signed-in user can start a session'), { status: 403 });
+    });
+    render(<RunnerHarness bridge={bridge} open={open} />);
+    fireEvent.click(await screen.findByTestId('session-new-local-acme-dev'));
+    expect((await screen.findByTestId('session-new-local-error-acme-dev')).textContent).toMatch(
+      /signed-in user/,
+    );
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('openRunnerSessionWithRetry', () => {
+  it('retries a 409 while the Hub learns about the folder, and gives up after the limit', async () => {
+    const wait = vi.fn(async () => {});
+    const conflict = () => Object.assign(new Error('not connected'), { status: 409 });
+    const open = vi.fn().mockRejectedValueOnce(conflict()).mockResolvedValueOnce(undefined);
+    await openRunnerSessionWithRetry(open, 'a', 'm', wait);
+    expect(open).toHaveBeenCalledTimes(2);
+
+    const never = vi.fn().mockRejectedValue(conflict());
+    await expect(openRunnerSessionWithRetry(never, 'a', 'm', wait)).rejects.toThrow(
+      'not connected',
+    );
+    expect(never).toHaveBeenCalledTimes(RUNNER_CREATE_ATTEMPTS);
   });
 });
