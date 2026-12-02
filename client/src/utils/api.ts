@@ -2872,6 +2872,8 @@ export const api = {
       agentId?: string;
       name?: string;
       mode?: string;
+      /** The person picked `mode` on the card (an epic worker otherwise takes the epic's level). */
+      modeChosen?: boolean;
       /** One session per key for this user, across tabs and devices. */
       idempotencyKey?: string;
     },

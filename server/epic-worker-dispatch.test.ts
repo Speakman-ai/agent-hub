@@ -148,6 +148,7 @@ describe('epic manager forward → worker', () => {
       prompt: 'Build the payment form.',
       ownerUserId: OWNER,
       parentSessionId: manager.id,
+      finalizeLevel: null,
     });
     expect(mocks.background).not.toHaveBeenCalled();
 
@@ -159,6 +160,55 @@ describe('epic manager forward → worker', () => {
     expect(again.status).toBe(200);
     expect(again.body.sessionId).toBe('worker-1');
     expect(starter).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores the chat's Default build so the worker takes the epic's level", () => {
+    const { stmts, manager, key } = seed();
+    starter.mockReturnValue({
+      status: 'started',
+      sessionId: 'worker-1',
+      agentId: 'dev-1',
+      name: 'Pay',
+      mode: 'merge',
+      turn: Promise.resolve(),
+    });
+    // What Auto start and an unchanged card send: the chat's Default build.
+    const body = {
+      prompt: 'Build the payment form.',
+      agentId: 'dev-1',
+      mode: 'manual' as const,
+      idempotencyKey: key,
+    };
+    const res = dispatchProjectSession(
+      { stmts },
+      { project, body, ownerUserId: OWNER, callingSession: manager },
+    );
+    expect(res.body).toMatchObject({ mode: 'merge' });
+    expect(starter.mock.calls[0][0].finalizeLevel).toBeNull();
+  });
+
+  it('passes a level picked on the card to the worker', () => {
+    const { stmts, manager, key } = seed();
+    starter.mockReturnValue({
+      status: 'started',
+      sessionId: 'worker-1',
+      agentId: 'dev-1',
+      name: 'Pay',
+      mode: 'review',
+      turn: Promise.resolve(),
+    });
+    const body = {
+      prompt: 'Build the payment form.',
+      agentId: 'dev-1',
+      mode: 'review' as const,
+      modeChosen: true,
+      idempotencyKey: key,
+    };
+    dispatchProjectSession(
+      { stmts },
+      { project, body, ownerUserId: OWNER, callingSession: manager },
+    );
+    expect(starter.mock.calls[0][0].finalizeLevel).toBe('review');
   });
 
   it('a refused start answers 409 and frees the key for a later retry', () => {

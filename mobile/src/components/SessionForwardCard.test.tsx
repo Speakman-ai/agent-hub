@@ -24,7 +24,10 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: storage }
 
 const dispatchSession = vi.hoisted(() => vi.fn());
 const cancelOrchestrateAutoStart = vi.hoisted(() => vi.fn());
-vi.mock('../utils/api', () => ({ api: { dispatchSession, cancelOrchestrateAutoStart } }));
+const getOrchestrateLaunch = vi.hoisted(() => vi.fn());
+vi.mock('../utils/api', () => ({
+  api: { dispatchSession, cancelOrchestrateAutoStart, getOrchestrateLaunch },
+}));
 vi.mock('../utils/auth', () => ({ getAuthRecord: () => ({ user: { id: 'user-1' } }) }));
 vi.mock('../utils/config', () => ({ getServerBaseUrl: () => 'https://hub.test' }));
 
@@ -111,6 +114,7 @@ describe('SessionForwardCard (mobile)', () => {
       agentId: 'ada',
       name: 'Fix login',
       mode: 'merge',
+      modeChosen: true,
     });
     await act(async () => {
       byId(renderer, 'session-forward-open').props.onPress();
@@ -194,6 +198,7 @@ describe('SessionForwardCard (mobile)', () => {
         agentId: 'ops',
         name: 'Fix login',
         mode: 'consult',
+        modeChosen: true,
         idempotencyKey: `session-forward:hub-1:m-1:${forward.forwardId}:0`,
       },
       { parentSessionId: 'hub-1' },
@@ -594,6 +599,48 @@ describe('SessionForwardCard (mobile)', () => {
       });
       renderer.unmount();
     });
+  });
+
+  it("shows and starts an epic card at the epic's level, not Default build", async () => {
+    dispatchSession.mockResolvedValue({
+      sessionId: 'sess-1',
+      agentId: 'ada',
+      projectId: 'app',
+      name: 'Fix login',
+      skippedSkills: [],
+      ref: '',
+    });
+    getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'manual', autoStart: true, revision: 2 },
+      epicWorkerModes: { 'card-7': 'merge' },
+    });
+    await act(async () => {
+      await orchestrateLaunch.load('chat-1');
+    });
+    setOrchestrateSessionActive('chat-1', true);
+    await act(async () => {
+      orchestrateLaunch.handleEvent({
+        type: 'orchestrate_auto_start_scheduled',
+        sessionId: 'chat-1',
+        dispatchKey: 'session-forward:chat-1:m-1:fwd-mobile:0',
+        remainingMs: 10_000,
+      });
+    });
+    const renderer = await mount({
+      sessionId: 'chat-1',
+      messageId: 'm-1',
+      forward: { ...forward, cardId: 'card-7' },
+    });
+    expect(byId(renderer, 'session-forward-countdown').props.children).toMatch(
+      /Starting in (10|9)s as Auto Merge \(from epic\)/,
+    );
+    await act(async () => {
+      await byId(renderer, 'session-forward-start-now').props.onPress();
+    });
+    const body = dispatchSession.mock.calls[0][1];
+    expect(body.mode).toBe('merge');
+    expect(body.modeChosen).toBeUndefined();
+    renderer.unmount();
   });
 
   it("starts a manual press at the Orchestrate chat's Default build", async () => {

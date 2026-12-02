@@ -22486,6 +22486,9 @@ components:
             - scoping
             - skill-builder
           description: Finalize level (`manual`/`review`/`push`/`merge`) or session mode (`consult`/`scoping`/`skill-builder`). Defaults to the project default.
+        modeChosen:
+          type: boolean
+          description: True when the person picked `mode` on the forward card. An epic manager's forward card starts its worker at the epic's level unless the mode was chosen.
         engine:
           type: string
           minLength: 1
@@ -54387,11 +54390,23 @@ paths:
                         - dispatchKey
                         - remainingMs
                     description: Cards the server will start on its own, with the time left before it does. An epic run reports 0 and starts immediately.
+                  epicWorkerModes:
+                    type: object
+                    nullable: true
+                    additionalProperties:
+                      type: string
+                      enum:
+                        - manual
+                        - review
+                        - push
+                        - merge
+                    description: "When this chat manages an epic: the level each of the epic's kanban cards starts its worker at, keyed by card id, from the card's phase (or the epic) Auto Merge setting and the project's auto-merge. Default build does not apply to these workers. Null for any other chat."
                 required:
                   - settings
                   - launched
                   - cancelled
                   - pending
+                  - epicWorkerModes
         "404":
           description: Session not found
     put:

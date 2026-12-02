@@ -51,11 +51,12 @@ import { cardNeedsDevHubKey, getDevHubApiKey } from './secrets.js';
 import { autoGitChildEnv, resolveOrgOwnerGithubToken } from './auto-git.js';
 import { markSessionAutoShipOnComplete, markSessionFinalizeAutomation } from './session-ship.js';
 import { OrchestrateLaunchStore } from './orchestrate-launch-store.js';
+import type { FinalizeAutomationLevel } from './finalize/automation.js';
 import {
-  assignedFinalizeAutomationLevel,
-  type FinalizeAutomationLevel,
-} from './finalize/automation.js';
-import { resolveShouldAutoMerge } from './auto-merge.js';
+  epicDispatchScope,
+  epicWorkerFinalizeLevel,
+  scopedDispatchEpic,
+} from './epic-worker-level.js';
 import { loadCardReplayContext } from './replays/replay-context-loader.js';
 import { loadCardSupportTicketCommentContext } from './support-ticket-comment-context.js';
 import { loadCardUploadAttachments } from './card-attachments.js';
@@ -1475,18 +1476,6 @@ async function runAutonomousLoopInner(
   );
 }
 
-/** The epic row carrying the phase's run settings when a phase is dispatched. */
-function scopedDispatchEpic(epic: KanbanEpicRow, phase: KanbanPhaseRow | null): KanbanEpicRow {
-  if (!phase) return epic;
-  return {
-    ...epic,
-    autonomous_model: phase.autonomous_model,
-    autonomous_send_it: phase.autonomous_send_it ?? 0,
-    autonomous_max_concurrent: phase.autonomous_max_concurrent,
-    autonomous_enabled_by: phase.autonomous_enabled_by ?? null,
-  };
-}
-
 /**
  * Room left under an autonomous epic's own cap, or null when the epic is not
  * autonomous. A running phase dispatches against its own cap, but the epic's
@@ -1521,10 +1510,7 @@ function dispatchScopeForCard(
   const phase = card.phase_id
     ? ((d.stmts.getKanbanPhase?.get(card.phase_id) as KanbanPhaseRow | undefined) ?? null)
     : null;
-  if (phase?.autonomous_running) {
-    return { phase, dispatchEpic: scopedDispatchEpic(epic, phase), running: true };
-  }
-  return { phase: null, dispatchEpic: epic, running: !!epic.autonomous };
+  return epicDispatchScope(epic, phase);
 }
 
 export interface SpawnEpicWorkerArgs {
@@ -1537,6 +1523,8 @@ export interface SpawnEpicWorkerArgs {
   ownerUserId: string;
   /** The manager session; the worker shows on its rail. */
   parentSessionId?: string | null;
+  /** A level the person picked on the forward card; else the epic's level. */
+  finalizeLevel?: FinalizeAutomationLevel | null;
 }
 
 export type SpawnEpicWorkerRefusal =
@@ -1810,14 +1798,9 @@ function startWorkerForCard(
     } else {
       d.stmts.updateSessionLinkedEpic.run(epic.id, sessionId);
       markSessionAutoShipOnComplete(d.stmts, sessionId);
-      // Autonomous cards run at least "Build and Push"; they escalate to
-      // "Auto Merge" only when the project's auto-merge is enabled. The
-      // epic's (or phase's) "Auto Merge" override forces `merge`.
-      finalizeLevel = dispatchEpic.autonomous_send_it
-        ? 'merge'
-        : assignedFinalizeAutomationLevel(
-            resolveShouldAutoMerge(undefined, projRow?.githubWorkflow),
-          );
+      // A level picked on the manager's forward card wins for that card.
+      finalizeLevel =
+        args.finalizeLevel ?? epicWorkerFinalizeLevel(dispatchEpic, projRow?.githubWorkflow);
       markSessionFinalizeAutomation(d.stmts, sessionId, finalizeLevel);
     }
     // Attributed to the person who kicked the epic off so per-user GitHub

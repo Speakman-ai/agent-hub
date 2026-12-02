@@ -337,4 +337,34 @@ describe('createOrchestrateLaunchClient', () => {
       expect(api.getOrchestrateLaunch).not.toHaveBeenCalled();
     });
   });
+
+  it("keeps an epic manager's per-card levels and reloads once for a card it lacks", async () => {
+    const { api, client } = setup();
+    api.getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'manual', autoStart: true, revision: 1 },
+      epicWorkerModes: { c1: 'merge', c2: 'bogus' },
+    });
+    await client.load('mgr');
+    expect(client.getEpicWorkerMode('mgr', 'c1')).toBe('merge');
+    expect(client.getEpicWorkerMode('mgr', 'c2')).toBeNull();
+    expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(1);
+
+    client.refreshEpicCard('mgr', 'c1');
+    expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(1);
+    client.refreshEpicCard('mgr', 'c9');
+    client.refreshEpicCard('mgr', 'c9');
+    expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds no epic levels for a chat that manages no epic', async () => {
+    const { api, client } = setup();
+    api.getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'push', autoStart: false, revision: 1 },
+      epicWorkerModes: null,
+    });
+    await client.load('chat');
+    expect(client.getEpicWorkerMode('chat', 'c1')).toBeNull();
+    client.refreshEpicCard('chat', 'c1');
+    expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(1);
+  });
 });

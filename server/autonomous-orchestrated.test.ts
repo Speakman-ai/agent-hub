@@ -757,6 +757,26 @@ describe('spawnEpicWorkerForCard', () => {
     );
   });
 
+  it("starts the worker at the epic's Auto Merge level, or at a level picked on the card", async () => {
+    const sendIt = { ...ACTIVE_EPIC, autonomous_send_it: 1 } as KanbanEpicRow;
+    const first = epicDeps([makeCard({ id: 'c1' })], sendIt);
+    initAutonomous({ ...first.deps, epicManager: recordingManager() } as never);
+    const atEpic = spawnEpicWorkerForCard({ projectId: 'proj-1', cardId: 'c1', ownerUserId: 'k' });
+    expect(atEpic).toMatchObject({ status: 'started', mode: 'merge' });
+    if (atEpic.status === 'started') await atEpic.turn;
+
+    const second = epicDeps([makeCard({ id: 'c2' })], sendIt);
+    initAutonomous({ ...second.deps, epicManager: recordingManager() } as never);
+    const picked = spawnEpicWorkerForCard({
+      projectId: 'proj-1',
+      cardId: 'c2',
+      ownerUserId: 'k',
+      finalizeLevel: 'review',
+    });
+    expect(picked).toMatchObject({ status: 'started', mode: 'review' });
+    if (picked.status === 'started') await picked.turn;
+  });
+
   it('refuses when the epic is paused', () => {
     const card = makeCard({ id: 'c1' });
     const paused = { ...ACTIVE_EPIC, autonomous: 0 } as KanbanEpicRow;

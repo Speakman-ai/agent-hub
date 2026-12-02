@@ -4,6 +4,8 @@ import {
   SESSION_FORWARD_WORKFLOW_MODES,
 } from './extractForwardBlocks';
 import {
+  autoStartForwardMode,
+  autoStartModeLabel,
   forwardCardMode,
   orchestrateLaunchMode,
   startedForwardMode,
@@ -70,5 +72,29 @@ describe('startedForwardMode', () => {
   it('falls back to the request only when the server sent no usable mode', () => {
     expect(startedForwardMode(undefined, 'push')).toBe('push');
     expect(startedForwardMode('autopilot', 'push')).toBe('push');
+  });
+});
+
+describe('epic worker level on a forward card', () => {
+  const build = SESSION_FORWARD_BUILD_MODES;
+
+  it("takes the epic's level over Default build, and a card choice over both", () => {
+    const base = { allowed: build, suggested: 'manual' as const, orchestrating: true };
+    expect(forwardCardMode({ ...base, chosen: null, railMode: 'manual', epicMode: 'merge' })).toBe(
+      'merge',
+    );
+    expect(
+      forwardCardMode({ ...base, chosen: 'review', railMode: 'manual', epicMode: 'merge' }),
+    ).toBe('review');
+    expect(forwardCardMode({ ...base, chosen: null, railMode: 'push', epicMode: null })).toBe(
+      'push',
+    );
+    expect(autoStartForwardMode(build, 'manual', 'merge')).toBe('merge');
+    expect(autoStartForwardMode(build, 'push', null)).toBe('push');
+  });
+
+  it('labels an epic level as coming from the epic', () => {
+    expect(autoStartModeLabel('Auto Merge', 'merge')).toBe('Auto Merge (from epic)');
+    expect(autoStartModeLabel('Build', null)).toBe('Build');
   });
 });

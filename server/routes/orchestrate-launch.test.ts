@@ -22,9 +22,12 @@ let starter: {
 let session: Record<string, unknown> | undefined;
 let broadcast: ReturnType<typeof vi.fn>;
 
+let epicStmts: Record<string, unknown> = {};
+
 function app() {
   const deps = {
-    stmts: { getSession: { get: () => session } },
+    stmts: { getSession: { get: () => session }, ...epicStmts },
+    findProject: (id: string) => ({ id, githubWorkflow: { autoMerge: false } }),
     broadcast,
     getOrchestrateLaunchStore: () => store,
     getOrchestrateAutoStarter: () => starter,
@@ -37,6 +40,7 @@ function app() {
 
 beforeEach(() => {
   ownsSession = true;
+  epicStmts = {};
   const db = new Database(':memory:');
   db.exec(`CREATE TABLE session_dispatch_keys (
     owner_user_id TEXT NOT NULL, idem_key TEXT NOT NULL, request_hash TEXT NOT NULL,
@@ -65,6 +69,7 @@ describe('orchestrate launch routes', () => {
       cancelled: [],
       // The server's own countdowns, as time left, for clients to count down to.
       pending: [{ dispatchKey: 'session-forward:orch:7:b:0', remainingMs: 12_000 }],
+      epicWorkerModes: null,
     });
 
     const on = await app()
@@ -133,5 +138,24 @@ describe('orchestrate launch routes', () => {
     expect(
       (await app().put('/api/sessions/orch/orchestrate-launch').send({ autoStart: true })).status,
     ).toBe(404);
+  });
+
+  it("reports the epic's worker level per card for the epic's manager chat", async () => {
+    epicStmts = {
+      getEpicByManagerSession: {
+        get: () => ({ id: 'e1', board_id: 'b1', autonomous: 1, autonomous_send_it: 0 }),
+      },
+      getKanbanBoardById: { get: () => ({ id: 'b1', project_id: 'shop' }) },
+      getKanbanCardsByEpic: {
+        all: () => [
+          { id: 'c1', title: 'Pay', epic_id: 'e1', phase_id: 'ph' },
+          { id: 'c2', title: 'Ship', epic_id: 'e1', phase_id: null },
+        ],
+      },
+      getKanbanPhase: { get: () => ({ id: 'ph', autonomous_send_it: 1, autonomous_running: 1 }) },
+    };
+    const res = await app().get('/api/sessions/orch/orchestrate-launch');
+    expect(res.body.settings.mode).toBe('manual');
+    expect(res.body.epicWorkerModes).toEqual({ c1: 'merge', c2: 'push' });
   });
 });

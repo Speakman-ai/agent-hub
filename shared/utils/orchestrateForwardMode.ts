@@ -16,10 +16,23 @@ export function orchestrateLaunchMode(
 }
 
 /**
+ * The level a forward card starts at without a choice on the card: an epic
+ * worker takes its epic's level, any other card the chat's Default build.
+ */
+export function autoStartForwardMode(
+  allowed: readonly SessionForwardMode[],
+  railMode: SessionForwardMode,
+  epicMode: SessionForwardMode | null | undefined,
+): SessionForwardMode {
+  if (epicMode) return initialSessionForwardMode(allowed, epicMode);
+  return orchestrateLaunchMode(allowed, railMode);
+}
+
+/**
  * The mode a forward card's dropdown shows and a press dispatches. A choice
- * made on the card wins. Otherwise an Orchestrate chat's Default build applies
- * (the same level Auto start would use), and any other chat keeps the agent's
- * suggestion.
+ * made on the card wins. Otherwise a card for an epic's kanban card takes the
+ * epic's level, an Orchestrate chat's Default build applies (the same level
+ * Auto start would use), and any other chat keeps the agent's suggestion.
  */
 export function forwardCardMode(args: {
   allowed: readonly SessionForwardMode[];
@@ -27,11 +40,21 @@ export function forwardCardMode(args: {
   suggested: SessionForwardMode;
   orchestrating: boolean;
   railMode: SessionForwardMode;
+  epicMode?: SessionForwardMode | null;
 }): SessionForwardMode {
-  const { allowed, chosen, suggested, orchestrating, railMode } = args;
+  const { allowed, chosen, suggested, orchestrating, railMode, epicMode } = args;
   if (chosen) return initialSessionForwardMode(allowed, chosen);
+  if (epicMode) return initialSessionForwardMode(allowed, epicMode);
   if (orchestrating) return orchestrateLaunchMode(allowed, railMode);
   return initialSessionForwardMode(allowed, suggested);
+}
+
+/** Countdown copy: "Auto Merge (from epic)" for an epic worker. */
+export function autoStartModeLabel(
+  label: string,
+  epicMode: SessionForwardMode | null | undefined,
+): string {
+  return epicMode ? `${label} (from epic)` : label;
 }
 
 /**
