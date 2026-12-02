@@ -6,6 +6,7 @@
  * Decide-for-me / scoping sessions (linked spec items) lock architecture decisions
  * that workers inherit when picking up implementation tickets.
  */
+import { START_EPIC_PICKER_BLOCK } from './epic-start-picker.js';
 import { isScopingModeActive } from './session-mode.js';
 import type { KanbanEpicRow, KanbanEpicSpecItemRow, KanbanPhaseRow } from './types.js';
 
@@ -164,20 +165,7 @@ export function buildScopingModePreamble(args: {
       '',
       'Planning stays on until the person starts the epic. When the linked epic has at least one phase, at least one ticket, and no open spec decisions, ask once — do not ask again after they answer. Emit this picker and stop:',
       '',
-      '```agenthub:ask',
-      '[',
-      '  {',
-      '    "askId": "start-epic",',
-      '    "question": "Start the epic?",',
-      '    "header": "Start epic",',
-      '    "multiSelect": false,',
-      '    "options": [',
-      '      { "label": "Start the epic", "description": "Turn planning off and manage this epic in this same Epic mode session." },',
-      '      { "label": "Keep planning", "description": "Stay in Epic mode and keep scoping." }',
-      '    ]',
-      '  }',
-      ']',
-      '```',
+      START_EPIC_PICKER_BLOCK,
       '',
       'Do not start the epic yourself, and do not open another session. Choosing **Start the epic** turns planning off in this chat and starts the first phase here. The session stays in Epic mode, and you become its manager. It does not switch to Orchestrate.',
       '',

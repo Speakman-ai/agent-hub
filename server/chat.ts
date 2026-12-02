@@ -198,6 +198,7 @@ import {
 } from './design-react.js';
 import type { BrowserSessionOptions } from './browser.js';
 import { buildScopingModePreamble } from './scoping-mode-prompt.js';
+import { startEpicPickerToAppend } from './epic-start-picker.js';
 import { buildSkillBuilderModePreamble } from './skill-builder-mode-prompt.js';
 import { buildConsultModePreamble } from './consult-mode-prompt.js';
 import {
@@ -6289,7 +6290,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const previewDetection = detectPreviewBlock(rawFinalContent);
         // The agent handed control to the human. No host-scheduled turn
         // (ReAct hop, error retry, shell recovery) may run before they answer.
-        const awaitingUserInput =
+        let awaitingUserInput =
           haltedForUserInput || askedUserThisTurn || textRequestsUserInput(rawFinalContent);
         let shouldAutoContinue = false;
         let budgetResult: { ok: boolean; reasons: string[] } = { ok: false, reasons: [] };
@@ -7261,6 +7262,23 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // turn once cancel is requested, regardless of budget.
         const chainCancelled = isReactChainCancelRequested(sessionId);
         shouldAutoContinue = budgetResult.ok && !chainCancelled && !awaitingUserInput;
+
+        // Epic mode: the turn ends with the epic ready but the agent did not
+        // ask to start it. Ask here so the person is never left guessing.
+        if (!shouldAutoContinue && !awaitingUserInput && !turnEndError) {
+          try {
+            const picker = startEpicPickerToAppend(S, sessionId, finalContent);
+            if (picker) {
+              finalContent = `${finalContent.trimEnd()}\n\n${picker}`;
+              awaitingUserInput = true;
+              userInputKindsThisTurn.add('ask');
+            }
+          } catch (err) {
+            console.warn(
+              `[epic-mode] start picker check failed for ${sessionId}: ${(err as Error).message}`,
+            );
+          }
+        }
 
         if (
           continuationDepth > 0 ||
