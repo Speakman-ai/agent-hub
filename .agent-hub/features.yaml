@@ -280,6 +280,7 @@ features:
     paths:
       - client/src/components/SessionTerminalPane.tsx
       - client/src/utils/terminalPanePrefs.ts
+      - client/src/utils/sessionRightPaneFlags.ts
       - server/terminal/**
       - server/session-env/**
 
@@ -421,7 +422,8 @@ features:
       - The sidebar shows a new project named after the folder, with one Dev agent, and a new empty session opens on it
       - Opening the same folder again opens another new session on the same project's Dev agent, from any entry point
       - POST /api/projects/open-folder returns 201 with cwd set to the folder and workInPlace true; the same folder again returns 200 with the same project
-      - New sessions on the project have use_worktree 0 and no branch picker or Finalize controls
+      - New sessions on the project have use_worktree 0, open with the Session terminal docked, and show no branch picker; Finalize appears only after the project is linked to a remote Hub (see local-cloud-finalize)
+      - npm run test:e2e:local passes (e2e/local/open-folder.spec.ts drives this flow against a local-mode server)
       - On a hosted Hub the Open Folder actions are absent and the endpoint answers 400 open_folder_requires_local_mode
     paths:
       - client/src/utils/openFolderProject.ts
@@ -433,6 +435,8 @@ features:
       - electron/app-menu.ts
       - server/project-mode.ts
       - server/test/projects-open-folder.test.ts
+      - e2e/local/**
+      - e2e/playwright.local.config.ts
 
   - id: remote-hubs
     name: Remote Hubs (local desktop app sign-in)
@@ -588,6 +592,7 @@ features:
       - client/src/components/SessionChangesPane.tsx
       - client/src/utils/diffFileCount.ts
       - server/session-changes.ts
+      - e2e/local/open-folder.spec.ts
       - server/routes/sessions.ts
 
   - id: project-settings

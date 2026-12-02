@@ -13,5 +13,5 @@
     "types": ["node", "@playwright/test"]
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", "playwright-report", "test-results"]
+  "exclude": ["node_modules", "playwright-report*", "test-results*"]
 }
