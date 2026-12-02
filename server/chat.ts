@@ -3044,8 +3044,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const admission = await admitAgentTurn(
           sessionId,
           sessionWorksInPlace(project as Project, session) ? (project as Project).cwd : null,
+          { sessionName: session.name, remoteLink: (project as Project).remoteLink ?? null },
         );
         releaseCloudReservation = admission.release;
+        if (admission.branchSwitch) {
+          const { from, to } = admission.branchSwitch;
+          persistCloseCardGateSystemMessage(
+            sessionId,
+            `${from} was handed off to the cloud, so this work continues on a new branch, ${to}, created from the current HEAD.`,
+            { kind: 'cloud_handoff_branch_switch', from, to },
+          );
+        }
         if (admission.reason) {
           const error = admission.reason;
           if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));

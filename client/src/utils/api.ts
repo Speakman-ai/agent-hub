@@ -738,6 +738,18 @@ export interface CloudHandoffWire {
   updatedAt: string;
 }
 
+export interface CloudFinalizeFailureWire {
+  code: string;
+  step: 'push' | 'handoff' | null;
+  reason: string | null;
+  message: string;
+  gitOutput: string | null;
+  branch: string | null;
+  automation: CloudFinalizeAutomation;
+  retry: 'retry' | 'repush';
+  createdAt: string;
+}
+
 export interface CloudFinalizeStateWire {
   available: boolean;
   target: {
@@ -753,11 +765,13 @@ export interface CloudFinalizeStateWire {
   headSha: string | null;
   defaultBranch: string | null;
   needsBranch: boolean;
+  branchHandedOff?: boolean;
   suggestedBranch: string;
   dirty: boolean;
   changedFiles: string[];
   suggestedCommitMessage: string | null;
   handoff: CloudHandoffWire | null;
+  lastFailure?: CloudFinalizeFailureWire | null;
 }
 
 export interface CloudRelinkResultWire {
@@ -767,7 +781,8 @@ export interface CloudRelinkResultWire {
 }
 
 export interface CloudFinalizeStatusWire {
-  handoff: CloudHandoffWire;
+  handoff: CloudHandoffWire | null;
+  failure?: CloudFinalizeFailureWire | null;
   runStatus: string | null;
   terminal: boolean;
   error: string | null;

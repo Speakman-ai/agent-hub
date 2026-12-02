@@ -247,9 +247,11 @@ export default function CloudFinalizeDialog({
                   {resuming ? null : needsBranch ? (
                     <label className="block" data-testid="cloud-finalize-branch">
                       <span className="mb-1 block text-xs font-medium text-gray-400">
-                        {state.branch
-                          ? `You are on ${state.branch}, the default branch. Name a new branch for this work.`
-                          : 'HEAD is detached. Name a branch for this work.'}
+                        {state.branch && state.branchHandedOff
+                          ? `${state.branch} was already handed off to the cloud. Name a new branch for this work.`
+                          : state.branch
+                            ? `You are on ${state.branch}, the default branch. Name a new branch for this work.`
+                            : 'HEAD is detached. Name a branch for this work.'}
                       </span>
                       <input
                         type="text"

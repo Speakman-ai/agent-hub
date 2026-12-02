@@ -11938,7 +11938,7 @@ components:
           type: string
         code:
           type: string
-          description: "Machine-readable reason: `requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_session`, `not_linked`, `session_busy`, `folder_busy`, `in_progress`, `pending_elsewhere`, `signed_out`, `remote_unreachable`, `unavailable`, `not_git_repo`, `branch_required`, `invalid_branch`, `branch_failed`, `uncommitted_changes`, `commit_failed`, `no_commits`, `git_status_failed`, `push_failed`, `push_timeout`, `handoff_rejected`, `not_handed_off`."
+          description: "Machine-readable reason: `requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_session`, `not_linked`, `session_busy`, `folder_busy`, `in_progress`, `pending_elsewhere`, `signed_out`, `remote_unreachable`, `unavailable`, `not_git_repo`, `branch_required`, `invalid_branch`, `branch_failed`, `uncommitted_changes`, `commit_failed`, `no_commits`, `git_status_failed`, `push_failed`, `push_timeout`, `handoff_rejected`, `head_mismatch`, `not_handed_off`."
         changedFiles:
           type: array
           items:
@@ -11949,13 +11949,39 @@ components:
           type: string
         remoteStatus:
           type: number
+        step:
+          type: string
+          enum:
+            - push
+            - handoff
+          description: Which step of the handoff failed, for push and handoff failures.
+        reason:
+          type: string
+          enum:
+            - diverged
+            - auth
+            - remote_missing
+            - network
+            - timeout
+            - rejected
+          description: "With `push_failed` / `push_timeout`: why git refused the push."
+        gitOutput:
+          type: string
+          description: Git's own output for a failed push, with the key redacted.
+        branch:
+          type: string
+        retry:
+          type: string
+          enum:
+            - repush
+          description: "With `head_mismatch`: the remote branch moved after the push; Finalize again pushes the current HEAD."
         busySessionId:
           type: string
           description: "With `session_busy`: the session whose agent turn is running in this folder (this session or another in-place session of the project)."
       required:
         - error
         - code
-      description: Error envelope. `push_failed` carries git output verbatim.
+      description: Error envelope. `push_failed` explains the failure and ends with git output verbatim (also in `gitOutput`).
     CloudHandoffRecord:
       type: object
       properties:
@@ -12046,6 +12072,55 @@ components:
         - createdAt
         - updatedAt
       description: A local session handed to a cloud session on the linked project.
+    CloudFinalizeFailure:
+      type: object
+      properties:
+        code:
+          type: string
+        step:
+          type: string
+          nullable: true
+          enum:
+            - push
+            - handoff
+            - null
+        reason:
+          type: string
+          nullable: true
+        message:
+          type: string
+        gitOutput:
+          type: string
+          nullable: true
+        branch:
+          type: string
+          nullable: true
+        automation:
+          type: string
+          enum:
+            - manual
+            - review
+            - push
+            - merge
+        retry:
+          type: string
+          enum:
+            - retry
+            - repush
+          description: "`repush`: the remote branch moved after the push; Finalize again pushes the current HEAD."
+        createdAt:
+          type: string
+      required:
+        - code
+        - step
+        - reason
+        - message
+        - gitOutput
+        - branch
+        - automation
+        - retry
+        - createdAt
+      description: The last failed attempt past the preconditions (push, handoff, remote Hub). Takes no lock; cleared by the next success.
     CloudFinalizeState:
       type: object
       properties:
@@ -12102,7 +12177,9 @@ components:
           nullable: true
         needsBranch:
           type: boolean
-          description: True on a detached HEAD or the remote default branch.
+          description: True on a detached HEAD, the remote default branch, or a branch a session of this folder already handed off.
+        branchHandedOff:
+          type: boolean
         suggestedBranch:
           type: string
         dirty:
@@ -12118,6 +12195,10 @@ components:
           allOf:
             - $ref: "#/components/schemas/CloudHandoffRecord"
             - nullable: true
+        lastFailure:
+          allOf:
+            - $ref: "#/components/schemas/CloudFinalizeFailure"
+            - nullable: true
       required:
         - available
         - target
@@ -12127,11 +12208,13 @@ components:
         - headSha
         - defaultBranch
         - needsBranch
+        - branchHandedOff
         - suggestedBranch
         - dirty
         - changedFiles
         - suggestedCommitMessage
         - handoff
+        - lastFailure
     ProjectLinkErrorResponse:
       type: object
       properties:
@@ -49369,7 +49452,7 @@ paths:
       tags:
         - Local
       summary: Live cloud Finalize status for a handed-off local session
-      description: Returns the stored handoff, including one that was pushed but not confirmed, with the cloud session's latest Finalize run read from the remote Hub (or the handoff's setup state before a run exists). A remote failure is reported in `pollError` rather than as an error status.
+      description: Returns the stored handoff, including one that was pushed but not confirmed, and the last failed attempt, with the cloud session's latest Finalize run read from the remote Hub (or the handoff's setup state before a run exists). A remote failure is reported in `pollError` rather than as an error status.
       parameters:
         - schema:
             type: string
@@ -49385,7 +49468,14 @@ paths:
                 type: object
                 properties:
                   handoff:
-                    $ref: "#/components/schemas/CloudHandoffRecord"
+                    allOf:
+                      - $ref: "#/components/schemas/CloudHandoffRecord"
+                      - nullable: true
+                        description: Null when the session only has a failed attempt that left nothing behind.
+                  failure:
+                    allOf:
+                      - $ref: "#/components/schemas/CloudFinalizeFailure"
+                      - nullable: true
                   runStatus:
                     type: string
                     nullable: true
@@ -49394,12 +49484,14 @@ paths:
                   error:
                     type: string
                     nullable: true
+                    description: Why the cloud run failed, was cancelled or is waiting for a person.
                   pollError:
                     type: string
                     nullable: true
                     description: Set when the remote Hub could not be read this time. The stored handoff is still returned.
                 required:
                   - handoff
+                  - failure
                   - runStatus
                   - terminal
                   - error

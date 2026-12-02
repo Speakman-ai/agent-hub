@@ -101,6 +101,7 @@ import FinalizeButton from './components/finalize/FinalizeButton';
 import CloudFinalizeDialog from './components/finalize/CloudFinalizeDialog';
 import CloudFinalizeCard from './components/finalize/CloudFinalizeCard';
 import { cloudFinalizeSurfaces } from './utils/cloudFinalize';
+import { useFinalizeRunFocus } from './hooks/useFinalizeRunFocus';
 import SessionDiscardMenuItem from './components/finalize/SessionDiscardMenuItem';
 import type { DiscardResult } from './components/finalize/DiscardChangesButton';
 import { markSessionDiscarded, withoutChangesReady } from './utils/sessionDiscardState';
@@ -460,6 +461,12 @@ export default function App({ initialView }: any = {}) {
   const [messages, setMessages] = useState<any[]>([]);
   /** True while GET /api/sessions/:id/messages is in flight after a session switch. */
   const [sessionMessagesLoading, setSessionMessagesLoading] = useState(false);
+  /** The session whose first page of messages finished loading into `messages`. */
+  const [loadedMessagesSessionId, setLoadedMessagesSessionId] = useState<string | null>(null);
+  /** Set below to the run-focus setter, for the route-change handler defined before it. */
+  const focusRunRef = useRef<(target: { sessionId: string; runId: string } | null) => void>(
+    () => {},
+  );
   /** True while an older page is being fetched (scroll-up). Drives the top spinner. */
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   // Handoffs (rows from GET /api/sessions/:id/handoffs) for the active
@@ -1303,6 +1310,9 @@ export default function App({ initialView }: any = {}) {
       // The desktop app reuses a folder's window for its next session.
       if (route.sessionId && route.agentId) {
         consumeSessionDeepLink();
+        focusRunRef.current(
+          route.finalizeRunId ? { sessionId: route.sessionId, runId: route.finalizeRunId } : null,
+        );
         pendingSessionIdRef.current = route.sessionId;
         setActiveAgentId(route.agentId);
         setActiveSessionId(route.sessionId);
@@ -1920,6 +1930,30 @@ export default function App({ initialView }: any = {}) {
   useEffect(() => {
     streamingMsgIdRef.current = streamingMsgId;
   }, [streamingMsgId]);
+
+  // Show the deep-linked Finalize run once its session's messages are loaded.
+  const { focusedMessageId: focusedRunMessageId, focusRun } = useFinalizeRunFocus({
+    initial:
+      initialNavigation?.finalizeRunId && initialNavigation.sessionId
+        ? { sessionId: initialNavigation.sessionId, runId: initialNavigation.finalizeRunId }
+        : null,
+    activeSessionId,
+    messages,
+    loading: sessionMessagesLoading,
+    loadedSessionId: loadedMessagesSessionId,
+    scrollContainer: () => scrollContainerRef.current,
+    onFocus: () => {
+      isNearBottomRef.current = false;
+      setFollowing(false);
+    },
+    onMissing: () => showToast('That Finalize run has no messages in this session.', 'info'),
+    older: {
+      hasMore: () => olderHasMoreRef.current,
+      loading: loadingOlderMessages,
+      load: loadOlderMessages,
+    },
+  });
+  focusRunRef.current = focusRun;
 
   const pinChatTail = useCallback((messageId: any) => {
     isNearBottomRef.current = true;
@@ -4647,6 +4681,7 @@ export default function App({ initialView }: any = {}) {
     refreshingNewestMessagesRef.current = false;
     setLoadingOlderMessages(false);
     olderHasMoreRef.current = false;
+    setLoadedMessagesSessionId(null);
     if (!activeSessionId) {
       setMessages([]);
       setSessionMessagesLoading(false);
@@ -4694,6 +4729,7 @@ export default function App({ initialView }: any = {}) {
         setMessages(page);
         // A full page implies older messages exist above the loaded window.
         olderHasMoreRef.current = hasMore;
+        setLoadedMessagesSessionId(activeSessionId);
         setSessionMessagesLoading(false);
       })
       .catch(() => {
@@ -8922,6 +8958,24 @@ export default function App({ initialView }: any = {}) {
                                         }
                                         hideStatus={shellMode === 'simple'}
                                       />
+                                    ) : focusedRunMessageId === msg.id ? (
+                                      <div
+                                        key={msg.id}
+                                        data-run-focus={msg.id}
+                                        data-testid="finalize-run-focus"
+                                        className="rounded-xl ring-2 ring-amber-400/70"
+                                      >
+                                        <ChatMessage
+                                          message={msg}
+                                          agentColor={chatAccentColor}
+                                          projectId={activeChatProject?.id}
+                                          hosted={activeChatProject?.gitHost === 'agenthub'}
+                                          onOpenPrDetail={handleOpenPrDetail}
+                                          onStartFollowUp={() =>
+                                            handleStartFollowUpSession(activeSessionId)
+                                          }
+                                        />
+                                      </div>
                                     ) : (
                                       <ChatMessage
                                         key={msg.id}

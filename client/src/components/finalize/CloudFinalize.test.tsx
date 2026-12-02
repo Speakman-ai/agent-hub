@@ -6,6 +6,8 @@ import CloudFinalizeCard from './CloudFinalizeCard';
 import { api } from '../../utils/api';
 import {
   cloudFinalizeSurfaces,
+  cloudRunUrl,
+  findFinalizeRunMessageId,
   CLOUD_POLL_INITIAL_MS,
   CLOUD_POLL_MAX_MS,
   nextCloudPollDelay,
@@ -393,5 +395,155 @@ describe('cloudFinalizeSurfaces', () => {
       cloudFinalizeSurfaces({ ...session, use_worktree: 1 }, { remoteLink: link }, true),
     ).toEqual(none);
     expect(cloudFinalizeSurfaces(session, { remoteLink: link }, false)).toEqual(none);
+  });
+});
+
+describe('CloudFinalizeCard failures and retry', () => {
+  const gitOutput = ' ! [rejected]        feature -> feature (non-fast-forward)';
+  const pushFailure = {
+    code: 'push_failed',
+    step: 'push',
+    reason: 'diverged',
+    message: `The remote feature has commits that your branch does not. In the terminal, bring them in (git pull --rebase agenthub feature), then Retry. Finalize never force-pushes.\n\n${gitOutput}`,
+    gitOutput,
+    branch: 'feature',
+    automation: 'push',
+    retry: 'retry',
+    createdAt: '',
+  };
+
+  it('shows a rejected push with the git error and retries with the same level', async () => {
+    mocked.getCloudFinalizeStatus
+      .mockResolvedValueOnce({
+        handoff: null,
+        failure: pushFailure,
+        runStatus: null,
+        terminal: false,
+        error: null,
+        pollError: null,
+      })
+      .mockResolvedValue({
+        handoff,
+        failure: null,
+        runStatus: 'queued',
+        terminal: false,
+        error: null,
+      });
+    mocked.startCloudFinalize.mockResolvedValue({ handoff, relink: {}, created: true });
+    const onChange = vi.fn();
+    render(<CloudFinalizeCard sessionId="s1" onHandoffChange={onChange} />);
+
+    const panel = await screen.findByTestId('cloud-finalize-failure');
+    expect(panel).toHaveTextContent('Push rejected: the remote branch has other commits');
+    expect(panel).toHaveTextContent('git pull --rebase agenthub feature');
+    expect(screen.getByTestId('cloud-finalize-git-output')).toHaveTextContent('non-fast-forward');
+    expect(panel.textContent).not.toMatch(/[–—]/);
+
+    fireEvent.click(screen.getByTestId('cloud-finalize-retry'));
+    await waitFor(() =>
+      expect(mocked.startCloudFinalize).toHaveBeenCalledWith('s1', { automation: 'push' }),
+    );
+    expect(onChange).toHaveBeenCalledWith(handoff);
+    expect(await screen.findByTestId('cloud-finalize-status')).toHaveTextContent('Queued');
+    expect(screen.queryByTestId('cloud-finalize-failure')).not.toBeInTheDocument();
+  });
+
+  it('offers a re-push of HEAD when the remote branch moved', async () => {
+    mocked.getCloudFinalizeStatus.mockResolvedValue({
+      handoff: null,
+      failure: {
+        ...pushFailure,
+        code: 'head_mismatch',
+        step: 'handoff',
+        reason: null,
+        gitOutput: null,
+        retry: 'repush',
+        message: 'Someone else pushed to feature after your push.',
+      },
+      runStatus: null,
+      terminal: false,
+      error: null,
+    });
+    render(<CloudFinalizeCard sessionId="s1" />);
+    expect(await screen.findByTestId('cloud-finalize-retry')).toHaveTextContent(
+      'Re-push current HEAD',
+    );
+    expect(screen.getByTestId('cloud-finalize-failure')).toHaveTextContent(
+      'The remote branch moved after your push',
+    );
+  });
+
+  it('keeps a pushed handoff pending with the handoff error and Retry', async () => {
+    mocked.getCloudFinalizeStatus.mockResolvedValue({
+      handoff: { ...handoff, status: 'pushed', cloudSessionId: null, sessionUrl: null },
+      failure: {
+        ...pushFailure,
+        code: 'remote_unreachable',
+        step: 'handoff',
+        reason: null,
+        gitOutput: null,
+        message: 'Pushed feature, but the handoff did not go through: remote Hub unreachable.',
+      },
+      runStatus: null,
+      terminal: false,
+      error: null,
+    });
+    mocked.startCloudFinalize.mockRejectedValue(
+      Object.assign(new Error('still down'), { code: 'remote_unreachable' }),
+    );
+    render(<CloudFinalizeCard sessionId="s1" />);
+    expect(await screen.findByTestId('cloud-finalize-failure')).toHaveTextContent(
+      'Pushed, but the handoff did not go through',
+    );
+    expect(screen.getByTestId('cloud-finalize-lock')).toHaveTextContent('not confirmed yet');
+    fireEvent.click(screen.getByTestId('cloud-finalize-retry'));
+    await waitFor(() => expect(mocked.startCloudFinalize).toHaveBeenCalled());
+    await waitFor(() => expect(mocked.getCloudFinalizeStatus).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    ['failed', 'cloud-finalize-run-failed', 'Open the failed cloud run'],
+    ['cancelled', 'cloud-finalize-run-failed', 'Open the failed cloud run'],
+    ['disputed', 'cloud-finalize-needs-person', 'Open the cloud run'],
+    ['stalled_no_response', 'cloud-finalize-needs-person', 'Open the cloud run'],
+  ])('shows a %s cloud run with a link to it', async (runStatus, testId, linkText) => {
+    mocked.getCloudFinalizeStatus.mockResolvedValue({
+      handoff: { ...handoff, finalizeRunId: 'run-1', remoteError: 'Checks failed: unit' },
+      failure: null,
+      runStatus,
+      terminal: true,
+      error: 'Checks failed: unit',
+    });
+    render(<CloudFinalizeCard sessionId="s1" />);
+    expect(await screen.findByTestId(testId)).toBeInTheDocument();
+    const link = screen.getByTestId('cloud-finalize-link');
+    expect(link).toHaveTextContent(linkText);
+    // Opens the cloud session on the recorded run, not just the session.
+    expect(link).toHaveAttribute('href', `${handoff.sessionUrl}#/chat?run=run-1`);
+    expect(screen.getByTestId('cloud-finalize-run-id')).toHaveTextContent('Run run-1');
+    expect(screen.getByText('Checks failed: unit')).toBeInTheDocument();
+  });
+});
+
+describe('cloud run links', () => {
+  const url = 'https://hub.example.com/#/chat?project=acme&session=c1&agent=dev';
+
+  it('adds the run to the cloud session link', () => {
+    expect(cloudRunUrl({ sessionUrl: url, finalizeRunId: 'run 1' })).toBe(`${url}&run=run%201`);
+    expect(cloudRunUrl({ sessionUrl: url, finalizeRunId: null })).toBe(url);
+    expect(cloudRunUrl({ sessionUrl: null, finalizeRunId: 'r' })).toBeNull();
+  });
+
+  it('finds the last message the run wrote', () => {
+    const meta = (kind: string, runId: string) => JSON.stringify({ kind, runId });
+    const messages = [
+      { id: 'm1', metadata: meta('finalize_run_started', 'run-1') },
+      { id: 'm2', metadata: meta('finalize_run_terminal', 'run-1') },
+      { id: 'm3', metadata: meta('finalize_run_started', 'run-2') },
+      { id: 'm4', metadata: null },
+    ];
+    expect(findFinalizeRunMessageId(messages, 'run-1')).toBe('m2');
+    expect(findFinalizeRunMessageId(messages, 'run-2')).toBe('m3');
+    expect(findFinalizeRunMessageId(messages, 'run-9')).toBeNull();
   });
 });

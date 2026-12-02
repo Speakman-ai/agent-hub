@@ -60,6 +60,11 @@ export type NavigationState = {
    */
   sessionId?: string | null;
   agentId?: string | null;
+  /**
+   * With `sessionId`: a Finalize run of that session to scroll to and
+   * highlight (`run=` in the hash). Read once and never written back.
+   */
+  finalizeRunId?: string | null;
   /** Messaging shell. Present only when the simple chat view is the location. */
   shell?: 'simple' | null;
 };
@@ -138,6 +143,7 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
   const shell = params.get('shell') === 'simple' ? ('simple' as const) : null;
   const sessionId = view === 'chat' ? cleanSegment(params.get('session')) : null;
   const agentId = sessionId ? cleanSegment(params.get('agent')) : null;
+  const finalizeRunId = sessionId && agentId ? cleanSegment(params.get('run')) : null;
 
   return {
     view: view || DEFAULT_VIEW,
@@ -151,6 +157,7 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
     ...(organizationId ? { organizationId, serverId: cleanSegment(params.get('server')) } : {}),
     ...(shell ? { shell } : {}),
     ...(sessionId && agentId ? { sessionId, agentId } : {}),
+    ...(finalizeRunId ? { finalizeRunId } : {}),
   };
 }
 
