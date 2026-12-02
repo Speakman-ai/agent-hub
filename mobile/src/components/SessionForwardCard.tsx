@@ -5,6 +5,7 @@ import {
   startedForwardMode,
 } from '@shared/utils/orchestrateForwardMode';
 import { sessionForwardDispatchKey } from '@shared/utils/sessionForwardDispatchKey';
+import { forwardWaitingLabel } from '@shared/utils/orchestrateLaunchClient';
 import React, {
   createContext,
   memo,
@@ -207,6 +208,8 @@ export default function SessionForwardCard({
   // The server runs the countdown and starts the card; the card shows it.
   const serverStarted = orchestrateLaunch.useStarted(dispatchKey);
   const deadline = orchestrateLaunch.useDeadline(dispatchKey);
+  // Set while the server retries a card it could not start yet (no free epic slot).
+  const waitingReason = orchestrateLaunch.useWaiting(dispatchKey);
   const serverCancelled = orchestrateLaunch.useCancelled(dispatchKey);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [cancelling, setCancelling] = useState(false);
@@ -371,22 +374,30 @@ export default function SessionForwardCard({
         </View>
       ) : counting ? (
         <View style={styles.footer}>
-          <Text testID="session-forward-countdown" style={styles.countdown}>
-            {remaining > 0
-              ? `Starting in ${remaining}s as ${autoStartModeLabel(sessionForwardModeLabel(autoStartMode), epicMode)}`
-              : 'Starting…'}
-          </Text>
+          {waitingReason ? (
+            <Text testID="session-forward-waiting" style={styles.countdown}>
+              {forwardWaitingLabel(waitingReason)}
+            </Text>
+          ) : (
+            <Text testID="session-forward-countdown" style={styles.countdown}>
+              {remaining > 0
+                ? `Starting in ${remaining}s as ${autoStartModeLabel(sessionForwardModeLabel(autoStartMode), epicMode)}`
+                : 'Starting…'}
+            </Text>
+          )}
           <View style={styles.countdownActions}>
-            <Pressable
-              testID="session-forward-start-now"
-              accessibilityRole="button"
-              accessibilityLabel="Start"
-              disabled={pending || cancelling}
-              onPress={() => void start(autoStartMode)}
-              style={styles.button}
-            >
-              <Text style={styles.buttonText}>Start</Text>
-            </Pressable>
+            {waitingReason ? null : (
+              <Pressable
+                testID="session-forward-start-now"
+                accessibilityRole="button"
+                accessibilityLabel="Start"
+                disabled={pending || cancelling}
+                onPress={() => void start(autoStartMode)}
+                style={styles.button}
+              >
+                <Text style={styles.buttonText}>Start</Text>
+              </Pressable>
+            )}
             <Pressable
               testID="session-forward-cancel-auto"
               accessibilityRole="button"
@@ -402,6 +413,11 @@ export default function SessionForwardCard({
               <Text style={styles.cancelText}>Cancel</Text>
             </Pressable>
           </View>
+          {error ? (
+            <Text testID="session-forward-error" style={styles.error}>
+              {error}
+            </Text>
+          ) : null}
           {cancelError ? (
             <Text testID="session-forward-cancel-error" style={styles.error}>
               {cancelError}
