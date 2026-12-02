@@ -21,7 +21,7 @@ import {
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { fork, spawn, type ChildProcess } from 'child_process';
+import { execFile, fork, spawn, type ChildProcess } from 'child_process';
 import {
   mkdirSync,
   createWriteStream,
@@ -68,7 +68,7 @@ import {
   LOCAL_SESSION_PROGRESS_CHANNEL,
   type StartLocalSessionResult,
 } from './local-session-bridge.js';
-import { cloneHubRepo } from './hub-repo-clone.js';
+import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -775,18 +775,30 @@ ipcMain.handle(
             hubs: remoteHubService,
             localUsername: localOwnerName(safeOsUsername()),
             progress,
-            cloneRepo: async ({ hubUrl, projectId: remoteProjectId, parent: into, onProgress }) => {
-              let key: string;
-              try {
-                key = remoteHubService.getKey({ url: hubUrl }).key;
-              } catch (err) {
-                return { ok: false, error: (err as Error)?.message || 'No key for that Hub.' };
-              }
+            cloneRepo: async ({
+              hubUrl,
+              projectId: remoteProjectId,
+              projectName,
+              repo,
+              parent: into,
+              onProgress,
+            }) => {
+              const gitEnv = { ...process.env, PATH: mergeElectronServerPath(process.env.PATH) };
               parent?.setProgressBar(2);
               try {
-                return await cloneHubRepo(
+                return await cloneProjectRepo(
                   {
-                    env: { ...process.env, PATH: mergeElectronServerPath(process.env.PATH) },
+                    env: gitEnv,
+                    getKey: (url) => remoteHubService.getKey({ url }).key,
+                    preferredTransport: () =>
+                      new Promise((resolve) => {
+                        execFile(
+                          'gh',
+                          ['config', 'get', 'git_protocol', '-h', 'github.com'],
+                          { env: gitEnv, timeout: 5_000, windowsHide: true },
+                          (err, stdout) => resolve(err ? null : parseGhGitProtocol(String(stdout))),
+                        );
+                      }),
                     spawnGit: (args, opts) =>
                       spawn('git', args, {
                         cwd: opts.cwd,
@@ -795,7 +807,14 @@ ipcMain.handle(
                         windowsHide: true,
                       }),
                   },
-                  { hubUrl, projectId: remoteProjectId, parent: into, key, onProgress },
+                  {
+                    hubUrl,
+                    projectId: remoteProjectId,
+                    projectName,
+                    repo,
+                    parent: into,
+                    onProgress,
+                  },
                 );
               } finally {
                 if (parent && !parent.isDestroyed()) parent.setProgressBar(-1);
@@ -811,7 +830,7 @@ ipcMain.handle(
                   message: `Where is ${projectName} on this computer?`,
                   detail:
                     'Local sessions run in a checkout of the project. Pick a folder that ' +
-                    'already has it, or clone it from the Hub into a folder you choose.',
+                    'already has it, or clone it into a folder you choose.',
                 };
                 const result = parent
                   ? await dialog.showMessageBox(parent, opts)

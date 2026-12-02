@@ -20,6 +20,7 @@ import {
   type BridgeDeps,
   type LinkCheckResult,
   type LocalProject,
+  type RemoteRepoSourceInfo,
   type WindowLike,
 } from './local-session-bridge.js';
 
@@ -182,6 +183,12 @@ function makeDeps(
       openFolder: vi.fn(async () => ({ project: opened, created: over.created ?? true })),
       deleteProject: vi.fn(async () => {}),
       checkLink: vi.fn(async () => check(over.verdict ?? 'matched')),
+      repoSource: vi.fn(
+        async (): Promise<RemoteRepoSourceInfo> => ({
+          remoteProject: { id: 'remote-app', name: 'Remote App' },
+          source: 'hub',
+        }),
+      ),
       link: vi.fn(async () => {}),
       createSession: vi.fn(async () => ({ id: 'sess-1' })),
       ensureSetup: vi.fn(async () => {}),
@@ -405,8 +412,14 @@ describe('first local session: pick or clone', () => {
     const result = await startLocalSession(deps, REQ);
     expect(result).toEqual({ ok: true, sessionId: 'sess-1', windowReused: false });
     expect(deps.dialogs.pickFolder).toHaveBeenCalledWith('Choose where to clone Remote App');
+    expect(deps.api.repoSource).toHaveBeenCalledWith('hub-1', 'remote-app');
     expect(deps.cloneRepo).toHaveBeenCalledWith(
-      expect.objectContaining({ hubUrl: HUB, projectId: 'remote-app', parent: '/work' }),
+      expect.objectContaining({
+        hubUrl: HUB,
+        projectId: 'remote-app',
+        parent: '/work',
+        repo: { source: 'hub' },
+      }),
     );
     expect(deps.progress).toHaveBeenCalledWith('Receiving objects: 50%');
     expect(deps.api.openFolder).toHaveBeenCalledWith('/work/remote-app');
@@ -422,6 +435,58 @@ describe('first local session: pick or clone', () => {
     deps.dialogs.chooseFolderSource.mockResolvedValueOnce('clone');
     deps.dialogs.pickFolder.mockResolvedValueOnce(null);
     expect(await startLocalSession(deps, REQ)).toMatchObject({ ok: false, cancelled: true });
+    expect(deps.cloneRepo).not.toHaveBeenCalled();
+  });
+
+  it('clones a GitHub-only project from GitHub and links it without the add-remote prompt', async () => {
+    const deps = makeDeps();
+    deps.dialogs.chooseFolderSource.mockResolvedValueOnce('clone');
+    deps.dialogs.pickFolder.mockResolvedValueOnce('/work');
+    const githubUrls = {
+      https: 'https://github.com/octo/app.git',
+      ssh: 'git@github.com:octo/app.git',
+    };
+    deps.api.repoSource.mockResolvedValueOnce({
+      remoteProject: { id: 'remote-app', name: 'Remote App' },
+      source: 'github',
+      githubRepo: 'octo/app',
+      githubUrls,
+    });
+    deps.cloneRepo.mockResolvedValueOnce({ ok: true, path: '/work/remote-app' });
+    expect(await startLocalSession(deps, REQ)).toMatchObject({ ok: true });
+    expect(deps.cloneRepo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: { source: 'github', githubRepo: 'octo/app', githubUrls },
+        projectName: 'Remote App',
+      }),
+    );
+    expect(deps.progress).toHaveBeenCalledWith('Cloning Remote App from GitHub (octo/app)...');
+    expect(deps.dialogs.confirmAddRemote).not.toHaveBeenCalled();
+  });
+
+  it('says there is nothing to clone before asking for a folder when the project has no repo', async () => {
+    const deps = makeDeps();
+    deps.dialogs.chooseFolderSource.mockResolvedValueOnce('clone');
+    deps.api.repoSource.mockResolvedValueOnce({
+      remoteProject: { id: 'remote-app', name: 'Remote App' },
+      source: null,
+    });
+    const result = await startLocalSession(deps, REQ);
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error).toMatch(/nothing to clone/);
+    expect(!result.ok && result.error).toMatch(/GitHub repository/);
+    expect(deps.dialogs.pickFolder).not.toHaveBeenCalled();
+    expect(deps.cloneRepo).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed repo lookup without cloning', async () => {
+    const deps = makeDeps();
+    deps.dialogs.chooseFolderSource.mockResolvedValueOnce('clone');
+    deps.api.repoSource.mockRejectedValueOnce(new Error('The Hub answered HTTP 500.'));
+    expect(await startLocalSession(deps, REQ)).toEqual({
+      ok: false,
+      error: "Could not find where Remote App's repository lives: The Hub answered HTTP 500.",
+    });
     expect(deps.cloneRepo).not.toHaveBeenCalled();
   });
 
@@ -696,6 +761,22 @@ describe('local server API', () => {
     expect((await api.openFolder('/work/app')).created).toBe(false);
     await expect(api.openFolder('/nope')).rejects.toThrow('Not a folder: /nope');
     expect(fetchImpl.mock.calls[0][0]).toBe('http://127.0.0.1:3051/api/projects/open-folder');
+  });
+
+  it('asks the repo-source route where a remote project lives', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ remoteProject: { id: 'a b', name: 'A' }, source: 'hub' })),
+      );
+    const api = createLocalServerApi(
+      'http://127.0.0.1:3051/api',
+      fetchImpl as unknown as typeof fetch,
+    );
+    expect((await api.repoSource('hub-1', 'a b')).source).toBe('hub');
+    expect(fetchImpl.mock.calls[0][0]).toBe(
+      'http://127.0.0.1:3051/api/local/remote-hubs/hub-1/projects/a%20b/repo-source',
+    );
   });
 
   it('sends the link check query and session create to the right routes', async () => {

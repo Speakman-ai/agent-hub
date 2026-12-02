@@ -337,6 +337,43 @@ export async function fetchRemoteProjectInfo(
   };
 }
 
+export interface RemoteRepoSourceInfo {
+  remoteProject: { id: string; name: string };
+  source: RemoteRepoSource | null;
+  /** `owner/repo` for a GitHub source. */
+  githubRepo: string | null;
+  /** GitHub source: the clone URL per transport. */
+  githubUrls: Record<GitTransport, string> | null;
+}
+
+/**
+ * Where a remote Hub project's code can be cloned from, before any local
+ * project exists for it (the desktop app's Clone it flow).
+ */
+export async function remoteProjectRepoSource(
+  hubId: string,
+  remoteProjectId: string,
+): Promise<RemoteRepoSourceInfo> {
+  if (!isLocalBundledServer()) {
+    throw new ProjectLinkError(
+      'project_link_requires_local_mode',
+      400,
+      'Linking to a remote Hub is only available on the local desktop app.',
+    );
+  }
+  const hub = await findHub(hubId);
+  const info = await fetchRemoteProjectInfo(hub, remoteProjectId);
+  const ref = info.source === 'github' ? parseGithubRepo(info.githubRepo) : null;
+  return {
+    remoteProject: { id: info.id, name: info.name },
+    source: info.source,
+    githubRepo: ref ? info.githubRepo : null,
+    githubUrls: ref
+      ? { https: githubRemoteUrl(ref, 'https'), ssh: githubRemoteUrl(ref, 'ssh') }
+      : null,
+  };
+}
+
 // ── check / link / unlink ──────────────────────────────────────────────────
 
 export type LinkVerdict = 'matched' | 'missing' | 'not_git_repo' | 'not_hosted';

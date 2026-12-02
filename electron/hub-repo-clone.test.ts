@@ -14,8 +14,11 @@ import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   cloneFolderName,
+  cloneGithubRepo,
   cloneHubRepo,
+  cloneProjectRepo,
   gitAuthEnv,
+  parseGhGitProtocol,
   hubProjectCloneUrl,
   lastProgressLine,
   redactSecret,
@@ -277,6 +280,170 @@ describe('cloneHubRepo', () => {
   });
 });
 
+const GH_URLS = {
+  https: 'https://github.com/octo/app.git',
+  ssh: 'git@github.com:octo/app.git',
+};
+
+type SpawnCall = [string[], { cwd: string; env: Record<string, string | undefined> }];
+
+function succeed(child: FakeGit, target: string) {
+  mkdirSync(path.join(target, '.git'), { recursive: true });
+  child.emit('close', 0);
+}
+
+describe('cloneProjectRepo source selection', () => {
+  it('clones a Hub-hosted repo from the Hub with the stored key', async () => {
+    const parent = tmp();
+    const spawnGit = fakeSpawn(succeed);
+    const getKey = vi.fn(() => KEY);
+    const result = await cloneProjectRepo(
+      { spawnGit, env: {}, getKey },
+      { hubUrl: HUB, projectId: 'remote-app', projectName: 'App', repo: { source: 'hub' }, parent },
+    );
+    expect(result.ok).toBe(true);
+    expect(getKey).toHaveBeenCalledWith(HUB);
+    const [args, opts] = spawnGit.mock.calls[0] as SpawnCall;
+    expect(args).toContain(`${HUB}/git/remote-app.git`);
+    expect(opts.env.GIT_CONFIG_VALUE_0).toBe(`Authorization: Bearer ${KEY}`);
+  });
+
+  it('clones a GitHub repo over https with no Hub key, header, or auth env', async () => {
+    const parent = tmp();
+    const spawnGit = fakeSpawn(succeed);
+    const getKey = vi.fn(() => KEY);
+    const result = await cloneProjectRepo(
+      { spawnGit, env: { PATH: '/usr/bin', HOME: '/home/u' }, getKey },
+      {
+        hubUrl: HUB,
+        projectId: 'remote-app',
+        projectName: 'App',
+        repo: { source: 'github', githubRepo: 'octo/app', githubUrls: GH_URLS },
+        parent,
+      },
+    );
+    expect(result).toEqual({ ok: true, path: path.join(parent, 'remote-app') });
+    expect(getKey).not.toHaveBeenCalled();
+    const [args, opts] = spawnGit.mock.calls[0] as SpawnCall;
+    expect(args).toEqual([
+      'clone',
+      '--progress',
+      '--origin',
+      'origin',
+      GH_URLS.https,
+      path.join(parent, 'remote-app'),
+    ]);
+    expect(opts.env).toEqual({ PATH: '/usr/bin', HOME: '/home/u', GIT_TERMINAL_PROMPT: '0' });
+    const everything = JSON.stringify([args, opts.env]);
+    expect(everything).not.toContain(KEY);
+    expect(everything).not.toMatch(/authorization|extraheader/i);
+  });
+
+  it('uses ssh when gh prefers it, and https when gh is missing or says nothing', async () => {
+    const req = { githubRepo: 'octo/app', urls: GH_URLS, projectId: 'remote-app' };
+    const ssh = fakeSpawn(succeed);
+    await cloneGithubRepo(
+      { spawnGit: ssh, env: {}, preferredTransport: async () => 'ssh' },
+      { ...req, parent: tmp() },
+    );
+    expect((ssh.mock.calls[0] as SpawnCall)[0]).toContain(GH_URLS.ssh);
+    const failing = fakeSpawn(succeed);
+    await cloneGithubRepo(
+      {
+        spawnGit: failing,
+        env: {},
+        preferredTransport: async () => {
+          throw new Error('gh: not found');
+        },
+      },
+      { ...req, parent: tmp() },
+    );
+    expect((failing.mock.calls[0] as SpawnCall)[0]).toContain(GH_URLS.https);
+    expect(parseGhGitProtocol('ssh\n')).toBe('ssh');
+    expect(parseGhGitProtocol('https\n')).toBe('https');
+    expect(parseGhGitProtocol('')).toBeNull();
+  });
+
+  it('explains a GitHub sign-in failure and removes the partial clone', async () => {
+    const parent = tmp();
+    const spawnGit = fakeSpawn((child, target) => {
+      writeFileSync(path.join(target, 'partial'), 'x');
+      child.stderr.emit(
+        'data',
+        "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
+      );
+      child.emit('close', 128);
+    });
+    const result = await cloneGithubRepo(
+      { spawnGit, env: {} },
+      { githubRepo: 'octo/app', urls: GH_URLS, projectId: 'remote-app', parent },
+    );
+    expect(result.ok).toBe(false);
+    const error = !result.ok ? result.error : '';
+    expect(error).toContain(`Could not clone octo/app from GitHub (${GH_URLS.https})`);
+    expect(error).toContain('terminal prompts disabled');
+    expect(error).toContain('gh auth login');
+    expect(existsSync(path.join(parent, 'remote-app'))).toBe(false);
+  });
+
+  it('points at the SSH key when an ssh clone is refused', async () => {
+    const spawnGit = fakeSpawn((child) => {
+      child.stderr.emit('data', 'git@github.com: Permission denied (publickey).\n');
+      child.stderr.emit('data', 'fatal: Could not read from remote repository.\n');
+      child.emit('close', 128);
+    });
+    const result = await cloneGithubRepo(
+      { spawnGit, env: {}, preferredTransport: async () => 'ssh' },
+      { githubRepo: 'octo/app', urls: GH_URLS, projectId: 'remote-app', parent: tmp() },
+    );
+    expect(!result.ok && result.error).toMatch(/SSH key/);
+  });
+
+  it('leaves out the sign-in help for unrelated git failures', async () => {
+    const spawnGit = fakeSpawn((child) => {
+      child.stderr.emit('data', 'fatal: unable to access: Could not resolve host: github.com\n');
+      child.emit('close', 128);
+    });
+    const result = await cloneGithubRepo(
+      { spawnGit, env: {} },
+      { githubRepo: 'octo/app', urls: GH_URLS, projectId: 'remote-app', parent: tmp() },
+    );
+    expect(!result.ok && result.error).toContain('Could not resolve host');
+    expect(!result.ok && result.error).not.toContain('gh auth login');
+  });
+
+  it('says there is nothing to clone when the project has no repo anywhere', async () => {
+    const spawnGit = fakeSpawn(succeed);
+    const result = await cloneProjectRepo(
+      { spawnGit, env: {}, getKey: () => KEY },
+      { hubUrl: HUB, projectId: 'p', projectName: 'App', repo: { source: null }, parent: tmp() },
+    );
+    expect(result).toEqual({
+      ok: false,
+      error: expect.stringMatching(
+        /^App has no repository hosted on https:\/\/hub\.example\.com and no GitHub repository set/,
+      ),
+    });
+    expect(spawnGit).not.toHaveBeenCalled();
+  });
+
+  it('reports a missing Hub key without running git', async () => {
+    const spawnGit = fakeSpawn(succeed);
+    const result = await cloneProjectRepo(
+      {
+        spawnGit,
+        env: {},
+        getKey: () => {
+          throw new Error('No key stored for that Hub.');
+        },
+      },
+      { hubUrl: HUB, projectId: 'p', projectName: 'App', repo: { source: 'hub' }, parent: tmp() },
+    );
+    expect(result).toEqual({ ok: false, error: 'No key stored for that Hub.' });
+    expect(spawnGit).not.toHaveBeenCalled();
+  });
+});
+
 function hasGit(): boolean {
   try {
     execFileSync('git', ['--version'], { stdio: 'ignore' });
@@ -326,5 +493,42 @@ describe.skipIf(!hasGit())('cloneHubRepo with real git (local repo, no network)'
       encoding: 'utf8',
     });
     expect(remoteUrl).not.toContain(KEY);
+  });
+});
+
+describe.skipIf(!hasGit())('cloneGithubRepo with real git (local repo, no network)', () => {
+  it('clones with a plain remote URL and no auth config', async () => {
+    const root = tmp();
+    const seed = path.join(root, 'seed');
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 't',
+      GIT_AUTHOR_EMAIL: 't@example.com',
+      GIT_COMMITTER_NAME: 't',
+      GIT_COMMITTER_EMAIL: 't@example.com',
+    };
+    execFileSync('git', ['init', '-q', seed], { env: gitEnv });
+    writeFileSync(path.join(seed, 'README.md'), 'hi');
+    execFileSync('git', ['-C', seed, 'add', '.'], { env: gitEnv });
+    execFileSync('git', ['-C', seed, 'commit', '-qm', 'init'], { env: gitEnv });
+    const parent = path.join(root, 'clones');
+    mkdirSync(parent);
+    const fileUrl = `file://${seed}`;
+    const result = await cloneGithubRepo(
+      {
+        env: gitEnv,
+        spawnGit: (args, opts) =>
+          spawn('git', args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'ignore', 'pipe'] }),
+      },
+      { githubRepo: 'octo/app', urls: { https: fileUrl, ssh: fileUrl }, projectId: 'app', parent },
+    );
+    expect(result).toEqual({ ok: true, path: path.join(parent, 'app') });
+    const config = readFileSync(path.join(parent, 'app', '.git', 'config'), 'utf8');
+    expect(config).not.toMatch(/extraHeader|authorization/i);
+    expect(
+      execFileSync('git', ['-C', path.join(parent, 'app'), 'remote', 'get-url', 'origin'], {
+        encoding: 'utf8',
+      }).trim(),
+    ).toBe(fileUrl);
   });
 });
