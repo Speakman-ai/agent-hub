@@ -51,6 +51,7 @@ import { isColumnCancelled, isColumnDone } from './kanban-blockers.js';
 import { formatHubChatRefToken } from '../shared/utils/hubChatRefTokens.js';
 import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatchKey.js';
 import { ORCHESTRATE_AUTO_START_MS } from './orchestrate-auto-start.js';
+import { buildEpicCompleteManualTestingSection } from './epic-manual-testing.js';
 
 /** Events collected for this long before one wake message goes out. */
 export const EPIC_MANAGER_WAKE_DEBOUNCE_MS = 3_000;
@@ -1106,6 +1107,9 @@ export class EpicManager implements EpicManagerPort {
         'On start the server gives the worker the full card (title, description, priority, labels), the epic spec decisions, any session replay, support-ticket comments and image attachments. Descriptions above may be shortened; the worker still gets them whole. Your brief adds what the card cannot say on its own.',
       );
     }
+    if (events.some((e) => e.kind === 'epic_complete')) {
+      out.push('', ...buildEpicCompleteManualTestingSection(this.doneCards(epic)));
+    }
     if (!ready.length && !events.length) {
       out.push(
         '',
@@ -1113,6 +1117,14 @@ export class EpicManager implements EpicManagerPort {
       );
     }
     return out.join('\n');
+  }
+
+  private doneCards(epic: KanbanEpicRow): KanbanCardRow[] {
+    const { stmts } = this.deps;
+    const columns = stmts.getKanbanColumns.all(epic.board_id) as KanbanColumnRow[];
+    const colName = new Map(columns.map((c) => [c.id, c.name]));
+    const cards = stmts.getKanbanCardsByEpic.all(epic.id) as KanbanCardRow[];
+    return cards.filter((c) => isColumnDone(colName.get(c.column_id)));
   }
 
   /** One block per disputed run: the worker id, the run id, and both sides of each finding. */

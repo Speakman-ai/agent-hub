@@ -234,6 +234,7 @@ import {
   isSpikeSession,
   loadChosenSpecItemsForEpic,
 } from './epic-spec.js';
+import { EPIC_WORKER_MANUAL_TESTING_NOTE } from './epic-manual-testing.js';
 import {
   detectTagBlockInLastFence,
   extractJsonFromTagBody,
@@ -563,6 +564,8 @@ interface BuildEnrichedPromptOptions {
   sessionHasLinkedCard?: boolean;
   /** Locked epic spec decisions for implementation sessions linked to an epic. */
   epicSpecContext?: string | null;
+  /** The session's linked card belongs to an epic. */
+  epicWorker?: boolean;
   /**
    * True when the session worktree contains `.agent-hub/ci.yaml`. Controls
    * local test guidance; shipping always belongs to Finalize.
@@ -1755,6 +1758,10 @@ Do not omit \`Evidence\`. **\`Next step\` is optional and must NOT be a parking 
 
   if (options.epicSpecContext) {
     prompt += `\n\n${options.epicSpecContext}`;
+  }
+
+  if (options.epicWorker) {
+    prompt += `\n\n${EPIC_WORKER_MANUAL_TESTING_NOTE}`;
   }
 
   // Active-PR awareness. When a previous session for this kanban card
@@ -3763,6 +3770,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           defaultBranch: resolvedDefaultBranch,
           sessionHasLinkedCard: boardContext.hasLinkedCard,
           epicSpecContext: boardContext.epicSpecContext,
+          epicWorker: Boolean(linkedCardForPr?.epic_id),
           finalizeConfigured: worktreeHasFinalizeCi(session!.worktree_path),
           noGuardrails: sessionRunsWithoutGuardrails(project as Project, session),
           sessionWorktreePath: session!.worktree_path ?? null,

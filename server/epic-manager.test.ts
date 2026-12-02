@@ -1116,6 +1116,29 @@ describe('EpicManager pause', () => {
       'epic complete',
     );
   });
+
+  it('asks for manual testing steps covering the shipped cards when the epic completes', async () => {
+    const h = setup();
+    await briefed(h);
+    const shipped = h.card('Payment form', 'Done');
+    const open = h.card('Receipt email', 'To Do');
+    h.manager.noteWorkerEvent(h.epic().id, { kind: 'epic_complete', detail: 'all done' });
+    await h.runTimers();
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain('Epic complete: post manual testing steps');
+    expect(content).toContain('How to test this epic');
+    expect(content).toContain(`\`${shipped.id}\` Payment form`);
+    expect(content).not.toContain(open.id);
+  });
+
+  it('does not ask for testing steps on an ordinary wake', async () => {
+    const h = setup();
+    await briefed(h);
+    h.manager.noteWorkerEvent(h.epic().id, { kind: 'phase_complete', detail: 'phase 1' });
+    await h.runTimers();
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).not.toContain('manual testing steps');
+  });
 });
 
 describe('EpicManager wake delivery', () => {
