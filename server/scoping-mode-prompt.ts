@@ -7,6 +7,7 @@
  * that workers inherit when picking up implementation tickets.
  */
 import { START_EPIC_PICKER_BLOCK } from './epic-start-picker.js';
+import { EPIC_SCOPING_NO_VERIFICATION_TICKETS } from './epic-manual-testing.js';
 import { isScopingModeActive } from './session-mode.js';
 import type { KanbanEpicRow, KanbanEpicSpecItemRow, KanbanPhaseRow } from './types.js';
 
@@ -154,6 +155,7 @@ export function buildScopingModePreamble(args: {
       : '- Decide-for-me / scoping sessions are **research-only** — no code, no PRs. Output is a locked **spec decision** on the epic.',
     '- When you create an epic, always create at least one phase under it — even if the whole epic is just one phase. Never leave an epic with zero phases.',
     '- Every implementation ticket should belong to a phase when scoping an epic.',
+    EPIC_SCOPING_NO_VERIFICATION_TICKETS,
     '- Phases can enable **autonomous dispatch** only after all spec items are `chosen`.',
     '- Prefer the bundled kanban scripts (`board.sh`, `epics.sh`) over raw curl.',
     '',

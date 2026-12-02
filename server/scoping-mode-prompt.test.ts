@@ -28,6 +28,12 @@ describe('buildScopingModePreamble', () => {
     expect(out).toContain('Every implementation ticket should belong to a phase');
   });
 
+  it('forbids manual testing or verification tickets', () => {
+    const out = buildScopingModePreamble(base);
+    expect(out).toContain('Do not create tickets, phases, or blockers for manual testing');
+    expect(out).toContain('manual testing steps when the epic completes');
+  });
+
   it('asks to start the epic in this session once scoping is done', () => {
     const out = buildScopingModePreamble({
       ...base,
