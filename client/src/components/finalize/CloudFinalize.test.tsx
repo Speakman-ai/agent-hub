@@ -389,6 +389,20 @@ describe('cloudFinalizeSurfaces', () => {
     });
   });
 
+  it('offers no Finalize button for a GitHub-linked project; old links read as Hub', () => {
+    expect(
+      cloudFinalizeSurfaces(
+        session,
+        { id: 'p', remoteLink: { ...link, source: 'github', githubRepo: 'acme/web' } },
+        true,
+      ),
+    ).toEqual({ card: true, finalizeButton: false });
+    expect(
+      cloudFinalizeSurfaces(session, { id: 'p', remoteLink: { ...link, source: 'hub' } }, true)
+        .finalizeButton,
+    ).toBe(true);
+  });
+
   it('offers neither for worktree sessions or a hosted Hub', () => {
     const none = { card: false, finalizeButton: false };
     expect(

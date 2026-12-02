@@ -3754,8 +3754,12 @@ export interface ProjectRemoteLink {
   /** Project id on the remote Hub. */
   projectId: string;
   projectName: string;
-  /** Git remote in the folder that points at the remote project's hosted repo. */
+  /** Git remote in the folder that points at the remote project's repo. */
   gitRemoteName: string;
+  /** Where that repo lives. Absent on links made before GitHub links existed: read as `hub`. */
+  source?: 'hub' | 'github';
+  /** `owner/repo` when `source` is `github`. */
+  githubRepo?: string;
   linkedAt: string;
 }
 

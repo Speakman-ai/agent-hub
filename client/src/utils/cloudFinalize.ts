@@ -141,7 +141,9 @@ export function cloudFinalizeSurfaces(
   isLocalDeployment: boolean,
 ): { card: boolean; finalizeButton: boolean } {
   const inPlace = !!session && sessionWorksInPlace(session, project, isLocalDeployment);
-  return { card: inPlace, finalizeButton: inPlace && !!project?.remoteLink };
+  // Handoff pushes to the Hub-hosted repo, so GitHub-linked projects get no button yet.
+  const hubLinked = !!project?.remoteLink && project.remoteLink.source !== 'github';
+  return { card: inPlace, finalizeButton: inPlace && hubLinked };
 }
 
 /**

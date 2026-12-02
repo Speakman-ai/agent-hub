@@ -312,6 +312,13 @@ describe('inspectCloudFinalize', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('is unavailable for a GitHub-linked project, which has no Hub repo to push to', async () => {
+    project.remoteLink = { ...project.remoteLink!, source: 'github', githubRepo: 'acme/web' };
+    const state = await inspectCloudFinalize(ctx());
+    expect(state.available).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('is unavailable for a worktree session', async () => {
     const state = await inspectCloudFinalize(
       ctx({ session: { ...session, use_worktree: 1, worktree_path: '/tmp/wt' } }),

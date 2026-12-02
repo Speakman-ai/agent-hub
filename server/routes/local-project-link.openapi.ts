@@ -31,11 +31,21 @@ export const ProjectRemoteLinkSchema = registerComponent(
       projectName: z.string(),
       gitRemoteName: z
         .string()
-        .openapi({ description: "Remote in the folder that points at the project's hosted repo." }),
+        .openapi({ description: "Remote in the folder that points at the project's repo." }),
+      source: z.enum(['hub', 'github']).optional().openapi({
+        description:
+          'Where the repo lives: hosted on the remote Hub, or on GitHub. Absent on older links, which are Hub-hosted.',
+      }),
+      githubRepo: z
+        .string()
+        .optional()
+        .openapi({ description: '`owner/repo` when `source` is `github`.' }),
       linkedAt: z.string(),
     })
     .openapi({ description: "A local project's link to a project on a remote Hub." }),
 );
+
+const Transport = z.enum(['https', 'ssh']);
 
 const GitRemoteSchema = z.object({
   name: z.string(),
@@ -47,14 +57,29 @@ export const ProjectLinkCheckSchema = registerComponent(
   z.object({
     verdict: z.enum(['matched', 'missing', 'not_git_repo', 'not_hosted']).openapi({
       description:
-        '`matched`: a remote already points at the hosted repo. `missing`: none does; the remote project has a hosted repo, so one can be added. `not_git_repo`: the folder is not a git repo, linking is refused. `not_hosted`: the remote project has no hosted repo.',
+        "`matched`: a remote already points at the project's repo. `missing`: none does, so one can be added. `not_git_repo`: the folder is not a git repo, linking is refused. `not_hosted`: the remote project has neither a Hub-hosted repo nor a GitHub repository.",
     }),
     hubId: z.string(),
     hubUrl: z.string(),
     remoteProject: z.object({ id: z.string(), name: z.string() }),
-    expectedUrl: z
-      .string()
-      .openapi({ description: 'Plain URL (`<hub>/git/<projectId>.git`) a new remote points at.' }),
+    source: z.enum(['hub', 'github']).nullable().openapi({
+      description:
+        "`hub` when the remote Hub hosts the repo, else `github` from the remote project's `githubRepo` or github.com `repoUrl`. Null when neither exists or the folder was not checked.",
+    }),
+    githubRepo: z.string().nullable().openapi({ description: '`owner/repo` for a GitHub source.' }),
+    expectedUrl: z.string().openapi({
+      description:
+        'Plain URL a new remote points at: `<hub>/git/<projectId>.git`, or the GitHub URL in `github.transport`.',
+    }),
+    github: z
+      .object({
+        transport: Transport.openapi({
+          description: "The folder's other GitHub remotes' transport, else https.",
+        }),
+        urls: z.object({ https: z.string(), ssh: z.string() }),
+      })
+      .nullable()
+      .openapi({ description: 'GitHub source: the remote URL per transport.' }),
     matchedRemote: z.string().nullable(),
     remotes: z.array(GitRemoteSchema),
     suggestedRemoteName: z.string(),
@@ -65,12 +90,19 @@ export const ProjectLinkCheckSchema = registerComponent(
 export const CheckQuery = z.object({
   hubId: z.string().min(1, 'hubId is required'),
   remoteProjectId: z.string().min(1, 'remoteProjectId is required'),
+  transport: Transport.optional().openapi({
+    description: 'GitHub source: build `expectedUrl` with this transport instead of the default.',
+  }),
 });
 
 export const LinkBody = z
   .object({
     hubId: z.string().min(1, 'hubId is required'),
     remoteProjectId: z.string().min(1, 'remoteProjectId is required'),
+    transport: Transport.optional().openapi({
+      description:
+        "GitHub source: the transport of the URL `gitRemote` writes. Defaults to the folder's other GitHub remotes, else https.",
+    }),
     gitRemote: z
       .object({
         action: z.enum(['add', 'set-url']),
@@ -79,7 +111,7 @@ export const LinkBody = z
       .optional()
       .openapi({
         description:
-          'When no remote points at the hosted repo: `add` a new remote, or `set-url` to repoint an existing one. Only the plain URL is written; the key never is.',
+          "When no remote points at the project's repo: `add` a new remote, or `set-url` to repoint an existing one. Only the plain URL is written; the key never is.",
       }),
   })
   .openapi({ description: 'Body for PUT /api/local/projects/{projectId}/remote-link.' });
@@ -127,7 +159,7 @@ registerPath({
     ...common,
     403: err('Called with agent credentials.'),
     409: err(
-      'No remote points at the hosted repo and `gitRemote` was not given, the name is taken, or the remote project has no hosted repo.',
+      "No remote points at the project's repo and `gitRemote` was not given, the name is taken, or the remote project has neither a hosted repo nor a GitHub repository.",
     ),
   },
 });

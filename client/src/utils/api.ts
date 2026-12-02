@@ -716,8 +716,13 @@ export interface ProjectRemoteLinkWire {
   projectId: string;
   projectName: string;
   gitRemoteName: string;
+  /** Absent on older links, which are Hub-hosted. */
+  source?: 'hub' | 'github';
+  githubRepo?: string;
   linkedAt: string;
 }
+
+export type GitTransportWire = 'https' | 'ssh';
 
 export type CloudFinalizeAutomation = 'manual' | 'review' | 'push' | 'merge';
 
@@ -799,7 +804,10 @@ export interface ProjectLinkCheckWire {
   hubId: string;
   hubUrl: string;
   remoteProject: { id: string; name: string };
+  source: 'hub' | 'github' | null;
+  githubRepo: string | null;
   expectedUrl: string;
+  github: { transport: GitTransportWire; urls: Record<GitTransportWire, string> } | null;
   matchedRemote: string | null;
   remotes: { name: string; url: string }[];
   suggestedRemoteName: string;
@@ -1595,6 +1603,7 @@ export const api = {
     body: {
       hubId: string;
       remoteProjectId: string;
+      transport?: GitTransportWire;
       gitRemote?: { action: 'add' | 'set-url'; name: string };
     },
   ) =>

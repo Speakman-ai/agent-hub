@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Cloud } from 'lucide-react';
 import { api, type ProjectRemoteLinkWire } from '../utils/api';
 import { isLocalBundledDeployment } from '../utils/auth';
-import { hubHost } from './ProjectRemoteLinkSection';
+import { githubLinkLabel, hubHost } from './ProjectRemoteLinkSection';
 
 /**
  * Session header chip for a local project linked to a remote Hub project.
@@ -31,6 +31,8 @@ export default function RemoteLinkBadge({ link }: { link: ProjectRemoteLinkWire 
 
   if (!link || !isLocalBundledDeployment()) return null;
   const host = hubHost(link.hubUrl);
+  const github = githubLinkLabel(link);
+  const githubSuffix = github ? `. ${github}` : '';
   return (
     <span
       className={`hidden sm:inline-flex flex-shrink min-w-0 max-w-[16rem] items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
@@ -40,8 +42,8 @@ export default function RemoteLinkBadge({ link }: { link: ProjectRemoteLinkWire 
       }`}
       title={
         signedOut
-          ? `Local session. Linked to ${link.projectName} on ${host}. Signed out of this Hub; sign in again in Remote Hubs settings.`
-          : `Local session. Linked to ${link.projectName} on ${host}`
+          ? `Local session. Linked to ${link.projectName} on ${host}${githubSuffix}. Signed out of this Hub; sign in again in Remote Hubs settings.`
+          : `Local session. Linked to ${link.projectName} on ${host}${githubSuffix}`
       }
       data-testid="topbar-remote-link"
     >
@@ -56,6 +58,11 @@ export default function RemoteLinkBadge({ link }: { link: ProjectRemoteLinkWire 
       <span className="truncate">
         {signedOut ? `Signed out of ${host}` : `Linked to ${link.projectName} on ${host}`}
       </span>
+      {github && !signedOut && (
+        <span className="min-w-0 truncate text-gray-400" data-testid="topbar-remote-link-github">
+          {github}
+        </span>
+      )}
     </span>
   );
 }

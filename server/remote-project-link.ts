@@ -3,9 +3,11 @@
  *
  * The link lives on the local project record (`remoteLink`). Linking requires
  * the folder to be a git repo with a remote pointing at the remote project's
- * hosted repo, `<hub base>/git/<projectId>.git`. A missing remote can be added
- * (or an existing name repointed) with the plain URL only: the personal key
- * never goes into a remote URL or `.git/config`; pushes supply it per command.
+ * repo: the one the Hub hosts, `<hub base>/git/<projectId>.git`, or, when the
+ * Hub hosts none, the GitHub repo the remote project names. A missing remote
+ * can be added (or an existing name repointed) with the plain URL only: the
+ * personal key never goes into a remote URL or `.git/config`; pushes supply it
+ * per command.
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -59,17 +61,125 @@ export function gitRemoteKey(raw: string): string | null {
   return `${url.hostname.toLowerCase()}${port}${pathname}`;
 }
 
+/**
+ * Whether two remote URLs name the same repo. A GitHub repo matches in any
+ * transport, ignoring owner/repo case; anything else matches by
+ * `gitRemoteKey` (http(s) only).
+ */
 export function gitRemotesMatch(a: string, b: string): boolean {
+  const ga = githubRepoKey(a);
+  const gb = githubRepoKey(b);
+  if (ga !== null || gb !== null) return ga !== null && ga === gb;
   const ka = gitRemoteKey(a);
   return ka !== null && ka === gitRemoteKey(b);
 }
 
-/** The URL with any `user:password@` removed, for display and for writing. */
+export interface GithubRepoRef {
+  owner: string;
+  repo: string;
+}
+
+const GH_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+
+function githubRef(owner: string, rawRepo: string): GithubRepoRef | null {
+  const repo = rawRepo.replace(/\.git$/i, '');
+  if (!GH_SEGMENT.test(owner) || !GH_SEGMENT.test(repo) || repo === '.' || repo === '..') {
+    return null;
+  }
+  return { owner, repo };
+}
+
+function githubPath(pathname: string): GithubRepoRef | null {
+  const parts = pathname.replace(/^\/+/, '').replace(/\/+$/, '').split('/');
+  return parts.length === 2 ? githubRef(parts[0], parts[1]) : null;
+}
+
+/**
+ * The GitHub repo a git remote URL points at, or null. Accepts
+ * `http(s)://github.com/o/r(.git)`, `ssh://git@github.com[:22]/o/r(.git)` and
+ * scp-style `git@github.com:o/r(.git)`. Any other host, including the same
+ * path on a different host, is null.
+ */
+export function parseGithubRepoUrl(raw: string): GithubRepoRef | null {
+  const trimmed = raw.trim();
+  const scp = /^(?:[A-Za-z0-9._-]+@)?([^/:@\s]+):(?!\/)([^\s]+)$/.exec(trimmed);
+  if (scp && !trimmed.includes('://')) {
+    return scp[1].toLowerCase() === 'github.com' ? githubPath(scp[2]) : null;
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.search || url.hash) return null;
+  if (url.hostname.toLowerCase() !== 'github.com') return null;
+  if (url.protocol === 'http:' || url.protocol === 'https:') {
+    if (url.port && url.port !== (url.protocol === 'https:' ? '443' : '80')) return null;
+    return githubPath(url.pathname);
+  }
+  if (url.protocol === 'ssh:') {
+    if (url.port && url.port !== '22') return null;
+    return githubPath(url.pathname);
+  }
+  return null;
+}
+
+/** An `owner/repo` slug or any GitHub URL form, as a repo reference. */
+export function parseGithubRepo(raw: string | null | undefined): GithubRepoRef | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  const slug = /^([^/\s:@]+)\/([^/\s:@]+)$/.exec(trimmed);
+  if (slug) return githubRef(slug[1], slug[2]);
+  return parseGithubRepoUrl(trimmed);
+}
+
+/** Comparison key for a GitHub repo: GitHub owner and repo names ignore case. */
+export function githubRepoKey(raw: string): string | null {
+  const ref = parseGithubRepoUrl(raw);
+  return ref ? `${ref.owner}/${ref.repo}`.toLowerCase() : null;
+}
+
+export type GitTransport = 'https' | 'ssh';
+
+export function githubRemoteUrl(repo: GithubRepoRef, transport: GitTransport): string {
+  return transport === 'ssh'
+    ? `git@github.com:${repo.owner}/${repo.repo}.git`
+    : `https://github.com/${repo.owner}/${repo.repo}.git`;
+}
+
+/** How a git URL reaches its host, or null for local paths and garbage. */
+export function gitUrlTransport(raw: string): GitTransport | null {
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) return 'https';
+  if (/^ssh:\/\//i.test(trimmed)) return 'ssh';
+  if (!trimmed.includes('://') && /^(?:[A-Za-z0-9._-]+@)?[^/:@\s]+:(?!\/)\S+$/.test(trimmed)) {
+    return 'ssh';
+  }
+  return null;
+}
+
+/**
+ * The transport for a new GitHub remote: whatever the folder's other GitHub
+ * remotes use (origin first), else https.
+ */
+export function preferredGithubTransport(remotes: GitRemote[]): GitTransport {
+  const github = remotes.filter((r) => parseGithubRepoUrl(r.url));
+  const pick = github.find((r) => r.name === 'origin') ?? github[0];
+  return (pick && gitUrlTransport(pick.url)) || 'https';
+}
+
+/**
+ * The URL with any credentials removed, for display and for writing. http(s)
+ * loses the whole `user:password@`; other schemes keep the user (`git@` is
+ * how ssh reaches GitHub) and lose only a password.
+ */
 export function stripUserinfo(raw: string): string {
   try {
     const url = new URL(raw.trim());
-    if (!url.username && !url.password) return raw.trim();
-    url.username = '';
+    const web = url.protocol === 'http:' || url.protocol === 'https:';
+    if (!url.password && (!web || !url.username)) return raw.trim();
+    if (web) url.username = '';
     url.password = '';
     return url.toString();
   } catch {
@@ -119,12 +229,34 @@ const REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 // ── remote Hub ─────────────────────────────────────────────────────────────
 
+/** Where the remote project's code lives: hosted on the Hub, or on GitHub. */
+export type RemoteRepoSource = 'hub' | 'github';
+
 export interface RemoteProjectInfo {
   id: string;
   name: string;
+  /** `hub` when the Hub hosts the repo, else `github` when the project names one, else null. */
+  source: RemoteRepoSource | null;
   hosted: boolean;
-  /** The clone URL the remote Hub advertises, userinfo stripped. */
+  /** The clone URL the remote Hub advertises, userinfo stripped. Hub source only. */
   cloneUrl: string | null;
+  /** `owner/repo` as the remote project spells it. GitHub source only. */
+  githubRepo: string | null;
+}
+
+/** A link's repo source; links saved before GitHub links existed are Hub-hosted. */
+export function linkSource(link: Pick<ProjectRemoteLink, 'source'>): RemoteRepoSource {
+  return link.source === 'github' ? 'github' : 'hub';
+}
+
+/** The GitHub repo a remote project names in `githubRepo`, else in a github.com `repoUrl`. */
+export function githubRepoOfProject(entry: {
+  githubRepo?: unknown;
+  repoUrl?: unknown;
+}): GithubRepoRef | null {
+  const fromSlug = typeof entry.githubRepo === 'string' ? parseGithubRepo(entry.githubRepo) : null;
+  if (fromSlug) return fromSlug;
+  return typeof entry.repoUrl === 'string' ? parseGithubRepoUrl(entry.repoUrl) : null;
 }
 
 async function findHub(hubId: string): Promise<RemoteHub> {
@@ -169,14 +301,14 @@ async function remoteJson(hub: RemoteHub, path: string): Promise<unknown> {
   return res.json().catch(() => null);
 }
 
-/** Name and hosted-repo state of a project on a remote Hub. */
+/** Name and repo source of a project on a remote Hub. */
 export async function fetchRemoteProjectInfo(
   hub: RemoteHub,
   remoteProjectId: string,
 ): Promise<RemoteProjectInfo> {
   const list = await remoteJson(hub, '/api/projects');
   const entry = (Array.isArray(list) ? list : []).find(
-    (p): p is { id: string; name?: unknown } =>
+    (p): p is { id: string; name?: unknown; githubRepo?: unknown; repoUrl?: unknown } =>
       !!p && (p as { id?: unknown }).id === remoteProjectId,
   );
   if (!entry) {
@@ -191,13 +323,17 @@ export async function fetchRemoteProjectInfo(
     `/api/projects/${encodeURIComponent(remoteProjectId)}/git-host`,
   )) as { enabled?: unknown; repoExists?: unknown; cloneUrl?: unknown } | null;
   // Older Hubs do not send repoExists; hosting enabled is then the signal.
-  const hosted = !!status && status.enabled === true && status.repoExists !== false;
+  const hubHosted = !!status && status.enabled === true && status.repoExists !== false;
+  const github = hubHosted ? null : githubRepoOfProject(entry);
+  const source: RemoteRepoSource | null = hubHosted ? 'hub' : github ? 'github' : null;
   return {
     id: remoteProjectId,
     name: typeof entry.name === 'string' && entry.name ? entry.name : remoteProjectId,
-    hosted,
+    source,
+    hosted: source !== null,
     cloneUrl:
-      hosted && typeof status?.cloneUrl === 'string' ? stripUserinfo(status.cloneUrl) : null,
+      hubHosted && typeof status?.cloneUrl === 'string' ? stripUserinfo(status.cloneUrl) : null,
+    githubRepo: github ? `${github.owner}/${github.repo}` : null,
   };
 }
 
@@ -210,8 +346,17 @@ export interface LinkCheck {
   hubId: string;
   hubUrl: string;
   remoteProject: { id: string; name: string };
+  /** Where the repo lives; null when not checked yet or neither exists. */
+  source: RemoteRepoSource | null;
+  /** `owner/repo` for a GitHub source. */
+  githubRepo: string | null;
   /** The plain URL a new remote would point at. */
   expectedUrl: string;
+  /**
+   * GitHub source: the URL per transport, and the one `expectedUrl` uses (the
+   * transport of the folder's other GitHub remotes, else https).
+   */
+  github: { transport: GitTransport; urls: Record<GitTransport, string> } | null;
   /** Remote that already points at the hosted repo when matched. */
   matchedRemote: string | null;
   /** Remotes in the folder, userinfo stripped. Empty when not a git repo. */
@@ -267,6 +412,8 @@ export interface CheckInput {
   project: Project | null;
   hubId: string;
   remoteProjectId: string;
+  /** GitHub source: transport for `expectedUrl` instead of the folder's default. */
+  transport?: GitTransport;
 }
 
 /** The git-remote verdict for linking, without saving anything. */
@@ -275,11 +422,14 @@ export async function checkLocalProjectLink(input: CheckInput): Promise<LinkChec
   const hub = await findHub(input.hubId);
   const remotesRaw = await readGitRemotes(project.cwd);
   const remotes = remotesRaw?.map((r) => ({ name: r.name, url: stripUserinfo(r.url) })) ?? [];
-  const expectedUrl = hubProjectGitUrl(hub.url, input.remoteProjectId);
+  const hubUrl = hubProjectGitUrl(hub.url, input.remoteProjectId);
   const base = {
     hubId: hub.id,
     hubUrl: hub.url,
-    expectedUrl,
+    expectedUrl: hubUrl,
+    source: null,
+    githubRepo: null,
+    github: null,
     remotes,
     suggestedRemoteName: suggestName(remotes),
   };
@@ -294,33 +444,59 @@ export async function checkLocalProjectLink(input: CheckInput): Promise<LinkChec
   }
   const info = await fetchRemoteProjectInfo(hub, input.remoteProjectId);
   const remoteProject = { id: info.id, name: info.name };
-  const candidates = [expectedUrl, ...(info.cloneUrl ? [info.cloneUrl] : [])];
-  const { verdict, matchedRemote } = evaluateRemotes(remotesRaw, candidates);
-  // A remote that already names the URL is no use when the Hub hosts no repo there.
-  if (!info.hosted) {
+  // A remote that already names the URL is no use when there is no repo there.
+  if (info.source === null) {
     return {
       ...base,
       verdict: 'not_hosted',
       remoteProject,
       matchedRemote: null,
-      message: `${info.name} has no repository hosted on that Hub, so there is nothing to push to.`,
+      message: `${info.name} has no repository hosted on that Hub and no GitHub repository set, so there is nothing to push to. Host its repo on the Hub or set its GitHub repository in the project's settings there.`,
     };
   }
+  if (info.source === 'github') {
+    const ref = parseGithubRepo(info.githubRepo)!;
+    const urls = { https: githubRemoteUrl(ref, 'https'), ssh: githubRemoteUrl(ref, 'ssh') };
+    const transport = input.transport ?? preferredGithubTransport(remotesRaw);
+    const ghBase = {
+      ...base,
+      source: 'github' as const,
+      githubRepo: info.githubRepo,
+      expectedUrl: urls[transport],
+      github: { transport, urls },
+      remoteProject,
+    };
+    const { verdict, matchedRemote } = evaluateRemotes(remotesRaw, [urls.https]);
+    return verdict === 'matched'
+      ? {
+          ...ghBase,
+          verdict,
+          matchedRemote,
+          message: `Remote "${matchedRemote}" points at ${info.githubRepo} on GitHub.`,
+        }
+      : {
+          ...ghBase,
+          verdict,
+          matchedRemote: null,
+          message: `${info.name} lives on GitHub (${info.githubRepo}). No remote in this folder points at it.`,
+        };
+  }
+  const candidates = [hubUrl, ...(info.cloneUrl ? [info.cloneUrl] : [])];
+  const { verdict, matchedRemote } = evaluateRemotes(remotesRaw, candidates);
+  const hubBase = { ...base, source: 'hub' as const, remoteProject };
   if (verdict === 'matched') {
     return {
-      ...base,
+      ...hubBase,
       verdict,
-      remoteProject,
       matchedRemote,
       message: `Remote "${matchedRemote}" points at ${info.name} on the Hub.`,
     };
   }
   return {
-    ...base,
+    ...hubBase,
     verdict,
-    remoteProject,
     matchedRemote: null,
-    message: `No remote in this folder points at ${expectedUrl}.`,
+    message: `No remote in this folder points at ${hubUrl}.`,
   };
 }
 
@@ -412,6 +588,8 @@ export async function linkLocalProject(
     projectId: check.remoteProject.id,
     projectName: check.remoteProject.name,
     gitRemoteName: check.matchedRemote!,
+    source: check.source === 'github' ? 'github' : 'hub',
+    ...(check.source === 'github' && check.githubRepo ? { githubRepo: check.githubRepo } : {}),
     linkedAt: (deps.now?.() ?? new Date()).toISOString(),
   };
   project.remoteLink = remoteLink;
