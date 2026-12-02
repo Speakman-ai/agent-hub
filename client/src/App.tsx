@@ -120,6 +120,7 @@ import OrchestrationTimelinePanel from './components/OrchestrationTimelinePanel'
 import OpenProjectWizard from './components/OpenProjectWizard';
 import OpenFolderStartAction from './components/OpenFolderStartAction';
 import { useOpenFolder } from './hooks/useOpenFolder';
+import { localSessionBridge, useLocalSessionLauncher } from './components/LocalSessionAction';
 import { isOpenFolderAvailable } from './utils/openFolderProject';
 import NewProjectAdaptiveFlow from './components/NewProjectAdaptiveFlow';
 import SetupWizard from './components/SetupWizard';
@@ -5533,6 +5534,7 @@ export default function App({ initialView }: any = {}) {
     void openFolder();
   };
   const openFolderAvailable = isOpenFolderAvailable();
+  const localSessionLauncher = useLocalSessionLauncher(localSessionBridge());
 
   const openServerAgentInSimpleView = useCallback(() => {
     bumpNavGeneration();
@@ -7613,6 +7615,8 @@ export default function App({ initialView }: any = {}) {
                 onRenameSessionFolder={sessionFolders.renameFolder}
                 onDeleteSessionFolder={sessionFolders.deleteFolder}
                 onMoveSessionToFolder={sessionFolders.moveSession}
+                renderLocalSessionAction={localSessionLauncher?.renderAction}
+                renderLocalSessionFeedback={localSessionLauncher?.renderFeedback}
                 onOpenOrganizationChat={handleOpenOrganizationChat}
                 hubPane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
                 onNavigate={(view: any, extra: any) => {

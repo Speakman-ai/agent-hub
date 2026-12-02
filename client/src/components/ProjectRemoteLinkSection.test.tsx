@@ -185,9 +185,9 @@ describe('ProjectRemoteLinkSection', () => {
 describe('RemoteLinkBadge', () => {
   it('shows the linked project and Hub', async () => {
     render(<RemoteLinkBadge link={link} />);
-    expect((await screen.findByTestId('topbar-remote-link')).textContent).toBe(
-      'Linked to Acme on hub.example.com',
-    );
+    const badge = await screen.findByTestId('topbar-remote-link');
+    expect(badge.textContent).toBe('LocalLinked to Acme on hub.example.com');
+    expect(screen.getByTestId('topbar-local-badge').textContent).toBe('Local');
   });
 
   it('shows a signed-out state', async () => {
@@ -199,7 +199,7 @@ describe('RemoteLinkBadge', () => {
     render(<RemoteLinkBadge link={link} />);
     await waitFor(() =>
       expect(screen.getByTestId('topbar-remote-link').textContent).toBe(
-        'Signed out of hub.example.com',
+        'LocalSigned out of hub.example.com',
       ),
     );
   });

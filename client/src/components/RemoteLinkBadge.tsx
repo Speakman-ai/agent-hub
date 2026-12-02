@@ -40,11 +40,18 @@ export default function RemoteLinkBadge({ link }: { link: ProjectRemoteLinkWire 
       }`}
       title={
         signedOut
-          ? `Linked to ${link.projectName} on ${host}. Signed out of this Hub; sign in again in Remote Hubs settings.`
-          : `Linked to ${link.projectName} on ${host}`
+          ? `Local session. Linked to ${link.projectName} on ${host}. Signed out of this Hub; sign in again in Remote Hubs settings.`
+          : `Local session. Linked to ${link.projectName} on ${host}`
       }
       data-testid="topbar-remote-link"
     >
+      {/* A linked project runs on this machine; say so before the Hub it belongs to. */}
+      <span
+        className="flex-shrink-0 rounded bg-emerald-900/60 px-1 text-[10px] font-medium uppercase tracking-wide text-emerald-300"
+        data-testid="topbar-local-badge"
+      >
+        Local
+      </span>
       <Cloud size={11} className="flex-shrink-0" />
       <span className="truncate">
         {signedOut ? `Signed out of ${host}` : `Linked to ${link.projectName} on ${host}`}

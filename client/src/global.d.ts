@@ -24,6 +24,11 @@ interface ElectronAPI {
     | { ok: true; sessionId: string; windowReused: boolean }
     | { ok: false; error: string; cancelled?: boolean }
   >;
+  /** Desktop only: whether a remote Hub project has a linked folder on this machine. */
+  localSessionStatus?: (payload: {
+    hubUrl: string;
+    projectId: string;
+  }) => Promise<{ linked: boolean; folderName?: string }>;
   [key: string]: any;
 }
 

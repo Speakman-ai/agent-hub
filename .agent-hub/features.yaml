@@ -461,7 +461,7 @@ features:
   - id: project-remote-link
     name: Link a local project to a remote Hub project
     aliases: [remote link, link to remote hub, linked project, unlink remote project, hub git remote]
-    description: Desktop app in local mode, work-in-place projects only. Project settings has a Remote Hub section that picks a signed-in remote Hub and one of its projects, checks the folder's git remotes for the project's hosted repo (<hub>/git/<projectId>.git, compared without scheme, userinfo, default port or .git), and links. When no remote matches it offers to add one (default name agenthub) or repoint an existing remote; only the plain URL is written, never the key. A folder that is not a git repo, or a remote project with no hosted repo, cannot be linked. The session header shows "Linked to <project> on <host>", or "Signed out of <host>". Unlink clears the link and leaves the git remote.
+    description: Desktop app in local mode, work-in-place projects only. Project settings has a Remote Hub section that picks a signed-in remote Hub and one of its projects, checks the folder's git remotes for the project's hosted repo (<hub>/git/<projectId>.git, compared without scheme, userinfo, default port or .git), and links. When no remote matches it offers to add one (default name agenthub) or repoint an existing remote; only the plain URL is written, never the key. A folder that is not a git repo, or a remote project with no hosted repo, cannot be linked. The session header shows a Local badge with "Linked to <project> on <host>", or "Signed out of <host>". Unlink clears the link and leaves the git remote.
     route: /#/project-settings%3A<project-id>
     steps:
       - Run the desktop app in local mode, sign in to a remote Hub under Settings, Remote Hubs, and open a git folder as a project
@@ -499,6 +499,27 @@ features:
       - electron/main.ts
       - electron/preload.cjs
       - client/src/utils/navigation.ts
+
+  - id: new-local-session
+    name: New local session from a remote Hub
+    aliases: [new local session, local session button, start local session, laptop icon, work locally]
+    description: Desktop app only, on a remote Hub page. A laptop icon next to New session in the sidebar starts a session for that project on the app's bundled local server, in a window of its own for the linked folder. The tooltip reads "New local session" when the project already has a linked folder on this machine, and "New local session (pick a folder)" when it does not, in which case the app asks for a folder and links it first. The button spins while the app works; a failure shows inline under the row until dismissed or the next attempt. Plain browsers, mobile and the local UI's own sidebar do not show the icon. Sessions in the local window carry a Local badge in the header.
+    route: /#/chat
+    steps:
+      - Run the desktop app connected to a remote Hub that is also added under Settings, Remote Hubs
+      - In the sidebar, expand a project agent and hover the laptop icon next to New session
+      - Click it, pick a git folder for the project if asked, and confirm adding the git remote
+      - Click the icon again for the same project
+    proof:
+      - The tooltip is "New local session (pick a folder)" before linking and "New local session" after
+      - A window titled with the folder name opens on a new session whose header shows the Local badge and "Linked to <project> on <host>"
+      - The second click reuses the same window without asking for a folder
+      - The same Hub opened in a plain browser shows no laptop icon
+    paths:
+      - client/src/components/LocalSessionAction.tsx
+      - client/src/components/RemoteLinkBadge.tsx
+      - electron/local-session-bridge.ts
+      - electron/preload.cjs
 
   - id: ask-before-commands
     name: Ask before commands (local work-in-place projects)

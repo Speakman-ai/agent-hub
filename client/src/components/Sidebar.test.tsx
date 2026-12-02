@@ -343,6 +343,20 @@ describe('Sidebar — session action icon row', () => {
       AGENT_ID,
     );
   });
+
+  it('passes the project to the action and renders feedback under the actions row', () => {
+    const renderLocalSessionAction = vi.fn(() => null);
+    const renderLocalSessionFeedback = vi.fn((agentId: string) =>
+      agentId === AGENT_ID ? <div role="alert">Could not start</div> : null,
+    );
+    render(<Sidebar {...buildProps({ renderLocalSessionAction, renderLocalSessionFeedback })} />);
+    expect(renderLocalSessionAction).toHaveBeenCalledWith(
+      AGENT_ID,
+      expect.objectContaining({ id: PROJECT_ID }),
+    );
+    const alert = screen.getByRole('alert');
+    expect(screen.getByTestId(`session-actions-${AGENT_ID}`).nextElementSibling).toBe(alert);
+  });
 });
 
 describe('Sidebar — bulk clear affordance', () => {
