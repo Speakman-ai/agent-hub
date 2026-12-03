@@ -1,0 +1,752 @@
+import { EventEmitter } from 'events';
+import { createHash } from 'crypto';
+import {
+  symlinkSync,
+  promises as fsPromisesForSpy,
+  readdirSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
+import os from 'os';
+import path from 'path';
+import { runInNewContext } from 'vm';
+import type { MockInstance } from 'vitest';
+
+const fixture = vi.hoisted(() => {
+  // Plain bytes stand in for the tarball; tar is mocked.
+  const body = new Uint8Array(3 * 1024 * 1024).fill(7);
+  return { body };
+});
+
+vi.mock('child_process', () => ({
+  spawn: vi.fn(),
+  execFile: vi.fn(),
+}));
+
+vi.mock('./code-server-release.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./code-server-release.js')>();
+  const { createHash: hash } = await import('crypto');
+  const sha256 = hash('sha256').update(fixture.body).digest('hex');
+  const assets = Object.fromEntries(
+    Object.entries(real.CODE_SERVER_ASSETS).map(([k, a]) => [
+      k,
+      { ...a, sha256, size: fixture.body.length },
+    ]),
+  );
+  return { ...real, CODE_SERVER_ASSETS: assets };
+});
+
+import { execFile, spawn } from 'child_process';
+import { CODE_SERVER_ASSETS, CODE_SERVER_VERSION } from './code-server-release.js';
+import {
+  CodeServerError,
+  createCodeServerQuitGuard,
+  CODE_SERVER_PRELOAD_SOURCE,
+  RESTORE_ENV_KEY,
+  codeServerEnv,
+  publishFile,
+  createCodeServerRuntime,
+  sha256Hex,
+  type CodeServerProgress,
+} from './code-server-runtime.js';
+
+const spawnMock = vi.mocked(spawn);
+const execFileMock = vi.mocked(execFile);
+
+class FakeChild extends EventEmitter {
+  pid: number;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  stdout = new EventEmitter();
+  stderr = new EventEmitter();
+  kill = vi.fn((signal?: NodeJS.Signals) => {
+    this.exit(null, signal ?? 'SIGTERM');
+    return true;
+  });
+  /** The wrapper's own SIGTERM handling. */
+  wrapperIgnoresTerm = false;
+  /** The code-server child in the same process group. */
+  descendant: 'none' | 'alive' | 'ignoresTerm' = 'alive';
+  constructor(pid: number) {
+    super();
+    this.pid = pid;
+  }
+  get wrapperAlive() {
+    return this.exitCode === null && this.signalCode === null;
+  }
+  groupAlive() {
+    return this.wrapperAlive || this.descendant !== 'none';
+  }
+  deliver(signal: NodeJS.Signals) {
+    if (signal === 'SIGKILL') {
+      this.descendant = 'none';
+      this.exit(null, 'SIGKILL');
+      return;
+    }
+    if (this.descendant === 'alive') this.descendant = 'none';
+    if (!this.wrapperIgnoresTerm) this.exit(null, signal);
+  }
+  exit(code: number | null, signal: NodeJS.Signals | null) {
+    if (this.exitCode !== null || this.signalCode !== null) return;
+    this.exitCode = code;
+    this.signalCode = signal;
+    this.emit('exit', code, signal);
+  }
+}
+
+let tmp: string;
+let children: FakeChild[];
+let processKill: MockInstance<typeof process.kill>;
+let fetchMock: ReturnType<typeof vi.fn>;
+let downloadBody: Uint8Array<ArrayBuffer>;
+let healthy: boolean;
+
+function assetUrl() {
+  return CODE_SERVER_ASSETS['linux-x64'].url;
+}
+
+function runtime(overrides: Partial<Parameters<typeof createCodeServerRuntime>[0]> = {}) {
+  return createCodeServerRuntime({
+    rootDir: path.join(tmp, 'code-server'),
+    platform: 'linux',
+    arch: 'x64',
+    fetch: fetchMock as unknown as typeof fetch,
+    env: { PATH: '/usr/bin', CODE_SERVER_HOST: '0.0.0.0', PORT: '80', PASSWORD: 'leak' },
+    socketDir: path.join(tmp, 'sock'),
+    healthTimeoutMs: 500,
+    healthIntervalMs: 5,
+    stopGraceMs: 50,
+    stopPollMs: 2,
+    ...overrides,
+  });
+}
+
+beforeEach(() => {
+  tmp = mkdtempSync(path.join(os.tmpdir(), 'cs-runtime-'));
+  mkdirSync(path.join(tmp, 'sock'));
+  children = [];
+  downloadBody = fixture.body;
+  healthy = true;
+
+  fetchMock = vi.fn(async (url: string) => {
+    if (url === assetUrl() || url.endsWith('.tar.gz')) {
+      return new Response(downloadBody, {
+        status: 200,
+        headers: { 'content-length': String(downloadBody.length) },
+      });
+    }
+    if (url.endsWith('/healthz')) {
+      if (!healthy) throw new Error('ECONNREFUSED');
+      return new Response('{"status":"alive"}', { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  });
+
+  execFileMock.mockReset();
+  execFileMock.mockImplementation(((
+    file: string,
+    args: string[],
+    _opts: unknown,
+    cb: (err: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    if (file === 'tar' || file.endsWith('tar.exe')) {
+      const dest = args[args.indexOf('-C') + 1];
+      mkdirSync(path.join(dest, 'lib'), { recursive: true });
+      writeFileSync(path.join(dest, 'lib', 'node'), '');
+      writeFileSync(path.join(dest, 'lib', 'node.exe'), '');
+    }
+    cb(null, '', '');
+    return new EventEmitter();
+  }) as unknown as typeof execFile);
+
+  spawnMock.mockReset();
+  spawnMock.mockImplementation((() => {
+    const child = new FakeChild(4000 + children.length);
+    children.push(child);
+    return child;
+  }) as unknown as typeof spawn);
+
+  // Group semantics: kill(-pgid, sig) reaches the wrapper and its descendant;
+  // signal 0 probes whether any member is left.
+  processKill = vi.spyOn(process, 'kill').mockImplementation(((
+    pid: number,
+    signal?: string | number,
+  ) => {
+    const child = children.find((c) => c.pid === -pid);
+    if (!child || !child.groupAlive()) {
+      throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    }
+    if (signal !== 0) child.deliver((signal ?? 'SIGTERM') as NodeJS.Signals);
+    return true;
+  }) as typeof process.kill);
+});
+
+afterEach(() => {
+  processKill.mockRestore();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function workFolder(name = 'wt') {
+  const dir = path.join(tmp, name);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+describe('ensureCodeServer', () => {
+  it('downloads, verifies, extracts and caches under the version dir', async () => {
+    const rt = runtime();
+    const progress: CodeServerProgress[] = [];
+    const install = await rt.ensureCodeServer((p) => progress.push(p));
+
+    const installDir = path.join(tmp, 'code-server', CODE_SERVER_VERSION);
+    expect(install).toEqual({
+      version: CODE_SERVER_VERSION,
+      installDir,
+      nodePath: path.join(installDir, 'lib', 'node'),
+    });
+    expect(readFileSync(path.join(installDir, '.agent-hub-sha256'), 'utf8').trim()).toBe(
+      CODE_SERVER_ASSETS['linux-x64'].sha256,
+    );
+    expect(fetchMock).toHaveBeenCalledWith(assetUrl(), expect.anything());
+    const tarCall = execFileMock.mock.calls.find((c) => c[0] === 'tar')!;
+    expect(tarCall[1]).toEqual(
+      expect.arrayContaining(['-xzf', '-C', `${installDir}.partial`, '--strip-components=1']),
+    );
+    // No leftover archive or staging dir.
+    expect(existsSync(`${installDir}.partial`)).toBe(false);
+    expect(
+      existsSync(
+        path.join(tmp, 'code-server', 'downloads', `${CODE_SERVER_ASSETS['linux-x64'].name}.part`),
+      ),
+    ).toBe(false);
+
+    const downloads = progress.filter((p) => p.phase === 'download');
+    expect(downloads[0]).toEqual({
+      phase: 'download',
+      receivedBytes: 0,
+      totalBytes: fixture.body.length,
+    });
+    expect(downloads.at(-1)).toEqual({
+      phase: 'download',
+      receivedBytes: fixture.body.length,
+      totalBytes: fixture.body.length,
+    });
+    expect(progress.map((p) => p.phase)).toEqual(expect.arrayContaining(['verify', 'extract']));
+  });
+
+  it('reuses the cache on a later launch without downloading', async () => {
+    await runtime().ensureCodeServer();
+    fetchMock.mockClear();
+    execFileMock.mockClear();
+
+    const install = await runtime().ensureCodeServer();
+    expect(install.installDir).toBe(path.join(tmp, 'code-server', CODE_SERVER_VERSION));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it('shares one download between concurrent callers', async () => {
+    const rt = runtime();
+    await Promise.all([rt.ensureCodeServer(), rt.ensureCodeServer()]);
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('.tar.gz'))).toHaveLength(1);
+  });
+
+  it('rejects a checksum mismatch and leaves no cached dir', async () => {
+    downloadBody = new Uint8Array(1024).fill(1);
+    const err = await runtime()
+      .ensureCodeServer()
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CodeServerError);
+    expect((err as CodeServerError).code).toBe('checksum');
+    expect((err as CodeServerError).message).toMatch(/integrity check/);
+    const root = path.join(tmp, 'code-server');
+    expect(existsSync(path.join(root, CODE_SERVER_VERSION))).toBe(false);
+    expect(existsSync(path.join(root, `${CODE_SERVER_VERSION}.partial`))).toBe(false);
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it('reports an HTTP failure as a readable download error', async () => {
+    fetchMock.mockImplementationOnce(async () => new Response('nope', { status: 503 }));
+    const err = (await runtime()
+      .ensureCodeServer()
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('download');
+    expect(err.message).toBe('Could not download the code editor (HTTP 503 from github.com).');
+  });
+
+  it('refuses a platform without a build', async () => {
+    const err = (await runtime({ platform: 'win32', arch: 'arm64' })
+      .ensureCodeServer()
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('unsupported-platform');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['darwin', 'arm64', 'macos-arm64'],
+    ['darwin', 'x64', 'macos-amd64'],
+    ['linux', 'arm64', 'linux-arm64'],
+    ['win32', 'x64', 'windows-amd64'],
+  ] as const)('fetches the %s %s asset', async (platform, arch, suffix) => {
+    const install = await runtime({ platform, arch }).ensureCodeServer();
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(new RegExp(`${suffix}\\.tar\\.gz$`));
+    expect(install.nodePath).toBe(
+      path.join(install.installDir, 'lib', platform === 'win32' ? 'node.exe' : 'node'),
+    );
+  });
+
+  it('clears the macOS quarantine attribute on the extracted tree', async () => {
+    await runtime({ platform: 'darwin', arch: 'arm64' }).ensureCodeServer();
+    const xattr = execFileMock.mock.calls.find((c) => c[0] === 'xattr');
+    expect(xattr?.[1]).toEqual([
+      '-dr',
+      'com.apple.quarantine',
+      `${path.join(tmp, 'code-server', CODE_SERVER_VERSION)}.partial`,
+    ]);
+  });
+
+  it('extracts with the Windows system tar on win32', async () => {
+    await runtime({ platform: 'win32', arch: 'x64' }).ensureCodeServer();
+    expect(execFileMock.mock.calls[0][0]).toBe(path.join('C:\\Windows', 'System32', 'tar.exe'));
+  });
+});
+
+describe('startCodeServer', () => {
+  it('spawns the bundled node bound to loopback with auth, telemetry and update checks off', async () => {
+    const rt = runtime();
+    const folder = workFolder();
+    const instance = await rt.startCodeServer({ folder });
+
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    const [cmd, argv, opts] = spawnMock.mock.calls[0] as unknown as [
+      string,
+      string[],
+      { env: NodeJS.ProcessEnv; detached: boolean; cwd: string },
+    ];
+    const root = path.join(tmp, 'code-server');
+    const installDir = path.join(root, CODE_SERVER_VERSION);
+    expect(cmd).toBe(path.join(installDir, 'lib', 'node'));
+    expect(argv.slice(0, 3)).toEqual([
+      '--require',
+      path.join(root, 'agent-hub-preload.cjs'),
+      installDir,
+    ]);
+    expect(readFileSync(path.join(root, 'agent-hub-preload.cjs'), 'utf8')).toBe(
+      CODE_SERVER_PRELOAD_SOURCE,
+    );
+    const flag = (name: string) => argv[argv.indexOf(name) + 1];
+    expect(flag('--bind-addr')).toBe(`127.0.0.1:${instance.port}`);
+    expect(flag('--auth')).toBe('password');
+    expect(argv).toContain('--disable-telemetry');
+    expect(argv).toContain('--disable-update-check');
+    expect(flag('--user-data-dir')).toBe(path.join(root, 'user-data'));
+    expect(flag('--extensions-dir')).toBe(path.join(root, 'extensions'));
+    expect(flag('--config')).toBe(path.join(root, 'config.yaml'));
+    expect(flag('--session-socket')).toMatch(/ahcs-[0-9a-f]{16}\.sock$/);
+    expect(argv.at(-1)).toBe(folder);
+    expect(argv.join(' ')).not.toMatch(/0\.0\.0\.0|--host/);
+    expect(opts.cwd).toBe(folder);
+    expect(opts.detached).toBe(true);
+
+    // Env overrides that would move the bind address or auth are gone.
+    expect(opts.env.CODE_SERVER_HOST).toBeUndefined();
+    expect(opts.env.PORT).toBeUndefined();
+    expect(opts.env.PASSWORD).toBeUndefined();
+    expect(opts.env.HASHED_PASSWORD).toBe(instance.cookie.value);
+    // The wrapper's log dir (paths.data/coder-logs) lands under our root, and
+    // the user's own value (unset here) rides along for the preload.
+    expect(opts.env.XDG_DATA_HOME).toBe(path.join(root, 'data'));
+    expect(JSON.parse(opts.env[RESTORE_ENV_KEY]!)).toEqual({ XDG_DATA_HOME: null });
+
+    expect(instance.origin).toBe(`http://127.0.0.1:${instance.port}`);
+    expect(instance.url).toBe(`${instance.origin}/`);
+    expect(instance.cookie.name).toBe(`code-server-session-${flag('--cookie-suffix')}`);
+    expect(instance.cookie.value).toMatch(/^[0-9a-f]{64}$/);
+    expect(fetchMock).toHaveBeenCalledWith(`${instance.origin}/healthz`, expect.anything());
+  });
+
+  it('returns the running instance for the same folder, by real path', async () => {
+    const rt = runtime();
+    const folder = workFolder();
+    const a = await rt.startCodeServer({ folder });
+    const b = await rt.startCodeServer({ folder: path.join(folder, '.', '') });
+    expect(b).toBe(a);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+
+    const c = await rt.startCodeServer({ folder: workFolder('other') });
+    expect(c.port).not.toBe(a.port);
+    expect(c.cookie.name).not.toBe(a.cookie.name);
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('times out with a readable error and kills the child when health never passes', async () => {
+    healthy = false;
+    const rt = runtime();
+    const err = (await rt
+      .startCodeServer({ folder: workFolder() })
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('timeout');
+    expect(err.message).toMatch(/did not start within/);
+    expect(processKill).toHaveBeenCalledWith(-children[0].pid, 'SIGTERM');
+    expect(children[0].groupAlive()).toBe(false);
+    expect(rt.list()).toEqual([]);
+  });
+
+  it('reports an early exit with the output tail', async () => {
+    healthy = false;
+    spawnMock.mockImplementationOnce((() => {
+      const child = new FakeChild(5000);
+      children.push(child);
+      setTimeout(() => {
+        child.stderr.emit('data', 'EADDRINUSE: address already in use');
+        child.exit(1, null);
+      }, 1);
+      return child;
+    }) as unknown as typeof spawn);
+    const err = (await runtime()
+      .startCodeServer({ folder: workFolder() })
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('exited');
+    expect(err.message).toMatch(/exited during startup \(code 1\)\.\nEADDRINUSE/);
+  });
+
+  it('rejects a missing folder', async () => {
+    const err = (await runtime()
+      .startCodeServer({ folder: path.join(tmp, 'nope') })
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('folder');
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('shutdown', () => {
+  it('stopCodeServer kills the process group and forgets the folder', async () => {
+    const rt = runtime();
+    const folder = workFolder();
+    await rt.startCodeServer({ folder });
+    await rt.stopCodeServer(folder);
+    expect(processKill).toHaveBeenCalledWith(-children[0].pid, 'SIGTERM');
+    expect(rt.list()).toEqual([]);
+
+    await rt.startCodeServer({ folder });
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('escalates to SIGKILL when the group ignores SIGTERM', async () => {
+    const rt = runtime();
+    await rt.startCodeServer({ folder: workFolder() });
+    children[0].wrapperIgnoresTerm = true;
+    await rt.stopAll();
+    expect(processKill.mock.calls.map((c) => c[1]).filter((sig) => sig !== 0)).toEqual([
+      'SIGTERM',
+      'SIGKILL',
+    ]);
+    expect(children[0].groupAlive()).toBe(false);
+  });
+
+  it('SIGKILLs a descendant that survives SIGTERM after the wrapper exits', async () => {
+    const rt = runtime();
+    await rt.startCodeServer({ folder: workFolder() });
+    children[0].descendant = 'ignoresTerm';
+    await rt.stopAll();
+    expect(children[0].signalCode).toBe('SIGTERM');
+    expect(processKill).toHaveBeenCalledWith(-children[0].pid, 'SIGKILL');
+    expect(children[0].groupAlive()).toBe(false);
+  });
+
+  it('reaps the group when the wrapper crashes after startup', async () => {
+    const rt = runtime();
+    await rt.startCodeServer({ folder: workFolder() });
+    children[0].exit(1, null);
+    await vi.waitFor(() => expect(children[0].groupAlive()).toBe(false));
+    expect(processKill).toHaveBeenCalledWith(-children[0].pid, 'SIGTERM');
+    expect(rt.list()).toEqual([]);
+  });
+
+  it('does not spawn when stopAll runs right after a start is requested', async () => {
+    const rt = runtime();
+    await rt.ensureCodeServer();
+    const starting = rt.startCodeServer({ folder: workFolder() }).catch((e: unknown) => e);
+    await rt.stopAll();
+    const err = (await starting) as CodeServerError;
+    expect(err.code).toBe('stopped');
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it('does not spawn when stopCodeServer runs right after a start is requested', async () => {
+    const rt = runtime();
+    await rt.ensureCodeServer();
+    const folder = workFolder();
+    const starting = rt.startCodeServer({ folder }).catch((e: unknown) => e);
+    // Stop by a different spelling of the same folder: lookup is by real path.
+    await rt.stopCodeServer(path.join(folder, '.'));
+    const err = (await starting) as CodeServerError;
+    expect(err.code).toBe('stopped');
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(rt.list()).toEqual([]);
+  });
+
+  it('keys a symlinked folder to its real path', async () => {
+    const rt = runtime();
+    const folder = workFolder();
+    const link = path.join(tmp, 'link');
+    symlinkSync(folder, link);
+    const a = await rt.startCodeServer({ folder });
+    const b = await rt.startCodeServer({ folder: link });
+    expect(b).toBe(a);
+    await rt.stopCodeServer(link);
+    expect(rt.list()).toEqual([]);
+  });
+
+  it('stopAll signals every server before its first await, for the quit path', async () => {
+    const rt = runtime();
+    await rt.startCodeServer({ folder: workFolder('a') });
+    await rt.startCodeServer({ folder: workFolder('b') });
+    const done = rt.stopAll();
+    expect(processKill).toHaveBeenCalledWith(-children[0].pid, 'SIGTERM');
+    expect(processKill).toHaveBeenCalledWith(-children[1].pid, 'SIGTERM');
+    await done;
+    expect(rt.list()).toEqual([]);
+    const err = (await rt
+      .startCodeServer({ folder: workFolder('a') })
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('stopped');
+  });
+
+  it('uses taskkill /T on Windows', async () => {
+    const rt = runtime({ platform: 'win32', arch: 'x64' });
+    await rt.startCodeServer({ folder: workFolder() });
+    const [, , opts] = spawnMock.mock.calls[0] as unknown as [
+      string,
+      string[],
+      { detached: boolean },
+    ];
+    expect(opts.detached).toBe(false);
+    const stopping = rt.stopAll();
+    const taskkill = execFileMock.mock.calls.find((c) => c[0] === 'taskkill');
+    expect(taskkill?.[1]).toEqual(['/pid', String(children[0].pid), '/T', '/F']);
+    children[0].exit(1, null);
+    await stopping;
+  });
+});
+
+describe('codeServerEnv', () => {
+  it('strips overrides case-insensitively and sets the hashed password', () => {
+    const env = codeServerEnv(
+      {
+        Path: 'x',
+        port: '1',
+        VSCODE_IPC_HOOK_CLI: '/s',
+        CS_DISABLE_PROXY: '1',
+        NODE_OPTIONS: '--x',
+      },
+      sha256Hex('secret'),
+    );
+    expect(env).toEqual({
+      Path: 'x',
+      HASHED_PASSWORD: createHash('sha256').update('secret').digest('hex'),
+    });
+  });
+});
+
+describe('createCodeServerQuitGuard', () => {
+  it('cancels quit until stopAll settles, then quits once and lets it through', async () => {
+    let finish!: () => void;
+    const stopAll = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    const quit = vi.fn();
+    const guard = createCodeServerQuitGuard({ stopAll, quit });
+    const first = { preventDefault: vi.fn() };
+    expect(guard(first)).toBe(false);
+    expect(first.preventDefault).toHaveBeenCalled();
+
+    const repeat = { preventDefault: vi.fn() };
+    expect(guard(repeat)).toBe(false);
+    expect(repeat.preventDefault).toHaveBeenCalled();
+    expect(stopAll).toHaveBeenCalledTimes(1);
+    expect(quit).not.toHaveBeenCalled();
+
+    finish();
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledTimes(1));
+    const final = { preventDefault: vi.fn() };
+    expect(guard(final)).toBe(true);
+    expect(final.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('quits after the cap when a child never exits', async () => {
+    const quit = vi.fn();
+    const guard = createCodeServerQuitGuard({
+      stopAll: () => new Promise<void>(() => {}),
+      quit,
+      maxWaitMs: 10,
+    });
+    guard({ preventDefault: () => {} });
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('quit path with a running server', () => {
+  it('holds quit until a server that ignores SIGTERM is SIGKILLed', async () => {
+    const rt = runtime();
+    await rt.startCodeServer({ folder: workFolder() });
+    children[0].wrapperIgnoresTerm = true;
+    const quit = vi.fn();
+    const guard = createCodeServerQuitGuard({ stopAll: () => rt.stopAll(), quit });
+
+    const event = { preventDefault: vi.fn() };
+    expect(guard(event)).toBe(false);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(processKill).toHaveBeenCalledWith(-children[0].pid, 'SIGTERM');
+    expect(quit).not.toHaveBeenCalled();
+    expect(children[0].signalCode).toBeNull();
+
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledTimes(1));
+    expect(children[0].signalCode).toBe('SIGKILL');
+    expect(guard({ preventDefault: vi.fn() })).toBe(true);
+  });
+});
+
+describe('stop during launch', () => {
+  it('never spawns when stopped after the install but before spawn', async () => {
+    const rt = runtime();
+    const folder = workFolder();
+    const err = (await rt
+      .startCodeServer({
+        folder,
+        // 'start' fires after the install check, before the port and dir awaits.
+        onProgress: (p) => {
+          if (p.phase === 'start') void rt.stopCodeServer(folder);
+        },
+      })
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('stopped');
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('stop while the health check is in flight', () => {
+  it.each(['stopCodeServer', 'stopAll'] as const)(
+    'rejects with stopped when %s lands before a 200 health response',
+    async (how) => {
+      const rt = runtime();
+      const folder = workFolder();
+      await rt.ensureCodeServer();
+      let respond!: (res: Response) => void;
+      const realFetch = fetchMock.getMockImplementation() as (url: string) => Promise<Response>;
+      fetchMock.mockImplementation((url: string) =>
+        url.endsWith('/healthz')
+          ? new Promise<Response>((resolve) => (respond = resolve))
+          : realFetch(url),
+      );
+      const starting = rt.startCodeServer({ folder }).catch((e: unknown) => e);
+      await vi.waitFor(() => expect(respond).toBeTypeOf('function'));
+      await (how === 'stopAll' ? rt.stopAll() : rt.stopCodeServer(folder));
+      respond(new Response('{"status":"alive"}', { status: 200 }));
+      const err = (await starting) as CodeServerError;
+      expect(err).toBeInstanceOf(CodeServerError);
+      expect(err.code).toBe('stopped');
+      expect(rt.list()).toEqual([]);
+      expect(children[0].groupAlive()).toBe(false);
+    },
+  );
+});
+
+describe('code-server data dir isolation', () => {
+  it('overrides LOCALAPPDATA on Windows and keeps the user value for the child', () => {
+    const env = codeServerEnv({ LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' }, 'h', {
+      platform: 'win32',
+      dataDir: 'D:\\ah\\data',
+    });
+    expect(env.LOCALAPPDATA).toBe('D:\\ah\\data');
+    expect(JSON.parse(env[RESTORE_ENV_KEY]!)).toEqual({
+      LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
+    });
+  });
+
+  function runPreload(env: Record<string, string | undefined>) {
+    const proc = { env: { ...env } };
+    runInNewContext(CODE_SERVER_PRELOAD_SOURCE, { process: proc });
+    return proc.env;
+  }
+
+  it('preload restores the user env in the forked server child', () => {
+    const wrapperEnv = codeServerEnv(
+      { XDG_DATA_HOME: '/home/me/.local/share', PATH: '/bin' },
+      'h',
+      {
+        platform: 'linux',
+        dataDir: '/ah/data',
+      },
+    );
+    // The wrapper itself keeps the override.
+    expect(runPreload(wrapperEnv).XDG_DATA_HOME).toBe('/ah/data');
+    // Its child (fork adds CODE_SERVER_PARENT_PID) gets the user's value back.
+    const childEnv = runPreload({ ...wrapperEnv, CODE_SERVER_PARENT_PID: '1' });
+    expect(childEnv.XDG_DATA_HOME).toBe('/home/me/.local/share');
+    expect(childEnv[RESTORE_ENV_KEY]).toBeUndefined();
+    expect(childEnv.PATH).toBe('/bin');
+  });
+
+  it('preload unsets a data var the user never had', () => {
+    const wrapperEnv = codeServerEnv({}, 'h', { platform: 'darwin', dataDir: '/ah/data' });
+    const childEnv = runPreload({ ...wrapperEnv, CODE_SERVER_PARENT_PID: '1' });
+    expect('XDG_DATA_HOME' in childEnv).toBe(false);
+  });
+});
+
+describe('shared files', () => {
+  it('concurrent starts each read a complete preload and config, written once', async () => {
+    const rt = runtime();
+    await rt.ensureCodeServer();
+    const root = path.join(tmp, 'code-server');
+    const preloadPath = path.join(root, 'agent-hub-preload.cjs');
+    const configPath = path.join(root, 'config.yaml');
+    const writes = vi.spyOn(fsPromisesForSpy, 'writeFile');
+    const seen: Array<{ preload: string; config: string }> = [];
+    spawnMock.mockImplementation(((_cmd: string, argv: string[]) => {
+      // What the wrapper loads via --require and code-server via --config.
+      seen.push({
+        preload: readFileSync(argv[1], 'utf8'),
+        config: readFileSync(argv[argv.indexOf('--config') + 1], 'utf8'),
+      });
+      const child = new FakeChild(6000 + children.length);
+      children.push(child);
+      return child;
+    }) as unknown as typeof spawn);
+
+    await Promise.all([
+      rt.startCodeServer({ folder: workFolder('a') }),
+      rt.startCodeServer({ folder: workFolder('b') }),
+      rt.startCodeServer({ folder: workFolder('c') }),
+    ]);
+
+    expect(seen).toHaveLength(3);
+    for (const s of seen) {
+      expect(s.preload).toBe(CODE_SERVER_PRELOAD_SOURCE);
+      expect(s.config).toBe('auth: password\n');
+    }
+    const targets = writes.mock.calls.map((c) => String(c[0]));
+    // Never truncated in place: only temp siblings are written, once each.
+    expect(targets).not.toContain(preloadPath);
+    expect(targets).not.toContain(configPath);
+    expect(targets.filter((t) => t.startsWith(`${preloadPath}.`))).toHaveLength(1);
+    expect(targets.filter((t) => t.startsWith(`${configPath}.`))).toHaveLength(1);
+    writes.mockRestore();
+  });
+
+  it('publishFile leaves an unchanged file alone and replaces a stale one', async () => {
+    const target = path.join(tmp, 'f.txt');
+    writeFileSync(target, 'old');
+    const writes = vi.spyOn(fsPromisesForSpy, 'writeFile');
+    await publishFile(target, 'old');
+    expect(writes).not.toHaveBeenCalled();
+    await publishFile(target, 'new');
+    expect(readFileSync(target, 'utf8')).toBe('new');
+    expect(String(writes.mock.calls[0][0])).toMatch(/f\.txt\.[0-9a-f]{12}\.tmp$/);
+    expect(readdirSync(tmp).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+    writes.mockRestore();
+  });
+});
