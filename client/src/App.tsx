@@ -374,6 +374,8 @@ import {
   type PanelTab,
 } from './utils/navigation';
 import { HubPanelFrame, HubPanelNoEpic } from './components/HubPanelShell';
+import { codeModePanelApi } from './utils/fileRef';
+import { useCodeModePanelBridge } from './hooks/useCodeModePanelBridge';
 import { isSessionOwnedByOtherUser } from './utils/sessionNotificationOwnership';
 import {
   firstEngineWithAuthenticatedModels,
@@ -5514,6 +5516,14 @@ export default function App({ initialView }: any = {}) {
       setCurrentView('wiki');
     }
   }, []);
+  // Desktop Code mode: the panel and the editor beside it trade file opens and selections.
+  const codeModePanel = useMemo(() => (panelRoute ? codeModePanelApi() : null), [panelRoute]);
+  const { openFile: openFileInEditor } = useCodeModePanelBridge({
+    api: codeModePanel,
+    showChat: () => selectPanelTab('chat'),
+    insertIntoComposer: (text) => messageInputRef.current?.insertBlock?.(text) === true,
+    notify: (message) => showToast(message, 'warning', 6000),
+  });
   const hubPanelProps = panelRoute
     ? {
         projectId: panelRoute.projectId,
@@ -5521,6 +5531,7 @@ export default function App({ initialView }: any = {}) {
         activeTab: panelTabForView(currentView),
         onSelectTab: selectPanelTab,
         onOpenLink: openPanelLink,
+        onOpenFile: openFileInEditor,
       }
     : null;
   const terminalExplicitChoice: boolean | undefined = activeSessionId

@@ -16,7 +16,9 @@ import { BrowserWindow, WebContentsView, shell } from 'electron';
 import { promises as fsp, readFileSync } from 'fs';
 import path from 'path';
 import type { CodeModeStatus, CodeModeWindowHandle } from './code-mode-windows.js';
+import type { EditorSelection } from './code-mode-editor-protocol.js';
 import {
+  CODE_MODE_INSERT_CHANNEL,
   buildCodeModePanelUrl,
   isPanelUrlOnHub,
   panelHost,
@@ -178,7 +180,7 @@ export function createCodeModeWindow(opts: {
   });
   panel.setBackgroundColor('#111827');
   const panelId = panel.webContents.id;
-  opts.panels.register(panelId, opts.hubUrl);
+  opts.panels.register(panelId, opts.hubUrl, opts.sessionId);
 
   let editorOrigin: string | null = null;
   let editorAttached = false;
@@ -189,6 +191,15 @@ export function createCodeModeWindow(opts: {
   let panelState: PanelLoadState = { state: 'loading' };
   let lastStatus: CodeModeStatus = { state: 'resolving' };
   const retryListeners: Array<() => void> = [];
+  // Selections that arrived while the panel page was loading.
+  let pendingInserts: EditorSelection[] = [];
+
+  function flushInserts() {
+    if (panelState.state !== 'ready' || panel.webContents.isDestroyed()) return;
+    const queue = pendingInserts;
+    pendingInserts = [];
+    for (const selection of queue) panel.webContents.send(CODE_MODE_INSERT_CHANNEL, selection);
+  }
 
   // The page keeps its title; Electron would otherwise take the shell's <title>.
   win.on('page-title-updated', (e) => e.preventDefault());
@@ -234,6 +245,7 @@ export function createCodeModeWindow(opts: {
     panelState = next;
     layout();
     sendPanelState();
+    if (next.state === 'ready') flushInserts();
   }
 
   function loadPanel(tab: PanelTab) {
@@ -428,6 +440,28 @@ export function createCodeModeWindow(opts: {
       if (!showing || panelState.state === 'offline') loadPanel(tab);
       layout();
       if (panelAttached) panel.webContents.focus();
+    },
+    focusEditor() {
+      if (win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
+      win.focus();
+      if (editorAttached) editor.webContents.focus();
+    },
+    insertIntoComposer(selection) {
+      if (win.isDestroyed()) return { ok: false, message: 'The Code mode window is closed.' };
+      if (panelState.state === 'offline') {
+        return {
+          ok: false,
+          message: `The Agent Hub panel is offline (${panelState.host}). Retry it, then send again.`,
+        };
+      }
+      collapsed = false;
+      layout();
+      // The page switches itself to Chat; reloading it here would drop the selection.
+      pendingInserts.push(selection);
+      flushInserts();
+      if (panelAttached) panel.webContents.focus();
+      return { ok: true };
     },
     close() {
       if (!win.isDestroyed()) win.close();

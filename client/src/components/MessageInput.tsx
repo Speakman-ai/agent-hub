@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
+import { spliceBlockAtCaret } from '../utils/fileRef';
 import { partitionAttachmentFiles } from '../utils/attachmentValidation';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
 import { formatShortcut, getPlatform } from '../utils/shortcuts';
@@ -327,6 +328,30 @@ function MessageInput(
         return true;
       },
       isRecording: () => isRecording,
+      // Code mode: an editor selection goes in at the caret as its own block,
+      // then the composer takes focus. Never sends.
+      insertBlock: (text: string) => {
+        if (!text) return false;
+        const ta = textareaRef.current;
+        let caret = 0;
+        setValue((prev: string) => {
+          const at = typeof ta?.selectionStart === 'number' ? ta.selectionStart : prev.length;
+          const next = spliceBlockAtCaret(prev, at, text);
+          caret = next.caret;
+          return next.value;
+        });
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          try {
+            el.setSelectionRange(caret, caret);
+          } catch {
+            /* setSelectionRange can throw if the textarea was unmounted */
+          }
+        });
+        return true;
+      },
     }),
     [micDisabled, handleMicClick, isRecording],
   );

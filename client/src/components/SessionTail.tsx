@@ -1156,7 +1156,9 @@ export function DiffView({ tool, input, toolResult }: any) {
       {/* File path header */}
       <div className="flex items-center gap-2 px-2 py-1 bg-gray-900/80 text-gray-400 border-b border-gray-800/50">
         <span className="text-emerald-500 font-semibold">{action}:</span>
-        <span className="truncate">{shortenPath(filePath)}</span>
+        <span className="truncate" data-file-path={filePath || undefined} title={filePath}>
+          {shortenPath(filePath)}
+        </span>
         <span className="ml-auto text-[10px] text-gray-600 shrink-0">
           {addedCount > 0 && <span className="text-emerald-500">+{addedCount}</span>}
           {removedCount > 0 && <span className="text-red-400 ml-1">-{removedCount}</span>}

@@ -19,7 +19,17 @@ import {
   type CodeServerRuntime,
 } from './code-server-runtime.js';
 import type { CodeModeFolderResult } from './code-mode-bridge.js';
-import type { EditorBridgeRegistration, EditorBridgeTarget } from './code-mode-editor-bridge.js';
+import type {
+  EditorBridgeRegistration,
+  EditorBridgeTarget,
+  EditorPushResult,
+} from './code-mode-editor-bridge.js';
+import type { EditorBridgeEventBody, EditorSelection } from './code-mode-editor-protocol.js';
+import {
+  resolveWorktreePath,
+  type FileOpenRequest,
+  type WorktreePathResult,
+} from './code-mode-worktree-path.js';
 import type { PanelTab } from '../shared/utils/panelRoute.js';
 
 /** What the window's status area shows while the editor is not up. */
@@ -49,6 +59,13 @@ export interface CodeModeWindowHandle {
   togglePanel(): void;
   /** Show the panel, switched to `tab`, and focus it. */
   focusPanelTab(tab: PanelTab): void;
+  /** Bring the editor view to the front and give it keyboard focus. */
+  focusEditor(): void;
+  /**
+   * Show the panel and hand it an editor selection for its composer. Held
+   * until a loading panel finishes; refused while the panel is offline.
+   */
+  insertIntoComposer(selection: EditorSelection): { ok: true } | { ok: false; message: string };
   close(): void;
 }
 
@@ -78,7 +95,12 @@ export interface CodeModeWindowsDeps {
     projectId: string;
   }): CodeModeWindowHandle;
   /** Gives each window a token for the editor extension to reach main with. */
-  editorBridge?: { register(target: EditorBridgeTarget): EditorBridgeRegistration };
+  editorBridge?: {
+    register(target: EditorBridgeTarget): EditorBridgeRegistration;
+    push?(sessionId: string, event: EditorBridgeEventBody): Promise<EditorPushResult>;
+  };
+  /** Defaults to the realpath check in code-mode-worktree-path.ts. */
+  resolvePath?: (worktree: string, requested: string) => Promise<WorktreePathResult>;
   log?: (message: string) => void;
   wait?: (ms: number) => Promise<void>;
 }
@@ -342,11 +364,49 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return true;
   }
 
+  /** Panel to editor: open a worktree file at a line. Paths outside the worktree are refused. */
+  async function openFile(sessionId: string, request: FileOpenRequest): Promise<OpenResult> {
+    const entry = liveEntry(sessionId);
+    if (!entry) return { ok: false, error: 'The Code mode window for this session is closed.' };
+    const push = deps.editorBridge?.push;
+    if (!push) return { ok: false, error: 'The editor is not connected to Agent Hub.' };
+    const resolved = await (deps.resolvePath ?? resolveWorktreePath)(entry.folder, request.path);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    const result = await push(sessionId, {
+      type: 'openFile',
+      path: resolved.path,
+      line: request.line ?? 1,
+      column: request.column ?? 1,
+    });
+    if (!result.ok) return result;
+    if (!entry.win.isDestroyed()) entry.win.focusEditor();
+    return { ok: true };
+  }
+
+  /** Editor to panel: put a selection into the session's composer. */
+  function sendSelection(
+    sessionId: string,
+    selection: EditorSelection,
+  ): { ok: true } | { ok: false; error: 'no-window' | 'no-panel'; message: string } {
+    const entry = liveEntry(sessionId);
+    if (!entry) {
+      return {
+        ok: false,
+        error: 'no-window',
+        message: 'The Code mode window for this session is closed.',
+      };
+    }
+    const sent = entry.win.insertIntoComposer(selection);
+    return sent.ok ? sent : { ok: false, error: 'no-panel', message: sent.message };
+  }
+
   return {
     open,
     focusLast,
     togglePanel,
     focusPanelTab,
+    openFile,
+    sendSelection,
     /** Session ids with an open window; a worktree removal waits while one is open. */
     sessions: () => [...windows.keys()],
   };

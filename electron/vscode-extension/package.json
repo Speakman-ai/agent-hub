@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, and the Hub panel.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, and selections into chat.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -41,6 +41,28 @@
         "command": "agentHub.openBoard",
         "title": "Open board",
         "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.sendSelection",
+        "title": "Send selection to Agent Hub",
+        "category": "Agent Hub"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "agentHub.sendSelection",
+          "when": "resourceScheme == file",
+          "group": "9_agentHub@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "agentHub.sendSelection",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l",
+        "when": "editorTextFocus"
       }
     ]
   }

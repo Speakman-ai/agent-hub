@@ -109,7 +109,7 @@ describe('editor bridge messages', () => {
     const { bridge } = setup();
     bridge.register(TARGET);
     expect((await bridge.handle('token-1', { type: 'openFile' })).status).toBe(400);
-    expect((await bridge.handle('token-1', { type: 'focusPanel', tab: 'wiki' })).status).toBe(400);
+    expect((await bridge.handle('token-1', { type: 'focusPanel', tab: 'nope' })).status).toBe(400);
   });
 
   it('reports a closed window', async () => {

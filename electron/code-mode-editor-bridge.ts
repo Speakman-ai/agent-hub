@@ -6,22 +6,36 @@
  * window revokes it. Requests without a known token, or that come from a
  * browser page (an Origin header, or a Host other than our loopback
  * address), are refused before the body is read.
+ *
+ * Main pushes to the extension over a server-sent events stream on the same
+ * server and token, and the extension acks each event by id. An event the
+ * extension has not acked (it is reloading, say) is kept for EVENT_HOLD_MS
+ * and sent again on the next stream; after that `push` resolves with an
+ * error the caller can show.
  */
 import { randomBytes, timingSafeEqual } from 'crypto';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import {
   EDITOR_BRIDGE_ENV,
+  EDITOR_BRIDGE_EVENTS_PATH,
   EDITOR_BRIDGE_MAX_BODY_BYTES,
   EDITOR_BRIDGE_PATH,
   parseEditorBridgeRequest,
   shortCardId,
+  type EditorBridgeEvent,
+  type EditorBridgeEventBody,
   type EditorBridgeResponse,
   type EditorPanelTab,
+  type EditorSelection,
   type EditorSessionContext,
 } from './code-mode-editor-protocol.js';
 
 const LOOPBACK = '127.0.0.1';
+/** How long an event waits for the extension to (re)connect. */
+export const EVENT_HOLD_MS = 15_000;
+/** Comment lines that keep an idle stream from looking dead. */
+const KEEPALIVE_MS = 25_000;
 
 export interface EditorBridgeTarget {
   sessionId: string;
@@ -33,8 +47,25 @@ export interface EditorBridgeDeps {
   /** Focus the session's window with its panel on `tab`; false when it has no window. */
   focusPanelTab(sessionId: string, tab: EditorPanelTab): boolean;
   loadContext(target: EditorBridgeTarget): Promise<EditorSessionContext>;
+  /** Hand an editor selection to the session's panel composer. */
+  sendSelection?(
+    sessionId: string,
+    selection: EditorSelection,
+  ): { ok: true } | { ok: false; error: 'no-window' | 'no-panel'; message: string };
   log?: (message: string) => void;
   newToken?: () => string;
+  holdMs?: number;
+}
+
+export type EditorPushResult = { ok: true } | { ok: false; error: string };
+
+interface PendingEvent {
+  id: string;
+  body: EditorBridgeEventBody;
+  resolve(result: EditorPushResult): void;
+  timer: ReturnType<typeof setTimeout>;
+  /** The stream it was last written to; null until written, or after that stream dropped. */
+  sentTo: http.ServerResponse | null;
 }
 
 export interface EditorBridgeRegistration {
@@ -70,31 +101,160 @@ export function bearerToken(header: string | undefined): string | null {
 export function createEditorBridge(deps: EditorBridgeDeps) {
   const log = deps.log ?? (() => {});
   const newToken = deps.newToken ?? (() => randomBytes(32).toString('hex'));
+  const holdMs = deps.holdMs ?? EVENT_HOLD_MS;
   const registrations = new Map<string, EditorBridgeTarget>();
+  // Per token: open event streams (newest last) and events not yet acked.
+  const streams = new Map<string, http.ServerResponse[]>();
+  const pending = new Map<string, PendingEvent[]>();
+  let eventSeq = 0;
   let server: http.Server | null = null;
   let listening: Promise<number> | null = null;
 
-  function targetFor(token: string | null): EditorBridgeTarget | null {
+  function registrationFor(
+    token: string | null,
+  ): { token: string; target: EditorBridgeTarget } | null {
     if (!token) return null;
     for (const [known, target] of registrations) {
-      if (sameToken(known, token)) return target;
+      if (sameToken(known, token)) return { token: known, target };
     }
     return null;
   }
 
+  function targetFor(token: string | null): EditorBridgeTarget | null {
+    return registrationFor(token)?.target ?? null;
+  }
+
+  function live(res: http.ServerResponse): boolean {
+    return !res.writableEnded && !res.destroyed;
+  }
+
+  function newestStream(token: string): http.ServerResponse | null {
+    const open = (streams.get(token) ?? []).filter(live);
+    streams.set(token, open);
+    return open[open.length - 1] ?? null;
+  }
+
+  function writeEvent(res: http.ServerResponse, p: PendingEvent): void {
+    const event: EditorBridgeEvent = { ...p.body, id: p.id };
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
+    p.sentTo = res;
+  }
+
+  /** Resolve and drop the pending events `pick` answers for. */
+  function settle(token: string, pick: (p: PendingEvent) => EditorPushResult | null): void {
+    const queue = pending.get(token);
+    if (!queue) return;
+    const rest: PendingEvent[] = [];
+    for (const p of queue) {
+      const result = pick(p);
+      if (result) {
+        clearTimeout(p.timer);
+        p.resolve(result);
+      } else rest.push(p);
+    }
+    if (rest.length) pending.set(token, rest);
+    else pending.delete(token);
+  }
+
+  /** (Re)send every pending event not out on a live stream to the newest one. */
+  function flush(token: string): void {
+    const res = newestStream(token);
+    if (!res) return;
+    for (const p of pending.get(token) ?? []) {
+      if (!p.sentTo || !live(p.sentTo)) writeEvent(res, p);
+    }
+  }
+
+  /**
+   * Send an event to a session's extension. Resolves once the extension acks
+   * it; an event written to a stream that drops before the ack is sent again
+   * on the next one, so a reload in between loses nothing.
+   */
+  function push(sessionId: string, body: EditorBridgeEventBody): Promise<EditorPushResult> {
+    const token = [...registrations].find(([, t]) => t.sessionId === sessionId)?.[0];
+    if (!token) {
+      return Promise.resolve({
+        ok: false,
+        error: 'The Code mode window for this session is closed.',
+      });
+    }
+    return new Promise((resolve) => {
+      const id = `e${++eventSeq}`;
+      const entry: PendingEvent = {
+        id,
+        body,
+        resolve,
+        sentTo: null,
+        timer: setTimeout(() => {
+          settle(token, (p) =>
+            p === entry
+              ? {
+                  ok: false,
+                  error:
+                    'The editor did not answer. Wait for it to finish loading, then try again.',
+                }
+              : null,
+          );
+        }, holdMs),
+      };
+      entry.timer.unref?.();
+      pending.set(token, [...(pending.get(token) ?? []), entry]);
+      flush(token);
+    });
+  }
+
+  function openStream(token: string, req: http.IncomingMessage, res: http.ServerResponse): void {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+    });
+    res.write(': connected\n\n');
+    streams.set(token, [...(streams.get(token) ?? []), res]);
+    const keepalive = setInterval(() => {
+      if (live(res)) res.write(': keepalive\n\n');
+    }, KEEPALIVE_MS);
+    keepalive.unref?.();
+    let dropped = false;
+    const drop = () => {
+      if (dropped) return;
+      dropped = true;
+      clearInterval(keepalive);
+      streams.set(
+        token,
+        (streams.get(token) ?? []).filter((r) => r !== res),
+      );
+      for (const p of pending.get(token) ?? []) if (p.sentTo === res) p.sentTo = null;
+      flush(token);
+    };
+    req.on('close', drop);
+    res.on('close', drop);
+    flush(token);
+  }
+
   /** Handle one message; exported through the bridge for tests. */
-  async function handle(token: string | null, raw: unknown): Promise<EditorBridgeReply> {
-    const target = targetFor(token);
+  async function handle(rawToken: string | null, raw: unknown): Promise<EditorBridgeReply> {
+    const target = targetFor(rawToken);
     if (!target) return fail(401, 'unauthorized', 'Missing or unknown bridge token.');
     const parsed = parseEditorBridgeRequest(raw);
     if (!parsed.ok) return fail(400, 'bad-request', parsed.message);
     const msg = parsed.value;
+    if (msg.type === 'ack') {
+      const token = registrationFor(rawToken)!.token;
+      settle(token, (p) => (p.id === msg.id ? { ok: true } : null));
+      return { status: 200, body: { ok: true } };
+    }
     if (msg.type === 'context') {
       try {
         return { status: 200, body: { ok: true, context: await deps.loadContext(target) } };
       } catch (err) {
         return fail(502, 'unavailable', `Could not reach the Hub: ${errorText(err)}`);
       }
+    }
+    if (msg.type === 'sendSelection') {
+      if (!deps.sendSelection) return fail(503, 'unavailable', 'The panel cannot take selections.');
+      const sent = deps.sendSelection(target.sessionId, msg.selection);
+      return sent.ok ? { status: 200, body: { ok: true } } : fail(409, sent.error, sent.message);
     }
     if (msg.tab === 'epic') {
       // When the Hub can't be reached, open the tab anyway; the panel says if there is no epic.
@@ -115,9 +275,10 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       res.end(JSON.stringify(reply.body));
     };
     const port = (server?.address() as AddressInfo | null)?.port;
+    const isEvents = req.method === 'GET' && req.url === EDITOR_BRIDGE_EVENTS_PATH;
+    const isMessage = req.method === 'POST' && req.url === EDITOR_BRIDGE_PATH;
     if (
-      req.method !== 'POST' ||
-      req.url !== EDITOR_BRIDGE_PATH ||
+      !(isEvents || isMessage) ||
       req.headers.origin !== undefined ||
       req.headers.host !== `${LOOPBACK}:${port}`
     ) {
@@ -125,10 +286,15 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       req.resume();
       return;
     }
-    const token = bearerToken(req.headers.authorization);
-    if (!targetFor(token)) {
+    const registration = registrationFor(bearerToken(req.headers.authorization));
+    if (!registration) {
       send(fail(401, 'unauthorized', 'Missing or unknown bridge token.'));
       req.resume();
+      return;
+    }
+    const token = registration.token;
+    if (isEvents) {
+      openStream(token, req, res);
       return;
     }
     const chunks: Buffer[] = [];
@@ -185,11 +351,22 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       })),
       revoke: () => {
         registrations.delete(token);
+        for (const res of streams.get(token) ?? []) res.end();
+        streams.delete(token);
+        settle(token, () => ({
+          ok: false,
+          error: 'The Code mode window for this session is closed.',
+        }));
       },
     };
   }
 
   function close(): Promise<void> {
+    for (const token of [...registrations.keys()]) {
+      for (const res of streams.get(token) ?? []) res.end();
+      settle(token, () => ({ ok: false, error: 'Agent Hub is shutting down.' }));
+    }
+    streams.clear();
     registrations.clear();
     const s = server;
     server = null;
@@ -197,7 +374,13 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     return new Promise((resolve) => (s ? s.close(() => resolve()) : resolve()));
   }
 
-  return { register, handle, close, port: () => (server?.address() as AddressInfo | null)?.port };
+  return {
+    register,
+    handle,
+    push,
+    close,
+    port: () => (server?.address() as AddressInfo | null)?.port,
+  };
 }
 
 export type EditorBridge = ReturnType<typeof createEditorBridge>;

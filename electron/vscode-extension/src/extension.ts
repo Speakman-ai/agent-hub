@@ -1,18 +1,22 @@
 /**
  * Agent Hub extension for the Code mode editor. Shows the session's linked
- * card and branch in the status bar and sends panel commands to the Code
- * mode window over the editor bridge.
+ * card and branch in the status bar, sends panel commands and selections to
+ * the Code mode window over the editor bridge, and opens files the panel asks
+ * for over the bridge's events stream.
  */
 import * as vscode from 'vscode';
-import type { EditorPanelTab } from '../../code-mode-editor-protocol.js';
+import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
 import { bridgeConfigFromEnv, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
+import { connectEvents, type EventsConnection } from './events-client.js';
+import { buildSelection } from './selection.js';
 import { statusText, statusTooltip, type StatusCard } from './status.js';
 
 export const COMMANDS = {
   focusChat: 'agentHub.focusChat',
   openEpic: 'agentHub.openEpic',
   openBoard: 'agentHub.openBoard',
+  sendSelection: 'agentHub.sendSelection',
 } as const;
 
 const CONTEXT_REFRESH_MS = 60_000;
@@ -23,6 +27,29 @@ export interface ActivateOptions {
   env?: NodeJS.ProcessEnv;
   send?: BridgeSend | null;
   watchBranch?: typeof watchBranch;
+  /** Opens the push stream; null skips it. */
+  connectEvents?: ((onEvent: (event: EditorBridgeEvent) => void) => EventsConnection) | null;
+}
+
+/** Open `path` at a 1-based line and column and focus the editor. */
+export async function openFileAt(event: Extract<EditorBridgeEvent, { type: 'openFile' }>) {
+  try {
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(event.path));
+    const pos = doc.validatePosition(
+      new vscode.Position(Math.max(0, event.line - 1), Math.max(0, event.column - 1)),
+    );
+    const range = new vscode.Range(pos, pos);
+    const editor = await vscode.window.showTextDocument(doc, {
+      selection: range,
+      preview: false,
+      preserveFocus: false,
+    });
+    editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  } catch (err) {
+    void vscode.window.showWarningMessage(
+      `Agent Hub: could not open the file: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 export function activate(context: vscode.ExtensionContext, options: ActivateOptions = {}): void {
@@ -56,6 +83,35 @@ export function activate(context: vscode.ExtensionContext, options: ActivateOpti
     else void vscode.window.showWarningMessage(`Agent Hub: ${reply.message}`);
   }
 
+  async function sendSelection(): Promise<void> {
+    if (!send) {
+      void vscode.window.showWarningMessage(NOT_CONNECTED);
+      return;
+    }
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.uri.scheme !== 'file' || !folder) {
+      void vscode.window.showWarningMessage('Agent Hub: open a file from the worktree first.');
+      return;
+    }
+    const sel = editor.selection;
+    // No selection sends the line the cursor is on.
+    const range = sel.isEmpty ? editor.document.lineAt(sel.active.line).range : sel;
+    const built = buildSelection({
+      folder,
+      filePath: editor.document.uri.fsPath,
+      languageId: editor.document.languageId,
+      text: editor.document.getText(range),
+      start: range.start,
+      end: range.end,
+    });
+    if (!built.ok) {
+      void vscode.window.showWarningMessage(`Agent Hub: ${built.message}`);
+      return;
+    }
+    const reply = await send({ type: 'sendSelection', selection: built.value });
+    if (!reply.ok) void vscode.window.showWarningMessage(`Agent Hub: ${reply.message}`);
+  }
+
   async function refreshContext(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'context' });
@@ -78,17 +134,31 @@ export function activate(context: vscode.ExtensionContext, options: ActivateOpti
   render();
   item.show();
 
+  const connect =
+    options.connectEvents !== undefined
+      ? options.connectEvents
+      : config
+        ? (onEvent: (event: EditorBridgeEvent) => void) => connectEvents(config, onEvent)
+        : null;
+  const events = connect?.((event) => {
+    // Ack on receipt so main stops resending; an open that then fails says so here.
+    void send?.({ type: 'ack', id: event.id });
+    if (event.type === 'openFile') void openFileAt(event);
+  });
+
   const timer = setInterval(() => void refreshContext(), CONTEXT_REFRESH_MS);
   context.subscriptions.push(
     item,
     vscode.commands.registerCommand(COMMANDS.focusChat, () => focus('chat')),
     vscode.commands.registerCommand(COMMANDS.openEpic, () => focus('epic')),
     vscode.commands.registerCommand(COMMANDS.openBoard, () => focus('board')),
+    vscode.commands.registerCommand(COMMANDS.sendSelection, () => sendSelection()),
     vscode.window.onDidChangeWindowState((state) => {
       if (state.focused) void refreshContext();
     }),
     { dispose: () => clearInterval(timer) },
     { dispose: () => watch?.dispose() },
+    { dispose: () => events?.dispose() },
   );
   void refreshContext();
 }

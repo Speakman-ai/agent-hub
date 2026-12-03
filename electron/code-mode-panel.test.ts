@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  codeModePanelApiAllowed,
   buildCodeModePanelUrl,
   createCodeModePanelRegistry,
   isPanelUrlOnHub,
@@ -93,14 +94,60 @@ describe('panel preload gate', () => {
     ).toBe(true);
   });
 
-  it('registry maps panel webContents to their Hub', () => {
+  it('registry maps panel webContents to their Hub and session', () => {
     const reg = createCodeModePanelRegistry();
-    reg.register(7, HUB);
+    reg.register(7, HUB, 's-1');
     expect(reg.hubFor(7)).toBe(HUB);
+    expect(reg.sessionFor(7)).toBe('s-1');
+    expect(reg.sessionFor(8)).toBeNull();
     expect(reg.hubFor(8)).toBeNull();
     expect(reg.hubFor(undefined)).toBeNull();
     reg.unregister(7);
     expect(reg.hubFor(7)).toBeNull();
+  });
+});
+
+describe('Code mode panel API gate', () => {
+  const gate = (origin: string | null | undefined) =>
+    isAllowedBridgeOrigin(origin, {
+      remoteBases: [HUB, 'https://other-hub.example.com'],
+      localOrigins: ['http://localhost:3051'],
+    });
+  const allow = (senderOrigin: string, panelHubUrl: string | null, panelSessionId: string | null) =>
+    codeModePanelApiAllowed({
+      senderOrigin,
+      panelHubUrl,
+      panelSessionId,
+      isAllowedBridgeOrigin: gate,
+    });
+
+  it("gives the API to a panel on its own session's Hub", () => {
+    expect(allow(HUB, HUB, 's-1')).toBe(true);
+  });
+
+  it('refuses a panel that navigated to another origin', () => {
+    expect(allow('https://evil.example', HUB, 's-1')).toBe(false);
+    expect(allow('https://other-hub.example.com', HUB, 's-1')).toBe(false);
+  });
+
+  it('refuses the main window and any page that is not a panel, even on a trusted Hub', () => {
+    expect(allow(HUB, null, null)).toBe(false);
+    expect(allow('https://other-hub.example.com', null, null)).toBe(false);
+  });
+
+  it('refuses a panel whose Hub no longer passes the normal gate', () => {
+    expect(
+      codeModePanelApiAllowed({
+        senderOrigin: HUB,
+        panelHubUrl: HUB,
+        panelSessionId: 's-1',
+        isAllowedBridgeOrigin: () => false,
+      }),
+    ).toBe(false);
+  });
+
+  it('refuses a panel registered without a session', () => {
+    expect(allow(HUB, HUB, null)).toBe(false);
   });
 });
 
