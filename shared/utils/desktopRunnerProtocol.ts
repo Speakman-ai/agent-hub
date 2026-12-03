@@ -66,6 +66,34 @@ export const DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER = 'agenthub:desktop-runner:code
 export const DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT =
   'agenthub:desktop-runner:code-mode-folder-result';
 
+/**
+ * Server to main: snapshot a session's folder at the start or end of a turn,
+ * for Code mode's Agent changes view (`{ type, id, phase, sessionId, turnId, folder }`).
+ * The server waits for the result before the CLI starts, and before it
+ * reports the turn finished.
+ */
+export const DESKTOP_RUNNER_IPC_TURN_SNAPSHOT = 'agenthub:desktop-runner:turn-snapshot';
+/** Main to server: `{ type, id }` once the snapshot is written or given up on. */
+export const DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT =
+  'agenthub:desktop-runner:turn-snapshot-result';
+
+/**
+ * Server to main: `{ type, id }` when the server stopped waiting for a
+ * snapshot. Main stops it and discards whatever it wrote, since the turn
+ * went on without it and the snapshot may not show the right moment.
+ */
+export const DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL =
+  'agenthub:desktop-runner:turn-snapshot-cancel';
+
+export interface DesktopRunnerTurnSnapshotRequest {
+  type: typeof DESKTOP_RUNNER_IPC_TURN_SNAPSHOT;
+  id: string;
+  phase: 'start' | 'end';
+  sessionId: string;
+  turnId: string;
+  folder: string;
+}
+
 /** Close codes the Hub uses; the runner reads them to decide whether to retry. */
 export const DESKTOP_RUNNER_CLOSE = {
   /** Version mismatch or malformed hello: retrying will not help. */

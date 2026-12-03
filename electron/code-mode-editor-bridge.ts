@@ -29,7 +29,10 @@ import {
   type EditorPanelTab,
   type EditorSelection,
   type EditorSessionContext,
+  type TurnChangesSummary,
+  type TurnFileContent,
 } from './code-mode-editor-protocol.js';
+import type { TurnRequestResult } from './code-mode-turn-changes.js';
 
 const LOOPBACK = '127.0.0.1';
 /** How long an event waits for the extension to (re)connect. */
@@ -52,6 +55,16 @@ export interface EditorBridgeDeps {
     sessionId: string,
     selection: EditorSelection,
   ): { ok: true } | { ok: false; error: 'no-window' | 'no-panel'; message: string };
+  /** The Agent changes view: recent turns, turn-start content, discarding a file. */
+  turns?: {
+    list(sessionId: string): Promise<TurnRequestResult<TurnChangesSummary[]>>;
+    file(
+      sessionId: string,
+      turnId: string,
+      path: string,
+    ): Promise<TurnRequestResult<TurnFileContent>>;
+    discard(sessionId: string, turnId: string, path: string): Promise<TurnRequestResult<null>>;
+  };
   log?: (message: string) => void;
   newToken?: () => string;
   holdMs?: number;
@@ -250,6 +263,28 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       } catch (err) {
         return fail(502, 'unavailable', `Could not reach the Hub: ${errorText(err)}`);
       }
+    }
+    if (msg.type === 'turns' || msg.type === 'turnFile' || msg.type === 'discardFile') {
+      if (!deps.turns) return fail(503, 'unavailable', 'Agent changes are not available.');
+      const result =
+        msg.type === 'turns'
+          ? await deps.turns.list(target.sessionId)
+          : msg.type === 'turnFile'
+            ? await deps.turns.file(target.sessionId, msg.turnId, msg.path)
+            : await deps.turns.discard(target.sessionId, msg.turnId, msg.path);
+      if (!result.ok) {
+        const status = { 'no-window': 404, 'no-turn': 404, 'bad-request': 400, unavailable: 502 }[
+          result.error
+        ];
+        return fail(status, result.error, result.message);
+      }
+      const body: EditorBridgeResponse =
+        msg.type === 'turns'
+          ? { ok: true, turns: result.value as TurnChangesSummary[] }
+          : msg.type === 'turnFile'
+            ? { ok: true, file: result.value as TurnFileContent }
+            : { ok: true };
+      return { status: 200, body };
     }
     if (msg.type === 'sendSelection') {
       if (!deps.sendSelection) return fail(503, 'unavailable', 'The panel cannot take selections.');

@@ -20,6 +20,8 @@ import zlib from 'zlib';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const VSIX_NAME = 'agent-hub.vsix';
 export const BUNDLE_INFO_NAME = 'bundle.json';
+/** Files under media/ the manifest points at (the view container icon). */
+export const MEDIA = ['agent-hub.svg'];
 
 /** `<version>-h<hash>`; a prerelease tag that never starts with a digit. */
 export function stampVersion(version, bundle) {
@@ -61,7 +63,7 @@ export function vsixManifest(pkg) {
 }
 
 const CONTENT_TYPES = `<?xml version="1.0" encoding="utf-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json" /><Default Extension=".js" ContentType="application/javascript" /><Default Extension=".vsixmanifest" ContentType="text/xml" /></Types>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json" /><Default Extension=".js" ContentType="application/javascript" /><Default Extension=".vsixmanifest" ContentType="text/xml" /><Default Extension=".svg" ContentType="image/svg+xml" /></Types>
 `;
 
 // 1980-01-01 00:00, the earliest DOS date, so output does not depend on the clock.
@@ -133,9 +135,10 @@ export async function buildExtension({ outDir = path.join(HERE, 'dist'), log = c
     outfile: path.join(outDir, 'extension.js'),
   });
   const bundle = Buffer.from(result.outputFiles[0].contents);
+  const media = MEDIA.map((file) => fs.readFileSync(path.join(HERE, 'media', file)));
   const version = stampVersion(
     pkg.version,
-    Buffer.concat([bundle, Buffer.from(JSON.stringify(pkg))]),
+    Buffer.concat([bundle, Buffer.from(JSON.stringify(pkg)), ...media]),
   );
   const manifest = { ...pkg, version };
   delete manifest.private;
@@ -144,6 +147,10 @@ export async function buildExtension({ outDir = path.join(HERE, 'dist'), log = c
     { name: '[Content_Types].xml', data: Buffer.from(CONTENT_TYPES) },
     { name: 'extension/package.json', data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`) },
     { name: 'extension/dist/extension.js', data: bundle },
+    ...MEDIA.map((file) => ({
+      name: `extension/media/${file}`,
+      data: media[MEDIA.indexOf(file)],
+    })),
   ]);
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, VSIX_NAME), vsix);

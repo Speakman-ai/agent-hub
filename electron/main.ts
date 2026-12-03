@@ -107,6 +107,7 @@ import {
   type CodeModeOpenResult,
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
+import { createTurnChanges } from './code-mode-turn-changes.js';
 import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
 import { createCodeModeEditorImport } from './editor-import.js';
 import { createEditorImportWindows } from './editor-import-window.js';
@@ -409,9 +410,22 @@ const codeModeWindows = createCodeModeWindows({
 const editorBridge = createEditorBridge({
   focusPanelTab: (sessionId, tab) => codeModeWindows.focusPanelTab(sessionId, tab),
   sendSelection: (sessionId, selection) => codeModeWindows.sendSelection(sessionId, selection),
+  turns: {
+    list: (sessionId) => turnChanges.turns(sessionId),
+    file: (sessionId, turnId, file) => turnChanges.turnFile(sessionId, turnId, file),
+    discard: (sessionId, turnId, file) => turnChanges.discardFile(sessionId, turnId, file),
+  },
   loadContext: createHubSessionContextLoader({
     getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
   }),
+  log: (message) => console.log(message),
+});
+
+// Each desktop-run turn is snapshotted at start and end (the bundled server
+// asks before the CLI starts); the editor extension shows what changed.
+const turnChanges = createTurnChanges({
+  folderOf: (sessionId) => codeModeWindows.folderOf(sessionId),
+  push: (sessionId, event) => editorBridge.push(sessionId, event),
   log: (message) => console.log(message),
 });
 
@@ -570,6 +584,13 @@ function launchServerProcess() {
   attachRemoteHubBridge(proc, remoteHubBridgeService);
   proc.on('message', (msg) => {
     if (codeModeFolders.handleServerMessage(msg)) return;
+    if (
+      turnChanges.handleServerMessage(msg, (reply) => {
+        if (proc.connected) proc.send(reply);
+      })
+    ) {
+      return;
+    }
     if (
       handlePreviewOpMessage(
         msg,
