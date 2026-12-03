@@ -823,7 +823,7 @@ describe('bundled Agent Hub extension', () => {
     expect(args).toEqual(
       codeServerInstallExtensionArgv({
         installDir: path.join(root, CODE_SERVER_VERSION),
-        vsixPath: installed[0].vsix,
+        extension: installed[0].vsix,
         extensionsDir: path.join(root, 'extensions'),
         userDataDir: path.join(root, 'user-data'),
         configPath: path.join(root, 'config.yaml'),

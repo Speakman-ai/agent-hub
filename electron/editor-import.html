@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>Import Editor Settings</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #111827;
+        color: #d1d5db;
+        font:
+          13px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      main {
+        flex: 1;
+        overflow: auto;
+        padding: 20px 24px;
+      }
+      footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 12px 24px;
+        border-top: 1px solid #1f2937;
+      }
+      h1 {
+        font-size: 16px;
+        color: #f3f4f6;
+        margin: 0 0 6px;
+      }
+      h2 {
+        font-size: 13px;
+        color: #f3f4f6;
+        margin: 18px 0 6px;
+      }
+      p {
+        margin: 0 0 10px;
+        color: #9ca3af;
+      }
+      .muted {
+        color: #6b7280;
+      }
+      .error {
+        color: #fca5a5;
+      }
+      ul {
+        margin: 4px 0 8px;
+        padding-left: 18px;
+      }
+      li {
+        margin: 2px 0;
+        overflow-wrap: anywhere;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        color: #e5e7eb;
+      }
+      details {
+        margin: 2px 0 6px;
+      }
+      summary {
+        cursor: pointer;
+        color: #9ca3af;
+      }
+      label {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        margin: 6px 0;
+        cursor: pointer;
+      }
+      .source {
+        border: 1px solid #1f2937;
+        border-radius: 8px;
+        padding: 10px 12px;
+      }
+      button {
+        background: #2563eb;
+        color: white;
+        border: 0;
+        border-radius: 6px;
+        padding: 6px 14px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #1d4ed8;
+      }
+      button.secondary {
+        background: #374151;
+      }
+      button.secondary:hover {
+        background: #4b5563;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      details.value {
+        display: inline-block;
+        vertical-align: top;
+        margin: 0;
+      }
+      pre {
+        margin: 4px 0;
+        padding: 6px 8px;
+        background: #0b1220;
+        border-radius: 4px;
+        white-space: pre-wrap;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        color: #e5e7eb;
+        user-select: text;
+      }
+      progress {
+        width: 100%;
+        height: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="main" aria-live="polite"><p class="muted">Looking for Cursor and VS Code.</p></main>
+    <footer id="footer"></footer>
+    <script>
+      (() => {
+        const api = window.editorImport;
+        const main = document.getElementById('main');
+        const footer = document.getElementById('footer');
+        let start = null;
+        let onProgress = null;
+        api.onProgress((p) => onProgress && onProgress(p));
+
+        function el(tag, props, ...children) {
+          const node = document.createElement(tag);
+          for (const [k, v] of Object.entries(props || {})) {
+            if (k === 'class') node.className = v;
+            else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+            else node[k] = v;
+          }
+          for (const c of children.flat(Infinity)) {
+            if (c == null || c === false) continue;
+            node.append(typeof c === 'string' ? document.createTextNode(c) : c);
+          }
+          return node;
+        }
+
+        function show(content, buttons) {
+          main.replaceChildren(...content.flat(Infinity).filter(Boolean));
+          footer.replaceChildren(...(buttons || []));
+        }
+
+        const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+        const brief = (v) => {
+          const s = JSON.stringify(v);
+          return s && s.length > 120 ? s.slice(0, 117) + '...' : String(s);
+        };
+        // A JSON value; long ones show a summary that expands to the full value.
+        const value = (v) => {
+          const full = JSON.stringify(v, null, 2);
+          if (full === undefined || full.length <= 120)
+            return el('code', {}, String(JSON.stringify(v)));
+          return el(
+            'details',
+            { class: 'value' },
+            el('summary', {}, el('code', {}, brief(v))),
+            el('pre', {}, full),
+          );
+        };
+        const closeButton = (label) =>
+          el('button', { class: 'secondary', onclick: () => api.close() }, label || 'Close');
+
+        function listDetails(summary, items) {
+          if (!items.length) return null;
+          return el('details', {}, el('summary', {}, summary), el('ul', {}, items));
+        }
+
+        function sourceLine(s) {
+          const parts = [];
+          if (s.hasSettings) parts.push('settings');
+          if (s.hasKeybindings) parts.push('keybindings');
+          if (s.snippets) parts.push(plural(s.snippets, 'snippet file'));
+          if (s.extensionCount) parts.push(plural(s.extensionCount, 'extension'));
+          return parts.join(', ');
+        }
+
+        function renderError(err, retry) {
+          show(
+            [
+              el('h1', {}, 'The import did not finish'),
+              el('p', { class: 'error' }, String((err && err.message) || err)),
+            ],
+            [closeButton(), retry && el('button', { onclick: retry }, 'Try again')],
+          );
+        }
+
+        function renderSources() {
+          const sources = start.sources;
+          const intro =
+            start.reason === 'first-launch'
+              ? 'Bring your editor settings into Code mode. You will see every change before anything is written.'
+              : 'Pick an editor to import from. You will see every change before anything is written.';
+          if (!sources.length) {
+            show(
+              [
+                el('h1', {}, 'Import Editor Settings'),
+                el('p', {}, 'No Cursor or VS Code settings were found on this machine.'),
+              ],
+              [closeButton()],
+            );
+            return;
+          }
+          if (sources.length === 1 && start.reason === 'first-launch') {
+            show(
+              [
+                el('h1', {}, `Import your ${sources[0].name} settings?`),
+                el('p', {}, intro),
+                el('p', { class: 'muted' }, `Found ${sourceLine(sources[0])}.`),
+              ],
+              [
+                closeButton('Skip'),
+                el('button', { onclick: () => loadPreview(sources[0].id) }, 'Review changes'),
+              ],
+            );
+            return;
+          }
+          let picked = sources[0].id;
+          const options = sources.map((s, i) =>
+            el(
+              'label',
+              { class: 'source' },
+              el('input', {
+                type: 'radio',
+                name: 'source',
+                value: s.id,
+                checked: i === 0,
+                onchange: () => (picked = s.id),
+              }),
+              el(
+                'div',
+                {},
+                el('div', {}, s.name),
+                el('div', { class: 'muted' }, sourceLine(s)),
+                el('div', { class: 'muted' }, el('code', {}, s.userDir)),
+              ),
+            ),
+          );
+          show(
+            [el('h1', {}, 'Import Editor Settings'), el('p', {}, intro), options],
+            [
+              closeButton(start.reason === 'first-launch' ? 'Skip' : 'Cancel'),
+              el('button', { onclick: () => loadPreview(picked) }, 'Review changes'),
+            ],
+          );
+        }
+
+        async function loadPreview(sourceId) {
+          show([
+            el('h1', {}, 'Preparing the preview'),
+            el('p', {}, 'Reading settings and checking extensions on Open VSX.'),
+            el('progress'),
+          ]);
+          try {
+            renderPreview(await api.preview(sourceId), sourceId);
+          } catch (err) {
+            renderError(err, () => loadPreview(sourceId));
+          }
+        }
+
+        function overwriteToggle(choices, key, label) {
+          return el(
+            'label',
+            {},
+            el('input', {
+              type: 'checkbox',
+              checked: choices[key],
+              onchange: (e) => (choices[key] = e.target.checked),
+            }),
+            el('span', {}, label),
+          );
+        }
+
+        function renderPreview(preview, sourceId) {
+          const { plan } = preview;
+          const choices = {
+            overwriteSettings: false,
+            overwriteKeybindings: false,
+            overwriteSnippets: false,
+            installExtensions: true,
+          };
+          const s = plan.settings;
+          const k = plan.keybindings;
+          const sn = plan.snippets;
+          const x = plan.extensionPlan;
+          const binding = (b) =>
+            el(
+              'span',
+              { class: 'binding' },
+              el('code', {}, `${b.key} → ${b.command}`),
+              b.args !== undefined && [' with args ', value(b.args)],
+              b.when && [' when ', el('code', {}, b.when)],
+            );
+
+          // What replacing a snippet file does, snippet by snippet, with both versions.
+          const snippetFile = (f, replacing) => {
+            const names = (label, list) =>
+              list.length > 0 &&
+              el(
+                'div',
+                {},
+                `${label}: `,
+                list.map((n, i) => [i ? ', ' : '', el('code', {}, n)]),
+              );
+            const d = f.snippets;
+            return el(
+              'li',
+              { class: 'snippet-file' },
+              el('code', {}, f.name),
+              d
+                ? [
+                    names('New snippets', d.added),
+                    replacing && names('Changed snippets', d.changed),
+                    replacing && names('Snippets removed if replaced', d.removed),
+                  ]
+                : el('div', { class: 'muted' }, 'Not valid JSON; compare the full files.'),
+              replacing &&
+                el('details', {}, el('summary', {}, 'Code mode version'), el('pre', {}, f.current)),
+              el(
+                'details',
+                {},
+                el('summary', {}, replacing ? 'Imported version' : 'File content'),
+                el('pre', {}, f.incoming),
+              ),
+            );
+          };
+
+          const settings = [
+            el('h2', {}, 'Settings'),
+            s.error
+              ? el('p', { class: 'error' }, s.error)
+              : el(
+                  'p',
+                  {},
+                  `${plural(s.add.length, 'setting')} to add, ${plural(s.conflicts.length, 'setting')} that differ, ${s.unchanged} already the same.`,
+                ),
+            listDetails(
+              'Settings to add',
+              s.add.map((a) => el('li', {}, el('code', {}, `${a.key}: `), value(a.value))),
+            ),
+            listDetails(
+              'Settings that differ (Code mode value → imported value)',
+              s.conflicts.map((c) =>
+                el(
+                  'li',
+                  {},
+                  el('code', {}, `${c.key}: `),
+                  value(c.current),
+                  ' → ',
+                  value(c.incoming),
+                ),
+              ),
+            ),
+            s.conflicts.length > 0 &&
+              overwriteToggle(
+                choices,
+                'overwriteSettings',
+                'Replace Code mode values with the imported ones',
+              ),
+            listDetails(
+              `Not imported (${s.dropped.length})`,
+              s.dropped.map((d) => el('li', {}, el('code', {}, d.key), ` (${d.reason})`)),
+            ),
+          ];
+
+          const keybindings = [
+            el('h2', {}, 'Keybindings'),
+            k.error
+              ? el('p', { class: 'error' }, k.error)
+              : el(
+                  'p',
+                  {},
+                  `${plural(k.add.length, 'keybinding')} to add, ${plural(k.conflicts.length, 'keybinding')} that overlap Code mode ones, ${k.unchanged} already the same.`,
+                ),
+            listDetails(
+              'Keybindings to add',
+              k.add.map((b) => el('li', {}, binding(b))),
+            ),
+            listDetails(
+              'Keybindings that overlap Code mode ones (Code mode wins unless you choose below)',
+              k.conflicts.map((c) =>
+                el(
+                  'li',
+                  {},
+                  binding(c.incoming),
+                  ' overlaps ',
+                  c.current.map((b, i) => [i ? ', ' : '', binding(b)]),
+                ),
+              ),
+            ),
+            k.conflicts.length > 0 &&
+              overwriteToggle(
+                choices,
+                'overwriteKeybindings',
+                'Let the imported keybindings win where they overlap',
+              ),
+            listDetails(
+              `Not imported (${k.dropped.length})`,
+              k.dropped.map((d) => el('li', {}, binding(d.binding), ` (${d.reason})`)),
+            ),
+          ];
+
+          const snippets = [
+            el('h2', {}, 'Snippets'),
+            el(
+              'p',
+              {},
+              `${plural(sn.add.length, 'file')} to add, ${plural(sn.conflicts.length, 'file')} that differ, ${sn.unchanged} already the same.`,
+            ),
+            listDetails(
+              'Snippet files to add',
+              sn.add.map((f) => snippetFile(f, false)),
+            ),
+            listDetails(
+              'Snippet files that differ',
+              sn.conflicts.map((f) => snippetFile(f, true)),
+            ),
+            listDetails(
+              `Could not read (${(sn.failed || []).length})`,
+              (sn.failed || []).map((f) => el('li', {}, el('code', {}, f.name), ` (${f.error})`)),
+            ),
+            sn.conflicts.length > 0 &&
+              overwriteToggle(
+                choices,
+                'overwriteSnippets',
+                'Replace Code mode snippet files with the imported ones',
+              ),
+          ];
+
+          const extensions = [
+            el('h2', {}, 'Extensions'),
+            el(
+              'p',
+              {},
+              `${plural(x.install.length, 'extension')} to install from Open VSX, ${x.alreadyInstalled.length} already installed, ${x.skipped.length} skipped.`,
+            ),
+            listDetails(
+              'To install',
+              x.install.map((e) =>
+                el('li', {}, el('code', {}, e.id), e.version ? ` ${e.version}` : ''),
+              ),
+            ),
+            listDetails(
+              'Skipped',
+              x.skipped.map((e) => el('li', {}, el('code', {}, e.id), ` (${e.reason})`)),
+            ),
+            x.install.length > 0 &&
+              overwriteToggle(choices, 'installExtensions', 'Install these extensions'),
+          ];
+
+          const nothing =
+            !s.add.length &&
+            !s.conflicts.length &&
+            !k.add.length &&
+            !k.conflicts.length &&
+            !sn.add.length &&
+            !sn.conflicts.length &&
+            !x.install.length;
+
+          show(
+            [
+              el('h1', {}, `Import from ${plan.sourceName}`),
+              el(
+                'p',
+                {},
+                nothing
+                  ? 'Code mode already matches these settings. Nothing will change.'
+                  : 'Nothing is written until you press Apply. Code mode values are kept unless you choose to replace them.',
+              ),
+              settings,
+              keybindings,
+              snippets,
+              extensions,
+            ],
+            [
+              el(
+                'button',
+                {
+                  class: 'secondary',
+                  onclick: () => (start.sources.length > 1 ? renderSources() : api.close()),
+                },
+                start.sources.length > 1 ? 'Back' : 'Skip',
+              ),
+              nothing
+                ? closeButton('Done')
+                : el(
+                    'button',
+                    { onclick: () => applyImport(preview.token, choices, sourceId) },
+                    'Apply',
+                  ),
+            ],
+          );
+        }
+
+        async function applyImport(token, choices, sourceId) {
+          const detail = el('p', {}, 'Writing settings.');
+          const bar = el('progress');
+          show([el('h1', {}, 'Importing'), detail, bar]);
+          onProgress = (p) => {
+            if (p.phase === 'extension') {
+              detail.textContent = `Installing ${p.id} (${p.index + 1} of ${p.total}).`;
+              bar.max = p.total;
+              bar.value = p.index;
+            }
+          };
+          try {
+            renderResult(await api.apply(token, choices));
+          } catch (err) {
+            renderError(err, () => loadPreview(sourceId));
+          }
+        }
+
+        function renderResult(r) {
+          show(
+            [
+              el('h1', {}, `Imported from ${r.sourceName}`),
+              el(
+                'ul',
+                {},
+                el('li', {}, plural(r.settings, 'setting')),
+                el('li', {}, plural(r.keybindings, 'keybinding')),
+                el('li', {}, plural(r.snippets, 'snippet file')),
+                el('li', {}, `${plural(r.installed.length, 'extension')} installed`),
+              ),
+              r.reloadNeeded &&
+                el(
+                  'p',
+                  {},
+                  'Settings, keybindings and snippets apply to open editors right away. Reload open editors (Developer: Reload Window) to start the new extensions.',
+                ),
+              r.failed.length > 0 && el('h2', {}, 'Extensions that failed to install'),
+              r.failed.length > 0 &&
+                el(
+                  'ul',
+                  {},
+                  r.failed.map((f) => el('li', {}, el('code', {}, f.id), ` (${f.error})`)),
+                ),
+              r.skipped.length > 0 && el('h2', {}, 'Skipped extensions'),
+              r.skipped.length > 0 &&
+                el(
+                  'ul',
+                  {},
+                  r.skipped.map((s) => el('li', {}, el('code', {}, s.id), ` (${s.reason})`)),
+                ),
+              r.backups.length > 0 &&
+                el(
+                  'p',
+                  { class: 'muted' },
+                  'Your previous Code mode files were saved as ',
+                  r.backups.map((b, i) => [i ? ', ' : '', el('code', {}, b)]),
+                  '.',
+                ),
+            ],
+            [closeButton('Done')],
+          );
+        }
+
+        api
+          .start()
+          .then((s) => {
+            start = s;
+            renderSources();
+          })
+          .catch((err) => renderError(err, null));
+      })();
+    </script>
+  </body>
+</html>

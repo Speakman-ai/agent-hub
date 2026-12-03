@@ -134,6 +134,8 @@ export interface CodeServerRuntime {
   ensureCodeServer(onProgress?: CodeServerProgressListener): Promise<CodeServerInstall>;
   startCodeServer(options: StartCodeServerOptions): Promise<CodeServerInstance>;
   stopCodeServer(folder: string, owner?: string): Promise<void>;
+  /** Create the shared profile dirs and config every server and CLI run uses. */
+  prepareProfile(): Promise<CodeServerProfileFiles>;
   /** Signals every server synchronously, then resolves once they have exited. */
   stopAll(): Promise<void>;
   /** Running servers, for tests and diagnostics. */
@@ -299,10 +301,11 @@ function execFileAsync(
   });
 }
 
-/** Arguments after the Node binary for installing a .vsix into our extensions dir. */
+/** Arguments after the Node binary for installing an extension into our extensions dir. */
 export function codeServerInstallExtensionArgv(input: {
   installDir: string;
-  vsixPath: string;
+  /** A .vsix path, or a `publisher.name` id fetched from the gallery (Open VSX). */
+  extension: string;
   extensionsDir: string;
   userDataDir: string;
   /** Our own config; without it code-server reads or creates ~/.config/code-server/config.yaml. */
@@ -317,7 +320,7 @@ export function codeServerInstallExtensionArgv(input: {
     '--user-data-dir',
     input.userDataDir,
     '--install-extension',
-    input.vsixPath,
+    input.extension,
     // Replaces an installed copy of another version without a prompt.
     '--force',
   ];
@@ -455,7 +458,7 @@ interface Entry {
   stopped: Promise<void> | null;
 }
 
-interface SharedFiles {
+export interface CodeServerProfileFiles {
   userDataDir: string;
   extensionsDir: string;
   dataDir: string;
@@ -507,7 +510,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
    */
   const live = new Set<Entry>();
   let ensuring: Promise<CodeServerInstall> | null = null;
-  let preparing: Promise<SharedFiles> | null = null;
+  let preparing: Promise<CodeServerProfileFiles> | null = null;
   let extensionReady: Promise<void> | null = null;
   const ensureListeners = new Set<CodeServerProgressListener>();
   const shutdown = new AbortController();
@@ -776,9 +779,9 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
    * runtime, before the first spawn, and published by atomic rename: a reader
    * sees the old file or the new one, never a truncated one.
    */
-  function prepareShared(): Promise<SharedFiles> {
-    preparing ??= (async (): Promise<SharedFiles> => {
-      const files: SharedFiles = {
+  function prepareShared(): Promise<CodeServerProfileFiles> {
+    preparing ??= (async (): Promise<CodeServerProfileFiles> => {
+      const files: CodeServerProfileFiles = {
         userDataDir: path.join(rootDir, 'user-data'),
         extensionsDir: path.join(rootDir, 'extensions'),
         dataDir: path.join(rootDir, 'data'),
@@ -806,7 +809,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
   async function installExtension(
     ext: BundledExtension,
     installed: CodeServerInstall,
-    files: SharedFiles,
+    files: CodeServerProfileFiles,
   ): Promise<void> {
     if (await isBundledExtensionInstalled(files.extensionsDir, ext)) return;
     // The bundled Node can't read inside app.asar, so hand it a copy.
@@ -817,7 +820,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
         installed.nodePath,
         codeServerInstallExtensionArgv({
           installDir: installed.installDir,
-          vsixPath: copy,
+          extension: copy,
           extensionsDir: files.extensionsDir,
           userDataDir: files.userDataDir,
           configPath: files.configPath,
@@ -838,7 +841,10 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
    * Install the bundled extension once per app run. A failure is logged and
    * the editor still opens without it; the next start tries again.
    */
-  function ensureExtension(installed: CodeServerInstall, files: SharedFiles): Promise<void> {
+  function ensureExtension(
+    installed: CodeServerInstall,
+    files: CodeServerProfileFiles,
+  ): Promise<void> {
     const ext = options.extension;
     if (!ext) return Promise.resolve();
     extensionReady ??= installExtension(ext, installed, files).catch((err: unknown) => {
@@ -1057,5 +1063,12 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     return [...entries.values()].flatMap((e) => (e.instance ? [e.instance] : []));
   }
 
-  return { ensureCodeServer, startCodeServer, stopCodeServer, stopAll, list };
+  return {
+    ensureCodeServer,
+    startCodeServer,
+    stopCodeServer,
+    prepareProfile: prepareShared,
+    stopAll,
+    list,
+  };
 }

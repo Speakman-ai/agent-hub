@@ -6,19 +6,30 @@ export const OPEN_FOLDER_CHANNEL = 'menu:open-folder';
 /**
  * File menu for the desktop shell. Open Folder… asks the renderer to run its
  * one-step Open Folder flow; the renderer ignores it when connected to a
- * hosted Hub, where opening a local folder does not apply.
+ * hosted Hub, where opening a local folder does not apply. Import Editor
+ * Settings… brings Cursor or VS Code settings into Code mode, after a preview.
  */
-export function fileMenuTemplate(onOpenFolder: () => void): MenuItemConstructorOptions {
-  return {
-    label: 'File',
-    submenu: [
+export function fileMenuTemplate(
+  onOpenFolder: () => void,
+  onImportEditorSettings?: () => void,
+): MenuItemConstructorOptions {
+  const submenu: MenuItemConstructorOptions[] = [
+    {
+      label: 'Open Folder…',
+      accelerator: 'CmdOrCtrl+O',
+      click: () => onOpenFolder(),
+    },
+  ];
+  if (onImportEditorSettings) {
+    submenu.push(
+      { type: 'separator' },
       {
-        label: 'Open Folder…',
-        accelerator: 'CmdOrCtrl+O',
-        click: () => onOpenFolder(),
+        label: 'Import Editor Settings…',
+        click: () => onImportEditorSettings(),
       },
-    ],
-  };
+    );
+  }
+  return { label: 'File', submenu };
 }
 
 /** Shortcut for View > Toggle Agent Hub Panel; not bound by VS Code by default. */

@@ -71,7 +71,8 @@
     "node": ">=22.14.0 <23.0.0"
   },
   "dependencies": {
-    "better-sqlite3": "^12.11.1"
+    "better-sqlite3": "^12.11.1",
+    "jsonc-parser": "^3.3.1"
   },
   "build": {
     "appId": "com.agenthub.app",
@@ -154,6 +155,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.4",
     "@playwright/test": "^1.59.1",
+    "@types/jsdom": "^30.0.0",
     "@types/vscode": "^1.90.0",
     "@typescript-eslint/eslint-plugin": "^8.58.2",
     "@typescript-eslint/parser": "^8.58.2",
