@@ -52,6 +52,19 @@ export function applyRemoteBoardSpawnEnv(
   env[BOARD_PROJECT_ENV] = project.id;
 }
 
+/**
+ * Prompt section for a session of a linked local project. Without it the agent
+ * cannot tell it is running on the user's machine and goes looking for the
+ * project's board, wiki, notes or memory in the desktop app's data dir, which
+ * only holds the local copy.
+ */
+export function formatLinkedRemotePromptSection(link: ProjectRemoteLink): string {
+  const host = remoteHost(link.hubUrl);
+  return `## This Session Runs Locally
+You are running on the user's own machine through the Agent Hub desktop app. This project is linked to the project \`${link.projectId}\` on the remote Hub **${host}**, and that is where the shared project data lives: the kanban board, the wiki, project notes, and project memory (MEMORY.md and the daily notes). The desktop app's data directory and its local database do not hold them.
+Reach them only through the wrappers, which go through the local proxy with the user's saved key: \`board.sh\` / \`kanban-*.sh\` / \`epics.sh\` for the board, \`wiki-search.sh\` / \`wiki.sh read\` for the wiki, and \`notes.sh list [query]\` / \`notes.sh read <id>\` / \`notes.sh memory\` for notes and memory (read-only). Do not open \`remote-hubs.json\` or \`remote-hub-keys.json\`, and do not call ${host} yourself. If a wrapper says the remote Hub is unreachable or signed out, tell the user to sign in again under Settings > Remote Hubs.`;
+}
+
 export function remoteHost(hubUrl: string): string {
   try {
     return new URL(hubUrl).host;
@@ -122,15 +135,23 @@ function remoteProjectPath(target: RemoteTarget, rest: string): string {
 
 const SEGMENT_RE = /^[A-Za-z0-9._~:@!$&'()*+,;=%-]+$/;
 
+const READ_WRITE_ROOTS = new Set(['board', 'wiki']);
+// Project notes and memory are read from local sessions, never written.
+const READ_ONLY_ROOTS = new Set(['notes', 'memory']);
+
 /**
- * Whether `rest` (the path after `/api/projects/<id>/`) may be forwarded:
- * the board and its sub-resources (cards, comments, epics, phases, blockers,
- * card templates) and the wiki. Dot segments are refused so the remote URL
+ * Whether a `method` request to `rest` (the path after `/api/projects/<id>/`)
+ * may be forwarded: the board and its sub-resources (cards, comments, epics,
+ * phases, blockers, card templates) and the wiki for any method; project notes
+ * and memory for reads only. Dot segments are refused so the remote URL
  * cannot climb out of the project.
  */
-export function isProxiedRemotePath(rest: string): boolean {
+export function isProxiedRemotePath(rest: string, method = 'GET'): boolean {
   const segments = rest.split('/');
-  if (segments[0] !== 'board' && segments[0] !== 'wiki') return false;
+  const root = segments[0];
+  const read = method.toUpperCase() === 'GET' || method.toUpperCase() === 'HEAD';
+  if (!READ_WRITE_ROOTS.has(root) && !(read && READ_ONLY_ROOTS.has(root))) return false;
+  if (root === 'memory' && segments.length > 1) return false;
   return segments.every((seg, i) => {
     if (i > 0 && !SEGMENT_RE.test(seg)) return false;
     let decoded: string;
@@ -540,8 +561,12 @@ export async function proxyRemoteBoardRequest(
   if (!req.project || !link) {
     return jsonError(404, 'not_linked', 'This project is not linked to a remote Hub project.');
   }
-  if (!isProxiedRemotePath(req.rest)) {
-    return jsonError(404, 'not_proxied', 'Only board and wiki requests go to the remote Hub.');
+  if (!isProxiedRemotePath(req.rest, req.method)) {
+    return jsonError(
+      404,
+      'not_proxied',
+      'Only board and wiki requests, and reads of notes and memory, go to the remote Hub.',
+    );
   }
 
   const method = req.method.toUpperCase();

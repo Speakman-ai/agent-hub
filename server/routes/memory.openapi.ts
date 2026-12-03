@@ -156,3 +156,26 @@ registerPath({
     404: errorResponse('Processing not found.'),
   },
 });
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/memory',
+  tags: ['Memory'],
+  summary: "Read the project's MEMORY.md and its most recent daily notes",
+  description:
+    'Returns `MEMORY.md` and up to 14 of the newest `memory/<date>.md` daily notes from the project workspace, newest first.',
+  request: { params: projectIdParams },
+  responses: {
+    200: {
+      description: 'Project memory.',
+      content: jsonContent(
+        z.object({
+          memory: z.string(),
+          dailyNotes: z.array(z.object({ date: z.string(), content: z.string() })),
+        }),
+      ),
+    },
+    400: errorResponse('The project has no workspace.'),
+    404: errorResponse('Project not found.'),
+  },
+});

@@ -25,7 +25,7 @@ const Params = z.object({
     .openapi({ description: 'Local project id. Rewritten to the linked remote project id.' }),
   rest: z.string().openapi({
     description:
-      'Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404.',
+      'Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404.',
   }),
 });
 const Passthrough = z.unknown().openapi({ description: 'Body of the matching remote route.' });
@@ -38,7 +38,7 @@ const DESCRIPTION =
 const responses = {
   200: { description: 'The remote response, passed through.', content: json(Passthrough) },
   404: err(
-    'Not a local desktop server, the project is not linked, or the path is not board or wiki.',
+    'Not a local desktop server, the project is not linked, or the path and method are not allowed.',
   ),
   422: err('The remote Hub rejected the saved key, or there is none (`code: signed_out`).'),
   502: err('The remote Hub could not be reached (`code: remote_unreachable`).'),

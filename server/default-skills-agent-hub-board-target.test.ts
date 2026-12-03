@@ -103,6 +103,36 @@ describe('board target selection in the agent-hub wrappers', () => {
     });
   });
 
+  it('sends notes.sh reads to the proxy in a linked session and stays local otherwise', async () => {
+    await withServer(
+      () => ({ status: 200, body: [] }),
+      async (proxyBase, proxySeen) => {
+        const env = {
+          AGENT_HUB_URL: 'http://127.0.0.1:9',
+          PROJECT_ID: 'local-acme',
+          AGENT_HUB_BOARD_URL: `${proxyBase}/api/local/remote-proxy`,
+          AGENT_HUB_BOARD_PROJECT_ID: 'local-acme',
+        };
+        expect((await run('notes.sh', ['list', 'paycom hires'], env)).status).toBe(0);
+        expect((await run('notes.sh', ['read', 'n1'], env)).status).toBe(0);
+        expect((await run('notes.sh', ['memory'], env)).status).toBe(0);
+        expect(proxySeen).toEqual([
+          'GET /api/local/remote-proxy/api/projects/local-acme/notes?q=paycom%20hires',
+          'GET /api/local/remote-proxy/api/projects/local-acme/notes/n1',
+          'GET /api/local/remote-proxy/api/projects/local-acme/memory',
+        ]);
+      },
+    );
+    await withServer(
+      () => ({ status: 200, body: [] }),
+      async (base, seen) => {
+        const r = await run('notes.sh', ['list'], { AGENT_HUB_URL: base, PROJECT_ID: 'p1' });
+        expect(r.status).toBe(0);
+        expect(seen).toEqual(['GET /api/projects/p1/notes']);
+      },
+    );
+  });
+
   it('prints the proxy reason when the remote Hub is unreachable', async () => {
     await withServer(
       () => ({

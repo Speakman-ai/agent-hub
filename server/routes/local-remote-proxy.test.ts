@@ -172,6 +172,29 @@ describe('remote board proxy allowlist', () => {
     }
   });
 
+  it('accepts notes and memory for reads only', () => {
+    for (const ok of ['notes', 'notes/n1', 'memory']) {
+      expect(isProxiedRemotePath(ok, 'GET'), ok).toBe(true);
+      for (const write of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        expect(isProxiedRemotePath(ok, write), `${write} ${ok}`).toBe(false);
+      }
+    }
+    expect(isProxiedRemotePath('memory/2026-12-01', 'GET')).toBe(false);
+    expect(isProxiedRemotePath('notes/../pulls', 'GET')).toBe(false);
+    expect(isProxiedRemotePath('board/cards', 'POST')).toBe(true);
+  });
+
+  it('forwards a notes read and refuses a notes write', async () => {
+    fetchMock.mockResolvedValueOnce(json([]));
+    const read = await request(makeApp()).get(`${BASE}/notes?q=paycom`);
+    expect(read.status).toBe(200);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/projects/acme/notes?q=paycom');
+    const write = await request(makeApp()).post(`${BASE}/notes`).send({ title: 'x' });
+    expect(write.status).toBe(404);
+    expect(write.body.code).toBe('not_proxied');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('returns 404 for paths outside board and wiki without calling the remote', async () => {
     const res = await request(makeApp()).get(`${BASE}/pulls`);
     expect(res.status).toBe(404);

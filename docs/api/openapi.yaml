@@ -50636,9 +50636,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       responses:
@@ -50650,7 +50650,7 @@ paths:
                 nullable: true
                 description: Body of the matching remote route.
         "404":
-          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          description: Not a local desktop server, the project is not linked, or the path and method are not allowed.
           content:
             application/json:
               schema:
@@ -50688,9 +50688,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       requestBody:
@@ -50708,7 +50708,7 @@ paths:
                 nullable: true
                 description: Body of the matching remote route.
         "404":
-          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          description: Not a local desktop server, the project is not linked, or the path and method are not allowed.
           content:
             application/json:
               schema:
@@ -50746,9 +50746,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       requestBody:
@@ -50766,7 +50766,7 @@ paths:
                 nullable: true
                 description: Body of the matching remote route.
         "404":
-          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          description: Not a local desktop server, the project is not linked, or the path and method are not allowed.
           content:
             application/json:
               schema:
@@ -50804,9 +50804,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       requestBody:
@@ -50824,7 +50824,7 @@ paths:
                 nullable: true
                 description: Body of the matching remote route.
         "404":
-          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          description: Not a local desktop server, the project is not linked, or the path and method are not allowed.
           content:
             application/json:
               schema:
@@ -50862,9 +50862,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates) or `wiki`, `wiki/...`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       responses:
@@ -50876,7 +50876,7 @@ paths:
                 nullable: true
                 description: Body of the matching remote route.
         "404":
-          description: Not a local desktop server, the project is not linked, or the path is not board or wiki.
+          description: Not a local desktop server, the project is not linked, or the path and method are not allowed.
           content:
             application/json:
               schema:
@@ -54122,6 +54122,57 @@ paths:
                 $ref: "#/components/schemas/NoteProcessing"
         "404":
           description: Processing not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryErrorResponse"
+  /api/projects/{projectId}/memory:
+    get:
+      tags:
+        - Memory
+      summary: Read the project's MEMORY.md and its most recent daily notes
+      description: Returns `MEMORY.md` and up to 14 of the newest `memory/<date>.md` daily notes from the project workspace, newest first.
+      parameters:
+        - schema:
+            type: string
+            description: Project slug or id.
+          required: true
+          description: Project slug or id.
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Project memory.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  memory:
+                    type: string
+                  dailyNotes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        date:
+                          type: string
+                        content:
+                          type: string
+                      required:
+                        - date
+                        - content
+                required:
+                  - memory
+                  - dailyNotes
+        "400":
+          description: The project has no workspace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryErrorResponse"
+        "404":
+          description: Project not found.
           content:
             application/json:
               schema:
