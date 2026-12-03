@@ -38,6 +38,7 @@ function setup() {
     setSessionEngine: vi.fn(),
     setEngineSessionId: vi.fn(),
     isKnownEngine: () => true,
+    defaultModel: () => 'default-model',
     handleChat: vi.fn(async () => {}),
     handleCancel: vi.fn(),
     isSessionBusy: () => false,

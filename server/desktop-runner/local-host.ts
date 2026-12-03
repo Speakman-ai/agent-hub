@@ -112,9 +112,11 @@ export interface LocalRunnerHostDeps {
     agentId: string;
     name: string;
     engine: string;
-    model: string | null;
+    model: string;
   }): void;
-  setSessionEngine(sessionId: string, engine: string, model: string | null): void;
+  setSessionEngine(sessionId: string, engine: string, model: string): void;
+  /** The configured default model for an engine; `sessions.model` is NOT NULL. */
+  defaultModel(engine: string): string;
   /** Store the CLI's resume id, or clear it with null. */
   setEngineSessionId(sessionId: string, cliSessionId: string | null): void;
   isKnownEngine(engine: string): boolean;
@@ -311,11 +313,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       if (!project.agents.some((a) => a.id === existing.agent_id)) {
         throw new HostError('invalid', 'This session id belongs to another local project.');
       }
-      if (
-        args.engine &&
-        (existing.engine !== args.engine || existing.model !== (args.model ?? null))
-      ) {
-        deps.setSessionEngine(args.sessionId, args.engine, args.model ?? null);
+      const model = args.engine ? args.model || deps.defaultModel(args.engine) : null;
+      if (args.engine && model && (existing.engine !== args.engine || existing.model !== model)) {
+        deps.setSessionEngine(args.sessionId, args.engine, model);
         // A resume id belongs to the engine that issued it: switching engines
         // starts a fresh CLI conversation (same rule as the session engine
         // route). A model-only change keeps it.
@@ -332,7 +332,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       agentId: agent.id,
       name: 'Cloud session',
       engine,
-      model: args.engine ? (args.model ?? null) : (agent.model ?? null),
+      // A terminal or preview opened before any turn carries no engine or
+      // model, and the local agent may have no model set either.
+      model: (args.engine ? args.model : agent.model) || deps.defaultModel(engine),
     });
     return { project, agentId: agent.id };
   }

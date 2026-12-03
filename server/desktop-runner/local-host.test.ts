@@ -55,6 +55,7 @@ function makeDeps(overrides: Partial<LocalRunnerHostDeps> = {}) {
       sessions.set(id, { ...row, engine_session_id: cli });
     },
     isKnownEngine: (e) => e === 'claude-code' || e === 'codex',
+    defaultModel: (e) => `${e}-default`,
     handleChat: vi.fn(async (msg) => {
       busy = true;
       for (const tap of taps)
@@ -120,6 +121,36 @@ async function settle(sent: HostOutboundMessage[], turnId = 't1') {
 }
 
 describe('local desktop runner host', () => {
+  it('gives a session first created by a terminal open a model when the local agent has none', async () => {
+    const t = makeDeps();
+    t.deps.ptyHost = {
+      attach: vi.fn(async () => ({ snapshot: '', detach: () => {} })),
+      get: vi.fn(() => ({ write: vi.fn(), resize: vi.fn(), onExit: () => () => {} })),
+    };
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(
+      inbound({
+        type: 'pty-open',
+        sessionId: 'fresh',
+        remoteProjectId: 'cloud-proj',
+        cols: 80,
+        rows: 24,
+      }),
+    );
+    await vi.waitFor(() => expect(t.deps.ptyHost.attach).toHaveBeenCalled());
+    expect(t.sessions.get('fresh')).toMatchObject({
+      agent_id: 'local-proj-dev',
+      engine: 'claude-code',
+      model: 'claude-code-default',
+    });
+    expect(t.sent.some((m) => m.frame.type === 'pty-error')).toBe(false);
+
+    // A later turn without a model keeps a model on the row.
+    host.handleMessage(inbound(turn({ sessionId: 'fresh', engine: 'codex', model: null })));
+    await settle(t.sent);
+    expect(t.sessions.get('fresh')).toMatchObject({ engine: 'codex', model: 'codex-default' });
+  });
+
   it('runs a turn through handleChat in the linked project with the Hub prompt and relays only that session', async () => {
     const t = makeDeps();
     const host = createLocalRunnerHost(t.deps);
