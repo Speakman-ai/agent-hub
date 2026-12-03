@@ -3074,20 +3074,26 @@ export const api = {
    * button: rebase + reviewer + checks). `'checks'` / `'review'` are legacy
    * single-phase modes kept for back-compat; the UI only sends `'full'`.
    */
-  startFinalizeRun: (projectId: any, cardId: any, { mode = 'full' }: any = {}) =>
+  startFinalizeRun: (projectId: any, cardId: any, { mode = 'full', machineId }: any = {}) =>
     fetchJSON(`/projects/${projectId}/cards/${cardId}/finalize`, {
       method: 'POST',
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify(machineId ? { mode, machineId } : { mode }),
     }),
   /**
    * Kick off Finalize for an ad-hoc session. Creates a kanban card on first
    * use when the session is not already card-linked. See `startFinalizeRun`
    * for the `mode` contract.
    */
-  startFinalizeRunForSession: (projectId: any, sessionId: any, { mode = 'full' }: any = {}) =>
+  startFinalizeRunForSession: (
+    projectId: any,
+    sessionId: any,
+    { mode = 'full', machineId }: any = {},
+  ) =>
     fetchJSON(`/projects/${projectId}/sessions/${sessionId}/finalize`, {
       method: 'POST',
-      body: JSON.stringify({ mode }),
+      // A desktop-run session's Finalize hands it to the Hub, which checks the
+      // click came from the machine it runs on.
+      body: JSON.stringify(machineId ? { mode, machineId } : { mode }),
     }),
   pushFinalizeRun: (projectId: any, runId: any, { force = false }: any = {}) =>
     fetchJSON(`/projects/${projectId}/finalize/${runId}/push`, {

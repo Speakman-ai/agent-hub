@@ -38,6 +38,7 @@ import { describeRunPhase } from '../utils/finalizeRun';
 import { useApp } from '../context/AppContext';
 import { discardBlockedReason } from '@shared/utils/discardChanges';
 import { isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
+import { desktopRunFinalizeBlock } from '@shared/utils/desktopRunSession';
 import DiscardChangesButton from './DiscardChangesButton';
 import SessionQaControl from './SessionQaControl';
 import { useNavigation } from '@react-navigation/native';
@@ -121,6 +122,9 @@ export default function FinalizeBar({
   const controlOptions = sessionControlOptionsForProject(project, sessionAgent);
   const fullyValidated = isFullyValidated(phases);
   const btn = deriveFinalizeButton({ status, fullyValidated, hasChanges });
+  // A desktop-run session moves to the Hub on Finalize, and only the desktop
+  // app on its own machine can push its branch. A phone is never that machine.
+  const desktopBlock = desktopRunFinalizeBlock(session, null);
   const navigation = useNavigation<any>();
   // Only failures already red on the default branch: passed without a fix
   // turn. Tapping opens the breakage card.
@@ -180,6 +184,10 @@ export default function FinalizeBar({
   );
   const handleFinalize = useCallback(async () => {
     if (busy) return;
+    if (desktopBlock && !btn.inFlight) {
+      reportError(desktopBlock);
+      return;
+    }
     setBusy(true);
     try {
       if (btn.inFlight) {
@@ -195,7 +203,17 @@ export default function FinalizeBar({
     } finally {
       setBusy(false);
     }
-  }, [busy, btn.inFlight, run?.id, cardId, projectId, sessionId, onChanged, reportError]);
+  }, [
+    busy,
+    btn.inFlight,
+    desktopBlock,
+    run?.id,
+    cardId,
+    projectId,
+    sessionId,
+    onChanged,
+    reportError,
+  ]);
   const doPush = useCallback(
     async (force: any) => {
       if (!run?.id) return;
@@ -287,10 +305,12 @@ export default function FinalizeBar({
                     styles.finalizeBtn,
                     btn.tone === 'busy' && styles.finalizeBtnBusy,
                     btn.tone === 'done' && styles.finalizeBtnDone,
-                    btn.disabled && !btn.inFlight && styles.btnDisabled,
+                    (btn.disabled || desktopBlock) && !btn.inFlight && styles.btnDisabled,
                   ]}
                   onPress={handleFinalize}
-                  disabled={btn.disabled && !btn.inFlight}
+                  // Stays pressable when only the desktop rule blocks it, to say why.
+                  disabled={btn.disabled && !btn.inFlight && !desktopBlock}
+                  accessibilityHint={desktopBlock ?? undefined}
                   testID="finalize-code-changes-button"
                 >
                   {busy || btn.inFlight ? (

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   applyDesktopRunnerStatus,
   desktopRunComposerBlock,
+  desktopRunFinalizeBlock,
   desktopRunOfflineReason,
   isDesktopRunnerStatusEvent,
   runsOnLabel,
@@ -65,5 +66,25 @@ describe('desktop-run session helpers', () => {
     expect(isDesktopRunnerStatusEvent({ type: 'desktop_runner_status', machineId: 'x' })).toBe(
       false,
     );
+  });
+});
+
+describe('desktopRunFinalizeBlock', () => {
+  it('allows Finalize only from the owning machine while it is connected', () => {
+    expect(desktopRunFinalizeBlock(desktop, 'mac-1')).toBeNull();
+    expect(desktopRunFinalizeBlock(desktop, null)).toBe(
+      'Runs on Alice Mac. Start Finalize from the desktop app there.',
+    );
+    expect(desktopRunFinalizeBlock(desktop, 'mac-2')).toContain('Start Finalize from');
+    expect(desktopRunFinalizeBlock({ ...desktop, runner_online: false }, 'mac-1')).toBe(
+      'Offline: Alice Mac is not connected',
+    );
+  });
+
+  it('never blocks a session the Hub runs, including one handed off', () => {
+    expect(
+      desktopRunFinalizeBlock({ ...desktop, runner_kind: null, runner_machine_id: null }, null),
+    ).toBeNull();
+    expect(desktopRunFinalizeBlock(null, null)).toBeNull();
   });
 });

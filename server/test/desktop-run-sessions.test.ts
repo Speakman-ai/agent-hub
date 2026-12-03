@@ -23,6 +23,7 @@ beforeAll(async () => {
   await getRequest();
   const createSessionRoutes = (await import('../routes/sessions.js')).default;
   const createSessionPollerRoutes = (await import('../routes/session-pollers.js')).default;
+  const createFinalizeRoutes = (await import('../routes/finalize.js')).default;
   const { getStmts } = await import('../db.js');
   const { findAgent, findProject, getEnrichedAgent } = await import('../project-model.js');
   const { desktopRunnerRegistry } = await import('../desktop-runner/registry.js');
@@ -49,9 +50,19 @@ beforeAll(async () => {
       getSessionPollerStore: () => ({}),
     } as unknown as Parameters<typeof createSessionPollerRoutes>[0]),
   );
+  app.use(createFinalizeRoutes(deps as unknown as RouteDeps));
   request = supertest.agent(app);
-  const project = await createProject({ id: 'desktop-run-proj', name: 'Desktop', cwd: '/tmp' });
+  const project = await createProject({
+    id: 'desktop-run-proj',
+    name: 'Desktop',
+    cwd: '/tmp',
+  });
   projectId = project.id as string;
+  // A GitHub repo gives the Finalize hand-off somewhere to push.
+  await (await getRequest())
+    .patch(`/api/projects/${projectId}`)
+    .send({ githubRepo: 'acme/desktop-run' })
+    .expect(200);
   agentId = (await createAgent({ projectId, id: 'desktop-run-agent', name: 'Desktop Agent' }))
     .id as string;
   registration = desktopRunnerRegistry.register(
@@ -150,18 +161,46 @@ describe('automation on a desktop-run session', () => {
     );
   });
 
-  it('refuses raising ship automation but allows manual', async () => {
+  it('takes an automation level for after the hand-off, but no other mode', async () => {
     const session = await createDesktopSession();
-    const res = await request
-      .patch(`/api/sessions/${session.id}`)
-      .set(as('alice'))
-      .send({ finalize_automation: 'merge' })
-      .expect(400);
-    expect(res.body.error).toBe('desktop_run_session');
     await request
       .patch(`/api/sessions/${session.id}`)
       .set(as('alice'))
-      .send({ finalize_automation: 'manual' })
+      .send({ finalize_automation: 'merge' })
       .expect(200);
+    const res = await request
+      .patch(`/api/sessions/${session.id}`)
+      .set(as('alice'))
+      .send({ session_mode: 'consult' })
+      .expect(400);
+    expect(res.body.error).toBe('desktop_run_session');
+  });
+});
+
+describe('Finalize on a desktop-run session', () => {
+  const finalize = (sessionId: unknown, body: Record<string, unknown> = {}) =>
+    request
+      .post(`/api/projects/${projectId}/sessions/${sessionId}/finalize`)
+      .set(as('alice'))
+      .send(body);
+
+  it('starts the hand-off only from the machine the session runs on', async () => {
+    const session = await createDesktopSession();
+    const res = await finalize(session.id).expect(409);
+    expect(res.body).toMatchObject({ error: 'desktop_run_wrong_machine' });
+    expect(res.body.message).toContain('Start Finalize from the desktop app there');
+  });
+
+  it('tells an app without the hand-off capability to update, leaving the session as it was', async () => {
+    const session = await createDesktopSession();
+    const res = await finalize(session.id, { machineId: 'mac-1' }).expect(409);
+    expect(res.body).toMatchObject({ error: 'desktop_runner_unsupported' });
+    const { getStmts } = await import('../db.js');
+    const row = getStmts().getSession.get(session.id) as Record<string, unknown>;
+    expect(row).toMatchObject({
+      runner_kind: 'desktop',
+      runner_machine_id: 'mac-1',
+      use_worktree: 0,
+    });
   });
 });

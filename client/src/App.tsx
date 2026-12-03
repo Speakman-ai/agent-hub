@@ -19,6 +19,7 @@ import { isOrganizationAgentId } from '@shared/utils/organization-agents';
 import {
   applyDesktopRunnerStatus,
   desktopRunComposerBlock,
+  desktopRunFinalizeBlock,
   isDesktopRunnerStatusEvent,
 } from '@shared/utils/desktopRunSession';
 import {
@@ -9590,6 +9591,17 @@ export default function App({ initialView }: any = {}) {
                                     onError={(msg: any) => showToast(msg, 'error', 8000)}
                                     hosted={activeChatProject?.gitHost === 'agenthub'}
                                     isResolveSession={isResolvePrSessionTitle(activeSession?.name)}
+                                    desktopRun={
+                                      activeRunsOnDesktop
+                                        ? {
+                                            block: desktopRunFinalizeBlock(
+                                              activeSession,
+                                              clientMachineId(),
+                                            ),
+                                            machineId: clientMachineId(),
+                                          }
+                                        : null
+                                    }
                                   />
                                 )}
                                 {/* Not gated on Consult: a shipped session flips to Consult,

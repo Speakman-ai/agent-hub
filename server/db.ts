@@ -5916,6 +5916,12 @@ function initDb(dataDir: string): void {
     setSessionRunnerWorkspace: db.prepare(
       'UPDATE sessions SET runner_branch = ?, runner_worktree_name = ? WHERE id = ?',
     ),
+    // Finalize hand-off: the session becomes Hub-run. The machine name stays
+    // for history; the laptop CLI's resume id means nothing to a Hub CLI.
+    // Guarded on the machine so a raced second adoption changes nothing.
+    adoptDesktopRunSession: db.prepare(
+      "UPDATE sessions SET runner_kind = NULL, runner_machine_id = NULL, runner_branch = NULL, runner_worktree_name = NULL, engine_session_id = NULL, updated_at = datetime('now') WHERE id = ? AND runner_kind = 'desktop' AND runner_machine_id = ?",
+    ),
     // Used by the awaiting-input snapshot to bound the scan: only sessions a
     // user has plausibly touched in the last week can be "blocked waiting for
     // a reply." The LIMIT keeps the worst-case bootstrap O(few hundred) row

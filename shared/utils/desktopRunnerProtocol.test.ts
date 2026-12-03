@@ -374,6 +374,7 @@ describe('screencast and verify frames', () => {
       'preview-screencast',
       'preview-verify',
       'session-worktree',
+      'session-handoff',
     ]);
   });
 });
@@ -418,6 +419,120 @@ describe('workspace frames', () => {
         sessionId: 's1',
         branch: 'b'.repeat(300),
         folderName: 'x',
+      }).ok,
+    ).toBe(false);
+  });
+});
+
+describe('hand-off push frames', () => {
+  const sha = 'a'.repeat(40);
+
+  it('round-trips push-branch and both push-result shapes', () => {
+    expect(
+      parseHubToRunnerFrame({
+        type: 'push-branch',
+        requestId: 'r1',
+        sessionId: 's1',
+        remoteProjectId: 'p1',
+        target: 'hub',
+        protectedBranches: ['main'],
+      }),
+    ).toEqual({
+      ok: true,
+      frame: {
+        type: 'push-branch',
+        requestId: 'r1',
+        sessionId: 's1',
+        remoteProjectId: 'p1',
+        target: 'hub',
+        protectedBranches: ['main'],
+      },
+    });
+    expect(
+      parseRunnerToHubFrame({
+        type: 'push-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: true,
+        branch: 'feat/x',
+        headSha: sha,
+        code: 'dirty',
+      }),
+    ).toEqual({
+      ok: true,
+      frame: {
+        type: 'push-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: true,
+        branch: 'feat/x',
+        headSha: sha,
+      },
+    });
+    expect(
+      parseRunnerToHubFrame({
+        type: 'push-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: false,
+        code: 'dirty',
+        message: 'Commit first.',
+      }),
+    ).toEqual({
+      ok: true,
+      frame: {
+        type: 'push-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: false,
+        code: 'dirty',
+        message: 'Commit first.',
+      },
+    });
+  });
+
+  it('refuses unknown targets, codes and commit ids', () => {
+    expect(
+      parseHubToRunnerFrame({
+        type: 'push-branch',
+        requestId: 'r1',
+        sessionId: 's1',
+        remoteProjectId: 'p1',
+        target: 'github',
+        protectedBranches: ['main'],
+      }).ok,
+    ).toBe(false);
+    // Without the default branch the machine could not refuse a push onto it.
+    for (const protectedBranches of [undefined, [], ['  ']]) {
+      expect(
+        parseHubToRunnerFrame({
+          type: 'push-branch',
+          requestId: 'r1',
+          sessionId: 's1',
+          remoteProjectId: 'p1',
+          target: 'hub',
+          protectedBranches,
+        }).ok,
+      ).toBe(false);
+    }
+    expect(
+      parseRunnerToHubFrame({
+        type: 'push-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: false,
+        code: 'nope',
+        message: 'x',
+      }).ok,
+    ).toBe(false);
+    expect(
+      parseRunnerToHubFrame({
+        type: 'push-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: true,
+        branch: 'b',
+        headSha: 'HEAD',
       }).ok,
     ).toBe(false);
   });

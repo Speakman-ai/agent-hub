@@ -9,7 +9,12 @@ import { desktopRunPreviewStep } from './desktop-runner/local-preview-react.js';
 import { localDevServerSpecFromConfig } from './desktop-runner/hub-preview.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import { runDesktopRunnerTurn } from './desktop-runner/cloud-turn.js';
-import { desktopRunnerTarget, desktopTurnRefusal } from './desktop-runner/session-runner.js';
+import {
+  DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE,
+  desktopHandoffInFlight,
+  desktopRunnerTarget,
+  desktopTurnRefusal,
+} from './desktop-runner/session-runner.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
 import { organizationSessionCwd } from './organization-sessions.js';
@@ -3093,9 +3098,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           fromAutonomousDispatch: msg._fromAutonomousDispatch === true,
           skipUserMessagePersist: msg._skipUserMessagePersist === true,
         });
-        if (refusal) {
-          console.info(`[desktop-runner] refused turn for ${sessionId}: ${refusal}`);
-          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: refusal }));
+        const blocked =
+          refusal ?? (desktopHandoffInFlight(sessionId) ? DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE : null);
+        if (blocked) {
+          console.info(`[desktop-runner] refused turn for ${sessionId}: ${blocked}`);
+          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: blocked }));
           reportUserMessagePersisted(false);
           return;
         }

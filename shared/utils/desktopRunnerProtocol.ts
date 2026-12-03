@@ -31,6 +31,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'preview-verify',
   /** Runs each session in its own git worktree and reports its branch with `workspace` frames. */
   'session-worktree',
+  /** Pushes the session's branch to the Hub so Finalize can take the session over. */
+  'session-handoff',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -47,6 +49,11 @@ export const DESKTOP_RUNNER_IPC_HUB_CLOSED = 'agenthub:desktop-runner:hub-closed
 export const DESKTOP_RUNNER_IPC_PREVIEW_OP = 'agenthub:desktop-runner:preview-op';
 /** Main to server: the result of one preview op (`{ type, id, result }`). */
 export const DESKTOP_RUNNER_IPC_PREVIEW_RESULT = 'agenthub:desktop-runner:preview-result';
+/**
+ * Server to main: push a session's checked branch (`DesktopRunnerPushRequest`).
+ * Main holds the Hub key, so main runs the push and answers the Hub itself.
+ */
+export const DESKTOP_RUNNER_IPC_PUSH = 'agenthub:desktop-runner:push';
 
 /** Close codes the Hub uses; the runner reads them to decide whether to retry. */
 export const DESKTOP_RUNNER_CLOSE = {
@@ -173,6 +180,69 @@ export interface RunnerWorkspaceFrame {
   folderName: string;
   /** Shown once in the session, e.g. the branch was cut without fetching. */
   note?: string;
+}
+
+/**
+ * Where a hand-off push goes: the Hub's own git host (authenticated with the
+ * key Electron main holds), or the folder's `origin` remote with the user's
+ * own git setup for a project the Hub does not host.
+ */
+export type PushTarget = 'hub' | 'origin';
+
+export type PushErrorCode =
+  | 'not_linked'
+  | 'no_worktree'
+  | 'busy'
+  | 'dirty'
+  | 'detached'
+  | 'protected_branch'
+  | 'push_failed'
+  | 'local_server_unavailable'
+  | 'failed';
+
+/** The Hub asks the machine to push the session's branch before Finalize takes it over. */
+export interface HubPushBranchFrame {
+  type: 'push-branch';
+  requestId: string;
+  sessionId: string;
+  remoteProjectId: string;
+  target: PushTarget;
+  /**
+   * Branches the push must never land on: the target's default branch and
+   * the session's base. Checked on the machine before anything is pushed,
+   * since a push there would publish the work without review or checks.
+   */
+  protectedBranches: string[];
+}
+
+/** The outcome of a `push-branch`: the branch and commit that are now on the target. */
+export interface RunnerPushResultFrame {
+  type: 'push-result';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  branch?: string;
+  headSha?: string;
+  code?: PushErrorCode;
+  message?: string;
+}
+
+/**
+ * IPC from the local server to main once the session's folder passed its
+ * checks. `cwd` is a local path: it goes to main, never to the Hub.
+ */
+export interface DesktopRunnerPushRequest {
+  type: typeof DESKTOP_RUNNER_IPC_PUSH;
+  hubUrl: string;
+  requestId: string;
+  sessionId: string;
+  remoteProjectId: string;
+  target: PushTarget;
+  cwd: string;
+  branch: string;
+  headSha: string;
+  /** From the Hub's `push-branch`; main refuses these again before pushing. */
+  protectedBranches: string[];
 }
 
 /** Local preview state for one session: listening ports and the dev server the Hub started. */
@@ -456,6 +526,7 @@ export type RunnerToHubFrame =
   | RunnerVerifyRecordFrame
   | RunnerVerifyEvidenceFrame
   | RunnerWorkspaceFrame
+  | RunnerPushResultFrame
   | PingFrame
   | PongFrame;
 
@@ -475,6 +546,7 @@ export type HubToRunnerFrame =
   | HubScreencastInputFrame
   | HubScreencastNavigateFrame
   | HubVerifyReplyFrame
+  | HubPushBranchFrame
   | PingFrame
   | PongFrame;
 
@@ -494,6 +566,19 @@ const TURN_ERROR_CODES = new Set<TurnErrorCode>([
   'local_server_unavailable',
   'failed',
 ]);
+
+const PUSH_ERROR_CODES = [
+  'not_linked',
+  'no_worktree',
+  'busy',
+  'dirty',
+  'detached',
+  'protected_branch',
+  'push_failed',
+  'local_server_unavailable',
+  'failed',
+] as const satisfies readonly PushErrorCode[];
+const SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 const PREVIEW_STATUSES = new Set<LocalPreviewServerStatus>([
   'idle',
@@ -642,6 +727,13 @@ function bool(o: Obj, key: string): boolean {
 
 function optUrl(o: Obj, key: string): string | null {
   return optText(o, key, 4096);
+}
+
+/** At least one branch, so a frame that names none cannot let a default-branch push through. */
+function protectedBranches(o: Obj): string[] {
+  const list = stringList(o, 'protectedBranches', 8, WORKSPACE_BRANCH_MAX).filter((b) => b.trim());
+  if (list.length === 0) throw new FrameError('protectedBranches must name the default branch');
+  return list;
 }
 
 function stringList(o: Obj, key: string, maxItems: number, maxChars: number): string[] {
@@ -978,6 +1070,26 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         sessionId: id(o, 'sessionId'),
         features: featureRefs(o),
       };
+    case 'push-result': {
+      const ok = bool(o, 'ok');
+      const requestId = id(o, 'requestId');
+      const sessionId = id(o, 'sessionId');
+      if (ok) {
+        const branch = text(o, 'branch', WORKSPACE_BRANCH_MAX);
+        if (!branch.trim()) throw new FrameError('branch is empty');
+        const headSha = text(o, 'headSha', 64);
+        if (!SHA_RE.test(headSha)) throw new FrameError('headSha must be a commit id');
+        return { type: 'push-result', requestId, sessionId, ok, branch, headSha };
+      }
+      return {
+        type: 'push-result',
+        requestId,
+        sessionId,
+        ok,
+        code: oneOf(o, 'code', PUSH_ERROR_CODES),
+        message: text(o, 'message', 4096),
+      };
+    }
     default:
       throw new FrameError(`unknown frame type ${describeType(o.type)}`);
   }
@@ -1084,6 +1196,15 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         evidence: list.map(evidenceEntry),
       };
     }
+    case 'push-branch':
+      return {
+        type: 'push-branch',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+        target: oneOf(o, 'target', ['hub', 'origin'] as const),
+        protectedBranches: protectedBranches(o),
+      };
     default:
       throw new FrameError(`unknown frame type ${describeType(o.type)}`);
   }

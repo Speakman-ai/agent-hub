@@ -22,7 +22,10 @@ import {
   DESKTOP_RUNNER_IPC_OUT,
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
+  DESKTOP_RUNNER_IPC_PUSH,
   parseHubToRunnerFrame,
+  type DesktopRunnerPushRequest,
+  type HubPushBranchFrame,
   type HubPreviewStartFrame,
   type HubPreviewStopFrame,
   type HubPreviewWatchFrame,
@@ -45,6 +48,8 @@ import type {
 import {
   currentBranch,
   gitFailureReason,
+  handoffReadiness,
+  type HandoffReadiness,
   type LocalWorktreeArgs,
   type LocalWorktreeResult,
 } from './local-worktree.js';
@@ -61,7 +66,8 @@ export type HostInboundFrame =
   | HubPreviewWatchFrame
   | HubPreviewStartFrame
   | HubPreviewStopFrame
-  | HubVerifyReplyFrame;
+  | HubVerifyReplyFrame
+  | HubPushBranchFrame;
 
 /** One IPC message from main: a Hub frame plus which Hub it came from. */
 export interface HostInboundMessage {
@@ -150,7 +156,7 @@ export interface LocalRunnerHostDeps {
     ): Promise<{ snapshot: string; detach: () => void }>;
     get(sessionId: string): HostPtySession | undefined;
   };
-  send(msg: HostOutboundMessage | HostPreviewOpMessage): void;
+  send(msg: HostOutboundMessage | HostPreviewOpMessage | DesktopRunnerPushRequest): void;
   /**
    * Create or reuse the session's worktree. Absent: turns, terminal and
    * preview run in the linked folder, and no workspace is reported.
@@ -162,6 +168,8 @@ export interface LocalRunnerHostDeps {
   setSessionWorktree?: (sessionId: string, worktreePath: string | null) => void;
   /** The branch checked out in a folder (null when detached). */
   currentBranch?: (dir: string) => Promise<string | null>;
+  /** Whether a folder is committed and on a branch, ready to push for a hand-off. */
+  handoffReadiness?: (dir: string) => Promise<HandoffReadiness>;
   /**
    * Build the local preview manager (port watch and dev server), given how to
    * send its frames to a Hub. Absent in tests that do not cover preview.
@@ -1003,6 +1011,121 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     );
   }
 
+  /**
+   * The Hub wants the session's branch for Finalize. Check the folder here
+   * (no turn running, everything committed, a branch checked out), then hand
+   * the push to main, which holds the Hub key and answers the Hub itself.
+   */
+  async function pushBranch(
+    hub: { hubUrl: string; hubId: string | null },
+    frame: HubPushBranchFrame,
+  ) {
+    const { requestId, sessionId } = frame;
+    const fail = (
+      code:
+        | 'not_linked'
+        | 'no_worktree'
+        | 'busy'
+        | 'dirty'
+        | 'detached'
+        | 'protected_branch'
+        | 'failed',
+      message: string,
+    ) =>
+      out(hub.hubUrl, {
+        type: 'push-result',
+        requestId,
+        sessionId,
+        ok: false,
+        code,
+        message: redact(message),
+      });
+    const isBusy = () => busySessions.has(sessionId) || deps.isSessionBusy(sessionId);
+    const project = findLinkedProject(deps.getProjects(), hub, frame.remoteProjectId);
+    if (!project?.cwd) {
+      fail('not_linked', `No folder on this computer is linked to ${frame.remoteProjectId}.`);
+      return;
+    }
+    const existing = deps.getSession(sessionId);
+    if (!existing || existing.deleted_at) {
+      fail(
+        'no_worktree',
+        'This session has not run on this computer, so there is nothing to push.',
+      );
+      return;
+    }
+    if (!project.agents.some((a) => a.id === existing.agent_id)) {
+      fail('failed', 'This session id belongs to another local project.');
+      return;
+    }
+    if (isBusy()) {
+      fail('busy', 'A turn is running for this session on this computer. Wait for it to finish.');
+      return;
+    }
+    let folder: string | null;
+    let readiness: HandoffReadiness;
+    try {
+      folder = (
+        knownFolder(project, sessionId) ??
+        (await resolveFolder(project, sessionId, existing.agent_id, true))
+      ).folder;
+      if (!folder) {
+        fail('no_worktree', `No folder on this computer is linked to ${frame.remoteProjectId}.`);
+        return;
+      }
+      readiness = await (deps.handoffReadiness ?? handoffReadiness)(folder);
+    } catch (err) {
+      logger.warn(
+        `[desktop-runner] hand-off check for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
+      );
+      fail('failed', `Could not read the session folder: ${gitFailureReason(err)}.`);
+      return;
+    }
+    const name = path.basename(folder);
+    if (readiness.kind === 'dirty') {
+      fail(
+        'dirty',
+        `${name} has ${readiness.changed} uncommitted ${readiness.changed === 1 ? 'change' : 'changes'}. Commit or discard ${readiness.changed === 1 ? 'it' : 'them'}, then start Finalize again.`,
+      );
+      return;
+    }
+    if (readiness.kind === 'detached') {
+      fail(
+        'detached',
+        `${name} has no branch checked out (detached HEAD). Check out a branch, then start Finalize again.`,
+      );
+      return;
+    }
+    if (frame.protectedBranches.includes(readiness.branch)) {
+      fail(
+        'protected_branch',
+        `${name} is on ${readiness.branch}, the branch this work would merge into. Move the commits to a feature branch (git switch -c <name>), then start Finalize again.`,
+      );
+      return;
+    }
+    // The checks awaited git: a turn may have started meanwhile.
+    if (isBusy()) {
+      fail('busy', 'A turn is running for this session on this computer. Wait for it to finish.');
+      return;
+    }
+    try {
+      deps.send({
+        type: DESKTOP_RUNNER_IPC_PUSH,
+        hubUrl: hub.hubUrl,
+        requestId,
+        sessionId,
+        remoteProjectId: frame.remoteProjectId,
+        target: frame.target,
+        cwd: folder,
+        branch: readiness.branch,
+        headSha: readiness.headSha,
+        protectedBranches: frame.protectedBranches,
+      });
+    } catch (err) {
+      fail('failed', (err as Error)?.message || 'Could not reach the desktop app.');
+    }
+  }
+
   /** Handle one IPC message. Returns false when it is not for the runner host. */
   function handleMessage(raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
@@ -1059,6 +1182,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         break;
       case 'verify-reply':
         verifyReply(hub, frame);
+        break;
+      case 'push-branch':
+        void pushBranch(hub, frame);
         break;
       default:
         break;

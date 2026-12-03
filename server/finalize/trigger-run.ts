@@ -192,7 +192,9 @@ async function kickoffFinalizeRunBody(
 
   const desktopTarget = desktopRunnerTarget(session);
   if (desktopTarget) {
-    // The code lives on the owner's machine; the desktop app finalizes it there.
+    // The code lives on the owner's machine. Only a person's Finalize click
+    // moves it to the Hub (routes/finalize.ts, desktop-runner/finalize-handoff.ts);
+    // automation never starts that.
     return {
       kind: 'error',
       error: 'desktop_run_session',

@@ -16,6 +16,8 @@ import type {
   DesktopRunnerCapability,
   HubToRunnerFrame,
   HubTurnFrame,
+  PushErrorCode,
+  PushTarget,
   PtyDataFrame,
   RunnerFolder,
   RunnerPreviewStatusFrame,
@@ -98,10 +100,25 @@ interface PendingTurn {
   fail(err: DesktopRunnerTurnError): void;
 }
 
+/** What a hand-off push produced: the branch and commit now on the target, or why not. */
+export type DesktopRunnerPushOutcome =
+  | { ok: true; branch: string; headSha: string }
+  | {
+      ok: false;
+      code: PushErrorCode | 'offline' | 'unsupported' | 'disconnected' | 'timeout';
+      message: string;
+    };
+
+interface PendingPush {
+  sessionId: string;
+  resolve(outcome: DesktopRunnerPushOutcome): void;
+}
+
 interface Entry {
   info: DesktopRunnerInfo;
   transport: RunnerTransport;
   turns: Map<string, PendingTurn>;
+  pushes: Map<string, PendingPush>;
 }
 
 /** Minimal unbounded async queue backing a turn's event stream. */
@@ -196,6 +213,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       },
       transport,
       turns: new Map(),
+      pushes: new Map(),
     };
     machines.set(info.machineId, entry);
     this.emit('connect', { ...entry.info });
@@ -230,6 +248,14 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     }
     for (const turn of entry.turns.values()) turn.fail(new DesktopRunnerTurnError(code, message));
     entry.turns.clear();
+    for (const push of entry.pushes.values()) {
+      push.resolve({
+        ok: false,
+        code: 'disconnected',
+        message: `${entry.info.machineName} disconnected before the push finished.`,
+      });
+    }
+    entry.pushes.clear();
     this.emit('disconnect', { ...entry.info });
   }
 
@@ -292,6 +318,21 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'workspace':
         this.emit('workspace', { userId, machineId, frame });
         return;
+      case 'push-result': {
+        const push = entry.pushes.get(frame.requestId);
+        if (!push || push.sessionId !== frame.sessionId) return;
+        entry.pushes.delete(frame.requestId);
+        push.resolve(
+          frame.ok && frame.branch && frame.headSha
+            ? { ok: true, branch: frame.branch, headSha: frame.headSha }
+            : {
+                ok: false,
+                code: frame.code ?? 'failed',
+                message: frame.message || 'The push failed.',
+              },
+        );
+        return;
+      }
       default:
         return;
     }
@@ -420,6 +461,74 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       return 'not_linked';
     }
     return entry.transport.send(frame) ? 'sent' : 'offline';
+  }
+
+  /**
+   * Ask `machineId` to push the session's branch to `target` and wait for the
+   * answer. Never throws: offline, too old, not linked, a dropped connection
+   * and no answer within `timeoutMs` all come back as `ok: false`.
+   */
+  requestPush(
+    userId: string,
+    machineId: string,
+    req: {
+      sessionId: string;
+      remoteProjectId: string;
+      target: PushTarget;
+      protectedBranches: string[];
+    },
+    timeoutMs = 10 * 60_000,
+  ): Promise<DesktopRunnerPushOutcome> {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) {
+      return Promise.resolve({
+        ok: false,
+        code: 'offline',
+        message: `Machine ${machineId} is not connected.`,
+      });
+    }
+    if (!entry.info.capabilities?.includes('session-handoff')) {
+      return Promise.resolve({
+        ok: false,
+        code: 'unsupported',
+        message: `The desktop app on ${entry.info.machineName} is too old to hand sessions off to the Hub. Update it and try again.`,
+      });
+    }
+    if (!entry.info.folders.some((f) => f.remoteProjectId === req.remoteProjectId)) {
+      return Promise.resolve({
+        ok: false,
+        code: 'not_linked',
+        message: `${entry.info.machineName} has no folder linked to ${req.remoteProjectId}.`,
+      });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!entry.pushes.delete(requestId)) return;
+        resolve({
+          ok: false,
+          code: 'timeout',
+          message: `${entry.info.machineName} did not finish the push in time.`,
+        });
+      }, timeoutMs);
+      timer.unref?.();
+      entry.pushes.set(requestId, {
+        sessionId: req.sessionId,
+        resolve: (outcome) => {
+          clearTimeout(timer);
+          resolve(outcome);
+        },
+      });
+      const sent = entry.transport.send({ type: 'push-branch', requestId, ...req });
+      if (!sent) {
+        entry.pushes.get(requestId)?.resolve({
+          ok: false,
+          code: 'disconnected',
+          message: 'Could not reach the machine.',
+        });
+        entry.pushes.delete(requestId);
+      }
+    });
   }
 
   /** Answer a runner's verify request. False when the machine went away. */

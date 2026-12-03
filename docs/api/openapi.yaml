@@ -1456,6 +1456,10 @@ components:
             - checks
             - review
           description: Which phases to run. `full` (default — the one Finalize button) = rebase + reviewer + checks. `checks` / `review` are legacy single-phase modes retained for back-compat and automation; the UI only sends `full`. Folded into the idempotency key so historical single-phase rows keep their own keys.
+        machineId:
+          type: string
+          maxLength: 128
+          description: "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise)."
       description: Optional `mode` selects which phases run (defaults to `full`). The rest of the run is keyed off the card, its linked session, and the resolved HEAD SHA.
     StartFinalizeRunResponse:
       type: object
@@ -1506,7 +1510,8 @@ components:
           type: string
           enum:
             - queued
-          description: Always `queued` on the 202 path.
+            - handing_off
+          description: "`queued` when the run started but its row was not yet visible. `handing_off` for a desktop-run session: its machine is pushing the branch, the Hub then takes the session over and starts Finalize, and progress and failures are posted in the session."
         message:
           type: string
           description: Human-readable note explaining the fallback.
@@ -1515,7 +1520,7 @@ components:
         - run_id
         - status
         - message
-      description: Fallback envelope returned when the orchestrator fired but the row insert was not visible within ~300ms. Distinct shape from `StartFinalizeRunResponse` so OpenAPI clients can branch on it.
+      description: Fallback envelope returned when the orchestrator fired but the row insert was not visible within ~300ms, or when a desktop-run session is being handed off to the Hub. Distinct shape from `StartFinalizeRunResponse` so OpenAPI clients can branch on it.
     StartFinalizeRunInFlight:
       type: object
       properties:
@@ -27182,7 +27187,7 @@ paths:
                     required:
                       - card_id
                       - card_created
-                description: Fallback envelope returned when the orchestrator fired but the row insert was not visible within ~300ms. Distinct shape from `StartFinalizeRunResponse` so OpenAPI clients can branch on it.
+                description: Fallback envelope returned when the orchestrator fired but the row insert was not visible within ~300ms, or when a desktop-run session is being handed off to the Hub. Distinct shape from `StartFinalizeRunResponse` so OpenAPI clients can branch on it.
         "400":
           description: Missing worktree, branch, or HEAD SHA.
           content:

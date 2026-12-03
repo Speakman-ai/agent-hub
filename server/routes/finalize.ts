@@ -47,6 +47,7 @@ import type {
   FinalizeRunStepRow,
   KanbanBoardRow,
   KanbanCardRow,
+  Project,
   ReviewerThreadRow,
   RouteDeps,
   SessionRow,
@@ -54,6 +55,8 @@ import type {
 import { type OrchestratorOutcome } from '../finalize/orchestrator.js';
 import { ensureKanbanCardForSession } from '../finalize/ensure-kanban-card.js';
 import { triggerFinalizeRun } from '../finalize/trigger-run.js';
+import { desktopRunnerTarget } from '../desktop-runner/session-runner.js';
+import { startDesktopFinalizeHandoff } from '../desktop-runner/finalize-handoff.js';
 import {
   isSpikeSession,
   SPIKE_SESSION_SHIP_ERROR,
@@ -330,6 +333,41 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     },
   );
 
+  /**
+   * A desktop-run session's code is on its owner's machine: Finalize first
+   * moves the session to the Hub. Null for every other session.
+   */
+  const desktopHandoff = (
+    req: Request,
+    project: Project,
+    card: KanbanCardRow,
+    session: SessionRow,
+  ): { status: number; body: Record<string, unknown> } | null => {
+    if (!desktopRunnerTarget(session)) return null;
+    const areq = req as AuthenticatedRequest;
+    const rawMachine = (req.body as { machineId?: unknown } | undefined)?.machineId;
+    const started = startDesktopFinalizeHandoff(deps, {
+      project,
+      card,
+      session,
+      userId: areq.authViaApiKey ? null : (areq.authUserId ?? null),
+      clientMachineId: typeof rawMachine === 'string' ? rawMachine : null,
+    });
+    if (!started.ok) {
+      return { status: started.status, body: { error: started.error, message: started.message } };
+    }
+    return {
+      status: 202,
+      body: {
+        ok: true,
+        run_id: null,
+        status: 'handing_off',
+        message: started.message,
+        card_id: card.id,
+      },
+    };
+  };
+
   // POST /api/projects/:projectId/cards/:cardId/finalize
   router.post(
     '/api/projects/:projectId/cards/:cardId/finalize',
@@ -390,6 +428,9 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       if (isSpikeSession(stmts, session, card)) {
         return res.status(409).json(SPIKE_SESSION_FINALIZE_BODY);
       }
+
+      const handoff = desktopHandoff(req, project, card, session);
+      if (handoff) return res.status(handoff.status).json(handoff.body);
 
       const outcome = await triggerFinalizeRun(deps, {
         req: req as AuthenticatedRequest,
@@ -452,6 +493,14 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
           createdBy: (req as AuthenticatedRequest).authUserId ?? null,
         },
       );
+
+      const handoff = desktopHandoff(req, project, card, session);
+      if (handoff) {
+        return res.status(handoff.status).json({
+          ...handoff.body,
+          ...(handoff.status === 202 ? { card_created: cardCreated } : {}),
+        });
+      }
 
       const outcome = await triggerFinalizeRun(deps, {
         req: req as AuthenticatedRequest,
