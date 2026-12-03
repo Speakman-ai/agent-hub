@@ -837,3 +837,43 @@ export function clampPaneWidth(
   if (n > max) return max;
   return n;
 }
+
+/**
+ * Height (px) of the Terminal panel in the preview pane footer. One value for
+ * every session: a preferred terminal height is a per-user habit, not a
+ * per-session one.
+ */
+export const TERMINAL_HEIGHT_STORAGE_KEY = 'previewTerminalHeight';
+export const DEFAULT_TERMINAL_HEIGHT = 352;
+export const MIN_TERMINAL_HEIGHT = 160;
+
+/**
+ * Validate a stored terminal height preference without applying the viewport
+ * cap, so loading in a small window never shrinks the saved choice. The cap
+ * belongs to the rendered height (`clampTerminalHeight`).
+ */
+export function parseTerminalHeightPreference(value: unknown): number {
+  if (value === null || value === undefined || value === '') return DEFAULT_TERMINAL_HEIGHT;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_TERMINAL_HEIGHT;
+  return Math.max(MIN_TERMINAL_HEIGHT, Math.round(n));
+}
+
+/**
+ * Clamp a terminal height to [MIN_TERMINAL_HEIGHT, 85% of the viewport] so a
+ * drag can never push the iframe and header off screen.
+ */
+export function clampTerminalHeight(value: unknown, viewportHeight?: number): number {
+  const vh =
+    typeof viewportHeight === 'number' && Number.isFinite(viewportHeight)
+      ? viewportHeight
+      : typeof window !== 'undefined'
+        ? window.innerHeight
+        : 0;
+  const max = Math.max(MIN_TERMINAL_HEIGHT, Math.floor(vh * 0.85));
+  const fallback = Math.min(DEFAULT_TERMINAL_HEIGHT, max);
+  if (value === null || value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (Number.isNaN(n)) return fallback;
+  return Math.round(Math.min(max, Math.max(MIN_TERMINAL_HEIGHT, n)));
+}

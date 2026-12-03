@@ -3,9 +3,11 @@ import {
   buildTerminalHtml,
   buildTerminalReceiveScript,
   encodeTerminalInputBase64,
+  nextTerminalPaneSize,
   parseTerminalBridgeMessage,
   TERMINAL_BRIDGE_CHANNEL,
   TerminalOutputBatcher,
+  terminalPaneHeight,
 } from './mobileTerminal';
 
 describe('mobile terminal WebView bridge', () => {
@@ -106,5 +108,25 @@ describe('mobile terminal WebView bridge', () => {
     batcher.push('c');
     expect(flush).toHaveBeenLastCalledWith(['a', 'b', 'c']);
     batcher.dispose();
+  });
+});
+
+describe('mobile terminal pane height', () => {
+  it('cycles compact, default, tall and wraps', () => {
+    expect(nextTerminalPaneSize('compact')).toBe('default');
+    expect(nextTerminalPaneSize('default')).toBe('tall');
+    expect(nextTerminalPaneSize('tall')).toBe('compact');
+  });
+
+  it('uses preset heights on a tall window', () => {
+    expect(terminalPaneHeight('compact', 900)).toBe(240);
+    expect(terminalPaneHeight('default', 900)).toBe(340);
+    expect(terminalPaneHeight('tall', 900)).toBe(520);
+  });
+
+  it('caps the tall size at 75% of a short window but never below compact', () => {
+    expect(terminalPaneHeight('tall', 600)).toBe(450);
+    expect(terminalPaneHeight('default', 200)).toBe(240);
+    expect(terminalPaneHeight('tall', 0)).toBe(520);
   });
 });

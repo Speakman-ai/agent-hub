@@ -1,15 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
-import { RotateCw, SquareTerminal, X } from 'lucide-react-native';
+import { ChevronsUpDown, RotateCw, SquareTerminal, X } from 'lucide-react-native';
 import { colors } from '../theme/colors';
 import { getTerminalWsUrl } from '../utils/config';
 import {
   buildTerminalHtml,
   buildTerminalReceiveScript,
   encodeTerminalInputBase64,
+  nextTerminalPaneSize,
   parseTerminalBridgeMessage,
+  TERMINAL_PANE_HEIGHTS,
+  terminalPaneHeight,
   TerminalOutputBatcher,
+  type TerminalPaneSize,
 } from '../utils/mobileTerminal';
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 10000];
@@ -55,6 +66,10 @@ export default function MobileTerminalPane({
   const snapshotPendingRef = useRef(false);
   const [status, setStatus] = useState<TerminalStatus>('connecting');
   const [error, setError] = useState('');
+  const [size, setSize] = useState<TerminalPaneSize>('default');
+  const { height: windowHeight } = useWindowDimensions();
+  const nextSize = nextTerminalPaneSize(size);
+  const nextSizeLabel = TERMINAL_PANE_HEIGHTS.find((s) => s.id === nextSize)?.label ?? '';
 
   const html = useMemo(() => buildTerminalHtml(), []);
 
@@ -242,11 +257,21 @@ export default function MobileTerminalPane({
   );
 
   return (
-    <View style={styles.container} testID="mobile-terminal-pane">
+    <View
+      style={[styles.container, { height: terminalPaneHeight(size, windowHeight) }]}
+      testID="mobile-terminal-pane"
+    >
       <View style={styles.header}>
         <SquareTerminal size={15} color={colors.teal300} />
         <Text style={styles.title}>Terminal</Text>
         <Text style={styles.status}>{statusLabel(status)}</Text>
+        <TouchableOpacity
+          onPress={() => setSize(nextSize)}
+          accessibilityLabel={`Terminal height: ${nextSizeLabel}`}
+          testID="mobile-terminal-size-toggle"
+        >
+          <ChevronsUpDown size={15} color={colors.gray400} />
+        </TouchableOpacity>
         <TouchableOpacity onPress={reloadWebView} accessibilityLabel="Reload terminal">
           <RotateCw size={15} color={colors.gray400} />
         </TouchableOpacity>
@@ -286,7 +311,6 @@ export default function MobileTerminalPane({
 
 const styles = StyleSheet.create({
   container: {
-    height: 340,
     backgroundColor: colors.gray950,
     borderTopWidth: 1,
     borderColor: colors.gray800,

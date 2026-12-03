@@ -302,3 +302,31 @@ html,body,#terminal{width:100%;height:100%;margin:0;overflow:hidden;background:#
 }());
 </script></body></html>`;
 }
+
+/** Heights (dp) the mobile terminal pane cycles through, smallest first. */
+export const TERMINAL_PANE_HEIGHTS = [
+  { id: 'compact', label: 'Compact', height: 240 },
+  { id: 'default', label: 'Default', height: 340 },
+  { id: 'tall', label: 'Tall', height: 520 },
+] as const;
+
+export type TerminalPaneSize = (typeof TERMINAL_PANE_HEIGHTS)[number]['id'];
+
+/** Next size in the cycle, wrapping from tallest back to compact. */
+export function nextTerminalPaneSize(current: TerminalPaneSize): TerminalPaneSize {
+  const i = TERMINAL_PANE_HEIGHTS.findIndex((s) => s.id === current);
+  return TERMINAL_PANE_HEIGHTS[(i + 1) % TERMINAL_PANE_HEIGHTS.length].id;
+}
+
+/**
+ * Pixel height for a size, capped at 75% of the window so the tall option
+ * never hides the chat composer on a short phone.
+ */
+export function terminalPaneHeight(size: TerminalPaneSize, windowHeight: number): number {
+  const preset = TERMINAL_PANE_HEIGHTS.find((s) => s.id === size) ?? TERMINAL_PANE_HEIGHTS[1];
+  if (!Number.isFinite(windowHeight) || windowHeight <= 0) return preset.height;
+  return Math.min(
+    preset.height,
+    Math.max(TERMINAL_PANE_HEIGHTS[0].height, Math.floor(windowHeight * 0.75)),
+  );
+}
