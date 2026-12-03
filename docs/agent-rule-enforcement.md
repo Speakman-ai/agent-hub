@@ -113,6 +113,7 @@ CHECKED, and a current Hub always sets the variable.
 | Do not move a card to Done yourself | Prompt | design | platform closes the card on merge |
 | Done-state contract (`[Spec]` / `[Partial]` + follow-up IDs) | CLAUDE.md | prose | |
 | End-of-session user-visible delta statement | CLAUDE.md, persona | prose | |
+| Every epic spec requirement maps to a card; a gap gets a follow-up card, not a wiki note | Prompt (scoping, epic worker, epic manager) | prose | `server/epic-spec-coverage.ts`; epic-complete wake audits the spec |
 | Search the wiki first, update instead of duplicating | Prompt | prose | |
 
 ## Prompt size

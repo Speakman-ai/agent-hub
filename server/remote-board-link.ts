@@ -20,7 +20,14 @@ import { isCloudRunLocalSession } from './desktop-runner/turn-context.js';
 import { projectWorksInPlace } from './project-mode.js';
 import { RemoteHubBridgeError, remoteHubFetch, remoteKeyRejected } from './remote-hubs.js';
 import { formatEpicSpecDecisionsForContext } from './epic-spec.js';
-import type { KanbanCardRow, KanbanEpicSpecItemRow, Project, ProjectRemoteLink } from './types.js';
+import { formatEpicSpecForWorker, joinEpicWorkerContext } from './epic-spec-coverage.js';
+import type {
+  KanbanCardRow,
+  KanbanEpicRow,
+  KanbanEpicSpecItemRow,
+  Project,
+  ProjectRemoteLink,
+} from './types.js';
 
 export const REMOTE_PROXY_PREFIX = '/api/local/remote-proxy';
 export const BOARD_URL_ENV = 'AGENT_HUB_BOARD_URL';
@@ -910,10 +917,15 @@ export async function loadRemoteBoardContext(
     if (card?.epic_id) {
       const board = (await remoteJson(link, 'board?limit=1')) as {
         specItems?: KanbanEpicSpecItemRow[];
+        epics?: Array<Pick<KanbanEpicRow, 'id' | 'name' | 'description'>>;
       } | null;
       const items = Array.isArray(board?.specItems) ? board.specItems : [];
-      epicSpecContext = formatEpicSpecDecisionsForContext(
-        items.filter((i) => i?.epic_id === card.epic_id),
+      const epic = Array.isArray(board?.epics)
+        ? board.epics.find((e) => e?.id === card.epic_id)
+        : undefined;
+      epicSpecContext = joinEpicWorkerContext(
+        formatEpicSpecForWorker(epic),
+        formatEpicSpecDecisionsForContext(items.filter((i) => i?.epic_id === card.epic_id)),
       );
     }
     value = { card, hasRecordedCard: card !== null, epicSpecContext };

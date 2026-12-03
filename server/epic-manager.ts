@@ -52,6 +52,7 @@ import { formatHubChatRefToken } from '../shared/utils/hubChatRefTokens.js';
 import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatchKey.js';
 import { ORCHESTRATE_AUTO_START_MS } from './orchestrate-auto-start.js';
 import { buildEpicCompleteManualTestingSection } from './epic-manual-testing.js';
+import { buildEpicCompleteSpecAuditSection } from './epic-spec-coverage.js';
 
 /** Events collected for this long before one wake message goes out. */
 export const EPIC_MANAGER_WAKE_DEBOUNCE_MS = 3_000;
@@ -1120,7 +1121,13 @@ export class EpicManager implements EpicManagerPort {
       );
     }
     if (events.some((e) => e.kind === 'epic_complete')) {
-      out.push('', ...buildEpicCompleteManualTestingSection(this.doneCards(epic)));
+      const done = this.doneCards(epic);
+      out.push(
+        '',
+        ...buildEpicCompleteSpecAuditSection(done),
+        '',
+        ...buildEpicCompleteManualTestingSection(done),
+      );
     }
     if (!ready.length && !events.length) {
       out.push(

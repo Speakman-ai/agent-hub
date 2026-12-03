@@ -9,6 +9,7 @@ import { isOrchestrateModeActive } from './session-mode.js';
 import { devMarkedAgents } from './background-agent-session.js';
 import type { Agent, Project } from './types.js';
 import { buildEpicManagerManualTestingSection } from './epic-manual-testing.js';
+import { buildEpicManagerSpecCoverageSection } from './epic-spec-coverage.js';
 
 export const ORCHESTRATE_SKILL_IDS = ['agent-hub', 'agent-hub-sessions'] as const;
 
@@ -141,6 +142,7 @@ export function buildEpicManagerPreamble(args: {
     '',
     "A card the server reports as held for a person (retry limit, or offered too often unused) is the person's to release; do not move it to hand it back yourself. A wake reports Finalize failures, errors, and workers waiting on input. Retry, re-scope, split, or ask the person in this chat. If you cannot move the epic forward, say so plainly in one message and stop. Do not retry the same thing in a loop; the server holds a card that keeps failing and notifies the epic owner.",
     '',
+    ...buildEpicManagerSpecCoverageSection(),
     ...buildEpicManagerManualTestingSection(),
     '### Disputed reviews',
     '',

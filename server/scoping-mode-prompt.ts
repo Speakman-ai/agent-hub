@@ -8,6 +8,10 @@
  */
 import { START_EPIC_PICKER_BLOCK } from './epic-start-picker.js';
 import { EPIC_SCOPING_NO_VERIFICATION_TICKETS } from './epic-manual-testing.js';
+import {
+  EPIC_SCOPING_SPEC_COVERAGE_RULE,
+  EPIC_SCOPING_SPEC_COVERAGE_STEP,
+} from './epic-spec-coverage.js';
 import { isScopingModeActive } from './session-mode.js';
 import type { KanbanEpicRow, KanbanEpicSpecItemRow, KanbanPhaseRow } from './types.js';
 
@@ -156,6 +160,7 @@ export function buildScopingModePreamble(args: {
     '- When you create an epic, always create at least one phase under it — even if the whole epic is just one phase. Never leave an epic with zero phases.',
     '- Every implementation ticket should belong to a phase when scoping an epic.',
     EPIC_SCOPING_NO_VERIFICATION_TICKETS,
+    EPIC_SCOPING_SPEC_COVERAGE_RULE,
     '- Phases can enable **autonomous dispatch** only after all spec items are `chosen`.',
     '- Prefer the bundled kanban scripts (`board.sh`, `epics.sh`) over raw curl.',
     '',
@@ -166,6 +171,8 @@ export function buildScopingModePreamble(args: {
       '### When scoping is done',
       '',
       'Planning stays on until the person starts the epic. When the linked epic has at least one phase, at least one ticket, and no open spec decisions, ask once — do not ask again after they answer. Emit this picker and stop:',
+      '',
+      EPIC_SCOPING_SPEC_COVERAGE_STEP,
       '',
       START_EPIC_PICKER_BLOCK,
       '',
