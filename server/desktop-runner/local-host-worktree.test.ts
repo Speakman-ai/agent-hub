@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -10,12 +10,17 @@ import {
   type LocalRunnerHostDeps,
 } from './local-host.js';
 import type { LocalPreviewManager } from './local-preview.js';
-import { ensureLocalSessionWorktree, type LocalWorktreeResult } from './local-worktree.js';
+import {
+  ensureLocalSessionWorktree,
+  removeLocalSessionWorktree,
+  type LocalWorktreeResult,
+} from './local-worktree.js';
 import { desktopRunnerWorktreeFor, setDesktopRunnerWorktree } from './turn-context.js';
 import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
+  type RunnerWorktreeCleanupResultFrame,
   type HubTurnFrame,
   type RunnerWorkspaceFrame,
 } from '../../shared/utils/desktopRunnerProtocol.js';
@@ -491,5 +496,282 @@ describe('Code mode folder requests from Electron main', () => {
       ok: false,
       error: 'Malformed Code mode request.',
     });
+  });
+});
+
+describe('removing a session worktree for the Hub', () => {
+  const cleanupFrame = (over: Record<string, unknown> = {}) => ({
+    type: DESKTOP_RUNNER_IPC_IN,
+    hubUrl: HUB,
+    hubId: 'hub-1',
+    frame: {
+      type: 'worktree-cleanup',
+      cleanupId: 'c1',
+      sessionId: SESSION,
+      remoteProjectId: 'cloud-proj',
+      worktreeName: 'session-abcd1234',
+      pushedSha: null,
+      ...over,
+    },
+  });
+  /**
+   * `hub.proceed` is how the fake Hub answers a removal confirm: true, false
+   * (the session was restored) or null (never answers).
+   */
+  const makeCleanupHost = (
+    overrides: Partial<LocalRunnerHostDeps> = {},
+    hub: { proceed: boolean | null } = { proceed: true },
+  ) => {
+    const remove = vi.fn(
+      (args: Parameters<NonNullable<LocalRunnerHostDeps['removeWorktree']>>[0]) =>
+        removeLocalSessionWorktree({ ...args, rootDir: root }),
+    );
+    const h = makeHost({ removeWorktree: remove, ...overrides });
+    const send = h.deps.send;
+    h.deps.send = (msg) => {
+      send(msg);
+      const frame = (msg as HostOutboundMessage).frame;
+      if (frame?.type !== 'worktree-cleanup-confirm' || hub.proceed === null) return;
+      const proceed = hub.proceed;
+      queueMicrotask(() =>
+        h.host.handleMessage({
+          type: DESKTOP_RUNNER_IPC_IN,
+          hubUrl: HUB,
+          hubId: 'hub-1',
+          frame: {
+            type: 'worktree-cleanup-confirmed',
+            cleanupId: frame.cleanupId,
+            sessionId: frame.sessionId,
+            proceed,
+          },
+        }),
+      );
+    };
+    const result = () =>
+      h.sent
+        .map((m) => m.frame)
+        .find((f): f is RunnerWorktreeCleanupResultFrame => f.type === 'worktree-cleanup-result');
+    const confirms = () => h.sent.filter((m) => m.frame?.type === 'worktree-cleanup-confirm');
+    return { ...h, remove, result, confirms };
+  };
+  const hasBranch = (branch: string) => git(linked, 'branch', '--list', branch).length > 0;
+
+  it('removes the worktree and branch a turn made, and forgets the folder', async () => {
+    const h = makeCleanupHost();
+    h.host.handleMessage(turn());
+    await h.done();
+    expect(desktopRunnerWorktreeFor(SESSION)).toBe(worktreeDir());
+
+    h.host.handleMessage(cleanupFrame());
+    await vi.waitFor(() => expect(h.result()).toBeDefined());
+
+    expect(h.remove).toHaveBeenCalledWith({
+      projectId: 'local-proj',
+      sessionId: SESSION,
+      worktreeName: 'session-abcd1234',
+      pushedSha: null,
+      confirm: expect.any(Function),
+    });
+    expect(h.confirms()).toHaveLength(1);
+    expect(h.result()).toMatchObject({
+      cleanupId: 'c1',
+      outcome: 'removed',
+      branch: sessionBranch,
+      branchKept: false,
+    });
+    expect(existsSync(worktreeDir())).toBe(false);
+    expect(hasBranch(sessionBranch)).toBe(false);
+    expect(desktopRunnerWorktreeFor(SESSION)).toBeNull();
+    expect(git(linked, 'symbolic-ref', '--short', 'HEAD')).toBe('main');
+  });
+
+  it('keeps a worktree with uncommitted work and says so, without its path', async () => {
+    const h = makeCleanupHost();
+    h.host.handleMessage(turn());
+    await h.done();
+    writeFileSync(path.join(worktreeDir(), 'wip.txt'), 'draft');
+
+    h.host.handleMessage(cleanupFrame());
+    await vi.waitFor(() => expect(h.result()).toBeDefined());
+
+    expect(h.result()).toMatchObject({ outcome: 'kept-dirty', branchKept: true });
+    expect(h.result()!.message).toContain('session-abcd1234 has 1 uncommitted change');
+    expect(h.result()!.message).not.toContain(tmp);
+    expect(existsSync(path.join(worktreeDir(), 'wip.txt'))).toBe(true);
+  });
+
+  it('removes nothing when the session was restored while the request was on its way', async () => {
+    // Pause before the machine's checks, restore on the Hub, then resume.
+    let resume!: () => void;
+    const paused = new Promise<void>((r) => {
+      resume = r;
+    });
+    const hub = { proceed: true as boolean | null };
+    const h = makeCleanupHost(
+      {
+        removeWorktree: vi.fn(async (args) => {
+          await paused;
+          return removeLocalSessionWorktree({ ...args, rootDir: root });
+        }),
+      },
+      hub,
+    );
+    h.host.handleMessage(turn());
+    await h.done();
+    h.host.handleMessage(cleanupFrame());
+    hub.proceed = false;
+    resume();
+    await vi.waitFor(() => expect(h.result()).toBeDefined());
+
+    expect(h.confirms()).toHaveLength(1);
+    expect(h.result()).toMatchObject({ outcome: 'cancelled' });
+    expect(existsSync(worktreeDir())).toBe(true);
+    expect(git(linked, 'branch', '--list', sessionBranch)).not.toBe('');
+
+    // The restored session keeps working in the same folder.
+    h.host.handleMessage(turn({ turnId: 't2' }));
+    await h.done('t2');
+    expect(h.chatCwds).toEqual([worktreeDir(), worktreeDir()]);
+  });
+
+  it('answers busy, removing nothing, when the desktop app says the folder is in use', async () => {
+    const h = makeCleanupHost();
+    const send = h.deps.send;
+    // Electron main answers the confirm itself while a Code mode window is open.
+    h.deps.send = (msg) => {
+      const frame = (msg as HostOutboundMessage).frame;
+      if (frame?.type !== 'worktree-cleanup-confirm') return send(msg);
+      queueMicrotask(() =>
+        h.host.handleMessage({
+          type: DESKTOP_RUNNER_IPC_IN,
+          hubUrl: HUB,
+          hubId: 'hub-1',
+          frame: {
+            type: 'worktree-cleanup-confirmed',
+            cleanupId: frame.cleanupId,
+            sessionId: frame.sessionId,
+            proceed: false,
+            inUse: true,
+          },
+        }),
+      );
+    };
+    h.host.handleMessage(turn());
+    await h.done();
+    h.host.handleMessage(cleanupFrame());
+    await vi.waitFor(() => expect(h.result()).toBeDefined());
+    expect(h.result()).toMatchObject({ outcome: 'busy' });
+    expect(existsSync(worktreeDir())).toBe(true);
+  });
+
+  it('removes nothing when the Hub never confirms', async () => {
+    const h = makeCleanupHost({ cleanupConfirmTimeoutMs: 20 }, { proceed: null });
+    h.host.handleMessage(turn());
+    await h.done();
+    h.host.handleMessage(cleanupFrame());
+    await vi.waitFor(() => expect(h.result()).toBeDefined());
+    expect(h.result()).toMatchObject({ outcome: 'cancelled' });
+    expect(existsSync(worktreeDir())).toBe(true);
+  });
+
+  it('removes the folder on the retry after a confirm that timed out', async () => {
+    const hub = { proceed: null as boolean | null };
+    const h = makeCleanupHost({ cleanupConfirmTimeoutMs: 20 }, hub);
+    h.host.handleMessage(turn());
+    await h.done();
+    h.host.handleMessage(cleanupFrame());
+    await vi.waitFor(() => expect(h.result()).toMatchObject({ outcome: 'cancelled' }));
+    expect(existsSync(worktreeDir())).toBe(true);
+
+    // The Hub kept the entry and sends it again; this time the confirm is answered.
+    hub.proceed = true;
+    h.host.handleMessage(cleanupFrame());
+    await vi.waitFor(() =>
+      expect(
+        h.sent.some(
+          (m) => m.frame?.type === 'worktree-cleanup-result' && m.frame.outcome === 'removed',
+        ),
+      ).toBe(true),
+    );
+    expect(existsSync(worktreeDir())).toBe(false);
+  });
+
+  it('removes nothing when the Hub connection ends before it confirms', async () => {
+    const h = makeCleanupHost({}, { proceed: null });
+    h.host.handleMessage(turn());
+    await h.done();
+    h.host.handleMessage(cleanupFrame());
+    await vi.waitFor(() => expect(h.confirms()).toHaveLength(1));
+    h.host.handleMessage({ type: DESKTOP_RUNNER_IPC_HUB_CLOSED, hubUrl: HUB });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(worktreeDir())).toBe(true);
+  });
+
+  it('makes a turn sent during removal wait, then run in a fresh worktree', async () => {
+    let resume!: () => void;
+    const paused = new Promise<void>((r) => {
+      resume = r;
+    });
+    const h = makeCleanupHost({
+      removeWorktree: vi.fn(async (args) => {
+        await paused;
+        return removeLocalSessionWorktree({ ...args, rootDir: root });
+      }),
+    });
+    h.host.handleMessage(turn());
+    await h.done();
+    const first = git(worktreeDir(), 'rev-parse', '--git-dir');
+
+    h.host.handleMessage(cleanupFrame());
+    h.host.handleMessage(turn({ turnId: 't2' }));
+    // A second request for the same session while one runs is answered busy.
+    h.host.handleMessage(cleanupFrame({ cleanupId: 'c2' }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.deps.handleChat).toHaveBeenCalledTimes(1);
+    expect(existsSync(worktreeDir())).toBe(true);
+
+    resume();
+    await h.done('t2');
+    const results = h.sent
+      .map((m) => m.frame)
+      .filter((f): f is RunnerWorktreeCleanupResultFrame => f.type === 'worktree-cleanup-result');
+    expect(results.map((r) => [r.cleanupId, r.outcome])).toEqual([
+      ['c2', 'busy'],
+      ['c1', 'removed'],
+    ]);
+    // The waiting turn ran after removal, in a worktree made again for it.
+    expect(h.deps.handleChat).toHaveBeenCalledTimes(2);
+    expect(h.chatCwds).toEqual([worktreeDir(), worktreeDir()]);
+    expect(existsSync(worktreeDir())).toBe(true);
+    expect(git(worktreeDir(), 'rev-parse', '--git-dir')).toBe(first);
+  });
+
+  it('answers busy while a turn runs, without touching the folder', async () => {
+    const h = makeCleanupHost({ isSessionBusy: () => true });
+    h.host.handleMessage(cleanupFrame());
+    await vi.waitFor(() => expect(h.result()).toBeDefined());
+    expect(h.result()).toMatchObject({ outcome: 'busy' });
+    expect(h.remove).not.toHaveBeenCalled();
+  });
+
+  it('answers not_linked for a project this machine has no folder for', async () => {
+    const h = makeCleanupHost();
+    h.host.handleMessage(cleanupFrame({ remoteProjectId: 'other-proj' }));
+    await vi.waitFor(() => expect(h.result()).toBeDefined());
+    expect(h.result()).toMatchObject({ outcome: 'not_linked' });
+    expect(h.remove).not.toHaveBeenCalled();
+  });
+
+  it('drops a cleanup naming a folder other than the session worktree', async () => {
+    const h = makeCleanupHost();
+    h.host.handleMessage(turn());
+    await h.done();
+    for (const worktreeName of ['../linked', 'session-ffffffff', 'linked']) {
+      h.host.handleMessage(cleanupFrame({ worktreeName }));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.result()).toBeUndefined();
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(existsSync(worktreeDir())).toBe(true);
   });
 });

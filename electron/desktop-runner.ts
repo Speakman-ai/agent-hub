@@ -176,6 +176,11 @@ export interface DesktopRunnerDeps {
    * it holds the Hub key. Absent: the app does not offer `session-handoff`.
    */
   pushBranch?: (req: SessionBranchPushRequest) => Promise<SessionBranchPushResult>;
+  /**
+   * True while a Code mode window is open on the session. Its editor may hold
+   * unsaved buffers for the folder, so a worktree removal waits until it closes.
+   */
+  isCodeModeOpen?: (sessionId: string) => boolean;
 }
 
 export type HubScreencastFrame = Extract<
@@ -399,6 +404,37 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
             'local_server_unavailable',
             'The Agent Hub desktop app is not running its local server.',
           );
+        if (!forward(unavailable)) unavailable();
+        return;
+      }
+      case 'worktree-cleanup': {
+        const answer = (outcome: 'not_linked' | 'failed' | 'busy', message: string) =>
+          send(conn, {
+            type: 'worktree-cleanup-result',
+            cleanupId: frame.cleanupId,
+            sessionId: frame.sessionId,
+            outcome,
+            folderName: frame.worktreeName,
+            branch: null,
+            branchKept: false,
+            message,
+          });
+        if (!linked(conn, frame.remoteProjectId)) {
+          answer(
+            'not_linked',
+            `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
+          );
+          return;
+        }
+        if (deps.isCodeModeOpen?.(frame.sessionId)) {
+          answer(
+            'busy',
+            'A Code mode window is open on this session. The folder is removed after it closes.',
+          );
+          return;
+        }
+        const unavailable = () =>
+          answer('failed', 'The Agent Hub desktop app is not running its local server.');
         if (!forward(unavailable)) unavailable();
         return;
       }
@@ -691,6 +727,26 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     const conn = connections.get(msg.hubUrl);
     const parsed = parseRunnerToHubFrame(msg.frame);
     if (!conn || !parsed.ok) return true;
+    // Last check before a worktree removal: a Code mode window opened since
+    // the request arrived still holds the folder. Answer for the Hub: not now.
+    if (
+      parsed.frame.type === 'worktree-cleanup-confirm' &&
+      deps.isCodeModeOpen?.(parsed.frame.sessionId)
+    ) {
+      deps.forwardToServer({
+        type: DESKTOP_RUNNER_IPC_IN,
+        hubUrl: conn.hub.url,
+        hubId: conn.hub.id,
+        frame: {
+          type: 'worktree-cleanup-confirmed',
+          cleanupId: parsed.frame.cleanupId,
+          sessionId: parsed.frame.sessionId,
+          proceed: false,
+          inUse: true,
+        },
+      });
+      return true;
+    }
     send(conn, parsed.frame);
     return true;
   }

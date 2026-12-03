@@ -28,6 +28,7 @@ import { removeAllProjectMembers } from './project-members-store.js';
 import { removeBusinessOrganizationProjectLinks } from './business-organizations-store.js';
 import { getActiveOrgId } from './orgs.js';
 import { purgeProjectWikiFiles } from './wiki-files.js';
+import { queueDesktopWorktreeCleanupsForAgent } from './desktop-runner/worktree-cleanup.js';
 
 export interface CascadeDeps {
   stmts: Stmts;
@@ -83,6 +84,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   stmts.deleteBoardsByProject.run(project.id);
   stmts.deleteWorkflowsByProject.run(project.id);
   for (const agent of project.agents ?? []) {
+    queueDesktopWorktreeCleanupsForAgent(agent.id);
     stmts.deleteSessionsByAgent.run(agent.id);
   }
 }

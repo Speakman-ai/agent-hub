@@ -294,6 +294,8 @@ const desktopRunner = createDesktopRunner({
   createSocket: (url, protocols) => new WebSocket(url, protocols) as unknown as RunnerSocket,
   machineName: () => os.hostname(),
   appVersion: () => app.getVersion(),
+  // Read at call time: the Code mode windows are created further down.
+  isCodeModeOpen: (sessionId) => codeModeWindows.sessions().includes(sessionId),
   pushBranch: (req) =>
     pushSessionBranch(
       {

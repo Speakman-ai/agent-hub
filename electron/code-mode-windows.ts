@@ -196,7 +196,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   return {
     open,
     focusLast,
-    /** Session ids with an open window (tests and diagnostics). */
+    /** Session ids with an open window; a worktree removal waits while one is open. */
     sessions: () => [...windows.keys()],
   };
 }

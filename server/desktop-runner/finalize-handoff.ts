@@ -32,6 +32,7 @@ import {
 } from '../session-handoff-origin.js';
 import type { PushTarget } from '../../shared/utils/desktopRunnerProtocol.js';
 import { desktopRunnerRegistry, type DesktopRunnerRegistry } from './registry.js';
+import { queueDesktopWorktreeCleanup } from './worktree-cleanup.js';
 import {
   claimDesktopHandoff,
   desktopRunnerTarget,
@@ -47,6 +48,8 @@ export interface DesktopHandoffOptions {
   /** Where the pushed branch must be: the hosted repo, or GitHub. */
   originFor?: (project: Project, userId: string) => Promise<BranchOrigin>;
   removeWorktree?: (path: string) => Promise<unknown>;
+  /** Ask the machine to remove its worktree once the Hub adopted the session. */
+  queueCleanup?: typeof queueDesktopWorktreeCleanup;
   pushTimeoutMs?: number;
 }
 
@@ -107,7 +110,7 @@ export function forwardedNote(args: { machine: string; branch: string; headSha: 
     `**Forwarded to the Hub from ${args.machine}.**`,
     '',
     `Branch \`${args.branch}\` at \`${args.headSha.slice(0, 12)}\` now runs on the Hub, which is starting Finalize. ` +
-      'Messages from here on run on the Hub, from any device. The folder on the machine is left as it was.',
+      'Messages from here on run on the Hub, from any device. The machine removes its worktree for this session, keeping it if it has uncommitted changes.',
   ].join('\n');
 }
 
@@ -227,6 +230,8 @@ export async function runDesktopFinalizeHandoff(
   let adopted = false;
   let branch = '';
   let headSha = '';
+  // The row as it was before the flip, which clears the runner columns.
+  let beforeFlip: SessionRow | undefined;
   try {
     // Resolved before the push: the machine must refuse a push that would land
     // on the default or base branch, since that publishes the work unreviewed.
@@ -261,6 +266,7 @@ export async function runDesktopFinalizeHandoff(
     ) {
       throw new HandoffFailure('The session changed while it was being handed off.');
     }
+    beforeFlip = current;
     if (!deps.provisionSessionWorkspace) {
       throw new HandoffFailure('Workspace provisioning is not available on this Hub.');
     }
@@ -308,6 +314,11 @@ export async function runDesktopFinalizeHandoff(
       stmts.touchSession.run(session.id);
     })();
     adopted = true;
+    // Only now: a hand-off that failed anywhere above leaves the laptop alone.
+    (opts.queueCleanup ?? queueDesktopWorktreeCleanup)(beforeFlip, 'handoff', {
+      pushedSha: headSha,
+      remoteProjectId: project.id,
+    });
     const noteRow = stmts.getMessageById.get(noteId) as MessageRow | undefined;
     if (noteRow) deps.broadcast({ type: 'message', sessionId: session.id, message: noteRow });
     broadcastSession(deps, session.id, project);

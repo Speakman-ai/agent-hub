@@ -33,6 +33,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'session-worktree',
   /** Pushes the session's branch to the Hub so Finalize can take the session over. */
   'session-handoff',
+  /** Removes a session's worktree when the Hub archives, deletes or adopts the session. */
+  'session-cleanup',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -252,6 +254,101 @@ export interface DesktopRunnerPushRequest {
   headSha: string;
   /** From the Hub's `push-branch`; main refuses these again before pushing. */
   protectedBranches: string[];
+}
+
+/**
+ * Session worktree folder names: `session-` plus the first 8 characters of
+ * the session id. A cleanup naming anything else is refused, so a Hub can
+ * only ever remove runner worktrees.
+ */
+export const RUNNER_WORKTREE_NAME_RE = /^session-[A-Za-z0-9_-]{1,8}$/;
+
+/** The folder name a session's worktree has on the machine. */
+export function runnerWorktreeName(sessionId: string): string {
+  return `session-${sessionId.slice(0, 8)}`;
+}
+
+/** True when `name` is the worktree folder name of `sessionId`. */
+export function isRunnerWorktreeName(name: string, sessionId: string): boolean {
+  return RUNNER_WORKTREE_NAME_RE.test(name) && name === runnerWorktreeName(sessionId);
+}
+
+/**
+ * The Hub asks the machine to remove a session's worktree: the session was
+ * archived or deleted, or handed off to the Hub. The machine finds the folder
+ * under its own data dir from the session id; `worktreeName` is a cross-check,
+ * never a path.
+ */
+export interface HubWorktreeCleanupFrame {
+  type: 'worktree-cleanup';
+  cleanupId: string;
+  sessionId: string;
+  remoteProjectId: string;
+  worktreeName: string;
+  /**
+   * Set after a hand-off: the commit the Hub adopted. The branch may be
+   * deleted when it has nothing beyond this commit and origin.
+   */
+  pushedSha: string | null;
+}
+
+/**
+ * The machine asks before it removes anything: its checks passed and
+ * `git worktree remove` is next. The Hub answers `proceed: false` when the
+ * cleanup was cancelled (the session was restored), and records the
+ * confirmation otherwise, so a restore waits for the removal to finish. No
+ * answer within `WORKTREE_CLEANUP_CONFIRM_TIMEOUT_MS` means no.
+ */
+export interface RunnerWorktreeCleanupConfirmFrame {
+  type: 'worktree-cleanup-confirm';
+  cleanupId: string;
+  sessionId: string;
+}
+
+export interface HubWorktreeCleanupConfirmedFrame {
+  type: 'worktree-cleanup-confirmed';
+  cleanupId: string;
+  sessionId: string;
+  proceed: boolean;
+  /**
+   * Set by the desktop app itself, not the Hub, when it holds the folder open
+   * (a Code mode window): do not proceed now, try again later.
+   */
+  inUse?: boolean;
+}
+
+/** How long the machine waits for `worktree-cleanup-confirmed` before giving up. */
+export const WORKTREE_CLEANUP_CONFIRM_TIMEOUT_MS = 30_000;
+
+export type WorktreeCleanupOutcome =
+  /** The worktree is gone (the branch may have been kept, see `branchKept`). */
+  | 'removed'
+  /** There was no worktree to remove. */
+  | 'missing'
+  /** Uncommitted or untracked files: the folder was kept as it is. */
+  | 'kept-dirty'
+  /** Detached HEAD with commits no branch or origin has: the folder was kept. */
+  | 'kept-detached'
+  /** A turn, setup or Code mode window is using it; try again later. */
+  | 'busy'
+  /** The Hub said not to proceed (the session was restored); nothing was removed. */
+  | 'cancelled'
+  | 'not_linked'
+  /** The name or folder is not a session worktree this machine made. */
+  | 'refused'
+  | 'failed';
+
+export interface RunnerWorktreeCleanupResultFrame {
+  type: 'worktree-cleanup-result';
+  cleanupId: string;
+  sessionId: string;
+  outcome: WorktreeCleanupOutcome;
+  folderName: string;
+  /** The branch the worktree had checked out, when known. */
+  branch: string | null;
+  /** True when the branch was left in place (commits not on origin, or not the session's own branch). */
+  branchKept: boolean;
+  message: string;
 }
 
 /** Local preview state for one session: listening ports and the dev server the Hub started. */
@@ -536,6 +633,8 @@ export type RunnerToHubFrame =
   | RunnerVerifyEvidenceFrame
   | RunnerWorkspaceFrame
   | RunnerPushResultFrame
+  | RunnerWorktreeCleanupResultFrame
+  | RunnerWorktreeCleanupConfirmFrame
   | PingFrame
   | PongFrame;
 
@@ -556,6 +655,8 @@ export type HubToRunnerFrame =
   | HubScreencastNavigateFrame
   | HubVerifyReplyFrame
   | HubPushBranchFrame
+  | HubWorktreeCleanupFrame
+  | HubWorktreeCleanupConfirmedFrame
   | PingFrame
   | PongFrame;
 
@@ -588,6 +689,17 @@ const PUSH_ERROR_CODES = [
   'failed',
 ] as const satisfies readonly PushErrorCode[];
 const SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const CLEANUP_OUTCOMES = [
+  'removed',
+  'missing',
+  'kept-dirty',
+  'kept-detached',
+  'busy',
+  'cancelled',
+  'not_linked',
+  'refused',
+  'failed',
+] as const satisfies readonly WorktreeCleanupOutcome[];
 
 const PREVIEW_STATUSES = new Set<LocalPreviewServerStatus>([
   'idle',
@@ -1099,6 +1211,23 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         message: text(o, 'message', 4096),
       };
     }
+    case 'worktree-cleanup-confirm':
+      return {
+        type: 'worktree-cleanup-confirm',
+        cleanupId: id(o, 'cleanupId'),
+        sessionId: id(o, 'sessionId'),
+      };
+    case 'worktree-cleanup-result':
+      return {
+        type: 'worktree-cleanup-result',
+        cleanupId: id(o, 'cleanupId'),
+        sessionId: id(o, 'sessionId'),
+        outcome: oneOf(o, 'outcome', CLEANUP_OUTCOMES),
+        folderName: text(o, 'folderName', 255),
+        branch: optText(o, 'branch', WORKSPACE_BRANCH_MAX),
+        branchKept: bool(o, 'branchKept'),
+        message: text(o, 'message', 4096),
+      };
     default:
       throw new FrameError(`unknown frame type ${describeType(o.type)}`);
   }
@@ -1214,6 +1343,33 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         target: oneOf(o, 'target', ['hub', 'origin'] as const),
         protectedBranches: protectedBranches(o),
       };
+    case 'worktree-cleanup-confirmed':
+      return {
+        type: 'worktree-cleanup-confirmed',
+        cleanupId: id(o, 'cleanupId'),
+        sessionId: id(o, 'sessionId'),
+        proceed: bool(o, 'proceed'),
+        ...(o.inUse === true ? { inUse: true } : {}),
+      };
+    case 'worktree-cleanup': {
+      const sessionId = id(o, 'sessionId');
+      const worktreeName = text(o, 'worktreeName', 64);
+      if (!isRunnerWorktreeName(worktreeName, sessionId)) {
+        throw new FrameError("worktreeName is not this session's worktree");
+      }
+      const pushedSha = optText(o, 'pushedSha', 64);
+      if (pushedSha !== null && !SHA_RE.test(pushedSha)) {
+        throw new FrameError('pushedSha must be a commit id');
+      }
+      return {
+        type: 'worktree-cleanup',
+        cleanupId: id(o, 'cleanupId'),
+        sessionId,
+        remoteProjectId: id(o, 'remoteProjectId'),
+        worktreeName,
+        pushedSha,
+      };
+    }
     default:
       throw new FrameError(`unknown frame type ${describeType(o.type)}`);
   }

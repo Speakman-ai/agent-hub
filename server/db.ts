@@ -3882,6 +3882,41 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE sessions ADD COLUMN runner_worktree_name TEXT DEFAULT NULL');
   }
 
+  // Worktree removals owed to a desktop runner: the session was archived,
+  // deleted or handed off. Keyed by owner and machine, and self-contained
+  // (no foreign key) because a deleted session's row is gone by delivery.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS desktop_runner_cleanups (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL,
+      machine_id TEXT NOT NULL,
+      machine_name TEXT,
+      session_id TEXT NOT NULL UNIQUE,
+      remote_project_id TEXT NOT NULL,
+      worktree_name TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      pushed_sha TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_desktop_runner_cleanups_machine
+      ON desktop_runner_cleanups(owner_user_id, machine_id);
+  `);
+  // When the machine last confirmed it is about to remove the folder (epoch
+  // ms). A restore waits while that removal may still be running.
+  try {
+    db.prepare('SELECT confirmed_at FROM desktop_runner_cleanups LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE desktop_runner_cleanups ADD COLUMN confirmed_at INTEGER DEFAULT NULL');
+  }
+  // Epoch ms before which a cleanup is not sent again: its own busy deferral
+  // or failure backoff, independent of the machine's other cleanups.
+  try {
+    db.prepare('SELECT next_attempt_at FROM desktop_runner_cleanups LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE desktop_runner_cleanups ADD COLUMN next_attempt_at INTEGER DEFAULT NULL');
+  }
+
   // Set while the owner has the session pinned to the top of the sidebar.
   try {
     db.prepare('SELECT pinned_at FROM sessions LIMIT 1').get();

@@ -32,6 +32,7 @@ import {
   BulkEngineRequestSchema,
   UpdateAgentMemoryRequestSchema,
 } from './agents.openapi.js';
+import { queueDesktopWorktreeCleanupsForAgent } from '../desktop-runner/worktree-cleanup.js';
 
 /**
  * Validate `req.body` against a Zod schema. On failure, writes a 400 with
@@ -609,6 +610,9 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
     } catch (e) {
       console.error(`[agents] unscheduleHeartbeat(${agentId}) failed:`, e);
     }
+
+    // Desktop machines hold worktrees for this agent's desktop-run sessions.
+    queueDesktopWorktreeCleanupsForAgent(agentId);
 
     // 2. Atomically wipe every child row keyed by this agent.
     try {

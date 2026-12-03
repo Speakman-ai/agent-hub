@@ -36,6 +36,9 @@ import {
   type HubPtyResizeFrame,
   type HubTurnFrame,
   type HubVerifyReplyFrame,
+  type HubWorktreeCleanupFrame,
+  type HubWorktreeCleanupConfirmedFrame,
+  WORKTREE_CLEANUP_CONFIRM_TIMEOUT_MS,
   type PtyDataFrame,
   type RunnerToHubFrame,
   type RunnerVerifyRecordFrame,
@@ -54,6 +57,8 @@ import {
   type HandoffReadiness,
   type LocalWorktreeArgs,
   type LocalWorktreeResult,
+  type RemoveLocalWorktreeArgs,
+  type RemoveLocalWorktreeResult,
 } from './local-worktree.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
@@ -69,7 +74,9 @@ export type HostInboundFrame =
   | HubPreviewStartFrame
   | HubPreviewStopFrame
   | HubVerifyReplyFrame
-  | HubPushBranchFrame;
+  | HubPushBranchFrame
+  | HubWorktreeCleanupFrame
+  | HubWorktreeCleanupConfirmedFrame;
 
 /** One IPC message from main: a Hub frame plus which Hub it came from. */
 export interface HostInboundMessage {
@@ -182,6 +189,15 @@ export interface LocalRunnerHostDeps {
   setSessionWorktree?: (sessionId: string, worktreePath: string | null) => void;
   /** The branch checked out in a folder (null when detached). */
   currentBranch?: (dir: string) => Promise<string | null>;
+  /**
+   * Remove a session's worktree (the root dir is bound by the caller). Absent:
+   * cleanups are answered as failed.
+   */
+  removeWorktree?: (
+    args: Omit<RemoveLocalWorktreeArgs, 'rootDir'>,
+  ) => Promise<RemoveLocalWorktreeResult>;
+  /** How long to wait for the Hub to confirm a removal (default 30 s). */
+  cleanupConfirmTimeoutMs?: number;
   /** Whether a folder is committed and on a branch, ready to push for a hand-off. */
   handoffReadiness?: (dir: string) => Promise<HandoffReadiness>;
   /**
@@ -348,6 +364,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         return frame.message ? { ...frame, message: redact(frame.message) } : frame;
       case 'workspace':
         return frame.note ? { ...frame, note: redact(frame.note) } : frame;
+      case 'worktree-cleanup-result':
+        return { ...frame, message: redact(frame.message) };
       default:
         return frame;
     }
@@ -451,6 +469,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   // connection ended may have dropped the last report, so its entries are
   // forgotten and nothing is reported to it until it sends a frame again.
   const reported = new Map<string, { hubKey: string; value: string }>();
+  // Sessions whose worktree is being removed, settled when removal ends.
+  // Nothing may use the folder meanwhile: folder lookups wait for it, then
+  // make the worktree again if a turn still needs one.
+  const cleaning = new Map<string, Promise<void>>();
   const closedHubs = new Set<string>();
   const branchOf = deps.currentBranch ?? currentBranch;
 
@@ -470,6 +492,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   function knownFolder(project: HostProject, sessionId: string): ResolvedFolder | null {
     const repoDir = project.cwd || null;
     if (!repoDir || !deps.prepareWorktree) return { folder: repoDir, note: null };
+    if (cleaning.has(sessionId)) return null;
     const cached = worktrees.get(sessionId);
     return cached && existsSync(cached) ? { folder: cached, note: null } : null;
   }
@@ -480,6 +503,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     agentId: string,
     reuseOnly: boolean,
   ): Promise<ResolvedFolder> {
+    for (let removal = cleaning.get(sessionId); removal; removal = cleaning.get(sessionId)) {
+      await removal;
+    }
     const known = knownFolder(project, sessionId);
     if (known) return known;
     const repoDir = project.cwd as string;
@@ -969,6 +995,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       clearTimeout(p.timer);
       p.resolve({ ok: false, error: 'The connection to the Hub ended before it answered.' });
     }
+    // An unconfirmed removal does not run.
+    for (const [cleanupId, p] of [...pendingConfirms]) {
+      if (p.hubKey === key) settleConfirm(cleanupId, 'stop');
+    }
   }
 
   /** The Hub and folder of a session this machine runs: its live turn, else its preview. */
@@ -1185,6 +1215,198 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
+  // Removals waiting for the Hub to say whether to proceed, by cleanup id.
+  const pendingConfirms = new Map<
+    string,
+    {
+      hubKey: string;
+      sessionId: string;
+      resolve: (answer: ProceedAnswer) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  const confirmTimeoutMs = deps.cleanupConfirmTimeoutMs ?? WORKTREE_CLEANUP_CONFIRM_TIMEOUT_MS;
+
+  function settleConfirm(cleanupId: string, answer: ProceedAnswer): void {
+    const pending = pendingConfirms.get(cleanupId);
+    if (!pending) return;
+    pendingConfirms.delete(cleanupId);
+    clearTimeout(pending.timer);
+    pending.resolve(answer);
+  }
+
+  /**
+   * Ask the Hub, right before removing anything, whether the cleanup still
+   * stands. The session may have been restored since the request was sent.
+   * No answer in time, or a closed connection, means no.
+   */
+  function askToProceed(
+    hub: { hubUrl: string },
+    frame: Pick<HubWorktreeCleanupFrame, 'cleanupId' | 'sessionId'>,
+  ): Promise<ProceedAnswer> {
+    settleConfirm(frame.cleanupId, 'stop');
+    return new Promise<ProceedAnswer>((resolve) => {
+      const timer = setTimeout(() => settleConfirm(frame.cleanupId, 'stop'), confirmTimeoutMs);
+      pendingConfirms.set(frame.cleanupId, {
+        hubKey: hubKeyOf(hub),
+        sessionId: frame.sessionId,
+        resolve,
+        timer,
+      });
+      out(hub.hubUrl, {
+        type: 'worktree-cleanup-confirm',
+        cleanupId: frame.cleanupId,
+        sessionId: frame.sessionId,
+      });
+    });
+  }
+
+  /**
+   * Remove a session's worktree for the Hub (archived, deleted or handed
+   * off). Never removes a folder with uncommitted work, and never one in use.
+   */
+  async function cleanupWorktree(
+    hub: { hubUrl: string; hubId: string | null },
+    frame: HubWorktreeCleanupFrame,
+  ): Promise<void> {
+    const { sessionId, cleanupId, worktreeName } = frame;
+    const reply = (
+      outcome: RunnerWorktreeCleanupResult['outcome'],
+      message: string,
+      extra: { branch?: string | null; branchKept?: boolean } = {},
+    ) =>
+      out(hub.hubUrl, {
+        type: 'worktree-cleanup-result',
+        cleanupId,
+        sessionId,
+        outcome,
+        folderName: worktreeName,
+        branch: extra.branch ?? null,
+        branchKept: extra.branchKept ?? false,
+        message,
+      });
+    const project = findLinkedProject(deps.getProjects(), hub, frame.remoteProjectId);
+    if (!project) {
+      reply('not_linked', `No folder on this computer is linked to ${frame.remoteProjectId}.`);
+      return;
+    }
+    if (!deps.removeWorktree) {
+      reply('failed', 'This desktop app cannot remove session worktrees.');
+      return;
+    }
+    const existing = deps.getSession(sessionId);
+    if (existing && !project.agents.some((a) => a.id === existing.agent_id)) {
+      reply('refused', 'This session id belongs to another local project.');
+      return;
+    }
+    const inUse = () =>
+      cleaning.has(sessionId) ||
+      busySessions.has(sessionId) ||
+      deps.isSessionBusy(sessionId) ||
+      preparing.has(sessionId);
+    if (inUse()) {
+      reply('busy', 'A turn or setup is running in this session on this computer.');
+      return;
+    }
+    // Nobody on the Hub can use this session's terminal any more.
+    if (ptys.has(sessionId)) closePty(sessionId);
+    // The session is gone on the Hub: its local preview and dev server go too.
+    previewEpochs.set(sessionId, previewEpoch(sessionId) + 1);
+    preview?.stop(sessionId);
+    let result: RemoveLocalWorktreeResult | null = null;
+    let answer: ProceedAnswer | null = null;
+    let settle!: () => void;
+    cleaning.set(
+      sessionId,
+      new Promise<void>((resolve) => {
+        settle = resolve;
+      }),
+    );
+    try {
+      result = await deps.removeWorktree({
+        projectId: project.id,
+        sessionId,
+        worktreeName,
+        pushedSha: frame.pushedSha,
+        confirm: async () => {
+          answer = await askToProceed(hub, frame);
+          return answer === 'proceed';
+        },
+      });
+    } catch (err) {
+      logger.warn(
+        `[desktop-runner] removing the worktree of ${sessionId} failed: ${(err as Error)?.message ?? err}`,
+      );
+      reply('failed', `Could not remove ${worktreeName}: ${gitFailureReason(err)}.`);
+      return;
+    } finally {
+      // Forget the folder before waiters resume, so they make a new one.
+      if (result?.outcome === 'removed' || result?.outcome === 'missing') {
+        const cached = worktrees.get(sessionId);
+        worktrees.delete(sessionId);
+        if (cached) sessionFolders.delete(cached);
+        reported.delete(sessionId);
+        deps.setSessionWorktree?.(sessionId, null);
+      }
+      cleaning.delete(sessionId);
+      settle();
+    }
+    if (!result) return;
+    switch (result.outcome) {
+      case 'refused':
+        reply('refused', result.reason);
+        return;
+      case 'cancelled':
+        if (answer === 'in-use') {
+          reply(
+            'busy',
+            `A Code mode window is open on this session; ${worktreeName} is removed after it closes.`,
+          );
+        } else {
+          reply(
+            'cancelled',
+            `The removal of ${worktreeName} was not confirmed; nothing was removed.`,
+          );
+        }
+        return;
+      case 'kept-dirty':
+        reply(
+          'kept-dirty',
+          `${worktreeName} has ${result.changed} uncommitted ${result.changed === 1 ? 'change' : 'changes'}, so it was kept. Nothing was deleted.`,
+          { branch: result.branch, branchKept: true },
+        );
+        return;
+      case 'kept-detached':
+        reply(
+          'kept-detached',
+          `${worktreeName} has no branch checked out and ${result.commits === null ? 'commits' : `${result.commits} ${result.commits === 1 ? 'commit' : 'commits'}`} not on origin, so it was kept. Create a branch for them (git switch -c <name>) to keep them, then remove the folder.`,
+        );
+        return;
+      case 'missing':
+      case 'removed': {
+        if (result.outcome === 'missing') {
+          reply('missing', `${worktreeName} was already gone.`);
+          return;
+        }
+        const kept = result.branchKept;
+        const why = !kept
+          ? result.branch
+            ? ` Branch ${result.branch} was deleted.`
+            : ''
+          : kept.reason === 'unpushed'
+            ? ` Branch ${result.branch} was kept: it has ${kept.commits === null ? 'commits' : `${kept.commits} ${kept.commits === 1 ? 'commit' : 'commits'}`} not on origin.`
+            : kept.reason === 'in-use'
+              ? ` Branch ${result.branch} was kept: another folder has it checked out.`
+              : ` Branch ${result.branch} was kept: it is not the session's own branch.`;
+        reply('removed', `Removed ${worktreeName}.${why}`, {
+          branch: result.branch,
+          branchKept: !!kept,
+        });
+        return;
+      }
+    }
+  }
+
   /** Handle one IPC message. Returns false when it is not for the runner host. */
   function handleMessage(raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
@@ -1249,6 +1471,19 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'push-branch':
         void pushBranch(hub, frame);
         break;
+      case 'worktree-cleanup':
+        void cleanupWorktree(hub, frame);
+        break;
+      case 'worktree-cleanup-confirmed': {
+        const pending = pendingConfirms.get(frame.cleanupId);
+        if (pending && pending.hubKey === hubKeyOf(hub) && pending.sessionId === frame.sessionId) {
+          settleConfirm(
+            frame.cleanupId,
+            frame.proceed ? 'proceed' : frame.inUse ? 'in-use' : 'stop',
+          );
+        }
+        break;
+      }
       default:
         break;
     }
@@ -1279,6 +1514,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
 }
 
 export type LocalRunnerHost = ReturnType<typeof createLocalRunnerHost>;
+
+/** The answer to a removal confirm: go ahead, do not (cancelled or no answer), or not now. */
+type ProceedAnswer = 'proceed' | 'stop' | 'in-use';
+
+type RunnerWorktreeCleanupResult = Extract<RunnerToHubFrame, { type: 'worktree-cleanup-result' }>;
 
 export type LocalVerifyReply =
   | { ok: true; evidence: VerifyEvidenceEntry[]; recordedId?: string }
