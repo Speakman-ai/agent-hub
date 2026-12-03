@@ -225,6 +225,11 @@ import {
 } from '../session-credential-persist.js';
 import { resolveProjectSkillsDir } from '../project-skill-paths.js';
 import { agentAcceptsAutonomousTickets } from '../agent-autonomy.js';
+import {
+  cancelDesktopWorktreeCleanupForRestore,
+  DESKTOP_CLEANUP_IN_FLIGHT_MESSAGE,
+  queueDesktopWorktreeCleanup,
+} from '../desktop-runner/worktree-cleanup.js';
 
 function safeParse(s: string): Record<string, unknown> {
   try {
@@ -1691,6 +1696,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       closeManagedEpicBestEffort(session.id);
       syncSessionCardBestEffort(session.id, 'closed');
       stmts.softDeleteSession.run(session.id);
+      queueDesktopWorktreeCleanup(session, 'archived');
       closeSidebarsBestEffort(session.id);
       archivedIds.push(session.id);
       try {
@@ -1740,6 +1746,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       closeManagedEpicBestEffort(session.id);
       syncSessionCardBestEffort(session.id, 'closed');
       stmts.softDeleteSession.run(session.id);
+      queueDesktopWorktreeCleanup(session, 'archived');
       closeSidebarsBestEffort(session.id);
       archivedIds.push(session.id);
       try {
@@ -1790,6 +1797,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       closeManagedEpicBestEffort(session.id);
       syncSessionCardBestEffort(session.id, 'closed');
       stmts.softDeleteSession.run(session.id);
+      queueDesktopWorktreeCleanup(session, 'archived');
       closeSidebarsBestEffort(session.id);
       archivedIds.push(session.id);
       try {
@@ -1860,6 +1868,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     closeManagedEpicBestEffort(sessionId);
     syncSessionCardBestEffort(sessionId, 'closed');
     stmts.softDeleteSession.run(sessionId);
+    queueDesktopWorktreeCleanup(session, 'archived');
     closeSidebarsBestEffort(sessionId);
 
     // Broadcast `session_deleted` for cross-tab sync — the client treats
@@ -1893,6 +1902,14 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       return res.status(409).json({ error: 'Session is not archived' });
     }
 
+    // The desktop machine may be removing this session's worktree right now;
+    // that cannot be called back, so wait for its answer.
+    if (cancelDesktopWorktreeCleanupForRestore(sessionId) === 'in-flight') {
+      return res.status(409).json({
+        error: 'desktop_cleanup_in_progress',
+        message: DESKTOP_CLEANUP_IN_FLIGHT_MESSAGE,
+      });
+    }
     stmts.restoreArchivedSession.run(sessionId);
     syncSessionCardBestEffort(sessionId, 'in-progress');
     const restored = stmts.getSession.get(sessionId) as SessionRow;

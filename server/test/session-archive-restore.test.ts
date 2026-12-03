@@ -17,6 +17,13 @@
 import './setup.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { getRequest, createProject, createAgent, createSession } from './helpers.js';
+import { getDb, getStmts } from '../db.js';
+import { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
+import {
+  createDesktopWorktreeCleanup,
+  pendingWorktreeCleanupForSession,
+  setDesktopWorktreeCleanup,
+} from '../desktop-runner/worktree-cleanup.js';
 import type TestAgent from 'supertest/lib/agent.js';
 
 let request: TestAgent;
@@ -367,5 +374,78 @@ describe('Session archive & restore', () => {
 
     const archived = await request.get(`/api/agents/${agentId}/archived-sessions`).expect(200);
     expect((archived.body as Array<{ id: string }>).some((s) => s.id === sessionId)).toBe(true);
+  });
+
+  it('queues removal of a desktop-run session worktree on archive and drops it on restore', async () => {
+    const registry = new DesktopRunnerRegistry();
+    const cleanup = createDesktopWorktreeCleanup({
+      registry,
+      ownerOf: () => 'owner-1',
+      projectIdOf: () => 'archive-proj',
+      sessionExists: () => true,
+      postNote: () => {},
+    });
+    setDesktopWorktreeCleanup(cleanup);
+    try {
+      const session = await createSession({ agentId, name: 'laptop session' });
+      const sessionId = session.id as string;
+      const stmts = getStmts();
+      stmts.setSessionDesktopRunner.run('machine-1', 'Laptop', sessionId);
+      stmts.setSessionRunnerWorkspace.run('feat/x', `session-${sessionId.slice(0, 8)}`, sessionId);
+
+      await request.delete(`/api/sessions/${sessionId}`).expect(200);
+      // The machine is offline: the entry waits for it, with the folder name captured.
+      expect(pendingWorktreeCleanupForSession(sessionId)).toMatchObject({
+        machine_id: 'machine-1',
+        owner_user_id: 'owner-1',
+        remote_project_id: 'archive-proj',
+        worktree_name: `session-${sessionId.slice(0, 8)}`,
+        reason: 'archived',
+      });
+
+      await request.post(`/api/sessions/${sessionId}/restore`).expect(200);
+      expect(pendingWorktreeCleanupForSession(sessionId)).toBeUndefined();
+
+      // Archive again with the machine connected: it gets the cleanup at once,
+      // and a restore after it confirmed is refused rather than raced.
+      const sent: unknown[] = [];
+      const reg = registry.register(
+        {
+          userId: 'owner-1',
+          machineId: 'machine-1',
+          machineName: 'Laptop',
+          appVersion: '1',
+          folders: [{ remoteProjectId: 'archive-proj', folderName: 'app' }],
+          capabilities: ['session-cleanup'],
+        },
+        { send: (f) => (sent.push(f), true), close: () => {} },
+      );
+      await request.delete(`/api/sessions/${sessionId}`).expect(200);
+      const entry = pendingWorktreeCleanupForSession(sessionId)!;
+      expect(sent).toContainEqual(expect.objectContaining({ cleanupId: entry.id }));
+      // The machine's checks passed and it confirmed: removal is under way.
+      reg.handleFrame({ type: 'worktree-cleanup-confirm', cleanupId: entry.id, sessionId });
+      expect(sent).toContainEqual(
+        expect.objectContaining({ type: 'worktree-cleanup-confirmed', proceed: true }),
+      );
+      const refused = await request.post(`/api/sessions/${sessionId}/restore`).expect(409);
+      expect(refused.body.error).toBe('desktop_cleanup_in_progress');
+
+      reg.handleFrame({
+        type: 'worktree-cleanup-result',
+        cleanupId: entry.id,
+        sessionId,
+        outcome: 'removed',
+        folderName: entry.worktree_name,
+        branch: null,
+        branchKept: false,
+        message: 'Removed.',
+      });
+      await request.post(`/api/sessions/${sessionId}/restore`).expect(200);
+    } finally {
+      setDesktopWorktreeCleanup(null);
+      cleanup.dispose();
+      getDb().prepare('DELETE FROM desktop_runner_cleanups').run();
+    }
   });
 });

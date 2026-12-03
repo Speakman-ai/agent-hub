@@ -12,10 +12,14 @@
  * branches from the terminal; the Hub is told which branch is checked out.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, type Stats } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import {
+  isRunnerWorktreeName,
+  runnerWorktreeName,
+} from '../../shared/utils/desktopRunnerProtocol.js';
 
 const execFileP = promisify(execFile);
 
@@ -145,7 +149,7 @@ function samePath(a: string, b: string): boolean {
 
 /** Same short id Hub session branches and folders use. */
 export function localSessionWorktreeName(sessionId: string): string {
-  return `session-${sessionId.slice(0, 8)}`;
+  return runnerWorktreeName(sessionId);
 }
 
 export function localSessionBranchName(agentId: string, sessionId: string): string {
@@ -340,4 +344,174 @@ export async function ensureLocalSessionWorktree(
   await git(repoDir, ['worktree', 'add', '--no-track', '-b', branch, wtPath, base]);
   provision(args, wtPath);
   return { kind: 'worktree', path: wtPath, branch, created: true, note };
+}
+
+export interface RemoveLocalWorktreeArgs {
+  rootDir: string;
+  /** The local project the worktree was made for (its folder under `rootDir`). */
+  projectId: string;
+  sessionId: string;
+  /** From the Hub; must be this session's worktree name. Never used as a path. */
+  worktreeName: string;
+  /** The commit the Hub adopted on a hand-off; the branch may go when it adds nothing past it. */
+  pushedSha?: string | null;
+  /**
+   * Asked after every check passed, right before anything is removed. False
+   * (the Hub cancelled, or did not answer) removes nothing.
+   */
+  confirm?: () => Promise<boolean>;
+}
+
+export type RemoveLocalWorktreeResult =
+  | {
+      outcome: 'removed';
+      branch: string | null;
+      /** Why the branch stayed; null when it was deleted or there was none. */
+      branchKept:
+        | null
+        | { reason: 'unpushed'; commits: number | null }
+        | { reason: 'not-session-branch' }
+        | { reason: 'in-use' };
+    }
+  | { outcome: 'missing' }
+  | { outcome: 'cancelled' }
+  | { outcome: 'kept-dirty'; changed: number; branch: string | null }
+  /** Detached HEAD with commits on no branch and not on origin: removing would lose them. */
+  | { outcome: 'kept-detached'; commits: number | null }
+  | { outcome: 'refused'; reason: string };
+
+/** The session's own branch: `agent-hub/<agent>/session-<id8>`. Others are never deleted. */
+function isSessionBranch(branch: string, worktreeName: string): boolean {
+  const parts = branch.split('/');
+  return parts.length === 3 && parts[0] === 'agent-hub' && !!parts[1] && parts[2] === worktreeName;
+}
+
+/** Commits on `rev` that no origin ref (nor `pushedSha`) has. Throws when git cannot tell. */
+async function unpushedCommits(
+  cwd: string,
+  gitArgs: string[],
+  rev: string,
+  pushedSha: string | null,
+): Promise<number> {
+  const out = await git(cwd, [
+    ...gitArgs,
+    'rev-list',
+    '--count',
+    rev,
+    '--not',
+    // Only origin counts: a commit that is only on another remote is not on
+    // the remote the session works against.
+    '--remotes=origin',
+    ...(pushedSha ? [pushedSha] : []),
+  ]);
+  const n = Number.parseInt(out, 10);
+  if (!Number.isFinite(n)) throw new Error(`git rev-list printed ${JSON.stringify(out)}`);
+  return n;
+}
+
+/** The entry at `p`, or null when nothing is there. Any other error (EACCES, EIO) throws. */
+function lstatOrNull(p: string): Stats | null {
+  try {
+    return lstatSync(p);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+/**
+ * The checked-out branch; null only when git says HEAD is detached. Unlike
+ * `currentBranch`, a failed lookup throws rather than reading as detached.
+ */
+async function checkedOutBranch(dir: string): Promise<string | null> {
+  try {
+    return (await git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD'])) || null;
+  } catch (err) {
+    // `symbolic-ref --quiet` exits 1, printing nothing, exactly when HEAD is detached.
+    if ((err as { code?: unknown })?.code === 1) return null;
+    throw err;
+  }
+}
+
+/**
+ * Remove a session's worktree from this machine. The path comes from
+ * `rootDir`, the project and the session id; the Hub's `worktreeName` only
+ * has to agree with it. A folder with uncommitted or untracked (not ignored)
+ * files is kept as it is. After removal the session's own branch is deleted
+ * unless it has commits that are not on origin (or past the adopted commit);
+ * any other branch the worktree was switched to is left alone. A detached
+ * HEAD with such commits keeps the folder, since no ref would keep them.
+ */
+export async function removeLocalSessionWorktree(
+  args: RemoveLocalWorktreeArgs,
+): Promise<RemoveLocalWorktreeResult> {
+  if (!isRunnerWorktreeName(args.worktreeName, args.sessionId)) {
+    return { outcome: 'refused', reason: "The folder name is not this session's worktree." };
+  }
+  const wtPath = localSessionWorktreePath(args.rootDir, args.projectId, args.sessionId);
+  // Every answer below other than a removal is final on the Hub, so each one
+  // must come from something observed. A failed lookup throws instead, and the
+  // caller reports `failed`, which the Hub retries.
+  const stat = lstatOrNull(wtPath);
+  if (!stat) return { outcome: 'missing' };
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    return { outcome: 'refused', reason: 'The session folder is not a directory this app made.' };
+  }
+  // A linked worktree has a `.git` file pointing at its git dir; a repository
+  // has a `.git` directory.
+  const dotGit = lstatOrNull(path.join(wtPath, '.git'));
+  if (!dotGit) return { outcome: 'refused', reason: 'The session folder is not a git worktree.' };
+  if (!dotGit.isFile()) {
+    return { outcome: 'refused', reason: 'The session folder is a repository, not a worktree.' };
+  }
+  const topLevel = await git(wtPath, ['rev-parse', '--show-toplevel']);
+  const gitDir = await git(wtPath, ['rev-parse', '--path-format=absolute', '--git-dir']);
+  const commonDir = await git(wtPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!samePath(topLevel, wtPath)) {
+    return { outcome: 'refused', reason: 'The session folder is not a git worktree.' };
+  }
+  if (samePath(gitDir, commonDir)) {
+    return { outcome: 'refused', reason: 'The session folder is a repository, not a worktree.' };
+  }
+
+  const branch = await checkedOutBranch(wtPath);
+  const status = await git(wtPath, ['status', '--porcelain', '--untracked-files=normal']);
+  const changed = status.split('\n').filter((l) => l.trim()).length;
+  if (changed > 0) return { outcome: 'kept-dirty', changed, branch };
+  if (!branch) {
+    // Commits made on a detached HEAD live only in this worktree's HEAD and
+    // reflog, which removal deletes.
+    const detached = await unpushedCommits(wtPath, [], 'HEAD', args.pushedSha ?? null);
+    if (detached > 0) return { outcome: 'kept-detached', commits: detached };
+  }
+
+  if (args.confirm && !(await args.confirm())) return { outcome: 'cancelled' };
+  // No --force: git refuses on its own if a file appeared since the check.
+  await git(wtPath, ['worktree', 'remove', wtPath]);
+  // Run from beside the common dir: the worktree folder is gone now.
+  const cwd = path.dirname(commonDir);
+  const common = `--git-dir=${commonDir}`;
+  await gitOk(cwd, [common, 'worktree', 'prune']);
+
+  if (!branch) return { outcome: 'removed', branch, branchKept: null };
+  if (!isSessionBranch(branch, args.worktreeName)) {
+    return { outcome: 'removed', branch, branchKept: { reason: 'not-session-branch' } };
+  }
+  // The folder is gone, so the removal is done; when git cannot count, keep the branch.
+  const ahead = await unpushedCommits(
+    cwd,
+    [common],
+    `refs/heads/${branch}`,
+    args.pushedSha ?? null,
+  ).catch(() => null);
+  if (ahead === null || ahead > 0) {
+    return { outcome: 'removed', branch, branchKept: { reason: 'unpushed', commits: ahead } };
+  }
+  // -D: the branch is on a remote but need not be merged into the local HEAD.
+  // Git refuses while another worktree has it checked out.
+  if (!(await gitOk(cwd, [common, 'branch', '-D', branch]))) {
+    return { outcome: 'removed', branch, branchKept: { reason: 'in-use' } };
+  }
+  return { outcome: 'removed', branch, branchKept: null };
 }

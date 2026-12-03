@@ -368,7 +368,14 @@ import {
 } from './desktop-runner/hub-preview.js';
 import { createDesktopVerifyHub } from './desktop-runner/hub-verify.js';
 import { createDesktopWorkspaceHub } from './desktop-runner/hub-workspace.js';
-import { ensureLocalSessionWorktree } from './desktop-runner/local-worktree.js';
+import {
+  ensureLocalSessionWorktree,
+  removeLocalSessionWorktree,
+} from './desktop-runner/local-worktree.js';
+import {
+  createDesktopWorktreeCleanup,
+  setDesktopWorktreeCleanup,
+} from './desktop-runner/worktree-cleanup.js';
 import {
   createDesktopPreviewScreencast,
   routeDesktopRunBrowserSource,
@@ -3009,6 +3016,22 @@ createDesktopVerifyHub({
 
 // Desktop-run sessions report the branch their machine has checked out; the
 // header shows it and the Finalize hand-off pushes it.
+// Desktop-run sessions that are archived, deleted or handed off: the machine
+// removes their worktree, now or when it next connects.
+setDesktopWorktreeCleanup(
+  createDesktopWorktreeCleanup({
+    registry: desktopRunnerRegistry,
+    ownerOf: getSessionOwner,
+    projectIdOf: (row) => findAgent(row.agent_id)?.project?.id ?? null,
+    desktopSessionsOfAgent: (agentId) =>
+      (stmts!.getAllSessionsByAgent.all(agentId) as SessionRow[]).filter(
+        (s) => s.runner_kind === 'desktop',
+      ),
+    sessionExists: (sessionId) => !!stmts!.getSession.get(sessionId),
+    postNote: (sessionId, note) =>
+      persistWatchSystemMessage(sessionId, note, { kind: 'desktop_runner_cleanup' }),
+  }),
+);
 createDesktopWorkspaceHub({
   registry: desktopRunnerRegistry,
   getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
@@ -3201,6 +3224,11 @@ const localRunnerHost = attachLocalRunnerHostIpc(
         rootDir: path.join(config.dataDir, 'runner-worktrees'),
         provisionDependencies: (repoDir, worktreeDir) =>
           provisionCheckoutDependencies(repoDir, worktreeDir),
+      }),
+    removeWorktree: (args) =>
+      removeLocalSessionWorktree({
+        ...args,
+        rootDir: path.join(config.dataDir, 'runner-worktrees'),
       }),
     setSessionWorktree: setDesktopRunnerWorktree,
     ptyHost,

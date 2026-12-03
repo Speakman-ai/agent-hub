@@ -239,6 +239,9 @@ describe('desktop Finalize hand-off', () => {
   let registry: DesktopRunnerRegistry;
   let broadcast: ReturnType<typeof vi.fn>;
   let startFinalize: ReturnType<typeof vi.fn>;
+  let queueCleanup: ReturnType<typeof vi.fn>;
+  // Whether the row was already adopted when the laptop cleanup was queued.
+  let adoptedWhenQueued: boolean[];
   const card = { id: 'card-1' } as KanbanCardRow;
 
   const deps = (provision?: (id: string) => Promise<string>) =>
@@ -266,6 +269,7 @@ describe('desktop Finalize hand-off', () => {
         originFor: async () => bareOrigin(fx.hub),
         // The real remover only deletes under the workspaces root.
         removeWorktree: async (dir: string) => rmSync(dir, { recursive: true, force: true }),
+        queueCleanup: queueCleanup as never,
         pushTimeoutMs: 2_000,
       },
     );
@@ -275,9 +279,16 @@ describe('desktop Finalize hand-off', () => {
     registry = new DesktopRunnerRegistry();
     broadcast = vi.fn();
     startFinalize = vi.fn().mockResolvedValue({ ok: true, runId: 'run-1', status: 'queued' });
+    adoptedWhenQueued = [];
+    queueCleanup = vi.fn((row: SessionRow) => {
+      adoptedWhenQueued.push(desktopRunnerTarget(session(row.id)) === null);
+      return 'cleanup-1';
+    });
   });
 
   afterEach(() => {
+    // A hand-off that did not adopt the session never touches the laptop.
+    if (startFinalize.mock.calls.length === 0) expect(queueCleanup).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
 
@@ -297,6 +308,14 @@ describe('desktop Finalize hand-off', () => {
     expect(row.engine_session_id).toBeNull();
     expect(row.worktree_branch).toBe(fx.branch);
     expect(git(row.worktree_path!, 'rev-parse', 'HEAD')).toBe(headSha);
+    // The laptop worktree goes only after the flip, named from the row before it.
+    expect(queueCleanup).toHaveBeenCalledTimes(1);
+    expect(queueCleanup).toHaveBeenCalledWith(
+      expect.objectContaining({ id, runner_kind: 'desktop', runner_worktree_name: 'session-abc' }),
+      'handoff',
+      { pushedSha: headSha, remoteProjectId: fx.project.id },
+    );
+    expect(adoptedWhenQueued).toEqual([true]);
 
     const note = messages(id).at(-1)!;
     expect(note.role).toBe('system');

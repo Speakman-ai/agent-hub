@@ -27,6 +27,8 @@ import type {
   RunnerVerifyEvidenceFrame,
   RunnerVerifyRecordFrame,
   RunnerWorkspaceFrame,
+  RunnerWorktreeCleanupResultFrame,
+  RunnerWorktreeCleanupConfirmFrame,
   RunnerPtyErrorFrame,
   RunnerPtyExitFrame,
   RunnerToHubFrame,
@@ -85,6 +87,10 @@ export interface DesktopRunnerRegistryEvents {
   screencast: [{ userId: string; machineId: string; frame: RunnerScreencastFrameUp }];
   verify: [{ userId: string; machineId: string; frame: RunnerVerifyFrame }];
   workspace: [{ userId: string; machineId: string; frame: RunnerWorkspaceFrame }];
+  cleanup: [{ userId: string; machineId: string; frame: RunnerWorktreeCleanupResultFrame }];
+  'cleanup-confirm': [
+    { userId: string; machineId: string; frame: RunnerWorktreeCleanupConfirmFrame },
+  ];
 }
 
 export type RunnerScreencastFrameUp =
@@ -318,6 +324,12 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'workspace':
         this.emit('workspace', { userId, machineId, frame });
         return;
+      case 'worktree-cleanup-result':
+        this.emit('cleanup', { userId, machineId, frame });
+        return;
+      case 'worktree-cleanup-confirm':
+        this.emit('cleanup-confirm', { userId, machineId, frame });
+        return;
       case 'push-result': {
         const push = entry.pushes.get(frame.requestId);
         if (!push || push.sessionId !== frame.sessionId) return;
@@ -529,6 +541,21 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         entry.pushes.delete(requestId);
       }
     });
+  }
+
+  /**
+   * Ask `machineId` to remove a session's worktree. Answers come back as
+   * `cleanup` events. A machine without `session-cleanup` is skipped.
+   */
+  sendWorktreeCleanup(
+    userId: string,
+    machineId: string,
+    frame: Extract<HubToRunnerFrame, { type: 'worktree-cleanup' | 'worktree-cleanup-confirmed' }>,
+  ): 'sent' | 'offline' | 'unsupported' {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) return 'offline';
+    if (!entry.info.capabilities?.includes('session-cleanup')) return 'unsupported';
+    return entry.transport.send(frame) ? 'sent' : 'offline';
   }
 
   /** Answer a runner's verify request. False when the machine went away. */

@@ -8,12 +8,14 @@ import {
   encodeFrame,
   keyFromRunnerProtocols,
   localPreviewOriginForPort,
+  isRunnerWorktreeName,
   parseHubToRunnerFrame,
   parseLocalDevServerSpec,
   parseRunnerToHubFrame,
   runnerKeyProtocol,
   type HubToRunnerFrame,
   type RunnerToHubFrame,
+  runnerWorktreeName,
 } from './desktopRunnerProtocol';
 
 const KEY = `ahub_${'a'.repeat(43)}`;
@@ -375,6 +377,7 @@ describe('screencast and verify frames', () => {
       'preview-verify',
       'session-worktree',
       'session-handoff',
+      'session-cleanup',
     ]);
   });
 });
@@ -535,5 +538,68 @@ describe('hand-off push frames', () => {
         headSha: 'HEAD',
       }).ok,
     ).toBe(false);
+  });
+});
+
+describe('worktree cleanup frames', () => {
+  const SID = 'abcd1234-0000-4000-8000-000000000000';
+  const frame = (over: Record<string, unknown> = {}) => ({
+    type: 'worktree-cleanup',
+    cleanupId: 'c1',
+    sessionId: SID,
+    remoteProjectId: 'p1',
+    worktreeName: 'session-abcd1234',
+    pushedSha: null,
+    ...over,
+  });
+
+  it('round-trips a cleanup and its result', () => {
+    expect(parseHubToRunnerFrame(frame({ pushedSha: 'b'.repeat(40) }))).toEqual({
+      ok: true,
+      frame: frame({ pushedSha: 'b'.repeat(40) }),
+    });
+    const result = {
+      type: 'worktree-cleanup-result',
+      cleanupId: 'c1',
+      sessionId: SID,
+      outcome: 'kept-dirty',
+      folderName: 'session-abcd1234',
+      branch: 'agent-hub/a/session-abcd1234',
+      branchKept: true,
+      message: 'kept',
+    };
+    expect(parseRunnerToHubFrame(result)).toEqual({ ok: true, frame: result });
+    expect(parseRunnerToHubFrame({ ...result, outcome: 'deleted-everything' }).ok).toBe(false);
+  });
+
+  it('round-trips the removal confirm and its answer', () => {
+    const ask = { type: 'worktree-cleanup-confirm', cleanupId: 'c1', sessionId: SID };
+    expect(parseRunnerToHubFrame(ask)).toEqual({ ok: true, frame: ask });
+    const yes = {
+      type: 'worktree-cleanup-confirmed',
+      cleanupId: 'c1',
+      sessionId: SID,
+      proceed: true,
+    };
+    expect(parseHubToRunnerFrame(yes)).toEqual({ ok: true, frame: yes });
+    expect(parseHubToRunnerFrame({ ...yes, proceed: false, inUse: true })).toEqual({
+      ok: true,
+      frame: { ...yes, proceed: false, inUse: true },
+    });
+    expect(parseHubToRunnerFrame({ ...yes, proceed: 'yes' }).ok).toBe(false);
+  });
+
+  it('refuses a folder name that is not the session worktree', () => {
+    for (const worktreeName of [
+      '../linked',
+      'session-abcd1234/../..',
+      'session-ffffffff',
+      '/home/u/project',
+      'session-',
+    ]) {
+      expect(parseHubToRunnerFrame(frame({ worktreeName })).ok).toBe(false);
+    }
+    expect(parseHubToRunnerFrame(frame({ pushedSha: 'main' })).ok).toBe(false);
+    expect(isRunnerWorktreeName(runnerWorktreeName(SID), SID)).toBe(true);
   });
 });

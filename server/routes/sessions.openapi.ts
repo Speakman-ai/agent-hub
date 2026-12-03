@@ -1285,7 +1285,9 @@ registerPath({
   responses: {
     200: { description: 'Restored session.', content: jsonContent(SessionComponent) },
     404: errorResponse('Session not found.'),
-    409: errorResponse('Session is not archived.'),
+    409: errorResponse(
+      'Session is not archived, or (`desktop_cleanup_in_progress`) its desktop machine is removing the session worktree right now.',
+    ),
   },
 });
 

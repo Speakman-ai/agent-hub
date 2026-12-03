@@ -163,7 +163,7 @@ describe('desktop runner (Electron main)', () => {
       machineName: 'Ana Mac',
       appVersion: '9.9.9',
       folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
-      capabilities: ['preview', 'preview-verify', 'session-worktree'],
+      capabilities: ['preview', 'preview-verify', 'session-worktree', 'session-cleanup'],
     });
   });
 
@@ -172,7 +172,13 @@ describe('desktop runner (Electron main)', () => {
     t.runner.sync();
     const socket = await connected(t);
     expect(socket.sent[0]).toMatchObject({
-      capabilities: ['preview', 'preview-screencast', 'preview-verify', 'session-worktree'],
+      capabilities: [
+        'preview',
+        'preview-screencast',
+        'preview-verify',
+        'session-worktree',
+        'session-cleanup',
+      ],
     });
   });
 
@@ -793,5 +799,81 @@ describe('Finalize hand-off pushes', () => {
       code: 'push_failed',
       message: 'Could not push feat/x to the Hub: rejected',
     });
+  });
+});
+
+describe('worktree cleanups', () => {
+  const cleanupFrame = (remoteProjectId = 'proj'): HubToRunnerFrame => ({
+    type: 'worktree-cleanup',
+    cleanupId: 'c-1',
+    sessionId: 'abcd1234-0000-4000-8000-000000000000',
+    remoteProjectId,
+    worktreeName: 'session-abcd1234',
+    pushedSha: null,
+  });
+  const results = (socket: FakeSocket) =>
+    socket.sent.filter((f) => f.type === 'worktree-cleanup-result');
+
+  it("offers session-cleanup and forwards a linked project's cleanup to the local server", async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    const hello = socket.sent.find((f) => f.type === 'hello');
+    expect(hello && 'capabilities' in hello ? hello.capabilities : []).toContain('session-cleanup');
+    socket.receive(cleanupFrame());
+    expect(t.forwarded).toEqual([expect.objectContaining({ frame: cleanupFrame() })]);
+    expect(results(socket)).toEqual([]);
+  });
+
+  it('answers busy while a Code mode window is open on the session', async () => {
+    const open = new Set(['abcd1234-0000-4000-8000-000000000000']);
+    const t = setup({ isCodeModeOpen: (id) => open.has(id) });
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive(cleanupFrame());
+    expect(results(socket)).toEqual([
+      expect.objectContaining({ cleanupId: 'c-1', outcome: 'busy' }),
+    ]);
+    expect(t.forwarded).toEqual([]);
+
+    open.clear();
+    socket.receive(cleanupFrame());
+    expect(t.forwarded).toEqual([expect.objectContaining({ frame: cleanupFrame() })]);
+  });
+
+  it('answers a removal confirm itself, as in use, once a Code mode window opened', async () => {
+    const open = new Set<string>();
+    const t = setup({ isCodeModeOpen: (id) => open.has(id) });
+    t.runner.sync();
+    const socket = await connected(t);
+    const confirm = {
+      type: 'worktree-cleanup-confirm' as const,
+      cleanupId: 'c-1',
+      sessionId: 'abcd1234-0000-4000-8000-000000000000',
+    };
+
+    socket.receive(cleanupFrame());
+    open.add(confirm.sessionId);
+    t.runner.handleServerMessage({ type: DESKTOP_RUNNER_IPC_OUT, hubUrl: HUB.url, frame: confirm });
+
+    expect(socket.sent.some((f) => f.type === 'worktree-cleanup-confirm')).toBe(false);
+    expect(t.forwarded.at(-1)).toMatchObject({
+      frame: { type: 'worktree-cleanup-confirmed', proceed: false, inUse: true },
+    });
+
+    open.clear();
+    t.runner.handleServerMessage({ type: DESKTOP_RUNNER_IPC_OUT, hubUrl: HUB.url, frame: confirm });
+    expect(socket.sent.at(-1)).toEqual(confirm);
+  });
+
+  it('answers not_linked for a project with no linked folder', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive(cleanupFrame('elsewhere'));
+    expect(results(socket)).toEqual([
+      expect.objectContaining({ cleanupId: 'c-1', outcome: 'not_linked' }),
+    ]);
+    expect(t.forwarded).toEqual([]);
   });
 });

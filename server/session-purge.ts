@@ -47,7 +47,8 @@ import {
   sweepBrowserScreenshotStore,
 } from './browser-screenshot-store.js';
 import config from './config.js';
-import type { BroadcastFn, Project, Stmts } from './types.js';
+import type { BroadcastFn, Project, SessionRow, Stmts } from './types.js';
+import { queueDesktopWorktreeCleanup } from './desktop-runner/worktree-cleanup.js';
 import { syncLinkedCardToSessionStatus } from './session-card-status.js';
 import type Database from 'better-sqlite3';
 
@@ -132,6 +133,10 @@ export async function purgeExpiredArchivedSessions(
       const message = err instanceof Error ? err.message : String(err);
       console.warn(`[Purge] linked-card sync for ${row.id} failed:`, message);
     }
+
+    // The desktop machine still holds this session's worktree when the
+    // archive-time cleanup never ran; read the row before it goes.
+    queueDesktopWorktreeCleanup(stmts.getSession?.get(row.id) as SessionRow | undefined, 'deleted');
 
     try {
       stmts.deleteSession.run(row.id);
