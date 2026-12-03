@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   applyDesktopRunnerStatus,
+  canOpenCodeMode,
   desktopRunComposerBlock,
   desktopRunFinalizeBlock,
   desktopRunOfflineReason,
@@ -86,5 +87,25 @@ describe('desktopRunFinalizeBlock', () => {
       desktopRunFinalizeBlock({ ...desktop, runner_kind: null, runner_machine_id: null }, null),
     ).toBeNull();
     expect(desktopRunFinalizeBlock(null, null)).toBeNull();
+  });
+});
+
+describe('canOpenCodeMode', () => {
+  it("shows the action only in the desktop app on the session's own machine", () => {
+    expect(canOpenCodeMode(desktop, desktop.runner_machine_id)).toBe(true);
+  });
+
+  it('hides it in browsers and on mobile, where there is no machine id', () => {
+    expect(canOpenCodeMode(desktop, null)).toBe(false);
+  });
+
+  it('hides it for a session that runs on another machine', () => {
+    expect(canOpenCodeMode(desktop, 'other-machine')).toBe(false);
+  });
+
+  it('hides it for sessions the Hub runs', () => {
+    expect(canOpenCodeMode({ runner_kind: null, runner_machine_id: null }, 'm')).toBe(false);
+    expect(canOpenCodeMode({ runner_kind: 'hub', runner_machine_id: 'm' }, 'm')).toBe(false);
+    expect(canOpenCodeMode(null, 'm')).toBe(false);
   });
 });

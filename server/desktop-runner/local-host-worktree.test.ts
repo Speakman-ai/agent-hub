@@ -13,6 +13,8 @@ import type { LocalPreviewManager } from './local-preview.js';
 import { ensureLocalSessionWorktree, type LocalWorktreeResult } from './local-worktree.js';
 import { desktopRunnerWorktreeFor, setDesktopRunnerWorktree } from './turn-context.js';
 import {
+  DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
+  DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   type HubTurnFrame,
   type RunnerWorkspaceFrame,
@@ -430,5 +432,64 @@ describe('desktop-run sessions in a local worktree', () => {
     await h.done();
     expect(h.workspaces()).toEqual([]);
     expect(h.chatCwds).toEqual([null]);
+  });
+});
+
+describe('Code mode folder requests from Electron main', () => {
+  const request = (overrides: Record<string, unknown> = {}) => ({
+    type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
+    id: 'req-1',
+    hubUrl: HUB,
+    hubId: 'hub-1',
+    sessionId: SESSION,
+    remoteProjectId: 'cloud-proj',
+    ...overrides,
+  });
+  const replies = (sent: unknown[]) =>
+    sent.filter(
+      (m) => (m as { type?: string }).type === DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+    ) as Array<{ id: string; ok: boolean; folder?: string; error?: string }>;
+
+  it('answers main with the session worktree, creating it on first use', async () => {
+    const h = makeHost();
+    expect(h.host.handleMessage(request())).toBe(true);
+    await vi.waitFor(() => expect(replies(h.sent)).toHaveLength(1));
+    expect(replies(h.sent)[0]).toMatchObject({ id: 'req-1', ok: true, folder: worktreeDir() });
+    expect(git(worktreeDir(), 'symbolic-ref', '--short', 'HEAD')).toBe(sessionBranch);
+    // The Hub only ever hears the folder name.
+    const hubFrames = () => h.sent.filter((m) => 'frame' in m).map((m) => m.frame);
+    await vi.waitFor(() =>
+      expect(hubFrames().filter((f) => f.type === 'workspace')).toHaveLength(1),
+    );
+    expect(JSON.stringify(hubFrames())).not.toContain(tmp);
+  });
+
+  it('refuses a project that no folder on this machine is linked to', async () => {
+    const h = makeHost();
+    h.host.handleMessage(request({ remoteProjectId: 'other-proj' }));
+    await vi.waitFor(() => expect(replies(h.sent)).toHaveLength(1));
+    expect(replies(h.sent)[0]).toMatchObject({ ok: false });
+    expect(replies(h.sent)[0].error).toMatch(/No folder on this computer is linked/);
+    expect(h.prepare).not.toHaveBeenCalled();
+  });
+
+  it('refuses a session id that belongs to another local project', async () => {
+    const h = makeHost();
+    h.sessions.set(SESSION, { id: SESSION, agent_id: 'someone-else' });
+    h.host.handleMessage(request());
+    await vi.waitFor(() => expect(replies(h.sent)).toHaveLength(1));
+    expect(replies(h.sent)[0]).toMatchObject({ ok: false });
+  });
+
+  it('rejects a malformed request', async () => {
+    const h = makeHost();
+    h.host.handleMessage(request({ sessionId: 42 }));
+    await vi.waitFor(() => expect(replies(h.sent)).toHaveLength(1));
+    expect(replies(h.sent)[0]).toEqual({
+      type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+      id: 'req-1',
+      ok: false,
+      error: 'Malformed Code mode request.',
+    });
   });
 });

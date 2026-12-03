@@ -20,3 +20,27 @@ export function fileMenuTemplate(onOpenFolder: () => void): MenuItemConstructorO
     ],
   };
 }
+
+/**
+ * View > Cloud mode / Code mode. Cloud mode brings back the Hub window; Code
+ * mode opens or focuses the current session's editor window. Neither closes
+ * the other, so each keeps its state.
+ */
+export function viewModeMenuItems(handlers: {
+  onCloudMode: () => void;
+  onCodeMode: () => void;
+}): MenuItemConstructorOptions[] {
+  return [
+    {
+      label: 'Cloud mode',
+      accelerator: 'CmdOrCtrl+Shift+1',
+      click: () => handlers.onCloudMode(),
+    },
+    {
+      label: 'Code mode',
+      accelerator: 'CmdOrCtrl+Shift+2',
+      click: () => handlers.onCodeMode(),
+    },
+    { type: 'separator' },
+  ];
+}

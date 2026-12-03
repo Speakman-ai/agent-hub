@@ -54,6 +54,15 @@ export const DESKTOP_RUNNER_IPC_PREVIEW_RESULT = 'agenthub:desktop-runner:previe
  * Main holds the Hub key, so main runs the push and answers the Hub itself.
  */
 export const DESKTOP_RUNNER_IPC_PUSH = 'agenthub:desktop-runner:push';
+/**
+ * Main to server: the folder Code mode opens for a desktop-run session
+ * (`{ type, id, hubUrl, hubId, sessionId, remoteProjectId }`). The path never
+ * leaves this machine.
+ */
+export const DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER = 'agenthub:desktop-runner:code-mode-folder';
+/** Server to main: `{ type, id, ok: true, folder }` or `{ type, id, ok: false, error }`. */
+export const DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT =
+  'agenthub:desktop-runner:code-mode-folder-result';
 
 /** Close codes the Hub uses; the runner reads them to decide whether to retry. */
 export const DESKTOP_RUNNER_CLOSE = {

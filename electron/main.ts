@@ -46,7 +46,7 @@ import {
 import { resolveEffectiveArch } from './effective-arch.js';
 import { probeInstallerUrl } from './release-asset-probe.js';
 import { probeRemoteConnection } from './remote-connection-probe.js';
-import { OPEN_FOLDER_CHANNEL, fileMenuTemplate } from './app-menu.js';
+import { OPEN_FOLDER_CHANNEL, fileMenuTemplate, viewModeMenuItems } from './app-menu.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
 import { pushSessionBranch } from './session-branch-push.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
@@ -85,6 +85,18 @@ import {
 } from '../shared/utils/desktopRunnerProtocol.js';
 import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
 import { createCodeServerQuitGuard, createCodeServerRuntime } from './code-server-runtime.js';
+import {
+  CODE_MODE_FOCUS_LAST_CHANNEL,
+  CODE_MODE_MENU_CHANNEL,
+  CODE_MODE_OPEN_CHANNEL,
+  authorizeCodeModeOpen,
+  createCodeModeFolderClient,
+  routeCodeModeMenu,
+  type CodeModeOpenResult,
+} from './code-mode-bridge.js';
+import { createCodeModeWindows } from './code-mode-windows.js';
+import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
+import { urlOrigin } from './remote-auth-scope.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -308,6 +320,39 @@ const codeServerRuntime = createCodeServerRuntime({
   log: (message) => console.log(message),
 });
 
+// Code mode windows. Main asks the bundled server for a session's worktree
+// over the fork IPC channel; the path stays on this machine.
+const codeModeFolders = createCodeModeFolderClient({
+  send: (msg) => {
+    if (!serverProcess?.connected) return false;
+    serverProcess.send(msg);
+    return true;
+  },
+});
+const codeModePanelWidth = createPanelWidthStore(path.join(USER_DATA, 'code-mode-layout.json'));
+const codeModeWindows = createCodeModeWindows({
+  runtime: codeServerRuntime,
+  resolveFolder: (target) =>
+    codeModeFolders.request({
+      hubUrl: target.hubUrl,
+      hubId:
+        remoteHubService.list().find((h) => urlOrigin(h.url) === urlOrigin(target.hubUrl))?.id ??
+        null,
+      sessionId: target.sessionId,
+      remoteProjectId: target.projectId,
+    }),
+  createWindow: ({ sessionId, title }) =>
+    createCodeModeWindow({
+      sessionId,
+      title,
+      shellHtml: path.join(__dirname, 'code-mode-shell.html'),
+      shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
+      panelWidth: codeModePanelWidth,
+      log: (message) => console.log(message),
+    }),
+  log: (message) => console.log(message),
+});
+
 // Local preview for desktop-run sessions: the agent's preview tool drives a
 // hidden window per session, pinned to the app's localhost origin. Not
 // off-screen rendering: the pinned Electron has advisories in that path (see
@@ -402,6 +447,7 @@ function startServer(): Promise<void> {
     attachRemoteHubBridge(serverProcess, remoteHubBridgeService);
     const proc = serverProcess;
     serverProcess.on('message', (msg) => {
+      if (codeModeFolders.handleServerMessage(msg)) return;
       if (
         handlePreviewOpMessage(
           msg,
@@ -813,6 +859,30 @@ function configuredRemoteBases(): string[] {
 
 let localSessionInFlight = false;
 
+// Code mode: a Hub page asks to open the editor for one of its desktop-run
+// sessions. Same origin gate as starting a local session; the local server
+// refuses sessions this machine does not run.
+ipcMain.handle(CODE_MODE_OPEN_CHANNEL, async (event, payload): Promise<CodeModeOpenResult> => {
+  try {
+    const parsed = authorizeCodeModeOpen(event.senderFrame?.origin, payload, {
+      remoteBases: configuredRemoteBases(),
+      localOrigins: localUiOrigins(),
+    });
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    return await codeModeWindows.open(parsed.value);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle(CODE_MODE_FOCUS_LAST_CHANNEL, (event): boolean => {
+  const allowed = isAllowedBridgeOrigin(event.senderFrame?.origin, {
+    remoteBases: configuredRemoteBases(),
+    localOrigins: localUiOrigins(),
+  });
+  return allowed ? codeModeWindows.focusLast() : false;
+});
+
 // The preload exposes prepareLocalSession only when this answers true for the
 // page it runs in. The handler below still checks every call.
 ipcMain.on(LOCAL_SESSION_ALLOWED_CHANNEL, (event) => {
@@ -1111,6 +1181,32 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
+        ...viewModeMenuItems({
+          onCloudMode: () => {
+            if (!mainWindow || mainWindow.isDestroyed()) {
+              createWindow();
+              return;
+            }
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          },
+          // The Hub page knows the current session; it opens it, or falls
+          // back to the last Code mode window when that session has none.
+          onCodeMode: () => {
+            const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+            routeCodeModeMenu({
+              mainPageUrl: win ? win.webContents.getURL() : null,
+              isBridgePage: (origin) =>
+                isAllowedBridgeOrigin(origin, {
+                  remoteBases: configuredRemoteBases(),
+                  localOrigins: localUiOrigins(),
+                }),
+              sendToMainPage: () => win?.webContents.send(CODE_MODE_MENU_CHANNEL),
+              focusLast: () => codeModeWindows.focusLast(),
+            });
+          },
+        }),
         { role: 'reload' },
         { role: 'forceReload' },
         { role: 'toggleDevTools' },

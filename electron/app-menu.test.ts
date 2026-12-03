@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it, vi } from 'vitest';
-import { OPEN_FOLDER_CHANNEL, fileMenuTemplate } from './app-menu.js';
+import { OPEN_FOLDER_CHANNEL, fileMenuTemplate, viewModeMenuItems } from './app-menu.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,5 +27,26 @@ describe('File menu', () => {
     const preload = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
     expect(main).toMatch(/webContents\.send\(OPEN_FOLDER_CHANNEL\)/);
     expect(preload).toContain(`'${OPEN_FOLDER_CHANNEL}'`);
+  });
+});
+
+describe('View > Cloud mode / Code mode', () => {
+  it('offers both modes with shortcuts and calls the matching handler', () => {
+    const onCloudMode = vi.fn();
+    const onCodeMode = vi.fn();
+    const items = viewModeMenuItems({ onCloudMode, onCodeMode }) as Array<{
+      label?: string;
+      accelerator?: string;
+      click?: () => void;
+    }>;
+    const cloud = items.find((i) => i.label === 'Cloud mode');
+    const code = items.find((i) => i.label === 'Code mode');
+    expect(cloud?.accelerator).toBe('CmdOrCtrl+Shift+1');
+    expect(code?.accelerator).toBe('CmdOrCtrl+Shift+2');
+    code?.click?.();
+    expect(onCodeMode).toHaveBeenCalledTimes(1);
+    expect(onCloudMode).not.toHaveBeenCalled();
+    cloud?.click?.();
+    expect(onCloudMode).toHaveBeenCalledTimes(1);
   });
 });

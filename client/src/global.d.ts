@@ -44,6 +44,16 @@ interface ElectronAPI {
     hubUrl: string;
     projectId: string;
   }) => Promise<{ linked: boolean; folderName?: string }>;
+  /** Desktop only: open (or focus) the Code mode window for a session this machine runs. */
+  openCodeMode?: (payload: {
+    hubUrl: string;
+    projectId: string;
+    sessionId: string;
+  }) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Desktop only: focus the most recent Code mode window; false when none is open. */
+  focusCodeMode?: () => Promise<boolean>;
+  /** Desktop only: View > Code mode was picked. Returns an unsubscribe. */
+  onCodeModeRequest?: (callback: () => void) => () => void;
   /** Desktop only: progress while a local session starts (clone output). Returns an unsubscribe. */
   onLocalSessionProgress?: (
     callback: (data: { projectId: string; message: string }) => void,

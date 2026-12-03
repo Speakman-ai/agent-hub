@@ -151,6 +151,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
         // `runsOn.machineId` matches can show its localhost preview here.
         desktopRunnerMachineId: ipcRenderer.sendSync('local-session:machine-id') || null,
         localSessionStatus: (payload) => ipcRenderer.invoke('local-session:status', payload),
+        // Open (or focus) the Code mode window for a desktop-run session this
+        // machine runs: ({ hubUrl, projectId, sessionId }) => { ok } | { ok: false, error }.
+        openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload),
+        // Focus the most recent Code mode window; resolves false when none is open.
+        focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
+        // View > Code mode was picked. Returns an unsubscribe function.
+        onCodeModeRequest: (callback) => {
+          const handler = () => callback();
+          ipcRenderer.on('menu:code-mode', handler);
+          return () => ipcRenderer.removeListener('menu:code-mode', handler);
+        },
         // Progress while a local session starts, e.g. clone output:
         // callback({ projectId, message }). Returns an unsubscribe function.
         onLocalSessionProgress: (callback) => {

@@ -77,6 +77,21 @@ export function desktopRunFinalizeBlock(
   return desktopRunOfflineReason(s);
 }
 
+/**
+ * Whether to offer "Open in Code mode": only in the desktop app, for a
+ * desktop-run session that runs on this machine. `clientMachineId` is null on
+ * web, on mobile and on pages the desktop app does not trust, which hides it
+ * there.
+ */
+export function canOpenCodeMode(
+  s: DesktopRunSessionFields | null | undefined,
+  clientMachineId: string | null,
+): boolean {
+  return (
+    !!s && isDesktopRunSession(s) && !!clientMachineId && s.runner_machine_id === clientMachineId
+  );
+}
+
 export function isDesktopRunnerStatusEvent(data: unknown): data is DesktopRunnerStatusEvent {
   if (!data || typeof data !== 'object') return false;
   const d = data as Record<string, unknown>;
