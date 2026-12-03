@@ -79,3 +79,65 @@ export async function resolveWorktreePath(
   if (!stat.isFile()) return { ok: false, error: `${shown} is a folder, not a file.` };
   return { ok: true, path: real, relative: path.relative(root, real).split(path.sep).join('/') };
 }
+
+/** A `.git` folder or file, in any case: macOS and Windows disks ignore case. */
+function isGitMetadata(segment: string): boolean {
+  return segment.toLowerCase() === '.git';
+}
+
+/**
+ * Resolves a worktree-relative path that may not exist yet, for writes that
+ * recreate or delete a file. The nearest existing parent folder goes through
+ * realpath and must be inside the worktree, so a symlinked folder cannot
+ * lead the write out, and the result must not be inside any `.git`, so it
+ * cannot reach git metadata either. The last segment itself is not followed.
+ */
+export async function resolveWorktreeTarget(
+  worktree: string,
+  relative: string,
+): Promise<WorktreePathResult> {
+  let root: string;
+  try {
+    root = await fsp.realpath(worktree);
+  } catch {
+    return { ok: false, error: 'The session worktree is not on this machine anymore.' };
+  }
+  const segments = relative.split('/');
+  if (
+    !relative ||
+    relative.length > MAX_PATH_LENGTH ||
+    relative.includes('\0') ||
+    relative.includes('\\') ||
+    path.isAbsolute(relative) ||
+    segments.some((s) => s === '' || s === '.' || s === '..') ||
+    segments.some(isGitMetadata)
+  ) {
+    return { ok: false, error: `${relative} is not a path inside this worktree.` };
+  }
+  const candidate = path.join(root, ...segments);
+  let dir = path.dirname(candidate);
+  let realDir: string | null = null;
+  while (inside(root, dir)) {
+    try {
+      realDir = await fsp.realpath(dir);
+      break;
+    } catch {
+      if (dir === root) break;
+      dir = path.dirname(dir);
+    }
+  }
+  if (!realDir || !inside(root, realDir)) {
+    return { ok: false, error: `${relative} is outside this session's worktree.` };
+  }
+  const resolved = path.join(realDir, path.relative(dir, candidate));
+  const resolvedRelative = path.relative(root, resolved).split(path.sep).join('/');
+  // Checked again after realpath: a symlinked folder can lead into .git.
+  if (resolvedRelative.split('/').some(isGitMetadata)) {
+    return { ok: false, error: `${relative} leads into git metadata.` };
+  }
+  return {
+    ok: true,
+    path: resolved,
+    relative: resolvedRelative,
+  };
+}

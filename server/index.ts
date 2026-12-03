@@ -3217,6 +3217,8 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     addBroadcastTap,
     setSystemPrompt: setDesktopRunnerSystemPrompt,
     clearSystemPrompt: clearDesktopRunnerSystemPrompt,
+    // Electron main snapshots each turn's folder for Code mode's Agent changes view.
+    snapshotTurns: true,
     // Each session gets its own worktree of the linked repo, like a Hub session.
     prepareWorktree: (args) =>
       ensureLocalSessionWorktree({

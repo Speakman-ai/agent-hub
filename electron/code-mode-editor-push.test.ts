@@ -310,7 +310,7 @@ describe('events stream (main to extension)', () => {
     const pending = bridge.push('s1', { ...OPEN, line: 9 });
     const again = connectEvents(config, onEvent);
     expect(await pending).toEqual({ ok: true });
-    expect(received.map((e) => e.line)).toEqual([3, 9]);
+    expect(received.map((e) => (e.type === 'openFile' ? e.line : null))).toEqual([3, 9]);
     again.dispose();
   });
 });

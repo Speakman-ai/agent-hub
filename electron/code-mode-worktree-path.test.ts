@@ -1,7 +1,11 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { parseFileOpenRequest, resolveWorktreePath } from './code-mode-worktree-path.js';
+import {
+  parseFileOpenRequest,
+  resolveWorktreePath,
+  resolveWorktreeTarget,
+} from './code-mode-worktree-path.js';
 
 let tmp: string;
 let worktree: string;
@@ -145,5 +149,46 @@ describe('parseFileOpenRequest', () => {
     expect(parseFileOpenRequest({ path: '' }).ok).toBe(false);
     expect(parseFileOpenRequest({ path: 'a\0b' }).ok).toBe(false);
     expect(parseFileOpenRequest({ path: 'a'.repeat(5000) }).ok).toBe(false);
+  });
+});
+
+describe('resolveWorktreeTarget', () => {
+  it('resolves a file that does not exist yet, in a folder that does not either', async () => {
+    expect(await resolveWorktreeTarget(worktree, 'src/new/deep.ts')).toEqual({
+      ok: true,
+      path: path.join(real(worktree), 'src', 'new', 'deep.ts'),
+      relative: 'src/new/deep.ts',
+    });
+  });
+
+  it('refuses paths outside the worktree and the .git folder', async () => {
+    for (const p of ['../secret.txt', '/etc/passwd', 'src/../../secret.txt', '.git/config', '']) {
+      expect(await resolveWorktreeTarget(worktree, p)).toMatchObject({ ok: false });
+    }
+  });
+
+  it('refuses a folder symlinked into .git, in any case', async () => {
+    fs.mkdirSync(path.join(worktree, '.git'));
+    fs.writeFileSync(path.join(worktree, '.git', 'config'), '[core]\n');
+    fs.rmSync(path.join(worktree, 'src'), { recursive: true });
+    fs.symlinkSync(path.join(worktree, '.git'), path.join(worktree, 'src'));
+    expect(await resolveWorktreeTarget(worktree, 'src/config')).toEqual({
+      ok: false,
+      error: 'src/config leads into git metadata.',
+    });
+    expect(await resolveWorktreeTarget(worktree, 'src/new/hooks')).toMatchObject({ ok: false });
+    expect(await resolveWorktreeTarget(worktree, '.GIT/config')).toMatchObject({ ok: false });
+    expect(await resolveWorktreeTarget(worktree, 'vendor/lib/.git/HEAD')).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it('refuses a folder symlinked out of the worktree', async () => {
+    fs.symlinkSync(tmp, path.join(worktree, 'out'));
+    expect(await resolveWorktreeTarget(worktree, 'out/secret.txt')).toEqual({
+      ok: false,
+      error: "out/secret.txt is outside this session's worktree.",
+    });
+    expect(await resolveWorktreeTarget(worktree, 'out/missing/x.ts')).toMatchObject({ ok: false });
   });
 });

@@ -70,11 +70,16 @@ describe('buildExtension', () => {
       '[Content_Types].xml',
       'extension.vsixmanifest',
       'extension/dist/extension.js',
+      'extension/media/agent-hub.svg',
       'extension/package.json',
     ]);
     const manifest = JSON.parse(zip.get('extension/package.json')!.toString());
     expect(manifest.version).toBe(info.version);
     expect(manifest.main).toBe('./dist/extension.js');
+    // Every icon file the manifest names ships in the package.
+    for (const container of manifest.contributes.viewsContainers.activitybar) {
+      expect(zip.has(`extension/${container.icon}`)).toBe(true);
+    }
     expect(zip.get('extension.vsixmanifest')!.toString()).toContain(`Version="${info.version}"`);
     const bundle = zip.get('extension/dist/extension.js')!.toString();
     expect(bundle).toContain('require("vscode")');

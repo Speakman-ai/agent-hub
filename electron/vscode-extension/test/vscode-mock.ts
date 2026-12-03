@@ -29,7 +29,32 @@ export const mockState = {
   /** Paths openTextDocument refuses, as VS Code does for a missing file. */
   missingFiles: new Set<string>(),
   shown: [] as Array<{ path: string; selection: Range; revealed: Range | null }>,
+  /** Documents open in the editor; `isDirty` marks unsaved edits. */
+  textDocuments: [] as Array<{ uri: Uri; isDirty: boolean }>,
+  /** Built-in commands run (`vscode.diff`, `setContext`, view focus). */
+  executed: [] as Array<{ id: string; args: unknown[] }>,
+  treeViews: [] as MockTreeView[],
+  contentProviders: new Map<string, { provideTextDocumentContent(uri: Uri): unknown }>(),
+  decorationProviders: [] as Array<{ provideFileDecoration(uri: Uri): unknown }>,
+  textDocumentListeners: [] as Array<Listener<unknown>>,
+  /** File sizes `workspace.fs.stat` reports, by path; missing paths throw. */
+  fileSizes: new Map<string, number>(),
+  /** Answers for the next `showWarningMessage` / `showInformationMessage` calls, in order. */
+  answers: [] as Array<string | undefined>,
+  quickPickAnswer: undefined as unknown,
 };
+
+export interface MockTreeView {
+  id: string;
+  provider: {
+    getChildren(node?: unknown): unknown;
+    getTreeItem(node: unknown): TreeItem;
+  };
+  title: string | undefined;
+  description: string | undefined;
+  badge: { value: number; tooltip: string } | undefined;
+  dispose(): void;
+}
 
 export function resetVscodeMock(): void {
   mockState.commands.clear();
@@ -39,8 +64,23 @@ export function resetVscodeMock(): void {
   mockState.activeTextEditor = undefined;
   mockState.missingFiles.clear();
   mockState.shown.length = 0;
+  mockState.textDocuments.length = 0;
+  mockState.executed.length = 0;
+  mockState.treeViews.length = 0;
+  mockState.contentProviders.clear();
+  mockState.decorationProviders.length = 0;
+  mockState.textDocumentListeners.length = 0;
+  mockState.fileSizes.clear();
+  mockState.answers.length = 0;
+  mockState.quickPickAnswer = undefined;
   window.showInformationMessage.mockClear();
   window.showWarningMessage.mockClear();
+  window.showQuickPick.mockClear();
+}
+
+/** Fire the text-document listeners, as typing or saving would. */
+export function fireTextDocumentChange(): void {
+  for (const l of mockState.textDocumentListeners) l({});
 }
 
 export const StatusBarAlignment = { Left: 1, Right: 2 } as const;
@@ -60,15 +100,81 @@ export class Range {
   ) {}
 }
 
-export const Uri = {
-  file: (fsPath: string) => ({ scheme: 'file', fsPath }),
-};
+export class Uri {
+  constructor(
+    readonly scheme: string,
+    readonly path: string,
+    readonly query: string,
+  ) {}
+  get fsPath(): string {
+    return this.path;
+  }
+  toString(): string {
+    return `${this.scheme}:${this.path}${this.query ? `?${this.query}` : ''}`;
+  }
+  static file(fsPath: string): Uri {
+    return new Uri('file', fsPath, '');
+  }
+  static from(parts: { scheme: string; path?: string; query?: string }): Uri {
+    return new Uri(parts.scheme, parts.path ?? '', parts.query ?? '');
+  }
+}
+
+export const TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 } as const;
+
+export class ThemeIcon {
+  static readonly Folder = new ThemeIcon('folder');
+  static readonly File = new ThemeIcon('file');
+  constructor(readonly id: string) {}
+}
+
+export class ThemeColor {
+  constructor(readonly id: string) {}
+}
+
+export class FileDecoration {
+  constructor(
+    readonly badge?: string,
+    readonly tooltip?: string,
+    readonly color?: ThemeColor,
+  ) {}
+}
+
+export class TreeItem {
+  id?: string;
+  description?: string;
+  tooltip?: string;
+  iconPath?: unknown;
+  contextValue?: string;
+  resourceUri?: Uri;
+  command?: { command: string; title: string; arguments?: unknown[] };
+  constructor(
+    readonly label: string,
+    readonly collapsibleState: number,
+  ) {}
+}
+
+export class EventEmitter<T> {
+  private listeners: Array<(value: T) => void> = [];
+  readonly event = (listener: (value: T) => void) => {
+    this.listeners.push(listener);
+    return disposable(() => {
+      this.listeners = this.listeners.filter((l) => l !== listener);
+    });
+  };
+  fire(value: T): void {
+    for (const l of this.listeners) l(value);
+  }
+  dispose(): void {
+    this.listeners = [];
+  }
+}
 
 /** A text document over `text`; lines split on newlines. */
 export function mockDocument(fsPath: string, text: string, languageId = 'typescript') {
   const lines = text.split('\n');
   return {
-    uri: { scheme: 'file', fsPath },
+    uri: Uri.file(fsPath),
     languageId,
     lineAt: (line: number) => ({
       text: lines[line],
@@ -99,6 +205,10 @@ export const commands = {
     return disposable(() => mockState.commands.delete(id));
   }),
   executeCommand: vi.fn(async (id: string, ...args: unknown[]) => {
+    if (id === 'setContext' || id === 'vscode.diff' || id.endsWith('.focus')) {
+      mockState.executed.push({ id, args });
+      return undefined;
+    }
     const handler = mockState.commands.get(id);
     if (!handler) throw new Error(`command '${id}' not found`);
     return handler(...args);
@@ -129,33 +239,85 @@ export const window = {
     mockState.statusItems.push(item);
     return item;
   }),
-  showInformationMessage: vi.fn(async (_message: string) => undefined),
-  showWarningMessage: vi.fn(async (_message: string) => undefined),
+  showInformationMessage: vi.fn(
+    async (_message: string, ..._items: unknown[]): Promise<string | undefined> =>
+      mockState.answers.shift(),
+  ),
+  showWarningMessage: vi.fn(
+    async (_message: string, ..._items: unknown[]): Promise<string | undefined> =>
+      mockState.answers.shift(),
+  ),
+  showQuickPick: vi.fn(async (_items: unknown[], _opts?: unknown) => mockState.quickPickAnswer),
+  createTreeView: vi.fn((id: string, opts: { treeDataProvider: MockTreeView['provider'] }) => {
+    const view: MockTreeView = {
+      id,
+      provider: opts.treeDataProvider,
+      title: undefined,
+      description: undefined,
+      badge: undefined,
+      dispose: () => {},
+    };
+    mockState.treeViews.push(view);
+    return view;
+  }),
+  registerFileDecorationProvider: vi.fn(
+    (provider: { provideFileDecoration(uri: Uri): unknown }) => {
+      mockState.decorationProviders.push(provider);
+      return disposable();
+    },
+  ),
   get activeTextEditor() {
     return mockState.activeTextEditor;
   },
-  showTextDocument: vi.fn(async (doc: { uri: { fsPath: string } }, opts: { selection: Range }) => {
-    const entry = {
-      path: doc.uri.fsPath,
-      selection: opts.selection,
-      revealed: null as Range | null,
-    };
-    mockState.shown.push(entry);
-    return {
-      revealRange: (range: Range) => {
-        entry.revealed = range;
-      },
-    };
-  }),
+  showTextDocument: vi.fn(
+    async (doc: { uri: { fsPath: string } } | Uri, opts?: { selection: Range }) => {
+      const entry = {
+        path: doc instanceof Uri ? doc.fsPath : doc.uri.fsPath,
+        selection: opts?.selection as Range,
+        revealed: null as Range | null,
+      };
+      mockState.shown.push(entry);
+      return {
+        revealRange: (range: Range) => {
+          entry.revealed = range;
+        },
+      };
+    },
+  ),
   onDidChangeWindowState: vi.fn((listener: Listener<{ focused: boolean }>) => {
     mockState.windowStateListeners.push(listener);
     return disposable();
   }),
 };
 
+const onTextDocument = (listener: Listener<unknown>) => {
+  mockState.textDocumentListeners.push(listener);
+  return disposable();
+};
+
 export const workspace = {
   get workspaceFolders() {
     return mockState.workspaceFolders;
+  },
+  get textDocuments() {
+    return mockState.textDocuments;
+  },
+  onDidChangeTextDocument: vi.fn(onTextDocument),
+  onDidSaveTextDocument: vi.fn(onTextDocument),
+  onDidCloseTextDocument: vi.fn(onTextDocument),
+  registerTextDocumentContentProvider: vi.fn(
+    (scheme: string, provider: { provideTextDocumentContent(uri: Uri): unknown }) => {
+      mockState.contentProviders.set(scheme, provider);
+      return disposable(() => mockState.contentProviders.delete(scheme));
+    },
+  ),
+  fs: {
+    stat: vi.fn(async (uri: Uri) => {
+      const size = mockState.fileSizes.get(uri.fsPath);
+      if (size === undefined) throw new Error(`ENOENT ${uri.fsPath}`);
+      return { size };
+    }),
+    readFile: vi.fn(async (uri: Uri) => new TextEncoder().encode(`disk:${uri.fsPath}`)),
   },
   openTextDocument: vi.fn(async (uri: { fsPath: string }) => {
     if (mockState.missingFiles.has(uri.fsPath)) {

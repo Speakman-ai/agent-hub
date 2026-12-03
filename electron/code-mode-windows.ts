@@ -400,8 +400,14 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return sent.ok ? sent : { ok: false, error: 'no-panel', message: sent.message };
   }
 
+  /** The worktree of the session's open window; null when it has none. */
+  function folderOf(sessionId: string): string | null {
+    return liveEntry(sessionId)?.folder ?? null;
+  }
+
   return {
     open,
+    folderOf,
     focusLast,
     togglePanel,
     focusPanelTab,

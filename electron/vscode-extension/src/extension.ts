@@ -1,11 +1,13 @@
 /**
  * Agent Hub extension for the Code mode editor. Shows the session's linked
  * card and branch in the status bar, sends panel commands and selections to
- * the Code mode window over the editor bridge, and opens files the panel asks
- * for over the bridge's events stream.
+ * the Code mode window over the editor bridge, opens files the panel asks
+ * for over the bridge's events stream, and lists what each agent turn
+ * changed in the Agent changes view.
  */
 import * as vscode from 'vscode';
 import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
+import { CHANGES_COMMANDS, registerAgentChanges } from './agent-changes.js';
 import { bridgeConfigFromEnv, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
@@ -17,6 +19,7 @@ export const COMMANDS = {
   openEpic: 'agentHub.openEpic',
   openBoard: 'agentHub.openBoard',
   sendSelection: 'agentHub.sendSelection',
+  ...CHANGES_COMMANDS,
 } as const;
 
 const CONTEXT_REFRESH_MS = 60_000;
@@ -134,6 +137,8 @@ export function activate(context: vscode.ExtensionContext, options: ActivateOpti
   render();
   item.show();
 
+  const changes = registerAgentChanges(context, send, folder);
+
   const connect =
     options.connectEvents !== undefined
       ? options.connectEvents
@@ -144,6 +149,8 @@ export function activate(context: vscode.ExtensionContext, options: ActivateOpti
     // Ack on receipt so main stops resending; an open that then fails says so here.
     void send?.({ type: 'ack', id: event.id });
     if (event.type === 'openFile') void openFileAt(event);
+    else if (event.type === 'turnChanges') changes.onTurnChanges(event.turn);
+    else if (event.type === 'turnRemoved') changes.onTurnRemoved(event.turnId);
   });
 
   const timer = setInterval(() => void refreshContext(), CONTEXT_REFRESH_MS);

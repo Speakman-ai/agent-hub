@@ -25,7 +25,11 @@ import {
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
   DESKTOP_RUNNER_IPC_PUSH,
+  DESKTOP_RUNNER_IPC_TURN_SNAPSHOT,
+  DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL,
+  DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT,
   parseHubToRunnerFrame,
+  type DesktopRunnerTurnSnapshotRequest,
   type DesktopRunnerPushRequest,
   type HubPushBranchFrame,
   type HubPreviewStartFrame,
@@ -176,8 +180,17 @@ export interface LocalRunnerHostDeps {
       | HostOutboundMessage
       | HostPreviewOpMessage
       | DesktopRunnerPushRequest
-      | HostCodeModeFolderResult,
+      | HostCodeModeFolderResult
+      | DesktopRunnerTurnSnapshotRequest
+      | { type: typeof DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL; id: string },
   ): void;
+  /**
+   * Ask main to snapshot the folder when a turn starts and ends, for Code
+   * mode's Agent changes view. The CLI starts only after the start snapshot.
+   */
+  snapshotTurns?: boolean;
+  /** How long a turn waits for main's snapshot before going on without it (default 15 s). */
+  turnSnapshotTimeoutMs?: number;
   /**
    * Create or reuse the session's worktree. Absent: turns, terminal and
    * preview run in the linked folder, and no workspace is reported.
@@ -330,6 +343,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       resolve: (r: LocalVerifyReply) => void;
       timer: ReturnType<typeof setTimeout>;
     }
+  >();
+  const turnSnapshotTimeoutMs = deps.turnSnapshotTimeoutMs ?? 15_000;
+  const pendingSnapshots = new Map<
+    string,
+    { resolve: () => void; timer: ReturnType<typeof setTimeout> }
   >();
   const hubKeyOf = (hub: { hubUrl: string }) => normalizeHubUrl(hub.hubUrl) ?? hub.hubUrl;
   const turnKey = (hubKey: string, turnId: string) => `${hubKey}\n${turnId}`;
@@ -727,6 +745,53 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     });
   }
 
+  /**
+   * Snapshot the turn's folder in main. Never fails the turn: no answer in
+   * time, or no IPC, only means the Agent changes view misses this turn.
+   * A timed-out snapshot is cancelled in main so it never counts.
+   */
+  function snapshotTurn(
+    phase: 'start' | 'end',
+    sessionId: string,
+    turnId: string,
+    folder: string | null,
+  ): Promise<void> {
+    if (!deps.snapshotTurns || !folder) return Promise.resolve();
+    const id = randomUUID();
+    return new Promise<void>((resolve) => {
+      const settle = () => {
+        clearTimeout(timer);
+        pendingSnapshots.delete(id);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        logger.warn(`[desktop-runner] turn ${phase} snapshot timed out for ${sessionId}`);
+        settle();
+        // The turn goes on now, so whatever main captures from here could hold
+        // the agent's edits: main stops the snapshot and drops what it wrote.
+        try {
+          deps.send({ type: DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL, id });
+        } catch (err) {
+          logger.warn(`[desktop-runner] turn snapshot cancel failed: ${(err as Error).message}`);
+        }
+      }, turnSnapshotTimeoutMs);
+      pendingSnapshots.set(id, { resolve: settle, timer });
+      try {
+        deps.send({
+          type: DESKTOP_RUNNER_IPC_TURN_SNAPSHOT,
+          id,
+          phase,
+          sessionId,
+          turnId,
+          folder,
+        });
+      } catch (err) {
+        logger.warn(`[desktop-runner] turn snapshot IPC failed: ${(err as Error).message}`);
+        settle();
+      }
+    });
+  }
+
   async function waitIdle(sessionId: string): Promise<void> {
     let quiet = 0;
     while (quiet < idleChecks) {
@@ -787,6 +852,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     turns.set(key, state);
     let releasePreview: (() => void) | null = null;
     let untap: (() => void) | null = null;
+    let snapshotted = false;
+    const endSnapshot = async () => {
+      if (!snapshotted) return;
+      snapshotted = false;
+      await snapshotTurn('end', sessionId, turnId, state.folder);
+    };
     const relay = (f: RunnerToHubFrame) => {
       if (!state.detached) out(hub.hubUrl, f);
     };
@@ -806,6 +877,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         preview.setSpec(sessionId, hub.hubUrl, folder, frame.devServer ?? null, project.id);
         releasePreview = preview.hold(sessionId, hub.hubUrl, folder);
       }
+      await snapshotTurn('start', sessionId, turnId, folder);
+      snapshotted = true;
       deps.setSystemPrompt(sessionId, frame.systemPrompt);
       untap = deps.addBroadcastTap((data) => {
         if (data.sessionId !== sessionId) return;
@@ -819,6 +892,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       if (!state.detached && deps.prepareWorktree) {
         await reportWorkspace(hub.hubUrl, sessionId, folder);
       }
+      // Before turn-done, so the Hub cannot start the next turn while this one is being read.
+      await endSnapshot();
       relay({
         type: 'turn-done',
         turnId,
@@ -826,6 +901,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         ...(state.cancelled ? { cancelled: true } : {}),
       });
     } catch (err) {
+      await endSnapshot();
       relay({
         type: 'turn-error',
         turnId,
@@ -1417,6 +1493,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
     if (closed.type === DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER) {
       void codeModeFolder(raw as Record<string, unknown>);
+      return true;
+    }
+    if (closed.type === DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT) {
+      const id = (raw as { id?: unknown }).id;
+      if (typeof id === 'string') pendingSnapshots.get(id)?.resolve();
       return true;
     }
     if (closed.type === DESKTOP_RUNNER_IPC_PREVIEW_RESULT) {

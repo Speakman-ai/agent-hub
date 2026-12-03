@@ -76,10 +76,15 @@ describe('manifest', () => {
     expect(manifest.displayName).toBe('Agent Hub');
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
+      "Agent Hub: Discard this file's changes",
       'Agent Hub: Focus chat',
       'Agent Hub: Open board',
+      'Agent Hub: Open changes',
       'Agent Hub: Open linked epic',
+      'Agent Hub: Refresh agent changes',
       'Agent Hub: Send selection to Agent Hub',
+      'Agent Hub: Show agent changes',
+      'Agent Hub: Show changes from an earlier turn',
     ]);
     expect(manifest.contributes.commands.map((c) => c.command).sort()).toEqual(
       Object.values(COMMANDS).sort(),

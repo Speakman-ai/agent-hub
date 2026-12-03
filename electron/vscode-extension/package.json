@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, and selections into chat.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, and what each agent turn changed.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -46,6 +46,34 @@
         "command": "agentHub.sendSelection",
         "title": "Send selection to Agent Hub",
         "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.showChanges",
+        "title": "Show agent changes",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.pickTurn",
+        "title": "Show changes from an earlier turn",
+        "category": "Agent Hub",
+        "icon": "$(history)"
+      },
+      {
+        "command": "agentHub.refreshChanges",
+        "title": "Refresh agent changes",
+        "category": "Agent Hub",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "agentHub.openChange",
+        "title": "Open changes",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.discardChange",
+        "title": "Discard this file's changes",
+        "category": "Agent Hub",
+        "icon": "$(discard)"
       }
     ],
     "menus": {
@@ -55,6 +83,40 @@
           "when": "resourceScheme == file",
           "group": "9_agentHub@1"
         }
+      ],
+      "view/title": [
+        {
+          "command": "agentHub.pickTurn",
+          "when": "view == agentHub.changes",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentHub.refreshChanges",
+          "when": "view == agentHub.changes",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "agentHub.discardChange",
+          "when": "view == agentHub.changes && viewItem =~ /^agentHubChange(Dirty)?$/",
+          "group": "inline"
+        },
+        {
+          "command": "agentHub.discardChange",
+          "when": "view == agentHub.changes && viewItem =~ /^agentHubChange(Dirty)?$/",
+          "group": "1_modification"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "agentHub.openChange",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.discardChange",
+          "when": "false"
+        }
       ]
     },
     "keybindings": [
@@ -63,6 +125,40 @@
         "key": "ctrl+alt+l",
         "mac": "cmd+alt+l",
         "when": "editorTextFocus"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentHub",
+          "title": "Agent Hub",
+          "icon": "media/agent-hub.svg"
+        }
+      ]
+    },
+    "views": {
+      "agentHub": [
+        {
+          "id": "agentHub.changes",
+          "name": "Agent changes"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "agentHub.changes",
+        "contents": "No agent turn has finished in this session yet.",
+        "when": "agentHub.changesState == noTurns"
+      },
+      {
+        "view": "agentHub.changes",
+        "contents": "The last turn changed no files.\n[Show an earlier turn](command:agentHub.pickTurn)",
+        "when": "agentHub.changesState == empty"
+      },
+      {
+        "view": "agentHub.changes",
+        "contents": "This editor is not connected to an Agent Hub session.",
+        "when": "agentHub.changesState == disconnected"
       }
     ]
   }

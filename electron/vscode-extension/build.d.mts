@@ -1,5 +1,6 @@
 export const VSIX_NAME: string;
 export const BUNDLE_INFO_NAME: string;
+export const MEDIA: string[];
 export function stampVersion(version: string, bundle: Buffer): string;
 export function vsixManifest(pkg: Record<string, unknown>): string;
 export function createZip(entries: Array<{ name: string; data: Buffer }>): Buffer;
