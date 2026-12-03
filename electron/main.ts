@@ -83,6 +83,7 @@ import {
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
 } from '../shared/utils/desktopRunnerProtocol.js';
 import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
+import { createCodeServerQuitGuard, createCodeServerRuntime } from './code-server-runtime.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -282,6 +283,14 @@ const desktopRunner = createDesktopRunner({
   appVersion: () => app.getVersion(),
 });
 const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner);
+
+// Code mode editor: one local code-server per open worktree folder,
+// downloaded into userData on first use.
+const codeServerRuntime = createCodeServerRuntime({
+  rootDir: path.join(USER_DATA, 'code-server'),
+  arch: resolveEffectiveArch(process.arch, app.runningUnderARM64Translation),
+  log: (message) => console.log(message),
+});
 
 // Local preview for desktop-run sessions: the agent's preview tool drives a
 // hidden window per session, pinned to the app's localhost origin. Not
@@ -1152,7 +1161,13 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => {
+const holdQuitForCodeServers = createCodeServerQuitGuard({
+  stopAll: () => codeServerRuntime.stopAll(),
+  quit: () => app.quit(),
+});
+
+app.on('before-quit', (event) => {
+  if (!holdQuitForCodeServers(event)) return;
   desktopRunner.stopAll();
   previewScreencaster.stopAll();
   previewDriver.closeAll();
