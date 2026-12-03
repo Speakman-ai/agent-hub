@@ -48,13 +48,23 @@ export interface CodeModeWindowHandle {
   togglePanel(): void;
   /** Show the panel, switched to `tab`, and focus it. */
   focusPanelTab(tab: PanelTab): void;
+  close(): void;
 }
 
 export interface CodeModeOpenTarget {
   sessionId: string;
   hubUrl: string;
   projectId: string;
+  tab?: PanelTab;
+  /** See `CodeModeOpenRequest.waitForEditor`. */
+  waitForEditor?: boolean;
 }
+
+type OpenResult = { ok: true } | { ok: false; error: string };
+
+/** Folder lookups for a session created a moment ago, before its worktree exists. */
+export const CODE_MODE_FOLDER_ATTEMPTS = 5;
+export const CODE_MODE_FOLDER_RETRY_MS = 1_000;
 
 export interface CodeModeWindowsDeps {
   runtime: Pick<CodeServerRuntime, 'startCodeServer' | 'stopCodeServer'>;
@@ -67,6 +77,7 @@ export interface CodeModeWindowsDeps {
     projectId: string;
   }): CodeModeWindowHandle;
   log?: (message: string) => void;
+  wait?: (ms: number) => Promise<void>;
 }
 
 export function codeModeProgressStatus(progress: CodeServerProgress): CodeModeStatus {
@@ -96,20 +107,38 @@ interface Entry {
   sessionId: string;
   folder: string;
   win: CodeModeWindowHandle;
-  starting: boolean;
+  /** The start in progress, if any. */
+  run: Promise<OpenResult | null> | null;
+  /** How the last finished start went; null before one finishes. */
+  outcome: OpenResult | null;
   closed: boolean;
 }
 
+/** `created`: this open, or the lookup it joined, made the window. */
+type EntryResult = { ok: true; entry: Entry; created: boolean } | { ok: false; error: string };
+
 export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   const log = deps.log ?? (() => {});
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const windows = new Map<string, Entry>();
   // Opens still resolving their folder, so a double click makes one window.
-  const opening = new Map<string, Promise<{ ok: true } | { ok: false; error: string }>>();
+  const opening = new Map<string, { promise: Promise<EntryResult>; retry: boolean }>();
   let lastFocused: Entry | null = null;
 
-  async function start(entry: Entry): Promise<void> {
-    if (entry.starting || entry.closed) return;
-    entry.starting = true;
+  /** Start the editor, or join the start already running; null when the window closed. */
+  function start(entry: Entry): Promise<OpenResult | null> {
+    if (entry.closed) return Promise.resolve(null);
+    if (entry.run) return entry.run;
+    const run = runStart(entry).then((outcome) => {
+      entry.run = null;
+      entry.outcome = outcome;
+      return outcome;
+    });
+    entry.run = run;
+    return run;
+  }
+
+  async function runStart(entry: Entry): Promise<OpenResult | null> {
     const show = (status: CodeModeStatus) => {
       if (!entry.closed && !entry.win.isDestroyed()) entry.win.showStatus(status);
     };
@@ -119,18 +148,47 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
         folder: entry.folder,
         onProgress: (p) => show(codeModeProgressStatus(p)),
       });
-      if (entry.closed) return;
+      if (entry.closed) return null;
       await entry.win.setCookie(instance.origin, instance.cookie);
-      if (entry.closed) return;
+      if (entry.closed) return null;
       await entry.win.loadEditor(instance.url);
       show({ state: 'ready' });
+      return { ok: true };
     } catch (err) {
-      if (entry.closed) return;
+      if (entry.closed) return null;
       log(`[code-mode] ${entry.sessionId}: ${err instanceof Error ? err.message : String(err)}`);
-      show({ state: 'error', message: codeModeErrorMessage(err) });
-    } finally {
-      entry.starting = false;
+      const message = codeModeErrorMessage(err);
+      show({ state: 'error', message });
+      return { ok: false, error: message };
     }
+  }
+
+  /**
+   * For `waitForEditor` callers: wait for the start in progress, start again a
+   * window that had already failed before this open, and on failure close the
+   * window so the caller's fallback leaves nothing broken behind. A window this
+   * open created is never restarted: its first failure is the answer.
+   */
+  async function awaitEditor(
+    entry: Entry,
+    tab: PanelTab | undefined,
+    created: boolean,
+  ): Promise<OpenResult> {
+    const outcome = entry.run
+      ? await entry.run
+      : entry.outcome?.ok === false && !created
+        ? await start(entry)
+        : entry.outcome;
+    if (outcome && !outcome.ok) {
+      if (!entry.win.isDestroyed()) entry.win.close();
+      return outcome;
+    }
+    if (!outcome || entry.closed || entry.win.isDestroyed()) {
+      return { ok: false, error: 'The Code mode window was closed.' };
+    }
+    // Loading the editor focuses it; hand focus back to the panel tab asked for.
+    if (tab) entry.win.focusPanelTab(tab);
+    return { ok: true };
   }
 
   function onClosed(entry: Entry): void {
@@ -144,16 +202,24 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     });
   }
 
-  async function openNew(
+  async function resolveFolder(
     target: CodeModeOpenTarget,
-  ): Promise<{ ok: true } | { ok: false; error: string }> {
-    const resolved = await deps.resolveFolder(target);
-    if (!resolved.ok) return resolved;
-    const existing = windows.get(target.sessionId);
-    if (existing && !existing.win.isDestroyed()) {
-      existing.win.focus();
-      return { ok: true };
+    retry: boolean,
+  ): Promise<CodeModeFolderResult> {
+    const attempts = retry ? CODE_MODE_FOLDER_ATTEMPTS : 1;
+    for (let attempt = 1; ; attempt++) {
+      const resolved = await deps.resolveFolder(target);
+      if (resolved.ok || attempt >= attempts) return resolved;
+      log(`[code-mode] ${target.sessionId}: folder not ready (${resolved.error}), retrying`);
+      await wait(CODE_MODE_FOLDER_RETRY_MS);
     }
+  }
+
+  async function createEntry(target: CodeModeOpenTarget, retry: boolean): Promise<EntryResult> {
+    const resolved = await resolveFolder(target, retry);
+    if (!resolved.ok) return resolved;
+    const existing = liveEntry(target.sessionId);
+    if (existing) return { ok: true, entry: existing, created: false };
     const win = deps.createWindow({
       sessionId: target.sessionId,
       title: `${path.basename(resolved.folder)} (Code mode)`,
@@ -164,7 +230,8 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       sessionId: target.sessionId,
       folder: resolved.folder,
       win,
-      starting: false,
+      run: null,
+      outcome: null,
       closed: false,
     };
     windows.set(target.sessionId, entry);
@@ -174,25 +241,56 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       lastFocused = entry;
     });
     win.onRetry(() => void start(entry));
-    win.focus();
     void start(entry);
-    return { ok: true };
+    return { ok: true, entry, created: true };
+  }
+
+  function liveEntry(sessionId: string): Entry | null {
+    const entry = windows.get(sessionId);
+    return entry && !entry.closed && !entry.win.isDestroyed() ? entry : null;
+  }
+
+  /**
+   * The session's window, created once however many opens arrive while its
+   * folder resolves. Options that differ per caller (tab, waiting for the
+   * editor) are applied by `open`, never here, so a joining caller keeps its own.
+   */
+  async function ensureEntry(target: CodeModeOpenTarget): Promise<EntryResult> {
+    const existing = liveEntry(target.sessionId);
+    if (existing) return { ok: true, entry: existing, created: false };
+    const retry = !!target.waitForEditor;
+    const inFlight = opening.get(target.sessionId);
+    if (inFlight) {
+      const joined = await inFlight.promise;
+      // The lookup joined did not retry; one that waits for the editor gets its retries.
+      if (joined.ok || !retry || inFlight.retry) return joined;
+      return ensureEntry(target);
+    }
+    const promise = createEntry(target, retry)
+      .catch((err: unknown) => ({ ok: false as const, error: codeModeErrorMessage(err) }))
+      .finally(() => {
+        if (opening.get(target.sessionId)?.promise === promise) opening.delete(target.sessionId);
+      });
+    opening.set(target.sessionId, { promise, retry });
+    return promise;
   }
 
   /** Open the session's window, or focus it when it is already open. */
-  function open(target: CodeModeOpenTarget): Promise<{ ok: true } | { ok: false; error: string }> {
-    const existing = windows.get(target.sessionId);
-    if (existing && !existing.win.isDestroyed()) {
-      existing.win.focus();
-      return Promise.resolve({ ok: true });
+  async function open(target: CodeModeOpenTarget): Promise<OpenResult> {
+    const got = await ensureEntry(target);
+    if (!got.ok) return got;
+    const { entry, created } = got;
+    entry.win.focus();
+    if (target.tab) entry.win.focusPanelTab(target.tab);
+    if (target.waitForEditor) return awaitEditor(entry, target.tab, created);
+    const tab = target.tab;
+    if (tab && entry.run) {
+      // Loading the editor focuses it; hand focus back to the panel tab asked for.
+      void entry.run.then((outcome) => {
+        if (outcome?.ok && !entry.closed && !entry.win.isDestroyed()) entry.win.focusPanelTab(tab);
+      });
     }
-    const inFlight = opening.get(target.sessionId);
-    if (inFlight) return inFlight;
-    const promise = openNew(target)
-      .catch((err: unknown) => ({ ok: false as const, error: codeModeErrorMessage(err) }))
-      .finally(() => opening.delete(target.sessionId));
-    opening.set(target.sessionId, promise);
-    return promise;
+    return { ok: true };
   }
 
   /** Focus the most recently used Code mode window; false when none is open. */

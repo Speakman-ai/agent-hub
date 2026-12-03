@@ -49,6 +49,10 @@ interface ElectronAPI {
     hubUrl: string;
     projectId: string;
     sessionId: string;
+    /** Show the Hub panel on this tab. */
+    tab?: 'chat' | 'board' | 'epic' | 'wiki';
+    /** Resolve once the editor is up; a start failure closes the window and returns the error. */
+    waitForEditor?: boolean;
   }) => Promise<{ ok: true } | { ok: false; error: string }>;
   /** Desktop only: focus the most recent Code mode window; false when none is open. */
   focusCodeMode?: () => Promise<boolean>;

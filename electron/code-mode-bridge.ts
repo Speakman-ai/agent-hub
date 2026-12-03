@@ -15,6 +15,7 @@ import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
 } from '../shared/utils/desktopRunnerProtocol.js';
+import { PANEL_TABS, type PanelTab } from '../shared/utils/panelRoute.js';
 
 /** Page to main: open (or focus) the Code mode window for a session. */
 export const CODE_MODE_OPEN_CHANNEL = 'code-mode:open';
@@ -27,6 +28,15 @@ export interface CodeModeOpenRequest {
   hubUrl: string;
   projectId: string;
   sessionId: string;
+  /** Show the Hub panel on this tab and focus it. */
+  tab?: PanelTab;
+  /**
+   * Resolve only once the editor is up. A start failure then closes the
+   * window and comes back as the error, so the page can fall back to its
+   * chat view. A session created a moment ago may not have its worktree
+   * yet, so the folder lookup is retried for a few seconds.
+   */
+  waitForEditor?: boolean;
 }
 
 export type CodeModeOpenResult = { ok: true } | { ok: false; error: string };
@@ -44,7 +54,26 @@ export function parseCodeModeOpenRequest(
   if (!ID_RE.test(projectId)) return { ok: false, error: 'projectId is not a valid project id.' };
   const sessionId = typeof r.sessionId === 'string' ? r.sessionId.trim() : '';
   if (!ID_RE.test(sessionId)) return { ok: false, error: 'sessionId is not a valid session id.' };
-  return { ok: true, value: { hubUrl, projectId, sessionId } };
+  let tab: PanelTab | undefined;
+  if (r.tab !== undefined) {
+    if (!PANEL_TABS.includes(r.tab as PanelTab)) {
+      return { ok: false, error: `tab must be one of ${PANEL_TABS.join(', ')}.` };
+    }
+    tab = r.tab as PanelTab;
+  }
+  if (r.waitForEditor !== undefined && typeof r.waitForEditor !== 'boolean') {
+    return { ok: false, error: 'waitForEditor must be true or false.' };
+  }
+  return {
+    ok: true,
+    value: {
+      hubUrl,
+      projectId,
+      sessionId,
+      ...(tab ? { tab } : {}),
+      ...(r.waitForEditor ? { waitForEditor: true } : {}),
+    },
+  };
 }
 
 /**

@@ -5,6 +5,7 @@ import {
   type StartCodeServerOptions,
 } from './code-server-runtime.js';
 import {
+  CODE_MODE_FOLDER_ATTEMPTS,
   createCodeModeWindows,
   type CodeModeStatus,
   type CodeModeWindowHandle,
@@ -304,5 +305,172 @@ describe('Code mode windows', () => {
     const before = h.windows[0].focused;
     expect(h.manager.focusLast()).toBe(true);
     expect(h.windows[0].focused).toBe(before + 1);
+  });
+
+  describe('opening a new local session (waitForEditor)', () => {
+    const LAUNCH = { ...TARGET, tab: 'chat' as const, waitForEditor: true };
+
+    it('resolves once the editor is up, with the panel on the chat tab and focused last', async () => {
+      const h = setup();
+      await expect(h.manager.open(LAUNCH)).resolves.toEqual({ ok: true });
+      expect(h.windows[0].statuses.at(-1)).toEqual({ state: 'ready' });
+      expect(h.windows[0].loadEditor).toHaveBeenCalledTimes(1);
+      expect(h.windows[0].panelCalls).toEqual(['tab chat', 'tab chat']);
+    });
+
+    it('retries the folder lookup while the new worktree is not ready yet', async () => {
+      const wait = vi.fn(async () => {});
+      const h = setup({ wait });
+      h.resolveFolder
+        .mockResolvedValueOnce({ ok: false, error: 'not yet' } as never)
+        .mockResolvedValueOnce({ ok: false, error: 'not yet' } as never);
+      await expect(h.manager.open(LAUNCH)).resolves.toEqual({ ok: true });
+      expect(h.resolveFolder).toHaveBeenCalledTimes(3);
+      expect(wait).toHaveBeenCalledTimes(2);
+      expect(h.windows).toHaveLength(1);
+    });
+
+    it('gives up on the folder after a few tries with the last reason', async () => {
+      const h = setup({ wait: async () => {} });
+      h.resolveFolder.mockResolvedValue({ ok: false, error: 'no worktree' } as never);
+      await expect(h.manager.open(LAUNCH)).resolves.toEqual({ ok: false, error: 'no worktree' });
+      expect(h.resolveFolder).toHaveBeenCalledTimes(CODE_MODE_FOLDER_ATTEMPTS);
+      expect(h.windows).toHaveLength(0);
+    });
+
+    it('does not retry the folder for a plain open', async () => {
+      const h = setup({ wait: async () => {} });
+      h.resolveFolder.mockResolvedValue({ ok: false, error: 'no worktree' } as never);
+      await h.manager.open(TARGET);
+      expect(h.resolveFolder).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes the window and reports the reason when code-server cannot start', async () => {
+      const h = setup();
+      h.runtime.startCodeServer.mockRejectedValueOnce(
+        new CodeServerError('download', 'Could not download the code editor: offline'),
+      );
+      await expect(h.manager.open(LAUNCH)).resolves.toEqual({
+        ok: false,
+        error: 'Could not download the code editor: offline',
+      });
+      expect(h.windows[0].isDestroyed()).toBe(true);
+      expect(h.manager.sessions()).toEqual([]);
+      // A retry from the page opens a fresh window.
+      await expect(h.manager.open(LAUNCH)).resolves.toEqual({ ok: true });
+      expect(h.windows).toHaveLength(2);
+    });
+
+    it('focuses an already open window on the chat tab', async () => {
+      const h = setup();
+      await h.manager.open(TARGET);
+      await vi.waitFor(() => expect(h.windows[0].statuses.at(-1)).toEqual({ state: 'ready' }));
+      await expect(h.manager.open(LAUNCH)).resolves.toEqual({ ok: true });
+      expect(h.windows).toHaveLength(1);
+      expect(h.windows[0].panelCalls).toEqual(['tab chat', 'tab chat']);
+    });
+
+    it('starts a failed existing window again instead of reporting success', async () => {
+      const h = setup();
+      h.runtime.startCodeServer.mockRejectedValueOnce(
+        new CodeServerError('download', 'Could not download the code editor: offline'),
+      );
+      // Opened from the header: the failed window stays open with its own Retry.
+      await h.manager.open(TARGET);
+      await vi.waitFor(() => expect(h.windows[0].statuses.at(-1)?.state).toBe('error'));
+      await expect(h.manager.open(LAUNCH)).resolves.toEqual({ ok: true });
+      expect(h.windows).toHaveLength(1);
+      expect(h.runtime.startCodeServer).toHaveBeenCalledTimes(2);
+      expect(h.windows[0].statuses.at(-1)).toEqual({ state: 'ready' });
+    });
+
+    it('closes a failed existing window when starting it again fails too', async () => {
+      const h = setup();
+      h.runtime.startCodeServer.mockRejectedValue(
+        new CodeServerError('download', 'Could not download the code editor: offline'),
+      );
+      await h.manager.open(TARGET);
+      await vi.waitFor(() => expect(h.windows[0].statuses.at(-1)?.state).toBe('error'));
+      await expect(h.manager.open(LAUNCH)).resolves.toEqual({
+        ok: false,
+        error: 'Could not download the code editor: offline',
+      });
+      expect(h.windows[0].isDestroyed()).toBe(true);
+    });
+
+    it('waits for an existing window that is still starting', async () => {
+      let release!: (i: CodeServerInstance) => void;
+      const h = setup();
+      h.runtime.startCodeServer.mockImplementationOnce(
+        () => new Promise<CodeServerInstance>((resolve) => (release = resolve)),
+      );
+      await h.manager.open(TARGET);
+      let settled = false;
+      const launched = h.manager.open(LAUNCH).then((r) => {
+        settled = true;
+        return r;
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(settled).toBe(false);
+      release(instance());
+      await expect(launched).resolves.toEqual({ ok: true });
+      expect(h.runtime.startCodeServer).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps its own tab and wait when it joins a plain open still resolving the folder', async () => {
+      let resolveFolderNow!: (r: { ok: true; folder: string }) => void;
+      const h = setup();
+      h.resolveFolder.mockImplementationOnce(
+        () => new Promise((resolve) => (resolveFolderNow = resolve)),
+      );
+      h.runtime.startCodeServer.mockRejectedValueOnce(
+        new CodeServerError('download', 'Could not download the code editor: offline'),
+      );
+      const plain = h.manager.open(TARGET);
+      const launched = h.manager.open(LAUNCH);
+      resolveFolderNow({ ok: true, folder: FOLDER });
+      await expect(plain).resolves.toEqual({ ok: true });
+      // The start failed after the window opened: the waiting caller hears it,
+      // and no error window is left behind.
+      await expect(launched).resolves.toEqual({
+        ok: false,
+        error: 'Could not download the code editor: offline',
+      });
+      expect(h.windows).toHaveLength(1);
+      expect(h.resolveFolder).toHaveBeenCalledTimes(1);
+      expect(h.windows[0].panelCalls).toContain('tab chat');
+      expect(h.windows[0].isDestroyed()).toBe(true);
+    });
+
+    it('gets its folder retries when the plain lookup it joined fails', async () => {
+      let resolveFolderNow!: (r: { ok: false; error: string }) => void;
+      const h = setup({ wait: async () => {} });
+      h.resolveFolder.mockImplementationOnce(
+        () => new Promise((resolve) => (resolveFolderNow = resolve as never)),
+      );
+      const plain = h.manager.open(TARGET);
+      const launched = h.manager.open(LAUNCH);
+      resolveFolderNow({ ok: false, error: 'not yet' });
+      await expect(plain).resolves.toEqual({ ok: false, error: 'not yet' });
+      await expect(launched).resolves.toEqual({ ok: true });
+      expect(h.windows).toHaveLength(1);
+    });
+
+    it('reports a still-starting window that then fails, without starting it twice', async () => {
+      let fail!: (e: Error) => void;
+      const h = setup();
+      h.runtime.startCodeServer.mockImplementationOnce(
+        () => new Promise<CodeServerInstance>((_r, reject) => (fail = reject)),
+      );
+      await h.manager.open(TARGET);
+      const launched = h.manager.open(LAUNCH);
+      fail(new CodeServerError('spawn', 'The code editor did not start.'));
+      await expect(launched).resolves.toEqual({
+        ok: false,
+        error: 'The code editor did not start.',
+      });
+      expect(h.runtime.startCodeServer).toHaveBeenCalledTimes(1);
+      expect(h.windows[0].isDestroyed()).toBe(true);
+    });
   });
 });
