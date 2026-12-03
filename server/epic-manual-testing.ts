@@ -46,7 +46,7 @@ export function buildEpicCompleteManualTestingSection(
   const out = [
     '### Epic complete: post manual testing steps',
     '',
-    'Every card is Done or Cancelled. Do not create cards and do not start workers. Reply with one message for the person headed **How to test this epic**:',
+    'Every card is Done or Cancelled. Do not start workers, and create no cards beyond the spec gaps above. In the same reply, add a section for the person headed **How to test this epic**:',
     '- Numbered steps a person can follow to try what the epic shipped: where to go in the app, what to do, and what they should see. Group them by feature, not by card.',
     '- Include the checks workers listed under **Manual testing**, and call out anything that needs a specific build, device, OS, or account.',
     '- Skip work with nothing visible to try, and say so in one line.',

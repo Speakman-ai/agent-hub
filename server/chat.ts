@@ -247,6 +247,11 @@ import {
 } from './epic-spec.js';
 import { EPIC_WORKER_MANUAL_TESTING_NOTE } from './epic-manual-testing.js';
 import {
+  EPIC_WORKER_SPEC_GAP_NOTE,
+  formatEpicSpecForWorker,
+  joinEpicWorkerContext,
+} from './epic-spec-coverage.js';
+import {
   detectTagBlockInLastFence,
   extractJsonFromTagBody,
   stripFencedCodeBlockBodies,
@@ -1775,6 +1780,7 @@ Do not omit \`Evidence\`. **\`Next step\` is optional and must NOT be a parking 
 
   if (options.epicWorker) {
     prompt += `\n\n${EPIC_WORKER_MANUAL_TESTING_NOTE}`;
+    prompt += `\n\n${EPIC_WORKER_SPEC_GAP_NOTE}`;
   }
 
   // Active-PR awareness. When a previous session for this kanban card
@@ -3736,8 +3742,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           (session as { linked_epic_id?: string | null }).linked_epic_id ??
           null;
         if (epicIdForSpec) {
-          epicSpecContext = formatEpicSpecDecisionsForContext(
-            loadChosenSpecItemsForEpic(stmts as Stmts, epicIdForSpec),
+          const epicForSpec = linkedCardForPr?.epic_id
+            ? ((stmts as Stmts).getKanbanEpic.get(epicIdForSpec) as KanbanEpicRow | undefined)
+            : undefined;
+          epicSpecContext = joinEpicWorkerContext(
+            formatEpicSpecForWorker(epicForSpec),
+            formatEpicSpecDecisionsForContext(
+              loadChosenSpecItemsForEpic(stmts as Stmts, epicIdForSpec),
+            ),
           );
         }
       } catch {

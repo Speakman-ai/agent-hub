@@ -1131,6 +1131,10 @@ describe('EpicManager pause', () => {
     const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
     expect(content).toContain('Epic complete: post manual testing steps');
     expect(content).toContain('How to test this epic');
+    expect(content.indexOf('Epic complete: audit the spec first')).toBeGreaterThan(-1);
+    expect(content.indexOf('Epic complete: audit the spec first')).toBeLessThan(
+      content.indexOf('Epic complete: post manual testing steps'),
+    );
     expect(content).toContain(`\`${shipped.id}\` Payment form`);
     expect(content).not.toContain(open.id);
   });

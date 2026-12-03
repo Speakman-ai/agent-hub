@@ -25,7 +25,7 @@ describe('epic manual testing guidance', () => {
     ]).join('\n');
     expect(text).toContain('- `c1` Payment form (https://hub/pulls/7)');
     expect(text).toContain('- `c2` Receipt email');
-    expect(text).toContain('Do not create cards');
+    expect(text).toContain('Do not start workers');
   });
 
   it('adds the worker note only for sessions on an epic card', () => {
