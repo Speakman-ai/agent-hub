@@ -4,7 +4,9 @@
  * The window's own page (code-mode-shell.html) draws the status area, the
  * divider and the right-side panel slot. The editor is a WebContentsView laid
  * over the status area once it has loaded, in its own persistent partition so
- * code-server's cookie and storage never mix with the Hub UI's.
+ * code-server's cookie and storage never mix with the Hub UI's. The Agent Hub
+ * panel is a second WebContentsView over the slot (see code-mode-panel.ts);
+ * when the Hub cannot be reached the slot's offline state shows instead.
  *
  * A WebContentsView sits above the page and takes the mouse, so while the
  * divider is dragged the editor view is hidden and the page tracks the
@@ -14,11 +16,24 @@ import { BrowserWindow, WebContentsView, shell } from 'electron';
 import { promises as fsp, readFileSync } from 'fs';
 import path from 'path';
 import type { CodeModeStatus, CodeModeWindowHandle } from './code-mode-windows.js';
+import {
+  buildCodeModePanelUrl,
+  isPanelUrlOnHub,
+  panelHost,
+  panelStateForLoadFailure,
+  panelStateForResponse,
+  panelShowsTab,
+  type CodeModePanelRegistry,
+  type PanelLoadState,
+} from './code-mode-panel.js';
+import { DEFAULT_PANEL_TAB, type PanelTab } from '../shared/utils/panelRoute.js';
 
 export const CODE_MODE_SHELL_CHANNELS = {
   status: 'code-mode-shell:status',
   layout: 'code-mode-shell:layout',
   retry: 'code-mode-shell:retry',
+  panel: 'code-mode-shell:panel',
+  panelRetry: 'code-mode-shell:panel-retry',
   dragStart: 'code-mode-shell:drag-start',
   dragEnd: 'code-mode-shell:drag-end',
 } as const;
@@ -44,12 +59,32 @@ export interface Rect {
 
 /** Editor bounds in a content area of `size`, with the panel on the right. */
 export function editorBounds(size: { width: number; height: number }, panelWidth: number): Rect {
+  return codeModeLayout(size, panelWidth, false).editor;
+}
+
+/**
+ * Editor and panel bounds. A collapsed panel gives the editor the full width
+ * and has no bounds; the divider goes with it.
+ */
+export function codeModeLayout(
+  size: { width: number; height: number },
+  panelWidth: number,
+  collapsed: boolean,
+): { editor: Rect; panel: Rect | null } {
+  const height = Math.max(0, size.height);
+  if (collapsed) {
+    return { editor: { x: 0, y: 0, width: Math.max(0, size.width), height }, panel: null };
+  }
   const panel = clampPanelWidth(panelWidth, size.width);
+  const editorWidth = Math.max(0, size.width - panel - DIVIDER_WIDTH);
   return {
-    x: 0,
-    y: 0,
-    width: Math.max(0, size.width - panel - DIVIDER_WIDTH),
-    height: Math.max(0, size.height),
+    editor: { x: 0, y: 0, width: editorWidth, height },
+    panel: {
+      x: editorWidth + DIVIDER_WIDTH,
+      y: 0,
+      width: Math.max(0, size.width - editorWidth - DIVIDER_WIDTH),
+      height,
+    },
   };
 }
 
@@ -96,8 +131,13 @@ function openExternalHttp(url: string): void {
 export function createCodeModeWindow(opts: {
   sessionId: string;
   title: string;
+  hubUrl: string;
+  projectId: string;
   shellHtml: string;
   shellPreload: string;
+  /** The main window's preload; main gates what it exposes per sender. */
+  panelPreload: string;
+  panels: CodeModePanelRegistry;
   panelWidth: PanelWidthStore;
   log?: (message: string) => void;
 }): CodeModeWindowHandle {
@@ -126,8 +166,27 @@ export function createCodeModeWindow(opts: {
     },
   });
   editor.setBackgroundColor('#1e1e1e');
+  // No partition: the panel shares the main window's session, so the sign-in
+  // and the remote auth header injector already cover this Hub.
+  const panel = new WebContentsView({
+    webPreferences: {
+      preload: opts.panelPreload,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  panel.setBackgroundColor('#111827');
+  const panelId = panel.webContents.id;
+  opts.panels.register(panelId, opts.hubUrl);
+
   let editorOrigin: string | null = null;
   let editorAttached = false;
+  let panelAttached = false;
+  let collapsed = false;
+  let dragging = false;
+  let panelTab: PanelTab = DEFAULT_PANEL_TAB;
+  let panelState: PanelLoadState = { state: 'loading' };
   let lastStatus: CodeModeStatus = { state: 'resolving' };
   const retryListeners: Array<() => void> = [];
 
@@ -139,20 +198,69 @@ export function createCodeModeWindow(opts: {
   const layout = () => {
     if (win.isDestroyed()) return;
     const [width, height] = win.getContentSize();
-    editor.setBounds(editorBounds({ width, height }, panelWidth()));
+    const bounds = codeModeLayout({ width, height }, panelWidth(), collapsed);
+    editor.setBounds(bounds.editor);
+    syncPanelView(bounds.panel);
     win.webContents.send(CODE_MODE_SHELL_CHANNELS.layout, {
       panelWidth: panelWidth(),
       divider: DIVIDER_WIDTH,
+      collapsed,
     });
   };
   const sendStatus = () => {
     if (!win.isDestroyed()) win.webContents.send(CODE_MODE_SHELL_CHANNELS.status, lastStatus);
   };
+  const sendPanelState = () => {
+    if (!win.isDestroyed()) win.webContents.send(CODE_MODE_SHELL_CHANNELS.panel, panelState);
+  };
+
+  // The panel view is attached while it can show the Hub: not collapsed, not
+  // offline. While the divider drags it is hidden so the shell gets the mouse.
+  function syncPanelView(bounds: Rect | null) {
+    if (win.isDestroyed()) return;
+    const show = !!bounds && panelState.state !== 'offline';
+    if (show && !panelAttached) {
+      win.contentView.addChildView(panel);
+      panelAttached = true;
+    } else if (!show && panelAttached) {
+      win.contentView.removeChildView(panel);
+      panelAttached = false;
+    }
+    if (bounds) panel.setBounds(bounds);
+    if (panelAttached) panel.setVisible(!dragging);
+  }
+
+  function setPanelState(next: PanelLoadState) {
+    panelState = next;
+    layout();
+    sendPanelState();
+  }
+
+  function loadPanel(tab: PanelTab) {
+    panelTab = tab;
+    const url = buildCodeModePanelUrl(opts.hubUrl, {
+      projectId: opts.projectId,
+      sessionId: opts.sessionId,
+      tab,
+    });
+    if (!url) {
+      setPanelState({
+        state: 'offline',
+        host: panelHost(opts.hubUrl),
+        message: 'The Hub URL is not valid.',
+      });
+      return;
+    }
+    if (panelState.state === 'offline') setPanelState({ state: 'loading' });
+    // did-fail-load reports the failure; the rejection carries nothing more.
+    panel.webContents.loadURL(url).catch(() => {});
+  }
 
   win.on('resize', layout);
   win.webContents.on('did-finish-load', () => {
     layout();
     sendStatus();
+    sendPanelState();
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternalHttp(url);
@@ -163,10 +271,23 @@ export function createCodeModeWindow(opts: {
   win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.retry, () => {
     for (const l of retryListeners) l();
   });
+  // Retry the page the user was on (they may have switched tabs in the panel).
+  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.panelRetry, () => {
+    const current = panel.webContents.getURL();
+    if (!current || !isPanelUrlOnHub(current, opts.hubUrl)) {
+      loadPanel(panelTab);
+      return;
+    }
+    setPanelState({ state: 'loading' });
+    panel.webContents.loadURL(current).catch(() => {});
+  });
   win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.dragStart, () => {
+    dragging = true;
     if (editorAttached) editor.setVisible(false);
+    if (panelAttached) panel.setVisible(false);
   });
   win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.dragEnd, (_e, width: unknown) => {
+    dragging = false;
     const next = clampPanelWidth(width, win.getContentSize()[0]);
     opts.panelWidth.set(next).catch((err: unknown) => {
       log(`[code-mode] saving panel width failed: ${(err as Error)?.message ?? err}`);
@@ -195,6 +316,42 @@ export function createCodeModeWindow(opts: {
     sendStatus();
   });
 
+  // The panel stays on its Hub; other links open in the system browser.
+  panel.webContents.setWindowOpenHandler(({ url }) => {
+    openExternalHttp(url);
+    return { action: 'deny' };
+  });
+  const keepPanelOnHub = (e: { preventDefault(): void }, url: string) => {
+    if (isPanelUrlOnHub(url, opts.hubUrl)) return;
+    e.preventDefault();
+    openExternalHttp(url);
+  };
+  panel.webContents.on('will-navigate', keepPanelOnHub);
+  panel.webContents.on('will-redirect', keepPanelOnHub);
+  panel.webContents.on('did-fail-load', (_e, errorCode, errorDescription, _url, isMainFrame) => {
+    const next = panelStateForLoadFailure(opts.hubUrl, {
+      errorCode,
+      errorDescription,
+      isMainFrame,
+    });
+    if (next) setPanelState(next);
+  });
+  panel.webContents.on('did-navigate', (_e, _url, httpResponseCode) => {
+    const next = panelStateForResponse(opts.hubUrl, httpResponseCode);
+    if (next) setPanelState(next);
+  });
+  panel.webContents.on('did-finish-load', () => {
+    if (panelState.state === 'loading') setPanelState({ state: 'ready' });
+  });
+  panel.webContents.on('render-process-gone', (_e, details) => {
+    if (win.isDestroyed()) return;
+    setPanelState({
+      state: 'offline',
+      host: panelHost(opts.hubUrl),
+      message: `The panel stopped (${details.reason}).`,
+    });
+  });
+
   function detachEditor() {
     if (!editorAttached) return;
     editorAttached = false;
@@ -202,12 +359,16 @@ export function createCodeModeWindow(opts: {
   }
 
   win.on('closed', () => {
+    opts.panels.unregister(panelId);
     if (!editor.webContents.isDestroyed()) editor.webContents.close();
+    if (!panel.webContents.isDestroyed()) panel.webContents.close();
   });
 
   void win.loadFile(opts.shellHtml).catch((err: unknown) => {
     log(`[code-mode] shell page failed to load: ${(err as Error)?.message ?? err}`);
   });
+  loadPanel(DEFAULT_PANEL_TAB);
+  layout();
 
   return {
     focus() {
@@ -217,6 +378,7 @@ export function createCodeModeWindow(opts: {
       win.focus();
     },
     isDestroyed: () => win.isDestroyed(),
+    isFocused: () => !win.isDestroyed() && win.isFocused(),
     onClosed: (listener) => win.on('closed', listener),
     onFocused: (listener) => win.on('focus', listener),
     onRetry: (listener) => retryListeners.push(listener),
@@ -240,12 +402,32 @@ export function createCodeModeWindow(opts: {
       await editor.webContents.loadURL(url);
       if (win.isDestroyed()) return;
       if (!editorAttached) {
-        win.contentView.addChildView(editor);
+        // Below the panel, so a narrow window never paints the editor over it.
+        win.contentView.addChildView(editor, 0);
         editorAttached = true;
       }
       editor.setVisible(true);
       layout();
       editor.webContents.focus();
+    },
+    togglePanel() {
+      if (win.isDestroyed()) return;
+      collapsed = !collapsed;
+      layout();
+      if (collapsed && editorAttached) editor.webContents.focus();
+      else if (!collapsed && panelAttached) panel.webContents.focus();
+    },
+    focusPanelTab(tab) {
+      if (win.isDestroyed()) return;
+      collapsed = false;
+      const showing = panelShowsTab(panel.webContents.getURL(), opts.hubUrl, {
+        projectId: opts.projectId,
+        sessionId: opts.sessionId,
+        tab,
+      });
+      if (!showing || panelState.state === 'offline') loadPanel(tab);
+      layout();
+      if (panelAttached) panel.webContents.focus();
     },
   };
 }

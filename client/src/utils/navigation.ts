@@ -5,6 +5,13 @@ import {
   parseHubPane,
   type HubWorkspacePane,
 } from '@shared/utils/hub';
+import {
+  DEFAULT_PANEL_TAB,
+  PANEL_TABS,
+  buildPanelPath,
+  parsePanelTab,
+  type PanelTab,
+} from '@shared/utils/panelRoute';
 
 /**
  * Top-level navigation helpers for the web client.
@@ -405,9 +412,8 @@ export function panelNavigationState(panel: PanelRoute): NavigationState {
  * can load it directly, with an optional `?agent=` that skips the session
  * lookup.
  */
-export const PANEL_TABS = ['chat', 'board', 'epic', 'wiki'] as const;
-export type PanelTab = (typeof PANEL_TABS)[number];
-export const DEFAULT_PANEL_TAB: PanelTab = 'chat';
+export { PANEL_TABS, DEFAULT_PANEL_TAB, parsePanelTab, buildPanelPath };
+export type { PanelTab };
 
 export type PanelRoute = {
   projectId: string;
@@ -420,10 +426,6 @@ export type PanelRoute = {
 
 /** The Epic tab before the session's linked epic is known, or when it has none. */
 export const PANEL_NO_EPIC_VIEW = 'panel-epic';
-
-export function parsePanelTab(value: unknown): PanelTab {
-  return PANEL_TABS.includes(value as PanelTab) ? (value as PanelTab) : DEFAULT_PANEL_TAB;
-}
 
 export function parsePanelPath(pathname?: unknown, search?: unknown): PanelRoute | null {
   const raw = typeof pathname === 'string' ? pathname.trim() : '';
@@ -450,16 +452,6 @@ export function parsePanelPath(pathname?: unknown, search?: unknown): PanelRoute
     agentId: cleanSegment(params.get('agent')),
     basePath: parts.slice(0, anchor).join('/'),
   };
-}
-
-export function buildPanelPath(route: Omit<PanelRoute, 'basePath'> & { basePath?: string }) {
-  const base = (route.basePath ?? '').replace(/\/+$/, '');
-  const tab = parsePanelTab(route.tab);
-  const path = `${base}/panel/${encodeURIComponent(route.projectId)}/session/${encodeURIComponent(
-    route.sessionId,
-  )}${tab === DEFAULT_PANEL_TAB ? '' : `/${tab}`}`;
-  const agentId = cleanSegment(route.agentId);
-  return agentId ? `${path}?agent=${encodeURIComponent(agentId)}` : path;
 }
 
 /** The panel tab a top-level view belongs to, or null for a view outside the four tabs. */

@@ -1,0 +1,163 @@
+/**
+ * The Agent Hub panel in a Code mode window: the session's remote Hub on its
+ * compact panel route, in a WebContentsView beside the editor.
+ *
+ * The view shares the main window's session (cookies, localStorage and the
+ * remote auth header injector), so the sign-in the user already has on that
+ * Hub carries over and no key is handed to the page. It gets the main
+ * window's preload, but main answers the bridge questions for a panel only
+ * when the panel is on its own session's Hub origin. Nothing here imports
+ * Electron, so the rules run under plain Node in tests.
+ */
+import { buildPanelPath, DEFAULT_PANEL_TAB, type PanelTab } from '../shared/utils/panelRoute.js';
+import { normalizeRemoteBase } from './remote-connection-probe.js';
+import { urlOrigin, type RemoteConnection } from './remote-auth-scope.js';
+
+export type { PanelTab };
+
+/** The panel URL for a session: the Hub base (with any path prefix) plus the panel path. */
+export function buildCodeModePanelUrl(
+  hubUrl: string,
+  route: { projectId: string; sessionId: string; tab?: PanelTab },
+): string | null {
+  const base = normalizeRemoteBase(hubUrl);
+  if (!base) return null;
+  return `${base}${buildPanelPath({
+    projectId: route.projectId,
+    sessionId: route.sessionId,
+    tab: route.tab ?? DEFAULT_PANEL_TAB,
+  })}`;
+}
+
+/**
+ * Whether the panel's current URL already shows `tab` for the session. The
+ * page switches tabs in place (history updates), so this reads the live URL
+ * rather than the last tab main loaded.
+ */
+export function panelShowsTab(
+  currentUrl: string,
+  hubUrl: string,
+  route: { projectId: string; sessionId: string; tab: PanelTab },
+): boolean {
+  const target = buildCodeModePanelUrl(hubUrl, route);
+  if (!target || !currentUrl) return false;
+  try {
+    const a = new URL(currentUrl);
+    const b = new URL(target);
+    return a.origin === b.origin && a.pathname.replace(/\/+$/, '') === b.pathname;
+  } catch {
+    return false;
+  }
+}
+
+/** The panel stays on its Hub; anything else opens in the system browser. */
+export function isPanelUrlOnHub(url: string, hubUrl: string): boolean {
+  const hub = urlOrigin(hubUrl);
+  return !!hub && urlOrigin(url) === hub;
+}
+
+/**
+ * Tracks which webContents are Code mode panels and the Hub each belongs to,
+ * so main's IPC handlers can tell a panel sender from the main window.
+ */
+export function createCodeModePanelRegistry() {
+  const hubs = new Map<number, string>();
+  return {
+    register(webContentsId: number, hubUrl: string) {
+      hubs.set(webContentsId, hubUrl);
+    },
+    unregister(webContentsId: number) {
+      hubs.delete(webContentsId);
+    },
+    /** The panel's Hub URL, or null when the sender is not a Code mode panel. */
+    hubFor(webContentsId: number | null | undefined): string | null {
+      return typeof webContentsId === 'number' ? (hubs.get(webContentsId) ?? null) : null;
+    },
+  };
+}
+
+export type CodeModePanelRegistry = ReturnType<typeof createCodeModePanelRegistry>;
+
+/**
+ * Whether a sender may use the local session bridge (and learn the machine
+ * id). A Code mode panel passes only on its own session's Hub origin, and
+ * that Hub must still pass the normal gate; every other sender gets the
+ * normal gate unchanged.
+ */
+export function panelAwareBridgeAllowed(params: {
+  senderOrigin: string | null | undefined;
+  panelHubUrl: string | null;
+  isAllowedBridgeOrigin: (origin: string | null | undefined) => boolean;
+}): boolean {
+  if (params.panelHubUrl !== null) {
+    const hub = urlOrigin(params.panelHubUrl);
+    if (!hub || urlOrigin(params.senderOrigin ?? null) !== hub) return false;
+  }
+  return params.isAllowedBridgeOrigin(params.senderOrigin);
+}
+
+/**
+ * The connection config a panel's page sees. It talks to its own Hub even
+ * when the app's connection has since moved to another one; the API key is
+ * passed through only when the connection is for that same Hub.
+ */
+export function panelConnectionConfig(
+  connection: RemoteConnection,
+  hubUrl: string,
+): RemoteConnection {
+  const hub = urlOrigin(hubUrl);
+  if (connection.mode === 'remote' && hub && urlOrigin(connection.remoteUrl) === hub) {
+    return connection;
+  }
+  return { mode: 'remote', remoteUrl: normalizeRemoteBase(hubUrl) ?? hubUrl, apiKey: '' };
+}
+
+/**
+ * Whether a panel may write the app's connection-wide sign-in (the JWT slot
+ * the header injector reads). Only when the connection points at the
+ * panel's Hub; a panel on another Hub must not sign the main window out.
+ */
+export function panelMayWriteAuth(connection: RemoteConnection, hubUrl: string): boolean {
+  const hub = urlOrigin(hubUrl);
+  return connection.mode === 'remote' && !!hub && urlOrigin(connection.remoteUrl) === hub;
+}
+
+/** Load failures that are not the Hub being unreachable (a newer navigation took over). */
+const IGNORED_LOAD_ERRORS = new Set([-3 /* ERR_ABORTED */]);
+
+/** What the panel slot shows after a main-frame load event. */
+export type PanelLoadState =
+  | { state: 'loading' }
+  | { state: 'ready' }
+  | { state: 'offline'; host: string; message: string };
+
+export function panelHost(hubUrl: string): string {
+  try {
+    return new URL(hubUrl).host;
+  } catch {
+    return hubUrl;
+  }
+}
+
+/** A main-frame `did-fail-load`: offline unless the load was only superseded. */
+export function panelStateForLoadFailure(
+  hubUrl: string,
+  failure: { errorCode: number; errorDescription: string; isMainFrame: boolean },
+): PanelLoadState | null {
+  if (!failure.isMainFrame || IGNORED_LOAD_ERRORS.has(failure.errorCode)) return null;
+  return {
+    state: 'offline',
+    host: panelHost(hubUrl),
+    message: failure.errorDescription || `Load failed (${failure.errorCode}).`,
+  };
+}
+
+/** A main-frame navigation finished with an HTTP status; a 5xx means the Hub is down. */
+export function panelStateForResponse(hubUrl: string, httpStatus: number): PanelLoadState | null {
+  if (httpStatus < 500) return null;
+  return {
+    state: 'offline',
+    host: panelHost(hubUrl),
+    message: `The Hub answered ${httpStatus}.`,
+  };
+}

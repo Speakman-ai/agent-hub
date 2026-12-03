@@ -88,6 +88,13 @@
       body.dragging {
         cursor: col-resize;
       }
+      body.collapsed #layout {
+        grid-template-columns: 1fr 0 0;
+      }
+      body.collapsed #divider,
+      body.collapsed #panel {
+        visibility: hidden;
+      }
       #panel {
         background: #111827;
         border-left: 1px solid #1f2937;
@@ -98,6 +105,19 @@
         color: #6b7280;
         text-align: center;
         min-width: 0;
+        overflow: hidden;
+      }
+      #panel h2 {
+        font-size: 14px;
+        font-weight: 600;
+        color: #f3f4f6;
+        margin: 0 0 8px;
+      }
+      #panel p {
+        margin: 0 0 12px;
+        color: #9ca3af;
+        user-select: text;
+        overflow-wrap: anywhere;
       }
     </style>
   </head>
@@ -112,8 +132,13 @@
         </div>
       </section>
       <div id="divider" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
-      <aside id="panel" data-testid="code-mode-panel">
-        The Agent Hub panel for this session will appear here.
+      <aside id="panel" data-testid="code-mode-panel" aria-live="polite">
+        <div id="panel-loading">Loading Agent Hub</div>
+        <div id="panel-offline" hidden>
+          <h2>Agent Hub is offline</h2>
+          <p id="panel-offline-detail"></p>
+          <button id="panel-retry" type="button">Retry</button>
+        </div>
       </aside>
     </div>
     <script>
@@ -125,6 +150,10 @@
         const progress = document.getElementById('status-progress');
         const retry = document.getElementById('retry');
         const divider = document.getElementById('divider');
+        const panelLoading = document.getElementById('panel-loading');
+        const panelOffline = document.getElementById('panel-offline');
+        const panelOfflineDetail = document.getElementById('panel-offline-detail');
+        const panelRetry = document.getElementById('panel-retry');
 
         const mb = (n) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -181,6 +210,20 @@
           panelWidth = layout.panelWidth;
           root.style.setProperty('--panel-width', `${layout.panelWidth}px`);
           root.style.setProperty('--divider', `${layout.divider}px`);
+          document.body.classList.toggle('collapsed', !!layout.collapsed);
+        });
+        api.onPanel((panel) => {
+          const offline = panel.state === 'offline';
+          panelOffline.hidden = !offline;
+          panelLoading.hidden = offline;
+          if (offline) {
+            panelOfflineDetail.textContent = `Could not reach ${panel.host}. ${panel.message || ''} The editor keeps working.`;
+          }
+        });
+        panelRetry.addEventListener('click', () => {
+          panelOffline.hidden = true;
+          panelLoading.hidden = false;
+          api.retryPanel();
         });
         retry.addEventListener('click', () => {
           retry.hidden = true;
