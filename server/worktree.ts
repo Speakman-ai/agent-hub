@@ -2706,6 +2706,25 @@ export async function ensureSessionWorktreeDependenciesInstalled(
   });
 }
 
+/**
+ * Give a new checkout the source folder's node_modules (linked, else
+ * installed) without blocking, the same way session clones are set up.
+ * Desktop-run session worktrees use this; skipped under test mode.
+ */
+export async function provisionCheckoutDependencies(
+  sourceDir: string,
+  checkoutDir: string,
+  installCommand: string | null = null,
+): Promise<void> {
+  if (process.env.AGENT_HUB_TEST_MODE === '1') return;
+  await setupDependencies(
+    sourceDir,
+    checkoutDir,
+    installCommand,
+    sessionWorkspaceDependencyInstallOpts(),
+  );
+}
+
 function resolveInstallCommand(
   cloneDir: string,
   installCommand: string | null,

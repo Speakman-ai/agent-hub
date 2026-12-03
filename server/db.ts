@@ -3872,6 +3872,16 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE sessions ADD COLUMN runner_machine_name TEXT DEFAULT NULL');
   }
 
+  // Desktop-run sessions: the branch checked out on the machine and the name
+  // (never the path) of the folder it works in, as the runner last reported.
+  // Separate from worktree_path / worktree_branch, which mean a Hub worktree.
+  try {
+    db.prepare('SELECT runner_branch FROM sessions LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE sessions ADD COLUMN runner_branch TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE sessions ADD COLUMN runner_worktree_name TEXT DEFAULT NULL');
+  }
+
   // Set while the owner has the session pinned to the top of the sidebar.
   try {
     db.prepare('SELECT pinned_at FROM sessions LIMIT 1').get();
@@ -5902,6 +5912,9 @@ function initDb(dataDir: string): void {
     markSessionSimpleChat: db.prepare('UPDATE sessions SET simple_chat = 1 WHERE id = ?'),
     setSessionDesktopRunner: db.prepare(
       "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = ?, runner_machine_name = ? WHERE id = ?",
+    ),
+    setSessionRunnerWorkspace: db.prepare(
+      'UPDATE sessions SET runner_branch = ?, runner_worktree_name = ? WHERE id = ?',
     ),
     // Used by the awaiting-input snapshot to bound the scan: only sessions a
     // user has plausibly touched in the last week can be "blocked waiting for

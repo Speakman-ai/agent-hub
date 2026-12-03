@@ -24,6 +24,7 @@ import type {
   RunnerScreencastStateFrame,
   RunnerVerifyEvidenceFrame,
   RunnerVerifyRecordFrame,
+  RunnerWorkspaceFrame,
   RunnerPtyErrorFrame,
   RunnerPtyExitFrame,
   RunnerToHubFrame,
@@ -81,6 +82,7 @@ export interface DesktopRunnerRegistryEvents {
   preview: [{ userId: string; machineId: string; frame: RunnerPreviewStatusFrame }];
   screencast: [{ userId: string; machineId: string; frame: RunnerScreencastFrameUp }];
   verify: [{ userId: string; machineId: string; frame: RunnerVerifyFrame }];
+  workspace: [{ userId: string; machineId: string; frame: RunnerWorkspaceFrame }];
 }
 
 export type RunnerScreencastFrameUp =
@@ -286,6 +288,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'verify-record':
       case 'verify-evidence':
         this.emit('verify', { userId, machineId, frame });
+        return;
+      case 'workspace':
+        this.emit('workspace', { userId, machineId, frame });
         return;
       default:
         return;

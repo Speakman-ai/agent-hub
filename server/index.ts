@@ -148,6 +148,7 @@ import { resolveSessionWorktreePath } from './session-env/workflow-session-env.j
 import { isSessionWorktreeLocked } from './session-worktree-lock.js';
 import {
   ensureSessionWorkspace,
+  provisionCheckoutDependencies,
   switchSessionWorkspaceBranch,
   sessionWorkspaceNeedsProvisionProgress,
   type OnBaseBranchAdvancedFn,
@@ -353,8 +354,10 @@ import {
 import {
   addBroadcastTap,
   clearDesktopRunnerSystemPrompt,
+  desktopRunnerWorktreeFor,
   emitBroadcastTap,
   setDesktopRunnerSystemPrompt,
+  setDesktopRunnerWorktree,
 } from './desktop-runner/turn-context.js';
 import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
 import { backgroundShellDevServerHost } from './desktop-runner/dev-server-host.js';
@@ -364,6 +367,8 @@ import {
   setDesktopPreviewHub,
 } from './desktop-runner/hub-preview.js';
 import { createDesktopVerifyHub } from './desktop-runner/hub-verify.js';
+import { createDesktopWorkspaceHub } from './desktop-runner/hub-workspace.js';
+import { ensureLocalSessionWorktree } from './desktop-runner/local-worktree.js';
 import {
   createDesktopPreviewScreencast,
   routeDesktopRunBrowserSource,
@@ -2109,6 +2114,9 @@ const sessionEnvManager = new SessionEnvManager({
   resolveWorktree: (sessionId) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
     if (!session) return null;
+    // A desktop-run session's terminal opens in its worktree on this machine.
+    const runnerWorktree = session.deleted_at ? null : desktopRunnerWorktreeFor(sessionId);
+    if (runnerWorktree) return runnerWorktree;
     const project = findAgent(session.agent_id)?.project;
     return resolveSessionWorktreePath({
       worktreePath: session.worktree_path,
@@ -2999,6 +3007,26 @@ createDesktopVerifyHub({
   list: (sessionId) => listVerificationEvidence(stmts!, sessionId),
 });
 
+// Desktop-run sessions report the branch their machine has checked out; the
+// header shows it and the Finalize hand-off pushes it.
+createDesktopWorkspaceHub({
+  registry: desktopRunnerRegistry,
+  getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+  ownerOf: getSessionOwner,
+  setWorkspace: (sessionId, branch, folderName) => {
+    stmts!.setSessionRunnerWorkspace.run(branch, folderName, sessionId);
+    const updated = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+    if (updated) {
+      broadcast({
+        type: 'session-updated',
+        session: enrichSessionForClientForEpic(updated, stmts!),
+      });
+    }
+  },
+  postNote: (sessionId, note) =>
+    persistWatchSystemMessage(sessionId, note, { kind: 'desktop_runner_workspace' }),
+});
+
 // Live mirror of what the agent is driving (its `browser` / `preview` Chromium
 // or its desktop computer) for the Agent browser pane. Same auth + ownership
 // handshake as the terminal. A desktop-run session's preview window streams
@@ -3166,6 +3194,15 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     addBroadcastTap,
     setSystemPrompt: setDesktopRunnerSystemPrompt,
     clearSystemPrompt: clearDesktopRunnerSystemPrompt,
+    // Each session gets its own worktree of the linked repo, like a Hub session.
+    prepareWorktree: (args) =>
+      ensureLocalSessionWorktree({
+        ...args,
+        rootDir: path.join(config.dataDir, 'runner-worktrees'),
+        provisionDependencies: (repoDir, worktreeDir) =>
+          provisionCheckoutDependencies(repoDir, worktreeDir),
+      }),
+    setSessionWorktree: setDesktopRunnerWorktree,
     ptyHost,
     createPreview: (send) => {
       const nodeDeps = nodeLocalPreviewDeps();

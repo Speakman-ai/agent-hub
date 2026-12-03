@@ -89,6 +89,14 @@ export const SessionComponent = registerComponent(
       runner_machine_name: z.string().nullable().optional().openapi({
         description: 'Machine name when the session was created, shown while it is offline.',
       }),
+      runner_branch: z.string().nullable().optional().openapi({
+        description:
+          'Desktop-run sessions: the branch checked out on the machine, as its desktop app last reported. Null for other sessions or before the first report.',
+      }),
+      runner_worktree_name: z.string().nullable().optional().openapi({
+        description:
+          'Desktop-run sessions: the name of the folder the session works in on the machine (never its path).',
+      }),
       runner_online: z.boolean().nullable().optional().openapi({
         description:
           'Desktop-run sessions: whether the machine is connected now. Null for other sessions. Live changes arrive as `desktop_runner_status` WebSocket events.',

@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { desktopRunComposerBlock, runsOnLabel } from '@shared/utils/desktopRunSession';
+import { runnerWorkspaceLabel } from '@shared/utils/desktopRunWorkspace';
 import { View, Text, FlatList, StyleSheet, TouchableOpacity, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -820,8 +821,11 @@ export default function ChatScreen({
               </TouchableOpacity>
             ) : null}
             {runsOnLabel(activeSession) && !desktopComposerBlock ? (
-              <Text style={styles.runsOnLabel} testID="chat-runs-on">
+              <Text style={styles.runsOnLabel} testID="chat-runs-on" numberOfLines={1}>
                 {runsOnLabel(activeSession)}
+                {runnerWorkspaceLabel(activeSession)
+                  ? ` · ${runnerWorkspaceLabel(activeSession)}`
+                  : ''}
               </Text>
             ) : null}
             {/* Input */}

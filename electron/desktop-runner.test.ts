@@ -162,7 +162,7 @@ describe('desktop runner (Electron main)', () => {
       machineName: 'Ana Mac',
       appVersion: '9.9.9',
       folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
-      capabilities: ['preview', 'preview-verify'],
+      capabilities: ['preview', 'preview-verify', 'session-worktree'],
     });
   });
 
@@ -171,7 +171,7 @@ describe('desktop runner (Electron main)', () => {
     t.runner.sync();
     const socket = await connected(t);
     expect(socket.sent[0]).toMatchObject({
-      capabilities: ['preview', 'preview-screencast', 'preview-verify'],
+      capabilities: ['preview', 'preview-screencast', 'preview-verify', 'session-worktree'],
     });
   });
 

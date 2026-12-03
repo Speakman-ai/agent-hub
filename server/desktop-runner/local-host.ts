@@ -13,6 +13,9 @@
  * session id, so the board/wiki proxy and the terminal key off the same id.
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
@@ -39,6 +42,12 @@ import type {
   LocalPreviewDriveResult,
   LocalPreviewManager,
 } from './local-preview.js';
+import {
+  currentBranch,
+  gitFailureReason,
+  type LocalWorktreeArgs,
+  type LocalWorktreeResult,
+} from './local-worktree.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -142,6 +151,17 @@ export interface LocalRunnerHostDeps {
     get(sessionId: string): HostPtySession | undefined;
   };
   send(msg: HostOutboundMessage | HostPreviewOpMessage): void;
+  /**
+   * Create or reuse the session's worktree. Absent: turns, terminal and
+   * preview run in the linked folder, and no workspace is reported.
+   */
+  prepareWorktree?: (
+    args: Pick<LocalWorktreeArgs, 'repoDir' | 'projectId' | 'agentId' | 'sessionId' | 'reuseOnly'>,
+  ) => Promise<LocalWorktreeResult>;
+  /** Point the session's chat spawns, terminal and background shells at its worktree. */
+  setSessionWorktree?: (sessionId: string, worktreePath: string | null) => void;
+  /** The branch checked out in a folder (null when detached). */
+  currentBranch?: (dir: string) => Promise<string | null>;
   /**
    * Build the local preview manager (port watch and dev server), given how to
    * send its frames to a Hub. Absent in tests that do not cover preview.
@@ -251,6 +271,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     viewerId: string;
     detach: (() => void) | null;
     offExit: (() => void) | null;
+    hubUrl: string;
+    /** The folder the shell runs in, once resolved. */
+    folder: string | null;
   }
   const ptys = new Map<string, PtyEntry>();
   // Releases of preview polling holds: one per running turn and open terminal.
@@ -278,9 +301,39 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   };
   const currentPty = (sessionId: string, token: symbol) => ptys.get(sessionId)?.token === token;
 
+  // Folders whose paths must not reach the Hub in error or status text:
+  // linked folders and session worktrees. Only their names may.
+  const sessionFolders = new Set<string>();
+  const redact = (text: string): string => {
+    const folders = [
+      ...sessionFolders,
+      ...deps.getProjects().flatMap((p) => (p.cwd ? [p.cwd] : [])),
+    ].sort((a, b) => b.length - a.length);
+    let outText = text;
+    for (const folder of folders) {
+      if (folder.length > 1) outText = outText.split(folder).join(path.basename(folder));
+    }
+    const home = homedir();
+    return home.length > 1 ? outText.split(home).join('~') : outText;
+  };
+  /** Strip local paths from the free-text fields of a frame bound for the Hub. */
+  const redactFrame = (frame: RunnerToHubFrame): RunnerToHubFrame => {
+    switch (frame.type) {
+      case 'turn-error':
+      case 'pty-error':
+        return { ...frame, message: redact(frame.message) };
+      case 'preview-status':
+        return frame.message ? { ...frame, message: redact(frame.message) } : frame;
+      case 'workspace':
+        return frame.note ? { ...frame, note: redact(frame.note) } : frame;
+      default:
+        return frame;
+    }
+  };
+
   const out = (hubUrl: string, frame: RunnerToHubFrame) => {
     try {
-      deps.send({ type: DESKTOP_RUNNER_IPC_OUT, hubUrl, frame });
+      deps.send({ type: DESKTOP_RUNNER_IPC_OUT, hubUrl, frame: redactFrame(frame) });
     } catch (err) {
       logger.warn(`[desktop-runner] IPC send failed: ${(err as Error).message}`);
     }
@@ -339,31 +392,151 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     return { project, agentId: agent.id };
   }
 
-  function projectFolder(
-    hub: { hubUrl: string; hubId: string | null },
-    remoteProjectId: string,
-  ): string | null {
-    const project = findLinkedProject(deps.getProjects(), hub, remoteProjectId);
-    return project?.cwd || null;
-  }
-
-  /** The linked folder for a preview frame, refusing a session id another local project owns. */
-  function previewFolder(
+  /**
+   * The folder a preview watch looks at, refusing a session id another local
+   * project owns. Never creates a worktree: a session with no local row yet
+   * has nothing running, so its linked folder is watched until it starts.
+   */
+  function previewWatchFolder(
     hub: { hubUrl: string; hubId: string | null },
     sessionId: string,
     remoteProjectId: string,
-  ): string | null {
+  ): string | null | Promise<string | null> {
     const project = findLinkedProject(deps.getProjects(), hub, remoteProjectId);
     if (!project?.cwd) return null;
     const existing = deps.getSession(sessionId);
-    if (
-      existing &&
-      !existing.deleted_at &&
-      !project.agents.some((a) => a.id === existing.agent_id)
-    ) {
-      return null;
+    if (!existing || existing.deleted_at) return project.cwd;
+    if (!project.agents.some((a) => a.id === existing.agent_id)) return null;
+    const known = knownFolder(project, sessionId);
+    if (known) return known.folder;
+    try {
+      return resolveFolder(project, sessionId, existing.agent_id, true).then(
+        (r) => r.folder,
+        () => project.cwd ?? null,
+      );
+    } catch {
+      return project.cwd;
     }
-    return project.cwd;
+  }
+
+  // The folder each session works in once resolved: its worktree, or the
+  // linked folder for sessions that run in place. Only worktrees are cached,
+  // so a session that could not get one tries again next time.
+  const worktrees = new Map<string, string>();
+  const preparing = new Map<string, { reuseOnly: boolean; promise: Promise<ResolvedFolder> }>();
+  // Last workspace report per session, so unchanged reports are not resent.
+  // Keyed by session; the value names the Hub it was sent to. A Hub whose
+  // connection ended may have dropped the last report, so its entries are
+  // forgotten and nothing is reported to it until it sends a frame again.
+  const reported = new Map<string, { hubKey: string; value: string }>();
+  const closedHubs = new Set<string>();
+  const branchOf = deps.currentBranch ?? currentBranch;
+
+  interface ResolvedFolder {
+    /** Null when the linked project has no folder set. */
+    folder: string | null;
+    /** Set when the worktree was just created from a stale base. */
+    note: string | null;
+  }
+
+  /**
+   * The folder a session works in, creating its worktree on first use.
+   * `reuseOnly` keeps a session whose CLI conversation began in the linked
+   * folder there, unless it already has a worktree or branch.
+   */
+  /** The session's folder when no git work is needed, so callers can stay synchronous. */
+  function knownFolder(project: HostProject, sessionId: string): ResolvedFolder | null {
+    const repoDir = project.cwd || null;
+    if (!repoDir || !deps.prepareWorktree) return { folder: repoDir, note: null };
+    const cached = worktrees.get(sessionId);
+    return cached && existsSync(cached) ? { folder: cached, note: null } : null;
+  }
+
+  async function resolveFolder(
+    project: HostProject,
+    sessionId: string,
+    agentId: string,
+    reuseOnly: boolean,
+  ): Promise<ResolvedFolder> {
+    const known = knownFolder(project, sessionId);
+    if (known) return known;
+    const repoDir = project.cwd as string;
+    for (;;) {
+      const inFlight = preparing.get(sessionId);
+      if (!inFlight) break;
+      const result = await inFlight.promise.catch(() => null);
+      if (preparing.get(sessionId) === inFlight) preparing.delete(sessionId);
+      // A reuse-only lookup that found nothing does not answer a call that may create.
+      if (result && (result.folder !== repoDir || reuseOnly || !inFlight.reuseOnly)) return result;
+    }
+    const prepare = deps.prepareWorktree;
+    if (!prepare) return { folder: repoDir, note: null };
+    const promise = (async (): Promise<ResolvedFolder> => {
+      let result: LocalWorktreeResult;
+      try {
+        result = await prepare({ repoDir, projectId: project.id, agentId, sessionId, reuseOnly });
+      } catch (err) {
+        // Git's message names local paths; only a fixed reason goes to the Hub.
+        logger.warn(
+          `[desktop-runner] session worktree for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
+        );
+        throw new HostError(
+          'failed',
+          `Could not create the session worktree: ${gitFailureReason(err)}. Details are in the desktop app's log.`,
+        );
+      }
+      if (result.kind === 'worktree') {
+        worktrees.set(sessionId, result.path);
+        sessionFolders.add(result.path);
+        deps.setSessionWorktree?.(sessionId, result.path);
+        return { folder: result.path, note: result.note };
+      }
+      deps.setSessionWorktree?.(sessionId, null);
+      return { folder: repoDir, note: null };
+    })();
+    const entry = { reuseOnly, promise };
+    preparing.set(sessionId, entry);
+    try {
+      return await promise;
+    } finally {
+      if (preparing.get(sessionId) === entry) preparing.delete(sessionId);
+    }
+  }
+
+  /**
+   * Tell the Hub which branch the session's folder has checked out, and the
+   * folder's name (never its path). Skipped when nothing changed, unless
+   * there is a note to deliver. Needs `prepareWorktree`: an app without
+   * worktrees does not advertise the capability.
+   */
+  async function reportWorkspace(
+    hubUrl: string,
+    sessionId: string,
+    folder: string | null,
+    note: string | null = null,
+  ): Promise<void> {
+    if (!deps.prepareWorktree || !folder) return;
+    let branch: string | null = null;
+    try {
+      branch = await branchOf(folder);
+    } catch {
+      branch = null;
+    }
+    const hubKey = hubKeyOf({ hubUrl });
+    // Checked after the await too: the connection may have ended meanwhile.
+    if (closedHubs.has(hubKey)) return;
+    const folderName = path.basename(folder);
+    const value = `${folderName}\n${branch ?? ''}`;
+    const last = reported.get(sessionId);
+    if (!note && last?.hubKey === hubKey && last.value === value) return;
+    reported.set(sessionId, { hubKey, value });
+    out(hubUrl, {
+      type: 'workspace',
+      sessionId,
+      branch,
+      folderName,
+      ...(note ? { note } : {}),
+    });
   }
 
   function previewOwnedBy(hub: { hubUrl: string }, sessionId: string): boolean {
@@ -371,57 +544,89 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     return !!url && hubKeyOf({ hubUrl: url }) === hubKeyOf(hub);
   }
 
-  function handlePreviewFrame(
+  // Bumped per session when a Hub stops its preview.
+  // A watch or start that awaited worktree setup checks it before acting, so
+  // nothing starts after the stop or disconnect that should have prevented it.
+  const previewEpochs = new Map<string, number>();
+  const previewEpoch = (sessionId: string) => previewEpochs.get(sessionId) ?? 0;
+  // Bumped when a Hub connection ends, so a quick reconnect does not revive
+  // a request the old connection made.
+  const hubGenerations = new Map<string, number>();
+  const hubGeneration = (hubKey: string) => hubGenerations.get(hubKey) ?? 0;
+
+  async function handlePreviewFrame(
     hub: { hubUrl: string; hubId: string | null },
     frame: HubPreviewWatchFrame | HubPreviewStartFrame | HubPreviewStopFrame,
   ) {
     if (!preview) return;
+    const hubKey = hubKeyOf(hub);
     if (frame.type === 'preview-stop') {
+      previewEpochs.set(frame.sessionId, previewEpoch(frame.sessionId) + 1);
       if (previewOwnedBy(hub, frame.sessionId)) preview.stop(frame.sessionId);
       return;
     }
     // A session another Hub is watching stays with that Hub.
-    const owner = preview.hubUrlOf(frame.sessionId);
-    if (owner && hubKeyOf({ hubUrl: owner }) !== hubKeyOf(hub)) return;
-    const folder = previewFolder(hub, frame.sessionId, frame.remoteProjectId);
-    if (!folder) {
+    const otherHubOwns = () => {
+      const owner = preview.hubUrlOf(frame.sessionId);
+      return !!owner && hubKeyOf({ hubUrl: owner }) !== hubKey;
+    };
+    if (otherHubOwns()) return;
+    const epoch = previewEpoch(frame.sessionId);
+    const generation = hubGeneration(hubKey);
+    const stale = () =>
+      previewEpoch(frame.sessionId) !== epoch ||
+      hubGeneration(hubKey) !== generation ||
+      otherHubOwns();
+    const failed = (message: string) =>
       out(hub.hubUrl, {
         type: 'preview-status',
         sessionId: frame.sessionId,
         ports: [],
         server: 'failed',
-        message: `No folder on this computer is linked to ${frame.remoteProjectId}.`,
+        message,
         logTail: [],
       });
-      return;
-    }
     if (frame.type === 'preview-watch') {
+      const found = previewWatchFolder(hub, frame.sessionId, frame.remoteProjectId);
+      const folder = found instanceof Promise ? await found : found;
+      if (stale()) return;
+      if (!folder) {
+        failed(`No folder on this computer is linked to ${frame.remoteProjectId}.`);
+        return;
+      }
       preview.watch(frame.sessionId, hub.hubUrl, folder);
       return;
     }
     // The dev server is a background shell of the local session, so the
     // session row must exist even when no turn has run in it yet.
+    let resolved: ResolvedFolder;
     let projectId: string;
     try {
-      ({
-        project: { id: projectId },
-      } = ensureSession(hub, {
+      const reuseOnly = !!deps.getSession(frame.sessionId)?.engine_session_id;
+      const { project, agentId } = ensureSession(hub, {
         sessionId: frame.sessionId,
         remoteProjectId: frame.remoteProjectId,
         agentId: '',
-      }));
-    } catch (err) {
-      out(hub.hubUrl, {
-        type: 'preview-status',
-        sessionId: frame.sessionId,
-        ports: [],
-        server: 'failed',
-        message: (err as Error).message,
-        logTail: [],
       });
+      projectId = project.id;
+      resolved =
+        knownFolder(project, frame.sessionId) ??
+        (await resolveFolder(project, frame.sessionId, agentId, reuseOnly));
+    } catch (err) {
+      if (!stale()) failed((err as Error).message);
       return;
     }
-    preview.start(frame.sessionId, { hubUrl: hub.hubUrl, folder, projectId }, frame.devServer);
+    if (stale()) return;
+    if (!resolved.folder) {
+      failed(`No folder on this computer is linked to ${frame.remoteProjectId}.`);
+      return;
+    }
+    void reportWorkspace(hub.hubUrl, frame.sessionId, resolved.folder, resolved.note);
+    preview.start(
+      frame.sessionId,
+      { hubUrl: hub.hubUrl, folder: resolved.folder, projectId },
+      frame.devServer,
+    );
   }
 
   /** Run one op in Electron's preview browser; resolves with a failed result on timeout. */
@@ -501,9 +706,14 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       fail('busy', 'A turn is already running for this session on this computer.');
       return;
     }
+    // A session whose CLI conversation already began in the linked folder
+    // stays there: its resume id belongs to that folder.
+    const before = deps.getSession(sessionId);
+    const reuseOnly = !!before && !before.deleted_at && !!before.engine_session_id;
     let agentId: string;
+    let project: HostProject;
     try {
-      ({ agentId } = ensureSession(hub, frame));
+      ({ agentId, project } = ensureSession(hub, frame));
     } catch (err) {
       if (err instanceof HostError) fail(err.code, err.message);
       else fail('failed', (err as Error)?.message || 'Could not prepare the session.');
@@ -516,7 +726,6 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
 
     // Everything above is synchronous, so no other turn can claim the
     // session or the key between the checks and these writes.
-    const folder = projectFolder(hub, frame.remoteProjectId);
     const state: TurnState = {
       turnId,
       sessionId,
@@ -524,34 +733,44 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       cancelled: false,
       detached: false,
       hubUrl: hub.hubUrl,
-      folder,
+      folder: null,
     };
     busySessions.add(sessionId);
     turns.set(key, state);
     let releasePreview: (() => void) | null = null;
-    if (preview && folder) {
-      preview.setSpec(
-        sessionId,
-        hub.hubUrl,
-        folder,
-        frame.devServer ?? null,
-        findLinkedProject(deps.getProjects(), hub, frame.remoteProjectId)?.id ?? null,
-      );
-      releasePreview = preview.hold(sessionId, hub.hubUrl, folder);
-    }
+    let untap: (() => void) | null = null;
     const relay = (f: RunnerToHubFrame) => {
       if (!state.detached) out(hub.hubUrl, f);
     };
-    deps.setSystemPrompt(sessionId, frame.systemPrompt);
-    const untap = deps.addBroadcastTap((data) => {
-      if (data.sessionId !== sessionId) return;
-      // The Hub knows the cloud agent, not the local one it was mapped to.
-      const event = data.agentId === agentId ? { ...data, agentId: frame.agentId } : data;
-      relay({ type: 'event', turnId, sessionId, event });
-    });
     try {
+      const { folder, note } =
+        knownFolder(project, sessionId) ??
+        (await resolveFolder(project, sessionId, agentId, reuseOnly));
+      state.folder = folder;
+      if (!state.detached && deps.prepareWorktree) {
+        await reportWorkspace(hub.hubUrl, sessionId, folder, note);
+      }
+      if (state.cancelled || state.detached) {
+        relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
+        return;
+      }
+      if (preview && folder) {
+        preview.setSpec(sessionId, hub.hubUrl, folder, frame.devServer ?? null, project.id);
+        releasePreview = preview.hold(sessionId, hub.hubUrl, folder);
+      }
+      deps.setSystemPrompt(sessionId, frame.systemPrompt);
+      untap = deps.addBroadcastTap((data) => {
+        if (data.sessionId !== sessionId) return;
+        // The Hub knows the cloud agent, not the local one it was mapped to.
+        const event = data.agentId === agentId ? { ...data, agentId: frame.agentId } : data;
+        relay({ type: 'event', turnId, sessionId, event });
+      });
       await deps.handleChat({ type: 'chat', agentId, sessionId, content: frame.message });
       await waitIdle(sessionId);
+      // The agent may have switched branches; the Hub shows (and hands off) what is checked out.
+      if (!state.detached && deps.prepareWorktree) {
+        await reportWorkspace(hub.hubUrl, sessionId, folder);
+      }
       relay({
         type: 'turn-done',
         turnId,
@@ -563,12 +782,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         type: 'turn-error',
         turnId,
         sessionId,
-        code: 'failed',
+        code: err instanceof HostError ? err.code : 'failed',
         message: (err as Error)?.message || 'The turn failed.',
       });
     } finally {
       releasePreview?.();
-      untap();
+      untap?.();
       // The session is idle again (waitIdle covered ReAct continuations), so
       // a later ordinary local chat in it builds its own prompt.
       deps.clearSystemPrompt(sessionId);
@@ -600,19 +819,45 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       });
       return;
     }
-    try {
-      ensureSession(hub, { sessionId, remoteProjectId: frame.remoteProjectId, agentId: '' });
-    } catch (err) {
-      out(hub.hubUrl, { type: 'pty-error', sessionId, message: (err as Error).message });
-      return;
-    }
     // A reopen (the Hub reconnected or a new viewer) re-attaches, so the
     // viewer gets the current screen as a snapshot instead of a blank pane.
     if (existing) closePty(sessionId);
     const token = Symbol(sessionId);
     const viewerId = randomUUID();
-    const entry: PtyEntry = { hubKey, token, viewerId, detach: null, offExit: null };
+    const entry: PtyEntry = {
+      hubKey,
+      token,
+      viewerId,
+      detach: null,
+      offExit: null,
+      hubUrl: hub.hubUrl,
+      folder: null,
+    };
     ptys.set(sessionId, entry);
+    let folder: string | null;
+    try {
+      const reuseOnly = !!deps.getSession(sessionId)?.engine_session_id;
+      const { project, agentId } = ensureSession(hub, {
+        sessionId,
+        remoteProjectId: frame.remoteProjectId,
+        agentId: '',
+      });
+      // The shell opens in the worktree, so it must exist before the attach.
+      const resolved =
+        knownFolder(project, sessionId) ??
+        (await resolveFolder(project, sessionId, agentId, reuseOnly));
+      folder = resolved.folder;
+      entry.folder = folder;
+      if (currentPty(sessionId, token)) {
+        void reportWorkspace(hub.hubUrl, sessionId, folder, resolved.note);
+      }
+    } catch (err) {
+      if (!currentPty(sessionId, token)) return;
+      ptys.delete(sessionId);
+      out(hub.hubUrl, { type: 'pty-error', sessionId, message: (err as Error).message });
+      return;
+    }
+    if (!currentPty(sessionId, token)) return;
     let attached: { snapshot: string; detach: () => void };
     try {
       attached = await deps.ptyHost.attach(sessionId, {
@@ -642,7 +887,6 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       return;
     }
     entry.detach = attached.detach;
-    const folder = projectFolder(hub, frame.remoteProjectId);
     if (preview && folder) {
       previewHolds.get(sessionId)?.();
       previewHolds.set(sessionId, preview.hold(sessionId, hub.hubUrl, folder));
@@ -653,6 +897,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         ptys.delete(sessionId);
         previewHolds.get(sessionId)?.();
         previewHolds.delete(sessionId);
+        void reportWorkspace(hub.hubUrl, sessionId, folder);
         out(hub.hubUrl, {
           type: 'pty-exit',
           sessionId,
@@ -674,11 +919,20 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     previewHolds.delete(sessionId);
     entry.offExit?.();
     entry.detach?.();
+    // Commands typed in the terminal may have switched branches.
+    void reportWorkspace(entry.hubUrl, sessionId, entry.folder);
   }
 
   /** A Hub connection ended: its terminals detach and its turns are cancelled. */
   function hubClosed(hub: { hubUrl: string }) {
     const key = hubKeyOf(hub);
+    // Before closing terminals: their close reports would go to a dead connection.
+    closedHubs.add(key);
+    for (const [sessionId, last] of [...reported]) {
+      if (last.hubKey === key) reported.delete(sessionId);
+    }
+    // Watches and starts this connection asked for that are still setting up must not land.
+    hubGenerations.set(key, hubGeneration(key) + 1);
     for (const [sessionId, entry] of [...ptys]) {
       if (entry.hubKey === key) closePty(sessionId);
     }
@@ -766,6 +1020,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       return false;
     }
     const hub = { hubUrl: msg.hubUrl, hubId: typeof msg.hubId === 'string' ? msg.hubId : null };
+    // A frame from the Hub means its connection is up again.
+    closedHubs.delete(hubKeyOf(hub));
     // Main parsed this already; parse again so the host never trusts its shape.
     const parsed = parseHubToRunnerFrame(msg.frame);
     if (!parsed.ok) {
@@ -799,7 +1055,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'preview-watch':
       case 'preview-start':
       case 'preview-stop':
-        handlePreviewFrame(hub, frame);
+        void handlePreviewFrame(hub, frame);
         break;
       case 'verify-reply':
         verifyReply(hub, frame);

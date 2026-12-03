@@ -9,6 +9,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import supertest from 'supertest';
 import type { BackgroundShellRow } from '../background-shells/background-shell-runtime.js';
+import { setDesktopRunnerWorktree } from '../desktop-runner/turn-context.js';
+import { tmpdir } from 'os';
 
 const TEST_CWD = process.cwd();
 
@@ -145,6 +147,24 @@ describe('POST /api/sessions/:sessionId/background-shells', () => {
       .send({ command: 'ls' });
     expect(res.status).toBe(201);
     expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({ cwd: TEST_CWD }));
+  });
+
+  it("runs in a desktop-run session's worktree, not the linked folder", async () => {
+    const worktree = tmpdir();
+    setDesktopRunnerWorktree('sess-1', worktree);
+    try {
+      const app = buildApp({
+        session: { id: 'sess-1', agent_id: 'agent-1', worktree_path: null },
+        project: { id: 'proj-1', cwd: TEST_CWD },
+      });
+      const res = await supertest(app)
+        .post('/api/sessions/sess-1/background-shells')
+        .send({ command: 'ls' });
+      expect(res.status).toBe(201);
+      expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({ cwd: worktree }));
+    } finally {
+      setDesktopRunnerWorktree('sess-1', null);
+    }
   });
 
   it('400s on a missing command', async () => {

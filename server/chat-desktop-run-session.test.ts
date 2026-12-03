@@ -79,7 +79,13 @@ function setup() {
     autoCommitAndPR: vi.fn(async () => undefined),
     tryAutonomousDispatch: vi.fn(),
   };
-  const ws = (userId: string | null) => ({ send: vi.fn(), readyState: 1, _authUserId: userId });
+  // The desktop app on the session's machine tags its chat socket with its machine id.
+  const ws = (userId: string | null, machineId: string | null = 'mac-1') => ({
+    send: vi.fn(),
+    readyState: 1,
+    _authUserId: userId,
+    _clientMachineId: machineId,
+  });
   return {
     ...createChatHandler(deps),
     agentId,

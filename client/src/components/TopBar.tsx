@@ -1,6 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
 import RemoteLinkBadge from './RemoteLinkBadge';
 import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
+import {
+  runnerBranchLabel,
+  runnerBranchTitle,
+  runnerWorkspaceLabel,
+} from '@shared/utils/desktopRunWorkspace';
 import HubChatBacklinks from './HubChatBacklinks';
 import {
   formatSessionExport,
@@ -8,7 +13,7 @@ import {
   buildNoteTitle,
   saveConversationAsNote,
 } from '../utils/export';
-import { Laptop, Radio } from 'lucide-react';
+import { GitBranch, Laptop, Radio } from 'lucide-react';
 import { api } from '../utils/api';
 import { computerToolResetLabel, computerToolSourceLabel } from '@shared/utils/computerTool';
 import SessionStateIcon from './SessionStateIcon';
@@ -312,6 +317,16 @@ export default function TopBar({
                     <span className="truncate">
                       {desktopRunOfflineReason(desktopRunSession) ?? runsOnLabel(desktopRunSession)}
                     </span>
+                  </span>
+                )}
+                {!simple && runnerBranchLabel(desktopRunSession) && (
+                  <span
+                    className="hidden sm:inline-flex flex-shrink min-w-0 max-w-[24rem] items-center gap-1 rounded-md border border-gray-700 bg-gray-800 px-2 py-0.5 font-mono text-[11px] text-gray-300"
+                    title={runnerBranchTitle(desktopRunSession) ?? undefined}
+                    data-testid="topbar-runner-branch"
+                  >
+                    <GitBranch size={11} className="flex-shrink-0" />
+                    <span className="truncate">{runnerWorkspaceLabel(desktopRunSession)}</span>
                   </span>
                 )}
               </div>

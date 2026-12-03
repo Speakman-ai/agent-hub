@@ -66,6 +66,10 @@ export interface SessionWire {
   runner_kind?: 'desktop' | null;
   runner_machine_id?: string | null;
   runner_machine_name?: string | null;
+  /** Desktop-run sessions: the branch checked out on the machine. */
+  runner_branch?: string | null;
+  /** Desktop-run sessions: the name of the folder the session works in. */
+  runner_worktree_name?: string | null;
   /** Desktop-run sessions: whether the machine is connected. Null otherwise. */
   runner_online?: boolean | null;
   [key: string]: unknown;

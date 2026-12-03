@@ -18,6 +18,7 @@ import type { RouteDeps, SessionRow } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { userOwnsSession } from '../session-ownership.js';
 import type { BackgroundShellRuntime } from '../background-shells/background-shell-runtime.js';
+import { desktopRunnerWorktreeFor } from '../desktop-runner/turn-context.js';
 
 export interface BackgroundShellRouteDeps extends RouteDeps {
   getBackgroundShellRuntime?: () => BackgroundShellRuntime | null;
@@ -108,8 +109,10 @@ export default function createBackgroundShellRoutes(deps: BackgroundShellRouteDe
     // A background shell runs in the session worktree so it sees the same
     // checkout the agent edits. Fall back to the project cwd for
     // worktree-less sessions; refuse if we can't resolve an accessible directory.
+    // A desktop-run session's worktree lives outside the session row.
     const project = findAgent(session.agent_id)?.project ?? null;
-    const cwd = session.worktree_path || project?.cwd || null;
+    const cwd =
+      session.worktree_path || desktopRunnerWorktreeFor(session.id) || project?.cwd || null;
     if (!cwd || !isAccessibleDirectory(cwd)) {
       return res
         .status(400)

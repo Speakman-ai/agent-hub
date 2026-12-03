@@ -29,6 +29,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'preview-screencast',
   /** Records preview `verify` evidence on the Hub. */
   'preview-verify',
+  /** Runs each session in its own git worktree and reports its branch with `workspace` frames. */
+  'session-worktree',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -151,6 +153,26 @@ export interface RunnerPtyErrorFrame {
   type: 'pty-error';
   sessionId: string;
   message: string;
+}
+
+/** Max length of a reported branch name (git refs are far shorter in practice). */
+export const WORKSPACE_BRANCH_MAX = 255;
+/** Max length of the note a workspace report carries. */
+export const WORKSPACE_NOTE_MAX = 2000;
+
+/**
+ * The folder a desktop-run session works in: its branch and the folder's
+ * name (never its path). Sent when the worktree is set up and again after
+ * each turn and terminal close, since the user may switch branches.
+ */
+export interface RunnerWorkspaceFrame {
+  type: 'workspace';
+  sessionId: string;
+  /** The checked-out branch; null on a detached HEAD. */
+  branch: string | null;
+  folderName: string;
+  /** Shown once in the session, e.g. the branch was cut without fetching. */
+  note?: string;
 }
 
 /** Local preview state for one session: listening ports and the dev server the Hub started. */
@@ -433,6 +455,7 @@ export type RunnerToHubFrame =
   | RunnerScreencastInputResultFrame
   | RunnerVerifyRecordFrame
   | RunnerVerifyEvidenceFrame
+  | RunnerWorkspaceFrame
   | PingFrame
   | PongFrame;
 
@@ -866,6 +889,20 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         sessionId: id(o, 'sessionId'),
         message: text(o, 'message', 4096),
       };
+    case 'workspace': {
+      const note = optText(o, 'note', WORKSPACE_NOTE_MAX);
+      const folderName = text(o, 'folderName', 255);
+      if (!folderName || /[\\/]/.test(folderName)) {
+        throw new FrameError('folderName must be a folder name, not a path');
+      }
+      return {
+        type: 'workspace',
+        sessionId: id(o, 'sessionId'),
+        branch: optText(o, 'branch', WORKSPACE_BRANCH_MAX) || null,
+        folderName,
+        ...(note ? { note } : {}),
+      };
+    }
     case 'preview-status': {
       const server = o.server as LocalPreviewServerStatus;
       if (!PREVIEW_STATUSES.has(server)) throw new FrameError('server is not a preview status');
