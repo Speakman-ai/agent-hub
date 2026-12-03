@@ -429,5 +429,8 @@ export function createCodeModeWindow(opts: {
       layout();
       if (panelAttached) panel.webContents.focus();
     },
+    close() {
+      if (!win.isDestroyed()) win.close();
+    },
   };
 }

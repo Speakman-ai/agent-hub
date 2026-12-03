@@ -336,6 +336,12 @@ import {
 import { getApiBase, getAuthHeaders, reloadForOrgSwitch } from './utils/connection';
 import { clientMachineId } from './utils/clientMachine';
 import { useCodeModeMenu } from './hooks/useCodeModeMenu';
+import {
+  openLocalSessionInCodeMode,
+  opensLocalSessionsInCodeMode,
+  routeNewLocalSession,
+} from './utils/codeMode';
+import CodeModeFallbackBanner from './components/CodeModeFallbackBanner';
 import { extractSubmittedAskIds } from './utils/askAnswers';
 import { resolveDesignRedirect } from './utils/designRedirect';
 import {
@@ -5664,32 +5670,9 @@ export default function App({ initialView }: any = {}) {
     [sessionsByAgentId, archivedSessionsByAgentId],
   );
 
-  const handleNewSession = async (
-    agentIdOverride?: any,
-    opts: { runner?: { kind: 'desktop'; machineId: string } } = {},
-  ) => {
-    const agentId = agentIdOverride || activeAgentId;
-    if (!agentId) return;
+  // Puts a just-created session in the chat view (the default for + New Session).
+  const showCreatedSessionInChat = (agentId: string, session: any) => {
     const agent = agents.find((a: any) => a.id === agentId);
-    if (agent?.role === 'reviewer') {
-      showToast(
-        'Reviewer agents only run from the Finalize review phase — sessions cannot be started manually.',
-        'info',
-        4000,
-      );
-      return;
-    }
-    // A brand-new session always starts at the project default mode. Consult is
-    // a per-session mode opted into via the session-control picker, not a sticky
-    // global — inheriting the previous session's consult flag here made
-    // "+ New Session" from a Consult session create another Consult session,
-    // overriding the project's default Finalize automation (e.g. auto-merge).
-    const session = await api.createSession(
-      agentId,
-      undefined,
-      opts.runner ? { runner: opts.runner } : {},
-    );
-    insertCreatedSession(agentId, session);
     // Pin the agent-change sessions-load effect to the session we just made.
     // A cross-project focus that targeted the already-active agent parks a
     // session id in pendingSessionIdRef without changing activeAgentId, so the
@@ -5713,6 +5696,80 @@ export default function App({ initialView }: any = {}) {
     setCurrentView('chat');
   };
 
+  // Returns the created session; with `openInChat: false` the caller decides
+  // where it opens (the session is already in the sidebar).
+  const handleNewSession = async (
+    agentIdOverride?: any,
+    opts: { runner?: { kind: 'desktop'; machineId: string }; openInChat?: boolean } = {},
+  ): Promise<any> => {
+    const agentId = agentIdOverride || activeAgentId;
+    if (!agentId) return;
+    const agent = agents.find((a: any) => a.id === agentId);
+    if (agent?.role === 'reviewer') {
+      showToast(
+        'Reviewer agents only run from the Finalize review phase — sessions cannot be started manually.',
+        'info',
+        4000,
+      );
+      return;
+    }
+    // A brand-new session always starts at the project default mode. Consult is
+    // a per-session mode opted into via the session-control picker, not a sticky
+    // global — inheriting the previous session's consult flag here made
+    // "+ New Session" from a Consult session create another Consult session,
+    // overriding the project's default Finalize automation (e.g. auto-merge).
+    const session = await api.createSession(
+      agentId,
+      undefined,
+      opts.runner ? { runner: opts.runner } : {},
+    );
+    insertCreatedSession(agentId, session);
+    if (opts.openInChat !== false) showCreatedSessionInChat(agentId, session);
+    return session;
+  };
+
+  // A new local session in the desktop app opens in its Code mode window. When
+  // the editor cannot start, the session opens here in chat with the reason.
+  const [codeModeFallback, setCodeModeFallback] = useState<{
+    session: any;
+    projectId: string | null;
+    error: string;
+  } | null>(null);
+  const openNewLocalRunnerSession = async (agentId: string, machineId: string) => {
+    const session = await handleNewSession(agentId, {
+      runner: { kind: 'desktop', machineId },
+      openInChat: false,
+    });
+    if (!session?.id) return;
+    const projectId =
+      session.project_id ?? agents.find((a: any) => a.id === agentId)?.projectId ?? null;
+    // Not awaited: the first start can download the editor, and the Code mode
+    // window shows that progress itself.
+    void routeNewLocalSession(session, {
+      codeMode: opensLocalSessionsInCodeMode(),
+      showInSidebar: (s) => {
+        // Select it in the sidebar, but leave an open chat alone.
+        if (currentViewRef.current === 'chat') return;
+        pendingSessionIdRef.current = s.id;
+        setActiveAgentId(agentId);
+        setActiveSessionId(s.id);
+      },
+      openCodeMode: (s) => openLocalSessionInCodeMode(s, projectId),
+      openChat: (s, error) => {
+        showCreatedSessionInChat(agentId, s);
+        setCodeModeFallback(error ? { session: s, projectId, error } : null);
+      },
+    });
+  };
+  const retryCodeModeFallback = async () => {
+    const fallback = codeModeFallback;
+    if (!fallback) return;
+    const error = await openLocalSessionInCodeMode(fallback.session, fallback.projectId);
+    setCodeModeFallback((current) =>
+      current?.session.id !== fallback.session.id ? current : error ? { ...fallback, error } : null,
+    );
+  };
+
   // One-step Open Folder (local desktop app): every entry point goes through
   // this hook, which creates or reopens the folder's project and starts a new
   // dev agent session in it.
@@ -5727,8 +5784,7 @@ export default function App({ initialView }: any = {}) {
   };
   const openFolderAvailable = isOpenFolderAvailable();
   const localSessionLauncher = useLocalSessionLauncher(localSessionBridge(), {
-    openRunnerSession: (agentId, machineId) =>
-      handleNewSession(agentId, { runner: { kind: 'desktop', machineId } }),
+    openRunnerSession: openNewLocalRunnerSession,
   });
 
   const openServerAgentInSimpleView = useCallback(() => {
@@ -8067,6 +8123,14 @@ export default function App({ initialView }: any = {}) {
                       sessionValue={activeSession?.computer_tool_enabled}
                       onChange={persistComputerTool}
                       onOpenViewer={() => openBrowserPaneForSession(activeSessionId)}
+                    />
+                  )}
+
+                  {codeModeFallback && codeModeFallback.session.id === activeSessionId && (
+                    <CodeModeFallbackBanner
+                      error={codeModeFallback.error}
+                      onRetry={retryCodeModeFallback}
+                      onDismiss={() => setCodeModeFallback(null)}
                     />
                   )}
 

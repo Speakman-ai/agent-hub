@@ -587,11 +587,12 @@ features:
     name: Code mode (VS Code editor on a desktop-run session)
     aliases: [code mode, open in code mode, code-server, vs code editor, editor window, cloud mode]
     description: >-
-      Desktop app only. A desktop-run session that runs on this machine shows "Open in Code mode" in the session header next to the branch label; browsers, mobile and sessions on other machines do not. It opens a window titled "<worktree folder> (Code mode)" with a full VS Code workbench (code-server, extensions from Open VSX) on the session worktree, and the Agent Hub panel on the right: the session's remote Hub on its compact panel route (Chat tab first), signed in with the main window's existing sign-in, behind a draggable divider whose width is remembered. Messages sent from the panel run the turn on this machine and show in the web app too. View > Toggle Agent Hub Panel (CmdOrCtrl+Alt+A) collapses the panel so the editor takes the full width, and reopens it. If the Hub cannot be reached the panel shows "Agent Hub is offline" with the Hub host and a Retry that reloads only the panel; the editor keeps working. Links to other sites open in the system browser. The first open downloads the editor with a progress bar; a failed download or start shows the error and a Retry button. Reopening the same session focuses its window. View > Cloud mode (CmdOrCtrl+Shift+1) brings back the Hub window and View > Code mode (CmdOrCtrl+Shift+2) opens the current session's editor, neither closing the other. Closing the window stops its editor server. The worktree path never leaves the machine.
+      Desktop app only. Starting a session with "New local session" in the sidebar opens it straight in its Code mode window with the panel on the session's Chat tab, ready for the first message; the main window stays where it was and shows the new session in the sidebar. If the editor cannot start (for example the first download fails offline), the window closes and the session opens in the chat view with the reason and a "Retry Code mode" button. A desktop-run session that runs on this machine shows "Open in Code mode" in the session header next to the branch label; browsers, mobile and sessions on other machines do not. It opens a window titled "<worktree folder> (Code mode)" with a full VS Code workbench (code-server, extensions from Open VSX) on the session worktree, and the Agent Hub panel on the right: the session's remote Hub on its compact panel route (Chat tab first), signed in with the main window's existing sign-in, behind a draggable divider whose width is remembered. Messages sent from the panel run the turn on this machine and show in the web app too. View > Toggle Agent Hub Panel (CmdOrCtrl+Alt+A) collapses the panel so the editor takes the full width, and reopens it. If the Hub cannot be reached the panel shows "Agent Hub is offline" with the Hub host and a Retry that reloads only the panel; the editor keeps working. Links to other sites open in the system browser. The first open downloads the editor with a progress bar; a failed download or start shows the error and a Retry button. Reopening the same session focuses its window. View > Cloud mode (CmdOrCtrl+Shift+1) brings back the Hub window and View > Code mode (CmdOrCtrl+Shift+2) opens the current session's editor, neither closing the other. Closing the window stops its editor server. The worktree path never leaves the machine.
     route: /#/chat
     steps:
       - Run the desktop app connected to a remote Hub and open a local (desktop-run) session that runs on this machine
-      - Click "Open in Code mode" in the session header
+      - From a cloud project's sidebar, click "New local session" and finish the folder prompt
+      - Close that window, then click "Open in Code mode" in the session header
       - Wait for the download (first time only) and startup, then edit a file in the editor
       - Drag the divider between the editor and the panel slot, close the window and open it again
       - Use View > Cloud mode, then View > Code mode
@@ -599,6 +600,8 @@ features:
       - Press CmdOrCtrl+Alt+A twice
       - Disconnect the network and reload the panel, then reconnect and press Retry
     proof:
+      - New local session opens the Code mode window with the panel on Chat and the cursor in its composer; the main window does not switch to the chat view and lists the session in the sidebar
+      - With the network off and no editor downloaded, New local session opens the chat view with the reason and "Retry Code mode", which opens the window once the network is back
       - The first open shows "Downloading the code editor" with a progress bar; later opens start in seconds
       - The editor shows the session worktree in the explorer, with search, source control and a terminal
       - The divider keeps its width after the window is reopened
@@ -610,6 +613,8 @@ features:
       - Offline, the panel shows "Agent Hub is offline" with the Hub host and Retry while the editor still edits files; Retry after reconnecting shows the chat again
     paths:
       - client/src/components/TopBar.tsx
+      - client/src/components/CodeModeFallbackBanner.tsx
+      - client/src/components/LocalSessionAction.tsx
       - client/src/utils/codeMode.ts
       - client/src/hooks/useCodeModeMenu.ts
       - electron/code-mode-*.ts

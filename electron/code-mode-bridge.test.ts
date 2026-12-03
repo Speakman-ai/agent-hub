@@ -52,6 +52,24 @@ describe('authorizeCodeModeOpen', () => {
     expect(authorizeCodeModeOpen(HUB, { ...payload, projectId: '' }, opts).ok).toBe(false);
     expect(authorizeCodeModeOpen(HUB, null, opts).ok).toBe(false);
   });
+
+  it('passes a panel tab and the wait-for-editor flag through', () => {
+    expect(
+      authorizeCodeModeOpen(HUB, { ...payload, tab: 'chat', waitForEditor: true }, opts),
+    ).toEqual({ ok: true, value: { ...payload, tab: 'chat', waitForEditor: true } });
+    expect(authorizeCodeModeOpen(HUB, { ...payload, waitForEditor: false }, opts)).toEqual({
+      ok: true,
+      value: payload,
+    });
+  });
+
+  it('rejects an unknown tab or a non-boolean wait flag', () => {
+    expect(authorizeCodeModeOpen(HUB, { ...payload, tab: 'settings' }, opts)).toEqual({
+      ok: false,
+      error: 'tab must be one of chat, board, epic, wiki.',
+    });
+    expect(authorizeCodeModeOpen(HUB, { ...payload, waitForEditor: 'yes' }, opts).ok).toBe(false);
+  });
 });
 
 describe('createCodeModeFolderClient', () => {
