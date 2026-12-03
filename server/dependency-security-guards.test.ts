@@ -371,16 +371,20 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // fix for GHSA-p98j-92pf-mc4p), GHSA-cg2g-xh64-v4q7 (SAFE_FOR_TEMPLATES
     // split expressions survive in attached shadow roots) and
     // GHSA-c6gr-qvv4-5v3f (SMIL attributeName=href guard skipped under
-    // application/xhtml+xml).
+    // application/xhtml+xml). GHSA-qm7q-q8h9-jg8q (3.4.18): SAFE_FOR_TEMPLATES
+    // expressions reassemble when the sanitized output is reparsed (nested
+    // <form>, orphaned end tags). mermaid and jspdf declare `^3.3.x`, so the
+    // patch re-resolves in range.
     {
       pkg: 'dompurify',
-      min: '3.4.17',
+      min: '3.4.18',
       advisory: [
         'GHSA-55q2-fjhq-7xh7',
         'GHSA-p98j-92pf-mc4p',
         'GHSA-mrv2-3pqr-j5jr',
         'GHSA-cg2g-xh64-v4q7',
         'GHSA-c6gr-qvv4-5v3f',
+        'GHSA-qm7q-q8h9-jg8q',
       ],
     },
     // GHSA-4x5r-pxfx-6jf8: arbitrary file read via a sourceMappingURL comment.
@@ -758,11 +762,34 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // server and mobile `cross-spawn` overrides only pin the floor explicitly.
     { pkg: 'cross-spawn', min: '7.1.0', advisory: 'GHSA-ghv9-86vm-4v8m' },
 
-    // GHSA-3g3m-2fjr-6pw4: an AbortSignal that fires after the timeout no
-    // longer stops the walk. 13.0.7 is the 13.x backport, which Expo's `^13`
-    // admits; the mobile `glob` override holds it there. Server glob 10 has no
-    // backport and is contained below.
-    { pkg: 'glob', min: '13.0.7', advisory: 'GHSA-3g3m-2fjr-6pw4', line: '13.x', only: ['mobile'] },
+    // GHSA-3g3m-2fjr-6pw4 (an AbortSignal that fires after the timeout no
+    // longer stops the walk) and GHSA-qxr8-q827-836c (`ignore` patterns skip the
+    // braceExpandMax limit) are both fixed on glob 14.0.6. The server and mobile
+    // `glob` overrides lift archiver-utils / rimraf (`^10`) and the Expo
+    // packages (`^13`) onto 14: its API is a superset of 10 and 13 (same named
+    // exports, `sync` included), and globSync over this repo returns identical
+    // results on 10.5.0, 13.0.7 and 14.0.7. Root glob 7 predates the affected
+    // rewrite.
+    {
+      pkg: 'glob',
+      min: '14.0.6',
+      advisory: ['GHSA-3g3m-2fjr-6pw4', 'GHSA-qxr8-q827-836c'],
+      only: ['server', 'mobile'],
+    },
+    // GHSA-g3hv-75wg-m249 (globparts amplification DoS, 11.0.1) and
+    // GHSA-c859-jr93-m5j4 (escape() output not matching the literal, 11.0.8).
+    // glob 14 declares `^11.0.5`; the mobile `minimatch@>=10.0.0` override
+    // lifts @expo/fingerprint's `^10` copy, which only calls `match()` without
+    // `partial`, where 10 and 11 agree. Root stays contained below because
+    // app-builder-lib packages files through `partial` matching, where 11 does
+    // change results.
+    {
+      pkg: 'minimatch',
+      min: '11.0.8',
+      advisory: ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
+      line: '11.x',
+      only: ['server', 'mobile'],
+    },
 
     // GHSA-rj75-hqrm-r3gf: quadratic flat-selector parsing. Originally patched
     // only on 7.x; 6.1.5 is the 6.x backport. tailwindcss 3 and postcss-nested
@@ -1517,7 +1544,11 @@ describe('unpatched advisories (containment guards)', () => {
     // tooling or in this repo's own config, and no caller passes a signal.
     // GHSA-c859-jr93-m5j4 (minimatch.escape() output not matching the literal)
     // is fixed only in minimatch 11.0.8, so it shares these entries; nothing in
-    // this repo calls minimatch.escape().
+    // this repo calls minimatch.escape(). Server and mobile have since moved to
+    // glob 14 / minimatch 11 (floors above). Root stays here: forcing 11 under
+    // app-builder-lib changes `Minimatch.match(path, partial)` results for
+    // dotfile paths (`**/node_modules/**` vs `.git`), and that call decides
+    // which directories electron-builder descends into when packaging.
     {
       workspace: 'root',
       pkg: 'minimatch',
@@ -1545,31 +1576,12 @@ describe('unpatched advisories (containment guards)', () => {
       pkg: 'minimatch',
       advisory: ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
       vulnerableRange: '< 11.0.1',
-      // glob 10 (archiver-utils, rimraf) and readdir-glob (archiver). The
-      // instance backup only calls archive.file() with fixed paths, never
-      // archive.glob() / directory(), so no pattern reaches the matcher.
+      // glob's copy is on 11.x (floor above); readdir-glob (archiver) keeps a
+      // 5.x copy under its own `^5`. The instance backup only calls
+      // archive.file() with fixed paths, never archive.glob() / directory(), so
+      // no pattern reaches that matcher.
       dependents: ['glob', 'readdir-glob'],
-      why: 'the fix is only on minimatch 11 and glob 10 / readdir-glob declare ^9 / ^5; no request data is ever used as a pattern',
-    },
-    {
-      workspace: 'server',
-      pkg: 'glob',
-      advisory: ['GHSA-3g3m-2fjr-6pw4'],
-      vulnerableRange: '>= 9.0.0, < 13.0.7',
-      // archiver-utils (archiver) and rimraf (gaxios). Neither passes an
-      // AbortSignal, so there is no cancellation to bypass.
-      dependents: ['archiver-utils', 'rimraf'],
-      why: 'the fix is only on glob 13.0.7 / 14.0.2 and archiver-utils / rimraf declare ^10; no caller passes the AbortSignal the advisory is about',
-    },
-    {
-      workspace: 'mobile',
-      pkg: 'minimatch',
-      advisory: ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
-      vulnerableRange: '< 11.0.1',
-      // Expo CLI/config tooling; matches globs from Expo itself and this
-      // repo's app config on the developer machine. Nothing ships in the app.
-      dependents: ['@expo/fingerprint', 'glob'],
-      why: 'the fix is only on minimatch 11 and glob 13 / @expo/fingerprint declare ^10; patterns come from Expo tooling and committed config',
+      why: 'readdir-glob declares minimatch ^5 and the fix is only on 11; no request data is ever used as a pattern',
     },
     // Patched but incompatible. Thirteen node-tar advisories (PAX header
     // parsing, symlink containment escapes, extraction deadlocks and DoS) are
@@ -1605,24 +1617,6 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['app-builder-lib', 'node-gyp'],
       flags: { dev: true },
       why: 'the fixes are only on the tar 8 rewrite (promises/web streams, no callbacks or Node streams) and node-gyp / app-builder-lib declare ^7.5.x; dev-only extraction of archives those tools download themselves',
-    },
-    // GHSA-3g3m-2fjr-6pw4 is fixed on the 13.0.7 backport (floor above), but
-    // GHSA-qxr8-q827-836c (`ignore` patterns skip the braceExpandMax limit) is
-    // fixed only on glob 14.0.6. Exploiting it needs an attacker-chosen ignore
-    // pattern; Expo's ignore lists are hardcoded or come from committed config.
-    {
-      workspace: 'mobile',
-      pkg: 'glob',
-      advisory: ['GHSA-qxr8-q827-836c'],
-      vulnerableRange: '< 14.0.6',
-      dependents: [
-        '@expo/cli',
-        '@expo/config',
-        '@expo/config-plugins',
-        '@expo/fingerprint',
-        '@expo/metro-config',
-      ],
-      why: 'the ignore-pattern fix is only on glob 14 and every Expo package declares ^13; dev/build-time tooling whose ignore patterns come from Expo and committed config',
     },
     // ReDoS through single-branch repeated extglobs (`+(*)`, `+(*a)`), which
     // analyzeRepeatedExtglob skips. Vulnerable `<= 4.0.7`; 4.0.7 is the newest
