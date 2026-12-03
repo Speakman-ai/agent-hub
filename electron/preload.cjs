@@ -205,3 +205,49 @@ function codeModePanelApi() {
     },
   };
 }
+
+// Local server status banner. Main pushes { state, message } whenever the
+// bundled server stops, restarts, or comes back; a page that loads while it is
+// down asks for the current status here. The banner is drawn in the page DOM so
+// it shows on the local UI and on a remote Hub page alike.
+const LOCAL_SERVER_BANNER_ID = 'agent-hub-local-server-banner';
+
+// Latest status from main. A draw deferred to DOMContentLoaded renders this,
+// not the status it was queued with, so a later update can't be overwritten.
+let localServerStatus = null;
+let localServerDrawQueued = false;
+
+function drawLocalServerBanner() {
+  const status = localServerStatus;
+  const message = status && typeof status.message === 'string' ? status.message : null;
+  let el = document.getElementById(LOCAL_SERVER_BANNER_ID);
+  if (!message) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = LOCAL_SERVER_BANNER_ID;
+    el.setAttribute('role', 'status');
+    el.style.cssText =
+      'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;' +
+      'max-width:560px;padding:8px 14px;border-radius:8px;font:13px/1.4 system-ui,sans-serif;' +
+      'color:#fef3c7;background:#78350f;border:1px solid #b45309;box-shadow:0 4px 12px rgba(0,0,0,.4);';
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+}
+
+function renderLocalServerBanner(status) {
+  localServerStatus = status;
+  if (typeof document === 'undefined') return;
+  if (document.body) {
+    drawLocalServerBanner();
+  } else if (!localServerDrawQueued) {
+    localServerDrawQueued = true;
+    document.addEventListener('DOMContentLoaded', drawLocalServerBanner, { once: true });
+  }
+}
+
+renderLocalServerBanner(ipcRenderer.sendSync('local-server:status'));
+ipcRenderer.on('local-server:status', (_event, status) => renderLocalServerBanner(status));
