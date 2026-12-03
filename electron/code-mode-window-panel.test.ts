@@ -1,0 +1,251 @@
+import { EventEmitter } from 'events';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Listener = (...args: any[]) => void;
+
+class FakeWebContents extends EventEmitter {
+  static nextId = 1;
+  id = FakeWebContents.nextId++;
+  loads: string[] = [];
+  sent: Array<{ channel: string; payload: unknown }> = [];
+  ipc = new EventEmitter();
+  focused = 0;
+  closed = false;
+  openHandler: ((d: { url: string }) => { action: string }) | null = null;
+  session = { cookies: { set: vi.fn(async () => {}) } };
+  url = '';
+  loadURL = vi.fn(async (url: string) => {
+    this.loads.push(url);
+    this.url = url;
+  });
+  getURL() {
+    return this.url;
+  }
+  send(channel: string, payload: unknown) {
+    this.sent.push({ channel, payload });
+  }
+  setWindowOpenHandler(h: (d: { url: string }) => { action: string }) {
+    this.openHandler = h;
+  }
+  focus() {
+    this.focused += 1;
+  }
+  isDestroyed() {
+    return this.closed;
+  }
+  close() {
+    this.closed = true;
+  }
+  lastSent(channel: string) {
+    return this.sent.filter((s) => s.channel === channel).at(-1)?.payload;
+  }
+}
+
+class FakeView {
+  static all: FakeView[] = [];
+  webContents = new FakeWebContents();
+  bounds: unknown = null;
+  visible = true;
+  constructor(public options: { webPreferences: Record<string, unknown> }) {
+    FakeView.all.push(this);
+  }
+  setBounds(b: unknown) {
+    this.bounds = b;
+  }
+  setVisible(v: boolean) {
+    this.visible = v;
+  }
+  setBackgroundColor() {}
+}
+
+class FakeWindow extends EventEmitter {
+  static last: FakeWindow;
+  webContents = new FakeWebContents();
+  children: FakeView[] = [];
+  destroyed = false;
+  contentView = {
+    addChildView: (v: FakeView, index?: number) => {
+      if (index === undefined) this.children.push(v);
+      else this.children.splice(index, 0, v);
+    },
+    removeChildView: (v: FakeView) => {
+      this.children = this.children.filter((c) => c !== v);
+    },
+  };
+  constructor(public options: unknown) {
+    super();
+    FakeWindow.last = this;
+  }
+  getContentSize() {
+    return [1400, 900];
+  }
+  loadFile = vi.fn(async () => {});
+  isDestroyed() {
+    return this.destroyed;
+  }
+  isFocused() {
+    return true;
+  }
+  isMinimized() {
+    return false;
+  }
+  isVisible() {
+    return true;
+  }
+  show() {}
+  focus() {}
+  restore() {}
+}
+
+const openExternal = vi.fn(async (_url: string) => {});
+
+vi.mock('electron', () => ({
+  BrowserWindow: FakeWindow,
+  WebContentsView: FakeView,
+  shell: { openExternal: (url: string) => openExternal(url) },
+}));
+
+const { createCodeModeWindow, CODE_MODE_PARTITION, CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH } =
+  await import('./code-mode-window.js');
+const { createCodeModePanelRegistry } = await import('./code-mode-panel.js');
+
+const HUB = 'https://example.com/hub';
+
+function open() {
+  FakeView.all = [];
+  const panels = createCodeModePanelRegistry();
+  const handle = createCodeModeWindow({
+    sessionId: 's-1',
+    title: 'repo (Code mode)',
+    hubUrl: HUB,
+    projectId: 'proj',
+    shellHtml: '/shell.html',
+    shellPreload: '/shell-preload.cjs',
+    panelPreload: '/preload.cjs',
+    panels,
+    panelWidth: { get: () => 400, set: async () => {} },
+  });
+  const [editor, panel] = FakeView.all;
+  return { handle, panels, editor, panel, win: FakeWindow.last };
+}
+
+function fire(wc: FakeWebContents, event: string, ...args: unknown[]) {
+  for (const l of wc.listeners(event) as Listener[]) l({ preventDefault: () => {} }, ...args);
+}
+
+beforeEach(() => openExternal.mockClear());
+
+describe('Code mode panel view', () => {
+  it("loads the session's panel route on its Hub, Chat first", () => {
+    const { panel } = open();
+    expect(panel.webContents.loads).toEqual(['https://example.com/hub/panel/proj/session/s-1']);
+  });
+
+  it("shares the main window's session and gets the main preload; the editor stays partitioned", () => {
+    const { editor, panel, panels } = open();
+    expect(panel.options.webPreferences.partition).toBeUndefined();
+    expect(panel.options.webPreferences.preload).toBe('/preload.cjs');
+    expect(panel.options.webPreferences.contextIsolation).toBe(true);
+    expect(editor.options.webPreferences.partition).toBe(CODE_MODE_PARTITION);
+    expect(panels.hubFor(panel.webContents.id)).toBe(HUB);
+  });
+
+  it('forgets the panel when the window closes', () => {
+    const { panel, panels, win } = open();
+    win.emit('closed');
+    expect(panels.hubFor(panel.webContents.id)).toBeNull();
+    expect(panel.webContents.closed).toBe(true);
+  });
+
+  it('lays the panel right of the divider, and collapsing gives the editor the full width', async () => {
+    const { handle, editor, panel, win } = open();
+    await handle.loadEditor('http://127.0.0.1:4000/?folder=x');
+    expect(panel.bounds).toEqual({ x: 1400 - 400, y: 0, width: 400, height: 900 });
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1400 - 400 - DIVIDER_WIDTH, height: 900 });
+    expect(win.children).toContain(panel);
+
+    handle.togglePanel();
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1400, height: 900 });
+    expect(win.children).not.toContain(panel);
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout)).toMatchObject({
+      collapsed: true,
+    });
+
+    handle.togglePanel();
+    expect(win.children).toContain(panel);
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1400 - 400 - DIVIDER_WIDTH, height: 900 });
+  });
+
+  it('shows the offline state when the Hub does not load, and Retry reloads only the panel', async () => {
+    const { handle, editor, panel, win } = open();
+    await handle.loadEditor('http://127.0.0.1:4000/?folder=x');
+    fire(panel.webContents, 'did-fail-load', -106, 'ERR_INTERNET_DISCONNECTED', HUB, true);
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toEqual({
+      state: 'offline',
+      host: 'example.com',
+      message: 'ERR_INTERNET_DISCONNECTED',
+    });
+    expect(win.children).not.toContain(panel);
+    expect(win.children).toContain(editor);
+
+    const editorLoads = editor.webContents.loadURL.mock.calls.length;
+    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.panelRetry, {});
+    expect(panel.webContents.loads).toHaveLength(2);
+    expect(editor.webContents.loadURL.mock.calls.length).toBe(editorLoads);
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toEqual({ state: 'loading' });
+    expect(win.children).toContain(panel);
+
+    fire(panel.webContents, 'did-finish-load');
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toEqual({ state: 'ready' });
+  });
+
+  it('keeps the panel on its Hub and opens other links in the browser', () => {
+    const { panel } = open();
+    const blocked = vi.fn();
+    for (const l of panel.webContents.listeners('will-navigate') as Listener[]) {
+      l({ preventDefault: blocked }, 'https://example.com/hub/panel/proj/session/s-1/board');
+    }
+    expect(blocked).not.toHaveBeenCalled();
+    for (const l of panel.webContents.listeners('will-navigate') as Listener[]) {
+      l({ preventDefault: blocked }, 'https://github.com/org/repo/pull/1');
+    }
+    expect(blocked).toHaveBeenCalledTimes(1);
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/org/repo/pull/1');
+    expect(panel.webContents.openHandler?.({ url: 'https://docs.example.org' })).toEqual({
+      action: 'deny',
+    });
+  });
+
+  it('focusPanelTab reopens a collapsed panel on the requested tab', () => {
+    const { handle, panel, win } = open();
+    handle.togglePanel();
+    handle.focusPanelTab('board');
+    expect(panel.webContents.loads.at(-1)).toBe(
+      'https://example.com/hub/panel/proj/session/s-1/board',
+    );
+    expect(win.children).toContain(panel);
+    expect(panel.webContents.focused).toBeGreaterThan(0);
+  });
+
+  it('focusPanelTab follows tab changes made inside the panel', () => {
+    const { handle, panel } = open();
+    // The user clicks Board in the panel; the page updates its URL in place.
+    panel.webContents.url = 'https://example.com/hub/panel/proj/session/s-1/board';
+    handle.focusPanelTab('chat');
+    expect(panel.webContents.loads.at(-1)).toBe('https://example.com/hub/panel/proj/session/s-1');
+    const count = panel.webContents.loads.length;
+    handle.focusPanelTab('chat');
+    expect(panel.webContents.loads).toHaveLength(count);
+  });
+
+  it('Retry reloads the tab the user was on', () => {
+    const { panel, win } = open();
+    panel.webContents.url = 'https://example.com/hub/panel/proj/session/s-1/wiki';
+    fire(panel.webContents, 'did-fail-load', -106, 'ERR_INTERNET_DISCONNECTED', HUB, true);
+    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.panelRetry, {});
+    expect(panel.webContents.loads.at(-1)).toBe(
+      'https://example.com/hub/panel/proj/session/s-1/wiki',
+    );
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toEqual({ state: 'loading' });
+  });
+});

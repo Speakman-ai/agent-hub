@@ -19,6 +19,7 @@ import {
   type CodeServerRuntime,
 } from './code-server-runtime.js';
 import type { CodeModeFolderResult } from './code-mode-bridge.js';
+import type { PanelTab } from '../shared/utils/panelRoute.js';
 
 /** What the window's status area shows while the editor is not up. */
 export type CodeModeStatus =
@@ -33,6 +34,7 @@ export type CodeModeStatus =
 export interface CodeModeWindowHandle {
   focus(): void;
   isDestroyed(): boolean;
+  isFocused(): boolean;
   onClosed(listener: () => void): void;
   onFocused(listener: () => void): void;
   /** The user pressed Retry, or the editor's renderer went away. */
@@ -42,6 +44,10 @@ export interface CodeModeWindowHandle {
   setCookie(origin: string, cookie: CodeServerInstance['cookie']): Promise<void>;
   /** Load `url` in the editor view and show it; rejects when the load fails. */
   loadEditor(url: string): Promise<void>;
+  /** Collapse the Agent Hub panel (the editor takes the full width), or reopen it. */
+  togglePanel(): void;
+  /** Show the panel, switched to `tab`, and focus it. */
+  focusPanelTab(tab: PanelTab): void;
 }
 
 export interface CodeModeOpenTarget {
@@ -54,7 +60,12 @@ export interface CodeModeWindowsDeps {
   runtime: Pick<CodeServerRuntime, 'startCodeServer' | 'stopCodeServer'>;
   /** The session's local folder; refuses sessions this machine does not run. */
   resolveFolder(target: CodeModeOpenTarget): Promise<CodeModeFolderResult>;
-  createWindow(opts: { sessionId: string; title: string }): CodeModeWindowHandle;
+  createWindow(opts: {
+    sessionId: string;
+    title: string;
+    hubUrl: string;
+    projectId: string;
+  }): CodeModeWindowHandle;
   log?: (message: string) => void;
 }
 
@@ -146,6 +157,8 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     const win = deps.createWindow({
       sessionId: target.sessionId,
       title: `${path.basename(resolved.folder)} (Code mode)`,
+      hubUrl: target.hubUrl,
+      projectId: target.projectId,
     });
     const entry: Entry = {
       sessionId: target.sessionId,
@@ -193,9 +206,28 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return true;
   }
 
+  /** View > Toggle Agent Hub Panel: acts on the focused Code mode window only. */
+  function togglePanel(): boolean {
+    const entry = [...windows.values()].find((e) => !e.win.isDestroyed() && e.win.isFocused());
+    if (!entry) return false;
+    entry.win.togglePanel();
+    return true;
+  }
+
+  /** Focus a session's window with its panel on `tab`; false when it has no window. */
+  function focusPanelTab(sessionId: string, tab: PanelTab): boolean {
+    const entry = windows.get(sessionId);
+    if (!entry || entry.win.isDestroyed()) return false;
+    entry.win.focus();
+    entry.win.focusPanelTab(tab);
+    return true;
+  }
+
   return {
     open,
     focusLast,
+    togglePanel,
+    focusPanelTab,
     /** Session ids with an open window; a worktree removal waits while one is open. */
     sessions: () => [...windows.keys()],
   };

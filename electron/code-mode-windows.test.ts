@@ -31,6 +31,8 @@ interface FakeWindow extends CodeModeWindowHandle {
   close(): void;
   retry(): void;
   focused: number;
+  hasFocus: boolean;
+  panelCalls: string[];
 }
 
 function fakeWindow(log: string[]): FakeWindow {
@@ -41,10 +43,19 @@ function fakeWindow(log: string[]): FakeWindow {
     calls: [],
     statuses: [],
     focused: 0,
+    hasFocus: false,
+    panelCalls: [],
     focus: () => {
       w.focused += 1;
     },
     isDestroyed: () => destroyed,
+    isFocused: () => w.hasFocus,
+    togglePanel: () => {
+      w.panelCalls.push('toggle');
+    },
+    focusPanelTab: (tab) => {
+      w.panelCalls.push(`tab ${tab}`);
+    },
     onClosed: (l) => closed.push(l),
     onFocused: () => {},
     onRetry: (l) => retry.push(l),
@@ -71,6 +82,7 @@ function fakeWindow(log: string[]): FakeWindow {
 function setup(overrides: Partial<CodeModeWindowsDeps> = {}) {
   const log: string[] = [];
   const windows: FakeWindow[] = [];
+  const created: Array<Parameters<CodeModeWindowsDeps['createWindow']>[0]> = [];
   const runtime = {
     startCodeServer: vi.fn(async ({ folder }: StartCodeServerOptions) => {
       log.push(`start ${folder}`);
@@ -84,17 +96,50 @@ function setup(overrides: Partial<CodeModeWindowsDeps> = {}) {
   const manager = createCodeModeWindows({
     runtime,
     resolveFolder,
-    createWindow: () => {
+    createWindow: (opts) => {
+      created.push(opts);
       const w = fakeWindow(log);
       windows.push(w);
       return w;
     },
     ...overrides,
   });
-  return { manager, runtime, resolveFolder, windows, log };
+  return { manager, runtime, resolveFolder, windows, created, log };
 }
 
 describe('Code mode windows', () => {
+  it('gives the window its Hub and project, so the panel can load the session there', async () => {
+    const h = setup();
+    await h.manager.open(TARGET);
+    expect(h.created).toEqual([
+      {
+        sessionId: 's-1',
+        title: 'session-s-1 (Code mode)',
+        hubUrl: TARGET.hubUrl,
+        projectId: 'proj',
+      },
+    ]);
+  });
+
+  it('toggles the panel only in the focused Code mode window', async () => {
+    const h = setup();
+    await h.manager.open(TARGET);
+    expect(h.manager.togglePanel()).toBe(false);
+    h.windows[0].hasFocus = true;
+    expect(h.manager.togglePanel()).toBe(true);
+    expect(h.windows[0].panelCalls).toEqual(['toggle']);
+  });
+
+  it('focuses a session window on a panel tab, and reports when there is none', async () => {
+    const h = setup();
+    expect(h.manager.focusPanelTab('s-1', 'chat')).toBe(false);
+    await h.manager.open(TARGET);
+    const before = h.windows[0].focused;
+    expect(h.manager.focusPanelTab('s-1', 'chat')).toBe(true);
+    expect(h.windows[0].panelCalls).toEqual(['tab chat']);
+    expect(h.windows[0].focused).toBe(before + 1);
+  });
+
   it('starts code-server, sets the cookie, then loads the editor, in that order', async () => {
     const h = setup();
     await expect(h.manager.open(TARGET)).resolves.toEqual({ ok: true });

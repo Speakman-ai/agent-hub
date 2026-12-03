@@ -96,6 +96,12 @@ import {
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
 import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
+import {
+  createCodeModePanelRegistry,
+  panelAwareBridgeAllowed,
+  panelConnectionConfig,
+  panelMayWriteAuth,
+} from './code-mode-panel.js';
 import { urlOrigin } from './remote-auth-scope.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -331,6 +337,8 @@ const codeModeFolders = createCodeModeFolderClient({
     return true;
   },
 });
+// Which webContents are Code mode panels, and the Hub each one shows.
+const codeModePanels = createCodeModePanelRegistry();
 const codeModePanelWidth = createPanelWidthStore(path.join(USER_DATA, 'code-mode-layout.json'));
 const codeModeWindows = createCodeModeWindows({
   runtime: codeServerRuntime,
@@ -343,12 +351,16 @@ const codeModeWindows = createCodeModeWindows({
       sessionId: target.sessionId,
       remoteProjectId: target.projectId,
     }),
-  createWindow: ({ sessionId, title }) =>
+  createWindow: ({ sessionId, title, hubUrl, projectId }) =>
     createCodeModeWindow({
       sessionId,
       title,
+      hubUrl,
+      projectId,
       shellHtml: path.join(__dirname, 'code-mode-shell.html'),
       shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
+      panelPreload: path.join(__dirname, 'preload.cjs'),
+      panels: codeModePanels,
       panelWidth: codeModePanelWidth,
       log: (message) => console.log(message),
     }),
@@ -604,12 +616,16 @@ function createWindow() {
 // IPC handlers
 
 // Connection config IPC — file-backed persistence for remote mode
+// A Code mode panel sees a connection for its own Hub and cannot change the
+// app's connection, sign-in slot or main window.
 ipcMain.on('get-connection-config', (event) => {
-  event.returnValue = readConnectionConfig();
+  const panelHub = codeModePanels.hubFor(event.sender.id);
+  const config = readConnectionConfig();
+  event.returnValue = panelHub ? panelConnectionConfig(config, panelHub) : config;
 });
 
 ipcMain.on('save-connection-config', (event, config) => {
-  writeConnectionConfig(config);
+  if (!codeModePanels.hubFor(event.sender.id)) writeConnectionConfig(config);
   event.returnValue = true;
 });
 
@@ -617,7 +633,10 @@ ipcMain.on('save-connection-config', (event, config) => {
 // interceptor can inject `Authorization: Bearer` on the very first HTML
 // load. Passing `null` clears the token (logout).
 ipcMain.on('save-auth-token', (event, record) => {
-  writeAuthToken(authRecordFromIpc(event, record));
+  const panelHub = codeModePanels.hubFor(event.sender.id);
+  if (!panelHub || panelMayWriteAuth(readConnectionConfig(), panelHub)) {
+    writeAuthToken(authRecordFromIpc(event, record));
+  }
   event.returnValue = true;
 });
 
@@ -629,7 +648,7 @@ ipcMain.on('get-auth-token', (event) => {
 // Called after an org switch so Electron loads the right server.
 // Clears HTTP cache first to avoid serving stale JS bundles from the previous server.
 ipcMain.on('navigate-to-org', async (event) => {
-  if (!mainWindow) return;
+  if (!mainWindow || codeModePanels.hubFor(event.sender.id)) return;
 
   // Clear HTTP cache so the new server's assets are fetched fresh
   try {
@@ -877,37 +896,45 @@ ipcMain.handle(CODE_MODE_OPEN_CHANNEL, async (event, payload): Promise<CodeModeO
   }
 });
 
-ipcMain.handle(CODE_MODE_FOCUS_LAST_CHANNEL, (event): boolean => {
-  const allowed = isAllowedBridgeOrigin(event.senderFrame?.origin, {
-    remoteBases: configuredRemoteBases(),
-    localOrigins: localUiOrigins(),
+/**
+ * The bridge gate for one IPC sender. A Code mode panel shares the main
+ * window's preload, but passes only on its own session's Hub origin.
+ */
+function senderMayUseBridge(event: {
+  sender: { id: number };
+  senderFrame?: { origin?: string } | null;
+}): boolean {
+  return panelAwareBridgeAllowed({
+    senderOrigin: event.senderFrame?.origin,
+    panelHubUrl: codeModePanels.hubFor(event.sender.id),
+    isAllowedBridgeOrigin: (origin) =>
+      isAllowedBridgeOrigin(origin, {
+        remoteBases: configuredRemoteBases(),
+        localOrigins: localUiOrigins(),
+      }),
   });
-  return allowed ? codeModeWindows.focusLast() : false;
+}
+
+ipcMain.handle(CODE_MODE_FOCUS_LAST_CHANNEL, (event): boolean => {
+  return senderMayUseBridge(event) ? codeModeWindows.focusLast() : false;
 });
 
 // The preload exposes prepareLocalSession only when this answers true for the
 // page it runs in. The handler below still checks every call.
 ipcMain.on(LOCAL_SESSION_ALLOWED_CHANNEL, (event) => {
   try {
-    event.returnValue = isAllowedBridgeOrigin(event.senderFrame?.origin, {
-      remoteBases: configuredRemoteBases(),
-      localOrigins: localUiOrigins(),
-    });
+    event.returnValue = senderMayUseBridge(event);
   } catch {
     event.returnValue = false;
   }
 });
 
-// Same gate as LOCAL_SESSION_ALLOWED_CHANNEL: only configured Hub pages and
-// the local UI learn the machine id; anything else gets null.
+// Same gate as LOCAL_SESSION_ALLOWED_CHANNEL: only configured Hub pages (and a
+// Code mode panel on its own Hub) learn the machine id, so the Hub accepts
+// their sends to a session this machine runs; anything else gets null.
 ipcMain.on(LOCAL_MACHINE_ID_CHANNEL, (event) => {
   try {
-    event.returnValue = isAllowedBridgeOrigin(event.senderFrame?.origin, {
-      remoteBases: configuredRemoteBases(),
-      localOrigins: localUiOrigins(),
-    })
-      ? desktopRunnerSettings.machineId()
-      : null;
+    event.returnValue = senderMayUseBridge(event) ? desktopRunnerSettings.machineId() : null;
   } catch {
     event.returnValue = null;
   }
@@ -1207,6 +1234,9 @@ function buildMenu() {
               sendToMainPage: () => win?.webContents.send(CODE_MODE_MENU_CHANNEL),
               focusLast: () => codeModeWindows.focusLast(),
             });
+          },
+          onToggleHubPanel: () => {
+            codeModeWindows.togglePanel();
           },
         }),
         { role: 'reload' },

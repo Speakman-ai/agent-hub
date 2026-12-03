@@ -2,7 +2,12 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it, vi } from 'vitest';
-import { OPEN_FOLDER_CHANNEL, fileMenuTemplate, viewModeMenuItems } from './app-menu.js';
+import {
+  OPEN_FOLDER_CHANNEL,
+  TOGGLE_HUB_PANEL_ACCELERATOR,
+  fileMenuTemplate,
+  viewModeMenuItems,
+} from './app-menu.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -34,7 +39,11 @@ describe('View > Cloud mode / Code mode', () => {
   it('offers both modes with shortcuts and calls the matching handler', () => {
     const onCloudMode = vi.fn();
     const onCodeMode = vi.fn();
-    const items = viewModeMenuItems({ onCloudMode, onCodeMode }) as Array<{
+    const items = viewModeMenuItems({
+      onCloudMode,
+      onCodeMode,
+      onToggleHubPanel: vi.fn(),
+    }) as Array<{
       label?: string;
       accelerator?: string;
       click?: () => void;
@@ -48,5 +57,20 @@ describe('View > Cloud mode / Code mode', () => {
     expect(onCloudMode).not.toHaveBeenCalled();
     cloud?.click?.();
     expect(onCloudMode).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('View > Toggle Agent Hub Panel', () => {
+  it('has a shortcut and calls the toggle handler', () => {
+    const onToggleHubPanel = vi.fn();
+    const items = viewModeMenuItems({
+      onCloudMode: vi.fn(),
+      onCodeMode: vi.fn(),
+      onToggleHubPanel,
+    }) as Array<{ label?: string; accelerator?: string; click?: () => void }>;
+    const toggle = items.find((i) => i.label === 'Toggle Agent Hub Panel');
+    expect(toggle?.accelerator).toBe(TOGGLE_HUB_PANEL_ACCELERATOR);
+    toggle?.click?.();
+    expect(onToggleHubPanel).toHaveBeenCalledTimes(1);
   });
 });

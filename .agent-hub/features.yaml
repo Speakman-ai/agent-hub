@@ -587,7 +587,7 @@ features:
     name: Code mode (VS Code editor on a desktop-run session)
     aliases: [code mode, open in code mode, code-server, vs code editor, editor window, cloud mode]
     description: >-
-      Desktop app only. A desktop-run session that runs on this machine shows "Open in Code mode" in the session header next to the branch label; browsers, mobile and sessions on other machines do not. It opens a window titled "<worktree folder> (Code mode)" with a full VS Code workbench (code-server, extensions from Open VSX) on the session worktree, and a right-side panel slot with a draggable divider whose width is remembered. The first open downloads the editor with a progress bar; a failed download or start shows the error and a Retry button. Reopening the same session focuses its window. View > Cloud mode (CmdOrCtrl+Shift+1) brings back the Hub window and View > Code mode (CmdOrCtrl+Shift+2) opens the current session's editor, neither closing the other. Closing the window stops its editor server. The worktree path never leaves the machine.
+      Desktop app only. A desktop-run session that runs on this machine shows "Open in Code mode" in the session header next to the branch label; browsers, mobile and sessions on other machines do not. It opens a window titled "<worktree folder> (Code mode)" with a full VS Code workbench (code-server, extensions from Open VSX) on the session worktree, and the Agent Hub panel on the right: the session's remote Hub on its compact panel route (Chat tab first), signed in with the main window's existing sign-in, behind a draggable divider whose width is remembered. Messages sent from the panel run the turn on this machine and show in the web app too. View > Toggle Agent Hub Panel (CmdOrCtrl+Alt+A) collapses the panel so the editor takes the full width, and reopens it. If the Hub cannot be reached the panel shows "Agent Hub is offline" with the Hub host and a Retry that reloads only the panel; the editor keeps working. Links to other sites open in the system browser. The first open downloads the editor with a progress bar; a failed download or start shows the error and a Retry button. Reopening the same session focuses its window. View > Cloud mode (CmdOrCtrl+Shift+1) brings back the Hub window and View > Code mode (CmdOrCtrl+Shift+2) opens the current session's editor, neither closing the other. Closing the window stops its editor server. The worktree path never leaves the machine.
     route: /#/chat
     steps:
       - Run the desktop app connected to a remote Hub and open a local (desktop-run) session that runs on this machine
@@ -595,6 +595,9 @@ features:
       - Wait for the download (first time only) and startup, then edit a file in the editor
       - Drag the divider between the editor and the panel slot, close the window and open it again
       - Use View > Cloud mode, then View > Code mode
+      - Send a message from the panel's Chat tab
+      - Press CmdOrCtrl+Alt+A twice
+      - Disconnect the network and reload the panel, then reconnect and press Retry
     proof:
       - The first open shows "Downloading the code editor" with a progress bar; later opens start in seconds
       - The editor shows the session worktree in the explorer, with search, source control and a terminal
@@ -602,6 +605,9 @@ features:
       - Clicking "Open in Code mode" again focuses the same window instead of opening a second one
       - The agent's next turn in that session sees the edited file
       - The same session in a plain browser has no "Open in Code mode" button
+      - The panel shows the session chat without a login screen; a message sent there runs on this machine and appears in the web app on another device
+      - The first CmdOrCtrl+Alt+A hides the panel and divider and the editor fills the window; the second brings the panel back
+      - Offline, the panel shows "Agent Hub is offline" with the Hub host and Retry while the editor still edits files; Retry after reconnecting shows the chat again
     paths:
       - client/src/components/TopBar.tsx
       - client/src/utils/codeMode.ts
@@ -611,6 +617,8 @@ features:
       - electron/code-server-runtime.ts
       - electron/app-menu.ts
       - shared/utils/desktopRunSession.ts
+      - shared/utils/panelRoute.ts
+      - electron/main.ts
 
   - id: hub-panel
     name: Compact Hub panel

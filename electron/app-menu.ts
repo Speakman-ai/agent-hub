@@ -21,14 +21,19 @@ export function fileMenuTemplate(onOpenFolder: () => void): MenuItemConstructorO
   };
 }
 
+/** Shortcut for View > Toggle Agent Hub Panel; not bound by VS Code by default. */
+export const TOGGLE_HUB_PANEL_ACCELERATOR = 'CmdOrCtrl+Alt+A';
+
 /**
  * View > Cloud mode / Code mode. Cloud mode brings back the Hub window; Code
  * mode opens or focuses the current session's editor window. Neither closes
- * the other, so each keeps its state.
+ * the other, so each keeps its state. Toggle Agent Hub Panel collapses or
+ * reopens the panel in the focused Code mode window.
  */
 export function viewModeMenuItems(handlers: {
   onCloudMode: () => void;
   onCodeMode: () => void;
+  onToggleHubPanel: () => void;
 }): MenuItemConstructorOptions[] {
   return [
     {
@@ -40,6 +45,11 @@ export function viewModeMenuItems(handlers: {
       label: 'Code mode',
       accelerator: 'CmdOrCtrl+Shift+2',
       click: () => handlers.onCodeMode(),
+    },
+    {
+      label: 'Toggle Agent Hub Panel',
+      accelerator: TOGGLE_HUB_PANEL_ACCELERATOR,
+      click: () => handlers.onToggleHubPanel(),
     },
     { type: 'separator' },
   ];
