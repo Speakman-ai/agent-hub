@@ -333,6 +333,7 @@ import {
   switchOrg,
 } from './utils/orgs';
 import { getApiBase, getAuthHeaders, reloadForOrgSwitch } from './utils/connection';
+import { clientMachineId } from './utils/clientMachine';
 import { extractSubmittedAskIds } from './utils/askAnswers';
 import { resolveDesignRedirect } from './utils/designRedirect';
 import {
@@ -9672,7 +9673,7 @@ export default function App({ initialView }: any = {}) {
                             connected,
                             workspaceEnsureFailed: !!activeSessionWorkspaceEnsureError,
                           })}
-                          disabledReason={desktopRunComposerBlock(activeSession)}
+                          disabledReason={desktopRunComposerBlock(activeSession, clientMachineId())}
                           isProcessing={isProcessing}
                           queueLength={(messageQueues[activeSessionId] || []).length}
                           agentColor={chatAccentColor}

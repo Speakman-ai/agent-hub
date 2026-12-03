@@ -8,6 +8,7 @@
  */
 
 import { getToken as getJwtToken } from './auth';
+import { clientMachineId } from './clientMachine';
 
 const STORAGE_KEY = 'agent-hub-connection';
 
@@ -101,6 +102,18 @@ export function getWsUrl() {
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const base = `${wsProto}//${window.location.host}/ws`;
   return jwt ? `${base}?token=${encodeURIComponent(jwt)}` : base;
+}
+
+/**
+ * The chat WebSocket URL, tagged with this window's machine id so the Hub
+ * accepts messages for a desktop-run session only from the machine it runs on.
+ */
+export function getChatWsUrl() {
+  const url = getWsUrl();
+  const machineId = clientMachineId();
+  if (!machineId) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}machineId=${encodeURIComponent(machineId)}`;
 }
 
 /**

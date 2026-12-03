@@ -18,6 +18,9 @@ import {
   userCanReadSession,
   isReviewerSession,
   resolveOwnerUserId,
+  parseWsClientMachineId,
+  setWsClientMachineId,
+  getWsClientMachineId,
   resolveAutonomousOwnerUserId,
   resolveWikiDocOwnerUserId,
 } from './session-ownership.js';
@@ -466,6 +469,26 @@ describe('reviewer sessions — shared / read-bypass', () => {
     );
   });
 });
+describe('chat WebSocket client machine id', () => {
+  it('reads a well-formed machineId from the handshake URL', () => {
+    expect(parseWsClientMachineId('/?token=abc&machineId=mac-1')).toBe('mac-1');
+    expect(parseWsClientMachineId('/?token=abc')).toBeNull();
+    expect(parseWsClientMachineId('/?machineId=' + encodeURIComponent('a b<'))).toBeNull();
+    expect(parseWsClientMachineId('/?machineId=' + 'x'.repeat(200))).toBeNull();
+    expect(parseWsClientMachineId(undefined)).toBeNull();
+  });
+
+  it('stamps it on the socket, and an untagged socket reads null', () => {
+    const tagged: Parameters<typeof setWsClientMachineId>[0] = {};
+    setWsClientMachineId(tagged, 'mac-1');
+    expect(getWsClientMachineId(tagged)).toBe('mac-1');
+    const plain: Parameters<typeof setWsClientMachineId>[0] = {};
+    setWsClientMachineId(plain, null);
+    expect(getWsClientMachineId(plain)).toBeNull();
+    expect(getWsClientMachineId(null)).toBeNull();
+  });
+});
+
 // Spies aren't strictly needed but keep vi import non-trivially used so
 // linters don't flag the import.
 void vi;

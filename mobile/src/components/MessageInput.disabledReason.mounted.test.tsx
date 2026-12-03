@@ -60,18 +60,28 @@ async function mount(props: Record<string, unknown>) {
   });
 }
 
-const offline = desktopRunComposerBlock({
+const desktopSession = {
   runner_kind: 'desktop',
   runner_machine_id: 'mac-1',
   runner_machine_name: 'Alice Mac',
-  runner_online: false,
-});
+  runner_online: true,
+};
+// The phone has no desktop machine id.
+const locked = desktopRunComposerBlock(desktopSession, null);
 
 describe('MessageInput disabledReason (mobile)', () => {
-  it('locks the input even mid-turn when the session machine is offline', async () => {
-    await mount({ disabledReason: offline, isProcessing: true });
+  it('shows a desktop-run session read-only, naming the machine, even mid-turn', async () => {
+    await mount({ disabledReason: locked, isProcessing: true });
     expect(lastInput().editable).toBe(false);
-    expect(lastInput().placeholder).toBe('Offline: Alice Mac is not connected');
+    expect(lastInput().placeholder).toBe(
+      'Runs on Alice Mac. Send messages from the desktop app there.',
+    );
+  });
+
+  it('unlocks once the session is handed off to the Hub (no runner target)', async () => {
+    const handedOff = { ...desktopSession, runner_kind: null, runner_machine_id: null };
+    await mount({ disabledReason: desktopRunComposerBlock(handedOff, null) });
+    expect(lastInput().editable).toBe(true);
   });
 
   it('still lets the user type to queue mid-turn without a reason', async () => {

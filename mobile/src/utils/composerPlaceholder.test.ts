@@ -19,23 +19,25 @@ describe('composerPlaceholderText', () => {
     );
   });
 
-  it('shows why the composer is off when the session machine is offline', () => {
-    const reason = desktopRunComposerBlock({
-      runner_kind: 'desktop',
-      runner_machine_id: 'mac-1',
-      runner_machine_name: 'Alice Mac',
-      runner_online: false,
-    });
+  it('says where a desktop-run session takes messages, since the phone cannot send', () => {
+    const reason = desktopRunComposerBlock(
+      {
+        runner_kind: 'desktop',
+        runner_machine_id: 'mac-1',
+        runner_machine_name: 'Alice Mac',
+        runner_online: true,
+      },
+      null,
+    );
     expect(composerPlaceholderText({ disabled: true, disabledReason: reason })).toBe(
-      'Offline: Alice Mac is not connected',
+      'Runs on Alice Mac. Send messages from the desktop app there.',
     );
     expect(
       composerPlaceholderText({
-        disabledReason: desktopRunComposerBlock({
-          runner_kind: 'desktop',
-          runner_machine_id: 'mac-1',
-          runner_online: true,
-        }),
+        disabledReason: desktopRunComposerBlock(
+          { runner_kind: null, runner_machine_id: null },
+          null,
+        ),
       }),
     ).toBe('Message...');
   });

@@ -34,15 +34,30 @@ export function runsOnLabel(s: DesktopRunSessionFields | null | undefined): stri
   return s && isDesktopRunSession(s) ? `Runs on ${machineName(s)}` : null;
 }
 
-/**
- * Why the composer is disabled, or null when messages can be sent. The
- * transcript stays readable either way.
- */
-export function desktopRunComposerBlock(
+/** Status text when the session's machine is known to be offline, else null. */
+export function desktopRunOfflineReason(
   s: DesktopRunSessionFields | null | undefined,
 ): string | null {
   if (!s || !isDesktopRunSession(s) || s.runner_online !== false) return null;
   return `Offline: ${machineName(s)} is not connected`;
+}
+
+/**
+ * Why the composer is disabled, or null when messages can be sent. A
+ * desktop-run session takes messages only from the desktop app on its own
+ * machine; `clientMachineId` is this client's machine (null on web and
+ * mobile). Sessions with no runner target, including ones handed off to the
+ * Hub, are never blocked. The transcript stays readable either way.
+ */
+export function desktopRunComposerBlock(
+  s: DesktopRunSessionFields | null | undefined,
+  clientMachineId: string | null,
+): string | null {
+  if (!s || !isDesktopRunSession(s)) return null;
+  if (clientMachineId !== s.runner_machine_id) {
+    return `Runs on ${machineName(s)}. Send messages from the desktop app there.`;
+  }
+  return desktopRunOfflineReason(s);
 }
 
 export function isDesktopRunnerStatusEvent(data: unknown): data is DesktopRunnerStatusEvent {

@@ -16,6 +16,8 @@ import {
   getSessionOwner,
   isReviewerSession,
   setWsAuthUserId,
+  setWsClientMachineId,
+  parseWsClientMachineId,
   getWsAuthUserId,
   setWsAuthVisibility,
   getWsAuthVisibility,
@@ -532,6 +534,7 @@ export default function createWebSocket(
     // sessions to the caller. Local-bundled mode and apiKey paths don't
     // populate `userId`; those are resolved to the org owner downstream.
     setWsAuthUserId(ws as AuthStampedWs, wsAuth.userId);
+    setWsClientMachineId(ws as AuthStampedWs, parseWsClientMachineId(request.url));
 
     // Also stamp the visibility snapshot used by `broadcast()` to skip
     // events on private projects the caller cannot view. localBypass

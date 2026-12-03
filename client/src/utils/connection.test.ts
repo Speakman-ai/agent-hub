@@ -16,6 +16,7 @@ let mockJwt: any = null;
 
 import {
   appendAuthToWsUrl,
+  getChatWsUrl,
   getTerminalWsUrl,
   rebaseWsUrlToClientOrigin,
   saveConnectionConfig,
@@ -191,5 +192,26 @@ describe('rebaseWsUrlToClientOrigin', () => {
     expect(rebaseWsUrlToClientOrigin('ws://internal-host/api/provisioning/j/events')).toBe(
       'ws://internal-host/api/provisioning/j/events',
     );
+  });
+});
+
+describe('getChatWsUrl', () => {
+  afterEach(() => {
+    delete (window as any).electronAPI;
+    mockJwt = null;
+  });
+
+  it('tags the chat socket with the Electron machine id', () => {
+    mockJwt = 'jwt-1';
+    (window as any).electronAPI = { desktopRunnerMachineId: 'mac-1' };
+    const url = new URL(getChatWsUrl());
+    expect(url.searchParams.get('machineId')).toBe('mac-1');
+    expect(url.searchParams.get('token')).toBe('jwt-1');
+  });
+
+  it('sends no machine id from a plain browser', () => {
+    expect(getChatWsUrl()).not.toContain('machineId=');
+    (window as any).electronAPI = { desktopRunnerMachineId: null };
+    expect(getChatWsUrl()).not.toContain('machineId=');
   });
 });
