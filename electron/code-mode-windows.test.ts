@@ -222,7 +222,7 @@ describe('Code mode windows', () => {
     await h.manager.open(TARGET);
     await vi.waitFor(() => expect(h.windows[0].statuses.at(-1)).toEqual({ state: 'ready' }));
     h.windows[0].close();
-    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER);
+    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER, 's-1');
     expect(h.manager.sessions()).toEqual([]);
     await h.manager.open(TARGET);
     expect(h.windows).toHaveLength(2);
@@ -236,7 +236,7 @@ describe('Code mode windows', () => {
     );
     await h.manager.open(TARGET);
     h.windows[0].close();
-    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER);
+    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER, 's-1');
     release(instance());
     await new Promise((r) => setTimeout(r, 0));
     expect(h.windows[0].setCookie).not.toHaveBeenCalled();
@@ -472,5 +472,81 @@ describe('Code mode windows', () => {
       expect(h.runtime.startCodeServer).toHaveBeenCalledTimes(1);
       expect(h.windows[0].isDestroyed()).toBe(true);
     });
+  });
+});
+
+describe('editor bridge registration', () => {
+  function bridge(env: Promise<Record<string, string>>) {
+    const revoke = vi.fn();
+    const register = vi.fn(() => ({ env, revoke }));
+    return { register, revoke };
+  }
+
+  it('gives each window a bridge token and passes its env to the editor', async () => {
+    const b = bridge(Promise.resolve({ AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok' }));
+    const { manager, runtime } = setup({ editorBridge: { register: b.register } });
+    expect(await manager.open({ ...TARGET, waitForEditor: true })).toEqual({ ok: true });
+    expect(b.register).toHaveBeenCalledWith(TARGET);
+    expect(runtime.startCodeServer).toHaveBeenCalledWith(
+      expect.objectContaining({ env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok' } }),
+    );
+  });
+
+  it('revokes the token when the window closes', async () => {
+    const b = bridge(Promise.resolve({}));
+    const { manager, windows } = setup({ editorBridge: { register: b.register } });
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(b.revoke).not.toHaveBeenCalled();
+    windows[0].close();
+    expect(b.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('still opens the editor when the bridge cannot listen', async () => {
+    const b = bridge(Promise.reject(new Error('EADDRINUSE')));
+    const logs: string[] = [];
+    const { manager, runtime } = setup({
+      editorBridge: { register: b.register },
+      log: (m) => logs.push(m),
+    });
+    expect(await manager.open({ ...TARGET, waitForEditor: true })).toEqual({ ok: true });
+    expect(runtime.startCodeServer.mock.calls[0][0]).not.toHaveProperty('env');
+    expect(logs.join('\n')).toMatch(/editor bridge unavailable: EADDRINUSE/);
+  });
+});
+
+describe('two sessions on the same folder', () => {
+  it('gives each session its own server and bridge token, and closing one leaves the other', async () => {
+    const regs = new Map<string, { revoke: ReturnType<typeof vi.fn> }>();
+    const register = vi.fn((target: { sessionId: string }) => {
+      const reg = {
+        env: Promise.resolve({ AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: `tok-${target.sessionId}` }),
+        revoke: vi.fn(),
+      };
+      regs.set(target.sessionId, reg);
+      return reg;
+    });
+    const { manager, runtime, windows } = setup({ editorBridge: { register } });
+    await manager.open({ ...TARGET, sessionId: 's-1', waitForEditor: true });
+    await manager.open({ ...TARGET, sessionId: 's-2', waitForEditor: true });
+
+    const starts = runtime.startCodeServer.mock.calls.map(([o]) => o);
+    expect(starts).toEqual([
+      expect.objectContaining({
+        folder: FOLDER,
+        owner: 's-1',
+        env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok-s-1' },
+      }),
+      expect.objectContaining({
+        folder: FOLDER,
+        owner: 's-2',
+        env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok-s-2' },
+      }),
+    ]);
+
+    windows[0].close();
+    expect(regs.get('s-1')!.revoke).toHaveBeenCalledTimes(1);
+    expect(regs.get('s-2')!.revoke).not.toHaveBeenCalled();
+    expect(runtime.stopCodeServer.mock.calls).toEqual([[FOLDER, 's-1']]);
+    expect(manager.sessions()).toEqual(['s-2']);
   });
 });

@@ -48,7 +48,10 @@ import {
   CODE_SERVER_PRELOAD_SOURCE,
   RESTORE_ENV_KEY,
   codeServerEnv,
+  codeServerInstallExtensionArgv,
+  isBundledExtensionInstalled,
   publishFile,
+  readBundledExtension,
   createCodeServerRuntime,
   sha256Hex,
   type CodeServerProgress,
@@ -748,5 +751,239 @@ describe('shared files', () => {
     expect(String(writes.mock.calls[0][0])).toMatch(/f\.txt\.[0-9a-f]{12}\.tmp$/);
     expect(readdirSync(tmp).filter((n) => n.endsWith('.tmp'))).toEqual([]);
     writes.mockRestore();
+  });
+});
+
+describe('bundled Agent Hub extension', () => {
+  const EXT_ID = 'agent-hub.agent-hub';
+
+  function bundle(version: string) {
+    const dist = path.join(tmp, 'dist');
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(path.join(dist, 'agent-hub.vsix'), `vsix ${version}`);
+    writeFileSync(
+      path.join(dist, 'bundle.json'),
+      JSON.stringify({ id: EXT_ID, version, vsix: 'agent-hub.vsix' }),
+    );
+    return readBundledExtension(dist)!;
+  }
+
+  /** Lay out an extensions dir the way code-server's --install-extension leaves it. */
+  function seedInstalled(extensionsDir: string, version: string) {
+    const folder = `${EXT_ID}-${version}`;
+    mkdirSync(path.join(extensionsDir, folder), { recursive: true });
+    writeFileSync(path.join(extensionsDir, folder, 'package.json'), JSON.stringify({ version }));
+    writeFileSync(
+      path.join(extensionsDir, 'extensions.json'),
+      JSON.stringify([{ identifier: { id: EXT_ID }, version, relativeLocation: folder }]),
+    );
+  }
+
+  function installCalls() {
+    return execFileMock.mock.calls.filter(([, args]) =>
+      (args as string[]).includes('--install-extension'),
+    );
+  }
+
+  let installed: Array<{ vsix: string; contents: string }>;
+  beforeEach(() => {
+    installed = [];
+    const base = execFileMock.getMockImplementation()!;
+    execFileMock.mockImplementation(((
+      file: string,
+      args: string[],
+      opts: unknown,
+      cb: (err: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      if (args.includes('--install-extension')) {
+        const vsix = args[args.indexOf('--install-extension') + 1];
+        installed.push({ vsix, contents: readFileSync(vsix, 'utf8') });
+        const dir = args[args.indexOf('--extensions-dir') + 1];
+        seedInstalled(
+          dir,
+          JSON.parse(readFileSync(path.join(tmp, 'dist', 'bundle.json'), 'utf8')).version,
+        );
+        cb(null, '', '');
+        return new EventEmitter();
+      }
+      return (base as unknown as (...a: unknown[]) => unknown)(file, args, opts, cb);
+    }) as unknown as typeof execFile);
+  });
+
+  it('installs the bundled .vsix before the first server starts', async () => {
+    const ext = bundle('0.1.0-ha');
+    const rt = runtime({ extension: ext });
+    await rt.startCodeServer({ folder: workFolder() });
+
+    const root = path.join(tmp, 'code-server');
+    const calls = installCalls();
+    expect(calls).toHaveLength(1);
+    const [cmd, args, opts] = calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }];
+    expect(cmd).toBe(path.join(root, CODE_SERVER_VERSION, 'lib', 'node'));
+    expect(args).toEqual(
+      codeServerInstallExtensionArgv({
+        installDir: path.join(root, CODE_SERVER_VERSION),
+        vsixPath: installed[0].vsix,
+        extensionsDir: path.join(root, 'extensions'),
+        userDataDir: path.join(root, 'user-data'),
+        configPath: path.join(root, 'config.yaml'),
+      }),
+    );
+    expect(args).toContain('--force');
+    // Our config, never the user's ~/.config/code-server/config.yaml.
+    expect(args[args.indexOf('--config') + 1]).toBe(path.join(root, 'config.yaml'));
+    // A copy outside the app archive, removed after the install.
+    expect(installed[0].contents).toBe('vsix 0.1.0-ha');
+    expect(path.dirname(installed[0].vsix)).toBe(root);
+    expect(existsSync(installed[0].vsix)).toBe(false);
+    expect(opts.env.PASSWORD).toBeUndefined();
+    expect(opts.env.XDG_DATA_HOME).toBe(path.join(root, 'data'));
+    // The install finishes before the server spawns.
+    expect(execFileMock.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      spawnMock.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('skips the install when the same version is already there', async () => {
+    const ext = bundle('0.1.0-ha');
+    seedInstalled(path.join(tmp, 'code-server', 'extensions'), '0.1.0-ha');
+    await runtime({ extension: ext }).startCodeServer({ folder: workFolder() });
+    expect(installCalls()).toHaveLength(0);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('upgrades when the bundled version differs from the installed one', async () => {
+    const ext = bundle('0.2.0-hb');
+    const extensionsDir = path.join(tmp, 'code-server', 'extensions');
+    seedInstalled(extensionsDir, '0.1.0-ha');
+    await runtime({ extension: ext }).startCodeServer({ folder: workFolder() });
+    expect(installCalls()).toHaveLength(1);
+    expect(await isBundledExtensionInstalled(extensionsDir, ext)).toBe(true);
+  });
+
+  it('checks once per app run, not on every window', async () => {
+    const rt = runtime({ extension: bundle('0.1.0-ha') });
+    await rt.startCodeServer({ folder: workFolder('a') });
+    await rt.startCodeServer({ folder: workFolder('b') });
+    expect(installCalls()).toHaveLength(1);
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('still opens the editor when the install fails, and retries on the next start', async () => {
+    const ext = bundle('0.1.0-ha');
+    const base = execFileMock.getMockImplementation()!;
+    let failures = 1;
+    execFileMock.mockImplementation(((
+      file: string,
+      args: string[],
+      opts: unknown,
+      cb: (err: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      if (args.includes('--install-extension') && failures-- > 0) {
+        cb(new Error('install failed'), '', 'corrupt vsix');
+        return new EventEmitter();
+      }
+      return (base as unknown as (...a: unknown[]) => unknown)(file, args, opts, cb);
+    }) as unknown as typeof execFile);
+    const logs: string[] = [];
+    const rt = runtime({ extension: ext, log: (m) => logs.push(m) });
+    await rt.startCodeServer({ folder: workFolder('a') });
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(logs.join('\n')).toMatch(/installing the Agent Hub extension failed.*corrupt vsix/);
+    await rt.startCodeServer({ folder: workFolder('b') });
+    expect(installCalls()).toHaveLength(2);
+  });
+
+  it('does nothing without a bundled extension', async () => {
+    await runtime().startCodeServer({ folder: workFolder() });
+    expect(installCalls()).toHaveLength(0);
+  });
+
+  it('treats a version queued in .obsolete as not installed', async () => {
+    const extensionsDir = path.join(tmp, 'code-server', 'extensions');
+    seedInstalled(extensionsDir, '0.1.0-ha');
+    const ext = { id: EXT_ID, version: '0.1.0-ha' };
+    expect(await isBundledExtensionInstalled(extensionsDir, ext)).toBe(true);
+    writeFileSync(
+      path.join(extensionsDir, '.obsolete'),
+      JSON.stringify({ [`${EXT_ID}-0.1.0-ha`]: true }),
+    );
+    expect(await isBundledExtensionInstalled(extensionsDir, ext)).toBe(false);
+  });
+
+  it('treats a listed version whose folder is gone as not installed', async () => {
+    const extensionsDir = path.join(tmp, 'code-server', 'extensions');
+    seedInstalled(extensionsDir, '0.1.0-ha');
+    rmSync(path.join(extensionsDir, `${EXT_ID}-0.1.0-ha`), { recursive: true });
+    expect(
+      await isBundledExtensionInstalled(extensionsDir, { id: EXT_ID, version: '0.1.0-ha' }),
+    ).toBe(false);
+  });
+
+  it('readBundledExtension returns null when the extension was not built', () => {
+    expect(readBundledExtension(path.join(tmp, 'missing'))).toBeNull();
+    const dist = path.join(tmp, 'dist');
+    mkdirSync(dist);
+    writeFileSync(
+      path.join(dist, 'bundle.json'),
+      JSON.stringify({ id: EXT_ID, version: '1', vsix: '../escape.vsix' }),
+    );
+    expect(readBundledExtension(dist)).toBeNull();
+  });
+});
+
+describe('editor bridge env', () => {
+  it('passes Code mode env through to the server and its extension host', async () => {
+    await runtime().startCodeServer({
+      folder: workFolder(),
+      env: { AGENT_HUB_CODE_MODE_BRIDGE_PORT: '5000', AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 't' },
+    });
+    const opts = spawnMock.mock.calls[0][2] as { env: NodeJS.ProcessEnv };
+    expect(opts.env.AGENT_HUB_CODE_MODE_BRIDGE_PORT).toBe('5000');
+    expect(opts.env.AGENT_HUB_CODE_MODE_BRIDGE_TOKEN).toBe('t');
+  });
+
+  it('refuses names outside the Code mode prefix', () => {
+    expect(() => codeServerEnv({}, 'h', undefined, { PASSWORD: 'x' })).toThrow(CodeServerError);
+    expect(() => codeServerEnv({}, 'h', undefined, { NODE_OPTIONS: '--inspect' })).toThrow(
+      /Refusing to pass NODE_OPTIONS/,
+    );
+  });
+
+  it('drops Code mode values inherited from the app env', () => {
+    const env = codeServerEnv({ AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'stale', PATH: '/bin' }, 'h');
+    expect(env.AGENT_HUB_CODE_MODE_BRIDGE_TOKEN).toBeUndefined();
+    expect(env.PATH).toBe('/bin');
+  });
+});
+
+describe('server owners', () => {
+  it('runs one server per owner on a shared folder, each with its own env', async () => {
+    const rt = runtime();
+    const folder = workFolder();
+    const a = await rt.startCodeServer({
+      folder,
+      owner: 's1',
+      env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok-1' },
+    });
+    const b = await rt.startCodeServer({
+      folder,
+      owner: 's2',
+      env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok-2' },
+    });
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(a.port).not.toBe(b.port);
+    expect(a.folder).toBe(b.folder);
+    const envs = spawnMock.mock.calls.map(
+      (c) => (c[2] as { env: NodeJS.ProcessEnv }).env.AGENT_HUB_CODE_MODE_BRIDGE_TOKEN,
+    );
+    expect(envs).toEqual(['tok-1', 'tok-2']);
+    // The same owner reuses its server.
+    expect(await rt.startCodeServer({ folder, owner: 's1' })).toBe(a);
+
+    await rt.stopCodeServer(folder, 's1');
+    expect(children[0].wrapperAlive).toBe(false);
+    expect(children[1].wrapperAlive).toBe(true);
+    expect(rt.list()).toEqual([b]);
   });
 });

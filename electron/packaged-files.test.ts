@@ -150,3 +150,54 @@ describe('electron-builder packaging ships only the Electron-rebuilt better-sqli
     expect(major(rootSpec!)).toBe(major(serverSpec!));
   });
 });
+
+/**
+ * The Code mode runtime installs the Agent Hub editor extension from
+ * electron/vscode-extension/dist (see readBundledExtension in
+ * code-server-runtime.ts). That dir is gitignored, so every packaging path
+ * must build it first or the app ships without it.
+ */
+describe('electron-builder packaging ships the bundled editor extension', () => {
+  const build = readBuildConfig();
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+  };
+  const DIST = 'electron/vscode-extension/dist';
+
+  it('includes the extension dist in build.files and does not exclude it', () => {
+    expect(coversDir(build.files, 'electron')).toBe(true);
+    const excluded = build.files.filter(
+      (p) => p.startsWith('!') && DIST.startsWith(p.slice(1).replace(/\/?\*\*.*$/, '')),
+    );
+    expect(excluded).toEqual([]);
+  });
+
+  it('builds the extension in every packaging script', () => {
+    expect(pkg.scripts['build:vscode-extension']).toBe('node electron/vscode-extension/build.mjs');
+    for (const script of ['electron:build', 'electron:pack', 'electron:dev']) {
+      expect(pkg.scripts[script], script).toContain('npm run build:vscode-extension');
+      if (script !== 'electron:dev') {
+        expect(
+          pkg.scripts[script].indexOf('build:vscode-extension'),
+          `${script} must build the extension before electron-builder`,
+        ).toBeLessThan(pkg.scripts[script].indexOf('electron-builder'));
+      }
+    }
+  });
+
+  it('builds the extension in the macOS release script before electron-builder runs', () => {
+    const release = readFileSync(path.join(ROOT, 'electron', 'release-mac.mjs'), 'utf8');
+    const buildAt = release.indexOf("run('npm', ['run', 'build:vscode-extension'])");
+    expect(buildAt).toBeGreaterThan(-1);
+    expect(buildAt).toBeLessThan(release.indexOf('electronBuilderArgs(signingMode)'));
+  });
+
+  it('main.ts loads the extension from the dist dir the build writes', () => {
+    const main = readFileSync(path.join(ROOT, 'electron', 'main.ts'), 'utf8');
+    expect(main).toContain("path.join(__dirname, 'vscode-extension', 'dist')");
+  });
+
+  it('typechecks the extension in npm run typecheck', () => {
+    expect(pkg.scripts.typecheck).toContain('npm run typecheck:vscode-extension');
+  });
+});

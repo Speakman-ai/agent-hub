@@ -1,0 +1,47 @@
+{
+  "name": "agent-hub",
+  "publisher": "agent-hub",
+  "displayName": "Agent Hub",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, and the Hub panel.",
+  "version": "0.1.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "agentHub.focusChat",
+        "title": "Focus chat",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.openEpic",
+        "title": "Open linked epic",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.openBoard",
+        "title": "Open board",
+        "category": "Agent Hub"
+      }
+    ]
+  }
+}

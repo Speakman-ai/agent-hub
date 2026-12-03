@@ -19,6 +19,7 @@ import {
   type CodeServerRuntime,
 } from './code-server-runtime.js';
 import type { CodeModeFolderResult } from './code-mode-bridge.js';
+import type { EditorBridgeRegistration, EditorBridgeTarget } from './code-mode-editor-bridge.js';
 import type { PanelTab } from '../shared/utils/panelRoute.js';
 
 /** What the window's status area shows while the editor is not up. */
@@ -76,6 +77,8 @@ export interface CodeModeWindowsDeps {
     hubUrl: string;
     projectId: string;
   }): CodeModeWindowHandle;
+  /** Gives each window a token for the editor extension to reach main with. */
+  editorBridge?: { register(target: EditorBridgeTarget): EditorBridgeRegistration };
   log?: (message: string) => void;
   wait?: (ms: number) => Promise<void>;
 }
@@ -107,6 +110,8 @@ interface Entry {
   sessionId: string;
   folder: string;
   win: CodeModeWindowHandle;
+  /** Revoked when the window closes. */
+  bridge: EditorBridgeRegistration | null;
   /** The start in progress, if any. */
   run: Promise<OpenResult | null> | null;
   /** How the last finished start went; null before one finishes. */
@@ -144,9 +149,20 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     };
     show({ state: 'starting' });
     try {
+      // Without the bridge the editor still opens; only the extension's commands go quiet.
+      const env = await entry.bridge?.env.catch((err: unknown) => {
+        log(
+          `[code-mode] editor bridge unavailable: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return undefined;
+      });
+      if (entry.closed) return null;
       const instance = await deps.runtime.startCodeServer({
         folder: entry.folder,
         onProgress: (p) => show(codeModeProgressStatus(p)),
+        // Each session gets its own server: its env carries this window's bridge token.
+        owner: entry.sessionId,
+        ...(env ? { env } : {}),
       });
       if (entry.closed) return null;
       await entry.win.setCookie(instance.origin, instance.cookie);
@@ -193,11 +209,10 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
 
   function onClosed(entry: Entry): void {
     entry.closed = true;
+    entry.bridge?.revoke();
     if (windows.get(entry.sessionId) === entry) windows.delete(entry.sessionId);
     if (lastFocused === entry) lastFocused = null;
-    // Another window on the same folder keeps the server.
-    if ([...windows.values()].some((e) => e.folder === entry.folder)) return;
-    deps.runtime.stopCodeServer(entry.folder).catch((err: unknown) => {
+    deps.runtime.stopCodeServer(entry.folder, entry.sessionId).catch((err: unknown) => {
       log(`[code-mode] stop failed: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
@@ -230,6 +245,12 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       sessionId: target.sessionId,
       folder: resolved.folder,
       win,
+      bridge:
+        deps.editorBridge?.register({
+          sessionId: target.sessionId,
+          hubUrl: target.hubUrl,
+          projectId: target.projectId,
+        }) ?? null,
       run: null,
       outcome: null,
       closed: false,

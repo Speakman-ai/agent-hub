@@ -3,7 +3,7 @@
  *
  * Electron main downloads the pinned standalone release on first use, checks
  * its SHA-256, caches it under userData, and runs one server per worktree
- * folder. Each server listens on 127.0.0.1 only, with a random secret that the
+ * folder (and owner, see StartCodeServerOptions.owner). Each server listens on 127.0.0.1 only, with a random secret that the
  * window hands to code-server as its session cookie, so the login page never
  * shows. Everything code-server writes (settings, extensions, its config file)
  * lives under our own root so it never touches a user's own install.
@@ -14,7 +14,14 @@
  */
 import { execFile, spawn, type ChildProcess } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
-import { createWriteStream, existsSync, promises as fsp, realpathSync, statSync } from 'fs';
+import {
+  createWriteStream,
+  existsSync,
+  promises as fsp,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
@@ -27,6 +34,7 @@ import {
   codeServerTarget,
   type CodeServerAsset,
 } from './code-server-release.js';
+import { EDITOR_BRIDGE_ENV_PREFIX } from './code-mode-editor-protocol.js';
 
 export type CodeServerErrorCode =
   | 'unsupported-platform'
@@ -37,7 +45,8 @@ export type CodeServerErrorCode =
   | 'spawn'
   | 'exited'
   | 'timeout'
-  | 'stopped';
+  | 'stopped'
+  | 'env';
 
 /** Every failure the window may show. `message` is written for the user. */
 export class CodeServerError extends Error {
@@ -95,18 +104,36 @@ export interface CodeServerRuntimeOptions {
   stopGraceMs?: number;
   /** How often a stop checks whether the process group is gone. */
   stopPollMs?: number;
+  /** The bundled Agent Hub extension, installed into the extensions dir before a server starts. */
+  extension?: BundledExtension;
   log?: (message: string) => void;
+}
+
+export interface BundledExtension {
+  /** `<publisher>.<name>`, lower case. */
+  id: string;
+  version: string;
+  /** Read with Electron's fs, so it may sit inside the app's asar archive. */
+  vsixPath: string;
 }
 
 export interface StartCodeServerOptions {
   folder: string;
   onProgress?: CodeServerProgressListener;
+  /** Extra env for the server and its extension host; names must start with AGENT_HUB_CODE_MODE_. */
+  env?: Record<string, string>;
+  /**
+   * Who the server belongs to. Starts with the same folder and owner share
+   * one server; a different owner gets its own, so per-owner `env` (the
+   * editor bridge token) never reaches another owner's editor.
+   */
+  owner?: string;
 }
 
 export interface CodeServerRuntime {
   ensureCodeServer(onProgress?: CodeServerProgressListener): Promise<CodeServerInstall>;
   startCodeServer(options: StartCodeServerOptions): Promise<CodeServerInstance>;
-  stopCodeServer(folder: string): Promise<void>;
+  stopCodeServer(folder: string, owner?: string): Promise<void>;
   /** Signals every server synchronously, then resolves once they have exited. */
   stopAll(): Promise<void>;
   /** Running servers, for tests and diagnostics. */
@@ -174,14 +201,28 @@ export const CODE_SERVER_PRELOAD_SOURCE = `'use strict';
 })();
 `;
 
+/**
+ * Env for a code-server child: the user's env minus SCRUBBED_ENV, our
+ * password hash, the data-dir override, and `extra`. Extra names must carry
+ * the Code mode prefix, so nothing passed this way can reach a scrubbed name.
+ */
 export function codeServerEnv(
   base: NodeJS.ProcessEnv,
   hashedPassword: string,
   isolate?: { platform: NodeJS.Platform; dataDir: string },
+  extra?: Record<string, string>,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   for (const key of Object.keys(env)) {
     if (SCRUBBED_ENV.includes(key.toUpperCase()) || /^CS_DISABLE_/i.test(key)) delete env[key];
+    // Only this window's values: a stale bridge token in the app's env must not leak through.
+    if (key.toUpperCase().startsWith(EDITOR_BRIDGE_ENV_PREFIX)) delete env[key];
+  }
+  for (const [key, value] of Object.entries(extra ?? {})) {
+    if (!isCodeModeEnvName(key)) {
+      throw new CodeServerError('env', `Refusing to pass ${key} to the code editor.`);
+    }
+    env[key] = value;
   }
   env.HASHED_PASSWORD = hashedPassword;
   if (isolate) {
@@ -190,6 +231,10 @@ export function codeServerEnv(
     env[dataKey] = isolate.dataDir;
   }
   return env;
+}
+
+export function isCodeModeEnvName(key: string): boolean {
+  return key.startsWith(EDITOR_BRIDGE_ENV_PREFIX) && /^[A-Z0-9_]+$/.test(key);
 }
 
 export interface CodeServerArgvInput {
@@ -237,9 +282,13 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function execFileAsync(file: string, args: string[]): Promise<void> {
+function execFileAsync(
+  file: string,
+  args: string[],
+  opts: { env?: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal } = {},
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { windowsHide: true }, (err, _stdout, stderr) => {
+    execFile(file, args, { windowsHide: true, ...opts }, (err, _stdout, stderr) => {
       if (err) {
         const detail = String(stderr ?? '').trim();
         reject(new Error(detail ? `${err.message}: ${detail}` : err.message));
@@ -248,6 +297,102 @@ function execFileAsync(file: string, args: string[]): Promise<void> {
       }
     });
   });
+}
+
+/** Arguments after the Node binary for installing a .vsix into our extensions dir. */
+export function codeServerInstallExtensionArgv(input: {
+  installDir: string;
+  vsixPath: string;
+  extensionsDir: string;
+  userDataDir: string;
+  /** Our own config; without it code-server reads or creates ~/.config/code-server/config.yaml. */
+  configPath: string;
+}): string[] {
+  return [
+    input.installDir,
+    '--config',
+    input.configPath,
+    '--extensions-dir',
+    input.extensionsDir,
+    '--user-data-dir',
+    input.userDataDir,
+    '--install-extension',
+    input.vsixPath,
+    // Replaces an installed copy of another version without a prompt.
+    '--force',
+  ];
+}
+
+/**
+ * The extension built by electron/vscode-extension/build.mjs, from the
+ * bundle.json it writes next to the .vsix. Null when it was not built (a dev
+ * run that skipped `npm run build:vscode-extension`), so Code mode still opens.
+ */
+export function readBundledExtension(distDir: string): BundledExtension | null {
+  try {
+    const info = JSON.parse(readFileSync(path.join(distDir, 'bundle.json'), 'utf8')) as {
+      id?: unknown;
+      version?: unknown;
+      vsix?: unknown;
+    };
+    if (
+      typeof info.id !== 'string' ||
+      typeof info.version !== 'string' ||
+      typeof info.vsix !== 'string' ||
+      path.basename(info.vsix) !== info.vsix
+    ) {
+      return null;
+    }
+    const vsixPath = path.join(distDir, info.vsix);
+    if (!existsSync(vsixPath)) return null;
+    return { id: info.id.toLowerCase(), version: info.version, vsixPath };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when the extensions dir already has this exact version: listed in the
+ * extensions.json VS Code keeps there, its folder present, and not queued
+ * for removal in `.obsolete`. Two small reads, so a warm start stays fast.
+ */
+export async function isBundledExtensionInstalled(
+  extensionsDir: string,
+  ext: Pick<BundledExtension, 'id' | 'version'>,
+): Promise<boolean> {
+  let listed: unknown;
+  try {
+    listed = JSON.parse(await fsp.readFile(path.join(extensionsDir, 'extensions.json'), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(listed)) return false;
+  const match = listed.find((raw: unknown) => {
+    const e = raw as { identifier?: { id?: unknown }; version?: unknown };
+    return (
+      typeof e?.identifier?.id === 'string' &&
+      e.identifier.id.toLowerCase() === ext.id &&
+      e.version === ext.version
+    );
+  }) as { relativeLocation?: unknown } | undefined;
+  if (!match || typeof match.relativeLocation !== 'string') return false;
+  const folder = match.relativeLocation;
+  try {
+    const obsolete = JSON.parse(
+      await fsp.readFile(path.join(extensionsDir, '.obsolete'), 'utf8'),
+    ) as Record<string, unknown>;
+    if (obsolete && obsolete[folder]) return false;
+  } catch {
+    // No .obsolete file: nothing is queued for removal.
+  }
+  try {
+    const manifest = JSON.parse(
+      await fsp.readFile(path.join(extensionsDir, folder, 'package.json'), 'utf8'),
+    ) as { version?: unknown };
+    return manifest.version === ext.version;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -296,7 +441,10 @@ export function findFreeLoopbackPort(): Promise<number> {
 }
 
 interface Entry {
+  /** The folder plus the owner, if any; the map key. */
   key: string;
+  /** Real path of the worktree folder. */
+  folder: string;
   promise: Promise<CodeServerInstance>;
   child: ChildProcess | null;
   instance: CodeServerInstance | null;
@@ -360,6 +508,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
   const live = new Set<Entry>();
   let ensuring: Promise<CodeServerInstall> | null = null;
   let preparing: Promise<SharedFiles> | null = null;
+  let extensionReady: Promise<void> | null = null;
   const ensureListeners = new Set<CodeServerProgressListener>();
   const shutdown = new AbortController();
 
@@ -654,22 +803,69 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     return preparing;
   }
 
+  async function installExtension(
+    ext: BundledExtension,
+    installed: CodeServerInstall,
+    files: SharedFiles,
+  ): Promise<void> {
+    if (await isBundledExtensionInstalled(files.extensionsDir, ext)) return;
+    // The bundled Node can't read inside app.asar, so hand it a copy.
+    const copy = path.join(rootDir, `agent-hub-extension-${ext.version}.vsix`);
+    await fsp.writeFile(copy, await fsp.readFile(ext.vsixPath));
+    try {
+      await execFileAsync(
+        installed.nodePath,
+        codeServerInstallExtensionArgv({
+          installDir: installed.installDir,
+          vsixPath: copy,
+          extensionsDir: files.extensionsDir,
+          userDataDir: files.userDataDir,
+          configPath: files.configPath,
+        }),
+        {
+          env: codeServerEnv(baseEnv, '', { platform, dataDir: files.dataDir }),
+          timeout: 120_000,
+          signal: shutdown.signal,
+        },
+      );
+      log(`code-server: installed the Agent Hub extension ${ext.version}`);
+    } finally {
+      await fsp.rm(copy, { force: true }).catch(() => {});
+    }
+  }
+
+  /**
+   * Install the bundled extension once per app run. A failure is logged and
+   * the editor still opens without it; the next start tries again.
+   */
+  function ensureExtension(installed: CodeServerInstall, files: SharedFiles): Promise<void> {
+    const ext = options.extension;
+    if (!ext) return Promise.resolve();
+    extensionReady ??= installExtension(ext, installed, files).catch((err: unknown) => {
+      extensionReady = null;
+      log(`code-server: installing the Agent Hub extension failed: ${errorText(err)}`);
+    });
+    return extensionReady;
+  }
+
   async function launch(
     entry: Entry,
     onProgress?: CodeServerProgressListener,
+    extraEnv?: Record<string, string>,
   ): Promise<CodeServerInstance> {
     throwIfCancelled(entry);
     const installed = await step(entry, ensureCodeServer(onProgress));
     onProgress?.({ phase: 'start' });
 
+    const shared = await step(entry, prepareShared());
+    const { userDataDir, extensionsDir, configPath, dataDir, preloadPath } = shared;
+    // Before the port lookup: a first install takes a few seconds.
+    await step(entry, ensureExtension(installed, shared));
     const port = await step(entry, findFreeLoopbackPort());
     const id = randomBytes(8).toString('hex');
     const secret = randomBytes(32).toString('hex');
     const hashed = sha256Hex(secret);
-    const { userDataDir, extensionsDir, configPath, dataDir, preloadPath } = await step(
-      entry,
-      prepareShared(),
-    );
+    const env = codeServerEnv(baseEnv, hashed, { platform, dataDir }, extraEnv);
     const sessionSocket =
       platform === 'win32'
         ? `\\\\.\\pipe\\agent-hub-code-server-${id}`
@@ -683,7 +879,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
       extensionsDir,
       sessionSocket,
       cookieSuffix: id,
-      folder: entry.key,
+      folder: entry.folder,
     });
 
     // Every await above went through step(), and nothing awaits between the
@@ -691,8 +887,8 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     let child: ChildProcess;
     try {
       child = spawn(installed.nodePath, ['--require', preloadPath, ...argv], {
-        cwd: entry.key,
-        env: codeServerEnv(baseEnv, hashed, { platform, dataDir }),
+        cwd: entry.folder,
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: platform !== 'win32',
         windowsHide: true,
@@ -750,7 +946,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     }
 
     const instance: CodeServerInstance = {
-      folder: entry.key,
+      folder: entry.folder,
       port,
       origin,
       url: `${origin}/`,
@@ -758,7 +954,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
       cookie: { name: codeServerCookieName(id), value: hashed },
     };
     entry.instance = instance;
-    log(`code-server: ready for ${entry.key} on ${origin} (pid ${instance.pid})`);
+    log(`code-server: ready for ${entry.folder} on ${origin} (pid ${instance.pid})`);
     return instance;
   }
 
@@ -782,13 +978,21 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     return real;
   }
 
+  function serverKey(folder: string, owner: string | undefined): string {
+    return owner ? `${folder}\0${owner}` : folder;
+  }
+
   // No await before the entry is registered (see folderKey).
   async function startCodeServer({
     folder,
     onProgress,
+    env,
+    owner,
   }: StartCodeServerOptions): Promise<CodeServerInstance> {
+    const real = folderKey(folder);
     const entry: Entry = {
-      key: folderKey(folder),
+      key: serverKey(real, owner),
+      folder: real,
       promise: Promise.resolve(null as unknown as CodeServerInstance),
       child: null,
       instance: null,
@@ -801,7 +1005,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     if (existing && !existing.stopping) return existing.promise;
     live.add(entry);
     entries.set(entry.key, entry);
-    entry.promise = launch(entry, onProgress).catch(async (err: unknown) => {
+    entry.promise = launch(entry, onProgress, env).catch(async (err: unknown) => {
       await stopEntry(entry);
       throw err;
     });
@@ -833,14 +1037,14 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     return entry.stopped;
   }
 
-  async function stopCodeServer(folder: string): Promise<void> {
-    let key: string;
+  async function stopCodeServer(folder: string, owner?: string): Promise<void> {
+    let real: string;
     try {
-      key = realpathSync.native(folder);
+      real = realpathSync.native(folder);
     } catch {
-      key = path.resolve(folder);
+      real = path.resolve(folder);
     }
-    const entry = entries.get(key);
+    const entry = entries.get(serverKey(real, owner));
     if (entry) await stopEntry(entry);
   }
 
