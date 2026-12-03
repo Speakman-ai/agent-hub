@@ -10,6 +10,7 @@ import {
   ScanSearch,
   Loader2,
   FolderOpen,
+  ChevronLeft,
 } from 'lucide-react';
 import { getAuthHeaders } from '../utils/connection';
 import { MarkdownContent } from './MarkdownRenderer';
@@ -70,10 +71,18 @@ export default function WikiBrowser(props: any) {
   return <WikiBrowserForProject key={props.projectId} {...props} />;
 }
 
-function WikiBrowserForProject({ projectId, apiBase, showToast, onOpenSession }: any) {
+function WikiBrowserForProject({
+  projectId,
+  apiBase,
+  showToast,
+  onOpenSession,
+  focusSlug,
+  onFocusSlugConsumed,
+}: any) {
   const [pages, setPages] = useState<any[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<any>(null);
   const [selectedPage, setSelectedPage] = useState<any>(null);
+  const [pageLoadFailed, setPageLoadFailed] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
   const [editing, setEditing] = useState(false);
@@ -120,15 +129,21 @@ function WikiBrowserForProject({ projectId, apiBase, showToast, onOpenSession }:
       if (!projectId || !slug) return;
       try {
         setLoading(true);
+        setPageLoadFailed(false);
         const res = await fetch(`${apiBase}/projects/${projectId}/wiki/${slug}`, {
           headers: getAuthHeaders(),
         });
         if (res.ok) {
           const data = await res.json();
           setSelectedPage(data);
+        } else {
+          setSelectedPage(null);
+          setPageLoadFailed(true);
         }
       } catch (err: any) {
         console.error('Failed to fetch wiki page:', err);
+        setSelectedPage(null);
+        setPageLoadFailed(true);
       } finally {
         setLoading(false);
       }
@@ -149,6 +164,16 @@ function WikiBrowserForProject({ projectId, apiBase, showToast, onOpenSession }:
     }, 300);
     return () => clearTimeout(searchTimerRef.current);
   }, [searchQuery]);
+
+  // A link asked for a page.
+  useEffect(() => {
+    if (!focusSlug) return;
+    setMode('pages');
+    setEditing(false);
+    setCreating(false);
+    setSelectedSlug(focusSlug);
+    onFocusSlugConsumed?.();
+  }, [focusSlug, onFocusSlugConsumed]);
 
   // Fetch selected page
   useEffect(() => {
@@ -306,12 +331,19 @@ function WikiBrowserForProject({ projectId, apiBase, showToast, onOpenSession }:
     );
   }
 
+  // Narrow screens show the list or the page, not both.
+  const showingPage = editing || !!selectedSlug;
+
   return (
     <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
       {modeTabs}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Left panel — page list */}
-        <div className="w-[300px] flex-shrink-0 border-r border-gray-800 flex flex-col bg-gray-900">
+        <div
+          className={`w-full md:w-[300px] flex-shrink-0 border-r border-gray-800 flex-col bg-gray-900 ${
+            showingPage ? 'hidden md:flex' : 'flex'
+          }`}
+        >
           {/* Header */}
           <div className="p-3 border-b border-gray-800">
             <div className="flex items-center justify-between mb-3">
@@ -478,7 +510,24 @@ function WikiBrowserForProject({ projectId, apiBase, showToast, onOpenSession }:
         </div>
 
         {/* Right panel — viewer / editor */}
-        <div className="flex-1 flex flex-col min-w-0 bg-gray-900">
+        <div
+          className={`flex-1 flex-col min-w-0 bg-gray-900 ${showingPage ? 'flex' : 'hidden md:flex'}`}
+        >
+          {/* Narrow screens hide the list while a page is chosen, so the way
+              back must not depend on the page loading. */}
+          {!editing && selectedSlug && (
+            <div className="md:hidden flex-shrink-0 px-4 pt-3">
+              <button
+                type="button"
+                onClick={() => setSelectedSlug(null)}
+                className="flex items-center gap-1 text-xs text-gray-400 hover:text-white"
+                data-testid="wiki-back-to-pages"
+              >
+                <ChevronLeft size={14} />
+                All pages
+              </button>
+            </div>
+          )}
           {editing ? (
             /* Edit / Create mode */
             <div className="flex-1 flex flex-col p-6 overflow-y-auto">
@@ -546,9 +595,9 @@ function WikiBrowserForProject({ projectId, apiBase, showToast, onOpenSession }:
           ) : selectedPage ? (
             /* View mode */
             <div className="flex-1 flex flex-col overflow-y-auto">
-              <div className="p-6 border-b border-gray-800">
-                <div className="flex items-start justify-between">
-                  <div>
+              <div className="p-4 md:p-6 border-b border-gray-800">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
                     <h1 className="text-xl font-semibold text-gray-100">{selectedPage.title}</h1>
                     <div className="flex items-center gap-3 mt-2">
                       {getCategoryBadge(selectedPage.category)}
@@ -579,11 +628,18 @@ function WikiBrowserForProject({ projectId, apiBase, showToast, onOpenSession }:
                   )}
                 </div>
               </div>
-              <div className="p-6 flex-1">
-                <div className="prose prose-invert prose-sm max-w-none text-gray-300">
+              <div className="p-4 md:p-6 flex-1 min-w-0">
+                <div className="prose prose-invert prose-sm max-w-none text-gray-300 break-words">
                   <MarkdownContent content={selectedPage.content || ''} />
                 </div>
               </div>
+            </div>
+          ) : selectedSlug && pageLoadFailed ? (
+            <div
+              className="flex-1 flex items-center justify-center p-6 text-center text-sm text-gray-500"
+              data-testid="wiki-page-unavailable"
+            >
+              This page could not be loaded. It may have been deleted or renamed.
             </div>
           ) : (
             /* Empty state */

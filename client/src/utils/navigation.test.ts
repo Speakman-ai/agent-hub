@@ -10,6 +10,13 @@ import {
   parseNavigationPath,
   readNavigationStateFromLocation,
   seedSessionDeepLink,
+  PANEL_NO_EPIC_VIEW,
+  PANEL_TABS,
+  buildPanelPath,
+  panelTabForView,
+  panelViewForTab,
+  parsePanelPath,
+  resolvePanelLink,
 } from './navigation';
 
 describe('navigation defaults', () => {
@@ -446,5 +453,132 @@ describe('session deep link', () => {
     expect(getInitialNavigation()).toMatchObject({ sessionId: 's-1', agentId: 'app-dev' });
     consumeSessionDeepLink();
     expect(window.location.hash).toBe('#/chat');
+  });
+});
+
+describe('panel route', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('parses the session panel path with the chat tab by default', () => {
+    expect(parsePanelPath('/panel/agent-hub/session/s-1')).toEqual({
+      projectId: 'agent-hub',
+      sessionId: 's-1',
+      tab: 'chat',
+      agentId: null,
+      basePath: '',
+    });
+  });
+
+  it('reads the tab from a path segment or a query, and keeps a path prefix', () => {
+    expect(parsePanelPath('/hub/panel/p/session/s/board', '?agent=dev')).toMatchObject({
+      tab: 'board',
+      agentId: 'dev',
+      basePath: '/hub',
+    });
+    expect(parsePanelPath('/panel/p/session/s', '?tab=wiki')?.tab).toBe('wiki');
+    expect(parsePanelPath('/panel/p/session/s/nonsense')?.tab).toBe('chat');
+  });
+
+  it('rejects paths that are not a session panel', () => {
+    expect(parsePanelPath('/')).toBeNull();
+    expect(parsePanelPath('/panel/p')).toBeNull();
+    expect(parsePanelPath('/panel/p/cards/s')).toBeNull();
+    expect(parsePanelPath('/projects/p/board')).toBeNull();
+  });
+
+  it('round-trips through buildPanelPath', () => {
+    for (const tab of PANEL_TABS) {
+      const path = buildPanelPath({ projectId: 'a b', sessionId: 's/1', tab, basePath: '/x' });
+      const [pathname, query] = path.split('?');
+      expect(parsePanelPath(pathname, query ? `?${query}` : '')).toEqual({
+        projectId: 'a b',
+        sessionId: 's/1',
+        tab,
+        agentId: null,
+        basePath: '/x',
+      });
+    }
+    expect(buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'epic', agentId: 'dev' })).toBe(
+      '/panel/p/session/s/epic?agent=dev',
+    );
+  });
+
+  it('maps tabs to views and back', () => {
+    expect(panelViewForTab('chat', 'p')).toBe('chat');
+    expect(panelViewForTab('board', 'p')).toBe('kanban:p');
+    expect(panelViewForTab('epic', 'p', 'e1')).toBe('epic:p:e1');
+    expect(panelViewForTab('epic', 'p')).toBe(PANEL_NO_EPIC_VIEW);
+    expect(panelViewForTab('wiki', 'p')).toBe('wiki');
+    for (const tab of PANEL_TABS) {
+      expect(panelTabForView(panelViewForTab(tab, 'p', 'e1'))).toBe(tab);
+    }
+    expect(panelTabForView(PANEL_NO_EPIC_VIEW)).toBe('epic');
+    expect(panelTabForView('epics:p')).toBe('epic');
+    expect(panelTabForView('pulls')).toBeNull();
+  });
+
+  it('starts the app on the panel session and tab', () => {
+    window.history.replaceState(null, '', '/panel/p/session/s-1/board?agent=dev');
+    expect(getInitialNavigation()).toMatchObject({
+      view: 'kanban:p',
+      projectId: 'p',
+      sessionId: 's-1',
+      agentId: 'dev',
+      panel: { projectId: 'p', sessionId: 's-1', tab: 'board' },
+    });
+  });
+});
+
+describe('resolvePanelLink', () => {
+  const origin = 'https://hub.test';
+
+  it('keeps board card links in the panel', () => {
+    expect(resolvePanelLink('https://hub.test/projects/p/board?card=c1', origin, 'p')).toEqual({
+      tab: 'board',
+      projectId: 'p',
+      cardId: 'c1',
+    });
+    expect(resolvePanelLink('/#/kanban%3Aq?card=c2', origin, 'p')).toEqual({
+      tab: 'board',
+      projectId: 'q',
+      cardId: 'c2',
+    });
+  });
+
+  it('keeps epic links in the panel', () => {
+    expect(resolvePanelLink('/#/epic%3Ap%3Ae1', origin, 'p')).toEqual({
+      tab: 'epic',
+      projectId: 'p',
+      epicId: 'e1',
+    });
+    expect(resolvePanelLink('/#/epics%3Ap', origin, 'p')).toEqual({
+      tab: 'epic',
+      projectId: 'p',
+      epicId: null,
+    });
+  });
+
+  it('keeps wiki links in the panel, with the page when named', () => {
+    expect(resolvePanelLink('/projects/p/wiki/deploy-notes', origin, 'p')).toEqual({
+      tab: 'wiki',
+      projectId: 'p',
+      slug: 'deploy-notes',
+    });
+    expect(resolvePanelLink('/#/wiki/p?page=setup', origin, 'x')).toEqual({
+      tab: 'wiki',
+      projectId: 'p',
+      slug: 'setup',
+    });
+  });
+
+  it('leaves other links alone', () => {
+    expect(resolvePanelLink('https://github.com/a/b/pull/1', origin, 'p')).toBeNull();
+    expect(resolvePanelLink('https://other.test/projects/p/board?card=c', origin, 'p')).toBeNull();
+    expect(resolvePanelLink('/projects/p/pulls/3', origin, 'p')).toBeNull();
+    expect(resolvePanelLink('/#/chat?session=s&agent=a', origin, 'p')).toBeNull();
+    expect(resolvePanelLink('', origin, 'p')).toBeNull();
+    expect(resolvePanelLink('mailto:a@b.c', origin, 'p')).toBeNull();
   });
 });
