@@ -115,7 +115,7 @@ import {
   createRumLifecycleState,
   reconcileRumLifecycle,
 } from './replays/rum-lifecycle-reconciler.js';
-import config, { refreshShellPath } from './config.js';
+import config, { defaultModelForEngine, refreshShellPath } from './config.js';
 import { resolveUploadsDir } from './uploads-dir.js';
 import { migrateLegacyUploads } from './uploads-migration.js';
 import { createObjectUploadFallback, createUploadStore } from './upload-store.js';
@@ -3157,6 +3157,7 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     setEngineSessionId: (sessionId, cliSessionId) => {
       stmts!.updateSessionEngineSessionId.run(cliSessionId, sessionId);
     },
+    defaultModel: (engine) => defaultModelForEngine(engine) || 'claude-opus-5-5',
     isKnownEngine: (engine) => (SELECTABLE_ENGINES as readonly string[]).includes(engine),
     handleChat: (msg) => handleChat!(null, msg as unknown as ChatMessage),
     handleCancel,
