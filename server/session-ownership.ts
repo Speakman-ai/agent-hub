@@ -125,6 +125,33 @@ export interface WsVisibilityStamp {
 export interface AuthStampedWs {
   _authUserId?: string;
   _authVisibility?: WsVisibilityStamp;
+  _clientMachineId?: string;
+}
+
+const CLIENT_MACHINE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * The desktop machine id the Electron page put on its chat WebSocket URL
+ * (`?machineId=`), or null. Client-supplied: it routes the owner's sends to
+ * the right device and is not an authentication factor.
+ */
+export function parseWsClientMachineId(url: string | undefined): string | null {
+  if (!url) return null;
+  let value: string | null;
+  try {
+    value = new URL(url, 'http://localhost').searchParams.get('machineId');
+  } catch {
+    return null;
+  }
+  return value && CLIENT_MACHINE_ID_RE.test(value) ? value : null;
+}
+
+export function setWsClientMachineId(ws: AuthStampedWs, machineId: string | null): void {
+  if (machineId) ws._clientMachineId = machineId;
+}
+
+export function getWsClientMachineId(ws: AuthStampedWs | null | undefined): string | null {
+  return ws?._clientMachineId ?? null;
 }
 
 /** Set the resolved user id on a WebSocket client. No-op when `userId` is empty. */

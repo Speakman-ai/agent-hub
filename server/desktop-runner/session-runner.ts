@@ -47,6 +47,13 @@ export function desktopRunAutomationRefusal(target: DesktopRunnerTarget, what: s
 export interface DesktopTurnSender {
   /** The signed-in user on the WebSocket that sent the message; null for server-side callers. */
   senderUserId: string | null;
+  /**
+   * The desktop machine the sending client says it is on (the Electron page
+   * tags its chat WebSocket); null for plain browsers and mobile. The owner's
+   * own client supplies it, so it stops accidental sends from the wrong
+   * device, not a hostile owner: ownership is the security check.
+   */
+  senderMachineId?: string | null;
   /** True for a server-side caller with no WebSocket (pollers, dispatch, Finalize, REST). */
   fromServer: boolean;
   /** The message was queued while a turn ran; it passed this check when queued. */
@@ -92,7 +99,13 @@ export function desktopTurnRefusal(
   if (!ownerUserId || sender.senderUserId !== ownerUserId) {
     return `This session runs on ${machineLabel(target)}. Only its owner can send it messages.`;
   }
+  if (sender.senderMachineId !== target.machineId) return desktopRunWrongMachineRefusal(target);
   return null;
+}
+
+/** Shown when the owner sends from a browser, phone or another machine. */
+export function desktopRunWrongMachineRefusal(target: DesktopRunnerTarget): string {
+  return `This session runs on ${machineLabel(target)}. Send messages from the desktop app there.`;
 }
 
 /** Message shown in the session when the machine is not connected. */

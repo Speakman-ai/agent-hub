@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect, useState } from 'react';
-import { getWsUrl } from '../utils/connection';
+import { getChatWsUrl } from '../utils/connection';
 
 const RECONNECT_DELAY = 2000;
 const MAX_RECONNECT_DELAY = 30000;
@@ -29,7 +29,7 @@ export function useWebSocket(onMessage: any) {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
 
     setReconnecting(true);
-    const ws = new WebSocket(getWsUrl());
+    const ws = new WebSocket(getChatWsUrl());
     wsRef.current = ws;
 
     ws.onopen = () => {

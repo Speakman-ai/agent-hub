@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FolderInput, Laptop, Pin, PinOff } from 'lucide-react-native';
-import { desktopRunComposerBlock, runsOnLabel } from '@shared/utils/desktopRunSession';
+import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
 import { isSessionPinned, pinnedSessionsFirst } from '@shared/utils/sessionPins';
 import { groupSessionsByFolder } from '@shared/utils/sessionFolders';
 import { bulkEpicCloseConfirmMessage } from '@shared/utils/epicCloseConfirm';
@@ -582,7 +582,7 @@ export default function DrawerContent({ navigation }: any) {
                 <Laptop
                   size={10}
                   color={session.runner_online === false ? colors.gray600 : colors.sky400}
-                  accessibilityLabel={desktopRunComposerBlock(session) ?? runsOnLabel(session)!}
+                  accessibilityLabel={desktopRunOfflineReason(session) ?? runsOnLabel(session)!}
                   testID={`session-runs-on-${session.id}`}
                 />
               ) : null}

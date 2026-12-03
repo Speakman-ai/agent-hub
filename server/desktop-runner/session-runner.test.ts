@@ -9,7 +9,12 @@ import {
 } from './session-runner.js';
 
 const target = { kind: 'desktop' as const, machineId: 'mac-1', machineName: 'Alice Mac' };
-const owner: DesktopTurnSender = { senderUserId: 'alice', fromServer: false, fromQueue: false };
+const owner: DesktopTurnSender = {
+  senderUserId: 'alice',
+  senderMachineId: 'mac-1',
+  fromServer: false,
+  fromQueue: false,
+};
 
 describe('desktopRunnerTarget', () => {
   it('reads the target only from desktop rows with a machine id', () => {
@@ -39,6 +44,26 @@ describe('desktopTurnRefusal', () => {
         fromQueue: true,
       }),
     ).toBeNull();
+  });
+
+  it.each([
+    ['another machine', 'mac-2'],
+    ['a plain browser or mobile (no machine id)', null],
+    ['an untagged client', undefined],
+  ])('refuses the owner sending from %s', (_label, senderMachineId) => {
+    expect(desktopTurnRefusal(target, 'alice', { ...owner, senderMachineId })).toBe(
+      'This session runs on Alice Mac. Send messages from the desktop app there.',
+    );
+  });
+
+  it('refuses another user even on the owning machine', () => {
+    expect(
+      desktopTurnRefusal(target, 'alice', {
+        ...owner,
+        senderUserId: 'bob',
+        senderMachineId: 'mac-1',
+      }),
+    ).toMatch(/Only its owner can send it messages/);
   });
 
   it('refuses another user', () => {

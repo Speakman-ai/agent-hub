@@ -204,6 +204,8 @@ export default function ChatScreen({
     () => sessions?.find((s: any) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId],
   );
+  // The phone is never a desktop runner, so a desktop-run session is read-only here.
+  const desktopComposerBlock = desktopRunComposerBlock(activeSession, null);
   // Embedded used to mean "this is the Hub assistant". A simple project chat
   // is also embedded, and must keep sending as that project agent.
   const hubBound = (embedded && !simple) || simpleServer;
@@ -817,7 +819,7 @@ export default function ChatScreen({
                 <Text style={styles.sessionsBarText}>Sessions</Text>
               </TouchableOpacity>
             ) : null}
-            {runsOnLabel(activeSession) && !desktopRunComposerBlock(activeSession) ? (
+            {runsOnLabel(activeSession) && !desktopComposerBlock ? (
               <Text style={styles.runsOnLabel} testID="chat-runs-on">
                 {runsOnLabel(activeSession)}
               </Text>
@@ -827,7 +829,7 @@ export default function ChatScreen({
               onSend={sendChat}
               onCancel={handleCancel}
               disabled={!activeAgentId || !connected || isProcessing || hubComposerLocked}
-              disabledReason={desktopRunComposerBlock(activeSession)}
+              disabledReason={desktopComposerBlock}
               isProcessing={isProcessing}
               agentColor={activeAgent?.color}
               skills={skills}

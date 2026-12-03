@@ -315,7 +315,12 @@ import { allAgents, findProject, getProjects } from './project-model.js';
 import { appendSessionRefContext } from './session-chat-refs.js';
 import { getActiveOrgId } from './orgs.js';
 import { isLocalBundledServer } from './auth.js';
-import { setSessionOwner, getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
+import {
+  setSessionOwner,
+  getWsAuthUserId,
+  getWsClientMachineId,
+  type AuthStampedWs,
+} from './session-ownership.js';
 import { shouldResetResumeAttemptsOnTurnStart } from './resume-attempts.js';
 import { broadcastAwaitingInputForSession } from './awaiting-input.js';
 import {
@@ -3074,6 +3079,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (desktopTarget) {
         const refusal = desktopTurnRefusal(desktopTarget, getSessionOwner(sessionId), {
           senderUserId: ownerUserIdForChatSpawn(ws),
+          senderMachineId: getWsClientMachineId(ws as unknown as AuthStampedWs | null),
           fromServer: ws === null,
           fromQueue: msg._fromQueue === true,
           autoContinuation: isAutoContinuation,

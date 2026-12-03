@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   applyDesktopRunnerStatus,
   desktopRunComposerBlock,
+  desktopRunOfflineReason,
   isDesktopRunnerStatusEvent,
   runsOnLabel,
 } from './desktopRunSession';
@@ -21,12 +22,33 @@ describe('desktop-run session helpers', () => {
     expect(runsOnLabel({ ...desktop, runner_machine_name: '' })).toBe('Runs on mac-1');
   });
 
-  it('blocks the composer only when the machine is known to be offline', () => {
-    expect(desktopRunComposerBlock(desktop)).toBeNull();
-    expect(desktopRunComposerBlock({ ...desktop, runner_online: false })).toBe(
+  it('on the owning machine, blocks the composer only when it is offline', () => {
+    expect(desktopRunComposerBlock(desktop, 'mac-1')).toBeNull();
+    expect(desktopRunComposerBlock({ ...desktop, runner_online: false }, 'mac-1')).toBe(
       'Offline: Alice Mac is not connected',
     );
-    expect(desktopRunComposerBlock({ runner_online: false })).toBeNull();
+  });
+
+  it('locks the composer on web, mobile and other machines, naming the machine', () => {
+    const lock = 'Runs on Alice Mac. Send messages from the desktop app there.';
+    expect(desktopRunComposerBlock(desktop, null)).toBe(lock);
+    expect(desktopRunComposerBlock(desktop, 'mac-2')).toBe(lock);
+    expect(desktopRunComposerBlock({ ...desktop, runner_online: false }, null)).toBe(lock);
+  });
+
+  it('never blocks a session with no runner target, such as one handed off to the Hub', () => {
+    const handedOff = { ...desktop, runner_kind: null, runner_machine_id: null };
+    expect(desktopRunComposerBlock(handedOff, null)).toBeNull();
+    expect(desktopRunComposerBlock(handedOff, 'mac-2')).toBeNull();
+    expect(desktopRunComposerBlock({ runner_online: false }, null)).toBeNull();
+    expect(desktopRunComposerBlock(null, null)).toBeNull();
+  });
+
+  it('reports offline status for labels regardless of the client machine', () => {
+    expect(desktopRunOfflineReason(desktop)).toBeNull();
+    expect(desktopRunOfflineReason({ ...desktop, runner_online: false })).toBe(
+      'Offline: Alice Mac is not connected',
+    );
   });
 
   it('applies a status event to the matching machine only', () => {

@@ -117,7 +117,7 @@ import { rosterAgents, type OrganizationAgent } from '@shared/utils/organization
 import { hubPaneFromLegacyView, parseHubPane, type HubWorkspacePane } from '@shared/utils/hub';
 import type { OrganizationChatTarget } from './OrganizationAgentsPanel';
 import { hubSidebarSessions } from '../utils/shellMode';
-import { desktopRunComposerBlock, runsOnLabel } from '@shared/utils/desktopRunSession';
+import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
 
 /**
  * The one API call the collapsed-project saver makes. Module scope so every
@@ -1923,7 +1923,7 @@ export default function Sidebar({
                                                     : 'text-sky-400'
                                                 }`}
                                                 title={
-                                                  desktopRunComposerBlock(session) ??
+                                                  desktopRunOfflineReason(session) ??
                                                   runsOnLabel(session) ??
                                                   undefined
                                                 }
