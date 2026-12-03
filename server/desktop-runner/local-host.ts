@@ -17,6 +17,8 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
+  DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
+  DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_OUT,
@@ -91,6 +93,12 @@ export interface HostPreviewOpMessage extends LocalPreviewDriveRequest {
   hubUrl: string | null;
 }
 
+/** Server to main: the folder Code mode opens, or why there is none. */
+export type HostCodeModeFolderResult = {
+  type: typeof DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT;
+  id: string;
+} & ({ ok: true; folder: string } | { ok: false; error: string });
+
 export interface HostProject {
   id: string;
   /** The linked local folder. */
@@ -156,7 +164,13 @@ export interface LocalRunnerHostDeps {
     ): Promise<{ snapshot: string; detach: () => void }>;
     get(sessionId: string): HostPtySession | undefined;
   };
-  send(msg: HostOutboundMessage | HostPreviewOpMessage | DesktopRunnerPushRequest): void;
+  send(
+    msg:
+      | HostOutboundMessage
+      | HostPreviewOpMessage
+      | DesktopRunnerPushRequest
+      | HostCodeModeFolderResult,
+  ): void;
   /**
    * Create or reuse the session's worktree. Absent: turns, terminal and
    * preview run in the linked folder, and no workspace is reported.
@@ -1126,12 +1140,61 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
+  /**
+   * The folder Code mode opens for a session: its worktree, created the same
+   * way a terminal would create it. Only Electron main asks, over the fork
+   * IPC channel, and the answer goes back the same way; the Hub only gets the
+   * usual workspace report (folder name and branch).
+   */
+  async function codeModeFolder(raw: Record<string, unknown>): Promise<void> {
+    const id = typeof raw.id === 'string' ? raw.id : null;
+    if (!id) return;
+    const reply = (result: { ok: true; folder: string } | { ok: false; error: string }) => {
+      try {
+        deps.send({ type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT, id, ...result });
+      } catch (err) {
+        logger.warn(`[desktop-runner] code mode reply failed: ${(err as Error)?.message ?? err}`);
+      }
+    };
+    const { hubUrl, sessionId, remoteProjectId } = raw;
+    if (
+      typeof hubUrl !== 'string' ||
+      typeof sessionId !== 'string' ||
+      !sessionId ||
+      typeof remoteProjectId !== 'string' ||
+      !remoteProjectId
+    ) {
+      reply({ ok: false, error: 'Malformed Code mode request.' });
+      return;
+    }
+    const hub = { hubUrl, hubId: typeof raw.hubId === 'string' ? raw.hubId : null };
+    try {
+      const reuseOnly = !!deps.getSession(sessionId)?.engine_session_id;
+      const { project, agentId } = ensureSession(hub, { sessionId, remoteProjectId, agentId: '' });
+      const resolved =
+        knownFolder(project, sessionId) ??
+        (await resolveFolder(project, sessionId, agentId, reuseOnly));
+      if (!resolved.folder) {
+        reply({ ok: false, error: 'The linked local project has no folder.' });
+        return;
+      }
+      void reportWorkspace(hub.hubUrl, sessionId, resolved.folder, resolved.note);
+      reply({ ok: true, folder: resolved.folder });
+    } catch (err) {
+      reply({ ok: false, error: (err as Error)?.message || 'Could not find the session folder.' });
+    }
+  }
+
   /** Handle one IPC message. Returns false when it is not for the runner host. */
   function handleMessage(raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
     const closed = raw as { type?: unknown; hubUrl?: unknown };
     if (closed.type === DESKTOP_RUNNER_IPC_HUB_CLOSED && typeof closed.hubUrl === 'string') {
       hubClosed({ hubUrl: closed.hubUrl });
+      return true;
+    }
+    if (closed.type === DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER) {
+      void codeModeFolder(raw as Record<string, unknown>);
       return true;
     }
     if (closed.type === DESKTOP_RUNNER_IPC_PREVIEW_RESULT) {

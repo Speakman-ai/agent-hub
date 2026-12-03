@@ -579,6 +579,35 @@ features:
       - shared/utils/desktopRunWorkspace.ts
       - mobile/src/screens/ChatScreen.tsx
 
+  - id: code-mode-window
+    name: Code mode (VS Code editor on a desktop-run session)
+    aliases: [code mode, open in code mode, code-server, vs code editor, editor window, cloud mode]
+    description: >-
+      Desktop app only. A desktop-run session that runs on this machine shows "Open in Code mode" in the session header next to the branch label; browsers, mobile and sessions on other machines do not. It opens a window titled "<worktree folder> (Code mode)" with a full VS Code workbench (code-server, extensions from Open VSX) on the session worktree, and a right-side panel slot with a draggable divider whose width is remembered. The first open downloads the editor with a progress bar; a failed download or start shows the error and a Retry button. Reopening the same session focuses its window. View > Cloud mode (CmdOrCtrl+Shift+1) brings back the Hub window and View > Code mode (CmdOrCtrl+Shift+2) opens the current session's editor, neither closing the other. Closing the window stops its editor server. The worktree path never leaves the machine.
+    route: /#/chat
+    steps:
+      - Run the desktop app connected to a remote Hub and open a local (desktop-run) session that runs on this machine
+      - Click "Open in Code mode" in the session header
+      - Wait for the download (first time only) and startup, then edit a file in the editor
+      - Drag the divider between the editor and the panel slot, close the window and open it again
+      - Use View > Cloud mode, then View > Code mode
+    proof:
+      - The first open shows "Downloading the code editor" with a progress bar; later opens start in seconds
+      - The editor shows the session worktree in the explorer, with search, source control and a terminal
+      - The divider keeps its width after the window is reopened
+      - Clicking "Open in Code mode" again focuses the same window instead of opening a second one
+      - The agent's next turn in that session sees the edited file
+      - The same session in a plain browser has no "Open in Code mode" button
+    paths:
+      - client/src/components/TopBar.tsx
+      - client/src/utils/codeMode.ts
+      - client/src/hooks/useCodeModeMenu.ts
+      - electron/code-mode-*.ts
+      - electron/code-mode-shell*
+      - electron/code-server-runtime.ts
+      - electron/app-menu.ts
+      - shared/utils/desktopRunSession.ts
+
   - id: desktop-local-preview
     name: Local preview for desktop-run sessions
     aliases: [local preview, desktop preview, localhost preview, preview runs on, detected port]

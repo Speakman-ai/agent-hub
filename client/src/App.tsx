@@ -335,6 +335,7 @@ import {
 } from './utils/orgs';
 import { getApiBase, getAuthHeaders, reloadForOrgSwitch } from './utils/connection';
 import { clientMachineId } from './utils/clientMachine';
+import { useCodeModeMenu } from './hooks/useCodeModeMenu';
 import { extractSubmittedAskIds } from './utils/askAnswers';
 import { resolveDesignRedirect } from './utils/designRedirect';
 import {
@@ -5400,6 +5401,7 @@ export default function App({ initialView }: any = {}) {
       null,
     [sessions, activeSessionId, sessionsIndexTick],
   );
+  useCodeModeMenu(activeSession, activeChatProject?.id, (message) => showToast(message, 'error'));
   const terminalExplicitChoice: boolean | undefined = activeSessionId
     ? terminalPaneOpenBySession[activeSessionId]
     : undefined;

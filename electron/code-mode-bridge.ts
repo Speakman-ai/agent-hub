@@ -1,0 +1,162 @@
+/**
+ * How a Hub page asks the desktop app to open Code mode for a session.
+ *
+ * The page passes ids only. Main checks the page is a configured remote Hub
+ * asking about its own session, then asks the bundled local server which
+ * folder the session works in. That path stays on this machine: it goes from
+ * the server to main over the fork IPC channel and never back to the page or
+ * the Hub.
+ */
+import { randomUUID } from 'crypto';
+import { isAllowedBridgeOrigin } from './local-session-bridge.js';
+import { normalizeRemoteBase } from './remote-connection-probe.js';
+import { urlOrigin } from './remote-auth-scope.js';
+import {
+  DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
+  DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+} from '../shared/utils/desktopRunnerProtocol.js';
+
+/** Page to main: open (or focus) the Code mode window for a session. */
+export const CODE_MODE_OPEN_CHANNEL = 'code-mode:open';
+/** Page to main: focus the most recent Code mode window, if any. */
+export const CODE_MODE_FOCUS_LAST_CHANNEL = 'code-mode:focus-last';
+/** Main to page: View > Code mode was picked; open the current session. */
+export const CODE_MODE_MENU_CHANNEL = 'menu:code-mode';
+
+export interface CodeModeOpenRequest {
+  hubUrl: string;
+  projectId: string;
+  sessionId: string;
+}
+
+export type CodeModeOpenResult = { ok: true } | { ok: false; error: string };
+
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+export function parseCodeModeOpenRequest(
+  raw: unknown,
+): { ok: true; value: CodeModeOpenRequest } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') return { ok: false, error: 'Missing request.' };
+  const r = raw as Record<string, unknown>;
+  const hubUrl = normalizeRemoteBase(r.hubUrl);
+  if (!hubUrl) return { ok: false, error: 'hubUrl must be an http(s) Hub URL.' };
+  const projectId = typeof r.projectId === 'string' ? r.projectId.trim() : '';
+  if (!ID_RE.test(projectId)) return { ok: false, error: 'projectId is not a valid project id.' };
+  const sessionId = typeof r.sessionId === 'string' ? r.sessionId.trim() : '';
+  if (!ID_RE.test(sessionId)) return { ok: false, error: 'sessionId is not a valid session id.' };
+  return { ok: true, value: { hubUrl, projectId, sessionId } };
+}
+
+/**
+ * Same gate as starting a local session: the caller must be a configured
+ * remote Hub (never the local UI) and may only name sessions on itself.
+ */
+export function authorizeCodeModeOpen(
+  senderOrigin: string | null | undefined,
+  raw: unknown,
+  opts: { remoteBases: Array<string | null | undefined>; localOrigins: string[] },
+): { ok: true; value: CodeModeOpenRequest } | { ok: false; error: string } {
+  if (!isAllowedBridgeOrigin(senderOrigin, opts)) {
+    return { ok: false, error: 'Only a configured remote Hub can open Code mode.' };
+  }
+  const parsed = parseCodeModeOpenRequest(raw);
+  if (!parsed.ok) return parsed;
+  if (urlOrigin(parsed.value.hubUrl) !== urlOrigin(senderOrigin ?? null)) {
+    return { ok: false, error: 'A Hub can only open Code mode for its own sessions.' };
+  }
+  return parsed;
+}
+
+export type CodeModeFolderResult = { ok: true; folder: string } | { ok: false; error: string };
+
+export interface CodeModeFolderQuery {
+  hubUrl: string;
+  hubId: string | null;
+  sessionId: string;
+  remoteProjectId: string;
+}
+
+/**
+ * Asks the local server for a session's folder over the fork IPC channel.
+ * `handleServerMessage` takes the server's replies; it returns false for
+ * messages that are not one.
+ */
+export function createCodeModeFolderClient(deps: {
+  /** Returns false when the server is not running. */
+  send(msg: Record<string, unknown>): boolean;
+  timeoutMs?: number;
+  newId?: () => string;
+}) {
+  const timeoutMs = deps.timeoutMs ?? 120_000;
+  const newId = deps.newId ?? randomUUID;
+  const pending = new Map<
+    string,
+    { resolve: (r: CodeModeFolderResult) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  function request(query: CodeModeFolderQuery): Promise<CodeModeFolderResult> {
+    const id = newId();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        resolve({ ok: false, error: 'The local server did not answer in time.' });
+      }, timeoutMs);
+      pending.set(id, { resolve, timer });
+      let sent = false;
+      try {
+        sent = deps.send({ type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER, id, ...query });
+      } catch {
+        sent = false;
+      }
+      if (!sent) {
+        clearTimeout(timer);
+        pending.delete(id);
+        resolve({ ok: false, error: 'The local server is not running. Restart the app.' });
+      }
+    });
+  }
+
+  function handleServerMessage(raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const msg = raw as Record<string, unknown>;
+    if (msg.type !== DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT) return false;
+    const id = typeof msg.id === 'string' ? msg.id : '';
+    const entry = pending.get(id);
+    if (!entry) return true;
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    if (msg.ok === true && typeof msg.folder === 'string' && msg.folder) {
+      entry.resolve({ ok: true, folder: msg.folder });
+    } else {
+      entry.resolve({
+        ok: false,
+        error:
+          typeof msg.error === 'string' && msg.error ? msg.error : 'No folder for this session.',
+      });
+    }
+    return true;
+  }
+
+  return { request, handleServerMessage };
+}
+
+/**
+ * View > Code mode. Only a page that passes the bridge gate listens for the
+ * menu request (the preload leaves it out elsewhere), so any other page, or
+ * no main window, falls back to the last Code mode window.
+ */
+export function routeCodeModeMenu(deps: {
+  /** URL of the main window's page, or null when there is no main window. */
+  mainPageUrl: string | null;
+  isBridgePage(origin: string | null): boolean;
+  sendToMainPage(): void;
+  focusLast(): boolean;
+}): 'page' | 'focus-last' {
+  const origin = deps.mainPageUrl ? urlOrigin(deps.mainPageUrl) : null;
+  if (origin && deps.isBridgePage(origin)) {
+    deps.sendToMainPage();
+    return 'page';
+  }
+  deps.focusLast();
+  return 'focus-last';
+}

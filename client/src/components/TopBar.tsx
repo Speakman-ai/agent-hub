@@ -13,7 +13,8 @@ import {
   buildNoteTitle,
   saveConversationAsNote,
 } from '../utils/export';
-import { GitBranch, Laptop, Radio } from 'lucide-react';
+import { CodeXml, GitBranch, Laptop, Radio } from 'lucide-react';
+import { codeModeAvailable, openCodeMode } from '../utils/codeMode';
 import { api } from '../utils/api';
 import { computerToolResetLabel, computerToolSourceLabel } from '@shared/utils/computerTool';
 import SessionStateIcon from './SessionStateIcon';
@@ -328,6 +329,21 @@ export default function TopBar({
                     <GitBranch size={11} className="flex-shrink-0" />
                     <span className="truncate">{runnerWorkspaceLabel(desktopRunSession)}</span>
                   </span>
+                )}
+                {!simple && codeModeAvailable(desktopRunSession) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const error = await openCodeMode(desktopRunSession, projectId);
+                      if (error) showToast?.(error, 'error');
+                    }}
+                    className="hidden sm:inline-flex flex-shrink-0 items-center gap-1 rounded-md border border-gray-700 bg-gray-800 px-2 py-0.5 text-[11px] text-gray-300 hover:border-gray-600 hover:bg-gray-700 hover:text-white"
+                    title="Open this session's worktree in the code editor"
+                    data-testid="topbar-open-code-mode"
+                  >
+                    <CodeXml size={11} className="flex-shrink-0" />
+                    Open in Code mode
+                  </button>
                 )}
               </div>
             </div>
