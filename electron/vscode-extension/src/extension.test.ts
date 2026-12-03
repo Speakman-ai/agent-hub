@@ -2,10 +2,17 @@ import type * as vscode from 'vscode';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { mockState, resetVscodeMock, window } from '../test/vscode-mock.js';
+import {
+  mockDocument,
+  mockState,
+  Position,
+  Range,
+  resetVscodeMock,
+  window,
+} from '../test/vscode-mock.js';
 import { activate, COMMANDS } from './extension.js';
 import type { BridgeSend } from './bridge-client.js';
-import type { EditorBridgeResponse } from '../../code-mode-editor-protocol.js';
+import type { EditorBridgeEvent, EditorBridgeResponse } from '../../code-mode-editor-protocol.js';
 import type { BranchWatch } from './branch.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -13,7 +20,11 @@ const manifest = JSON.parse(readFileSync(path.join(HERE, '..', 'package.json'), 
   displayName: string;
   activationEvents: string[];
   capabilities?: { untrustedWorkspaces?: { supported?: unknown } };
-  contributes: { commands: Array<{ command: string; title: string; category: string }> };
+  contributes: {
+    commands: Array<{ command: string; title: string; category: string }>;
+    menus: Record<string, Array<{ command: string }>>;
+    keybindings: Array<{ command: string; key: string; mac: string; when: string }>;
+  };
 };
 
 const CARD = { id: '22890ff9-06b2', shortId: '22890ff9', title: 'Bundled extension' };
@@ -23,6 +34,8 @@ function contextReply(card: typeof CARD | null = CARD, epicId: string | null = '
 }
 
 function harness(opts: { send?: BridgeSend | null; branch?: string | null } = {}) {
+  let pushEvent: ((event: EditorBridgeEvent) => void) | null = null;
+  const eventsDispose = vi.fn();
   const extContext = { subscriptions: [] as Array<{ dispose(): unknown }> };
   let branchChanged: ((b: string | null) => void) | null = null;
   const watch = vi.fn((_folder: string, onChange: (b: string | null) => void): BranchWatch => {
@@ -34,9 +47,24 @@ function harness(opts: { send?: BridgeSend | null; branch?: string | null } = {}
       ? opts.send
       : vi.fn<BridgeSend>(async (msg) => (msg.type === 'context' ? contextReply() : { ok: true }));
   mockState.workspaceFolders = [{ uri: { fsPath: '/work/session-1' } }];
-  activate(extContext as unknown as vscode.ExtensionContext, { send, watchBranch: watch });
+  activate(extContext as unknown as vscode.ExtensionContext, {
+    send,
+    watchBranch: watch,
+    connectEvents: (onEvent) => {
+      pushEvent = onEvent;
+      return { dispose: eventsDispose };
+    },
+  });
   const item = mockState.statusItems[0];
-  return { extContext, send, item, watch, setBranch: (b: string | null) => branchChanged?.(b) };
+  return {
+    extContext,
+    send,
+    item,
+    watch,
+    eventsDispose,
+    setBranch: (b: string | null) => branchChanged?.(b),
+    push: (event: EditorBridgeEvent) => pushEvent?.(event),
+  };
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -44,17 +72,27 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => resetVscodeMock());
 
 describe('manifest', () => {
-  it('is named Agent Hub and contributes the three palette commands', () => {
+  it('is named Agent Hub and contributes its palette commands', () => {
     expect(manifest.displayName).toBe('Agent Hub');
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
       'Agent Hub: Focus chat',
       'Agent Hub: Open board',
       'Agent Hub: Open linked epic',
+      'Agent Hub: Send selection to Agent Hub',
     ]);
     expect(manifest.contributes.commands.map((c) => c.command).sort()).toEqual(
       Object.values(COMMANDS).sort(),
     );
+  });
+
+  it('puts Send selection in the editor context menu with a keybinding', () => {
+    expect(manifest.contributes.menus['editor/context'].map((m) => m.command)).toEqual([
+      COMMANDS.sendSelection,
+    ]);
+    expect(manifest.contributes.keybindings).toEqual([
+      expect.objectContaining({ command: COMMANDS.sendSelection, when: 'editorTextFocus' }),
+    ]);
   });
 
   it('runs in Restricted Mode, which a fresh Code mode worktree opens in', () => {
@@ -138,6 +176,121 @@ describe('activate', () => {
     await mockState.commands.get(COMMANDS.focusChat)!();
     expect(window.showWarningMessage).toHaveBeenCalledWith(
       expect.stringContaining('not connected to an Agent Hub session'),
+    );
+  });
+});
+
+describe('open file from the panel', () => {
+  it('acks the event, then opens the path at the line and column and reveals it', async () => {
+    const { push, send } = harness();
+    push({ type: 'openFile', id: 'e1', path: '/work/session-1/src/a.ts', line: 2, column: 3 });
+    await flush();
+    expect(mockState.shown).toEqual([
+      {
+        path: '/work/session-1/src/a.ts',
+        selection: new Range(new Position(1, 2), new Position(1, 2)),
+        revealed: new Range(new Position(1, 2), new Position(1, 2)),
+      },
+    ]);
+    expect(send).toHaveBeenCalledWith({ type: 'ack', id: 'e1' });
+  });
+
+  it('clamps a line past the end of the file', async () => {
+    const { push } = harness();
+    push({ type: 'openFile', id: 'e1', path: '/work/session-1/src/a.ts', line: 99, column: 1 });
+    await flush();
+    expect(mockState.shown[0].selection.start).toEqual(new Position(2, 0));
+  });
+
+  it('warns when the file cannot be opened', async () => {
+    const { push } = harness();
+    mockState.missingFiles.add('/work/session-1/gone.ts');
+    push({ type: 'openFile', id: 'e1', path: '/work/session-1/gone.ts', line: 1, column: 1 });
+    await flush();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('could not open the file'),
+    );
+  });
+
+  it('closes the events stream with the extension', () => {
+    const { extContext, eventsDispose } = harness();
+    for (const d of extContext.subscriptions) d.dispose();
+    expect(eventsDispose).toHaveBeenCalled();
+  });
+});
+
+describe('send selection', () => {
+  const TEXT = 'line one\nline two\nline three';
+
+  function withEditor(
+    selection: { start: [number, number]; end: [number, number]; active?: [number, number] },
+    fsPath = '/work/session-1/src/a.ts',
+  ) {
+    const start = new Position(...selection.start);
+    const end = new Position(...selection.end);
+    mockState.activeTextEditor = {
+      document: mockDocument(fsPath, TEXT),
+      selection: Object.assign(new Range(start, end), {
+        isEmpty: start.line === end.line && start.character === end.character,
+        active: new Position(...(selection.active ?? selection.end)),
+      }),
+    };
+  }
+
+  const selectionCalls = (send: BridgeSend | null | undefined) =>
+    vi
+      .mocked(send!)
+      .mock.calls.map(([m]) => m)
+      .filter((m) => m.type === 'sendSelection');
+
+  it('sends the selected text with its worktree-relative path and line range', async () => {
+    const { send } = harness();
+    withEditor({ start: [0, 5], end: [1, 4] });
+    await mockState.commands.get(COMMANDS.sendSelection)!();
+    expect(selectionCalls(send)).toEqual([
+      {
+        type: 'sendSelection',
+        selection: {
+          path: 'src/a.ts',
+          startLine: 1,
+          endLine: 2,
+          languageId: 'typescript',
+          text: 'one\nline',
+        },
+      },
+    ]);
+  });
+
+  it('sends the current line when nothing is selected', async () => {
+    const { send } = harness();
+    withEditor({ start: [2, 3], end: [2, 3] });
+    await mockState.commands.get(COMMANDS.sendSelection)!();
+    expect(selectionCalls(send)[0]).toMatchObject({
+      selection: { startLine: 3, endLine: 3, text: 'line three' },
+    });
+  });
+
+  it('refuses a file outside the worktree', async () => {
+    const { send } = harness();
+    withEditor({ start: [0, 0], end: [0, 4] }, '/elsewhere/b.ts');
+    await mockState.commands.get(COMMANDS.sendSelection)!();
+    expect(selectionCalls(send)).toEqual([]);
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('inside the session worktree'),
+    );
+  });
+
+  it("shows main's error when the panel cannot take it", async () => {
+    const send = vi.fn<BridgeSend>(async (msg) =>
+      msg.type === 'context'
+        ? contextReply()
+        : { ok: false, error: 'no-panel', message: 'The Agent Hub panel is offline.' },
+    );
+    harness({ send });
+    withEditor({ start: [0, 0], end: [0, 4] });
+    await mockState.commands.get(COMMANDS.sendSelection)!();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      'Agent Hub: The Agent Hub panel is offline.',
     );
   });
 });

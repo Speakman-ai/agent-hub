@@ -11,6 +11,7 @@ import {
   type CodeModeWindowHandle,
   type CodeModeWindowsDeps,
 } from './code-mode-windows.js';
+import type { EditorSelection } from './code-mode-editor-protocol.js';
 
 const TARGET = { sessionId: 's-1', hubUrl: 'https://hub.example.com', projectId: 'proj' };
 const FOLDER = '/work/proj/session-s-1';
@@ -34,6 +35,8 @@ interface FakeWindow extends CodeModeWindowHandle {
   focused: number;
   hasFocus: boolean;
   panelCalls: string[];
+  inserted: EditorSelection[];
+  panelOffline: boolean;
 }
 
 function fakeWindow(log: string[]): FakeWindow {
@@ -46,6 +49,16 @@ function fakeWindow(log: string[]): FakeWindow {
     focused: 0,
     hasFocus: false,
     panelCalls: [],
+    inserted: [],
+    panelOffline: false,
+    focusEditor: () => {
+      w.panelCalls.push('editor');
+    },
+    insertIntoComposer: (selection) => {
+      if (w.panelOffline) return { ok: false, message: 'The Agent Hub panel is offline.' };
+      w.inserted.push(selection);
+      return { ok: true };
+    },
     focus: () => {
       w.focused += 1;
     },
@@ -511,6 +524,98 @@ describe('editor bridge registration', () => {
     expect(await manager.open({ ...TARGET, waitForEditor: true })).toEqual({ ok: true });
     expect(runtime.startCodeServer.mock.calls[0][0]).not.toHaveProperty('env');
     expect(logs.join('\n')).toMatch(/editor bridge unavailable: EADDRINUSE/);
+  });
+});
+
+describe('panel and editor routing', () => {
+  const SELECTION: EditorSelection = {
+    path: 'src/a.ts',
+    startLine: 3,
+    endLine: 5,
+    languageId: 'typescript',
+    text: 'const a = 1;',
+  };
+
+  function routed(pushResult: { ok: true } | { ok: false; error: string } = { ok: true }) {
+    const push = vi.fn(async () => pushResult);
+    const resolvePath = vi.fn(async (worktree: string, requested: string) =>
+      requested.includes('..')
+        ? { ok: false as const, error: `${requested} is outside this session's worktree.` }
+        : { ok: true as const, path: `${worktree}/${requested}`, relative: requested },
+    );
+    const ctx = setup({
+      editorBridge: { register: () => ({ env: Promise.resolve({}), revoke: vi.fn() }), push },
+      resolvePath,
+    });
+    return { ...ctx, push, resolvePath };
+  }
+
+  it('resolves a panel path in the worktree, pushes openFile and focuses the editor', async () => {
+    const { manager, push, resolvePath, windows } = routed();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(await manager.openFile('s-1', { path: 'src/a.ts', line: 12, column: 4 })).toEqual({
+      ok: true,
+    });
+    expect(resolvePath).toHaveBeenCalledWith(FOLDER, 'src/a.ts');
+    expect(push).toHaveBeenCalledWith('s-1', {
+      type: 'openFile',
+      path: `${FOLDER}/src/a.ts`,
+      line: 12,
+      column: 4,
+    });
+    expect(windows[0].panelCalls).toContain('editor');
+  });
+
+  it('defaults to line 1, column 1', async () => {
+    const { manager, push } = routed();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    await manager.openFile('s-1', { path: 'README.md' });
+    expect(push).toHaveBeenCalledWith('s-1', expect.objectContaining({ line: 1, column: 1 }));
+  });
+
+  it('refuses a path outside the worktree without pushing', async () => {
+    const { manager, push } = routed();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    const result = await manager.openFile('s-1', { path: '../../etc/passwd' });
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/outside/) });
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('passes on a push failure and leaves focus alone', async () => {
+    const { manager, windows } = routed({ ok: false, error: 'The editor did not answer.' });
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(await manager.openFile('s-1', { path: 'a.ts' })).toEqual({
+      ok: false,
+      error: 'The editor did not answer.',
+    });
+    expect(windows[0].panelCalls).not.toContain('editor');
+  });
+
+  it('answers for a session with no window', async () => {
+    const { manager } = routed();
+    expect(await manager.openFile('nope', { path: 'a.ts' })).toMatchObject({ ok: false });
+    expect(manager.sendSelection('nope', SELECTION)).toMatchObject({
+      ok: false,
+      error: 'no-window',
+    });
+  });
+
+  it("hands a selection to the session's panel", async () => {
+    const { manager, windows } = routed();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(manager.sendSelection('s-1', SELECTION)).toEqual({ ok: true });
+    expect(windows[0].inserted).toEqual([SELECTION]);
+  });
+
+  it('reports no-panel when the panel cannot take it', async () => {
+    const { manager, windows } = routed();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    windows[0].panelOffline = true;
+    expect(manager.sendSelection('s-1', SELECTION)).toEqual({
+      ok: false,
+      error: 'no-panel',
+      message: 'The Agent Hub panel is offline.',
+    });
   });
 });
 

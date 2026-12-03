@@ -171,4 +171,37 @@ contextBridge.exposeInMainWorld('electronAPI', {
         },
       }
     : {}),
+  // Code mode panel only: main answers true for a Code mode panel on its own
+  // session's Hub. Absent everywhere else, so the page feature-detects it.
+  ...(ipcRenderer.sendSync('code-mode:panel-allowed') === true
+    ? { codeMode: codeModePanelApi() }
+    : {}),
 });
+
+function codeModePanelApi() {
+  // A selection can arrive before the page subscribes (the panel was still
+  // booting); hold it for the first subscriber.
+  const listeners = new Set();
+  const early = [];
+  ipcRenderer.on('code-mode:insert-into-composer', (_event, selection) => {
+    if (listeners.size === 0) early.push(selection);
+    else for (const l of listeners) l(selection);
+  });
+  return {
+    /**
+     * Open a worktree file in the editor at a 1-based line and column.
+     * @param {{ path: string, line?: number, column?: number }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    openFile: (payload) => ipcRenderer.invoke('code-mode:open-file', payload),
+    /**
+     * An editor selection for the composer:
+     * callback({ path, startLine, endLine, languageId, text }). Returns an unsubscribe.
+     */
+    onInsertIntoComposer: (callback) => {
+      listeners.add(callback);
+      for (const selection of early.splice(0)) callback(selection);
+      return () => listeners.delete(callback);
+    },
+  };
+}

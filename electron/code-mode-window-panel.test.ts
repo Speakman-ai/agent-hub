@@ -107,7 +107,8 @@ vi.mock('electron', () => ({
 
 const { createCodeModeWindow, CODE_MODE_PARTITION, CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH } =
   await import('./code-mode-window.js');
-const { createCodeModePanelRegistry } = await import('./code-mode-panel.js');
+const { createCodeModePanelRegistry, CODE_MODE_INSERT_CHANNEL } =
+  await import('./code-mode-panel.js');
 
 const HUB = 'https://example.com/hub';
 
@@ -148,6 +149,7 @@ describe('Code mode panel view', () => {
     expect(panel.options.webPreferences.contextIsolation).toBe(true);
     expect(editor.options.webPreferences.partition).toBe(CODE_MODE_PARTITION);
     expect(panels.hubFor(panel.webContents.id)).toBe(HUB);
+    expect(panels.sessionFor(panel.webContents.id)).toBe('s-1');
   });
 
   it('forgets the panel when the window closes', () => {
@@ -247,5 +249,57 @@ describe('Code mode panel view', () => {
       'https://example.com/hub/panel/proj/session/s-1/wiki',
     );
     expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toEqual({ state: 'loading' });
+  });
+});
+
+describe('selections into the panel composer', () => {
+  const SELECTION = {
+    path: 'src/a.ts',
+    startLine: 1,
+    endLine: 2,
+    languageId: 'typescript',
+    text: 'x',
+  };
+  const inserts = (panel: FakeView) =>
+    panel.webContents.sent.filter((s) => s.channel === CODE_MODE_INSERT_CHANNEL);
+
+  it('holds a selection until the panel page loads, then sends it once', () => {
+    const { handle, panel } = open();
+    expect(handle.insertIntoComposer(SELECTION)).toEqual({ ok: true });
+    expect(inserts(panel)).toEqual([]);
+    fire(panel.webContents, 'did-finish-load');
+    expect(inserts(panel).map((s) => s.payload)).toEqual([SELECTION]);
+    fire(panel.webContents, 'did-finish-load');
+    expect(inserts(panel)).toHaveLength(1);
+  });
+
+  it('sends straight away to a loaded panel, reopens a collapsed one and focuses it, without reloading', () => {
+    const { handle, panel } = open();
+    fire(panel.webContents, 'did-finish-load');
+    handle.togglePanel();
+    const loads = panel.webContents.loads.length;
+    const focused = panel.webContents.focused;
+    expect(handle.insertIntoComposer(SELECTION)).toEqual({ ok: true });
+    expect(inserts(panel)).toHaveLength(1);
+    expect(panel.webContents.loads).toHaveLength(loads);
+    expect(panel.webContents.focused).toBeGreaterThan(focused);
+  });
+
+  it('refuses while the panel is offline', () => {
+    const { handle, panel } = open();
+    fire(panel.webContents, 'did-fail-load', -106, 'ERR_INTERNET_DISCONNECTED', HUB, true);
+    expect(handle.insertIntoComposer(SELECTION)).toEqual({
+      ok: false,
+      message: expect.stringMatching(/panel is offline \(example.com\)/),
+    });
+    expect(inserts(panel)).toEqual([]);
+  });
+
+  it('focusEditor gives the editor view focus once it is attached', async () => {
+    const { handle, editor } = open();
+    await handle.loadEditor('http://127.0.0.1:4000/');
+    const before = editor.webContents.focused;
+    handle.focusEditor();
+    expect(editor.webContents.focused).toBe(before + 1);
   });
 });

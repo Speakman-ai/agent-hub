@@ -15,6 +15,13 @@ import { urlOrigin, type RemoteConnection } from './remote-auth-scope.js';
 
 export type { PanelTab };
 
+/** Panel page to main (sync): whether this page gets `electronAPI.codeMode`. */
+export const CODE_MODE_PANEL_ALLOWED_CHANNEL = 'code-mode:panel-allowed';
+/** Panel page to main: open a worktree file in the editor. */
+export const CODE_MODE_OPEN_FILE_CHANNEL = 'code-mode:open-file';
+/** Main to panel page: insert an editor selection into the composer. */
+export const CODE_MODE_INSERT_CHANNEL = 'code-mode:insert-into-composer';
+
 /** The panel URL for a session: the Hub base (with any path prefix) plus the panel path. */
 export function buildCodeModePanelUrl(
   hubUrl: string,
@@ -61,17 +68,23 @@ export function isPanelUrlOnHub(url: string, hubUrl: string): boolean {
  * so main's IPC handlers can tell a panel sender from the main window.
  */
 export function createCodeModePanelRegistry() {
-  const hubs = new Map<number, string>();
+  const panels = new Map<number, { hubUrl: string; sessionId: string | null }>();
+  const get = (id: number | null | undefined) =>
+    typeof id === 'number' ? (panels.get(id) ?? null) : null;
   return {
-    register(webContentsId: number, hubUrl: string) {
-      hubs.set(webContentsId, hubUrl);
+    register(webContentsId: number, hubUrl: string, sessionId: string | null = null) {
+      panels.set(webContentsId, { hubUrl, sessionId });
     },
     unregister(webContentsId: number) {
-      hubs.delete(webContentsId);
+      panels.delete(webContentsId);
     },
     /** The panel's Hub URL, or null when the sender is not a Code mode panel. */
     hubFor(webContentsId: number | null | undefined): string | null {
-      return typeof webContentsId === 'number' ? (hubs.get(webContentsId) ?? null) : null;
+      return get(webContentsId)?.hubUrl ?? null;
+    },
+    /** The session whose window holds this panel, or null when it is not a panel. */
+    sessionFor(webContentsId: number | null | undefined): string | null {
+      return get(webContentsId)?.sessionId ?? null;
     },
   };
 }
@@ -94,6 +107,22 @@ export function panelAwareBridgeAllowed(params: {
     if (!hub || urlOrigin(params.senderOrigin ?? null) !== hub) return false;
   }
   return params.isAllowedBridgeOrigin(params.senderOrigin);
+}
+
+/**
+ * Whether a sender gets the Code mode panel API (open a file in the editor,
+ * selections into the composer). Only a registered Code mode panel, on its
+ * own session's Hub origin, passing the same gate as the machine id; the main
+ * window and any other page never get it.
+ */
+export function codeModePanelApiAllowed(params: {
+  senderOrigin: string | null | undefined;
+  panelHubUrl: string | null;
+  panelSessionId: string | null;
+  isAllowedBridgeOrigin: (origin: string | null | undefined) => boolean;
+}): boolean {
+  if (params.panelHubUrl === null || !params.panelSessionId) return false;
+  return panelAwareBridgeAllowed(params);
 }
 
 /**

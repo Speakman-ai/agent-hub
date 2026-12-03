@@ -6,6 +6,7 @@ import { SquareTerminal } from 'lucide-react';
 import { resolveServerMediaUrl } from '../utils/resolveServerMediaUrl';
 import { useRunInTerminal } from './RunInTerminalContext';
 import MermaidDiagram from './MermaidDiagram';
+import { parseFileRef } from '../utils/fileRef';
 
 /** Extract `mermaid` from `language-mermaid` etc. Returns '' for no/empty class. */
 export function fencedCodeLanguage(className: any) {
@@ -109,6 +110,15 @@ export function CodeBlock({ children, className }: any) {
   );
 }
 
+/**
+ * Marks inline code that reads as a file path, so the Code mode panel can
+ * style it as clickable. The click itself is handled by the panel shell.
+ */
+export function inlineFileRefProps(children: any): { 'data-file-ref'?: '' } {
+  const text = extractText(children);
+  return typeof text === 'string' && parseFileRef(text) ? { 'data-file-ref': '' } : {};
+}
+
 export const markdownComponents = {
   code({ node: _node, inline, className, children, ...props }: any) {
     if (markdownCodeIsBlock({ inline, className, children })) {
@@ -119,7 +129,7 @@ export const markdownComponents = {
       return <CodeBlock className={className}>{children}</CodeBlock>;
     }
     return (
-      <code className={className} {...props}>
+      <code className={className} {...inlineFileRefProps(children)} {...props}>
         {children}
       </code>
     );
@@ -164,7 +174,7 @@ export const markdownComponentsCompact = {
       );
     }
     return (
-      <code className={className} {...props}>
+      <code className={className} {...inlineFileRefProps(children)} {...props}>
         {children}
       </code>
     );

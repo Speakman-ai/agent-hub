@@ -1,0 +1,316 @@
+import http from 'http';
+import {
+  createEditorBridge,
+  type EditorBridgeDeps,
+  type EditorBridgeTarget,
+} from './code-mode-editor-bridge.js';
+import {
+  EDITOR_BRIDGE_ENV,
+  EDITOR_BRIDGE_EVENTS_PATH,
+  parseEditorBridgeEvent,
+  parseEditorBridgeRequest,
+  type EditorBridgeEvent,
+  type EditorBridgeEventBody,
+  type EditorSelection,
+} from './code-mode-editor-protocol.js';
+import { createBridgeClient } from './vscode-extension/src/bridge-client.js';
+import {
+  connectEvents,
+  parseEventStream,
+  reconnectDelay,
+  RECONNECT_MAX_MS,
+} from './vscode-extension/src/events-client.js';
+
+const TARGET: EditorBridgeTarget = {
+  sessionId: 's1',
+  hubUrl: 'https://hub.example.com',
+  projectId: 'p',
+};
+const OPEN: EditorBridgeEventBody = { type: 'openFile', path: '/work/s1/a.ts', line: 3, column: 1 };
+const SELECTION: EditorSelection = {
+  path: 'src/a.ts',
+  startLine: 2,
+  endLine: 4,
+  languageId: 'typescript',
+  text: 'x',
+};
+
+let bridges: Array<ReturnType<typeof createEditorBridge>> = [];
+afterEach(async () => {
+  await Promise.all(bridges.map((b) => b.close()));
+  bridges = [];
+});
+
+function setup(deps: Partial<EditorBridgeDeps> = {}) {
+  let n = 0;
+  const bridge = createEditorBridge({
+    focusPanelTab: () => true,
+    loadContext: async (t) => ({ sessionId: t.sessionId, card: null, epicId: null }),
+    newToken: () => `token-${++n}`,
+    holdMs: 200,
+    ...deps,
+  });
+  bridges.push(bridge);
+  return bridge;
+}
+
+/** Open the events stream; resolves with its status and a reader for received events. */
+function openStream(
+  port: number,
+  opts: { token?: string; headers?: Record<string, string> } = {},
+): Promise<{ status: number; events: EditorBridgeEvent[]; close(): void }> {
+  return new Promise((resolve, reject) => {
+    const events: EditorBridgeEvent[] = [];
+    let buffer = '';
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: EDITOR_BRIDGE_EVENTS_PATH,
+        method: 'GET',
+        headers: {
+          ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+          ...opts.headers,
+        },
+      },
+      (res) => {
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          const parsed = parseEventStream(buffer + chunk);
+          buffer = parsed.rest;
+          for (const d of parsed.events) events.push(JSON.parse(d) as EditorBridgeEvent);
+        });
+        res.on('error', () => {});
+        resolve({ status: res.statusCode ?? 0, events, close: () => req.destroy() });
+      },
+    );
+    req.on('error', (err) => {
+      if ((err as NodeJS.ErrnoException).code !== 'ECONNRESET') reject(err);
+    });
+    req.end();
+  });
+}
+
+const until = async (check: () => boolean, ms = 1000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+describe('protocol', () => {
+  it('parses sendSelection and refuses absolute or escaping paths', () => {
+    expect(parseEditorBridgeRequest({ type: 'sendSelection', selection: SELECTION })).toEqual({
+      ok: true,
+      value: { type: 'sendSelection', selection: SELECTION },
+    });
+    for (const path of [
+      '/etc/passwd',
+      '../x.ts',
+      'a/../../x.ts',
+      'C:/x.ts',
+      'a\\b.ts',
+      '',
+      'a//b',
+    ]) {
+      expect(
+        parseEditorBridgeRequest({ type: 'sendSelection', selection: { ...SELECTION, path } }).ok,
+      ).toBe(false);
+    }
+    expect(
+      parseEditorBridgeRequest({
+        type: 'sendSelection',
+        selection: { ...SELECTION, startLine: 5, endLine: 4 },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parseEditorBridgeRequest({ type: 'sendSelection', selection: { ...SELECTION, startLine: 0 } })
+        .ok,
+    ).toBe(false);
+  });
+
+  it('accepts the wiki tab', () => {
+    expect(parseEditorBridgeRequest({ type: 'focusPanel', tab: 'wiki' }).ok).toBe(true);
+  });
+
+  it('parses openFile events and drops malformed ones', () => {
+    expect(parseEditorBridgeEvent({ ...OPEN, id: 'e1' })).toEqual({ ...OPEN, id: 'e1' });
+    expect(parseEditorBridgeEvent(OPEN)).toBeNull();
+    expect(parseEditorBridgeEvent({ ...OPEN, id: 'e1', line: 0 })).toBeNull();
+    expect(parseEditorBridgeEvent({ ...OPEN, path: '' })).toBeNull();
+    expect(parseEditorBridgeEvent({ type: 'other' })).toBeNull();
+  });
+
+  it('splits an event stream across chunks', () => {
+    const a = parseEventStream(': hi\n\ndata: {"a":1}\n\ndata: {"b"');
+    expect(a).toEqual({ events: ['{"a":1}'], rest: 'data: {"b"' });
+    expect(parseEventStream(`${a.rest}:2}\r\n\r\n`)).toEqual({ events: ['{"b":2}'], rest: '' });
+  });
+
+  it('backs off exponentially up to a cap', () => {
+    expect(reconnectDelay(0)).toBe(500);
+    expect(reconnectDelay(1)).toBe(1000);
+    expect(reconnectDelay(40)).toBe(RECONNECT_MAX_MS);
+  });
+});
+
+describe('sendSelection (extension to main)', () => {
+  it('routes the selection to the token session', async () => {
+    const sendSelection = vi.fn(() => ({ ok: true as const }));
+    const bridge = setup({ sendSelection });
+    bridge.register({ ...TARGET, sessionId: 'other' });
+    bridge.register(TARGET);
+    expect(await bridge.handle('token-2', { type: 'sendSelection', selection: SELECTION })).toEqual(
+      { status: 200, body: { ok: true } },
+    );
+    expect(sendSelection).toHaveBeenCalledWith('s1', SELECTION);
+  });
+
+  it('passes no-panel back and refuses without a token', async () => {
+    const sendSelection = vi.fn(() => ({
+      ok: false as const,
+      error: 'no-panel' as const,
+      message: 'The Agent Hub panel is offline.',
+    }));
+    const bridge = setup({ sendSelection });
+    bridge.register(TARGET);
+    expect(
+      await bridge.handle('token-1', { type: 'sendSelection', selection: SELECTION }),
+    ).toMatchObject({ status: 409, body: { ok: false, error: 'no-panel' } });
+    expect(
+      (await bridge.handle(null, { type: 'sendSelection', selection: SELECTION })).status,
+    ).toBe(401);
+    expect(sendSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it('works over HTTP with the extension client', async () => {
+    const sendSelection = vi.fn(() => ({ ok: true as const }));
+    const bridge = setup({ sendSelection });
+    const env = await bridge.register(TARGET).env;
+    const send = createBridgeClient({
+      port: Number(env[EDITOR_BRIDGE_ENV.port]),
+      token: env[EDITOR_BRIDGE_ENV.token],
+      sessionId: 's1',
+    });
+    expect(await send({ type: 'sendSelection', selection: SELECTION })).toEqual({ ok: true });
+    expect(sendSelection).toHaveBeenCalledWith('s1', SELECTION);
+  });
+});
+
+describe('events stream (main to extension)', () => {
+  /** The extension's ack, as extension.ts sends it on receipt. */
+  const ack = (bridge: ReturnType<typeof setup>, token: string, event: EditorBridgeEvent) =>
+    bridge.handle(token, { type: 'ack', id: event.id });
+
+  it('refuses no token, a wrong token, a browser origin and a revoked token', async () => {
+    const bridge = setup();
+    const reg = bridge.register(TARGET);
+    await reg.env;
+    const port = bridge.port()!;
+    expect((await openStream(port)).status).toBe(401);
+    expect((await openStream(port, { token: 'wrong' })).status).toBe(401);
+    expect(
+      (await openStream(port, { token: 'token-1', headers: { Origin: 'https://evil.example' } }))
+        .status,
+    ).toBe(403);
+    reg.revoke();
+    expect((await openStream(port, { token: 'token-1' })).status).toBe(401);
+  });
+
+  it("delivers a push to the session's stream only and resolves on the ack", async () => {
+    const bridge = setup({ holdMs: 2000 });
+    await bridge.register(TARGET).env;
+    bridge.register({ ...TARGET, sessionId: 'other' });
+    const port = bridge.port()!;
+    const mine = await openStream(port, { token: 'token-1' });
+    const theirs = await openStream(port, { token: 'token-2' });
+    let settled = false;
+    const pending = bridge.push('s1', OPEN).then((r) => {
+      settled = true;
+      return r;
+    });
+    await until(() => mine.events.length === 1);
+    expect(mine.events).toEqual([{ ...OPEN, id: expect.any(String) }]);
+    expect(theirs.events).toEqual([]);
+    expect(settled).toBe(false);
+    // Another session's token cannot ack this event.
+    await bridge.handle('token-2', { type: 'ack', id: mine.events[0].id });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(settled).toBe(false);
+    await ack(bridge, 'token-1', mine.events[0]);
+    expect(await pending).toEqual({ ok: true });
+    mine.close();
+    theirs.close();
+  });
+
+  it('holds a push until the extension connects', async () => {
+    const bridge = setup({ holdMs: 2000 });
+    await bridge.register(TARGET).env;
+    const pending = bridge.push('s1', OPEN);
+    const stream = await openStream(bridge.port()!, { token: 'token-1' });
+    await until(() => stream.events.length === 1);
+    await ack(bridge, 'token-1', stream.events[0]);
+    expect(await pending).toEqual({ ok: true });
+    stream.close();
+  });
+
+  it('resends an unacked event on the next stream after a reload', async () => {
+    const bridge = setup({ holdMs: 2000 });
+    await bridge.register(TARGET).env;
+    const first = await openStream(bridge.port()!, { token: 'token-1' });
+    const pending = bridge.push('s1', OPEN);
+    await until(() => first.events.length === 1);
+    // The editor reloads before acking: the stream drops, a new one opens.
+    first.close();
+    const second = await openStream(bridge.port()!, { token: 'token-1' });
+    await until(() => second.events.length === 1);
+    expect(second.events[0]).toEqual(first.events[0]);
+    await ack(bridge, 'token-1', second.events[0]);
+    expect(await pending).toEqual({ ok: true });
+    second.close();
+  });
+
+  it('fails a push with a readable error when nobody acks in time', async () => {
+    const bridge = setup({ holdMs: 30 });
+    bridge.register(TARGET);
+    expect(await bridge.push('s1', OPEN)).toEqual({
+      ok: false,
+      error: expect.stringMatching(/editor did not answer/),
+    });
+  });
+
+  it('fails a pending push when the window closes, and a push for a closed window', async () => {
+    const bridge = setup({ holdMs: 5000 });
+    const reg = bridge.register(TARGET);
+    const pending = bridge.push('s1', OPEN);
+    reg.revoke();
+    expect(await pending).toEqual({ ok: false, error: expect.stringMatching(/closed/) });
+    expect(await bridge.push('s1', OPEN)).toMatchObject({ ok: false });
+  });
+
+  it('works end to end with the extension clients, across a reconnect', async () => {
+    const bridge = setup({ holdMs: 2000 });
+    const env = await bridge.register(TARGET).env;
+    const config = {
+      port: Number(env[EDITOR_BRIDGE_ENV.port]),
+      token: env[EDITOR_BRIDGE_ENV.token],
+      sessionId: 's1',
+    };
+    const send = createBridgeClient(config);
+    const received: EditorBridgeEvent[] = [];
+    const onEvent = (e: EditorBridgeEvent) => {
+      received.push(e);
+      void send({ type: 'ack', id: e.id });
+    };
+    const conn = connectEvents(config, onEvent);
+    expect(await bridge.push('s1', OPEN)).toEqual({ ok: true });
+    conn.dispose();
+    // Pushed while no extension is connected; delivered once it is back.
+    const pending = bridge.push('s1', { ...OPEN, line: 9 });
+    const again = connectEvents(config, onEvent);
+    expect(await pending).toEqual({ ok: true });
+    expect(received.map((e) => e.line)).toEqual([3, 9]);
+    again.dispose();
+  });
+});

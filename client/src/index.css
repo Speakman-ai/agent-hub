@@ -50,6 +50,16 @@ code {
   @apply bg-gray-800 px-1.5 py-0.5 rounded text-emerald-400;
 }
 
+/* Code mode panel: file references open in the editor on click. */
+[data-code-mode-files] :not(pre) > code[data-file-ref],
+[data-code-mode-files] [data-file-path] {
+  cursor: pointer;
+}
+[data-code-mode-files] :not(pre) > code[data-file-ref]:hover,
+[data-code-mode-files] [data-file-path]:hover {
+  @apply underline;
+}
+
 /* Override highlight.js background to match our theme */
 pre code.hljs {
   background: transparent !important;

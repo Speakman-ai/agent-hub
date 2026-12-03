@@ -102,12 +102,16 @@ import {
 import { createCodeModeWindows } from './code-mode-windows.js';
 import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
 import {
+  CODE_MODE_OPEN_FILE_CHANNEL,
+  CODE_MODE_PANEL_ALLOWED_CHANNEL,
+  codeModePanelApiAllowed,
   createCodeModePanelRegistry,
   panelAwareBridgeAllowed,
   panelConnectionConfig,
   panelMayWriteAuth,
 } from './code-mode-panel.js';
 import { urlOrigin } from './remote-auth-scope.js';
+import { parseFileOpenRequest } from './code-mode-worktree-path.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -381,6 +385,7 @@ const codeModeWindows = createCodeModeWindows({
   editorBridge: {
     // Read at call time: the bridge is created right below.
     register: (target) => editorBridge.register(target),
+    push: (sessionId, event) => editorBridge.push(sessionId, event),
   },
   log: (message) => console.log(message),
 });
@@ -388,6 +393,7 @@ const codeModeWindows = createCodeModeWindows({
 // The bundled editor extension reaches the window through this loopback bridge.
 const editorBridge = createEditorBridge({
   focusPanelTab: (sessionId, tab) => codeModeWindows.focusPanelTab(sessionId, tab),
+  sendSelection: (sessionId, selection) => codeModeWindows.sendSelection(sessionId, selection),
   loadContext: createHubSessionContextLoader({
     getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
   }),
@@ -941,6 +947,51 @@ function senderMayUseBridge(event: {
       }),
   });
 }
+
+/** The Code mode panel API gate: a registered panel on its own session's Hub. */
+function panelApiSession(event: {
+  sender: { id: number };
+  senderFrame?: { origin?: string } | null;
+}): string | null {
+  const sessionId = codeModePanels.sessionFor(event.sender.id);
+  const allowed = codeModePanelApiAllowed({
+    senderOrigin: event.senderFrame?.origin,
+    panelHubUrl: codeModePanels.hubFor(event.sender.id),
+    panelSessionId: sessionId,
+    isAllowedBridgeOrigin: (origin) =>
+      isAllowedBridgeOrigin(origin, {
+        remoteBases: configuredRemoteBases(),
+        localOrigins: localUiOrigins(),
+      }),
+  });
+  return allowed ? sessionId : null;
+}
+
+ipcMain.on(CODE_MODE_PANEL_ALLOWED_CHANNEL, (event) => {
+  try {
+    event.returnValue = panelApiSession(event) !== null;
+  } catch {
+    event.returnValue = false;
+  }
+});
+
+// Panel chat to editor. The page names a path; main resolves it inside the
+// session worktree and pushes it to the extension. The page never learns the
+// absolute path or the bridge token.
+ipcMain.handle(
+  CODE_MODE_OPEN_FILE_CHANNEL,
+  async (event, payload): Promise<{ ok: true } | { ok: false; error: string }> => {
+    try {
+      const sessionId = panelApiSession(event);
+      if (!sessionId) return { ok: false, error: 'Only the Code mode panel can open files.' };
+      const parsed = parseFileOpenRequest(payload);
+      if (!parsed.ok) return parsed;
+      return await codeModeWindows.openFile(sessionId, parsed.value);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+);
 
 ipcMain.handle(CODE_MODE_FOCUS_LAST_CHANNEL, (event): boolean => {
   return senderMayUseBridge(event) ? codeModeWindows.focusLast() : false;

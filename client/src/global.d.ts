@@ -54,6 +54,8 @@ interface ElectronAPI {
     /** Resolve once the editor is up; a start failure closes the window and returns the error. */
     waitForEditor?: boolean;
   }) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Desktop Code mode panel only: open files in the editor, take selections from it. */
+  codeMode?: import('./utils/fileRef').CodeModePanelApi;
   /** Desktop only: focus the most recent Code mode window; false when none is open. */
   focusCodeMode?: () => Promise<boolean>;
   /** Desktop only: View > Code mode was picked. Returns an unsubscribe. */

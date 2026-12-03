@@ -6,6 +6,7 @@ import {
   type PanelLinkTarget,
   type PanelTab,
 } from '../utils/navigation';
+import { fileRefFromElement, type FileRef } from '../utils/fileRef';
 
 const TAB_LABELS: Record<PanelTab, string> = {
   chat: 'Chat',
@@ -28,6 +29,8 @@ type Props = {
   activeTab: PanelTab | null;
   onSelectTab: (tab: PanelTab) => void;
   onOpenLink: (target: PanelLinkTarget) => void;
+  /** Desktop Code mode only: open a file reference clicked in the panel in the editor. */
+  onOpenFile?: ((ref: FileRef) => void) | null;
   /** Defaults to the page origin; injectable for tests. */
   origin?: string;
   children: ReactNode;
@@ -44,12 +47,24 @@ export default function HubPanelShell({
   activeTab,
   onSelectTab,
   onOpenLink,
+  onOpenFile,
   origin,
   children,
 }: Props) {
   const handleClickCapture = (event: MouseEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (onOpenFile) {
+      const ref = fileRefFromElement(event.target as Element | null);
+      // A drag that selected text is not a click on the path.
+      const selecting = !!window.getSelection?.()?.toString();
+      if (ref && !selecting) {
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenFile(ref);
+        return;
+      }
+    }
     const anchor = (event.target as Element | null)?.closest?.('a[href]');
     if (!anchor) return;
     const target = resolvePanelLink(
@@ -67,6 +82,7 @@ export default function HubPanelShell({
     <div
       className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden"
       data-testid="hub-panel"
+      data-code-mode-files={onOpenFile ? '' : undefined}
       onClickCapture={handleClickCapture}
     >
       <header className="flex-shrink-0 border-b border-gray-800 bg-gray-900">
