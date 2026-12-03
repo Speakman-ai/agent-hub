@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import {
   Square,
   RefreshCw,
@@ -10,6 +11,7 @@ import {
   CheckCircle2,
   ArrowLeftCircle,
   GripVertical,
+  GripHorizontal,
   Smartphone,
   Tablet,
   ScrollText,
@@ -22,6 +24,11 @@ import {
   paneWidthStorageKey,
   PREVIEW_DEVICE_PRESETS,
   DEFAULT_PANE_WIDTH,
+  DEFAULT_TERMINAL_HEIGHT,
+  MIN_TERMINAL_HEIGHT,
+  TERMINAL_HEIGHT_STORAGE_KEY,
+  clampTerminalHeight,
+  parseTerminalHeightPreference,
   localPreviewMachine,
   previewAccess,
   previewIframeSrc,
@@ -340,6 +347,98 @@ export default function SessionPreviewPane({
     // Pane is on the right — drag the left edge leftward to widen.
     setWidth(clampPaneWidth(startWidth + (startX - e.clientX)));
   }, []);
+
+  const [terminalHeight, setTerminalHeight] = useState<number>(() => {
+    try {
+      return parseTerminalHeightPreference(
+        window.localStorage.getItem(TERMINAL_HEIGHT_STORAGE_KEY),
+      );
+    } catch {
+      return DEFAULT_TERMINAL_HEIGHT;
+    }
+  });
+  // The stored height is the user's preference; the rendered height is
+  // re-clamped against the live viewport so shrinking the window never leaves
+  // the panel taller than the limit, and growing it back restores the choice.
+  const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight);
+  useEffect(() => {
+    const onResize = () => setViewportHeight(window.innerHeight);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const shownTerminalHeight = clampTerminalHeight(terminalHeight, viewportHeight);
+  const [isResizingTerminal, setIsResizingTerminal] = useState(false);
+  const terminalDragRef = useRef<{ startY: number; startHeight: number } | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TERMINAL_HEIGHT_STORAGE_KEY, String(terminalHeight));
+    } catch {
+      // Non-fatal: the height just won't survive a reload.
+    }
+  }, [terminalHeight]);
+
+  const onTerminalResizePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      terminalDragRef.current = { startY: e.clientY, startHeight: shownTerminalHeight };
+      setIsResizingTerminal(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* unsupported in some test environments */
+      }
+    },
+    [shownTerminalHeight],
+  );
+
+  const onTerminalResizePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = terminalDragRef.current;
+    if (!drag) return;
+    // The handle sits on the panel's top edge: dragging up makes it taller.
+    setTerminalHeight(
+      clampTerminalHeight(drag.startHeight + (drag.startY - e.clientY), window.innerHeight),
+    );
+  }, []);
+
+  const endTerminalResize = useCallback(() => {
+    terminalDragRef.current = null;
+    setIsResizingTerminal(false);
+  }, []);
+
+  const onTerminalResizeKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = e.shiftKey ? 64 : 16;
+      let delta = 0;
+      if (e.key === 'ArrowUp') delta = step;
+      else if (e.key === 'ArrowDown') delta = -step;
+      else if (e.key === 'Home') {
+        e.preventDefault();
+        setTerminalHeight(MIN_TERMINAL_HEIGHT);
+        return;
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setTerminalHeight(clampTerminalHeight(Number.MAX_SAFE_INTEGER, viewportHeight));
+        return;
+      } else return;
+      e.preventDefault();
+      setTerminalHeight(clampTerminalHeight(shownTerminalHeight + delta, viewportHeight));
+    },
+    [shownTerminalHeight, viewportHeight],
+  );
+
+  useEffect(() => {
+    if (!isResizingTerminal) return undefined;
+    const prevSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'row-resize';
+    return () => {
+      document.body.style.userSelect = prevSelect;
+      document.body.style.cursor = prevCursor;
+    };
+  }, [isResizingTerminal]);
 
   useEffect(() => {
     if (!isResizing) return undefined;
@@ -1012,9 +1111,36 @@ export default function SessionPreviewPane({
               aria-labelledby={FOOTER_TAB_IDS.terminal}
               hidden={!footerOpen || footerTab !== 'terminal'}
               tabIndex={0}
-              className="relative h-[min(40vh,22rem)] min-h-[12rem]"
+              className="relative"
+              style={{ height: `${shownTerminalHeight}px` }}
               data-testid="session-preview-pane-terminal"
             >
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize terminal height"
+                aria-valuenow={shownTerminalHeight}
+                aria-valuemin={MIN_TERMINAL_HEIGHT}
+                aria-valuemax={clampTerminalHeight(Number.MAX_SAFE_INTEGER, viewportHeight)}
+                tabIndex={0}
+                title="Drag to resize terminal (double-click to reset)"
+                onPointerDown={onTerminalResizePointerDown}
+                onPointerMove={onTerminalResizePointerMove}
+                onPointerUp={endTerminalResize}
+                onPointerCancel={endTerminalResize}
+                onKeyDown={onTerminalResizeKeyDown}
+                onDoubleClick={() => setTerminalHeight(DEFAULT_TERMINAL_HEIGHT)}
+                className={`absolute inset-x-0 top-0 z-20 flex h-2 -translate-y-1/2 cursor-row-resize touch-none items-center justify-center transition-colors ${
+                  isResizingTerminal ? 'bg-sky-500/50' : 'hover:bg-sky-500/35'
+                }`}
+                data-testid="session-preview-pane-terminal-resize-handle"
+              >
+                <GripHorizontal
+                  size={12}
+                  className={isResizingTerminal ? 'text-sky-200' : 'text-gray-600'}
+                  aria-hidden
+                />
+              </div>
               {terminalEverOpened ? (
                 // The embedded terminal's root is `h-full`; without a
                 // definite-height wrapper here that percentage resolves

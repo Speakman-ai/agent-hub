@@ -456,6 +456,104 @@ describe('SessionPreviewPane', () => {
     expect(wrapper?.parentElement).toBe(screen.getByTestId('session-preview-pane-terminal'));
   });
 
+  it('resizes the embedded terminal height by dragging its top edge and persists it', async () => {
+    Object.defineProperty(window, 'innerHeight', { value: 1000, configurable: true });
+    await renderReady({
+      event: { ...readyEvent, logTail: ['boot'] },
+      terminal: <div data-testid="embedded-terminal">pty</div>,
+      footerTab: 'terminal',
+    });
+    const panel = screen.getByTestId('session-preview-pane-terminal');
+    expect(panel.style.height).toBe('352px');
+    const handle = screen.getByTestId('session-preview-pane-terminal-resize-handle');
+    fireEvent.pointerDown(handle, { button: 0, clientY: 500, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 400, pointerId: 1 });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(panel.style.height).toBe('452px');
+    expect(window.localStorage.getItem('previewTerminalHeight')).toBe('452');
+
+    // Dragging far down stops at the minimum.
+    fireEvent.pointerDown(handle, { button: 0, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 900, pointerId: 1 });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(panel.style.height).toBe('160px');
+
+    fireEvent.keyDown(handle, { key: 'ArrowUp' });
+    expect(panel.style.height).toBe('176px');
+    fireEvent.doubleClick(handle);
+    expect(panel.style.height).toBe('352px');
+  });
+
+  it('re-clamps the terminal height when the window shrinks and restores it when it grows', async () => {
+    Object.defineProperty(window, 'innerHeight', { value: 1000, configurable: true });
+    await renderReady({
+      event: { ...readyEvent, logTail: ['boot'] },
+      terminal: <div data-testid="embedded-terminal">pty</div>,
+      footerTab: 'terminal',
+    });
+    const panel = screen.getByTestId('session-preview-pane-terminal');
+    const handle = screen.getByTestId('session-preview-pane-terminal-resize-handle');
+    fireEvent.pointerDown(handle, { button: 0, clientY: 900, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 0, pointerId: 1 });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(panel.style.height).toBe('850px');
+
+    act(() => {
+      Object.defineProperty(window, 'innerHeight', { value: 600, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(panel.style.height).toBe('510px');
+
+    act(() => {
+      Object.defineProperty(window, 'innerHeight', { value: 1000, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(panel.style.height).toBe('850px');
+  });
+
+  it('keeps the saved terminal height when loaded in a smaller window', async () => {
+    window.localStorage.setItem('previewTerminalHeight', '850');
+    Object.defineProperty(window, 'innerHeight', { value: 600, configurable: true });
+    await renderReady({
+      event: { ...readyEvent, logTail: ['boot'] },
+      terminal: <div data-testid="embedded-terminal">pty</div>,
+      footerTab: 'terminal',
+    });
+    const panel = screen.getByTestId('session-preview-pane-terminal');
+    expect(panel.style.height).toBe('510px');
+    expect(window.localStorage.getItem('previewTerminalHeight')).toBe('850');
+
+    act(() => {
+      Object.defineProperty(window, 'innerHeight', { value: 1000, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(panel.style.height).toBe('850px');
+  });
+
+  it('resets to the default preference on double-click even in a short window', async () => {
+    Object.defineProperty(window, 'innerHeight', { value: 300, configurable: true });
+    window.localStorage.setItem('previewTerminalHeight', '200');
+    await renderReady({
+      event: { ...readyEvent, logTail: ['boot'] },
+      terminal: <div data-testid="embedded-terminal">pty</div>,
+      footerTab: 'terminal',
+    });
+    fireEvent.doubleClick(screen.getByTestId('session-preview-pane-terminal-resize-handle'));
+    expect(window.localStorage.getItem('previewTerminalHeight')).toBe('352');
+    expect(screen.getByTestId('session-preview-pane-terminal').style.height).toBe('255px');
+  });
+
+  it('restores the saved terminal height on mount', async () => {
+    Object.defineProperty(window, 'innerHeight', { value: 1000, configurable: true });
+    window.localStorage.setItem('previewTerminalHeight', '600');
+    await renderReady({
+      event: { ...readyEvent, logTail: ['boot'] },
+      terminal: <div data-testid="embedded-terminal">pty</div>,
+      footerTab: 'terminal',
+    });
+    expect(screen.getByTestId('session-preview-pane-terminal').style.height).toBe('600px');
+  });
+
   it('selects the terminal tab when footerTab is controlled', async () => {
     await renderReady({
       event: { ...readyEvent, logTail: ['boot'] },

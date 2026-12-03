@@ -269,7 +269,11 @@ features:
     description: >-
       A shell in the session worktree that the human and agent share. Sessions
       in a local work-in-place folder project open with it docked, rooted at
-      the folder; closing it sticks for that session across reloads.
+      the folder; closing it sticks for that session across reloads. When it
+      shows as the preview pane's Terminal tab, dragging the panel's top edge
+      (or Arrow Up/Down on it) changes its height, which is remembered across
+      reloads; double-click resets it. On mobile the header's up/down button
+      cycles Compact, Default and Tall heights.
     route: /#/chat
     steps:
       - Open a session, then "Session actions" and "Terminal"
@@ -281,6 +285,7 @@ features:
       - client/src/components/SessionTerminalPane.tsx
       - client/src/utils/terminalPanePrefs.ts
       - client/src/utils/sessionRightPaneFlags.ts
+      - mobile/src/components/MobileTerminalPane.tsx
       - server/terminal/**
       - server/session-env/**
 

@@ -5,6 +5,10 @@ import {
   normalizePreviewPorts,
   createActivityTouch,
   clampPaneWidth,
+  clampTerminalHeight,
+  parseTerminalHeightPreference,
+  DEFAULT_TERMINAL_HEIGHT,
+  MIN_TERMINAL_HEIGHT,
   paneOpenStorageKey,
   paneWidthStorageKey,
   previewIdFromEvent,
@@ -1035,5 +1039,36 @@ describe('desktop-run session previews', () => {
     expect(nextLocalPreviewEvents(prev, 's1', null)).toEqual({ s2: { kind: 'preview_starting' } });
     // A Hub preview is not this poll's to clear.
     expect(nextLocalPreviewEvents(prev, 's2', null)).toBe(prev);
+  });
+});
+
+describe('clampTerminalHeight', () => {
+  it('falls back to the default for unset or garbage values', () => {
+    expect(clampTerminalHeight(null, 1000)).toBe(DEFAULT_TERMINAL_HEIGHT);
+    expect(clampTerminalHeight('', 1000)).toBe(DEFAULT_TERMINAL_HEIGHT);
+    expect(clampTerminalHeight('abc', 1000)).toBe(DEFAULT_TERMINAL_HEIGHT);
+  });
+
+  it('clamps to the minimum and to 85% of the viewport', () => {
+    expect(clampTerminalHeight(10, 1000)).toBe(MIN_TERMINAL_HEIGHT);
+    expect(clampTerminalHeight(5000, 1000)).toBe(850);
+    expect(clampTerminalHeight('420', 1000)).toBe(420);
+  });
+
+  it('shrinks the default on short viewports so the iframe stays visible', () => {
+    expect(clampTerminalHeight(null, 300)).toBe(255);
+    expect(clampTerminalHeight(null, 100)).toBe(MIN_TERMINAL_HEIGHT);
+  });
+});
+
+describe('parseTerminalHeightPreference', () => {
+  it('keeps tall values regardless of the viewport', () => {
+    expect(parseTerminalHeightPreference('850')).toBe(850);
+  });
+  it('floors at the minimum and defaults garbage', () => {
+    expect(parseTerminalHeightPreference('10')).toBe(MIN_TERMINAL_HEIGHT);
+    expect(parseTerminalHeightPreference(null)).toBe(DEFAULT_TERMINAL_HEIGHT);
+    expect(parseTerminalHeightPreference('Infinity')).toBe(DEFAULT_TERMINAL_HEIGHT);
+    expect(parseTerminalHeightPreference('x')).toBe(DEFAULT_TERMINAL_HEIGHT);
   });
 });
