@@ -101,6 +101,10 @@ export interface SessionRow {
   runner_machine_id?: string | null;
   /** Machine name when the session was created, shown while the runner is offline. */
   runner_machine_name?: string | null;
+  /** Desktop-run sessions: the branch checked out on the machine, as last reported. */
+  runner_branch?: string | null;
+  /** Desktop-run sessions: the name (not path) of the folder the session works in. */
+  runner_worktree_name?: string | null;
   /** Claude Code session id the SideBar's first turn forks (`--fork-session`). */
   fork_from_engine_session_id?: string | null;
   /** Per-parent SideBar creation order (1, 2, …). */
@@ -2471,6 +2475,7 @@ export interface Stmts {
   markSessionHidden: Stmt;
   markSessionSimpleChat: Stmt;
   setSessionDesktopRunner: Stmt;
+  setSessionRunnerWorkspace: Stmt;
   getRecentLiveSessions: Stmt;
   updateSessionName: Stmt;
   updateSessionNameWithTitleSource: Stmt;

@@ -2900,6 +2900,14 @@ components:
           type: string
           nullable: true
           description: Machine name when the session was created, shown while it is offline.
+        runner_branch:
+          type: string
+          nullable: true
+          description: "Desktop-run sessions: the branch checked out on the machine, as its desktop app last reported. Null for other sessions or before the first report."
+        runner_worktree_name:
+          type: string
+          nullable: true
+          description: "Desktop-run sessions: the name of the folder the session works in on the machine (never its path)."
         runner_online:
           type: boolean
           nullable: true

@@ -1,6 +1,7 @@
 import { logToolError } from './tool-errors.js';
 import {
   desktopRunnerSystemPromptFor,
+  desktopRunnerWorktreeFor,
   isCloudRunLocalSession,
 } from './desktop-runner/turn-context.js';
 import { getLocalPreviewContext } from './desktop-runner/local-preview.js';
@@ -3112,7 +3113,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (session) {
         const admission = await admitAgentTurn(
           sessionId,
-          sessionWorksInPlace(project as Project, session) ? (project as Project).cwd : null,
+          // A desktop-run worktree belongs to this session alone: nothing to reserve.
+          sessionWorksInPlace(project as Project, session) && !desktopRunnerWorktreeFor(sessionId)
+            ? (project as Project).cwd
+            : null,
           { sessionName: session.name, remoteLink: (project as Project).remoteLink ?? null },
         );
         releaseCloudReservation = admission.release;
@@ -4244,7 +4248,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const pinnedSpawnCwd =
         typeof msg._spawnCwd === 'string' && msg._spawnCwd.trim() !== ''
           ? msg._spawnCwd.trim()
-          : null;
+          : desktopRunnerWorktreeFor(sessionId);
       if (isOrganizationWorkspace(project)) {
         effectiveCwd = organizationSessionCwd(sessionId);
       } else if (pinnedSpawnCwd) {
@@ -5343,10 +5347,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             ownerUserId: ownerId ?? null,
           });
         }
-        applySessionGitGuards(base, session!.worktree_path, {
+        // A desktop-run worktree is not a Hub worktree: no branch guard, so the
+        // user's agent may create and switch branches like in any checkout.
+        const runnerWorktree = desktopRunnerWorktreeFor(sessionId);
+        applySessionGitGuards(base, runnerWorktree ? null : session!.worktree_path, {
           // A folder the user opened on their own machine has no Finalize
           // path, so the direct-ship gate would only block the user's own push.
           noGuardrails:
+            !!runnerWorktree ||
             sessionRunsWithoutGuardrails(project as Project, session) ||
             sessionWorksInPlace(project as Project, session),
           blockGitWrites: cliAccess.blockGitWrites,

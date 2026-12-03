@@ -539,18 +539,21 @@ features:
     name: New local session from a remote Hub
     aliases: [new local session, local session button, start local session, laptop icon, work locally, runs on, desktop-run session]
     description: >-
-      Desktop app only, on a remote Hub page. The first local session from a Hub asks "Allow <host> to run sessions on this computer?"; Allow turns on "Allow local sessions" for that Hub (Settings, Remote Hubs, where it can be turned off) and continues, Cancel stops quietly. A laptop icon next to New session in the sidebar creates a cloud session whose turns and terminal run on this machine, in the folder linked to the project, and opens it in the same window. The tooltip reads "New local session" when the project already has a linked folder on this machine, and "New local session (pick or clone a folder)" when it does not, in which case the app offers Pick existing folder or Clone it and links the result first. The session row shows a laptop icon and the header reads "Runs on <machine>". When the machine disconnects the transcript stays readable and the composer is disabled with "Offline: <machine> is not connected" (web, mobile, Electron). Only the owner's messages run; pollers, Finalize and automation are refused. Plain browsers and mobile can read these sessions but do not show the create icon.
+      Desktop app only, on a remote Hub page. The first local session from a Hub asks "Allow <host> to run sessions on this computer?"; Allow turns on "Allow local sessions" for that Hub (Settings, Remote Hubs, where it can be turned off) and continues, Cancel stops quietly. A laptop icon next to New session in the sidebar creates a cloud session whose turns and terminal run on this machine, in the folder linked to the project, and opens it in the same window. The tooltip reads "New local session" when the project already has a linked folder on this machine, and "New local session (pick or clone a folder)" when it does not, in which case the app offers Pick existing folder or Clone it and links the result first. The session row shows a laptop icon and the header reads "Runs on <machine>". When the machine disconnects the transcript stays readable and the composer is disabled with "Offline: <machine> is not connected" (web, mobile, Electron). Only the owner's messages run; pollers, Finalize and automation are refused. Plain browsers and mobile can read these sessions but do not show the create icon. Each new local session works in its own git worktree of the linked repo (under the desktop app's data folder), on a fresh branch agent-hub/<agent>/session-<id> cut from origin's default branch after a fetch; the linked folder itself is not touched. Turns, the terminal, background shells and the preview run in that worktree, with no branch guard, so branches can be created and switched freely. The header shows the checked-out branch next to "Runs on <machine>" and updates after each turn and when the terminal closes. When the fetch fails the branch is cut from the local default branch and a note in the session says so. Sessions whose conversation already started in the linked folder stay there.
     route: /#/chat
     steps:
       - Run the desktop app connected to a remote Hub that is also added under Settings, Remote Hubs; with "Allow local sessions" off, the first click on the laptop icon asks to allow it
       - In the sidebar, expand a project agent and hover the laptop icon next to New session
       - Click it, then either pick a git folder for the project (confirming the git remote) or choose Clone it and pick a parent folder
       - Send a message in the new session
+      - Open the Terminal tab, run pwd and git branch --show-current, then git switch -c try-this and close the terminal
       - Quit the desktop app's runner (or turn off "Allow local sessions") while the session is open
     proof:
       - The tooltip is "New local session (pick or clone a folder)" before linking and "New local session" after
       - The new session opens in the same window, with a laptop icon in its sidebar row and "Runs on <machine>" in the header
       - The reply streams in from the local CLI and stays in the transcript after reload
+      - The header shows the branch agent-hub/<agent>/session-<id>; the terminal's pwd is a session-<id> folder, not the linked folder, and the linked folder's branch is unchanged
+      - git switch -c in the terminal is not blocked, and after closing the terminal the header shows try-this
       - 'With the runner gone, the composer is disabled and reads "Offline: <machine> is not connected"'
       - The same Hub opened in a plain browser shows no laptop icon next to New session
     paths:
@@ -560,7 +563,12 @@ features:
       - electron/preload.cjs
       - server/desktop-runner/cloud-turn.ts
       - server/desktop-runner/session-runner.ts
+      - server/desktop-runner/local-host.ts
+      - server/desktop-runner/local-worktree.ts
+      - server/desktop-runner/hub-workspace.ts
       - shared/utils/desktopRunSession.ts
+      - shared/utils/desktopRunWorkspace.ts
+      - mobile/src/screens/ChatScreen.tsx
 
   - id: desktop-local-preview
     name: Local preview for desktop-run sessions

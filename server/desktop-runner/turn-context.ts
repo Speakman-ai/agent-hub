@@ -35,6 +35,21 @@ export function clearDesktopRunnerSystemPrompt(sessionId: string): void {
   hubPrompts.delete(sessionId);
 }
 
+// The worktree a desktop-run session works in. The local session row keeps
+// no `worktree_path`: that would turn on the Hub-worktree rules (branch guard,
+// Finalize) a desktop-run session must not have. Turns, the terminal and
+// background shells read the folder from here instead of the linked folder.
+const runnerWorktrees = new Map<string, string>();
+
+export function setDesktopRunnerWorktree(sessionId: string, worktreePath: string | null): void {
+  if (worktreePath) runnerWorktrees.set(sessionId, worktreePath);
+  else runnerWorktrees.delete(sessionId);
+}
+
+export function desktopRunnerWorktreeFor(sessionId: string): string | null {
+  return runnerWorktrees.get(sessionId) ?? null;
+}
+
 type Tap = (data: Record<string, unknown>) => void;
 const taps = new Set<Tap>();
 

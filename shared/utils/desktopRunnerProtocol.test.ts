@@ -373,6 +373,52 @@ describe('screencast and verify frames', () => {
       'preview',
       'preview-screencast',
       'preview-verify',
+      'session-worktree',
     ]);
+  });
+});
+
+describe('workspace frames', () => {
+  it('parses a workspace report with an optional note', () => {
+    expect(
+      parseRunnerToHubFrame({
+        type: 'workspace',
+        sessionId: 's1',
+        branch: 'agent-hub/dev/session-1',
+        folderName: 'session-1',
+        note: 'Could not fetch origin.',
+      }),
+    ).toEqual({
+      ok: true,
+      frame: {
+        type: 'workspace',
+        sessionId: 's1',
+        branch: 'agent-hub/dev/session-1',
+        folderName: 'session-1',
+        note: 'Could not fetch origin.',
+      },
+    });
+    expect(
+      parseRunnerToHubFrame({ type: 'workspace', sessionId: 's1', branch: null, folderName: 'x' }),
+    ).toEqual({
+      ok: true,
+      frame: { type: 'workspace', sessionId: 's1', branch: null, folderName: 'x' },
+    });
+  });
+
+  it('refuses a folder path, which must never leave the machine', () => {
+    for (const folderName of ['/Users/me/code/app', 'code\\app', '']) {
+      expect(
+        parseRunnerToHubFrame({ type: 'workspace', sessionId: 's1', branch: 'b', folderName }).ok,
+      ).toBe(false);
+    }
+    expect(
+      parseRunnerToHubFrame({
+        type: 'workspace',
+        sessionId: 's1',
+        branch: 'b'.repeat(300),
+        folderName: 'x',
+      }).ok,
+    ).toBe(false);
   });
 });
