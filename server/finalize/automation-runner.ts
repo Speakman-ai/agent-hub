@@ -29,6 +29,7 @@ import { runFinalizePush } from './push-run.js';
 import { acquirePushLock, type PushLockStmts } from './push-lock.js';
 import { resolveFinalizeBaseBranchForCard } from './resolve-base-branch.js';
 import { startFinalizeRunBackground } from './trigger-run.js';
+import { isDesktopRunSession } from '../desktop-runner/session-runner.js';
 import { sessionIsLockedAfterFinalizePush } from './post-push-session-lock.js';
 import {
   resolveSessionFinalizeAutomation,
@@ -463,6 +464,9 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   const ctx = await loadSessionContext(sessionId);
   if (!ctx) return;
   if (sessionBlocksFinalize(ctx.project, ctx.session)) return;
+  // A desktop-run session's code is on its owner's machine. Only the owner's
+  // Finalize click hands it to the Hub; its level applies after that.
+  if (isDesktopRunSession(ctx.session)) return;
 
   // Fail-closed turn-error gate: if the session's last turn ended in an
   // upstream engine/API error (e.g. "API Error: The socket connection was

@@ -811,4 +811,51 @@ describe('FinalizeButton test selection badge', () => {
     render(<FinalizeButton {...baseProps} />);
     expect(screen.queryByTestId('finalize-selected-run')).not.toBeInTheDocument();
   });
+
+  describe('desktop-run sessions', () => {
+    const desktopProps = {
+      ...baseProps,
+      cardId: null,
+      pendingChanges: null,
+    };
+
+    it('is disabled with the reason when this client is not the owning machine', async () => {
+      // The Hub cannot see the machine's code, so no committable changes show.
+      (api.getSessionWorktreeChanges as any).mockResolvedValue({ committable: false });
+      render(
+        <FinalizeButton
+          {...desktopProps}
+          desktopRun={{
+            block: 'Runs on Ana Mac. Start Finalize from the desktop app there.',
+            machineId: null,
+          }}
+        />,
+      );
+      const finalize = screen.getByTestId('finalize-button');
+      expect(finalize).toBeDisabled();
+      expect(finalize).toHaveAttribute(
+        'title',
+        'Runs on Ana Mac. Start Finalize from the desktop app there.',
+      );
+    });
+
+    it('starts the hand-off from the owning machine and sends its machine id', async () => {
+      (api.getSessionWorktreeChanges as any).mockResolvedValue({ committable: false });
+      (api.startFinalizeRunForSession as any).mockResolvedValue({
+        ok: true,
+        run_id: null,
+        status: 'handing_off',
+      });
+      render(<FinalizeButton {...desktopProps} desktopRun={{ block: null, machineId: 'mac-1' }} />);
+      const finalize = screen.getByTestId('finalize-button');
+      await waitFor(() => expect(finalize).not.toBeDisabled());
+      fireEvent.click(finalize);
+      await waitFor(() =>
+        expect(api.startFinalizeRunForSession).toHaveBeenCalledWith('proj-1', 'session-1', {
+          mode: 'full',
+          machineId: 'mac-1',
+        }),
+      );
+    });
+  });
 });

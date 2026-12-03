@@ -60,6 +60,23 @@ export function desktopRunComposerBlock(
   return desktopRunOfflineReason(s);
 }
 
+/**
+ * Why Finalize cannot start on a desktop-run session, or null when it can.
+ * Finalize moves the session to the Hub, and only the owning machine can push
+ * its branch, so it starts only from the desktop app there while connected
+ * (the same rule as the composer). Null for sessions the Hub runs.
+ */
+export function desktopRunFinalizeBlock(
+  s: DesktopRunSessionFields | null | undefined,
+  clientMachineId: string | null,
+): string | null {
+  if (!s || !isDesktopRunSession(s)) return null;
+  if (clientMachineId !== s.runner_machine_id) {
+    return `Runs on ${machineName(s)}. Start Finalize from the desktop app there.`;
+  }
+  return desktopRunOfflineReason(s);
+}
+
 export function isDesktopRunnerStatusEvent(data: unknown): data is DesktopRunnerStatusEvent {
   if (!data || typeof data !== 'object') return false;
   const d = data as Record<string, unknown>;

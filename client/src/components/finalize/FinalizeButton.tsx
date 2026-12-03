@@ -71,6 +71,12 @@ export default function FinalizeButton({
   hosted = false,
   /** True for `[Resolve PR #N]` sessions — push updates the existing PR. */
   isResolveSession = false,
+  /**
+   * Set for a desktop-run session, whose code is on its machine: Finalize
+   * hands it to the Hub. `block` says why it cannot start here (null: it can),
+   * and `machineId` is this client's machine, sent for the Hub to check.
+   */
+  desktopRun = null,
 }: any) {
   const { run, steps, phases, status, phase, activeSeconds } = useFinalizeRun({
     sessionId,
@@ -154,10 +160,14 @@ export default function FinalizeButton({
   const runId = run?.id ?? null;
   const hasCommittableChanges =
     worktreeCommittable || hasCommittableChangesFromReady(pendingChanges);
-  const canShip = hasCommittableChanges || readyToPush;
-  const noChangesHint = noCommittableChangesTooltip(worktreeBranch || branchLabel, {
-    hasUncommitted: worktreeUncommitted || Boolean(pendingChanges?.hasUncommitted),
-  });
+  // The Hub cannot see a desktop-run session's code, so the machine's checks
+  // (committed, on a branch) run when the hand-off starts instead.
+  const canShip = desktopRun ? !desktopRun.block : hasCommittableChanges || readyToPush;
+  const noChangesHint = desktopRun?.block
+    ? desktopRun.block
+    : noCommittableChangesTooltip(worktreeBranch || branchLabel, {
+        hasUncommitted: worktreeUncommitted || Boolean(pendingChanges?.hasUncommitted),
+      });
 
   const handleStart = useCallback(async () => {
     // A run already in flight blocks a second trigger. A prior
@@ -173,10 +183,11 @@ export default function FinalizeButton({
     try {
       // The single Finalize button always runs the full pipeline (rebase +
       // reviewer + checks). Push stays a separate, explicit gate.
+      const machineId = desktopRun?.machineId ?? undefined;
       if (cardId) {
-        await api.startFinalizeRun(projectId, cardId, { mode: 'full' });
+        await api.startFinalizeRun(projectId, cardId, { mode: 'full', machineId });
       } else {
-        await api.startFinalizeRunForSession(projectId, sessionId, { mode: 'full' });
+        await api.startFinalizeRunForSession(projectId, sessionId, { mode: 'full', machineId });
       }
     } catch (err: any) {
       if (optimisticTimerRef.current) {
@@ -186,7 +197,7 @@ export default function FinalizeButton({
       setOptimisticBlock(false);
       onError?.(err?.message || 'Failed to start runner');
     }
-  }, [inFlight, canShip, projectId, cardId, sessionId, onError]);
+  }, [inFlight, canShip, projectId, cardId, sessionId, onError, desktopRun]);
 
   // A validation is only "fresh" while the commit it validated is still the
   // worktree HEAD. Once the session lands a new commit, HEAD moves and the
@@ -361,11 +372,13 @@ export default function FinalizeButton({
             : inFlight
               ? `Stop finalize — halts the run and waits for input (${phaseLabel}${activeSuffix})`
               : noChangesOr(
-                  fullyValidated
-                    ? 'Tests and reviewer passed — run again to re-finalize'
-                    : `Rebase, run CI checks and the reviewer${
-                        branchLabel ? ` · ${branchLabel}` : ''
-                      } (does not push)`,
+                  desktopRun
+                    ? 'Push this branch to the Hub; the session then runs on the Hub and Finalize starts there'
+                    : fullyValidated
+                      ? 'Tests and reviewer passed. Run again to re-finalize'
+                      : `Rebase, run CI checks and the reviewer${
+                          branchLabel ? ` · ${branchLabel}` : ''
+                        } (does not push)`,
                 )
         }
         aria-label={finalizeLabel}

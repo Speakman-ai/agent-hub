@@ -22,6 +22,7 @@ import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_OUT,
+  DESKTOP_RUNNER_IPC_PUSH,
   DESKTOP_RUNNER_PROTOCOL_VERSION,
   DESKTOP_RUNNER_SUBPROTOCOL,
   DESKTOP_RUNNER_WS_PATH,
@@ -39,6 +40,7 @@ import {
   type RemoteHubBridgeService,
   type RemoteHubService,
 } from './remote-hub-service.js';
+import type { SessionBranchPushRequest, SessionBranchPushResult } from './session-branch-push.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -169,6 +171,11 @@ export interface DesktopRunnerDeps {
   logger?: { info: (m: string) => void; warn: (m: string) => void };
   /** Streams the preview window to the Agent browser pane; main serves these frames itself. */
   screencast?: RunnerScreencastHandler;
+  /**
+   * Push a session's branch for the Finalize hand-off. Main runs it because
+   * it holds the Hub key. Absent: the app does not offer `session-handoff`.
+   */
+  pushBranch?: (req: SessionBranchPushRequest) => Promise<SessionBranchPushResult>;
 }
 
 export type HubScreencastFrame = Extract<
@@ -366,6 +373,35 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         if (!forward(unavailable)) unavailable();
         return;
       }
+      case 'push-branch': {
+        const refuse = (code: 'not_linked' | 'local_server_unavailable', message: string) =>
+          send(conn, {
+            type: 'push-result',
+            requestId: frame.requestId,
+            sessionId: frame.sessionId,
+            ok: false,
+            code,
+            message,
+          });
+        if (!deps.pushBranch) {
+          refuse('local_server_unavailable', 'This desktop app cannot hand sessions off.');
+          return;
+        }
+        if (!linked(conn, frame.remoteProjectId)) {
+          refuse(
+            'not_linked',
+            `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
+          );
+          return;
+        }
+        const unavailable = () =>
+          refuse(
+            'local_server_unavailable',
+            'The Agent Hub desktop app is not running its local server.',
+          );
+        if (!forward(unavailable)) unavailable();
+        return;
+      }
       case 'screencast-start':
       case 'screencast-stop':
       case 'screencast-input':
@@ -445,7 +481,9 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         appVersion: deps.appVersion().slice(0, 64),
         folders: conn.folders,
         capabilities: DESKTOP_RUNNER_CAPABILITIES.filter(
-          (c) => c !== 'preview-screencast' || !!deps.screencast,
+          (c) =>
+            (c !== 'preview-screencast' || !!deps.screencast) &&
+            (c !== 'session-handoff' || !!deps.pushBranch),
         ),
       });
     });
@@ -586,9 +624,68 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     notify();
   }
 
+  /**
+   * The local server checked a session folder; push it and tell the Hub how
+   * it went. The answer goes to the Hub's connection as it is when the push
+   * ends, so a reconnect in between still gets it.
+   */
+  async function runPush(msg: Record<string, unknown>) {
+    const str = (k: string) => (typeof msg[k] === 'string' ? (msg[k] as string) : '');
+    const hubUrl = str('hubUrl');
+    const requestId = str('requestId');
+    const sessionId = str('sessionId');
+    const target = msg.target === 'hub' || msg.target === 'origin' ? msg.target : null;
+    const protectedBranches = Array.isArray(msg.protectedBranches)
+      ? msg.protectedBranches.filter((b): b is string => typeof b === 'string')
+      : [];
+    if (!connections.has(hubUrl) || !requestId || !sessionId || !target || !deps.pushBranch) {
+      return;
+    }
+    let result: SessionBranchPushResult;
+    try {
+      result = await deps.pushBranch({
+        hubUrl,
+        projectId: str('remoteProjectId'),
+        target,
+        cwd: str('cwd'),
+        branch: str('branch'),
+        headSha: str('headSha'),
+        protectedBranches,
+      });
+    } catch (err) {
+      result = { ok: false, error: (err as Error)?.message || 'git push failed' };
+    }
+    const conn = connections.get(hubUrl);
+    if (!conn) return;
+    send(
+      conn,
+      result.ok
+        ? {
+            type: 'push-result',
+            requestId,
+            sessionId,
+            ok: true,
+            branch: str('branch'),
+            headSha: str('headSha'),
+          }
+        : {
+            type: 'push-result',
+            requestId,
+            sessionId,
+            ok: false,
+            code: 'push_failed',
+            message: result.error.slice(0, 4000),
+          },
+    );
+  }
+
   /** A frame the local server sent for a Hub. */
   function handleServerMessage(raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
+    if ((raw as { type?: unknown }).type === DESKTOP_RUNNER_IPC_PUSH) {
+      void runPush(raw as Record<string, unknown>);
+      return true;
+    }
     const msg = raw as { type?: unknown; hubUrl?: unknown; frame?: unknown };
     if (msg.type !== DESKTOP_RUNNER_IPC_OUT || typeof msg.hubUrl !== 'string') return false;
     const conn = connections.get(msg.hubUrl);

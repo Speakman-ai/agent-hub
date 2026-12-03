@@ -2475,6 +2475,7 @@ export interface Stmts {
   markSessionHidden: Stmt;
   markSessionSimpleChat: Stmt;
   setSessionDesktopRunner: Stmt;
+  adoptDesktopRunSession: Stmt;
   setSessionRunnerWorkspace: Stmt;
   getRecentLiveSessions: Stmt;
   updateSessionName: Stmt;

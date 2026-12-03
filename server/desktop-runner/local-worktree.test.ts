@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { applySessionGitGuards } from '../finalize/spawn-ship-guards.js';
@@ -7,6 +7,7 @@ import {
   currentBranch,
   ensureLocalSessionWorktree,
   gitFailureReason,
+  handoffReadiness,
   localSessionBranchName,
   localSessionWorktreePath,
 } from './local-worktree.js';
@@ -299,5 +300,35 @@ describe('gitFailureReason', () => {
       expect(gitFailureReason(err)).toBe(reason);
       expect(gitFailureReason(err)).not.toMatch(/\//);
     }
+  });
+});
+
+describe('handoffReadiness', () => {
+  it('reports untracked and modified files, a detached HEAD, then the branch and commit', async () => {
+    git(linked, 'checkout', '-q', '-b', 'feat/x');
+    writeFileSync(path.join(linked, 'new.txt'), 'x');
+    writeFileSync(path.join(linked, 'a.txt'), 'changed');
+    expect(await handoffReadiness(linked)).toEqual({ kind: 'dirty', changed: 2 });
+
+    git(linked, 'add', '.');
+    git(linked, 'commit', '-q', '-m', 'work');
+    const head = git(linked, 'rev-parse', 'HEAD');
+    expect(await handoffReadiness(linked)).toEqual({
+      kind: 'ready',
+      branch: 'feat/x',
+      headSha: head,
+    });
+
+    git(linked, 'checkout', '-q', '--detach');
+    expect(await handoffReadiness(linked)).toEqual({ kind: 'detached' });
+  });
+
+  it('ignores files git ignores', async () => {
+    writeFileSync(path.join(linked, '.gitignore'), 'build/\n');
+    git(linked, 'add', '.gitignore');
+    git(linked, 'commit', '-q', '-m', 'ignore');
+    mkdirSync(path.join(linked, 'build'), { recursive: true });
+    writeFileSync(path.join(linked, 'build', 'out.js'), 'x');
+    expect((await handoffReadiness(linked)).kind).toBe('ready');
   });
 });

@@ -318,6 +318,10 @@ const StartFinalizeRunRequest = registerComponent(
         description:
           'Which phases to run. `full` (default — the one Finalize button) = rebase + reviewer + checks. `checks` / `review` are legacy single-phase modes retained for back-compat and automation; the UI only sends `full`. Folded into the idempotency key so historical single-phase rows keep their own keys.',
       }),
+      machineId: z.string().max(128).optional().openapi({
+        description:
+          "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise).",
+      }),
     })
     .openapi({
       description:
@@ -355,8 +359,9 @@ const StartFinalizeRunPending = registerComponent(
         description:
           'Always `null` on the 202 path — the row was not visible within the synchronous poll window. Clients fall back to the WS event stream or `GET /api/sessions/:sessionId/finalize-runs/latest` to discover the id.',
       }),
-      status: z.literal('queued').openapi({
-        description: 'Always `queued` on the 202 path.',
+      status: z.enum(['queued', 'handing_off']).openapi({
+        description:
+          '`queued` when the run started but its row was not yet visible. `handing_off` for a desktop-run session: its machine is pushing the branch, the Hub then takes the session over and starts Finalize, and progress and failures are posted in the session.',
       }),
       message: z.string().openapi({
         description: 'Human-readable note explaining the fallback.',
@@ -364,7 +369,7 @@ const StartFinalizeRunPending = registerComponent(
     })
     .openapi({
       description:
-        'Fallback envelope returned when the orchestrator fired but the row insert was not visible within ~300ms. Distinct shape from `StartFinalizeRunResponse` so OpenAPI clients can branch on it.',
+        'Fallback envelope returned when the orchestrator fired but the row insert was not visible within ~300ms, or when a desktop-run session is being handed off to the Hub. Distinct shape from `StartFinalizeRunResponse` so OpenAPI clients can branch on it.',
     }),
 );
 

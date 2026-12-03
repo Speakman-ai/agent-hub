@@ -171,6 +171,26 @@ export async function currentBranch(dir: string): Promise<string | null> {
   }
 }
 
+export type HandoffReadiness =
+  | { kind: 'ready'; branch: string; headSha: string }
+  | { kind: 'dirty'; changed: number }
+  | { kind: 'detached' };
+
+/**
+ * Whether a session folder can be handed to the Hub as it is: every change
+ * committed (untracked files count; ignored ones do not) and a branch checked
+ * out. Throws when `dir` is not a git checkout.
+ */
+export async function handoffReadiness(dir: string): Promise<HandoffReadiness> {
+  const status = await git(dir, ['status', '--porcelain', '--untracked-files=normal']);
+  const changed = status.split('\n').filter((l) => l.trim()).length;
+  if (changed > 0) return { kind: 'dirty', changed };
+  const branch = await currentBranch(dir);
+  if (!branch) return { kind: 'detached' };
+  const headSha = await git(dir, ['rev-parse', 'HEAD']);
+  return { kind: 'ready', branch, headSha };
+}
+
 /** `dir` is the top of a git checkout (not just somewhere inside one). */
 async function isCheckoutRoot(dir: string): Promise<boolean> {
   if (!existsSync(dir)) return false;

@@ -48,6 +48,7 @@ import { probeInstallerUrl } from './release-asset-probe.js';
 import { probeRemoteConnection } from './remote-connection-probe.js';
 import { OPEN_FOLDER_CHANNEL, fileMenuTemplate } from './app-menu.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
+import { pushSessionBranch } from './session-branch-push.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
 import {
   createDesktopRunner,
@@ -281,6 +282,21 @@ const desktopRunner = createDesktopRunner({
   createSocket: (url, protocols) => new WebSocket(url, protocols) as unknown as RunnerSocket,
   machineName: () => os.hostname(),
   appVersion: () => app.getVersion(),
+  pushBranch: (req) =>
+    pushSessionBranch(
+      {
+        env: { ...process.env, PATH: mergeElectronServerPath(process.env.PATH) },
+        getKey: (url) => remoteHubService.getKey({ url }).key,
+        spawnGit: (args, opts) =>
+          spawn('git', args, {
+            cwd: opts.cwd,
+            env: opts.env,
+            stdio: ['ignore', 'ignore', 'pipe'],
+            windowsHide: true,
+          }),
+      },
+      req,
+    ),
 });
 const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner);
 

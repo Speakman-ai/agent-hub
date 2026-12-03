@@ -167,3 +167,26 @@ export function attachDesktopRunnerStatusBroadcast(
     registry.off('disconnect', onDisconnect);
   };
 }
+
+// Sessions whose Finalize hand-off is under way: the machine is pushing and
+// the Hub is checking the branch out. Turns wait, so nothing lands on the
+// laptop branch after the commit the Hub adopts.
+const handoffsInFlight = new Set<string>();
+
+/** Claim the hand-off for a session. False when one is already running. */
+export function claimDesktopHandoff(sessionId: string): boolean {
+  if (handoffsInFlight.has(sessionId)) return false;
+  handoffsInFlight.add(sessionId);
+  return true;
+}
+
+export function releaseDesktopHandoff(sessionId: string): void {
+  handoffsInFlight.delete(sessionId);
+}
+
+export function desktopHandoffInFlight(sessionId: string): boolean {
+  return handoffsInFlight.has(sessionId);
+}
+
+export const DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE =
+  'This session is being handed off to the Hub for Finalize. Wait for the hand-off to finish.';

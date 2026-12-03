@@ -1957,12 +1957,12 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (modeGuard) return res.status(400).json(modeGuard);
     }
 
+    // The automation level is allowed: it applies once Finalize hands the
+    // session off to the Hub. Automation itself never starts that hand-off.
     const desktopTarget = desktopRunnerTarget(existing);
     if (
       desktopTarget &&
-      ((parsed.finalize_automation !== undefined && parsed.finalize_automation !== 'manual') ||
-        (nextMode !== undefined && nextMode !== 'chat') ||
-        parsed.ask_mode === true)
+      ((nextMode !== undefined && nextMode !== 'chat') || parsed.ask_mode === true)
     ) {
       return res.status(400).json({
         error: 'desktop_run_session',

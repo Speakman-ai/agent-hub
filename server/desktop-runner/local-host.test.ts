@@ -13,6 +13,7 @@ import {
 } from './local-host.js';
 import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
+  DESKTOP_RUNNER_IPC_PUSH,
   type HubTurnFrame,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 
@@ -605,5 +606,97 @@ describe('local desktop runner host', () => {
       attachLocalRunnerHostIpc(t.deps, { proc: { on, send: () => true }, enabled: true }),
     ).not.toBeNull();
     expect(on).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('hand-off push requests', () => {
+  const pushFrame = {
+    type: 'push-branch',
+    requestId: 'req-1',
+    sessionId: 'cloud-s1',
+    remoteProjectId: 'cloud-proj',
+    target: 'hub',
+    protectedBranches: ['main', 'release'],
+  };
+  const linkedProjects = () => [
+    {
+      id: 'local-proj',
+      cwd: '/Users/me/code/app',
+      agents: [{ id: 'local-proj-dev', role: 'dev', engine: 'claude-code' }],
+      remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'cloud-proj' },
+    },
+  ];
+  const sha = 'b'.repeat(40);
+
+  function setup(
+    readiness: Awaited<ReturnType<NonNullable<LocalRunnerHostDeps['handoffReadiness']>>>,
+  ) {
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      handoffReadiness: vi.fn(async () => readiness),
+    });
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    return { t, host: createLocalRunnerHost(t.deps) };
+  }
+  const results = (sent: unknown[]) =>
+    (sent as HostOutboundMessage[])
+      .filter((m) => m.frame?.type === 'push-result')
+      .map((m) => m.frame);
+
+  it('hands main the checked folder, branch and commit, and sends nothing to the Hub yet', async () => {
+    const { t, host } = setup({ kind: 'ready', branch: 'feat/x', headSha: sha });
+    host.handleMessage(inbound(pushFrame));
+    await vi.waitFor(() => expect(t.sent).toHaveLength(1));
+    expect(t.sent[0]).toEqual({
+      type: DESKTOP_RUNNER_IPC_PUSH,
+      hubUrl: HUB,
+      requestId: 'req-1',
+      sessionId: 'cloud-s1',
+      remoteProjectId: 'cloud-proj',
+      target: 'hub',
+      cwd: '/Users/me/code/app',
+      branch: 'feat/x',
+      headSha: sha,
+      protectedBranches: ['main', 'release'],
+    });
+  });
+
+  it('refuses a folder on the default or base branch without handing main a push', async () => {
+    for (const branch of ['main', 'release']) {
+      const { t, host } = setup({ kind: 'ready', branch, headSha: sha });
+      host.handleMessage(inbound(pushFrame));
+      await vi.waitFor(() => expect(results(t.sent)).toHaveLength(1));
+      expect(results(t.sent)[0]).toMatchObject({ ok: false, code: 'protected_branch' });
+      expect(t.sent.some((m: any) => m.type === DESKTOP_RUNNER_IPC_PUSH)).toBe(false);
+    }
+  });
+
+  it('refuses uncommitted changes and a detached HEAD by folder name, never path', async () => {
+    const dirty = setup({ kind: 'dirty', changed: 2 });
+    dirty.host.handleMessage(inbound(pushFrame));
+    await vi.waitFor(() => expect(results(dirty.t.sent)).toHaveLength(1));
+    const [frame] = results(dirty.t.sent);
+    expect(frame).toMatchObject({ ok: false, code: 'dirty', requestId: 'req-1' });
+    expect((frame as { message: string }).message).toContain('app has 2 uncommitted changes');
+    expect((frame as { message: string }).message).not.toContain('/Users/me');
+
+    const detached = setup({ kind: 'detached' });
+    detached.host.handleMessage(inbound(pushFrame));
+    await vi.waitFor(() => expect(results(detached.t.sent)).toHaveLength(1));
+    expect(results(detached.t.sent)[0]).toMatchObject({ ok: false, code: 'detached' });
+  });
+
+  it('refuses while a turn runs, and a session this machine never ran', async () => {
+    const busy = setup({ kind: 'ready', branch: 'b', headSha: sha });
+    busy.t.setBusy(true);
+    busy.host.handleMessage(inbound(pushFrame));
+    await vi.waitFor(() => expect(results(busy.t.sent)).toHaveLength(1));
+    expect(results(busy.t.sent)[0]).toMatchObject({ ok: false, code: 'busy' });
+
+    const fresh = setup({ kind: 'ready', branch: 'b', headSha: sha });
+    fresh.t.sessions.clear();
+    fresh.host.handleMessage(inbound(pushFrame));
+    await vi.waitFor(() => expect(results(fresh.t.sent)).toHaveLength(1));
+    expect(results(fresh.t.sent)[0]).toMatchObject({ ok: false, code: 'no_worktree' });
   });
 });

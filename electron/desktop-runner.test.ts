@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DESKTOP_RUNNER_CLOSE,
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
+  DESKTOP_RUNNER_IPC_PUSH,
   DESKTOP_RUNNER_SUBPROTOCOL,
   encodeFrame,
   parseRunnerToHubFrame,
@@ -683,5 +684,114 @@ describe('sendToServerProcess', () => {
         msg,
       ),
     ).toBe(false);
+  });
+});
+
+describe('Finalize hand-off pushes', () => {
+  const SHA = 'd'.repeat(40);
+  const pushFrame = (remoteProjectId = 'proj'): HubToRunnerFrame => ({
+    type: 'push-branch',
+    requestId: 'req-1',
+    sessionId: 'sess-1',
+    remoteProjectId,
+    target: 'hub',
+    protectedBranches: ['main'],
+  });
+  const results = (socket: FakeSocket) => socket.sent.filter((f) => f.type === 'push-result');
+
+  it('offers session-handoff only when main can push', async () => {
+    const without = setup();
+    without.runner.sync();
+    const plain = await connected(without);
+    const hello = plain.sent.find((f) => f.type === 'hello');
+    expect(hello && 'capabilities' in hello ? hello.capabilities : []).not.toContain(
+      'session-handoff',
+    );
+
+    const withPush = setup({ pushBranch: async () => ({ ok: true }) });
+    withPush.runner.sync();
+    const socket = await connected(withPush);
+    const hello2 = socket.sent.find((f) => f.type === 'hello');
+    expect(hello2 && 'capabilities' in hello2 ? hello2.capabilities : []).toContain(
+      'session-handoff',
+    );
+  });
+
+  it('refuses a project with no linked folder before the local server sees it', async () => {
+    const t = setup({ pushBranch: async () => ({ ok: true }) });
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive(pushFrame('elsewhere'));
+    expect(results(socket)).toEqual([
+      expect.objectContaining({ ok: false, code: 'not_linked', requestId: 'req-1' }),
+    ]);
+    expect(t.forwarded).toEqual([]);
+  });
+
+  it('forwards the check to the local server, pushes what it names, and answers the Hub', async () => {
+    const pushBranch = vi.fn(async () => ({ ok: true as const }));
+    const t = setup({ pushBranch });
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive(pushFrame());
+    expect(t.forwarded).toEqual([
+      expect.objectContaining({ type: DESKTOP_RUNNER_IPC_IN, frame: pushFrame() }),
+    ]);
+
+    t.runner.handleServerMessage({
+      type: DESKTOP_RUNNER_IPC_PUSH,
+      hubUrl: HUB.url,
+      requestId: 'req-1',
+      sessionId: 'sess-1',
+      remoteProjectId: 'proj',
+      target: 'hub',
+      cwd: '/Users/ana/app-session',
+      branch: 'feat/x',
+      headSha: SHA,
+      protectedBranches: ['main'],
+    });
+    await vi.waitFor(() => expect(results(socket)).toHaveLength(1));
+    expect(pushBranch).toHaveBeenCalledWith({
+      hubUrl: HUB.url,
+      projectId: 'proj',
+      target: 'hub',
+      cwd: '/Users/ana/app-session',
+      branch: 'feat/x',
+      headSha: SHA,
+      protectedBranches: ['main'],
+    });
+    expect(results(socket)[0]).toEqual({
+      type: 'push-result',
+      requestId: 'req-1',
+      sessionId: 'sess-1',
+      ok: true,
+      branch: 'feat/x',
+      headSha: SHA,
+    });
+  });
+
+  it('reports a failed push without the local path', async () => {
+    const t = setup({
+      pushBranch: async () => ({ ok: false, error: 'Could not push feat/x to the Hub: rejected' }),
+    });
+    t.runner.sync();
+    const socket = await connected(t);
+    t.runner.handleServerMessage({
+      type: DESKTOP_RUNNER_IPC_PUSH,
+      hubUrl: HUB.url,
+      requestId: 'req-2',
+      sessionId: 'sess-1',
+      remoteProjectId: 'proj',
+      target: 'hub',
+      cwd: '/Users/ana/app-session',
+      branch: 'feat/x',
+      headSha: SHA,
+    });
+    await vi.waitFor(() => expect(results(socket)).toHaveLength(1));
+    expect(results(socket)[0]).toMatchObject({
+      ok: false,
+      code: 'push_failed',
+      message: 'Could not push feat/x to the Hub: rejected',
+    });
   });
 });
