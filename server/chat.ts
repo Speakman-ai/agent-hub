@@ -70,10 +70,15 @@ import {
 import { getWikiContext } from './wiki.js';
 import {
   applyRemoteBoardSpawnEnv,
+  formatLinkedRemotePromptSection,
   loadRemoteBoardContext,
   mergeRemoteBoardContext,
 } from './remote-board-link.js';
-import { refreshRemoteWikiContext, remoteWikiContextFor } from './remote-wiki-context.js';
+import {
+  linkedRemoteForProjectId,
+  refreshRemoteWikiContext,
+  remoteWikiContextFor,
+} from './remote-wiki-context.js';
 import { WRITING_STYLE_BLOCK, WRITING_STYLE_FOLLOW_UP_BLOCK } from './writing-style-prompt.js';
 import { getMemoryContext, appendDailyNote, reconcileMemoryAfterSession } from './memory.js';
 import { listEnabledSkills } from './agent-skills-list.js';
@@ -1339,6 +1344,8 @@ Still available mid-answer: emit a naked \`<agenthub:react>{"actions":[${example
 
   {
     if (projectId) {
+      const remoteLink = linkedRemoteForProjectId(projectId);
+      if (remoteLink) prompt += '\n\n' + formatLinkedRemotePromptSection(remoteLink);
       const wikiContext = remoteWikiContextFor(projectId) ?? getWikiContext(projectId);
       if (wikiContext) {
         prompt += '\n\n' + wikiContext;

@@ -7,6 +7,7 @@ import { stmts } from '../db.js';
 import { findProject } from '../project-model.js';
 import hubConfig from '../config.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
+import { getMemoryData } from '../memory.js';
 import type { RouteDeps, NoteProcessingRow } from '../types.js';
 import { setSessionOwner, resolveOwnerUserId } from '../session-ownership.js';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -194,6 +195,16 @@ export default function createMemoryRoutes(routeDeps: RouteDeps = {} as RouteDep
         );
       }
     });
+  });
+
+  // Project-scoped read of MEMORY.md and the recent daily notes, so a caller
+  // that only knows the project (a linked desktop session going through the
+  // remote proxy) does not need one of the project's agent ids.
+  router.get('/api/projects/:projectId/memory', (req: Request, res: Response) => {
+    const project = findProject(req.params.projectId as string);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    if (!project.ahw) return res.status(400).json({ error: 'No workspace configured' });
+    res.json(getMemoryData(project.ahw));
   });
 
   router.get('/api/projects/:projectId/notes/processings', (req: Request, res: Response) => {
