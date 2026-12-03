@@ -608,6 +608,27 @@ features:
       - electron/app-menu.ts
       - shared/utils/desktopRunSession.ts
 
+  - id: hub-panel
+    name: Compact Hub panel
+    aliases: [hub panel, panel route, code mode panel, side panel, compact chat]
+    description: >-
+      A narrow layout of the Hub web client for one session, meant to sit beside the Code mode editor. /panel/<projectId>/session/<sessionId> opens with no app sidebar or top bar, a header with the session name, and Chat, Board, Epic and Wiki tabs. Chat is that session with the full composer, streaming and the ask, forward and credential cards. Board is the project board with card detail, Epic is the session's linked epic page (or "This session is not linked to an epic."), Wiki is search and read. The tab is kept in the path (/board, /epic, /wiki), and an optional ?agent=<agentId> skips the session lookup. Card, epic and wiki links clicked inside the panel switch its tab instead of opening the full app; other links behave as usual. Sign-in is the normal login.
+    route: /panel/agent-hub/session/<sessionId>
+    steps:
+      - Open /panel/<projectId>/session/<sessionId> for an existing session, in a window about 340px wide
+      - Send a message from the Chat tab
+      - Open the Board tab and click a card, then the Epic tab, then the Wiki tab and search for a page
+      - In the chat, click a link to a card on this Hub
+    proof:
+      - No sidebar or top bar; the header shows the session name over the four tabs
+      - The reply streams in the Chat tab as it does in the full app
+      - The board columns scroll sideways inside the tab, not the page; the composer and epic page fit without page-level horizontal scroll
+      - The card link opens the Board tab with that card's detail, still inside the panel
+    paths:
+      - client/src/components/HubPanelShell.tsx
+      - client/src/utils/navigation.ts
+      - client/src/App.tsx
+
   - id: desktop-local-preview
     name: Local preview for desktop-run sessions
     aliases: [local preview, desktop preview, localhost preview, preview runs on, detected port]

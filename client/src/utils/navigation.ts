@@ -38,6 +38,8 @@ export type NavigationState = {
   ticketId?: string | null;
   /** Kanban board only: deep-link a specific card to open on load. */
   cardId?: string | null;
+  /** Wiki only: a page to open (`page=` in the hash, or a trailing path segment). */
+  wikiSlug?: string | null;
   /** Hub workspace pane when `view` is `hub`. */
   hubPane?: HubWorkspacePane | null;
   /**
@@ -67,6 +69,8 @@ export type NavigationState = {
   finalizeRunId?: string | null;
   /** Messaging shell. Present only when the simple chat view is the location. */
   shell?: 'simple' | null;
+  /** Set when the location is the compact Hub panel route. */
+  panel?: PanelRoute | null;
 };
 
 function cleanSegment(value: any) {
@@ -144,6 +148,8 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
   const sessionId = view === 'chat' ? cleanSegment(params.get('session')) : null;
   const agentId = sessionId ? cleanSegment(params.get('agent')) : null;
   const finalizeRunId = sessionId && agentId ? cleanSegment(params.get('run')) : null;
+  const cardId = view.startsWith('kanban:') ? cleanSegment(params.get('card')) : null;
+  const wikiSlug = view === 'wiki' ? cleanSegment(params.get('page')) : null;
 
   return {
     view: view || DEFAULT_VIEW,
@@ -158,6 +164,8 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
     ...(shell ? { shell } : {}),
     ...(sessionId && agentId ? { sessionId, agentId } : {}),
     ...(finalizeRunId ? { finalizeRunId } : {}),
+    ...(cardId ? { cardId } : {}),
+    ...(wikiSlug ? { wikiSlug } : {}),
   };
 }
 
@@ -232,6 +240,8 @@ export function buildNavigationHash(state: NavigationState) {
   if (view === 'design' && designId) params.set('design', designId);
   const ticketId = cleanSegment(state?.ticketId);
   if (view === 'support' && ticketId) params.set('ticket', ticketId);
+  const wikiSlug = cleanSegment(state?.wikiSlug);
+  if (view === 'wiki' && wikiSlug) params.set('page', wikiSlug);
   const organizationId = cleanSegment(state?.organizationId);
   if (view === 'organizations' && organizationId) {
     params.set('organization', organizationId);
@@ -309,12 +319,14 @@ export function parseNavigationPath(
     view === 'support'
       ? cleanSegment(new URLSearchParams(typeof search === 'string' ? search : '').get('ticket'))
       : null;
+  const wikiSlug = view === 'wiki' ? cleanSegment(extra) : null;
   return {
     state: {
       view,
       projectId,
       prNumber: view === 'pulls' ? parsePositiveInt(extra) : null,
       ...(ticketId ? { ticketId } : {}),
+      ...(wikiSlug ? { wikiSlug } : {}),
     },
     basePath,
   };
@@ -363,5 +375,160 @@ export function getInitialNavigation(requested?: any): NavigationState {
   if (typeof requested === 'string' && requested.trim() !== '') {
     return { view: requested };
   }
+  const panel =
+    typeof window !== 'undefined' && window.location
+      ? parsePanelPath(window.location.pathname, window.location.search)
+      : null;
+  if (panel) return panelNavigationState(panel);
   return readNavigationStateFromLocation() ?? { view: DEFAULT_VIEW, hubPane: DEFAULT_HUB_PANE };
+}
+
+/**
+ * Navigation state for a panel route. The session is named so the normal
+ * restore selects it; the Epic tab waits on the session's linked epic.
+ */
+export function panelNavigationState(panel: PanelRoute): NavigationState {
+  return {
+    view: panelViewForTab(panel.tab, panel.projectId),
+    projectId: panel.projectId,
+    hubPane: null,
+    sessionId: panel.sessionId,
+    agentId: panel.agentId ?? null,
+    panel,
+  };
+}
+
+/**
+ * The compact Hub panel: one session's chat plus its project's board, epic
+ * page and wiki, laid out to sit beside the desktop editor. It is a path
+ * route (`/panel/<projectId>/session/<sessionId>/<tab>`) so the editor window
+ * can load it directly, with an optional `?agent=` that skips the session
+ * lookup.
+ */
+export const PANEL_TABS = ['chat', 'board', 'epic', 'wiki'] as const;
+export type PanelTab = (typeof PANEL_TABS)[number];
+export const DEFAULT_PANEL_TAB: PanelTab = 'chat';
+
+export type PanelRoute = {
+  projectId: string;
+  sessionId: string;
+  tab: PanelTab;
+  agentId?: string | null;
+  /** Whatever precedes `/panel` (a deployment path prefix, if any). */
+  basePath: string;
+};
+
+/** The Epic tab before the session's linked epic is known, or when it has none. */
+export const PANEL_NO_EPIC_VIEW = 'panel-epic';
+
+export function parsePanelTab(value: unknown): PanelTab {
+  return PANEL_TABS.includes(value as PanelTab) ? (value as PanelTab) : DEFAULT_PANEL_TAB;
+}
+
+export function parsePanelPath(pathname?: unknown, search?: unknown): PanelRoute | null {
+  const raw = typeof pathname === 'string' ? pathname.trim() : '';
+  if (!raw) return null;
+  const parts = raw.split('/');
+  const anchor = parts.lastIndexOf('panel');
+  if (anchor === -1) return null;
+  const segments = parts.slice(anchor + 1).map((part) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      return '';
+    }
+  });
+  const [projectId, sessionKeyword, sessionId, tab] = segments;
+  if (!cleanSegment(projectId) || sessionKeyword !== 'session' || !cleanSegment(sessionId)) {
+    return null;
+  }
+  const params = new URLSearchParams(typeof search === 'string' ? search : '');
+  return {
+    projectId: projectId.trim(),
+    sessionId: sessionId.trim(),
+    tab: parsePanelTab(tab || params.get('tab')),
+    agentId: cleanSegment(params.get('agent')),
+    basePath: parts.slice(0, anchor).join('/'),
+  };
+}
+
+export function buildPanelPath(route: Omit<PanelRoute, 'basePath'> & { basePath?: string }) {
+  const base = (route.basePath ?? '').replace(/\/+$/, '');
+  const tab = parsePanelTab(route.tab);
+  const path = `${base}/panel/${encodeURIComponent(route.projectId)}/session/${encodeURIComponent(
+    route.sessionId,
+  )}${tab === DEFAULT_PANEL_TAB ? '' : `/${tab}`}`;
+  const agentId = cleanSegment(route.agentId);
+  return agentId ? `${path}?agent=${encodeURIComponent(agentId)}` : path;
+}
+
+/** The panel tab a top-level view belongs to, or null for a view outside the four tabs. */
+export function panelTabForView(view: unknown): PanelTab | null {
+  if (typeof view !== 'string') return null;
+  if (view === 'chat') return 'chat';
+  if (view.startsWith('kanban:')) return 'board';
+  if (view.startsWith('epic:') || view.startsWith('epics:') || view === PANEL_NO_EPIC_VIEW) {
+    return 'epic';
+  }
+  if (view === 'wiki') return 'wiki';
+  return null;
+}
+
+/** The view a panel tab shows. The Epic tab needs the session's linked epic. */
+export function panelViewForTab(tab: PanelTab, projectId: string, epicId?: string | null): string {
+  if (tab === 'board') return `kanban:${projectId}`;
+  if (tab === 'epic') return epicId ? `epic:${projectId}:${epicId}` : PANEL_NO_EPIC_VIEW;
+  if (tab === 'wiki') return 'wiki';
+  return 'chat';
+}
+
+export type PanelLinkTarget =
+  | { tab: 'board'; projectId: string; cardId: string | null }
+  | { tab: 'epic'; projectId: string; epicId: string | null }
+  | { tab: 'wiki'; projectId: string; slug: string | null };
+
+/**
+ * A link clicked inside the panel that should switch a panel tab instead of
+ * leaving it: a card, epic or wiki URL on this Hub. Anything else (another
+ * origin, a PR, a session) returns null and keeps its normal behavior.
+ */
+export function resolvePanelLink(
+  href: unknown,
+  origin: string,
+  panelProjectId: string,
+): PanelLinkTarget | null {
+  if (typeof href !== 'string' || !href.trim()) return null;
+  let url: URL;
+  try {
+    url = new URL(href, origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== new URL(origin).origin) return null;
+
+  const fromHash = parseNavigationHash(url.hash);
+  const fromPath = parseNavigationPath(url.pathname, url.search);
+  const state = fromHash ?? fromPath?.state ?? null;
+  if (!state) return null;
+  const view = state.view;
+
+  if (view.startsWith('kanban:')) {
+    return {
+      tab: 'board',
+      projectId: view.slice('kanban:'.length) || panelProjectId,
+      cardId: cleanSegment(state.cardId ?? url.searchParams.get('card')),
+    };
+  }
+  if (view.startsWith('epic:') || view.startsWith('epics:')) {
+    const [, projectId, epicId] = view.split(':');
+    return { tab: 'epic', projectId: projectId || panelProjectId, epicId: cleanSegment(epicId) };
+  }
+  if (view === 'wiki') {
+    return {
+      tab: 'wiki',
+      projectId: state.projectId || panelProjectId,
+      slug: cleanSegment(state.wikiSlug),
+    };
+  }
+  return null;
 }
