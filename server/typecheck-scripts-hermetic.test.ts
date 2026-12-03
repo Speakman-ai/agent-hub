@@ -49,6 +49,7 @@ describe('repo-root typecheck scripts are hermetic', () => {
       'typecheck:mobile',
       'typecheck:server',
       'typecheck:shared',
+      'typecheck:vscode-extension',
     ]);
   });
 
@@ -63,12 +64,13 @@ describe('repo-root typecheck scripts are hermetic', () => {
     });
   }
 
-  // electron/ and e2e/ have no package.json, so their typecheck runs from the
-  // repo root against an explicit project file. Assert that exact hermetic
+  // electron/, e2e/ and the editor extension have no node_modules of their own,
+  // so their typecheck runs from the repo root against an explicit project file. Assert that exact hermetic
   // shape so a future edit can't reintroduce a `cd <dir> && npx tsc`.
   for (const [name, dir] of [
     ['typecheck:electron', 'electron'],
     ['typecheck:e2e', 'e2e'],
+    ['typecheck:vscode-extension', 'electron/vscode-extension'],
   ] as const) {
     it(`${name} typechecks ${dir}/ via a root-resolved \`tsc -p\``, () => {
       expect(scripts[name]).toBe(`tsc -p ${dir}/tsconfig.json`);

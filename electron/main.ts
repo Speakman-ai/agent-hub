@@ -84,7 +84,12 @@ import {
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
 } from '../shared/utils/desktopRunnerProtocol.js';
 import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
-import { createCodeServerQuitGuard, createCodeServerRuntime } from './code-server-runtime.js';
+import {
+  createCodeServerQuitGuard,
+  createCodeServerRuntime,
+  readBundledExtension,
+} from './code-server-runtime.js';
+import { createEditorBridge, createHubSessionContextLoader } from './code-mode-editor-bridge.js';
 import {
   CODE_MODE_FOCUS_LAST_CHANNEL,
   CODE_MODE_MENU_CHANNEL,
@@ -322,8 +327,17 @@ const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner);
 
 // Code mode editor: one local code-server per open worktree folder,
 // downloaded into userData on first use.
+const bundledEditorExtension = readBundledExtension(
+  path.join(__dirname, 'vscode-extension', 'dist'),
+);
+if (!bundledEditorExtension) {
+  console.log(
+    '[code-mode] Agent Hub editor extension not built; run npm run build:vscode-extension',
+  );
+}
 const codeServerRuntime = createCodeServerRuntime({
   rootDir: path.join(USER_DATA, 'code-server'),
+  ...(bundledEditorExtension ? { extension: bundledEditorExtension } : {}),
   arch: resolveEffectiveArch(process.arch, app.runningUnderARM64Translation),
   log: (message) => console.log(message),
 });
@@ -364,6 +378,19 @@ const codeModeWindows = createCodeModeWindows({
       panelWidth: codeModePanelWidth,
       log: (message) => console.log(message),
     }),
+  editorBridge: {
+    // Read at call time: the bridge is created right below.
+    register: (target) => editorBridge.register(target),
+  },
+  log: (message) => console.log(message),
+});
+
+// The bundled editor extension reaches the window through this loopback bridge.
+const editorBridge = createEditorBridge({
+  focusPanelTab: (sessionId, tab) => codeModeWindows.focusPanelTab(sessionId, tab),
+  loadContext: createHubSessionContextLoader({
+    getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
+  }),
   log: (message) => console.log(message),
 });
 

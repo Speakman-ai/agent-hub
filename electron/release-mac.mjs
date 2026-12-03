@@ -509,8 +509,9 @@ export async function main() {
     `Releasing ${PRODUCT_NAME} v${version} → s3://${BUCKET}/v${version}/`
   );
 
-  // 1. Build the React client
+  // 1. Build the React client and the bundled editor extension
   run('npm', ['run', 'build']);
+  run('npm', ['run', 'build:vscode-extension']);
 
   // 2. Ensure both platform esbuild binaries are present in server/node_modules.
   //    The build machine only gets its native @esbuild/darwin-* from npm ci.
