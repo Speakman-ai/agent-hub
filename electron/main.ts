@@ -25,6 +25,7 @@ import { execFile, fork, spawn, type ChildProcess } from 'child_process';
 import {
   mkdirSync,
   createWriteStream,
+  type WriteStream,
   readFileSync,
   writeFileSync,
   existsSync,
@@ -32,7 +33,13 @@ import {
   renameSync,
 } from 'fs';
 import { createServerConnectionStore } from './server-connections.js';
-import { createNotificationHandlers } from './notifications.js';
+import { createNotificationHandlers, showNotification } from './notifications.js';
+import {
+  createServerSupervisor,
+  localServerBannerText,
+  watchServerProcess,
+  type ServerState,
+} from './server-supervisor.js';
 import { resolvePermissionRequest } from './media-permission.js';
 import { saveDesignPdfWithDialog } from './save-design-pdf-dialog.js';
 import { mergeElectronServerPath } from './merge-server-path.js';
@@ -286,11 +293,7 @@ const desktopRunner = createDesktopRunner({
   getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
   listFolders: async (hub) =>
     linkedFolders(
-      await createLocalServerApi(
-        `http://127.0.0.1:${process.env.AGENT_HUB_PORT || 3051}/api`,
-        fetch,
-        10_000,
-      ).listProjects(),
+      await createLocalServerApi(localServerApiBase(), fetch, 10_000).listProjects(),
       hub,
     ),
   forwardToServer: (msg, onFailed) => sendToServerProcess(serverProcess, msg, onFailed),
@@ -432,50 +435,106 @@ function isRemoteMode() {
 
 // Server boot
 
+const DEFAULT_SERVER_PORT = Number(process.env.AGENT_HUB_PORT) || 3051;
+let serverLog: WriteStream | null = null;
+
+function writeServerLog(text: string) {
+  if (!serverLog) {
+    mkdirSync(USER_DATA, { recursive: true });
+    const logPath = path.join(USER_DATA, 'server.log');
+    serverLog = createWriteStream(logPath, { flags: 'a' });
+    console.log('[server] Logging to', logPath);
+  }
+  serverLog.write(text);
+}
+
+const LOCAL_SERVER_STATUS_CHANNEL = 'local-server:status';
+
+const serverSupervisor = createServerSupervisor({
+  defaultPort: DEFAULT_SERVER_PORT,
+  start: () => launchServerProcess(),
+  onStateChange: (state) => broadcastLocalServerStatus(state),
+});
+
+function localServerStatus(state: ServerState) {
+  return { state, message: localServerBannerText(state) };
+}
+
+/** Every window shows or clears its local-server banner from this. */
+function broadcastLocalServerStatus(state: ServerState) {
+  const status = localServerStatus(state);
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(LOCAL_SERVER_STATUS_CHANNEL, status);
+  }
+}
+
+// A page loading during downtime asks for the current status from its preload.
+ipcMain.on(LOCAL_SERVER_STATUS_CHANNEL, (event) => {
+  event.returnValue = localServerStatus(serverSupervisor.state());
+});
+
+/** Port the bundled server is listening on. */
+function localServerPort(): number {
+  return serverSupervisor.port();
+}
+
+function localServerApiBase(): string {
+  return `http://127.0.0.1:${localServerPort()}/api`;
+}
+
+let firstBoot: { resolve: () => void; reject: (err: Error) => void } | null = null;
+
 function startServer(): Promise<void> {
   return new Promise((resolve, reject) => {
-    // Server is TypeScript; run via tsx (same as npm run dev:server). Unpacked from
-    // app.asar so native modules in server/ resolve correctly.
-    const serverDir = path.join(ROOT, 'server').replace('app.asar', 'app.asar.unpacked');
-    const tsxCli = path.join(serverDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    firstBoot = { resolve, reject };
+    // Fallback: if we don't see "listening" within 10s, try anyway
+    setTimeout(() => {
+      firstBoot?.resolve();
+      firstBoot = null;
+    }, 10_000);
+    serverSupervisor.launch();
+  });
+}
 
-    // Ensure the user data directory exists
-    mkdirSync(USER_DATA, { recursive: true });
+function launchServerProcess() {
+  // Server is TypeScript; run via tsx (same as npm run dev:server). Unpacked from
+  // app.asar so native modules in server/ resolve correctly.
+  const serverDir = path.join(ROOT, 'server').replace('app.asar', 'app.asar.unpacked');
+  const tsxCli = path.join(serverDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
-    // Tee server output to a log file so users can `tail -f` it
-    const logPath = path.join(USER_DATA, 'server.log');
-    const logStream = createWriteStream(logPath, { flags: 'a' });
-    logStream.write(`\n----- ${new Date().toISOString()} server starting -----\n`);
-    console.log('[server] Logging to', logPath);
+  // Tee server output to a log file so users can `tail -f` it
+  writeServerLog(`\n----- ${new Date().toISOString()} server starting -----\n`);
 
-    // When launched from Finder / the Windows shell, Electron's PATH is minimal.
-    // Prepend common install locations for node-based CLIs, git, and gh — and use
-    // the platform path delimiter (Windows needs `;`, not `:`). See merge-server-path.js.
-    const mergedPath = mergeElectronServerPath(process.env.PATH);
+  // When launched from Finder / the Windows shell, Electron's PATH is minimal.
+  // Prepend common install locations for node-based CLIs, git, and gh — and use
+  // the platform path delimiter (Windows needs `;`, not `:`). See merge-server-path.js.
+  const mergedPath = mergeElectronServerPath(process.env.PATH);
 
-    // Set env so the server knows to serve the built client.
-    //
-    // AGENT_HUB_MODE='local' is the trust signal that lets the server's
-    // auth middleware short-circuit JWT/apiKey checks for this single-user
-    // desktop install. It MUST only be set by deployment contexts that are
-    // genuinely single-tenant (Electron, hypothetical CLI dev mode) — a
-    // deployed web server must never set it. Source-of-truth lives in the
-    // process env (not the orgs DB) so a Settings UI toggle can never
-    // accidentally disable auth on a remote deployment.
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      PATH: mergedPath,
-      ELECTRON: '1',
-      AGENT_HUB_MODE: 'local',
-      AGENT_HUB_DATA_DIR: USER_DATA,
-      AGENT_HUB_SERVE_CLIENT: isDev ? '' : path.join(ROOT, 'client', 'dist'),
-    };
+  // Set env so the server knows to serve the built client.
+  //
+  // AGENT_HUB_MODE='local' is the trust signal that lets the server's
+  // auth middleware short-circuit JWT/apiKey checks for this single-user
+  // desktop install. It MUST only be set by deployment contexts that are
+  // genuinely single-tenant (Electron, hypothetical CLI dev mode) — a
+  // deployed web server must never set it. Source-of-truth lives in the
+  // process env (not the orgs DB) so a Settings UI toggle can never
+  // accidentally disable auth on a remote deployment.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: mergedPath,
+    ELECTRON: '1',
+    AGENT_HUB_MODE: 'local',
+    AGENT_HUB_DATA_DIR: USER_DATA,
+    AGENT_HUB_SERVE_CLIENT: isDev ? '' : path.join(ROOT, 'client', 'dist'),
+  };
 
+  let proc: ChildProcess;
+  try {
     if (isDev) {
       // In dev, use the system Node binary to avoid native module ABI mismatches
       // between Electron's embedded Node and the system Node that compiled them.
       // 'ipc' matches the production fork so the remote Hub bridge works in dev.
-      serverProcess = spawn('node', [tsxCli, 'index.ts'], {
+      proc = spawn('node', [tsxCli, 'index.ts'], {
         cwd: serverDir,
         env,
         stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
@@ -484,69 +543,119 @@ function startServer(): Promise<void> {
       // In production, use Electron's fork (ELECTRON_RUN_AS_NODE) so native
       // modules rebuilt by electron-builder match the runtime.
       env.ELECTRON_RUN_AS_NODE = '1';
-      serverProcess = fork(tsxCli, ['index.ts'], {
+      proc = fork(tsxCli, ['index.ts'], {
         cwd: serverDir,
         env,
         stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
       });
     }
+  } catch (err) {
+    serverGone(null, `failed to start: ${(err as Error)?.message || String(err)}`);
+    return;
+  }
+  serverProcess = proc;
 
-    attachRemoteHubBridge(serverProcess, remoteHubBridgeService);
-    const proc = serverProcess;
-    serverProcess.on('message', (msg) => {
-      if (codeModeFolders.handleServerMessage(msg)) return;
-      if (
-        handlePreviewOpMessage(
-          msg,
-          previewDriver,
-          (reply) => {
-            if (proc.connected) proc.send(reply);
-          },
-          { op: DESKTOP_RUNNER_IPC_PREVIEW_OP, result: DESKTOP_RUNNER_IPC_PREVIEW_RESULT },
-        )
-      ) {
-        return;
-      }
-      desktopRunner.handleServerMessage(msg);
-    });
-
-    let started = false;
-
-    serverProcess.stdout?.on('data', (data) => {
-      const text = data.toString();
-      console.log('[server]', text.trimEnd());
-      logStream.write(text);
-      // Detect the server ready message
-      if (!started && (text.includes('listening') || text.includes('running on'))) {
-        started = true;
-        resolve();
-      }
-    });
-
-    serverProcess.stderr?.on('data', (data) => {
-      const text = data.toString();
-      console.error('[server:err]', text.trimEnd());
-      logStream.write(text);
-    });
-
-    serverProcess.on('error', (err) => {
-      console.error('[server] Failed to start:', err);
-      reject(err);
-    });
-
-    serverProcess.on('exit', (code) => {
-      console.log('[server] Exited with code', code);
-      if (!started) reject(new Error(`Server exited with code ${code}`));
-    });
-
-    // Fallback: if we don't see "listening" within 10s, try anyway
-    setTimeout(() => {
-      if (!started) {
-        started = true;
-        resolve();
-      }
-    }, 10_000);
+  attachRemoteHubBridge(proc, remoteHubBridgeService);
+  proc.on('message', (msg) => {
+    if (codeModeFolders.handleServerMessage(msg)) return;
+    if (
+      handlePreviewOpMessage(
+        msg,
+        previewDriver,
+        (reply) => {
+          if (proc.connected) proc.send(reply);
+        },
+        { op: DESKTOP_RUNNER_IPC_PREVIEW_OP, result: DESKTOP_RUNNER_IPC_PREVIEW_RESULT },
+      )
+    ) {
+      return;
+    }
+    desktopRunner.handleServerMessage(msg);
   });
+
+  proc.stdout?.on('data', (data) => {
+    const text = data.toString();
+    console.log('[server]', text.trimEnd());
+    writeServerLog(text);
+  });
+
+  proc.stderr?.on('data', (data) => {
+    const text = data.toString();
+    console.error('[server:err]', text.trimEnd());
+    writeServerLog(text);
+  });
+
+  watchServerProcess(proc, {
+    onReady: (port) => {
+      const wasRestart = serverSupervisor.state() === 'restarting';
+      serverSupervisor.markReady(port);
+      firstBoot?.resolve();
+      firstBoot = null;
+      if (wasRestart) onServerRestarted();
+    },
+    onError: (err) => {
+      console.error('[server] Process error:', err);
+      writeServerLog(
+        `----- ${new Date().toISOString()} server process error: ${err.message} -----\n`,
+      );
+    },
+    onGone: (how) => serverGone(proc, how),
+  });
+}
+
+/** Shared path for an exited server and a spawn that never produced one. */
+function serverGone(proc: ChildProcess | null, how: string) {
+  console.log('[server]', how);
+  writeServerLog(`----- ${new Date().toISOString()} server ${how} -----\n`);
+  if (proc && serverProcess === proc) serverProcess = null;
+  if (firstBoot) {
+    firstBoot.reject(new Error(`Server ${how}`));
+    firstBoot = null;
+  }
+  const decision = serverSupervisor.handleExit();
+  if (decision.action === 'restart') {
+    writeServerLog(
+      `----- restarting in ${decision.delayMs / 1000}s (attempt ${decision.attempt}) -----\n`,
+    );
+    if (decision.attempt === 1) {
+      showNotification({
+        title: 'Agent Hub local server stopped',
+        body: `It ${how}. Restarting it now.`,
+        type: 'warning',
+        mainWindow,
+      });
+    }
+  } else if (decision.action === 'give-up') {
+    writeServerLog(`----- giving up after ${decision.attempts} quick restarts -----\n`);
+    showNotification({
+      title: 'Agent Hub local server keeps stopping',
+      body: 'Local sessions are unavailable. Quit and reopen Agent Hub; server.log has the details.',
+      type: 'error',
+      mainWindow,
+    });
+  }
+}
+
+/** A restarted server needs the runner state again, and a local-mode window needs a reload. */
+function onServerRestarted() {
+  desktopRunner.sync();
+  void desktopRunner.refreshFolders();
+  if (mainWindow && !mainWindow.isDestroyed() && !isDev && !isRemoteMode()) {
+    mainWindow.loadURL(`http://localhost:${localServerPort()}`);
+  }
+}
+
+/** Message for local-server callers while the server is down, or null when it is up. */
+function localServerUnavailable(): string | null {
+  switch (serverSupervisor.state()) {
+    case 'restarting':
+    case 'starting':
+      return 'The local Agent Hub server is restarting. Try again in a few seconds.';
+    case 'failed':
+      return 'The local Agent Hub server keeps stopping. Quit and reopen Agent Hub.';
+    default:
+      return null;
+  }
 }
 
 // Window
@@ -568,7 +677,7 @@ function createWindow() {
     },
   });
 
-  const port = process.env.AGENT_HUB_PORT || 3051;
+  const port = localServerPort();
   const connConfig = readConnectionConfig();
 
   // Clear the renderer's HTTP cache before the first load so a packaged
@@ -689,7 +798,7 @@ ipcMain.on('navigate-to-org', async (event) => {
   } catch {}
 
   const config = readConnectionConfig();
-  const port = process.env.AGENT_HUB_PORT || 3051;
+  const port = localServerPort();
   if (isDev) {
     mainWindow.loadURL('http://localhost:3050');
   } else if (config.mode === 'remote' && config.remoteUrl) {
@@ -891,7 +1000,7 @@ ipcMain.handle('preview:pop-out', async (event, payload) => {
 // UI itself may not. See local-session-bridge.ts for the flow.
 
 function localUiOrigins(): string[] {
-  const port = process.env.AGENT_HUB_PORT || 3051;
+  const port = localServerPort();
   return [
     `http://localhost:${port}`,
     `http://127.0.0.1:${port}`,
@@ -1027,6 +1136,8 @@ ipcMain.handle(
         localOrigins: localUiOrigins(),
       });
       if (!parsed.ok) return { ok: false, error: parsed.error };
+      const unavailable = localServerUnavailable();
+      if (unavailable) return { ok: false, error: unavailable };
       if (localSessionInFlight) {
         return { ok: false, error: 'A local session is already being started.' };
       }
@@ -1041,7 +1152,7 @@ ipcMain.handle(
       try {
         return await prepareLocalSession(
           {
-            api: createLocalServerApi(`http://127.0.0.1:${process.env.AGENT_HUB_PORT || 3051}/api`),
+            api: createLocalServerApi(localServerApiBase()),
             hubs: remoteHubService,
             progress,
             runner: {
@@ -1186,11 +1297,7 @@ ipcMain.handle(
       if (!parsed.ok) return { linked: false };
       return await localSessionStatus(
         {
-          api: createLocalServerApi(
-            `http://127.0.0.1:${process.env.AGENT_HUB_PORT || 3051}/api`,
-            fetch,
-            5_000,
-          ),
+          api: createLocalServerApi(localServerApiBase(), fetch, 5_000),
           hubs: remoteHubService,
         },
         parsed.value,
@@ -1393,6 +1500,7 @@ app.on('before-quit', (event) => {
   desktopRunner.stopAll();
   previewScreencaster.stopAll();
   previewDriver.closeAll();
+  serverSupervisor.stop();
   if (serverProcess) {
     serverProcess.kill();
     serverProcess = null;
