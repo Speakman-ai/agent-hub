@@ -35,6 +35,29 @@ describe('File menu', () => {
   });
 });
 
+describe('File > Import Editor Settings…', () => {
+  it('appears when a handler is given and calls it on click', () => {
+    const onImport = vi.fn();
+    const items = fileMenuTemplate(vi.fn(), onImport).submenu as Array<{
+      label?: string;
+      click?: () => void;
+    }>;
+    const item = items.find((i) => i.label === 'Import Editor Settings…');
+    item?.click?.();
+    expect(onImport).toHaveBeenCalledTimes(1);
+    const without = fileMenuTemplate(vi.fn()).submenu as Array<{ label?: string }>;
+    expect(without.some((i) => i.label === 'Import Editor Settings…')).toBe(false);
+  });
+
+  it('the import page preload uses the channels main handles', async () => {
+    const { EDITOR_IMPORT_CHANNELS } = await import('./editor-import-window.js');
+    const preload = readFileSync(path.join(here, 'editor-import-preload.cjs'), 'utf8');
+    for (const channel of Object.values(EDITOR_IMPORT_CHANNELS)) {
+      expect(preload).toContain(`'${channel}'`);
+    }
+  });
+});
+
 describe('View > Cloud mode / Code mode', () => {
   it('offers both modes with shortcuts and calls the matching handler', () => {
     const onCloudMode = vi.fn();

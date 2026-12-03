@@ -108,6 +108,8 @@ import {
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
 import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
+import { createCodeModeEditorImport } from './editor-import.js';
+import { createEditorImportWindows } from './editor-import-window.js';
 import {
   CODE_MODE_OPEN_FILE_CHANNEL,
   CODE_MODE_PANEL_ALLOWED_CHANNEL,
@@ -349,6 +351,15 @@ const codeServerRuntime = createCodeServerRuntime({
   log: (message) => console.log(message),
 });
 
+// File > Import Editor Settings…, also offered once when the first Code
+// mode window opens on this machine.
+const editorImportWindows = createEditorImportWindows({
+  flow: createCodeModeEditorImport({ runtime: codeServerRuntime, userDataDir: USER_DATA }),
+  html: path.join(__dirname, 'editor-import.html'),
+  preload: path.join(__dirname, 'editor-import-preload.cjs'),
+  log: (message) => console.log(message),
+});
+
 // Code mode windows. Main asks the bundled server for a session's worktree
 // over the fork IPC channel; the path stays on this machine.
 const codeModeFolders = createCodeModeFolderClient({
@@ -383,6 +394,7 @@ const codeModeWindows = createCodeModeWindows({
       panelPreload: path.join(__dirname, 'preload.cjs'),
       panels: codeModePanels,
       panelWidth: codeModePanelWidth,
+      onShown: (win) => void editorImportWindows.offerOnce(win),
       log: (message) => console.log(message),
     }),
   editorBridge: {
@@ -1379,7 +1391,10 @@ function buildMenu() {
       label: 'Agent Hub',
       submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }],
     },
-    fileMenuTemplate(() => mainWindow?.webContents.send(OPEN_FOLDER_CHANNEL)),
+    fileMenuTemplate(
+      () => mainWindow?.webContents.send(OPEN_FOLDER_CHANNEL),
+      () => editorImportWindows.open('menu', BrowserWindow.getFocusedWindow()),
+    ),
     {
       label: 'Edit',
       submenu: [

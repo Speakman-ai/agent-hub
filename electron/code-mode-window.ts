@@ -141,6 +141,8 @@ export function createCodeModeWindow(opts: {
   panelPreload: string;
   panels: CodeModePanelRegistry;
   panelWidth: PanelWidthStore;
+  /** Called once the window is first shown. */
+  onShown?: (win: BrowserWindow) => void;
   log?: (message: string) => void;
 }): CodeModeWindowHandle {
   const log = opts.log ?? (() => {});
@@ -203,7 +205,10 @@ export function createCodeModeWindow(opts: {
 
   // The page keeps its title; Electron would otherwise take the shell's <title>.
   win.on('page-title-updated', (e) => e.preventDefault());
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    win.show();
+    opts.onShown?.(win);
+  });
 
   const panelWidth = () => clampPanelWidth(opts.panelWidth.get(), win.getContentSize()[0]);
   const layout = () => {
