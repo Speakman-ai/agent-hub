@@ -846,6 +846,7 @@ ipcMain.handle(
               machineId: () => desktopRunnerSettings.machineId(),
               machineName: () => os.hostname(),
               isAllowed: (hubUrl) => desktopRunner.status(hubUrl).allowed,
+              allow: (hubUrl) => desktopRunner.setAllowed(hubUrl, true),
               refreshFolders: () => desktopRunner.refreshFolders(),
             },
             cloneRepo: async ({
@@ -933,6 +934,23 @@ ipcMain.handle(
                     `Agent Hub will add a remote named "${remoteName}" for ${url}, so ` +
                     'Finalize can push this folder there. No other git settings change, ' +
                     'and your API key is never written to the git config.',
+                };
+                const result = parent
+                  ? await dialog.showMessageBox(parent, opts)
+                  : await dialog.showMessageBox(opts);
+                return result.response === 0;
+              },
+              confirmAllowLocalSessions: async ({ hubHost }) => {
+                const opts = {
+                  type: 'question' as const,
+                  buttons: ['Allow', 'Cancel'],
+                  defaultId: 0,
+                  cancelId: 1,
+                  message: `Allow ${hubHost} to run sessions on this computer?`,
+                  detail:
+                    'Agent turns and terminals from this Hub will run in the project folders ' +
+                    'you link, with your own CLI logins. You can turn this off under ' +
+                    'Settings, Remote Hubs.',
                 };
                 const result = parent
                   ? await dialog.showMessageBox(parent, opts)

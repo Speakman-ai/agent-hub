@@ -194,6 +194,11 @@ export interface BridgeDialogs {
     url: string;
     folder: string;
   }): Promise<boolean>;
+  /**
+   * Ask whether `hubHost` may run sessions on this computer. Asked in main,
+   * never by the page, so a Hub cannot turn the runner on by itself.
+   */
+  confirmAllowLocalSessions(args: { hubHost: string }): Promise<boolean>;
 }
 
 export interface BridgeDeps {
@@ -221,6 +226,8 @@ export interface BridgeDeps {
     machineName(): string;
     /** Whether "Allow local sessions" is on for `hubUrl`. */
     isAllowed(hubUrl: string): boolean;
+    /** Turn "Allow local sessions" on for `hubUrl` and connect. */
+    allow(hubUrl: string): void;
     /** Tell connected Hubs about a folder linked just now. */
     refreshFolders(): Promise<void>;
   };
@@ -400,11 +407,15 @@ export async function prepareLocalSession(
 ): Promise<StartLocalSessionResult> {
   try {
     if (!deps.runner.isAllowed(req.hubUrl)) {
-      return {
-        ok: false,
-        error:
-          'Local sessions are off for this Hub. Turn on "Allow local sessions" under Settings, Remote Hubs, then try again.',
-      };
+      const hubHost = new URL(req.hubUrl).host;
+      if (!(await deps.dialogs.confirmAllowLocalSessions({ hubHost }))) {
+        return {
+          ok: false,
+          cancelled: true,
+          error: `Local sessions from ${hubHost} were not allowed.`,
+        };
+      }
+      deps.runner.allow(req.hubUrl);
     }
     const resolved = await resolveLinkedProject(deps, req);
     if ('ok' in resolved) return resolved;
