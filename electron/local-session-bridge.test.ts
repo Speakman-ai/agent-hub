@@ -183,6 +183,7 @@ function makeDeps(
       chooseFolderSource: vi.fn(async () => 'pick' as 'pick' | 'clone' | null),
       pickFolder: vi.fn(async () => '/work/app' as string | null),
       confirmAddRemote: vi.fn(async () => true),
+      confirmAllowLocalSessions: vi.fn(async () => true),
     },
     cloneRepo: vi.fn(
       async (
@@ -197,6 +198,7 @@ function makeDeps(
       machineId: vi.fn(() => 'mac-1'),
       machineName: vi.fn(() => 'Alice Mac'),
       isAllowed: vi.fn(() => true),
+      allow: vi.fn(),
       refreshFolders: vi.fn(async () => {}),
     },
   } satisfies BridgeDeps;
@@ -220,16 +222,33 @@ describe('link resolution', () => {
     expect(deps.runner.refreshFolders).toHaveBeenCalled();
   });
 
-  it('refuses before touching folders when local sessions are off for the Hub', async () => {
+  it('asks to allow local sessions when they are off, then turns them on and continues', async () => {
     const deps = makeDeps();
     deps.runner.isAllowed.mockReturnValue(false);
     const result = await prepareLocalSession(deps, REQ);
-    expect(result).toMatchObject({
-      ok: false,
-      error: expect.stringContaining('Allow local sessions'),
+    expect(deps.dialogs.confirmAllowLocalSessions).toHaveBeenCalledWith({
+      hubHost: 'hub.example.com',
     });
+    expect(deps.runner.allow).toHaveBeenCalledWith(HUB);
+    expect(result.ok).toBe(true);
+  });
+
+  it('stops before touching folders when the user declines to allow local sessions', async () => {
+    const deps = makeDeps();
+    deps.runner.isAllowed.mockReturnValue(false);
+    deps.dialogs.confirmAllowLocalSessions.mockResolvedValue(false);
+    const result = await prepareLocalSession(deps, REQ);
+    expect(result).toMatchObject({ ok: false, cancelled: true });
+    expect(deps.runner.allow).not.toHaveBeenCalled();
     expect(deps.dialogs.chooseFolderSource).not.toHaveBeenCalled();
     expect(deps.api.listProjects).not.toHaveBeenCalled();
+  });
+
+  it('does not ask again when local sessions are already on', async () => {
+    const deps = makeDeps();
+    expect((await prepareLocalSession(deps, REQ)).ok).toBe(true);
+    expect(deps.dialogs.confirmAllowLocalSessions).not.toHaveBeenCalled();
+    expect(deps.runner.allow).not.toHaveBeenCalled();
   });
 
   it('does not match a link to the same project id on another Hub', async () => {
