@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { DesktopRunnerRegistry, type RunnerRegistration } from './registry.js';
-import { createDesktopRunnerPtyHost, routeDesktopPtyHost } from './terminal-bridge.js';
+import {
+  createDesktopRunnerPtyHost,
+  mayAttachDesktopTerminal,
+  routeDesktopPtyHost,
+} from './terminal-bridge.js';
 import type { HubToRunnerFrame } from '../../shared/utils/desktopRunnerProtocol.js';
 
 const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
@@ -114,5 +118,34 @@ describe('desktop runner terminal bridge', () => {
     expect(other.snapshot).toBe('local');
     await routed.attach('s1', { id: 'v', cols: 1, rows: 1, onData: () => {} });
     expect(local.attach).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('mayAttachDesktopTerminal', () => {
+  const target = { machineId: 'mac-1' };
+  const owner = { userId: 'alice', viaApiKey: false };
+
+  it('opens only for the owner in the desktop app on the session machine', () => {
+    expect(mayAttachDesktopTerminal(target, 'alice', { ...owner, machineId: 'mac-1' })).toBe(true);
+    expect(mayAttachDesktopTerminal(target, 'alice', { ...owner, machineId: 'mac-2' })).toBe(false);
+    expect(mayAttachDesktopTerminal(target, 'alice', { ...owner, machineId: null })).toBe(false);
+  });
+
+  it('refuses a non-owner naming the machine, and the global key', () => {
+    expect(
+      mayAttachDesktopTerminal(target, 'alice', {
+        userId: 'bob',
+        viaApiKey: false,
+        machineId: 'mac-1',
+      }),
+    ).toBe(false);
+    expect(
+      mayAttachDesktopTerminal(target, 'alice', {
+        userId: null,
+        viaApiKey: true,
+        machineId: 'mac-1',
+      }),
+    ).toBe(false);
+    expect(mayAttachDesktopTerminal(target, null, { ...owner, machineId: 'mac-1' })).toBe(false);
   });
 });

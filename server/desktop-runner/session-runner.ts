@@ -11,6 +11,7 @@ import type { SessionRow } from '../types.js';
 import { desktopRunnerRegistry, type DesktopRunnerRegistry } from './registry.js';
 import {
   decideDesktopTurn,
+  desktopMachineOfflineQueueMessage,
   type DesktopRunnerState,
   type DesktopTurnActor,
   type DesktopTurnDecision,
@@ -59,9 +60,9 @@ export interface DesktopTurnSender {
   senderUserId: string | null;
   /**
    * The desktop machine the sending client says it is on (the Electron page
-   * tags its chat WebSocket); null for plain browsers and mobile. The owner's
-   * own client supplies it, so it stops accidental sends from the wrong
-   * device, not a hostile owner: ownership is the security check.
+   * tags its chat WebSocket); null for plain browsers and mobile. The client
+   * claims it, so it only records which device sent the message (and whether
+   * the machine should show a notice); ownership is the check.
    */
   senderMachineId?: string | null;
   /** True for a server-side caller with no WebSocket (pollers, dispatch, Finalize, REST). */
@@ -119,15 +120,18 @@ export function desktopTurnDecision(
   runner: DesktopRunnerState,
 ): DesktopTurnDecision {
   const actor = desktopTurnActor(sender);
-  // Typed messages were checked when queued. Automation is checked again on
-  // dequeue, so a machine that went offline meanwhile holds it; an automation
-  // flag without a source is refused even from the queue.
+  // Typed messages were checked when queued; one whose machine dropped after
+  // the drain goes back to the queue. Automation is checked again on dequeue,
+  // so a machine that went offline meanwhile holds it; an automation flag
+  // without a source is refused even from the queue.
   if (
     sender.fromQueue &&
     actor.kind !== 'automation' &&
     !(actor.kind === 'unattributed' && flaggedAutomationName(sender))
   ) {
-    return { action: 'allow' };
+    return runner.online
+      ? { action: 'allow' }
+      : { action: 'queue', message: desktopMachineOfflineQueueMessage(machineLabel(target)) };
   }
   return decideDesktopTurn({ target, ownerUserId, actor, runner });
 }
@@ -164,7 +168,15 @@ export function desktopRunnerState(
   registry: DesktopRunnerRegistry = desktopRunnerRegistry,
 ): DesktopRunnerState {
   const info = ownerUserId ? registry.getRunner(ownerUserId, target.machineId) : null;
-  return { online: info !== null, automatedTurnsAllowed: info?.automatedTurns !== false };
+  return {
+    online: info !== null,
+    automatedTurnsAllowed: info?.automatedTurns !== false,
+    // Optional call: callers that only check automation pass a partial registry.
+    localSessionsOff:
+      info === null &&
+      !!ownerUserId &&
+      registry.localSessionsTurnedOff?.(ownerUserId, target.machineId) === true,
+  };
 }
 
 /**

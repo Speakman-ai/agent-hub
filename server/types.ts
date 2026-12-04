@@ -2723,6 +2723,8 @@ export interface Stmts {
   countQueuedMessages: Stmt;
   getNextQueuedMessage: Stmt;
   setQueuedDesktopTurnSource: Stmt;
+  setQueuedDesktopSentFrom: Stmt;
+  deleteQueuedUserMessage: Stmt;
   dequeueMessage: Stmt;
   clearSessionQueue: Stmt;
   getMaxQueuePosition: Stmt;
@@ -5063,6 +5065,11 @@ export interface ChatMessage {
    * desktop app there). Stripped from client WebSocket messages.
    */
   _desktopTurnPerson?: { userId: string; machineId: string };
+  /**
+   * Internal: the device a queued typed message came from (a desktop machine
+   * id, or null for web and mobile), restored when the queue drains.
+   */
+  _desktopSentFrom?: { machineId: string | null };
 }
 
 export interface CancelMessage {

@@ -106,7 +106,7 @@ export function getWsUrl() {
 
 /**
  * The chat WebSocket URL, tagged with this window's machine id so the Hub
- * accepts messages for a desktop-run session only from the machine it runs on.
+ * records which device a desktop-run session's message came from.
  */
 export function getChatWsUrl() {
   const url = getWsUrl();
@@ -138,6 +138,9 @@ export function getTerminalWsUrl(sessionId: string) {
     wsUrl = `${wsProto}//${window.location.host}${path}`;
   }
 
+  // A desktop-run session's terminal opens only in the desktop app on its machine.
+  const machineId = clientMachineId();
+  if (machineId) wsUrl += `?machineId=${encodeURIComponent(machineId)}`;
   return appendAuthToWsUrl(wsUrl);
 }
 

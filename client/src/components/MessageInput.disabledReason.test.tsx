@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import MessageInput from './MessageInput';
-import { desktopRunComposerBlock } from '@shared/utils/desktopRunSession';
+import { desktopRunComposerState } from '@shared/utils/desktopRunSession';
 
 const baseProps = {
   onCancel: () => {},
@@ -12,78 +12,77 @@ const baseProps = {
   skills: [],
 };
 
-describe('MessageInput disabledReason', () => {
-  it('disables the composer and says why when the session machine is offline', () => {
-    const onSend = vi.fn();
-    const reason = desktopRunComposerBlock(
-      {
-        runner_kind: 'desktop',
-        runner_machine_id: 'mac-1',
-        runner_machine_name: 'Alice Mac',
-        runner_online: false,
-      },
-      'mac-1',
-    );
-    render(<MessageInput {...baseProps} onSend={onSend} disabledReason={reason} />);
-    expect(screen.getByTestId('composer-disabled-reason').textContent).toBe(
-      'Offline: Alice Mac is not connected',
-    );
+const session = {
+  owner_user_id: 'alice',
+  runner_kind: 'desktop',
+  runner_machine_id: 'mac-1',
+  runner_machine_name: 'Alice Mac',
+  runner_online: true,
+};
+
+function renderFor(
+  s: typeof session,
+  viewer: { clientMachineId: string | null; viewerUserId: string | null },
+  onSend = vi.fn(),
+) {
+  const state = desktopRunComposerState(s, viewer);
+  render(
+    <MessageInput
+      {...baseProps}
+      onSend={onSend}
+      disabledReason={state.block}
+      statusNote={state.note}
+    />,
+  );
+  return onSend;
+}
+
+describe('MessageInput on a desktop-run session', () => {
+  it.each([
+    ['the desktop app on that machine', 'mac-1'],
+    ['the desktop app on another machine', 'mac-2'],
+    ['a plain browser', null],
+  ])('lets the owner send from %s, naming the machine under the composer', (_label, m) => {
+    const onSend = renderFor(session, { clientMachineId: m, viewerUserId: 'alice' });
+    expect(screen.queryByTestId('composer-disabled-reason')).toBeNull();
+    expect(screen.getByTestId('composer-status-note').textContent).toBe('Runs on Alice Mac');
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
-    expect(textarea.disabled).toBe(true);
+    expect(textarea.disabled).toBe(false);
+    fireEvent.change(textarea, { target: { value: 'hello' } });
     fireEvent.keyDown(textarea, { key: 'Enter' });
-    expect(onSend).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalled();
   });
 
-  it('keeps the composer usable while the machine is connected', () => {
-    render(
-      <MessageInput
-        {...baseProps}
-        onSend={() => {}}
-        disabledReason={desktopRunComposerBlock(
-          {
-            runner_kind: 'desktop',
-            runner_machine_id: 'mac-1',
-            runner_online: true,
-          },
-          'mac-1',
-        )}
-      />,
+  it('keeps the composer open while the machine is offline and says the message will wait', () => {
+    renderFor(
+      { ...session, runner_online: false },
+      { clientMachineId: null, viewerUserId: 'alice' },
     );
-    expect(screen.queryByTestId('composer-disabled-reason')).toBeNull();
+    expect(screen.getByTestId('composer-status-note').textContent).toBe(
+      'Alice Mac is offline. Your message will be sent when it reconnects.',
+    );
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
   });
 
-  it.each([
-    ['a plain browser', null],
-    ['Electron on another machine', 'mac-2'],
-  ])('locks the composer in %s and names the owning machine', (_label, machineId) => {
-    const onSend = vi.fn();
-    const reason = desktopRunComposerBlock(
-      {
-        runner_kind: 'desktop',
-        runner_machine_id: 'mac-1',
-        runner_machine_name: 'Alice Mac',
-        runner_online: true,
-      },
-      machineId,
-    );
-    render(<MessageInput {...baseProps} onSend={onSend} disabledReason={reason} />);
+  it('keeps it read-only for another org member, with the reason', () => {
+    const onSend = renderFor(session, { clientMachineId: 'mac-1', viewerUserId: 'bob' });
     expect(screen.getByTestId('composer-disabled-reason').textContent).toBe(
-      'Runs on Alice Mac. Send messages from the desktop app there.',
+      'Runs on Alice Mac. Only its owner can send it messages.',
     );
+    expect(screen.queryByTestId('composer-status-note')).toBeNull();
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(true);
     fireEvent.keyDown(textarea, { key: 'Enter' });
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it('stays locked mid-turn when the machine goes offline', () => {
+  it('stays locked mid-turn when a reason says nothing can be sent', () => {
     render(
       <MessageInput
         {...baseProps}
         onSend={() => {}}
         isProcessing={true}
-        disabledReason="Offline: Alice Mac is not connected"
+        disabledReason="Runs on Alice Mac. Only its owner can send it messages."
       />,
     );
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true);

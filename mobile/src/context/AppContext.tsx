@@ -1041,6 +1041,12 @@ export function AppProvider({ children }: any) {
             };
           });
           break;
+        case 'queue_item_cancelled':
+          // Cancelled on any device (or expired while its machine was offline).
+          if (forActiveSession) {
+            setMessages((prev: any) => prev.filter((m: any) => m.id !== data.messageId));
+          }
+          break;
         case 'queue_item_edited':
           if (forActiveSession) {
             setMessages((prev: any) =>

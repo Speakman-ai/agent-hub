@@ -22,6 +22,8 @@ import {
   setDesktopHeldTurnStore,
 } from './desktop-runner/held-turns.js';
 import { queuedDesktopTurnSource } from './desktop-runner/turn-policy.js';
+import { cancelQueuedMessage, parseDesktopSentFrom } from './desktop-runner/queued-messages.js';
+import { cancelSessionChatRun } from './session-chat-cancel.js';
 import type { MessageQueueRow } from './types.js';
 import { SessionPollerStore } from './session-pollers/session-poller-store.js';
 import {
@@ -238,19 +240,284 @@ describe('handleChat on a desktop-run session', () => {
     expect(other.sent.some((f) => f.type === 'turn')).toBe(false);
   }, 20_000);
 
-  it('leaves an offline message when the machine is not connected', async () => {
+  it.each([
+    ['the web app or mobile (no machine id)', null],
+    ['the desktop app on another machine', 'mac-2'],
+  ])(
+    "runs the owner's message from %s on the session's machine",
+    async (_label, from) => {
+      const t = setup();
+      // A second machine of the same owner is connected too; the turn still goes to mac-1.
+      const otherMachine: HubToRunnerFrame[] = [];
+      const second = desktopRunnerRegistry.register(
+        {
+          userId: 'alice',
+          machineId: 'mac-2',
+          machineName: 'Alice Laptop',
+          appVersion: '1',
+          folders: [{ remoteProjectId: t.projectId, folderName: 'proj' }],
+        },
+        { send: (f) => (otherMachine.push(f), true), close: () => {} },
+      );
+      try {
+        const run = t.handleChat(t.ws('alice', from) as never, {
+          type: 'chat',
+          agentId: t.agentId,
+          sessionId: t.sessionId,
+          content: 'from elsewhere',
+        });
+        await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+          timeout: 10_000,
+        });
+        const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+          HubToRunnerFrame,
+          { type: 'turn' }
+        >;
+        expect(turn.sentFrom).toEqual({ machineId: from, sessionName: 'desktop' });
+        expect(otherMachine.some((f) => f.type === 'turn')).toBe(false);
+        registration!.handleFrame({
+          type: 'turn-done',
+          turnId: turn.turnId,
+          sessionId: t.sessionId,
+        });
+        await run;
+        const [userRow] = t.stmts.getMessages.all(t.sessionId) as MessageRow[];
+        expect(JSON.parse(String(userRow.metadata))).toEqual({
+          desktopSentFrom: { machineId: from },
+        });
+      } finally {
+        second.unregister();
+      }
+    },
+    20_000,
+  );
+
+  it('stops a turn from a device other than the one that runs it', async () => {
+    const t = setup();
+    const run = t.handleChat(t.ws('alice', 'mac-1') as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'long job',
+    });
+    await vi.waitFor(() => expect(t.activeProcesses.has(t.sessionId)).toBe(true), {
+      timeout: 10_000,
+    });
+    const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+      HubToRunnerFrame,
+      { type: 'turn' }
+    >;
+    // Stop on the phone: the WebSocket checks ownership only, then cancels the run.
+    cancelSessionChatRun({
+      sessionId: t.sessionId,
+      activeProcesses: t.activeProcesses,
+      scheduleEscalation: () => {},
+    });
+    expect(t.sent).toContainEqual({ type: 'cancel', turnId: turn.turnId });
+    registration!.handleFrame({
+      type: 'turn-done',
+      turnId: turn.turnId,
+      sessionId: t.sessionId,
+      cancelled: true,
+    });
+    await run;
+  }, 20_000);
+
+  it('sends the device on the turn frame only for typed messages', async () => {
+    const t = setup();
+    const run = t.handleChat(t.ws('alice', 'mac-1') as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'on this machine',
+    });
+    await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+      timeout: 10_000,
+    });
+    const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+      HubToRunnerFrame,
+      { type: 'turn' }
+    >;
+    expect(turn.sentFrom).toEqual({ machineId: 'mac-1', sessionName: 'desktop' });
+    registration!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: t.sessionId });
+    await run;
+  }, 20_000);
+
+  it("queues the owner's message while the machine is offline, and runs it after reconnect", async () => {
     const t = setup();
     registration!.unregister();
     registration = null;
-    await t.handleChat(t.ws('alice') as never, {
+    const phone = t.ws('alice', null);
+    await t.handleChat(phone as never, {
       type: 'chat',
       agentId: t.agentId,
       sessionId: t.sessionId,
       content: 'are you there',
     });
-    const err = t.broadcasts.find((b) => b.type === 'error');
-    expect(String(err?.error)).toMatch(/^Offline: Alice Mac is not connected/);
+    expect(errorsSent(phone)).toEqual([]);
+    expect(t.broadcasts.find((b) => b.type === 'error')).toBeUndefined();
+    const queued = t.stmts.getQueuedMessages.all(t.sessionId) as Array<
+      MessageQueueRow & { desktop_sent_from: string | null }
+    >;
+    expect(queued.map((q) => q.content)).toEqual(['are you there']);
+    expect(JSON.parse(String(queued[0].desktop_sent_from))).toEqual({ machineId: null });
+    expect(
+      t.broadcasts.find((b) => b.type === 'message' && (b.message as MessageRow).role === 'user'),
+    ).toMatchObject({ message: { content: 'are you there', queued: true } });
+    expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
     expect(t.getClaudeBin).not.toHaveBeenCalled();
+
+    // The machine reconnects and the queue drains as index.ts drainQueue does.
+    connectRunner(t.projectId, t.sent);
+    t.stmts.dequeueMessage.run(queued[0].id);
+    const run = t.handleChat(null, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: queued[0].content,
+      _fromQueue: true,
+      _existingMsgId: queued[0].id,
+      _desktopSentFrom: parseDesktopSentFrom(queued[0].desktop_sent_from)!,
+    } as never);
+    await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+      timeout: 10_000,
+    });
+    const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+      HubToRunnerFrame,
+      { type: 'turn' }
+    >;
+    expect(turn.message).toContain('are you there');
+    expect(turn.sentFrom).toEqual({ machineId: null, sessionName: 'desktop' });
+    registration!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: t.sessionId });
+    await run;
+    const stored = t.stmts.getMessages.all(t.sessionId) as MessageRow[];
+    expect(stored.map((m) => [m.role, m.content])).toEqual([['user', 'are you there']]);
+  }, 20_000);
+
+  it('puts a drained message back at the front when the machine drops before delivery', async () => {
+    const t = setup();
+    registration!.unregister();
+    registration = null;
+    for (const content of ['first', 'second']) {
+      await t.handleChat(
+        t.ws('alice', 'mac-2') as never,
+        {
+          type: 'chat',
+          agentId: t.agentId,
+          sessionId: t.sessionId,
+          content,
+          images: content === 'first' ? ['data:image/png;base64,AAAA'] : undefined,
+        } as never,
+      );
+    }
+    const [first] = t.stmts.getQueuedMessages.all(t.sessionId) as Array<
+      MessageQueueRow & { desktop_sent_from: string | null }
+    >;
+    // drainQueue saw the machine online and removed the row; the machine then
+    // dropped before the policy check in handleChat.
+    t.stmts.dequeueMessage.run(first.id);
+    await t.handleChat(null, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: first.content,
+      images: first.attachments ? JSON.parse(first.attachments) : undefined,
+      _fromQueue: true,
+      _existingMsgId: first.id,
+      _desktopSentFrom: parseDesktopSentFrom(first.desktop_sent_from)!,
+    } as never);
+    const queued = t.stmts.getQueuedMessages.all(t.sessionId) as Array<
+      MessageQueueRow & { desktop_sent_from: string | null }
+    >;
+    expect(queued.map((q) => [q.id, q.content])).toEqual([
+      [first.id, 'first'],
+      [expect.any(String), 'second'],
+    ]);
+    expect(queued[0].attachments).toBe(first.attachments);
+    expect(parseDesktopSentFrom(queued[0].desktop_sent_from)).toEqual({ machineId: 'mac-2' });
+    expect((t.stmts.getMessages.all(t.sessionId) as MessageRow[]).map((m) => m.content)).toEqual([
+      'first',
+      'second',
+    ]);
+    expect(t.broadcasts.find((b) => b.type === 'error')).toBeUndefined();
+    expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+  }, 20_000);
+
+  it('queues offline messages in order, and Cancel from another device removes one everywhere', async () => {
+    const t = setup();
+    registration!.unregister();
+    registration = null;
+    for (const content of ['first', 'second', 'third']) {
+      await t.handleChat(t.ws('alice', 'mac-2') as never, {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content,
+      });
+    }
+    const queued = t.stmts.getQueuedMessages.all(t.sessionId) as MessageQueueRow[];
+    expect(queued.map((q) => q.content)).toEqual(['first', 'second', 'third']);
+
+    // Cancelled from the phone: the queue row and the transcript row both go.
+    const broadcasts: Record<string, unknown>[] = [];
+    expect(
+      cancelQueuedMessage(
+        { stmts: t.stmts, broadcast: (b) => broadcasts.push(b) },
+        t.sessionId,
+        queued[1].id,
+      ),
+    ).toBe(true);
+    expect(
+      (t.stmts.getQueuedMessages.all(t.sessionId) as MessageQueueRow[]).map((q) => q.content),
+    ).toEqual(['first', 'third']);
+    expect((t.stmts.getMessages.all(t.sessionId) as MessageRow[]).map((m) => m.content)).toEqual([
+      'first',
+      'third',
+    ]);
+    expect(broadcasts[0]).toEqual({
+      type: 'queue_item_cancelled',
+      sessionId: t.sessionId,
+      messageId: queued[1].id,
+    });
+    // Already handed to a turn: nothing to cancel, the transcript keeps it.
+    expect(
+      cancelQueuedMessage({ stmts: t.stmts, broadcast: () => {} }, t.sessionId, queued[1].id),
+    ).toBe(false);
+  }, 20_000);
+
+  it('refuses instead of queueing when the owner turned local sessions off there', async () => {
+    const t = setup();
+    registration!.unregister({ turnedOff: true });
+    registration = null;
+    const phone = t.ws('alice', null);
+    await t.handleChat(phone as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'hello',
+    });
+    expect(errorsSent(phone)[0].error).toBe(
+      'This session runs on Alice Mac, and local sessions for this Hub are turned off in the desktop app there. Turn them on to send messages.',
+    );
+    expect(t.stmts.getQueuedMessages.all(t.sessionId)).toHaveLength(0);
+    expect(t.stmts.getMessages.all(t.sessionId)).toHaveLength(0);
+  }, 20_000);
+
+  it('refuses a non-owner with a forged machine id while the machine is offline', async () => {
+    const t = setup();
+    registration!.unregister();
+    registration = null;
+    const bob = t.ws('bob', 'mac-1');
+    await t.handleChat(bob as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'let me in',
+    });
+    expect(errorsSent(bob)[0].error).toBe(
+      'This session runs on Alice Mac. Only its owner can send it messages.',
+    );
+    expect(t.stmts.getQueuedMessages.all(t.sessionId)).toHaveLength(0);
   }, 20_000);
 
   describe('automation acting for the owner', () => {

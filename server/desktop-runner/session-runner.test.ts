@@ -48,14 +48,50 @@ describe('desktopTurnDecision', () => {
     expect(refusal({ senderUserId: null, fromServer: true, fromQueue: true })).toBeNull();
   });
 
+  it('sends a drained typed message back to the queue when the machine dropped', () => {
+    expect(
+      desktopTurnDecision(
+        target,
+        'alice',
+        { senderUserId: null, fromServer: true, fromQueue: true },
+        { online: false, automatedTurnsAllowed: true },
+      ),
+    ).toEqual({
+      action: 'queue',
+      message: 'Alice Mac is offline. Your message will be sent when it reconnects.',
+    });
+  });
+
   it.each([
     ['another machine', 'mac-2'],
     ['a plain browser or mobile (no machine id)', null],
     ['an untagged client', undefined],
-  ])('refuses the owner sending from %s', (_label, senderMachineId) => {
-    expect(refusal({ ...owner, senderMachineId })).toBe(
-      'This session runs on Alice Mac. Send messages from the desktop app there.',
-    );
+  ])('lets the owner send from %s', (_label, senderMachineId) => {
+    expect(desktopTurnDecision(target, 'alice', { ...owner, senderMachineId }, up)).toEqual({
+      action: 'allow',
+    });
+  });
+
+  it("queues the owner's message while the machine is offline", () => {
+    const offline = { online: false, automatedTurnsAllowed: true };
+    expect(
+      desktopTurnDecision(target, 'alice', { ...owner, senderMachineId: null }, offline),
+    ).toEqual({
+      action: 'queue',
+      message: 'Alice Mac is offline. Your message will be sent when it reconnects.',
+    });
+  });
+
+  it('refuses a non-owner who forges the machine id on an offline machine too', () => {
+    const offline = { online: false, automatedTurnsAllowed: true };
+    expect(
+      desktopTurnDecision(
+        target,
+        'alice',
+        { ...owner, senderUserId: 'bob', senderMachineId: 'mac-1' },
+        offline,
+      ),
+    ).toMatchObject({ action: 'refuse', code: 'not_owner' });
   });
 
   it('refuses another user, even on the owning machine', () => {
@@ -132,6 +168,7 @@ describe('desktopRunnerState', () => {
     expect(desktopRunnerState('alice', target, registry)).toEqual({
       online: false,
       automatedTurnsAllowed: true,
+      localSessionsOff: false,
     });
     const reg = registry.register(
       {
@@ -146,10 +183,32 @@ describe('desktopRunnerState', () => {
     expect(desktopRunnerState('alice', target, registry)).toEqual({
       online: true,
       automatedTurnsAllowed: true,
+      localSessionsOff: false,
     });
     reg.handleFrame({ type: 'runner-settings', automatedTurns: false });
     expect(desktopRunnerState('alice', target, registry).automatedTurnsAllowed).toBe(false);
     expect(desktopRunnerState(null, target, registry).online).toBe(false);
+  });
+
+  it('reports local sessions turned off until the machine connects again', () => {
+    const registry = new DesktopRunnerRegistry();
+    const info = {
+      userId: 'alice',
+      machineId: 'mac-1',
+      machineName: 'Alice Mac',
+      appVersion: '1',
+      folders: [],
+    };
+    const transport = { send: () => true, close: () => {} };
+    registry.register(info, transport).unregister();
+    expect(desktopRunnerState('alice', target, registry).localSessionsOff).toBe(false);
+    registry.register(info, transport).unregister({ turnedOff: true });
+    expect(desktopRunnerState('alice', target, registry)).toMatchObject({
+      online: false,
+      localSessionsOff: true,
+    });
+    registry.register(info, transport);
+    expect(desktopRunnerState('alice', target, registry).localSessionsOff).toBe(false);
   });
 
   it('takes the switch from hello', () => {

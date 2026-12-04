@@ -20,6 +20,7 @@ import {
   desktopTurnDecision,
 } from './desktop-runner/session-runner.js';
 import { desktopHeldTurnStore, heldTurnPayload } from './desktop-runner/held-turns.js';
+import { encodeDesktopSentFrom, type DesktopSentFrom } from './desktop-runner/queued-messages.js';
 import { desktopTurnSourceLabel, machineLabelOf } from './desktop-runner/turn-policy.js';
 import { pollerSkipFromDecision } from './session-pollers/session-poller-scheduler.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
@@ -3105,10 +3106,26 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // Checked before anything is queued.
       const desktopTarget = desktopRunnerTarget(session);
       const desktopSource = desktopTarget ? (msg._desktopTurnSource ?? null) : null;
-      // Stored on the turn's messages so the transcript says what started it.
+      // A typed message's device: the sending socket's machine id (null on
+      // web and mobile), the machine a Session forward was pressed on, or the
+      // one stored with a queued message.
+      const desktopSentFrom: DesktopSentFrom | null =
+        desktopTarget && !desktopSource
+          ? ws
+            ? { machineId: getWsClientMachineId(ws as unknown as AuthStampedWs | null) }
+            : msg._desktopTurnPerson
+              ? { machineId: msg._desktopTurnPerson.machineId }
+              : (msg._desktopSentFrom ?? null)
+          : null;
+      // Stored on the turn's messages so the transcript says what started it
+      // and which device a typed message came from.
       const desktopSourceMetadata = desktopSource
         ? JSON.stringify({ desktopTurnSource: desktopSource })
-        : null;
+        : desktopSentFrom
+          ? JSON.stringify({ desktopSentFrom })
+          : null;
+      // The session's machine is offline: the owner's message waits in the queue.
+      let queueForMachine = false;
       /**
        * A poller run that will not reach the machine. The scheduler already
        * counted it, so it is told and records a skip; without the callback
@@ -3197,6 +3214,38 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             return;
           }
         }
+        if (decision.action === 'queue' && msg._fromQueue && msg._existingMsgId) {
+          // Drained, then the machine dropped before delivery: put it back at
+          // the front with its id, attachments and device, so the reconnect
+          // drain runs it. Its transcript row is still in place.
+          const front = stmts.getMinQueuePosition.get(sessionId) as
+            | { min_pos: number | null }
+            | undefined;
+          stmts.enqueueMessage.run(
+            msg._existingMsgId,
+            sessionId,
+            agentId,
+            content,
+            attachments,
+            (front?.min_pos ?? 0) - 1,
+            0,
+          );
+          if (desktopSentFrom) {
+            stmts.setQueuedDesktopSentFrom.run(
+              encodeDesktopSentFrom(desktopSentFrom),
+              msg._existingMsgId,
+            );
+          }
+          console.info(`[desktop-runner] requeued ${msg._existingMsgId} for ${sessionId}: offline`);
+          broadcast({
+            type: 'queue_updated',
+            sessionId,
+            queue: stmts.getQueuedMessages.all(sessionId),
+          });
+          reportUserMessagePersisted(true);
+          return;
+        }
+        if (decision.action === 'queue') queueForMachine = true;
         // Without a store a held turn runs now and fails as offline.
         const refusal = decision.action === 'refuse' ? decision.message : null;
         const blocked =
@@ -3313,13 +3362,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // so this check and the persist cannot interleave with the caller
       // closing the gate. The finally block releases the lock and reports
       // the turn as not persisted.
-      if (msg._acceptTurn && !msg._acceptTurn({ busy: sessionBusy })) {
+      if (msg._acceptTurn && !msg._acceptTurn({ busy: sessionBusy || queueForMachine })) {
         console.info(`[chat] session ${sessionId}: caller withdrew this turn; dropping it.`);
         return;
       }
 
       if (
-        sessionBusy &&
+        (sessionBusy || queueForMachine) &&
         ((!msg._fromQueue && !msg._multiAgentInternal) || worktreeTurnStartBlocked)
       ) {
         if (turnStartLockHeld) {
@@ -3452,6 +3501,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         );
         if (desktopSource) {
           stmts.setQueuedDesktopTurnSource.run(JSON.stringify(desktopSource), queueMsgId);
+        }
+        if (desktopSentFrom) {
+          stmts.setQueuedDesktopSentFrom.run(encodeDesktopSentFrom(desktopSentFrom), queueMsgId);
         }
 
         if (!queueInternal) {
@@ -4334,6 +4386,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                     ref: desktopSource.ref ?? null,
                   },
                 }
+              : {}),
+            ...(desktopSentFrom
+              ? { sentFrom: { machineId: desktopSentFrom.machineId, sessionName: session!.name } }
               : {}),
             skillRoots: { defaultSkillsDir: DEFAULT_SKILLS_DIR, repoDir: project.cwd || null },
             ...(msg._onDesktopSkip

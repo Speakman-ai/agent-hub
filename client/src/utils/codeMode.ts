@@ -1,4 +1,4 @@
-import { canOpenCodeModeHere } from '@shared/utils/desktopRunSession';
+import { canOpenCodeModeHere, desktopRunMachineBoundReason } from '@shared/utils/desktopRunSession';
 import type { PanelTab } from '@shared/utils/panelRoute';
 import { currentHubUrl } from '../components/LocalSessionAction';
 import { clientMachineId } from './clientMachine';
@@ -43,6 +43,21 @@ export function codeModeAvailable(session: CodeModeSession | null | undefined): 
       localUi: isDesktopLocalUi(),
     })
   );
+}
+
+/**
+ * In the desktop app on another machine, why a desktop-run session does not
+ * open in Code mode here (its worktree is on the machine that runs it), so the
+ * header can say so instead of hiding the action. Null elsewhere.
+ */
+export function codeModeElsewhereReason(
+  session: CodeModeSession | null | undefined,
+): string | null {
+  if (typeof window === 'undefined' || typeof window.electronAPI?.openCodeMode !== 'function') {
+    return null;
+  }
+  if (codeModeAvailable(session)) return null;
+  return desktopRunMachineBoundReason(session, clientMachineId());
 }
 
 /** Open (or focus) the session's Code mode window; resolves with the error text on failure. */

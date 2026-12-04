@@ -119,6 +119,13 @@ export const DESKTOP_RUNNER_CLOSE = {
   helloTimeout: 4408,
 } as const;
 
+/**
+ * Close reason the desktop app sends when the user turns "Allow local
+ * sessions" off for a Hub. The Hub then refuses messages for that machine's
+ * sessions instead of queueing them for a reconnect that will not come.
+ */
+export const DESKTOP_RUNNER_TURNED_OFF_REASON = 'Local sessions turned off';
+
 /** Personal keys are `ahub_` + URL-safe characters, which are valid subprotocol tokens. */
 const PERSONAL_KEY_RE = /^ahub_[A-Za-z0-9_-]{8,}$/;
 
@@ -643,6 +650,11 @@ export interface HubTurnFrame {
   /** The session's name, so the desktop app can say which session is running. */
   sessionName?: string | null;
   /**
+   * Set for a message the owner typed: the device it came from, so the
+   * machine can show a notice when someone elsewhere started a turn on it.
+   */
+  sentFrom?: TurnSentFrom | null;
+  /**
    * Set for a Finalize reviewer turn. The machine runs the reviewer's engine
    * as its own one-shot CLI conversation in the session worktree, read-only,
    * instead of a chat turn of the session agent. `systemPrompt` is the
@@ -787,6 +799,13 @@ export const DESKTOP_TURN_SOURCE_KINDS = [
 export type DesktopTurnSourceKind = (typeof DESKTOP_TURN_SOURCE_KINDS)[number];
 
 /** What started an automated turn, sent with the turn and stored with it. */
+export interface TurnSentFrom {
+  /** The desktop machine the message was typed on; null for the web app and mobile. */
+  machineId: string | null;
+  /** The session's name, for the notice. */
+  sessionName?: string | null;
+}
+
 export interface TurnAutomation {
   source: DesktopTurnSourceKind;
   /** The Hub user the automation acts for (the session owner). */
@@ -1151,6 +1170,17 @@ function devServerSpec(raw: unknown): LocalDevServerSpec {
     cwd,
     env,
     port,
+  };
+}
+
+function turnSentFrom(v: unknown): TurnSentFrom {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) {
+    throw new FrameError('sentFrom must be an object');
+  }
+  const o = v as Obj;
+  return {
+    machineId: o.machineId === undefined || o.machineId === null ? null : id(o, 'machineId'),
+    sessionName: optText(o, 'sessionName', 256),
   };
 }
 
@@ -1698,6 +1728,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.devServer ? { devServer: devServerSpec(o.devServer) } : {}),
         ...(o.access ? { access: turnAccess(o.access) } : {}),
         ...(o.automation ? { automation: turnAutomation(o.automation) } : {}),
+        ...(o.sentFrom ? { sentFrom: turnSentFrom(o.sentFrom) } : {}),
         ...(o.skillFiles ? { skillFiles: skillFiles(o.skillFiles) } : {}),
         ...(o.review ? { review: reviewTurnSpec(o.review) } : {}),
         ...(typeof o.sessionName === 'string' && o.sessionName.trim()

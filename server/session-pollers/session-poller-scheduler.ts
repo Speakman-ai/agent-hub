@@ -87,7 +87,8 @@ export function pollerSkipFromDecision(
   machine: string,
 ): PollerSkip | null {
   if (decision.action === 'allow') return null;
-  if (decision.action === 'hold') {
+  // Only typed messages are queued; a poller turn never gets that answer.
+  if (decision.action === 'hold' || decision.action === 'queue') {
     return { code: 'offline', reason: `${machine} is offline.`, machine };
   }
   if (decision.code === 'automation_off') {

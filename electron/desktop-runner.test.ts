@@ -7,6 +7,7 @@ import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_PUSH,
   DESKTOP_RUNNER_SUBPROTOCOL,
+  DESKTOP_RUNNER_TURNED_OFF_REASON,
   encodeFrame,
   parseRunnerToHubFrame,
   type HubToRunnerFrame,
@@ -34,6 +35,7 @@ class FakeSocket implements RunnerSocket {
   readyState = 0;
   sent: RunnerToHubFrame[] = [];
   closedWith: number | null = null;
+  closedReason: string | null = null;
   #handlers: Record<string, Array<(ev: unknown) => void>> = {};
   constructor(
     readonly url: string,
@@ -50,8 +52,9 @@ class FakeSocket implements RunnerSocket {
     if (!parsed.ok) throw new Error(parsed.error);
     this.sent.push(parsed.frame);
   }
-  close(code = 1000) {
+  close(code = 1000, reason = '') {
     this.closedWith = code;
+    this.closedReason = reason;
     this.readyState = 3;
   }
   open() {
@@ -162,7 +165,58 @@ describe('desktop runner (Electron main)', () => {
 
     t.runner.setAllowed(HUB.url, false);
     expect(socket.closedWith).toBe(1000);
+    // The Hub reads this reason to refuse messages instead of queueing them.
+    expect(socket.closedReason).toBe(DESKTOP_RUNNER_TURNED_OFF_REASON);
     expect(t.runner.status(HUB.url).state).toBe('off');
+  });
+
+  it('closes without the turned-off reason when the Hub signs out', async () => {
+    let hubs = [HUB];
+    const t = setup({ hubs: () => hubs });
+    t.runner.sync();
+    const socket = await connected(t);
+    hubs = [{ ...HUB, status: 'signed_out' }];
+    t.runner.sync();
+    expect(socket.closedReason).toBe('Disconnected');
+  });
+
+  describe('turns sent from another device', () => {
+    const typedTurn = {
+      type: 'turn' as const,
+      turnId: 't-1',
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      agentId: 'a',
+      engine: 'claude-code',
+      model: null,
+      message: 'hi',
+      systemPrompt: 'sys',
+    };
+
+    it('shows one notice for a message typed elsewhere, none for this machine or automation', async () => {
+      const onTurnFromOtherDevice = vi.fn();
+      const t = setup({ onTurnFromOtherDevice });
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.receive({ ...typedTurn, sentFrom: { machineId: null, sessionName: 'Fix build' } });
+      expect(onTurnFromOtherDevice).toHaveBeenCalledTimes(1);
+      expect(onTurnFromOtherDevice).toHaveBeenCalledWith({
+        hubUrl: HUB.url,
+        sessionId: 's1',
+        sessionName: 'Fix build',
+      });
+      socket.receive({ ...typedTurn, turnId: 't-2', sentFrom: { machineId: 'machine-2' } });
+      expect(onTurnFromOtherDevice).toHaveBeenCalledTimes(2);
+
+      socket.receive({ ...typedTurn, turnId: 't-3', sentFrom: { machineId: 'machine-1' } });
+      socket.receive({ ...typedTurn, turnId: 't-4' });
+      socket.receive({
+        ...typedTurn,
+        turnId: 't-5',
+        automation: { source: 'poller', actingForUserId: 'u1' },
+      });
+      expect(onTurnFromOtherDevice).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('skips signed-out Hubs', async () => {

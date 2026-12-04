@@ -18,7 +18,8 @@ import type { OrganizationChatTarget } from './components/OrganizationAgentsPane
 import { isOrganizationAgentId } from '@shared/utils/organization-agents';
 import {
   applyDesktopRunnerStatus,
-  desktopRunComposerBlock,
+  desktopRunComposerState,
+  desktopRunMachineBoundReason,
   desktopRunFinalizeBlock,
   isDesktopRunnerStatusEvent,
 } from '@shared/utils/desktopRunSession';
@@ -85,6 +86,7 @@ const SessionSideBarPane = lazy(() => import('./components/SessionSideBarPane'))
 import SimpleOrchestrateToggle from './components/SimpleOrchestrateToggle';
 import SpawnedSessionsRail, { SPAWNED_SESSION_WS_EVENT } from './components/SpawnedSessionsRail';
 import EpicSessionBackLink from './components/EpicSessionBackLink';
+import SessionTerminalUnavailable from './components/SessionTerminalUnavailable';
 import { RunInTerminalProvider } from './components/RunInTerminalContext';
 import { ActiveTaskSessionsProvider } from './components/ActiveTaskSessionsContext';
 import { sendCommandToTerminal } from './utils/terminalCommandBus';
@@ -3492,6 +3494,14 @@ export default function App({ initialView }: any = {}) {
           });
           break;
 
+        case 'queue_item_cancelled':
+          // Cancelled on any device (or expired while its machine was offline):
+          // the message never ran, so it leaves the transcript everywhere.
+          if (forActiveSession) {
+            setMessages((prev: any) => prev.filter((m: any) => m.id !== data.messageId));
+          }
+          break;
+
         case 'queue_item_edited':
           // Update the message content in local state to reflect the edit
           setMessages((prev: any) =>
@@ -5463,6 +5473,12 @@ export default function App({ initialView }: any = {}) {
     [sessions, activeSessionId, sessionsIndexTick],
   );
   useCodeModeMenu(activeSession, activeChatProject?.id, (message) => showToast(message, 'error'));
+  // Desktop-run sessions: the owner sends from any device; the line under the
+  // composer names the machine that runs the turn.
+  const activeDesktopComposer = desktopRunComposerState(activeSession, {
+    clientMachineId: clientMachineId(),
+    viewerUserId: getAuthRecord()?.user?.id ?? null,
+  });
 
   // Panel: the session row names its agent (when the URL does not) and its epic.
   const [panelSession, setPanelSession] = useState<any>(null);
@@ -7391,6 +7407,21 @@ export default function App({ initialView }: any = {}) {
 
   const renderSessionTerminalPane = (embedded: boolean) => {
     if (!activeSessionId) return null;
+    const closeTerminalPane = () => {
+      writeTerminalPaneChoice(activeSessionId, false);
+      setTerminalPaneOpenBySession((prev: any) => ({ ...prev, [activeSessionId]: false }));
+    };
+    // A desktop-run session's shell lives on its machine: only the desktop app there opens it.
+    const terminalElsewhere = desktopRunMachineBoundReason(activeSession, clientMachineId());
+    if (terminalElsewhere) {
+      return (
+        <SessionTerminalUnavailable
+          reason={terminalElsewhere}
+          embedded={embedded}
+          onClose={embedded ? undefined : closeTerminalPane}
+        />
+      );
+    }
     return (
       <SessionTerminalPane
         embedded={embedded}
@@ -7415,17 +7446,7 @@ export default function App({ initialView }: any = {}) {
             applyBackgroundShellLogSnapshot(prev, activeSessionId, shellId, snapshot),
           )
         }
-        onClose={
-          embedded
-            ? undefined
-            : () => {
-                writeTerminalPaneChoice(activeSessionId, false);
-                setTerminalPaneOpenBySession((prev: any) => ({
-                  ...prev,
-                  [activeSessionId]: false,
-                }));
-              }
-        }
+        onClose={embedded ? undefined : closeTerminalPane}
       />
     );
   };
@@ -9965,7 +9986,8 @@ export default function App({ initialView }: any = {}) {
                             connected,
                             workspaceEnsureFailed: !!activeSessionWorkspaceEnsureError,
                           })}
-                          disabledReason={desktopRunComposerBlock(activeSession, clientMachineId())}
+                          disabledReason={activeDesktopComposer.block}
+                          statusNote={activeDesktopComposer.note}
                           isProcessing={isProcessing}
                           queueLength={(messageQueues[activeSessionId] || []).length}
                           agentColor={chatAccentColor}

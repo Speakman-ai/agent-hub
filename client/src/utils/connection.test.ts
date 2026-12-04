@@ -215,3 +215,23 @@ describe('getChatWsUrl', () => {
     expect(getChatWsUrl()).not.toContain('machineId=');
   });
 });
+
+describe('getTerminalWsUrl machine id', () => {
+  afterEach(() => {
+    delete (window as any).electronAPI;
+    mockJwt = null;
+  });
+
+  it("tags the terminal socket with the Electron machine id, so a desktop-run session's shell opens only there", () => {
+    mockJwt = 'jwt-1';
+    (window as any).electronAPI = { desktopRunnerMachineId: 'mac-1' };
+    const url = new URL(getTerminalWsUrl('s1'));
+    expect(url.pathname).toBe('/api/sessions/s1/terminal/ws');
+    expect(url.searchParams.get('machineId')).toBe('mac-1');
+    expect(url.searchParams.get('token')).toBe('jwt-1');
+  });
+
+  it('sends no machine id from a plain browser', () => {
+    expect(getTerminalWsUrl('s1')).not.toContain('machineId=');
+  });
+});

@@ -25,6 +25,7 @@ import {
   DESKTOP_RUNNER_IPC_PUSH,
   DESKTOP_RUNNER_PROTOCOL_VERSION,
   DESKTOP_RUNNER_SUBPROTOCOL,
+  DESKTOP_RUNNER_TURNED_OFF_REASON,
   DESKTOP_RUNNER_WS_PATH,
   encodeFrame,
   parseHubToRunnerFrame,
@@ -244,6 +245,17 @@ export interface DesktopRunnerDeps {
    * unsaved buffers for the folder, so a worktree removal waits until it closes.
    */
   isCodeModeOpen?: (sessionId: string) => boolean;
+  /**
+   * A turn the owner typed on another device (web, mobile, another machine)
+   * is starting here. Main shows a notice so someone at this machine is not
+   * surprised. Called once per turn, never for this machine's own messages
+   * or for automation.
+   */
+  onTurnFromOtherDevice?: (turn: {
+    hubUrl: string;
+    sessionId: string;
+    sessionName: string | null;
+  }) => void;
 }
 
 export type HubScreencastFrame = Extract<
@@ -422,6 +434,22 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
             message: `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
           });
           return;
+        }
+        if (
+          frame.sentFrom &&
+          !frame.automation &&
+          !frame.review &&
+          frame.sentFrom.machineId !== deps.settings.machineId()
+        ) {
+          try {
+            deps.onTurnFromOtherDevice?.({
+              hubUrl: conn.hub.url,
+              sessionId: frame.sessionId,
+              sessionName: frame.sentFrom.sessionName ?? null,
+            });
+          } catch (err) {
+            logger.warn(`[desktop-runner] turn notice failed: ${(err as Error).message}`);
+          }
         }
         {
           const unavailable = () => {
@@ -769,7 +797,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     notify();
   }
 
-  function stop(url: string, reason = 'Local sessions turned off') {
+  function stop(url: string, reason = 'Disconnected') {
     const conn = connections.get(url);
     if (!conn) return;
     conn.closing = true;
@@ -813,7 +841,11 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     }
     for (const url of [...connections.keys()]) {
       const conn = connections.get(url)!;
-      if (!wanted.has(url) || wanted.get(url)!.id !== conn.hub.id) stop(url);
+      if (!wanted.has(url) || wanted.get(url)!.id !== conn.hub.id) {
+        // The Hub refuses messages for this machine's sessions only when the
+        // user turned local sessions off; a sign-out or quit lets them queue.
+        stop(url, deps.settings.isAllowed(url) ? 'Disconnected' : DESKTOP_RUNNER_TURNED_OFF_REASON);
+      }
     }
     for (const [url, hub] of wanted) {
       if (connections.has(url) || stopped.has(url)) continue;

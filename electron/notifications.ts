@@ -119,6 +119,23 @@ export function showNotification({
 }
 
 /**
+ * The notice for a turn the owner sent from another device that now runs on
+ * this machine.
+ */
+export function turnFromOtherDeviceNotice(
+  sessionName: string | null,
+  mainWindow?: BrowserWindow | null,
+): ShowNotificationOptions {
+  const name = sessionName?.trim() || 'A session';
+  return {
+    title: `${name} is running on this computer`,
+    body: 'A message sent from another device started a turn here.',
+    type: 'info',
+    mainWindow,
+  };
+}
+
+/**
  * Create an IPC-compatible handler function bound to a specific window.
  * This returns an object with the handler functions to register via ipcMain.
  */

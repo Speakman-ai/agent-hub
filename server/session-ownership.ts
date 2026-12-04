@@ -131,9 +131,10 @@ export interface AuthStampedWs {
 const CLIENT_MACHINE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /**
- * The desktop machine id the Electron page put on its chat WebSocket URL
- * (`?machineId=`), or null. Client-supplied: it routes the owner's sends to
- * the right device and is not an authentication factor.
+ * The desktop machine id the Electron page put on its chat or terminal
+ * WebSocket URL (`?machineId=`), or null. Client-supplied: it records which
+ * device a message came from and keeps a session's terminal on its machine;
+ * it is not an authentication factor.
  */
 export function parseWsClientMachineId(url: string | undefined): string | null {
   if (!url) return null;

@@ -48,7 +48,7 @@ const TestRenderer = (await import('react-test-renderer')).default;
 const { act } = await import('react-test-renderer');
 const MessageInput = (await import('./MessageInput')).default;
 process.env.NODE_ENV = originalNodeEnv;
-const { desktopRunComposerBlock } = await import('@shared/utils/desktopRunSession');
+const { desktopRunComposerState } = await import('@shared/utils/desktopRunSession');
 
 const lastInput = () => inputRenders[inputRenders.length - 1];
 
@@ -61,27 +61,28 @@ async function mount(props: Record<string, unknown>) {
 }
 
 const desktopSession = {
+  owner_user_id: 'alice',
   runner_kind: 'desktop',
   runner_machine_id: 'mac-1',
   runner_machine_name: 'Alice Mac',
   runner_online: true,
 };
 // The phone has no desktop machine id.
-const locked = desktopRunComposerBlock(desktopSession, null);
+const onPhone = (userId: string, session: Record<string, unknown> = desktopSession) =>
+  desktopRunComposerState(session, { clientMachineId: null, viewerUserId: userId }).block;
 
 describe('MessageInput disabledReason (mobile)', () => {
-  it('shows a desktop-run session read-only, naming the machine, even mid-turn', async () => {
-    await mount({ disabledReason: locked, isProcessing: true });
-    expect(lastInput().editable).toBe(false);
-    expect(lastInput().placeholder).toBe(
-      'Runs on Alice Mac. Send messages from the desktop app there.',
-    );
+  it('lets the owner message a desktop-run session from the phone, online or offline', async () => {
+    await mount({ disabledReason: onPhone('alice') });
+    expect(lastInput().editable).toBe(true);
+    await mount({ disabledReason: onPhone('alice', { ...desktopSession, runner_online: false }) });
+    expect(lastInput().editable).toBe(true);
   });
 
-  it('unlocks once the session is handed off to the Hub (no runner target)', async () => {
-    const handedOff = { ...desktopSession, runner_kind: null, runner_machine_id: null };
-    await mount({ disabledReason: desktopRunComposerBlock(handedOff, null) });
-    expect(lastInput().editable).toBe(true);
+  it('keeps it read-only for another org member, naming the machine, even mid-turn', async () => {
+    await mount({ disabledReason: onPhone('bob'), isProcessing: true });
+    expect(lastInput().editable).toBe(false);
+    expect(lastInput().placeholder).toBe('Runs on Alice Mac. Only its owner can send it messages.');
   });
 
   it('still lets the user type to queue mid-turn without a reason', async () => {
