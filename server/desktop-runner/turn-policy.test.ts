@@ -5,6 +5,7 @@ import {
   epicAutomationStartedBy,
   epicManagerActingFor,
   finalizeAutomationActingFor,
+  finalizeLevelSetBy,
   modeActingFor,
   queuedDesktopTurnSource,
   type DesktopRunnerState,
@@ -180,5 +181,41 @@ describe('queuedDesktopTurnSource', () => {
     expect(queuedDesktopTurnSource(null)).toEqual({});
     expect(queuedDesktopTurnSource('{"kind":"cron"}')).toEqual({});
     expect(queuedDesktopTurnSource('not json')).toEqual({});
+  });
+});
+
+describe('finalizeLevelSetBy', () => {
+  const stmts = (
+    enabledBy: string | null,
+    card?: { epic_id: string; phase_id: string | null },
+  ) => ({
+    getKanbanEpic: { get: () => ({ autonomous_enabled_by: enabledBy }) },
+    getKanbanPhase: { get: () => ({ autonomous_enabled_by: 'phase-starter' }) },
+    getKanbanCardBySession: { get: () => card },
+  });
+
+  it('uses who set the level through the session', () => {
+    expect(
+      finalizeLevelSetBy(stmts('bob'), {
+        id: 's',
+        finalize_automation_set_by: 'alice',
+        linked_epic_id: 'e1',
+      }),
+    ).toBe('alice');
+  });
+
+  it("counts a worker's default level as the epic's starter, or the running phase's", () => {
+    expect(finalizeLevelSetBy(stmts('bob'), { id: 's', linked_epic_id: 'e1' })).toBe('bob');
+    expect(
+      finalizeLevelSetBy(stmts('bob', { epic_id: 'e1', phase_id: 'p1' }), {
+        id: 's',
+        linked_epic_id: 'e1',
+      }),
+    ).toBe('phase-starter');
+  });
+
+  it('is null when nothing is recorded', () => {
+    expect(finalizeLevelSetBy(stmts(null), { id: 's' })).toBeNull();
+    expect(finalizeLevelSetBy(stmts(null), { id: 's', linked_epic_id: 'e1' })).toBeNull();
   });
 });

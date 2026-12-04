@@ -4291,7 +4291,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           }
           return;
         }
-        await runDesktopRunnerTurn(
+        const desktopOutcome = await runDesktopRunnerTurn(
           {
             registry: desktopRunnerRegistry,
             stmts,
@@ -4348,6 +4348,19 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               : {}),
           },
         );
+        // The Hub's turn end runs auto-commit, which starts Finalize
+        // automation; a machine turn has no Hub worktree, so start it here.
+        if (desktopOutcome === 'completed') {
+          void import('./finalize/automation-runner.js')
+            .then((m) => m.maybeAutoStartFinalizeForSession(sessionId))
+            .catch((err: unknown) => {
+              console.warn(
+                `[desktop-runner] Finalize automation for ${sessionId}: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            });
+        }
         return;
       }
 

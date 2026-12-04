@@ -235,6 +235,34 @@ export function finalizeAutomationActingFor(
   return session?.finalize_automation_set_by || null;
 }
 
+/**
+ * Who set the session's Finalize level, for automation that starts a run.
+ * The level recorded through the session PATCH wins. A dispatched epic
+ * worker's level is a system default; it counts as set by whoever started
+ * the epic (or the phase running the worker's card). Null when unknown.
+ */
+export function finalizeLevelSetBy(
+  stmts: EpicAutomationStmts & { getKanbanCardBySession?: { get(id: string): unknown } },
+  session: {
+    id: string;
+    finalize_automation_set_by?: string | null;
+    linked_epic_id?: string | null;
+  },
+): string | null {
+  if (session.finalize_automation_set_by) return session.finalize_automation_set_by;
+  if (!session.linked_epic_id) return null;
+  let phaseId: string | null = null;
+  try {
+    const card = stmts.getKanbanCardBySession?.get(session.id) as
+      | { phase_id?: string | null; epic_id?: string | null }
+      | undefined;
+    if (card?.epic_id === session.linked_epic_id) phaseId = card.phase_id ?? null;
+  } catch {
+    phaseId = null;
+  }
+  return epicAutomationStartedBy(stmts, { epicId: session.linked_epic_id, phaseId });
+}
+
 /** Who chose the session's mode, for turns the mode starts. */
 export function modeActingFor(
   session: { session_mode_set_by?: string | null } | null | undefined,

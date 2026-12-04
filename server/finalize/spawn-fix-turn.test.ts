@@ -4,6 +4,7 @@ import {
   composeFixTurnContent,
   createSpawnFinalizeFixTurn,
 } from './spawn-fix-turn.js';
+import { decideDesktopTurn } from '../desktop-runner/turn-policy.js';
 
 const REVIEWER_BODY = [
   'Finalize Code Changes: phase=review, reviewer requested changes.',
@@ -148,5 +149,41 @@ describe('fix turn source on a desktop-run session', () => {
     const t = spawnWith({}, { id: 'run-3', triggered_by_user_id: 'automation' });
     await t.spawn({ sessionId: 's1', body: REVIEWER_BODY });
     expect(sourceOf(t.handleChat)).toMatchObject({ actingForUserId: null });
+  });
+});
+
+describe('a review fix turn on a desktop-run session', () => {
+  it('is sent as Finalize automation acting for the owner, so it runs on the laptop', async () => {
+    const handleChat = vi.fn().mockResolvedValue(undefined);
+    const spawn = createSpawnFinalizeFixTurn({
+      stmts: {
+        // A dispatched worker: no level setter recorded.
+        getSession: {
+          get: vi.fn(() => ({ agent_id: 'dev-1', finalize_automation_set_by: null })),
+        },
+        // The run automation started records the owner it acts for.
+        getLatestFinalizeRunForSession: {
+          get: vi.fn(() => ({ id: 'run-1', triggered_by_user_id: 'alice' })),
+        },
+      } as never,
+      findAgent: vi.fn(() => ({ agent: { id: 'dev-1' } })),
+      handleChat,
+    });
+    await spawn({ sessionId: 'sess-1', body: REVIEWER_BODY });
+    const msg = handleChat.mock.calls[0]![1] as {
+      _desktopTurnSource: { kind: string; actingForUserId: string | null; ref: string | null };
+    };
+    expect(msg._desktopTurnSource).toEqual({
+      kind: 'finalize-automation',
+      actingForUserId: 'alice',
+      ref: 'run-1',
+    });
+    const decision = decideDesktopTurn({
+      target: { kind: 'desktop', machineId: 'mac-1', machineName: 'Laptop' },
+      ownerUserId: 'alice',
+      actor: { kind: 'automation', source: msg._desktopTurnSource as never },
+      runner: { online: true, automatedTurnsAllowed: true },
+    });
+    expect(decision).toEqual({ action: 'allow' });
   });
 });

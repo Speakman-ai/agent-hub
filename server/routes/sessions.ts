@@ -2061,9 +2061,10 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
       if (parsed.finalize_automation !== undefined) {
         // Persist the chosen level only. Changing the dropdown must NOT start a
-        // Finalize run on its own — the level is honored at the next
-        // end-of-turn auto-commit (see maybeAutoStartFinalizeForSession via
-        // auto-git.ts).
+        // Finalize run on its own — the level is honored at the next turn end
+        // (maybeAutoStartFinalizeForSession, via auto-git.ts on the Hub and
+        // chat.ts for a turn on the owner's machine). Who set it decides
+        // whether automation may run Finalize on that machine.
         stmts.updateSessionFinalizeAutomation.run(parsed.finalize_automation, sessionId);
         stmts.setSessionFinalizeAutomationSetBy.run(
           (req as AuthenticatedRequest).authUserId ?? null,

@@ -29,7 +29,7 @@ import { runFinalizePush } from './push-run.js';
 import { acquirePushLock, type PushLockStmts } from './push-lock.js';
 import { resolveFinalizeBaseBranchForCard } from './resolve-base-branch.js';
 import { startFinalizeRunBackground } from './trigger-run.js';
-import { isDesktopRunSession } from '../desktop-runner/session-runner.js';
+import { desktopHandoffInFlight, isDesktopRunSession } from '../desktop-runner/session-runner.js';
 import { sessionIsLockedAfterFinalizePush } from './post-push-session-lock.js';
 import {
   resolveSessionFinalizeAutomation,
@@ -503,12 +503,16 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   if (!routeDeps) return;
   if (sessionPostFinalizePushBlocksAutomation(sessionId, 'auto-start')) return;
   if (sessionPendingChatBlocksAutomation(sessionId)) return;
+  const row = routeDeps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+  // A desktop-run session's code is on its owner's machine: Finalize starts
+  // there, through the same flow as the owner's press.
+  if (row && isDesktopRunSession(row)) {
+    await maybeAutoStartDesktopFinalize(row);
+    return;
+  }
   const ctx = await loadSessionContext(sessionId);
   if (!ctx) return;
   if (sessionBlocksFinalize(ctx.project, ctx.session)) return;
-  // A desktop-run session's code is on its owner's machine. Only the owner's
-  // Finalize click hands it to the Hub; its level applies after that.
-  if (isDesktopRunSession(ctx.session)) return;
 
   // Fail-closed turn-error gate: if the session's last turn ended in an
   // upstream engine/API error (e.g. "API Error: The socket connection was
@@ -567,6 +571,57 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   });
   if (!started.ok && started.error === 'ready_to_push' && shouldAutoPushAfterReady(level)) {
     void maybeAutoPushReadyFinalizeRun({ sessionId, runId: started.runId! });
+  }
+}
+
+/**
+ * Auto-start for a desktop-run session, with the same gates as Hub sessions.
+ * Whether there is committed work is asked of the machine by the flow
+ * itself (`runDesktopFinalize` with `automated`), since the code is there.
+ */
+async function maybeAutoStartDesktopFinalize(session: SessionRow): Promise<void> {
+  if (!routeDeps) return;
+  const deps = routeDeps;
+  if (session.deleted_at) return;
+  if (sessionTurnErrorBlocksAutomation(session, session.id, 'auto-start')) return;
+  if (!shouldAutoStartFinalize(resolveSessionFinalizeAutomation(session))) return;
+  if (desktopHandoffInFlight(session.id)) return;
+  // Lazy: the machine flow pulls in the orchestrator and the database.
+  const [{ startDesktopFinalizeForAutomation }, { desktopFinalizeInFlight }, disputes, db] =
+    await Promise.all([
+      import('../desktop-runner/finalize-handoff.js'),
+      import('./desktop-finalize.js'),
+      import('./dispute-ruling.js'),
+      import('../db.js'),
+    ]);
+  if (desktopFinalizeInFlight(session.id)) return;
+  const latest = deps.stmts.getLatestFinalizeRunForSession.get(session.id) as
+    | FinalizeRunRow
+    | undefined;
+  if (latest?.status === 'pushed') return;
+  // A disputed review waits for the epic manager's ruling, which restarts it.
+  if (latest?.status === 'disputed' && !disputes.getDisputeRulingForRun(db.getDb(), latest.id)) {
+    console.log(
+      `[finalize-automation] Skipping auto-start session=${session.id}: run ${latest.id} is disputed and has no ruling yet.`,
+    );
+    return;
+  }
+  const lookup = deps.findAgent(session.agent_id);
+  if (!lookup) return;
+  const { card } = ensureKanbanCardForSession(
+    { stmts: deps.stmts, broadcast: deps.broadcast, findAgent: deps.findAgent },
+    { projectId: lookup.project.id, session, createdBy: null },
+  );
+  if (sessionBlocksFinalize(lookup.project, session)) return;
+  const started = startDesktopFinalizeForAutomation(deps, {
+    project: lookup.project,
+    card,
+    session,
+  });
+  if (!started.ok) {
+    console.log(
+      `[finalize-automation] Desktop auto-start session=${session.id} not started (${started.reason}): ${started.message}`,
+    );
   }
 }
 

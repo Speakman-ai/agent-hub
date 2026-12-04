@@ -97,7 +97,8 @@ describe('runDesktopRunnerTurn', () => {
       message: { id: 'a1', role: 'assistant', content: 'hi there', metadata: { k: 1 } },
     });
     t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
-    await run;
+    // A clean finish is what lets Finalize automation look at the turn.
+    expect(await run).toBe('completed');
 
     const types = t.broadcasts.map((b) => b.type);
     expect(types).toEqual(['stream', 'done']);
@@ -124,7 +125,7 @@ describe('runDesktopRunnerTurn', () => {
   it('refuses a restricted turn to an app that would drop the access', async () => {
     const t = setup();
     const access = { readOnly: true, blockCodeMutationTools: false, blockGitWrites: true };
-    await runDesktopRunnerTurn(t.deps, { ...t.args, access });
+    expect(await runDesktopRunnerTurn(t.deps, { ...t.args, access })).toBe('undelivered');
     expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
     const error = t.broadcasts.find((b) => b.type === 'error');
     expect(error?.error).toMatch(/^Update the Agent Hub desktop app/);
@@ -138,6 +139,21 @@ describe('runDesktopRunnerTurn', () => {
     expect(turn).not.toHaveProperty('access');
     t.reg!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: 's1' });
     await run;
+  });
+
+  it('reports a turn the machine ended with an error as failed', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const { turnId } = t.sent.find((f) => f.type === 'turn') as { turnId: string };
+    t.reg!.handleFrame({
+      type: 'event',
+      turnId,
+      sessionId: 's1',
+      event: { type: 'error', sessionId: 's1', messageId: 'e1', error: 'API Error' },
+    });
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
+    expect(await run).toBe('failed');
   });
 
   it('maps Stop to the turn cancel', async () => {

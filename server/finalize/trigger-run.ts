@@ -1,7 +1,7 @@
 /**
  * Shared Finalize run kickoff for card and session routes.
  */
-import { desktopRunUnavailable, desktopRunnerTarget } from '../desktop-runner/session-runner.js';
+import { desktopRunnerTarget, machineLabel } from '../desktop-runner/session-runner.js';
 import { settleSessionRetarget } from '../session-retarget.js';
 import {
   isSpikeSession,
@@ -191,13 +191,14 @@ async function kickoffFinalizeRunBody(
 
   const desktopTarget = desktopRunnerTarget(session);
   if (desktopTarget) {
-    // The code lives on the owner's machine. Only a person's Finalize click
-    // moves it to the Hub (routes/finalize.ts, desktop-runner/finalize-handoff.ts);
-    // automation never starts that.
+    // The code lives on the owner's machine, so Finalize starts there: the
+    // owner's press and the owner's own automation both go through
+    // desktop-runner/finalize-handoff.ts. A Hub run starts only after the
+    // hand-off; any other caller is refused here.
     return {
       kind: 'error',
       error: 'desktop_run_session',
-      message: desktopRunUnavailable(desktopTarget, 'Automated Finalize'),
+      message: `This session runs on ${machineLabel(desktopTarget)}. Finalize for it starts on that machine: its owner presses Finalize in the desktop app there, or sets an automation level.`,
     };
   }
   if (!session.worktree_path) {
