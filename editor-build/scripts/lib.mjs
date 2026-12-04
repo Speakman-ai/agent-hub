@@ -1,0 +1,358 @@
+// Pure helpers for the code-server build: the upstream pin, the patch series,
+// artifact naming, the release manifest and its printers. No I/O here except
+// through injected callbacks, so every rule is unit-testable.
+
+export const PATCH_SUBDIR = 'agent-hub';
+
+/**
+ * Build targets. `os`/`arch` follow upstream's tarball naming (ci/lib.sh);
+ * `appTarget` is the key electron/code-server-release.ts uses.
+ */
+export const TARGETS = [
+  { id: 'macos-arm64', os: 'macos', arch: 'arm64', appTarget: 'darwin-arm64' },
+  { id: 'macos-amd64', os: 'macos', arch: 'amd64', appTarget: 'darwin-x64' },
+  { id: 'linux-arm64', os: 'linux', arch: 'arm64', appTarget: 'linux-arm64' },
+  { id: 'linux-amd64', os: 'linux', arch: 'amd64', appTarget: 'linux-x64' },
+  { id: 'windows-amd64', os: 'windows', arch: 'amd64', appTarget: 'win32-x64' },
+];
+
+const SHA1_RE = /^[0-9a-f]{40}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const TAG_RE = /^v(\d+\.\d+\.\d+)$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const PATCH_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(diff|patch)$/;
+
+export class EditorBuildError extends Error {}
+
+function fail(msg) {
+  throw new EditorBuildError(msg);
+}
+
+/** Parse and validate editor-build/upstream.json. */
+export function parsePin(text) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    fail(`upstream.json is not valid JSON: ${e.message}`);
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    fail('upstream.json must be an object.');
+  const allowed = new Set(['repository', 'tag', 'commit', 'revision']);
+  for (const k of Object.keys(raw)) {
+    if (!allowed.has(k)) fail(`upstream.json has an unknown key '${k}'.`);
+  }
+  const { repository, tag, commit, revision } = raw;
+  if (typeof repository !== 'string' || !REPO_RE.test(repository)) {
+    fail(`upstream.json 'repository' must be owner/name, got ${JSON.stringify(repository)}.`);
+  }
+  const m = typeof tag === 'string' ? TAG_RE.exec(tag) : null;
+  if (!m) fail(`upstream.json 'tag' must look like v4.146.0, got ${JSON.stringify(tag)}.`);
+  if (typeof commit !== 'string' || !SHA1_RE.test(commit)) {
+    fail(
+      `upstream.json 'commit' must be a full 40-character lowercase SHA, got ${JSON.stringify(commit)}.`,
+    );
+  }
+  if (!Number.isInteger(revision) || revision < 1) {
+    fail(`upstream.json 'revision' must be a positive integer, got ${JSON.stringify(revision)}.`);
+  }
+  return { repository, tag, commit, revision, upstreamVersion: m[1] };
+}
+
+/** `4.146.0-ah1`: upstream version plus our build revision. */
+export function buildVersion(pin) {
+  return `${pin.upstreamVersion}-ah${pin.revision}`;
+}
+
+/** S3 key prefix for one published revision. Always ends with a slash. */
+export function releasePrefix(pin) {
+  return `code-server/${buildVersion(pin)}/`;
+}
+
+export function findTarget(id) {
+  const t = TARGETS.find((x) => x.id === id);
+  if (!t) fail(`Unknown target '${id}'. Known: ${TARGETS.map((x) => x.id).join(', ')}.`);
+  return t;
+}
+
+export function artifactName(pin, targetId) {
+  findTarget(targetId);
+  return `code-server-${buildVersion(pin)}-${targetId}.tar.gz`;
+}
+
+/**
+ * A published revision is immutable. `existingKeyCount` is how many objects
+ * the bucket already holds under the revision's prefix.
+ */
+export function assertPrefixFree(pin, existingKeyCount) {
+  if (existingKeyCount > 0) {
+    fail(
+      `${releasePrefix(pin)} already exists in the release bucket. A published revision is ` +
+        `never overwritten: bump 'revision' in editor-build/upstream.json to publish a new build.`,
+    );
+  }
+}
+
+/**
+ * A change to the pin or the patches publishes a new build, so it must carry a
+ * new revision: the workflow refuses to overwrite the old one. `basePin` is
+ * null when the base has no upstream.json yet.
+ */
+export function assertRevisionBumped(basePin, headPin, buildInputsChanged) {
+  if (!buildInputsChanged || basePin === null) return;
+  if (buildVersion(basePin) === buildVersion(headPin)) {
+    fail(
+      `editor-build/upstream.json or editor-build/patches changed but the build is still ` +
+        `${buildVersion(headPin)}. Bump 'revision' (or the tag) so the build publishes as a new revision.`,
+    );
+  }
+}
+
+/**
+ * Parse a quilt series file. Blank lines and `#` comments are skipped. Patch
+ * options (`foo.diff -p0`) are refused: the Windows build applies the series
+ * with `git apply`, which would ignore them.
+ */
+export function parseSeries(text) {
+  const names = [];
+  const seen = new Set();
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\r$/, '').trim();
+    if (line === '' || line.startsWith('#')) continue;
+    const where = `series line ${i + 1}`;
+    if (/\s/.test(line)) fail(`${where}: patch options are not supported ('${line}').`);
+    if (!PATCH_NAME_RE.test(line)) {
+      fail(`${where}: '${line}' must be a plain file name ending in .diff or .patch.`);
+    }
+    if (seen.has(line)) fail(`${where}: '${line}' is listed twice.`);
+    seen.add(line);
+    names.push(line);
+  }
+  return names;
+}
+
+/**
+ * Check the series against the patch directory. `files` is the directory
+ * listing (names only); `readPatch(name)` returns a patch's text.
+ */
+export function validatePatchDir(seriesText, files, readPatch) {
+  const names = parseSeries(seriesText);
+  const errors = [];
+  if (names.length === 0) errors.push('series lists no patches.');
+  const present = new Set(files);
+  for (const n of names) {
+    if (!present.has(n)) {
+      errors.push(`series lists '${n}' but editor-build/patches/${n} does not exist.`);
+      continue;
+    }
+    const body = readPatch(n);
+    if (!/^\+\+\+ /m.test(body) || !/^@@ /m.test(body)) {
+      errors.push(`${n} has no diff hunks.`);
+    }
+    if (/^\+\+\+ (?!code-server\/|\/dev\/null)/m.test(body)) {
+      errors.push(
+        `${n} must use code-server/ paths (-p1 from the code-server root, as quilt writes them).`,
+      );
+    }
+  }
+  const listed = new Set(names);
+  for (const f of files) {
+    if (/\.(diff|patch)$/.test(f) && !listed.has(f)) {
+      errors.push(`editor-build/patches/${f} is not listed in the series file.`);
+    }
+  }
+  return { names, errors };
+}
+
+/**
+ * Append our patches to upstream's series under PATCH_SUBDIR, so one quilt
+ * stack (or one git-apply loop on Windows) applies upstream's then ours.
+ */
+export function appendSeries(upstreamSeriesText, ourNames) {
+  const upstream = parseUpstreamSeries(upstreamSeriesText);
+  if (upstream.some((n) => n.startsWith(`${PATCH_SUBDIR}/`))) {
+    fail(`upstream series already lists ${PATCH_SUBDIR}/ patches; stage into a fresh checkout.`);
+  }
+  const base =
+    upstreamSeriesText.endsWith('\n') || upstreamSeriesText === ''
+      ? upstreamSeriesText
+      : `${upstreamSeriesText}\n`;
+  return base + ourNames.map((n) => `${PATCH_SUBDIR}/${n}\n`).join('');
+}
+
+/** Names from upstream's series (looser than ours: subdirs and options allowed). */
+export function parseUpstreamSeries(text) {
+  return text
+    .split('\n')
+    .map((l) => l.replace(/\r$/, '').trim())
+    .filter((l) => l !== '' && !l.startsWith('#'))
+    .map((l) => l.split(/\s+/)[0]);
+}
+
+/**
+ * Commit a tag resolves to, from `git ls-remote <repo> refs/tags/<tag>
+ * refs/tags/<tag>^{}`. The peeled line wins for annotated tags.
+ */
+export function parseLsRemote(output, tag) {
+  let direct = null;
+  let peeled = null;
+  for (const line of output.split('\n')) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (!sha || !ref) continue;
+    if (ref === `refs/tags/${tag}^{}`) peeled = sha;
+    else if (ref === `refs/tags/${tag}`) direct = sha;
+  }
+  return peeled ?? direct;
+}
+
+/**
+ * Fail unless the pinned tag still resolves to the pinned commit.
+ * `runGit(args)` resolves to stdout.
+ */
+export async function verifyTag(pin, runGit) {
+  const url = `https://github.com/${pin.repository}.git`;
+  const out = await runGit(['ls-remote', url, `refs/tags/${pin.tag}`, `refs/tags/${pin.tag}^{}`]);
+  const resolved = parseLsRemote(out, pin.tag);
+  if (!resolved) fail(`Tag ${pin.tag} does not exist in ${pin.repository}.`);
+  if (resolved !== pin.commit) {
+    fail(
+      `Tag ${pin.tag} in ${pin.repository} resolves to ${resolved}, not the pinned ${pin.commit}. ` +
+        'The tag moved or the pin is wrong; check upstream before changing editor-build/upstream.json.',
+    );
+  }
+  return resolved;
+}
+
+/** NOTICE-AGENT-HUB placed at the top of every tarball. */
+export function noticeText(pin, patchNames) {
+  return [
+    'This is a modified build of code-server, made for the Agent Hub desktop app.',
+    '',
+    `Upstream: https://github.com/${pin.repository}`,
+    `Upstream tag: ${pin.tag} (commit ${pin.commit})`,
+    `Build: ${buildVersion(pin)}`,
+    '',
+    'code-server is distributed under the MIT license in LICENSE. Third-party',
+    'notices for the bundled VS Code sources are in ThirdPartyNotices.txt. Both',
+    'files are unchanged from upstream.',
+    '',
+    "After upstream's own patches, these Agent Hub patches were applied, in order:",
+    ...patchNames.map((n) => `  - ${n}`),
+    '',
+    'The patch sources live in the Agent Hub repository under editor-build/patches.',
+    '',
+  ].join('\n');
+}
+
+export function publicBaseUrl(bucket, region) {
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) fail(`Invalid bucket name '${bucket}'.`);
+  if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(region)) fail(`Invalid region '${region}'.`);
+  return `https://${bucket}.s3.${region}.amazonaws.com`;
+}
+
+/**
+ * Build manifest.json from the per-target records the build jobs emit
+ * (`{ target, name, sha256, size }`). Every target must be present once.
+ */
+export function buildManifest(pin, records, baseUrl) {
+  const base = baseUrl.replace(/\/+$/, '');
+  if (!/^https:\/\/[^/\s]+$/.test(base))
+    fail(`Base URL must be an https origin, got '${baseUrl}'.`);
+  const byTarget = new Map();
+  for (const r of records) {
+    const t = findTarget(r.target);
+    if (byTarget.has(t.id)) fail(`Two records for target ${t.id}.`);
+    const expected = artifactName(pin, t.id);
+    if (r.name !== expected) fail(`Record for ${t.id} names '${r.name}', expected '${expected}'.`);
+    if (typeof r.sha256 !== 'string' || !SHA256_RE.test(r.sha256)) {
+      fail(`Record for ${t.id} has an invalid sha256.`);
+    }
+    if (!Number.isInteger(r.size) || r.size <= 0) fail(`Record for ${t.id} has an invalid size.`);
+    byTarget.set(t.id, r);
+  }
+  const missing = TARGETS.filter((t) => !byTarget.has(t.id)).map((t) => t.id);
+  if (missing.length > 0) fail(`Missing build records for: ${missing.join(', ')}.`);
+  const assets = {};
+  for (const t of TARGETS) {
+    const r = byTarget.get(t.id);
+    assets[t.appTarget] = {
+      name: r.name,
+      url: `${base}/${releasePrefix(pin)}${r.name}`,
+      sha256: r.sha256,
+      size: r.size,
+    };
+  }
+  return {
+    version: buildVersion(pin),
+    upstream: { repository: pin.repository, tag: pin.tag, commit: pin.commit },
+    revision: pin.revision,
+    assets,
+  };
+}
+
+/** Validate a manifest read back from disk. Returns it unchanged. */
+export function parseManifest(text) {
+  let m;
+  try {
+    m = JSON.parse(text);
+  } catch (e) {
+    fail(`manifest is not valid JSON: ${e.message}`);
+  }
+  if (!m || typeof m.version !== 'string' || !m.assets || typeof m.assets !== 'object') {
+    fail('manifest must have version and assets.');
+  }
+  for (const t of TARGETS) {
+    const a = m.assets[t.appTarget];
+    if (!a) fail(`manifest has no asset for ${t.appTarget}.`);
+    if (typeof a.name !== 'string' || typeof a.url !== 'string' || !a.url.startsWith('https://')) {
+      fail(`manifest asset ${t.appTarget} needs a name and an https url.`);
+    }
+    if (!SHA256_RE.test(a.sha256 ?? ''))
+      fail(`manifest asset ${t.appTarget} has an invalid sha256.`);
+    if (!Number.isInteger(a.size) || a.size <= 0)
+      fail(`manifest asset ${t.appTarget} has an invalid size.`);
+  }
+  return m;
+}
+
+/**
+ * The values electron/code-server-release.ts needs, as TypeScript to paste
+ * over CODE_SERVER_VERSION and CODE_SERVER_ASSETS.
+ */
+export function renderReleaseTs(manifest) {
+  const lines = [
+    `export const CODE_SERVER_VERSION = '${manifest.version}';`,
+    '',
+    'export const CODE_SERVER_ASSETS: Record<CodeServerTarget, CodeServerAsset> = {',
+  ];
+  for (const t of TARGETS) {
+    const a = manifest.assets[t.appTarget];
+    lines.push(
+      `  '${t.appTarget}': {`,
+      `    name: '${a.name}',`,
+      `    url: '${a.url}',`,
+      `    sha256: '${a.sha256}',`,
+      `    size: ${a.size},`,
+      '  },',
+    );
+  }
+  lines.push('};', '');
+  return lines.join('\n');
+}
+
+/** Markdown table for the workflow job summary. */
+export function renderSummary(manifest) {
+  const rows = TARGETS.map((t) => {
+    const a = manifest.assets[t.appTarget];
+    return `| ${t.appTarget} | [${a.name}](${a.url}) | \`${a.sha256}\` | ${a.size} |`;
+  });
+  return [
+    `## code-server ${manifest.version}`,
+    '',
+    '| Target | Tarball | SHA-256 | Bytes |',
+    '| --- | --- | --- | --- |',
+    ...rows,
+    '',
+  ].join('\n');
+}
