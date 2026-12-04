@@ -30,7 +30,15 @@ export const CODE_MODE_INSERT_CHANNEL = 'code-mode:insert-into-composer';
 /** The panel URL for a session: the Hub base (with any path prefix) plus the panel path. */
 export function buildCodeModePanelUrl(
   hubUrl: string,
-  route: { projectId: string; sessionId: string; tab?: PanelTab },
+  route: {
+    projectId: string;
+    sessionId: string;
+    tab?: PanelTab;
+    /** Board tab: open this card. */
+    cardId?: string | null;
+    /** Epic tab: show this epic. */
+    epicId?: string | null;
+  },
 ): string | null {
   const base = normalizeRemoteBase(hubUrl);
   if (!base) return null;
@@ -38,6 +46,8 @@ export function buildCodeModePanelUrl(
     projectId: route.projectId,
     sessionId: route.sessionId,
     tab: route.tab ?? DEFAULT_PANEL_TAB,
+    cardId: route.cardId ?? null,
+    epicId: route.epicId ?? null,
   })}`;
 }
 

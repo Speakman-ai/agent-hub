@@ -34,7 +34,11 @@ import type {
   EditorBridgeTarget,
   EditorPushResult,
 } from './code-mode-editor-bridge.js';
-import type { EditorBridgeEventBody, EditorSelection } from './code-mode-editor-protocol.js';
+import type {
+  EditorBridgeEventBody,
+  EditorPanelTarget,
+  EditorSelection,
+} from './code-mode-editor-protocol.js';
 import { codeModeWorkspaceUrl, type CodeModeWorkspaces } from './code-mode-workspace.js';
 import {
   resolveWorktreePath,
@@ -68,8 +72,8 @@ export interface CodeModeWindowHandle {
   loadEditor(url: string): Promise<void>;
   /** Collapse the Agent Hub panel (the editor takes the full width), or reopen it. */
   togglePanel(): void;
-  /** Show the panel, switched to `tab`, and focus it. */
-  focusPanelTab(tab: PanelTab): void;
+  /** Show the panel, switched to `tab` (opened on `target` when given), and focus it. */
+  focusPanelTab(tab: PanelTab, target?: EditorPanelTarget): void;
   /** Bring the editor view to the front and give it keyboard focus. */
   focusEditor(): void;
   /**
@@ -119,6 +123,13 @@ export interface CodeModeWindowsDeps {
   shipState?: {
     start(target: EditorBridgeTarget): void;
     stop(sessionId: string): void;
+  };
+  /** Follows each open window's session's epic for the editor extension's Epic view. */
+  epicProgress?: {
+    start(target: EditorBridgeTarget): void;
+    stop(sessionId: string): void;
+    /** The window gained focus: read the Hub now. */
+    refresh(sessionId: string): unknown;
   };
   /**
    * Per-window workspace files carrying the bridge settings. Without it the
@@ -296,6 +307,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     entry.closed = true;
     entry.bridge?.revoke();
     deps.shipState?.stop(entry.sessionId);
+    deps.epicProgress?.stop(entry.sessionId);
     if (windows.get(entry.key) === entry) windows.delete(entry.key);
     if (lastFocused === entry) lastFocused = null;
     void removeWorkspace(entry);
@@ -359,13 +371,16 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     win.onClosed(() => onClosed(entry));
     win.onFocused(() => {
       lastFocused = entry;
+      void deps.epicProgress?.refresh(entry.sessionId);
     });
     win.onRetry(() => void start(entry));
-    deps.shipState?.start({
+    const followed = {
       sessionId: target.sessionId,
       hubUrl: target.hubUrl,
       projectId: target.projectId,
-    });
+    };
+    deps.shipState?.start(followed);
+    deps.epicProgress?.start(followed);
     void start(entry);
     return { ok: true, entry, created: true };
   }
@@ -455,13 +470,19 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return true;
   }
 
-  /** Focus a session's window with its panel on `tab`; false when it has no window. */
-  function focusPanelTab(sessionId: string, tab: PanelTab): boolean {
+  /** Focus a session's window with its panel on `tab` (and `target`); false when it has no window. */
+  function focusPanelTab(sessionId: string, tab: PanelTab, target?: EditorPanelTarget): boolean {
     const entry = liveEntry(sessionId);
     if (!entry) return false;
     entry.win.focus();
-    entry.win.focusPanelTab(tab);
+    entry.win.focusPanelTab(tab, target);
     return true;
+  }
+
+  /** Whether the session's window has focus. */
+  function isFocused(sessionId: string): boolean {
+    const entry = liveEntry(sessionId);
+    return !!entry && entry.win.isFocused();
   }
 
   /** Panel to editor: open a worktree file at a line. Paths outside the worktree are refused. */
@@ -521,6 +542,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     focusLast,
     togglePanel,
     focusPanelTab,
+    isFocused,
     openFile,
     sendSelection,
     retryOfflinePanels,

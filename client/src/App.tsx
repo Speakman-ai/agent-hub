@@ -1416,7 +1416,8 @@ export default function App({ initialView }: any = {}) {
       // four tabs (a PR, a ticket) keeps the last tab in the URL.
       const tab = panelTabForView(currentView);
       if (!tab) return;
-      const nextUrl = `${buildPanelPath({ ...panelRoute, tab })}${window.location.hash}`;
+      // The card or epic the page opened on is not kept once the user moves on.
+      const nextUrl = `${buildPanelPath({ ...panelRoute, tab, cardId: null, epicId: null })}${window.location.hash}`;
       const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       if (current === nextUrl) {
         routeUrlInitializedRef.current = true;

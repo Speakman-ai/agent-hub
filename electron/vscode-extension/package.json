@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed, and Finalize.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed, Finalize, and the session's epic.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -107,6 +107,32 @@
         "title": "Discard this file's changes",
         "category": "Agent Hub",
         "icon": "$(discard)"
+      },
+      {
+        "command": "agentHub.epic.openCard",
+        "title": "Open card in panel",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.epic.openEpic",
+        "title": "Open epic in panel",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.epic.openInPanel",
+        "title": "Open in panel",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.epic.copyCardId",
+        "title": "Copy card id",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.epic.refresh",
+        "title": "Refresh epic",
+        "category": "Agent Hub",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -127,6 +153,11 @@
           "command": "agentHub.refreshChanges",
           "when": "view == agentHub.changes",
           "group": "navigation@2"
+        },
+        {
+          "command": "agentHub.epic.refresh",
+          "when": "view == agentHub.epic",
+          "group": "navigation@1"
         }
       ],
       "view/item/context": [
@@ -139,6 +170,16 @@
           "command": "agentHub.discardChange",
           "when": "view == agentHub.changes && viewItem =~ /^agentHubChange(Dirty)?$/",
           "group": "1_modification"
+        },
+        {
+          "command": "agentHub.epic.openInPanel",
+          "when": "view == agentHub.epic && viewItem =~ /^agentHub(EpicCard|Epic)$/",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentHub.epic.copyCardId",
+          "when": "view == agentHub.epic && viewItem == agentHubEpicCard",
+          "group": "9_cutcopypaste@1"
         }
       ],
       "commandPalette": [
@@ -148,6 +189,18 @@
         },
         {
           "command": "agentHub.discardChange",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.epic.openCard",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.epic.openInPanel",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.epic.copyCardId",
           "when": "false"
         }
       ]
@@ -174,6 +227,10 @@
         {
           "id": "agentHub.changes",
           "name": "Agent changes"
+        },
+        {
+          "id": "agentHub.epic",
+          "name": "Epic"
         }
       ]
     },

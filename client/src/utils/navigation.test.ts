@@ -16,6 +16,7 @@ import {
   panelTabForView,
   panelViewForTab,
   parsePanelPath,
+  panelNavigationState,
   resolvePanelLink,
 } from './navigation';
 
@@ -479,6 +480,32 @@ describe('panel route', () => {
     });
     expect(parsePanelPath('/panel/p/session/s', '?tab=wiki')?.tab).toBe('wiki');
     expect(parsePanelPath('/panel/p/session/s/nonsense')?.tab).toBe('chat');
+  });
+
+  it('carries a card for the Board tab and an epic for the Epic tab', () => {
+    const board = buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'board', cardId: 'c 1' });
+    expect(board).toBe('/panel/p/session/s/board?card=c+1');
+    const [boardPath, boardQuery] = board.split('?');
+    expect(parsePanelPath(boardPath, `?${boardQuery}`)).toMatchObject({
+      tab: 'board',
+      cardId: 'c 1',
+    });
+    const epic = buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'epic', epicId: 'e1' });
+    expect(epic).toBe('/panel/p/session/s/epic?epic=e1');
+    // A target only applies to its own tab.
+    expect(buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'chat', cardId: 'c' })).toBe(
+      '/panel/p/session/s',
+    );
+    expect(parsePanelPath('/panel/p/session/s/wiki', '?card=c&epic=e')).not.toHaveProperty(
+      'cardId',
+    );
+  });
+
+  it('opens the panel on the card or epic it names', () => {
+    const card = parsePanelPath('/panel/p/session/s/board', '?card=c1')!;
+    expect(panelNavigationState(card)).toMatchObject({ view: 'kanban:p', cardId: 'c1' });
+    const epic = parsePanelPath('/panel/p/session/s/epic', '?epic=e1')!;
+    expect(panelNavigationState(epic).view).toBe('epic:p:e1');
   });
 
   it('rejects paths that are not a session panel', () => {

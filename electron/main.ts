@@ -117,6 +117,10 @@ import {
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
 import { createHubShipStateFetcher, createShipStateFollowers } from './code-mode-ship-state.js';
+import {
+  createEpicProgressFollowers,
+  createHubBoardProgressFetcher,
+} from './code-mode-epic-progress.js';
 import { createEditorFinalize } from './code-mode-finalize.js';
 import { createCodeModeWorkspaces } from './code-mode-workspace.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
@@ -425,6 +429,11 @@ const codeModeWindows = createCodeModeWindows({
     start: (target) => shipStateFollowers.start(target),
     stop: (sessionId) => shipStateFollowers.stop(sessionId),
   },
+  epicProgress: {
+    start: (target) => epicProgressFollowers.start(target),
+    stop: (sessionId) => epicProgressFollowers.stop(sessionId),
+    refresh: (sessionId) => epicProgressFollowers.refresh(sessionId),
+  },
   editorBridge: {
     // Read at call time: the bridge is created right below.
     register: (target) => editorBridge.register(target),
@@ -435,7 +444,7 @@ const codeModeWindows = createCodeModeWindows({
 
 // The bundled editor extension reaches the window through this loopback bridge.
 const editorBridge = createEditorBridge({
-  focusPanelTab: (sessionId, tab) => codeModeWindows.focusPanelTab(sessionId, tab),
+  focusPanelTab: (sessionId, tab, target) => codeModeWindows.focusPanelTab(sessionId, tab, target),
   sendSelection: (sessionId, selection) => codeModeWindows.sendSelection(sessionId, selection),
   turns: {
     list: (sessionId) => turnChanges.turns(sessionId),
@@ -450,6 +459,11 @@ const editorBridge = createEditorBridge({
   shipState: {
     current: (sessionId) => shipStateFollowers.current(sessionId),
     replay: (sessionId) => shipStateFollowers.replay(sessionId),
+  },
+  epicProgress: {
+    current: (sessionId) => epicProgressFollowers.current(sessionId),
+    refresh: (sessionId) => epicProgressFollowers.refresh(sessionId),
+    replay: (sessionId) => epicProgressFollowers.replay(sessionId),
   },
   // Read at call time: the followers are created below.
   finalize: {
@@ -477,6 +491,17 @@ const editorFinalize = createEditorFinalize({
   // A desktop-run session's hand-off checks the request came from its machine.
   machineId: (target) => (isLocalUiHub(target.hubUrl) ? null : desktopRunnerSettings.machineId()),
   refresh: (sessionId) => shipStateFollowers.refresh(sessionId),
+  log: (message) => console.log(message),
+});
+
+// Each open Code mode window follows its session's epic (or the owner's open
+// cards) on the session's Hub for the editor extension's Epic view.
+const epicProgressFollowers = createEpicProgressFollowers({
+  fetchProgress: createHubBoardProgressFetcher({
+    getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
+  }),
+  isFocused: (sessionId) => codeModeWindows.isFocused(sessionId),
+  push: (sessionId, event) => editorBridge.push(sessionId, event),
   log: (message) => console.log(message),
 });
 

@@ -5,13 +5,15 @@
  * for over the bridge's events stream, lists what each agent turn
  * changed in the Agent changes view, and keeps the session's Finalize ship
  * state (logged to the Agent Hub output channel). `Agent Hub: Finalize`
- * starts or cancels a run; a second status bar item follows it.
+ * starts or cancels a run; a second status bar item follows it. The Epic
+ * view lists the session's epic (or the owner's cards) as main pushes it.
  */
 import * as vscode from 'vscode';
 import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
 import { CHANGES_COMMANDS, registerAgentChanges } from './agent-changes.js';
 import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
+import { EPIC_COMMANDS, registerEpicProgress } from './epic-progress.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
 import { buildSelection } from './selection.js';
@@ -29,6 +31,7 @@ export const COMMANDS = {
   sendSelection: 'agentHub.sendSelection',
   finalize: FINALIZE_COMMAND,
   ...CHANGES_COMMANDS,
+  ...EPIC_COMMANDS,
 } as const;
 
 const CONTEXT_REFRESH_MS = 60_000;
@@ -153,6 +156,7 @@ export function activate(
   item.show();
 
   const changes = registerAgentChanges(context, send, folder);
+  const epic = registerEpicProgress(context, send);
 
   const output = vscode.window.createOutputChannel('Agent Hub');
   const shipState = createShipStateStore();
@@ -179,6 +183,7 @@ export function activate(
     else if (event.type === 'turnChanges') changes.onTurnChanges(event.turn);
     else if (event.type === 'turnRemoved') changes.onTurnRemoved(event.turnId);
     else if (event.type === 'shipState') shipState.set(event.state);
+    else if (event.type === 'epicProgress') epic.onState(event.state);
   });
 
   const timer = setInterval(() => void refreshContext(), CONTEXT_REFRESH_MS);

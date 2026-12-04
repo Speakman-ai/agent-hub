@@ -36,6 +36,8 @@ interface FakeWindow extends CodeModeWindowHandle {
   statuses: CodeModeStatus[];
   close(): void;
   retry(): void;
+  /** Fire the window's focus listeners, as the OS focusing it would. */
+  gainFocus(): void;
   focused: number;
   hasFocus: boolean;
   panelCalls: string[];
@@ -46,6 +48,7 @@ interface FakeWindow extends CodeModeWindowHandle {
 function fakeWindow(log: string[]): FakeWindow {
   const closed: Array<() => void> = [];
   const retry: Array<() => void> = [];
+  const onFocus: Array<() => void> = [];
   let destroyed = false;
   const w: FakeWindow = {
     calls: [],
@@ -71,11 +74,14 @@ function fakeWindow(log: string[]): FakeWindow {
     togglePanel: () => {
       w.panelCalls.push('toggle');
     },
-    focusPanelTab: (tab) => {
-      w.panelCalls.push(`tab ${tab}`);
+    focusPanelTab: (tab, target) => {
+      w.panelCalls.push(target ? `tab ${tab} ${JSON.stringify(target)}` : `tab ${tab}`);
     },
     onClosed: (l) => closed.push(l),
-    onFocused: () => {},
+    onFocused: (l) => onFocus.push(l),
+    gainFocus: () => {
+      for (const l of onFocus) l();
+    },
     onRetry: (l) => retry.push(l),
     showStatus: (s) => {
       w.statuses.push(s);
@@ -153,6 +159,32 @@ describe('Code mode windows', () => {
     expect(shipState.stop).not.toHaveBeenCalled();
     h.windows[0].close();
     expect(shipState.stop).toHaveBeenCalledWith('s-1');
+  });
+
+  it('follows the session epic while its window is open, refreshes on focus, stops on close', async () => {
+    const epicProgress = { start: vi.fn(), stop: vi.fn(), refresh: vi.fn() };
+    const h = setup({ epicProgress });
+    await h.manager.open(TARGET);
+    expect(epicProgress.start).toHaveBeenCalledWith(TARGET);
+    expect(h.manager.isFocused('s-1')).toBe(false);
+    h.windows[0].hasFocus = true;
+    expect(h.manager.isFocused('s-1')).toBe(true);
+    h.windows[0].gainFocus();
+    expect(epicProgress.refresh).toHaveBeenCalledWith('s-1');
+    h.windows[0].close();
+    expect(epicProgress.stop).toHaveBeenCalledWith('s-1');
+    expect(h.manager.isFocused('s-1')).toBe(false);
+  });
+
+  it('opens the panel on a card or an epic the editor names', async () => {
+    const h = setup();
+    await h.manager.open(TARGET);
+    expect(h.manager.focusPanelTab('s-1', 'board', { cardId: 'c-1' })).toBe(true);
+    expect(h.manager.focusPanelTab('s-1', 'epic', { epicId: 'e-1' })).toBe(true);
+    expect(h.windows[0].panelCalls).toEqual([
+      'tab board {"cardId":"c-1"}',
+      'tab epic {"epicId":"e-1"}',
+    ]);
   });
 
   it('toggles the panel only in the focused Code mode window', async () => {

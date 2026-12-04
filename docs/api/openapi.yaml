@@ -3586,6 +3586,113 @@ components:
         - service
         - purpose
         - values
+    SessionBoardProgress:
+      type: object
+      properties:
+        projectId:
+          type: string
+          nullable: true
+        sessionCardId:
+          type: string
+          nullable: true
+          description: The card this session works on, if any.
+        epic:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            state:
+              type: string
+              nullable: true
+            done:
+              type: integer
+              minimum: 0
+            total:
+              type: integer
+              minimum: 0
+              description: Every card of the epic, cancelled ones excluded, including cards left out of `cards`.
+          required:
+            - id
+            - name
+            - state
+            - done
+            - total
+          description: The session's linked epic, else its card's epic; null when it has neither.
+        phases:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              current:
+                type: boolean
+                description: The first phase in saved order that still has work left.
+              done:
+                type: integer
+                minimum: 0
+              total:
+                type: integer
+                minimum: 0
+            required:
+              - id
+              - name
+              - current
+              - done
+              - total
+          description: Epic phases in saved order; empty without an epic.
+        cards:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              column:
+                type: string
+              columnState:
+                type: string
+                enum:
+                  - not_started
+                  - in_progress
+                  - review
+                  - done
+                  - cancelled
+              assignee:
+                type: string
+                nullable: true
+              phaseId:
+                type: string
+                nullable: true
+              blocked:
+                type: boolean
+                description: A blocker of this card is not done.
+            required:
+              - id
+              - title
+              - column
+              - columnState
+              - assignee
+              - phaseId
+              - blocked
+          description: "With an epic: its cards in phase order, then card order. Without: the session owner's open cards on the project board, in column order. Past 300 cards the list is trimmed (`truncated`), dropping finished cards first and never the session's own card; counts and `current` still cover every card."
+        truncated:
+          type: boolean
+      required:
+        - projectId
+        - sessionCardId
+        - epic
+        - phases
+        - cards
+        - truncated
+      description: A session's epic progress, or its owner's open cards when it has no epic. Read by the desktop Code mode editor.
     SessionChangeFile:
       type: object
       properties:
@@ -31034,6 +31141,33 @@ paths:
                 $ref: "#/components/schemas/ConsumeSessionCredentialResponse"
         "404":
           description: Session or available credential request not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/board-progress:
+    get:
+      tags:
+        - Sessions
+      summary: Epic progress for a session's editor view
+      description: The session's epic with phases and each card's column, assignee and blocked flag, or the owner's open cards when the session has no epic. Small enough to poll.
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Board progress for the session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionBoardProgress"
+        "404":
+          description: Session not found or not readable.
           content:
             application/json:
               schema:
