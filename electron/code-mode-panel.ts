@@ -13,7 +13,12 @@
  * panel is on its own session's Hub origin. Nothing here imports Electron, so
  * the rules run under plain Node in tests.
  */
-import { buildPanelPath, DEFAULT_PANEL_TAB, type PanelTab } from '../shared/utils/panelRoute.js';
+import {
+  buildPanelPath,
+  DEFAULT_PANEL_TAB,
+  type PanelLogTarget,
+  type PanelTab,
+} from '../shared/utils/panelRoute.js';
 import { normalizeRemoteBase } from './remote-connection-probe.js';
 import { urlOrigin, type RemoteConnection } from './remote-auth-scope.js';
 import type { CodeModeHub } from './code-mode-bridge.js';
@@ -38,6 +43,8 @@ export function buildCodeModePanelUrl(
     cardId?: string | null;
     /** Epic tab: show this epic. */
     epicId?: string | null;
+    /** Chat tab: open this Finalize step log over the chat. */
+    log?: PanelLogTarget | null;
   },
 ): string | null {
   const base = normalizeRemoteBase(hubUrl);
@@ -48,6 +55,7 @@ export function buildCodeModePanelUrl(
     tab: route.tab ?? DEFAULT_PANEL_TAB,
     cardId: route.cardId ?? null,
     epicId: route.epicId ?? null,
+    log: route.log ?? null,
   })}`;
 }
 

@@ -2,7 +2,7 @@
  * Reviewer findings from the session's Finalize run, shown where the code is:
  * one comment thread per finding that names a line in a file of this folder,
  * under the Agent Hub review comment controller, and every finding in the
- * Agent Hub checks view.
+ * Agent Hub checks view, beside the failed checks.
  *
  * Threads are reconciled by finding id on each ship state: updated in place,
  * added, resolved when the Hub reports the finding settled, and disposed when
@@ -35,6 +35,7 @@ import type {
   TurnFileContent,
 } from '../../code-mode-editor-protocol.js';
 import type { BridgeSend } from './bridge-client.js';
+import { CI_COMMANDS, type FailedChecksSource } from './ci-diagnostics.js';
 import {
   CHECKS_VIEW_ID,
   createChecksTree,
@@ -106,7 +107,13 @@ function warn(message: string): void {
 
 export function registerReviewFindings(
   context: vscode.ExtensionContext,
-  deps: { send: BridgeSend | null; folder: string | undefined; store: ShipStateStore },
+  deps: {
+    send: BridgeSend | null;
+    folder: string | undefined;
+    store: ShipStateStore;
+    /** Failed checks, listed beside the findings in the checks view. */
+    failures?: FailedChecksSource;
+  },
 ): ReviewFindings {
   const { send, folder, store } = deps;
   const controller = vscode.comments.createCommentController(
@@ -312,7 +319,10 @@ export function registerReviewFindings(
     place,
     online,
     revealCommand: REVIEW_COMMANDS.reveal,
+    failures: deps.failures,
+    openFailureCommand: CI_COMMANDS.openFailure,
   });
+  const failuresChanged = deps.failures?.onDidChange(() => tree.refresh());
 
   function findingFrom(arg: unknown): { finding: ShipFinding; entry: Entry | null } | null {
     let id: string | null = null;
@@ -461,6 +471,7 @@ export function registerReviewFindings(
   context.subscriptions.push(
     controller,
     tree,
+    { dispose: () => failuresChanged?.dispose() },
     store.onDidChange((next) => apply(next)),
     vscode.workspace.onDidChangeTextDocument((event) => {
       if (!event?.document || !event.contentChanges?.length) return;

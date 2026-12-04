@@ -487,6 +487,7 @@ describe('mapHubShipState', () => {
         location: { path: 'src/a.ts', line: 3, column: 7 },
       },
     ]);
+    expect(state.jobs[0].failuresCapped).toBe(true);
     expect(parseShipState(state)).toEqual(state);
   });
 

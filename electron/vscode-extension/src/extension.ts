@@ -7,11 +7,13 @@
  * state (logged to the Agent Hub output channel). `Agent Hub: Finalize`
  * starts or cancels a run; a second status bar item follows it. The Epic
  * view lists the session's epic (or the owner's cards) as main pushes it.
- * Reviewer findings show as comment threads and in the checks view.
+ * Reviewer findings show as comment threads and in the checks view; failed
+ * checks show in the Problems panel and the checks view.
  */
 import * as vscode from 'vscode';
 import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
 import { CHANGES_COMMANDS, registerAgentChanges } from './agent-changes.js';
+import { CI_COMMANDS, registerCiFailures, type FailedChecks } from './ci-diagnostics.js';
 import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
 import { EPIC_COMMANDS, registerEpicProgress } from './epic-progress.js';
@@ -35,6 +37,7 @@ export const COMMANDS = {
   ...CHANGES_COMMANDS,
   ...EPIC_COMMANDS,
   ...REVIEW_COMMANDS,
+  ...CI_COMMANDS,
 } as const;
 
 const CONTEXT_REFRESH_MS = 60_000;
@@ -74,7 +77,7 @@ export async function openFileAt(event: Extract<EditorBridgeEvent, { type: 'open
 export function activate(
   context: vscode.ExtensionContext,
   options: ActivateOptions = {},
-): { shipState: ShipStateStore; review: ReviewFindings } {
+): { shipState: ShipStateStore; review: ReviewFindings; failures: FailedChecks } {
   const config = bridgeConfigFromSettings(
     options.setting ?? ((key) => vscode.workspace.getConfiguration().get(key)),
   );
@@ -167,7 +170,8 @@ export function activate(
     for (const line of describeShipStateChange(previous, next)) output.appendLine(line);
   });
   registerFinalize(context, { send, shipState, focusChat: () => focus('chat') });
-  const review = registerReviewFindings(context, { send, folder, store: shipState });
+  const failures = registerCiFailures(context, { send, folder, store: shipState });
+  const review = registerReviewFindings(context, { send, folder, store: shipState, failures });
   async function refreshShipState(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'shipState' });
@@ -208,7 +212,7 @@ export function activate(
   );
   void refreshContext();
   void refreshShipState();
-  return { shipState, review };
+  return { shipState, review, failures };
 }
 
 export function deactivate(): void {}

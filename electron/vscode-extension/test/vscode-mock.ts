@@ -57,6 +57,11 @@ export const mockState = {
   /** Answers for the next `showInputBox` calls, in order. */
   inputAnswers: [] as Array<string | undefined>,
   editListeners: [] as Array<Listener<unknown>>,
+  diagnosticCollections: [] as MockDiagnosticCollection[],
+  codeActionProviders: [] as Array<{
+    selector: unknown;
+    provider: { provideCodeActions(doc: unknown, range: unknown, ctx: unknown): unknown };
+  }>,
   openListeners: [] as Array<Listener<unknown>>,
   closeListeners: [] as Array<Listener<unknown>>,
 };
@@ -130,6 +135,8 @@ export function resetVscodeMock(): void {
   mockState.commentControllers.length = 0;
   mockState.inputAnswers.length = 0;
   mockState.editListeners.length = 0;
+  mockState.diagnosticCollections.length = 0;
+  mockState.codeActionProviders.length = 0;
   mockState.openListeners.length = 0;
   mockState.closeListeners.length = 0;
   mockState.quickPickAnswer = undefined;
@@ -201,6 +208,85 @@ export const comments = {
 export function fireTextDocumentChange(): void {
   for (const l of mockState.textDocumentListeners) l({});
 }
+
+export const DiagnosticSeverity = { Error: 0, Warning: 1, Information: 2, Hint: 3 } as const;
+
+export class Diagnostic {
+  source?: string;
+  code?: string | number;
+  constructor(
+    public range: Range,
+    public message: string,
+    public severity: number = DiagnosticSeverity.Error,
+  ) {}
+}
+
+export interface MockDiagnosticCollection {
+  name: string;
+  /** Diagnostics by URI string. */
+  entries: Map<string, Diagnostic[]>;
+  /** URI strings passed to `set`, in order; `clear` and `delete` are logged as `clear` / `delete:<uri>`. */
+  log: string[];
+  disposed: boolean;
+  set(uri: Uri, diagnostics: Diagnostic[]): void;
+  delete(uri: Uri): void;
+  clear(): void;
+  get(uri: Uri): Diagnostic[] | undefined;
+  dispose(): void;
+}
+
+export class CodeActionKind {
+  static readonly QuickFix = new CodeActionKind('quickfix');
+  constructor(readonly value: string) {}
+}
+
+export class CodeAction {
+  diagnostics?: Diagnostic[];
+  command?: { command: string; title: string; arguments?: unknown[] };
+  constructor(
+    readonly title: string,
+    readonly kind?: CodeActionKind,
+  ) {}
+}
+
+export const languages = {
+  createDiagnosticCollection: vi.fn((name: string) => {
+    const c: MockDiagnosticCollection = {
+      name,
+      entries: new Map(),
+      log: [],
+      disposed: false,
+      set(uri, diagnostics) {
+        c.entries.set(uri.toString(), diagnostics);
+        c.log.push(uri.toString());
+      },
+      delete(uri) {
+        c.entries.delete(uri.toString());
+        c.log.push(`delete:${uri.toString()}`);
+      },
+      clear() {
+        c.entries.clear();
+        c.log.push('clear');
+      },
+      get: (uri) => c.entries.get(uri.toString()),
+      dispose() {
+        c.entries.clear();
+        c.disposed = true;
+      },
+    };
+    mockState.diagnosticCollections.push(c);
+    return c;
+  }),
+  registerCodeActionsProvider: vi.fn(
+    (
+      selector: unknown,
+      provider: { provideCodeActions(doc: unknown, range: unknown, ctx: unknown): unknown },
+    ) => {
+      mockState.codeActionProviders.push({ selector, provider });
+      return disposable();
+    },
+  ),
+};
 
 export const StatusBarAlignment = { Left: 1, Right: 2 } as const;
 export const TextEditorRevealType = { InCenterIfOutsideViewport: 2 } as const;
