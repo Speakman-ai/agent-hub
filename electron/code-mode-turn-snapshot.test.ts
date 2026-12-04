@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'fs';
 import os from 'os';
@@ -24,6 +25,7 @@ import {
   restoreTurnFile,
   TURN_REF_ROOT,
 } from './code-mode-turn-snapshot.js';
+import { resolveWorktreeTarget } from './code-mode-worktree-path.js';
 
 // Test setup switches branches; the session git guard only applies to agent sessions.
 const ENV = { ...process.env, AGENT_HUB_SESSION_ID: '', AGENT_HUB_PROTECT_SESSION_BRANCH: '' };
@@ -149,7 +151,7 @@ describe('turn snapshots', () => {
       kind: 'text',
       text: 'one\ntwo\n',
     });
-    await restoreTurnFile(sub, 's1', 't1', 'edit.ts', path.join(sub, 'edit.ts'), false);
+    await restoreTurnFile(sub, 's1', 't1', 'edit.ts', 'edit.ts', false);
     expect(read('src/edit.ts')).toBe('one\ntwo\n');
   });
 
@@ -168,14 +170,7 @@ describe('turn snapshots', () => {
       kind: 'text',
       text: 'before\n',
     });
-    await restoreTurnFile(
-      repo,
-      's1',
-      'tab1',
-      'src/a\tb.txt',
-      path.join(repo, 'src/a\tb.txt'),
-      false,
-    );
+    await restoreTurnFile(repo, 's1', 'tab1', 'src/a\tb.txt', 'src/a\tb.txt', false);
     expect(read('src/a\tb.txt')).toBe('before\n');
   });
 
@@ -232,28 +227,20 @@ describe('turn-start content', () => {
     write('src/edit.ts', 'agent edit\n');
     rmSync(path.join(repo, 'src/gone.ts'));
     write('src/new/deep.ts', 'new\n');
-    const target = (rel: string) => path.join(repo, rel);
     for (const rel of ['src/edit.ts', 'src/gone.ts', 'src/new/deep.ts']) {
-      expect(
-        await restoreTurnFile(repo, 's1', 't1', rel, target(rel), rel === 'src/new/deep.ts'),
-      ).toEqual({ ok: true });
+      expect(await restoreTurnFile(repo, 's1', 't1', rel, rel, rel === 'src/new/deep.ts')).toEqual({
+        ok: true,
+      });
     }
     expect(read('src/edit.ts')).toBe('one\ntwo\n');
     expect(read('src/gone.ts')).toBe('bye\n');
-    expect(existsSync(target('src/new/deep.ts'))).toBe(false);
+    expect(existsSync(path.join(repo, 'src/new/deep.ts'))).toBe(false);
   });
 
   it('leaves a file alone when its start entry is missing and the turn did not create it', async () => {
     write('src/unknown.ts', 'keep me\n');
     expect(
-      await restoreTurnFile(
-        repo,
-        's1',
-        't1',
-        'src/unknown.ts',
-        path.join(repo, 'src/unknown.ts'),
-        false,
-      ),
+      await restoreTurnFile(repo, 's1', 't1', 'src/unknown.ts', 'src/unknown.ts', false),
     ).toEqual({
       ok: false,
       error: 'Could not find the pre-turn content of src/unknown.ts, so it was left as it is.',
@@ -266,8 +253,37 @@ describe('turn-start content', () => {
     execFileSync('chmod', ['755', path.join(repo, 'run.sh')]);
     await recordTurnStart(repo, 's1', 't2');
     rmSync(path.join(repo, 'run.sh'));
-    await restoreTurnFile(repo, 's1', 't2', 'run.sh', path.join(repo, 'run.sh'), false);
+    await restoreTurnFile(repo, 's1', 't2', 'run.sh', 'run.sh', false);
     expect(statSync(path.join(repo, 'run.sh')).mode & 0o111).not.toBe(0);
+  });
+
+  it('refuses a restore after a folder is swapped for a link out of the worktree', async () => {
+    const outside = mkdtempSync(path.join(os.tmpdir(), 'turn-outside-'));
+    try {
+      writeFileSync(path.join(outside, 'edit.ts'), 'outside\n');
+      write('src/edit.ts', 'agent edit\n');
+      const checked = await resolveWorktreeTarget(repo, 'src/edit.ts');
+      expect(checked.ok).toBe(true);
+      try {
+        rmSync(path.join(repo, 'src'), { recursive: true });
+        symlinkSync(outside, path.join(repo, 'src'), 'dir');
+      } catch {
+        return; // Symlinks are not permitted here.
+      }
+      // The write (a modified file) and the delete (a file the turn added).
+      for (const [relPath, created] of [
+        ['src/edit.ts', false],
+        ['src/new.ts', true],
+      ] as const) {
+        expect(await restoreTurnFile(repo, 's1', 't1', relPath, 'src/edit.ts', created)).toEqual({
+          ok: false,
+          error: "src/edit.ts is outside this session's worktree.",
+        });
+      }
+      expect(readFileSync(path.join(outside, 'edit.ts'), 'utf8')).toBe('outside\n');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 
@@ -285,7 +301,7 @@ describe('filtered files', () => {
     await recordTurnEnd(repo, 's1', 'f1');
 
     for (const rel of ['src/win.crlf', 'src/sub/asset.big']) {
-      await restoreTurnFile(repo, 's1', 'f1', rel, path.join(repo, rel), false);
+      await restoreTurnFile(repo, 's1', 'f1', rel, rel, false);
     }
     expect(read('src/win.crlf')).toBe('one\r\ntwo\r\n');
     expect(read('src/sub/asset.big')).toBe('real bytes\n');
@@ -319,7 +335,7 @@ describe("flags in the user's index", () => {
         kind: 'text',
         text: 'pre-turn bytes\n',
       });
-      await restoreTurnFile(repo, 's1', 'a1', 'src/edit.ts', path.join(repo, 'src/edit.ts'), false);
+      await restoreTurnFile(repo, 's1', 'a1', 'src/edit.ts', 'src/edit.ts', false);
       expect(read('src/edit.ts')).toBe('pre-turn bytes\n');
       // The user's index, flag included, is untouched.
       expect(readFileSync(path.join(repo, '.git', 'index')).equals(userIndex)).toBe(true);
@@ -358,7 +374,7 @@ describe('turns that change .gitattributes', () => {
       text: 'real bytes\n',
     });
     for (const rel of ['win.crlf', 'asset.big']) {
-      await restoreTurnFile(repo, 's1', 'g1', rel, path.join(repo, rel), false);
+      await restoreTurnFile(repo, 's1', 'g1', rel, rel, false);
     }
     expect(read('win.crlf')).toBe('one\r\ntwo\r\n');
     expect(read('asset.big')).toBe('real bytes\n');
@@ -374,7 +390,7 @@ describe('turns that change .gitattributes', () => {
     await recordTurnEnd(repo, 's1', 'g2');
 
     for (const rel of ['plain.big', 'lf.crlf']) {
-      await restoreTurnFile(repo, 's1', 'g2', rel, path.join(repo, rel), false);
+      await restoreTurnFile(repo, 's1', 'g2', rel, rel, false);
     }
     expect(read('plain.big')).toBe('plain bytes\n');
     expect(read('lf.crlf')).toBe('a\nb\n');
@@ -391,7 +407,7 @@ describe('turns that change .gitattributes', () => {
     await recordTurnEnd(repo, 's1', 'nl');
 
     for (const rel of ['odd\nname.crlf', 'odd\nasset.big']) {
-      await restoreTurnFile(repo, 's1', 'nl', rel, path.join(repo, rel), false);
+      await restoreTurnFile(repo, 's1', 'nl', rel, rel, false);
     }
     expect(
       readFileSync(path.join(repo, 'odd\nname.crlf')).equals(Buffer.from('one\r\ntwo\r\n')),
@@ -405,7 +421,7 @@ describe('turns that change .gitattributes', () => {
     await recordTurnStart(repo, 's1', 'g3');
     sh('config', 'core.autocrlf', 'false');
     write('dos.txt', 'agent\n');
-    await restoreTurnFile(repo, 's1', 'g3', 'dos.txt', path.join(repo, 'dos.txt'), false);
+    await restoreTurnFile(repo, 's1', 'g3', 'dos.txt', 'dos.txt', false);
     expect(read('dos.txt')).toBe('x\r\ny\r\n');
   });
 });

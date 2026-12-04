@@ -25,6 +25,7 @@ import type {
   TurnFileChange,
   TurnFileContent,
 } from './code-mode-editor-protocol.js';
+import { removeWorktreeFile, writeWorktreeFile } from './code-mode-worktree-path.js';
 
 export const TURN_REF_ROOT = 'refs/worktree/agent-hub/turns';
 /** Turns kept per session; older refs are deleted after each new start. */
@@ -624,7 +625,10 @@ export type RestoreResult = { ok: true } | { ok: false; error: string };
 /**
  * Put one file back the way it was at the start of a turn: rewrite it,
  * delete it when the turn added it, recreate it when the turn deleted it.
- * `target` is the already-checked absolute path for `relPath`.
+ * `target` is the worktree-relative path `resolveWorktreeTarget` checked for
+ * `relPath`. The agent can swap folders for symlinks after that check, so the
+ * write and delete go through the helpers that check the path again as they
+ * touch it. A turn-start symlink (mode 120000) is not recreated.
  */
 export async function restoreTurnFile(
   folder: string,
@@ -648,23 +652,11 @@ export async function restoreTurnFile(
         error: `Could not find the pre-turn content of ${relPath}, so it was left as it is.`,
       };
     }
-    await fsp.rm(target, { force: true });
-    return { ok: true };
+    return removeWorktreeFile(folder, target);
   }
   if (entry.mode !== '100644' && entry.mode !== '100755') {
     return { ok: false, error: `${relPath} is not a regular file; restore it by hand.` };
   }
   const blob = (await git(folder, ['cat-file', 'blob', entry.sha])).stdout;
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-  // Replace rather than write through: the path may now be a symlink leading out.
-  const existing = await fsp.lstat(target).catch(() => null);
-  if (existing && !existing.isFile()) {
-    if (existing.isDirectory()) {
-      return { ok: false, error: `${relPath} is now a folder; restore it by hand.` };
-    }
-    await fsp.rm(target, { force: true });
-  }
-  await fsp.writeFile(target, blob, { mode: entry.mode === '100755' ? 0o755 : 0o644 });
-  if (existing?.isFile()) await fsp.chmod(target, entry.mode === '100755' ? 0o755 : 0o644);
-  return { ok: true };
+  return writeWorktreeFile(folder, target, blob, entry.mode === '100755' ? 0o755 : 0o644);
 }

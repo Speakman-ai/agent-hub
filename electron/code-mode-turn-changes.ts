@@ -325,7 +325,7 @@ export function createTurnChanges(deps: TurnChangesDeps) {
             sessionId,
             turnId,
             p,
-            target.path,
+            target.relative,
             created,
           );
           if (!restored.ok) return { ok: false, error: 'bad-request', message: restored.error };
