@@ -31,7 +31,11 @@ import { pickAgentForCard, pickLead, pickMainDevAgent } from './routing.js';
 import { agentAcceptsAutonomousTickets } from './agent-autonomy.js';
 import { hasHoldLabel } from './epic-manager-events.js';
 import { canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
-import { isDesktopRunSession } from './desktop-runner/session-runner.js';
+import {
+  desktopRunnerSupportsTurnAccess,
+  desktopRunnerTarget,
+} from './desktop-runner/session-runner.js';
+import { desktopRunManagerRefusal } from './desktop-runner/turn-access.js';
 import type {
   Stmts,
   Project,
@@ -2260,18 +2264,19 @@ export function ensureOrchestratedEpicManager(
   const latestPlanning = d.stmts.getLatestEpicPlanningSession?.get(epic.id) as
     | SessionRow
     | undefined;
-  // A session on the owner's machine never becomes the manager: the manager
-  // runs on wake-ups the Hub starts.
+  // A session on the owner's machine is adopted only when that machine can
+  // run the manager's planning turns (or is offline and checks per turn).
   const planningSession =
     requested ??
     (latestPlanning &&
     latestPlanning.owner_user_id === ownerUserId &&
-    !isDesktopRunSession(latestPlanning)
+    machineCanManageEpic(latestPlanning, ownerUserId)
       ? latestPlanning
       : undefined);
   // A named session that cannot run the epic is refused, not swapped for a
-  // new manager chat: the caller asked for that session specifically.
-  if (requested && (!canRunEpicFromSession(requested) || isDesktopRunSession(requested))) {
+  // new manager chat: the caller asked for that session specifically. The
+  // caller already checked a named session on a machine.
+  if (requested && !canRunEpicFromSession(requested)) {
     return null;
   }
   if (planningSession && canRunEpicFromSession(planningSession)) {
@@ -2523,4 +2528,15 @@ export function restoreAutonomousCrons(): void {
       console.error(`[Autonomous] Failed to restore cron for project "${project.id}":`, msg);
     }
   }
+}
+
+/**
+ * Whether a planning session may become the epic's manager on its machine:
+ * any Hub session, or one on its owner's machine unless the connected app is
+ * too old to run the manager's planning turns.
+ */
+function machineCanManageEpic(session: SessionRow, ownerUserId: string | null): boolean {
+  const target = desktopRunnerTarget(session);
+  if (!target) return true;
+  return !desktopRunManagerRefusal(desktopRunnerSupportsTurnAccess(ownerUserId, target));
 }

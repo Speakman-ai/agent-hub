@@ -324,15 +324,15 @@ describe('FinalizeAutomationSelect', () => {
       />,
     );
     fireEvent.click(screen.getByTestId('finalize-automation-select'));
-    const orchestrate = screen.getByTestId('finalize-automation-option-orchestrate');
-    expect(orchestrate).toBeDisabled();
-    expect(orchestrate).toHaveTextContent(
-      'Orchestrate is not available yet on sessions that run on a machine.',
+    const design = screen.getByTestId('finalize-automation-option-design');
+    expect(design).toBeDisabled();
+    expect(design).toHaveTextContent(
+      'Design is not available yet on sessions that run on a machine.',
     );
-    for (const v of ['scoping', 'consult', 'merge']) {
+    for (const v of ['scoping', 'consult', 'merge', 'orchestrate']) {
       expect(screen.getByTestId(`finalize-automation-option-${v}`)).not.toBeDisabled();
     }
-    fireEvent.click(orchestrate);
+    fireEvent.click(design);
     expect(api.updateSession).not.toHaveBeenCalled();
   });
 });

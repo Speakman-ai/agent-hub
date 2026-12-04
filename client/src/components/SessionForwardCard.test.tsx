@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ExtractedForward } from '@shared/utils/extractForwardBlocks';
 import { orchestrateLaunch, setOrchestrateSessionActive } from '../utils/orchestrateLaunchSettings';
@@ -45,6 +45,7 @@ const {
   SessionForwardSlot,
   SessionForwardDock,
   SessionForwardDockContext,
+  SessionForwardSourceMachineContext,
 } = await import('./SessionForwardCard');
 
 const forward: ExtractedForward = {
@@ -122,6 +123,88 @@ describe('SessionForwardCard', () => {
     fireEvent.click(screen.getByTestId('session-forward-open'));
     expect(onOpenSession).toHaveBeenCalledWith('ada', 'sess-1');
     expect(screen.queryByTestId('session-forward')).toBeNull();
+  });
+
+  describe('where the session runs', () => {
+    const started = {
+      sessionId: 'sess-1',
+      agentId: 'ada',
+      projectId: 'app',
+      name: 'Fix login',
+      skippedSkills: [],
+      ref: '@[Fix login](session:sess-1)',
+    };
+    const desktopApp = (linked: boolean) => {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = {
+        desktopRunnerMachineId: 'mac-1',
+        prepareLocalSession: vi.fn(),
+        localSessionStatus: vi.fn(async () => ({ linked })),
+      };
+    };
+    afterEach(() => {
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    });
+
+    it('shows Cloud only in a browser and starts a cloud session', async () => {
+      dispatchSession.mockResolvedValue(started);
+      render(<SessionForwardCard forward={forward} />);
+      expect(screen.getByTestId('session-forward-target').textContent).toBe('Cloud');
+      fireEvent.click(screen.getByTestId('session-forward'));
+      await waitFor(() => expect(dispatchSession).toHaveBeenCalled());
+      expect(dispatchSession.mock.calls[0][1].runner).toBeUndefined();
+    });
+
+    it('defaults to this computer from a session on this machine and sends the runner', async () => {
+      desktopApp(true);
+      dispatchSession.mockResolvedValue(started);
+      render(
+        <SessionForwardSourceMachineContext.Provider value="mac-1">
+          <SessionForwardCard forward={forward} />
+        </SessionForwardSourceMachineContext.Provider>,
+      );
+      await waitFor(() =>
+        expect((screen.getByTestId('session-forward-target') as HTMLSelectElement).value).toBe(
+          'this-computer',
+        ),
+      );
+      fireEvent.click(screen.getByTestId('session-forward'));
+      await waitFor(() => expect(dispatchSession).toHaveBeenCalled());
+      expect(dispatchSession.mock.calls[0][1].runner).toEqual({
+        kind: 'desktop',
+        machineId: 'mac-1',
+      });
+    });
+
+    it('defaults to Cloud from a cloud session and can be switched to this computer', async () => {
+      desktopApp(true);
+      dispatchSession.mockResolvedValue(started);
+      render(<SessionForwardCard forward={forward} />);
+      await waitFor(() =>
+        expect(screen.getByTestId('session-forward-target').tagName).toBe('SELECT'),
+      );
+      const select = screen.getByTestId('session-forward-target') as HTMLSelectElement;
+      expect(select.value).toBe('cloud');
+      fireEvent.change(select, { target: { value: 'this-computer' } });
+      fireEvent.click(screen.getByTestId('session-forward'));
+      await waitFor(() => expect(dispatchSession).toHaveBeenCalled());
+      expect(dispatchSession.mock.calls[0][1].runner).toEqual({
+        kind: 'desktop',
+        machineId: 'mac-1',
+      });
+    });
+
+    it('offers Cloud only when the project has no folder on this machine', async () => {
+      desktopApp(false);
+      render(
+        <SessionForwardSourceMachineContext.Provider value="mac-1">
+          <SessionForwardCard forward={forward} />
+        </SessionForwardSourceMachineContext.Provider>,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('session-forward-target').textContent).toBe('Cloud');
+    });
   });
 
   it('shows the dispatch error and does not mark the card forwarded', async () => {

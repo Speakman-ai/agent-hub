@@ -353,6 +353,7 @@ import { desktopTurnSourceLabel, queuedDesktopTurnSource } from './desktop-runne
 import {
   attachDesktopRunnerStatusBroadcast,
   setDesktopRunnerOwnerLookup,
+  desktopRunnerState,
   desktopRunnerTarget,
   machineLabel,
 } from './desktop-runner/session-runner.js';
@@ -2109,6 +2110,13 @@ const epicManager = new EpicManager({
     persistWatchSystemMessage(sessionId, content, meta),
   broadcast: (event) => broadcast(event),
   enrichSession: (row) => enrichSessionForClientForEpic(row, stmts!),
+  managerMachineWait: (manager) => {
+    const target = desktopRunnerTarget(manager);
+    if (!target) return null;
+    return desktopRunnerState(getSessionOwner(manager.id), target).online
+      ? null
+      : machineLabel(target);
+  },
   // A board change (often the manager's own override) re-runs readiness for
   // projects with a running epic. Debounced: one change usually broadcasts
   // several kanban updates.
@@ -2128,6 +2136,7 @@ const epicManager = new EpicManager({
 });
 setEpicManager(epicManager);
 attachEpicManager(epicManager);
+desktopRunnerRegistry.on('connect', () => epicManager.machineConnected());
 setEpicWorkerStarter(spawnEpicWorkerForCard);
 
 // The session's environment, owned by the session rather than by whichever

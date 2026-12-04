@@ -741,7 +741,7 @@ export function getOrCreateBoard(
       board,
       columns: stmts.getKanbanColumns.all(board.id) as KanbanColumnRow[],
       cards: includeCards ? (stmts.getKanbanCards.all(board.id) as KanbanCardRow[]) : [],
-      epics: stmts.getKanbanEpics.all(board.id) as KanbanEpicRow[],
+      epics: boardEpicRows(stmts, board.id),
       phases: stmts.getKanbanPhases.all(board.id) as KanbanPhaseRow[],
       specItems: stmts.getKanbanSpecItems.all(board.id) as KanbanEpicSpecItemRow[],
     };
@@ -777,6 +777,18 @@ export function getOrCreateBoard(
 }
 
 /**
+ * The board's epics, each marked with the machine its manager is waiting for
+ * when that manager runs on an offline machine.
+ */
+export function boardEpicRows(stmts: Stmts, boardId: string): KanbanEpicRow[] {
+  const manager = getEpicManager();
+  return (stmts.getKanbanEpics.all(boardId) as KanbanEpicRow[]).map((epic) => {
+    const machine = manager?.machineWaitFor(epic.id) ?? null;
+    return machine ? { ...epic, manager_waiting_for_machine: machine } : epic;
+  });
+}
+
+/**
  * Read the structural board data (columns, epics, phases, spec items) for an
  * existing board. All four reads run in one synchronous tick with no `await`
  * between them, so — per the async-boundary guarantee — they observe a single
@@ -795,7 +807,7 @@ function readBoardStructureSync(
 } {
   return {
     columns: stmts.getKanbanColumns.all(boardId) as KanbanColumnRow[],
-    epics: stmts.getKanbanEpics.all(boardId) as KanbanEpicRow[],
+    epics: boardEpicRows(stmts, boardId),
     phases: stmts.getKanbanPhases.all(boardId) as KanbanPhaseRow[],
     specItems: stmts.getKanbanSpecItems.all(boardId) as KanbanEpicSpecItemRow[],
   };

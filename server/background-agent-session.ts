@@ -232,6 +232,11 @@ export function dispatchBackgroundAgentSession(
      * created broadcast so clients leave it off the left session list.
      */
     spawnedFromSessionId?: string | null;
+    /**
+     * Run the session on this desktop machine. The prompt goes out as
+     * `senderUserId` typing on that machine (they pressed Session forward there).
+     */
+    desktopRunner?: { machineId: string; machineName: string; senderUserId: string };
   } = {},
 ): BackgroundSessionDispatchResult {
   const deps = hook;
@@ -277,10 +282,18 @@ export function dispatchBackgroundAgentSession(
     opts.sessionName?.trim() || backgroundSessionName(cfg.name),
     engine,
     model,
-    defaultSessionUseWorktreeFlag(project),
+    // A desktop-run session works in the machine's own worktree, never a Hub one.
+    opts.desktopRunner ? 0 : defaultSessionUseWorktreeFlag(project),
     0,
     1,
   );
+  if (opts.desktopRunner) {
+    stmts.setSessionDesktopRunner.run(
+      opts.desktopRunner.machineId,
+      opts.desktopRunner.machineName,
+      sessionId,
+    );
+  }
   // Before anything broadcasts about the session: the broadcast filter
   // caches whether a session is hidden on first sight.
   if (opts.hidden) stmts.markSessionHidden.run(sessionId);
@@ -332,6 +345,14 @@ export function dispatchBackgroundAgentSession(
       sessionId,
       content: cfg.prompt,
       ...(opts.userMessageId ? { _userMessageId: opts.userMessageId } : {}),
+      ...(opts.desktopRunner
+        ? {
+            _desktopTurnPerson: {
+              userId: opts.desktopRunner.senderUserId,
+              machineId: opts.desktopRunner.machineId,
+            },
+          }
+        : {}),
     })
     .catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);

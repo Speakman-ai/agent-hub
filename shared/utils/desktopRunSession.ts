@@ -145,3 +145,14 @@ export function applyDesktopRunnerStatus<T extends DesktopRunSessionFields>(
   });
   return changed ? next : sessions;
 }
+
+/**
+ * Line for the epic page when the epic's manager runs on a machine that is
+ * offline (`manager_waiting_for_machine` on the board's epic list), else null.
+ */
+export function epicManagerWaitLabel(
+  epic: { manager_waiting_for_machine?: string | null } | null | undefined,
+): string | null {
+  const machine = epic?.manager_waiting_for_machine?.trim();
+  return machine ? `Manager waiting for ${machine}. Updates go out when it reconnects.` : null;
+}

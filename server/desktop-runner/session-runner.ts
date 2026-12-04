@@ -70,6 +70,11 @@ export interface DesktopTurnSender {
   fromQueue: boolean;
   /** What started an automated turn; wins over the flags below. */
   source?: DesktopTurnSource | null;
+  /**
+   * A message the Hub sends for a person, as typed on that machine (a Session
+   * forward they pressed in the desktop app there). Only server code sets it.
+   */
+  person?: { userId: string; machineId: string } | null;
   autoContinuation?: boolean;
   autoResume?: boolean;
   sessionPollerRun?: boolean;
@@ -96,6 +101,7 @@ function flaggedAutomationName(s: DesktopTurnSender): string | null {
 
 export function desktopTurnActor(s: DesktopTurnSender): DesktopTurnActor {
   if (s.source) return { kind: 'automation', source: s.source };
+  if (s.person) return { kind: 'person', userId: s.person.userId, machineId: s.person.machineId };
   const what =
     flaggedAutomationName(s) ?? (s.fromServer || !s.senderUserId ? 'An automated sender' : null);
   if (what) return { kind: 'unattributed', what };
@@ -159,6 +165,19 @@ export function desktopRunnerState(
 ): DesktopRunnerState {
   const info = ownerUserId ? registry.getRunner(ownerUserId, target.machineId) : null;
   return { online: info !== null, automatedTurnsAllowed: info?.automatedTurns !== false };
+}
+
+/**
+ * Whether the machine can apply a restricted turn (`turn-access`): true or
+ * false while it is connected, null while it is offline.
+ */
+export function desktopRunnerSupportsTurnAccess(
+  ownerUserId: string | null,
+  target: DesktopRunnerTarget,
+  registry: DesktopRunnerRegistry = desktopRunnerRegistry,
+): boolean | null {
+  const info = ownerUserId ? registry.getRunner(ownerUserId, target.machineId) : null;
+  return info ? !!info.capabilities?.includes('turn-access') : null;
 }
 
 /** WebSocket event telling a user's clients that one of their machines came or went. */

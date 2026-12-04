@@ -30,6 +30,12 @@ import {
 } from '@shared/utils/extractForwardBlocks';
 import { createSessionForwardStore } from '@shared/utils/sessionForwardStore';
 import {
+  SESSION_FORWARD_TARGET_LABELS,
+  sessionForwardRunner,
+  sessionForwardTargets,
+  type SessionForwardTarget,
+} from '@shared/utils/sessionForwardTarget';
+import {
   DISMISSED_FORWARD_VALUE,
   createSessionForwardDock,
   dockedForwardsFor,
@@ -40,6 +46,8 @@ import { getAuthRecord } from '../utils/auth';
 import { getServerBase } from '../utils/connection';
 import { isWorkflowProject } from '../utils/projectMode';
 import { orchestrateLaunch, useOrchestrateSessionActive } from '../utils/orchestrateLaunchSettings';
+import { clientMachineId } from '../utils/clientMachine';
+import { currentHubUrl, localSessionBridge } from './LocalSessionAction';
 
 interface ForwardRecord {
   sessionId: string;
@@ -59,6 +67,33 @@ export const forwardDock = createSessionForwardDock();
  * stays in its message, so a surface with no dock never loses one.
  */
 export const SessionForwardDockContext = createContext(false);
+
+/** The machine the chat showing the cards runs on; null for cloud sessions. */
+export const SessionForwardSourceMachineContext = createContext<string | null>(null);
+
+/**
+ * Whether this desktop app has a folder linked to `projectId`: null outside
+ * the desktop app or while the answer is loading.
+ */
+function useProjectLinkedHere(projectId: string | null | undefined): boolean | null {
+  const [linked, setLinked] = useState<{ projectId: string; linked: boolean } | null>(null);
+  useEffect(() => {
+    const ask = localSessionBridge()?.localSessionStatus;
+    if (!projectId || !clientMachineId() || typeof ask !== 'function') return;
+    let live = true;
+    Promise.resolve(ask({ hubUrl: currentHubUrl(), projectId }))
+      .then((status) => {
+        if (live && status && typeof status.linked === 'boolean') {
+          setLinked({ projectId, linked: status.linked });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+  return linked && linked.projectId === projectId ? linked.linked : null;
+}
 
 function cardKeys(
   sessionId: string | null | undefined,
@@ -174,6 +209,19 @@ function SessionForwardCard({
     [sessionId, messageId, forward.forwardId, occurrence],
   );
   const [chosen, setChosen] = useState<{ key: string; mode: SessionForwardMode } | null>(null);
+  const machineId = clientMachineId();
+  const sourceMachineId = useContext(SessionForwardSourceMachineContext);
+  const projectLinked = useProjectLinkedHere(projectId);
+  const targets = sessionForwardTargets({
+    machineId,
+    projectLinked,
+    sourceMachineId,
+    cardId: forward.cardId,
+  });
+  const [chosenTarget, setChosenTarget] = useState<{
+    key: string;
+    target: SessionForwardTarget;
+  } | null>(null);
   // The Orchestrate chat's settings, from the server (null until loaded).
   const launch = orchestrateLaunch.useSettings(sessionId);
   const railMode = launch?.mode ?? 'manual';
@@ -198,6 +246,8 @@ function SessionForwardCard({
     epicMode,
   });
   const setMode = (next: SessionForwardMode) => setChosen({ key: identity, mode: next });
+  const picked = chosenTarget?.key === identity ? chosenTarget.target : null;
+  const target = picked && targets.options.includes(picked) ? picked : targets.defaultTarget;
   // `loaded` is the saved record for one identity. Until it matches the
   // current card, that card may already be forwarded, so Session forward
   // stays disabled.
@@ -262,6 +312,9 @@ function SessionForwardCard({
         mode: ship,
         ...(modeChosen ? { modeChosen: true } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
+        ...(sessionForwardRunner(target, machineId)
+          ? { runner: sessionForwardRunner(target, machineId) }
+          : {}),
       };
       const started = sessionId
         ? await api.dispatchSession(projectId, request, { parentSessionId: sessionId })
@@ -456,6 +509,32 @@ function SessionForwardCard({
                 ))}
               </select>
               <span className="text-[11px] text-gray-500">{selected?.description}</span>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1">
+              <span className="text-[10px] uppercase tracking-wide text-amber-200/60">Runs on</span>
+              {targets.options.length > 1 ? (
+                <select
+                  data-testid="session-forward-target"
+                  value={target}
+                  onChange={(event) =>
+                    setChosenTarget({
+                      key: identity,
+                      target: event.target.value as SessionForwardTarget,
+                    })
+                  }
+                  className="min-w-0 max-w-full rounded-md border border-gray-700 bg-gray-900 px-2 py-1.5 text-sm text-gray-100"
+                >
+                  {targets.options.map((option) => (
+                    <option key={option} value={option}>
+                      {SESSION_FORWARD_TARGET_LABELS[option]}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span data-testid="session-forward-target" className="py-1.5 text-sm text-gray-300">
+                  {SESSION_FORWARD_TARGET_LABELS[target]}
+                </span>
+              )}
             </label>
             <button
               type="button"

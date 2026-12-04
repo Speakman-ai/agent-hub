@@ -1405,6 +1405,8 @@ export interface KanbanEpicRow {
   manager_agent_id?: string | null;
   /** Whether a live manager exists and is dispatching; only on the board's epic list. */
   manager_state?: EpicManagerState;
+  /** The offline machine the manager runs on and waits for; only on the board's epic list. */
+  manager_waiting_for_machine?: string | null;
   position: number;
   created_at: string;
   updated_at: string;
@@ -5049,6 +5051,12 @@ export interface ChatMessage {
    * desktop-run session runs the turn only when that user is its owner.
    */
   _desktopTurnSource?: DesktopTurnSource;
+  /**
+   * Internal: a message the Hub sends for a person, as if they typed it on
+   * that machine (the first prompt of a Session forward they pressed in the
+   * desktop app there). Stripped from client WebSocket messages.
+   */
+  _desktopTurnPerson?: { userId: string; machineId: string };
 }
 
 export interface CancelMessage {

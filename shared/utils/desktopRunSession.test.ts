@@ -6,6 +6,7 @@ import {
   desktopRunComposerBlock,
   desktopRunFinalizeBlock,
   desktopRunOfflineReason,
+  epicManagerWaitLabel,
   isDesktopRunnerStatusEvent,
   runsOnLabel,
 } from './desktopRunSession';
@@ -142,5 +143,19 @@ describe('canOpenCodeModeHere', () => {
     expect(canOpenCodeModeHere(desktop, browser)).toBe(false);
     expect(canOpenCodeModeHere(localSession, browser)).toBe(false);
     expect(canOpenCodeModeHere(null, localUi)).toBe(false);
+  });
+});
+
+describe('epicManagerWaitLabel', () => {
+  it('names the machine the manager waits for', () => {
+    expect(epicManagerWaitLabel({ manager_waiting_for_machine: 'Alice MacBook' })).toBe(
+      'Manager waiting for Alice MacBook. Updates go out when it reconnects.',
+    );
+  });
+
+  it('is null when the manager is not waiting', () => {
+    expect(epicManagerWaitLabel({})).toBeNull();
+    expect(epicManagerWaitLabel({ manager_waiting_for_machine: null })).toBeNull();
+    expect(epicManagerWaitLabel(null)).toBeNull();
   });
 });

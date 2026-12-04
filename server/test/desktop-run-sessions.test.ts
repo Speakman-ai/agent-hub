@@ -220,27 +220,24 @@ describe('session modes on a desktop-run session', () => {
       .expect(200);
   });
 
-  it('refuses Orchestrate and other closed modes, naming the mode', async () => {
+  it('takes Orchestrate and still refuses Design', async () => {
     const session = await createDesktopSession('mac-3');
-    const res = await patch(session.id, { session_mode: 'orchestrate' }).expect(400);
-    expect(res.body).toEqual({
-      error: 'desktop_run_session',
-      message: 'Orchestrate is not available yet on sessions that run on a machine.',
-    });
-    const put = await request
+    const orch = await patch(session.id, { session_mode: 'orchestrate' }).expect(200);
+    expect(orch.body.session_mode).toBe('orchestrate');
+    await request
       .put(`/api/sessions/${session.id}/mode`)
       .set(as('alice'))
-      .send({ mode: 'orchestrate' });
-    expect(put.status).toBe(400);
+      .send({ mode: 'orchestrate' })
+      .expect(200);
+    // Design stays closed (its other guards answer first on this session).
+    await patch(session.id, { session_mode: 'design' }).expect(400);
   });
 
-  it('refuses Epic mode that would come back with planning off', async () => {
+  it('takes Epic mode coming back with planning off (the epic manager)', async () => {
     const session = await createDesktopSession('mac-3');
     getStmtsRef().setSessionEpicPlanning.run(0, session.id);
-    const res = await patch(session.id, { session_mode: 'scoping' }).expect(400);
-    expect(res.body.message).toBe(
-      'Starting the epic from Epic mode is not available yet on sessions that run on a machine.',
-    );
+    const res = await patch(session.id, { session_mode: 'scoping' }).expect(200);
+    expect(res.body.session_mode).toBe('scoping');
   });
 
   it('tells an app that cannot run read-only turns to update', async () => {
@@ -248,6 +245,8 @@ describe('session modes on a desktop-run session', () => {
     const res = await patch(session.id, { session_mode: 'scoping' }).expect(400);
     expect(res.body.message).toMatch(/^Update the Agent Hub desktop app/);
     await patch(session.id, { ask_mode: true }).expect(400);
+    const orch = await patch(session.id, { session_mode: 'orchestrate' }).expect(400);
+    expect(orch.body.message).toMatch(/^Update the Agent Hub desktop app/);
     // Skill Builder needs no read-only access, so the older app can run it.
     await patch(session.id, { session_mode: 'skill-builder' }).expect(200);
   });

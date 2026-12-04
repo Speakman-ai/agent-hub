@@ -90,8 +90,8 @@ describe('FinalizeBar on a desktop-run session', () => {
       );
     });
     const option = (v: string) => touchables.get(`finalize-automation-option-${v}`);
-    expect(option('orchestrate').disabled).toBe(true);
-    for (const v of ['scoping', 'consult', 'merge']) {
+    expect(option('design').disabled).toBe(true);
+    for (const v of ['scoping', 'consult', 'merge', 'orchestrate']) {
       expect(option(v).disabled, v).toBe(false);
     }
   });

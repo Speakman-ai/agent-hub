@@ -3,6 +3,7 @@ import {
   DESKTOP_TURN_SOURCE_KINDS,
   decideDesktopTurn,
   epicAutomationStartedBy,
+  epicManagerActingFor,
   finalizeAutomationActingFor,
   modeActingFor,
   queuedDesktopTurnSource,
@@ -119,6 +120,34 @@ describe('epicAutomationStartedBy', () => {
     expect(epicAutomationStartedBy(stmts, { epicId: 'e1', phaseId: 'p2' })).toBe('alice');
     expect(epicAutomationStartedBy(stmts, { epicId: 'e2' })).toBeNull();
     expect(epicAutomationStartedBy(stmts, {})).toBeNull();
+  });
+});
+
+describe('epicManagerActingFor', () => {
+  const stmtsWith = (epicBy: string | null, phases: Array<Record<string, unknown>>) => ({
+    getKanbanEpic: { get: () => ({ autonomous_enabled_by: epicBy }) },
+    getKanbanPhasesByEpic: { all: () => phases },
+  });
+
+  it('acts for whoever started the running phase (Start the epic records it there)', () => {
+    const stmts = stmtsWith(null, [
+      { autonomous_enabled_by: 'bob', autonomous_running: 0 },
+      { autonomous_enabled_by: 'alice', autonomous_running: 1 },
+    ]);
+    expect(epicManagerActingFor(stmts, 'e1')).toBe('alice');
+  });
+
+  it('falls back to who started the epic, then the last phase someone started', () => {
+    expect(epicManagerActingFor(stmtsWith('carol', [{ autonomous_enabled_by: 'bob' }]), 'e1')).toBe(
+      'carol',
+    );
+    expect(
+      epicManagerActingFor(
+        stmtsWith(null, [{ autonomous_enabled_by: 'bob' }, { autonomous_enabled_by: 'dan' }]),
+        'e1',
+      ),
+    ).toBe('dan');
+    expect(epicManagerActingFor(stmtsWith(null, []), 'e1')).toBeNull();
   });
 });
 

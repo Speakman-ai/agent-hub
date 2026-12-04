@@ -283,6 +283,10 @@ export const KanbanEpicComponent = registerComponent(
         description:
           "Manager session state. `none`: no live manager session, so no cards are offered. `planning`: a live manager while neither the epic nor a phase is running. `orchestrating`: a live manager and the epic or one of its phases running. The server never creates a manager. Only on the board's epic list.",
       }),
+      manager_waiting_for_machine: z.string().nullable().optional().openapi({
+        description:
+          "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list.",
+      }),
       position: z.number().int(),
       created_at: z.string(),
       updated_at: z.string(),
