@@ -104,6 +104,31 @@ export type AcquirePushLockResult =
   | { ok: true; handle: PushLockHandle }
   | { ok: false; heldBy: string | null };
 
+type PushLockReleaseListener = (lock: { projectId: string; baseBranch: string }) => void;
+const releaseListeners = new Set<PushLockReleaseListener>();
+
+/**
+ * Be told whenever a held landing lock is released, so a push deferred
+ * because the lock was busy can retry right away. Returns an unsubscribe.
+ * Listeners run after the release and their errors are swallowed.
+ */
+export function onPushLockReleased(listener: PushLockReleaseListener): () => void {
+  releaseListeners.add(listener);
+  return () => releaseListeners.delete(listener);
+}
+
+function notifyReleased(projectId: string, baseBranch: string): void {
+  for (const listener of releaseListeners) {
+    try {
+      listener({ projectId, baseBranch });
+    } catch (err) {
+      console.warn(
+        `[finalize-push-lock] release listener failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+}
+
 const NOOP_HANDLE: PushLockHandle = { release: () => {}, renew: () => {}, reentrant: false };
 
 /** Timer seam so tests do not depend on wall-clock intervals. */
@@ -257,6 +282,7 @@ function makeHandle(args: {
             `holder=${holderRunId}: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+      notifyReleased(projectId, baseBranch);
     },
   };
 }

@@ -11,6 +11,9 @@ native (Hub-hosted) PR:
   (`review-dispute.ts`), and infra failures with retry generations (`infra-retry.ts`);
 - auto-push of the latest parked run (`autoPushReadyFinalizeRun`) and a person's Push, which
   overrides the turn-error and flake gates;
+- the restart of a parked run whose automatic push was refused because the base or HEAD moved
+  (`AutoRestartParked`): a new run for the same head, past the parked one, credited to whoever
+  started the parked run. The base is not modeled, so any parked run may be refused;
 - four ways into `NativePrService.merge`: auto-push's merge under Merge Automatically, the
   checks-passed retry (`maybeAutoMergeAfterChecks`), PR-level auto-merge
   (`tryAutoMergeArmedNativePr`, from the hook or the scheduled sweep), and the Merge button;
@@ -100,7 +103,7 @@ three models, takes about 80 s with `FORMAL_TLC_WORKERS=2`.
 
 | Config                                     | Setup                                                    | Expect                             | Distinct states | Depth | Wall time |
 | ------------------------------------------ | -------------------------------------------------------- | ---------------------------------- | --------------- | ----- | --------- |
-| `FinalizeAutomation.cfg`                   | The code as fixed (auto-resolve off)                     | pass                               | 740,052         | 20    | 12 s      |
+| `FinalizeAutomation.cfg`                   | The code as fixed (auto-resolve off)                     | pass                               | 834,568         | 20    | 13 s      |
 | `FinalizeAutomation.resolve.cfg`           | Auto-resolve on; 1 commit, 2 runs, 1 restart, no infra   | pass                               | 276,644         | 21    | 5 s       |
 | `restart-drops-merge.expect-fail`          | `BootRecoversMerge = FALSE`: before the fix              | `MergeIntentPreserved`             | 79              | 5     | < 1 s     |
 | `restart-strands-checks.expect-fail`       | `BootRerunsChecks = FALSE`: before the fix               | `MergeIntentPreserved`             | 410             | 7     | < 1 s     |
@@ -118,6 +121,7 @@ three models, takes about 80 s with `FORMAL_TLC_WORKERS=2`.
 | `silent-boot-skip.expect-fail`             | `BootNotifiesCard = FALSE`: before the fix               | `ReapedRunNeverStrandsCard`        | 20              | 3     | < 1 s     |
 | `auto-start-past-dispute.expect-fail`      | Mutation: `agent_block` opens a new attempt like a click | `NoAutoPushPastDispute`            | 1,107           | 6     | < 1 s     |
 | `reaped-run-revives.expect-fail`           | `ReapIsTerminal = FALSE`: before the fix                 | `NoAutoPushOfReapedRun`            | 508             | 5     | < 1 s     |
+| `restart-steals-rerun.expect-fail`         | `RestartInheritsStarter = FALSE`: restart runs as `auto` | `NoAutoPushPastDispute`            | 7,684           | 8     | < 1 s     |
 
 The passing config is not vacuous: throwaway invariants confirmed it reaches a merge through
 each of the four paths, a person-armed merge, a merge of the second head, an automated merge
@@ -130,7 +134,8 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 `HookTurnErrorGate`, `AutoPushRechecksTurnError`, `LandRechecksTurnError`, `AutomationArmsPr`,
 `BootNotifiesCard`,
 `RestartMidMerge`, `MergeIntent`, `ReapIsTerminal`, `ResolveKeepsIntent`,
-`HookGuardsHeadSession`, `BootRecoversMerge`, `BootRerunsChecks`, and the `AutoResolve` scope switch) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`).
+`HookGuardsHeadSession`, `BootRecoversMerge`, `BootRerunsChecks`, and the `AutoResolve` scope switch) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`,
+`RestartInheritsStarter`).
 
 ### What the model leaves out
 
@@ -160,6 +165,8 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 - **The resolve session's runs.** Abstracted to one validated head `R`: its review, checks,
   disputes and infra retries are the same code as the original session's and are covered there.
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
+  The parked-run sweep, the restart limit and the parked notice are liveness aids and are covered
+  by `server/finalize/automation-runner-parked-run.test.ts`.
   `MergeIntentPreserved` is the safety half: a restart never silently cancels an owed merge.
   One known gap: a PR left open because the turn errored is merged by a person or the next
   checks-passed event, not by the next clean turn.

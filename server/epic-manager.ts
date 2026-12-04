@@ -185,6 +185,7 @@ const EVENT_LABEL: Record<EpicWorkerEventKind, string> = {
   epic_complete: 'epic complete',
   machine_wait: 'waiting for the machine',
   finalize_wait: 'waiting for Finalize',
+  finalize_parked: 'Finalize parked at ready to push',
 };
 
 // Lower sorts first in the wake message; also decides which of a worker's
@@ -194,13 +195,14 @@ const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
   phase_complete: 1,
   review_disputed: 2,
   finalize_failed: 3,
-  error: 4,
-  needs_input: 5,
-  done: 6,
-  cancelled: 7,
-  requeued: 8,
-  finalize_wait: 9,
-  machine_wait: 10,
+  finalize_parked: 4,
+  error: 5,
+  needs_input: 6,
+  done: 7,
+  cancelled: 8,
+  requeued: 9,
+  finalize_wait: 10,
+  machine_wait: 11,
 };
 
 export class EpicManager implements EpicManagerPort {

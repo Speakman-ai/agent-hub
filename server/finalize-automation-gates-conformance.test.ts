@@ -39,6 +39,7 @@ vi.mock('./finalize/ensure-kanban-card.js', () => ({
 }));
 vi.mock('./finalize/push-lock.js', () => ({
   acquirePushLock: async () => ({ ok: true, handle: { release: () => undefined } }),
+  onPushLockReleased: () => () => undefined,
 }));
 vi.mock('./finalize/resolve-base-branch.js', () => ({
   resolveFinalizeBaseBranchForCard: async () => 'main',

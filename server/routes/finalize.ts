@@ -224,6 +224,9 @@ function isFinalizeRunStale(
   currentHeadSha: string | null,
 ): boolean {
   if (!run || !currentHeadSha || !run.head_sha || run.head_sha === currentHeadSha) return false;
+  // head_sha is the head the run started on; a run whose fix rounds committed
+  // validated a later head. That head being HEAD is current, not stale.
+  if (run.validated_head_sha === currentHeadSha) return false;
   return !isActiveValidationRun(run);
 }
 

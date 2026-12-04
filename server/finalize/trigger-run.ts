@@ -98,7 +98,14 @@ export function resolveFinalizeAttempt(args: {
   mode: FinalizeRunMode;
   triggerSource: 'ui_button' | 'agent_block';
   lookup: (idempotencyKey: string) => FinalizeRunRow | undefined;
+  /**
+   * Open a fresh attempt past a parked or finished run, as a click does, for
+   * an automated kickoff. Automation restarts a parked run this way when its
+   * push is refused because the base or HEAD moved.
+   */
+  supersedeParked?: boolean;
 }): ResolveFinalizeAttemptResult {
+  const advance = args.triggerSource === 'ui_button' || args.supersedeParked === true;
   let lastTerminal: FinalizeRunRow | undefined;
   for (let attempt = 1; attempt <= MAX_FINALIZE_ATTEMPTS; attempt++) {
     const idempotencyKey = computeIdempotencyKey({
@@ -113,7 +120,7 @@ export function resolveFinalizeAttempt(args: {
       return { kind: 'start', attempt, idempotencyKey };
     }
     if (existing.status === 'ready_to_push') {
-      if (args.triggerSource !== 'ui_button') return { kind: 'ready_to_push', run: existing };
+      if (!advance) return { kind: 'ready_to_push', run: existing };
       lastTerminal = existing;
       continue;
     }
@@ -122,7 +129,7 @@ export function resolveFinalizeAttempt(args: {
     }
     // Terminal (finished) run on this attempt. Automated triggers reuse it;
     // an explicit user click advances to a fresh attempt for a new bubble.
-    if (args.triggerSource !== 'ui_button') {
+    if (!advance) {
       return { kind: 'reused', run: existing };
     }
     lastTerminal = existing;
@@ -172,6 +179,8 @@ type KickoffFinalizeRunArgs = {
   allowPushedHead?: boolean;
   /** After a desktop hand-off: the machine run whose approval the Hub run may reuse. */
   localApprovalRunId?: string | null;
+  /** See {@link resolveFinalizeAttempt}. */
+  supersedeParked?: boolean;
   onFinalizeStarted?: () => void;
   onFinalizeSettled?: () => void;
 };
@@ -291,6 +300,7 @@ async function kickoffFinalizeRunBody(
     mode,
     triggerSource: args.triggerSource,
     lookup: (key) => stmts.getFinalizeRunByIdempotencyKey.get(key) as FinalizeRunRow | undefined,
+    supersedeParked: args.supersedeParked,
   });
   if (decision.kind === 'ready_to_push') {
     return { kind: 'ready_to_push', runId: decision.run.id };
@@ -586,6 +596,7 @@ export async function startFinalizeRunBackground(
     allowPushedHead?: boolean;
     localApprovalRunId?: string | null;
     mode?: FinalizeRunMode;
+    supersedeParked?: boolean;
   },
 ): Promise<StartFinalizeRunBackgroundResult> {
   const outcome = await kickoffFinalizeRun(deps, {
@@ -597,6 +608,7 @@ export async function startFinalizeRunBackground(
     allowPushedHead: args.allowPushedHead,
     localApprovalRunId: args.localApprovalRunId,
     mode: args.mode,
+    supersedeParked: args.supersedeParked,
   });
   switch (outcome.kind) {
     case 'started':
