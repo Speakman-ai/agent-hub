@@ -802,11 +802,14 @@ export function renderTimelineSystemMessage(
     onOpenPrDetail,
     onOpenSession,
     projectId = null,
+    onAskAgent,
   }: {
     hosted?: boolean;
     onOpenPrDetail?: any;
     onOpenSession?: (agentId: string, sessionId: string) => void;
     projectId?: string | null;
+    /** Sends text to the session agent; omitted where this device cannot send. */
+    onAskAgent?: (text: string) => unknown;
   } = {},
 ): React.ReactElement | null | undefined {
   if (isFinalizeStepOutputMessage(message.metadata)) return null;
@@ -817,7 +820,7 @@ export function renderTimelineSystemMessage(
     return <AgentPlanBlock message={message} />;
   }
   if (parseOnDemandReviewMetadata(message.metadata)) {
-    return <OnDemandReviewBlock message={message} />;
+    return <OnDemandReviewBlock message={message} onAskAgent={onAskAgent} />;
   }
   switch (parseFinalizeTimelineKind(message.metadata)) {
     case 'finalize_run_started':

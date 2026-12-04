@@ -1,28 +1,83 @@
 /**
  * On-demand review on mobile: the result note in the chat, and the Review
  * action for the owner's desktop-run session while its machine is online.
- * Ask agent to fix is not offered here: mobile cannot put text in another
- * device's composer, and the session's turns run on that machine.
+ * Ask agent to fix sends the finding as a message, like web; ChatScreen passes
+ * `onAskAgent` only when this device may send to the session. The sender
+ * returns false (or rejects) when the message did not leave the device.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import {
+  askToFixOnDemandPrompt,
   findingLocation,
   formatElapsed,
   onDemandResultSummary,
   onDemandReviewAvailability,
   parseOnDemandReviewMetadata,
+  type OnDemandFinding,
   type OnDemandReviewSession,
   type OnDemandReviewSummary,
 } from '@shared/utils/onDemandReview';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 
-const POLL_MS = 2000;
+/**
+ * The Ask agent to fix sender for this screen, or undefined to hide the
+ * button: it sends like a typed message, so it is offered only where the
+ * composer can send (the shared desktop-run composer helper has no block and
+ * the composer is not locked). An offline machine still gets it; the message
+ * queues like a typed one.
+ */
+export function onDemandAskAgent(
+  composerBlock: string | null,
+  composerLocked: boolean,
+  send: (text: string) => unknown,
+): ((text: string) => unknown) | undefined {
+  return composerBlock || composerLocked ? undefined : send;
+}
 
-export function OnDemandReviewBlock({ message }: { message: { metadata?: unknown } }) {
+const POLL_MS = 2000;
+const HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 };
+
+export function OnDemandReviewBlock({
+  message,
+  onAskAgent,
+}: {
+  message: { metadata?: unknown };
+  onAskAgent?: (text: string) => unknown;
+}) {
   const review = useMemo(() => parseOnDemandReviewMetadata(message.metadata), [message.metadata]);
+  // Findings sending or sent; a ref as well as state so a double tap that
+  // lands before the re-render still sends once.
+  const busyRef = useRef(new Set<string>());
+  const [sent, setSent] = useState<ReadonlySet<string>>(() => new Set());
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   if (!review) return null;
+  const askToFix = async (f: OnDemandFinding) => {
+    if (!onAskAgent || busyRef.current.has(f.id)) return;
+    busyRef.current.add(f.id);
+    setPending((prev) => new Set(prev).add(f.id));
+    let ok = false;
+    try {
+      ok = (await onAskAgent(askToFixOnDemandPrompt(f))) !== false;
+    } catch {
+      ok = false;
+    }
+    setPending((prev) => {
+      const next = new Set(prev);
+      next.delete(f.id);
+      return next;
+    });
+    if (ok) {
+      setSent((prev) => new Set(prev).add(f.id));
+    } else {
+      busyRef.current.delete(f.id);
+      Alert.alert(
+        'Ask agent to fix',
+        'The message was not sent. Check the connection and try again.',
+      );
+    }
+  };
   const notes = [
     review.status === 'failed' || review.status === 'cancelled' || review.status === 'no_changes'
       ? review.message
@@ -49,10 +104,31 @@ export function OnDemandReviewBlock({ message }: { message: { metadata?: unknown
         ))}
         {review.findings.map((f) => (
           <View key={f.id} style={styles.finding} testID="on-demand-review-finding">
-            <Text style={styles.location}>
-              {findingLocation(f)}
-              {f.severity != null ? ` · ${f.severity}/10` : ''}
-            </Text>
+            <View style={styles.findingHeader}>
+              <Text style={styles.location} numberOfLines={1}>
+                {findingLocation(f)}
+                {f.severity != null ? ` · ${f.severity}/10` : ''}
+              </Text>
+              {onAskAgent ? (
+                <TouchableOpacity
+                  testID="on-demand-review-ask-fix"
+                  accessibilityRole="button"
+                  accessibilityLabel={`Ask agent to fix ${findingLocation(f)}`}
+                  accessibilityState={{ disabled: sent.has(f.id) || pending.has(f.id) }}
+                  disabled={sent.has(f.id) || pending.has(f.id)}
+                  onPress={() => void askToFix(f)}
+                  hitSlop={HIT_SLOP}
+                  style={[
+                    styles.button,
+                    (sent.has(f.id) || pending.has(f.id)) && styles.buttonDone,
+                  ]}
+                >
+                  <Text style={styles.buttonText}>
+                    {sent.has(f.id) ? 'Sent' : pending.has(f.id) ? 'Sending' : 'Ask agent to fix'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
             <Text style={styles.body} selectable>
               {f.body}
             </Text>
@@ -172,7 +248,8 @@ const styles = StyleSheet.create({
   title: { color: colors.gray200, fontSize: 13, fontWeight: '600' },
   note: { color: colors.gray400, fontSize: 12, marginTop: 4 },
   finding: { marginTop: 8, borderTopWidth: 1, borderTopColor: colors.gray800, paddingTop: 6 },
-  location: { color: colors.gray400, fontSize: 11, fontFamily: 'Courier' },
+  findingHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  location: { color: colors.gray400, fontSize: 11, fontFamily: 'Courier', flex: 1 },
   body: { color: colors.gray300, fontSize: 12, marginTop: 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 4 },
   button: {
@@ -183,6 +260,7 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     backgroundColor: colors.gray800,
   },
+  buttonDone: { opacity: 0.6 },
   buttonText: { color: colors.gray300, fontSize: 12 },
   progress: { color: colors.sky300, fontSize: 12 },
   result: { color: colors.gray400, fontSize: 12, flexShrink: 1 },

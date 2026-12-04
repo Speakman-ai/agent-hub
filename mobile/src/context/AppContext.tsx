@@ -2755,7 +2755,8 @@ export function AppProvider({ children }: any) {
           console.error('Attachment upload failed:', err);
         }
       }
-      send({
+      // False when the socket was not open and the message never left the device.
+      return send({
         type: 'chat',
         agentId: targetAgentId,
         sessionId,
