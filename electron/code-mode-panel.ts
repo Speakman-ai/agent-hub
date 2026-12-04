@@ -1,17 +1,22 @@
 /**
- * The Agent Hub panel in a Code mode window: the session's remote Hub on its
- * compact panel route, in a WebContentsView beside the editor.
+ * The Agent Hub panel in a Code mode window: the session's Hub on its compact
+ * panel route, in a WebContentsView beside the editor. The Hub is either a
+ * remote Hub (desktop-run sessions) or the app's bundled local server (local
+ * sessions, which run single-tenant and need no credential).
  *
  * The view shares the main window's session (cookies, localStorage and the
- * remote auth header injector), so the sign-in the user already has on that
- * Hub carries over and no key is handed to the page. It gets the main
- * window's preload, but main answers the bridge questions for a panel only
- * when the panel is on its own session's Hub origin. Nothing here imports
- * Electron, so the rules run under plain Node in tests.
+ * remote auth header injector), so the sign-in the user already has on a
+ * remote Hub carries over and no key is handed to the page. The injector adds
+ * credentials only to the connection's own remote origin, so a local panel's
+ * requests never carry a remote key. The panel gets the main window's
+ * preload, but main answers the bridge questions for a panel only when the
+ * panel is on its own session's Hub origin. Nothing here imports Electron, so
+ * the rules run under plain Node in tests.
  */
 import { buildPanelPath, DEFAULT_PANEL_TAB, type PanelTab } from '../shared/utils/panelRoute.js';
 import { normalizeRemoteBase } from './remote-connection-probe.js';
 import { urlOrigin, type RemoteConnection } from './remote-auth-scope.js';
+import type { CodeModeHub } from './code-mode-bridge.js';
 
 export type { PanelTab };
 
@@ -68,12 +73,17 @@ export function isPanelUrlOnHub(url: string, hubUrl: string): boolean {
  * so main's IPC handlers can tell a panel sender from the main window.
  */
 export function createCodeModePanelRegistry() {
-  const panels = new Map<number, { hubUrl: string; sessionId: string | null }>();
+  const panels = new Map<number, { hubUrl: string; sessionId: string | null; hub: CodeModeHub }>();
   const get = (id: number | null | undefined) =>
     typeof id === 'number' ? (panels.get(id) ?? null) : null;
   return {
-    register(webContentsId: number, hubUrl: string, sessionId: string | null = null) {
-      panels.set(webContentsId, { hubUrl, sessionId });
+    register(
+      webContentsId: number,
+      hubUrl: string,
+      sessionId: string | null = null,
+      hub: CodeModeHub = 'remote',
+    ) {
+      panels.set(webContentsId, { hubUrl, sessionId, hub });
     },
     unregister(webContentsId: number) {
       panels.delete(webContentsId);
@@ -86,6 +96,10 @@ export function createCodeModePanelRegistry() {
     sessionFor(webContentsId: number | null | undefined): string | null {
       return get(webContentsId)?.sessionId ?? null;
     },
+    /** Whether the panel shows a remote Hub or the bundled local server; null when not a panel. */
+    kindFor(webContentsId: number | null | undefined): CodeModeHub | null {
+      return get(webContentsId)?.hub ?? null;
+    },
   };
 }
 
@@ -93,15 +107,18 @@ export type CodeModePanelRegistry = ReturnType<typeof createCodeModePanelRegistr
 
 /**
  * Whether a sender may use the local session bridge (and learn the machine
- * id). A Code mode panel passes only on its own session's Hub origin, and
- * that Hub must still pass the normal gate; every other sender gets the
- * normal gate unchanged.
+ * id). A remote Code mode panel passes only on its own session's Hub origin,
+ * and that Hub must still pass the normal gate; a local panel never does
+ * (desktop-run is a remote Hub concept). Every other sender gets the normal
+ * gate unchanged.
  */
 export function panelAwareBridgeAllowed(params: {
   senderOrigin: string | null | undefined;
   panelHubUrl: string | null;
+  panelKind?: CodeModeHub | null;
   isAllowedBridgeOrigin: (origin: string | null | undefined) => boolean;
 }): boolean {
+  if (params.panelKind === 'local') return false;
   if (params.panelHubUrl !== null) {
     const hub = urlOrigin(params.panelHubUrl);
     if (!hub || urlOrigin(params.senderOrigin ?? null) !== hub) return false;
@@ -111,29 +128,43 @@ export function panelAwareBridgeAllowed(params: {
 
 /**
  * Whether a sender gets the Code mode panel API (open a file in the editor,
- * selections into the composer). Only a registered Code mode panel, on its
- * own session's Hub origin, passing the same gate as the machine id; the main
- * window and any other page never get it.
+ * selections into the composer). Only a registered Code mode panel on its own
+ * session's Hub origin: a remote panel must also pass the same gate as the
+ * machine id, a local panel must be on one of the local server's origins. The
+ * main window and any other page never get it.
  */
 export function codeModePanelApiAllowed(params: {
   senderOrigin: string | null | undefined;
   panelHubUrl: string | null;
   panelSessionId: string | null;
+  panelKind?: CodeModeHub | null;
   isAllowedBridgeOrigin: (origin: string | null | undefined) => boolean;
+  isLocalOrigin?: (origin: string | null | undefined) => boolean;
 }): boolean {
   if (params.panelHubUrl === null || !params.panelSessionId) return false;
-  return panelAwareBridgeAllowed(params);
+  if (params.panelKind === 'local') {
+    const hub = urlOrigin(params.panelHubUrl);
+    const sender = urlOrigin(params.senderOrigin ?? null);
+    return !!hub && sender === hub && !!params.isLocalOrigin?.(sender);
+  }
+  return panelAwareBridgeAllowed({ ...params, panelKind: 'remote' });
 }
+
+/** What a local panel's page sees: same-origin API calls, no remote URL or key. */
+const LOCAL_PANEL_CONNECTION: RemoteConnection = { mode: 'local', remoteUrl: '', apiKey: '' };
 
 /**
  * The connection config a panel's page sees. It talks to its own Hub even
  * when the app's connection has since moved to another one; the API key is
- * passed through only when the connection is for that same Hub.
+ * passed through only when the connection is for that same Hub. A local panel
+ * always gets local mode, so it calls its own origin and never a remote Hub.
  */
 export function panelConnectionConfig(
   connection: RemoteConnection,
   hubUrl: string,
+  kind: CodeModeHub = 'remote',
 ): RemoteConnection {
+  if (kind === 'local') return { ...LOCAL_PANEL_CONNECTION };
   const hub = urlOrigin(hubUrl);
   if (connection.mode === 'remote' && hub && urlOrigin(connection.remoteUrl) === hub) {
     return connection;
@@ -143,10 +174,16 @@ export function panelConnectionConfig(
 
 /**
  * Whether a panel may write the app's connection-wide sign-in (the JWT slot
- * the header injector reads). Only when the connection points at the
- * panel's Hub; a panel on another Hub must not sign the main window out.
+ * the header injector reads). Only a remote panel, and only when the
+ * connection points at its Hub; a panel on another Hub, or a local panel,
+ * must not sign the main window out or replace its remote sign-in.
  */
-export function panelMayWriteAuth(connection: RemoteConnection, hubUrl: string): boolean {
+export function panelMayWriteAuth(
+  connection: RemoteConnection,
+  hubUrl: string,
+  kind: CodeModeHub = 'remote',
+): boolean {
+  if (kind === 'local') return false;
   const hub = urlOrigin(hubUrl);
   return connection.mode === 'remote' && !!hub && urlOrigin(connection.remoteUrl) === hub;
 }
@@ -158,16 +195,7 @@ const IGNORED_LOAD_ERRORS = new Set([-3 /* ERR_ABORTED */]);
 export type PanelLoadState =
   | { state: 'loading' }
   | { state: 'ready' }
-  | { state: 'offline'; host: string; message: string }
-  /** The panel cannot show this session at all; nothing loads and Retry is hidden. */
-  | { state: 'unavailable'; message: string };
-
-/** What a local-server session's panel shows until the panel can load from the local server. */
-export const LOCAL_PANEL_UNAVAILABLE: PanelLoadState = {
-  state: 'unavailable',
-  message:
-    'The Agent Hub panel is not available for local sessions yet. Chat with the agent in the main window; the editor works here.',
-};
+  | { state: 'offline'; host: string; message: string };
 
 export function panelHost(hubUrl: string): string {
   try {

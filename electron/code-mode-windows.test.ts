@@ -84,6 +84,9 @@ function fakeWindow(log: string[]): FakeWindow {
     loadEditor: vi.fn(async (url: string) => {
       log.push(`load ${url}`);
     }),
+    retryPanelIfOffline: () => {
+      w.panelCalls.push('retry-panel');
+    },
     close: () => {
       destroyed = true;
       for (const l of closed) l();
@@ -696,6 +699,18 @@ describe('windows across Hubs', () => {
       ['/local/ws/session-s-1', codeModeWindowKey(LOCAL.hubUrl, 's-1')],
     ]);
     expect(h.manager.sessions()).toEqual(['s-1']);
+  });
+
+  it('reloads offline panels of local windows only when the local server is back', async () => {
+    const h = setup();
+    h.resolveFolder
+      .mockResolvedValueOnce({ ok: true, folder: FOLDER })
+      .mockResolvedValueOnce({ ok: true, folder: '/local/ws/session-s-1' });
+    await h.manager.open(TARGET);
+    await h.manager.open(LOCAL);
+    h.manager.retryOfflinePanels('local');
+    expect(h.windows[0].panelCalls).not.toContain('retry-panel');
+    expect(h.windows[1].panelCalls).toContain('retry-panel');
   });
 
   it('passes the local hub kind to the folder lookup', async () => {

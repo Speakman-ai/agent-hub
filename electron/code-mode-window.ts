@@ -22,7 +22,6 @@ import {
   CODE_MODE_INSERT_CHANNEL,
   buildCodeModePanelUrl,
   isPanelUrlOnHub,
-  LOCAL_PANEL_UNAVAILABLE,
   panelHost,
   panelStateForLoadFailure,
   panelStateForResponse,
@@ -137,7 +136,7 @@ export function createCodeModeWindow(opts: {
   title: string;
   hubUrl: string;
   projectId: string;
-  /** A `local` session's panel shows a placeholder: it never loads a Hub page or gets a Hub credential. */
+  /** A `local` panel loads from the bundled local server's origin, which needs no credential. */
   hub: CodeModeHub;
   shellHtml: string;
   shellPreload: string;
@@ -175,7 +174,9 @@ export function createCodeModeWindow(opts: {
   });
   editor.setBackgroundColor('#1e1e1e');
   // No partition: the panel shares the main window's session, so the sign-in
-  // and the remote auth header injector already cover this Hub.
+  // and the remote auth header injector already cover a remote Hub. The
+  // injector only adds credentials for the connection's own remote origin, so
+  // a local panel's requests go out without one.
   const panel = new WebContentsView({
     webPreferences: {
       preload: opts.panelPreload,
@@ -186,8 +187,7 @@ export function createCodeModeWindow(opts: {
   });
   panel.setBackgroundColor('#111827');
   const panelId = panel.webContents.id;
-  const panelEnabled = opts.hub === 'remote';
-  if (panelEnabled) opts.panels.register(panelId, opts.hubUrl, opts.sessionId);
+  opts.panels.register(panelId, opts.hubUrl, opts.sessionId, opts.hub);
 
   let editorOrigin: string | null = null;
   let editorAttached = false;
@@ -195,7 +195,7 @@ export function createCodeModeWindow(opts: {
   let collapsed = false;
   let dragging = false;
   let panelTab: PanelTab = DEFAULT_PANEL_TAB;
-  let panelState: PanelLoadState = panelEnabled ? { state: 'loading' } : LOCAL_PANEL_UNAVAILABLE;
+  let panelState: PanelLoadState = { state: 'loading' };
   let lastStatus: CodeModeStatus = { state: 'resolving' };
   const retryListeners: Array<() => void> = [];
   // Selections that arrived while the panel page was loading.
@@ -260,7 +260,6 @@ export function createCodeModeWindow(opts: {
 
   function loadPanel(tab: PanelTab) {
     panelTab = tab;
-    if (!panelEnabled) return;
     const url = buildCodeModePanelUrl(opts.hubUrl, {
       projectId: opts.projectId,
       sessionId: opts.sessionId,
@@ -295,8 +294,7 @@ export function createCodeModeWindow(opts: {
     for (const l of retryListeners) l();
   });
   // Retry the page the user was on (they may have switched tabs in the panel).
-  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.panelRetry, () => {
-    if (!panelEnabled) return;
+  function retryPanel() {
     const current = panel.webContents.getURL();
     if (!current || !isPanelUrlOnHub(current, opts.hubUrl)) {
       loadPanel(panelTab);
@@ -304,7 +302,8 @@ export function createCodeModeWindow(opts: {
     }
     setPanelState({ state: 'loading' });
     panel.webContents.loadURL(current).catch(() => {});
-  });
+  }
+  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.panelRetry, retryPanel);
   win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.dragStart, () => {
     dragging = true;
     if (editorAttached) editor.setVisible(false);
@@ -461,7 +460,6 @@ export function createCodeModeWindow(opts: {
     },
     insertIntoComposer(selection) {
       if (win.isDestroyed()) return { ok: false, message: 'The Code mode window is closed.' };
-      if (panelState.state === 'unavailable') return { ok: false, message: panelState.message };
       if (panelState.state === 'offline') {
         return {
           ok: false,
@@ -475,6 +473,9 @@ export function createCodeModeWindow(opts: {
       flushInserts();
       if (panelAttached) panel.webContents.focus();
       return { ok: true };
+    },
+    retryPanelIfOffline() {
+      if (!win.isDestroyed() && panelState.state === 'offline') retryPanel();
     },
     close() {
       if (!win.isDestroyed()) win.close();
