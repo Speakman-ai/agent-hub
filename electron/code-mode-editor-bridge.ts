@@ -152,6 +152,8 @@ export interface EditorBridgeDeps {
     stream(call: AiStreamCall): Promise<AiStreamResult>;
     cancelWindow(windowKey: string): void;
   };
+  /** Show Settings, AI providers in the desktop app; false when it could not open. */
+  openAiProviders?(): Promise<boolean>;
   /** The extension's answer to a `refQuery` event; false when no search waits for it. */
   refAnswer?(sessionId: string, answer: RefAnswer): boolean;
   log?: (message: string) => void;
@@ -410,6 +412,12 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         return fail(503, 'unavailable', 'The Hub has not answered for this session yet.');
       }
       return { status: 200, body: { ok: true, shipState: state } };
+    }
+    if (msg.type === 'openAiProviders') {
+      if (!(await deps.openAiProviders?.().catch(() => false))) {
+        return fail(503, 'unavailable', 'Could not open Settings in the desktop app.');
+      }
+      return { status: 200, body: { ok: true } };
     }
     if (msg.type === 'stopAutomatedTurn') {
       if (!deps.automatedTurn?.stop(target.sessionId)) {

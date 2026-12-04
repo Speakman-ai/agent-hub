@@ -501,6 +501,7 @@ const editorBridge = createEditorBridge({
   ai: aiModelGateway,
   // Read at call time: the search is created right below.
   refAnswer: (sessionId, answer) => codeModeRefSearch.answer(sessionId, answer),
+  openAiProviders: async () => (await openSettingsView('settings:ai-providers')) !== 'none',
   focusPanelTab: (sessionId, tab, target) => codeModeWindows.focusPanelTab(sessionId, tab, target),
   sendSelection: (sessionId, selection) => codeModeWindows.sendSelection(sessionId, selection),
   askAgent: (sessionId, prompt) => codeModeWindows.askAgent(sessionId, prompt),
@@ -572,9 +573,10 @@ function automationTrayIcon() {
   return small;
 }
 
-// Settings, Remote Hubs for the Automation menu: in place on the local UI,
+// Settings tabs from main (Remote Hubs for the Automation menu, AI providers for
+// the Code mode editor): in place on the local UI,
 // otherwise in a local UI window so a remote Hub page keeps its place.
-const openRemoteHubsSettings = createRemoteHubsSettingsOpener({
+const openSettingsView = createRemoteHubsSettingsOpener({
   mainWindow: () => {
     if (!mainWindow || mainWindow.isDestroyed()) createWindow();
     const win = mainWindow;
@@ -644,7 +646,7 @@ function runAutomationAction(action: AutomationAction) {
       desktopRunner.setAutomatedTurnsAllowed(action.hubUrl, action.allowed);
       return;
     case 'open-settings':
-      void openRemoteHubsSettings().catch(() => {});
+      void openSettingsView().catch(() => {});
   }
 }
 

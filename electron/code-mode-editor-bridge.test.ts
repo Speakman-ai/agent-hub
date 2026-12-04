@@ -105,6 +105,27 @@ describe('editor bridge messages', () => {
     expect(loadContext).toHaveBeenCalledWith(TARGET);
   });
 
+  it('opens Settings, AI providers in the desktop app', async () => {
+    const openAiProviders = vi.fn(async () => true);
+    const bridge = createEditorBridge({
+      focusPanelTab: vi.fn(() => true),
+      loadContext: vi.fn(),
+      openAiProviders,
+      newToken: () => 'token-1',
+    });
+    bridge.register(TARGET);
+    expect(await bridge.handle('token-1', { type: 'openAiProviders' })).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect(openAiProviders).toHaveBeenCalledTimes(1);
+    openAiProviders.mockResolvedValueOnce(false);
+    expect(await bridge.handle('token-1', { type: 'openAiProviders' })).toMatchObject({
+      status: 503,
+      body: { ok: false, error: 'unavailable' },
+    });
+  });
+
   it('rejects unknown messages and tabs', async () => {
     const { bridge } = setup();
     bridge.register(TARGET);

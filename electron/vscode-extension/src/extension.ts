@@ -11,6 +11,7 @@
  * Reviewer findings show as comment threads and in the checks view; failed
  * checks show in the Problems panel and the checks view. `Agent Hub: Review
  * changes` runs an on-demand review of the current changes on this machine.
+ * Tab completions come from the user's own model through the desktop app.
  * A setting from the user's settings.json that Code mode overrides is
  * explained once.
  */
@@ -33,6 +34,9 @@ import { HUNK_COMMANDS, registerHunkReview } from './hunk-review.js';
 import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes.js';
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { registerRefSearch } from './ref-search.js';
+import { streamAi } from './ai-client.js';
+import type { StreamFn } from './completions/engine.js';
+import { COMPLETION_COMMANDS, registerCompletions } from './completions/register.js';
 import { buildSelection } from './selection.js';
 import {
   createShipStateStore,
@@ -54,6 +58,7 @@ export const COMMANDS = {
   ...REVIEW_COMMANDS,
   ...REVIEW_CHANGES_COMMANDS,
   ...CI_COMMANDS,
+  ...COMPLETION_COMMANDS,
 } as const;
 
 const CONTEXT_REFRESH_MS = 60_000;
@@ -65,6 +70,8 @@ export interface ActivateOptions {
   setting?: (key: string) => unknown;
   send?: BridgeSend | null;
   watchBranch?: typeof watchBranch;
+  /** Editor AI requests for Tab completions; null turns them off. */
+  stream?: StreamFn | null;
   /** Opens the push stream; null skips it. */
   connectEvents?: ((onEvent: (event: EditorBridgeEvent) => void) => EventsConnection) | null;
 }
@@ -236,6 +243,15 @@ export function activate(
   const failures = registerCiFailures(context, { send, folder, store: shipState });
   const review = registerReviewFindings(context, { send, folder, store: shipState, failures });
   registerReviewChanges(context, { send, shipState });
+  registerCompletions(context, {
+    send,
+    stream:
+      options.stream !== undefined
+        ? options.stream
+        : config
+          ? (request, o) => streamAi(config, request, o)
+          : null,
+  });
   async function refreshShipState(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'shipState' });

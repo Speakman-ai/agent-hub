@@ -3,6 +3,7 @@ import {
   createRemoteHubsSettingsOpener,
   OPEN_REMOTE_HUBS_RETRY_MS,
   OPEN_REMOTE_HUBS_SCRIPT,
+  openViewScript,
   type SettingsWindowLike,
 } from './remote-hubs-settings-opener.js';
 
@@ -75,5 +76,12 @@ describe('Remote Hubs settings from the Automation menu', () => {
     const t = setup('https://hub.example.com/', true);
     expect(await t.open()).toBe('none');
     expect(t.timers).toHaveLength(0);
+  });
+
+  it('opens the AI providers tab when asked for it', async () => {
+    const t = setup(`${LOCAL}/#/chat`);
+    expect(await t.open('settings:ai-providers')).toBe('in-place');
+    t.fire();
+    expect(t.main!.executeJavaScript).toHaveBeenCalledWith(openViewScript('settings:ai-providers'));
   });
 });
