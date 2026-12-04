@@ -743,6 +743,8 @@ export interface HubFinalizeGitFrame {
    * anything.
    */
   expectedBranch?: string | null;
+  /** On a refused dirty rebase, also report the paths the session and base both changed. */
+  changedFiles?: boolean;
 }
 
 export const FINALIZE_GIT_OPS = ['status', 'rebase'] as const;
@@ -772,6 +774,12 @@ export interface FinalizeGitState {
   rebase?: FinalizeGitRebaseOutcome;
   /** Files that conflicted, for a `conflict` rebase (already aborted). */
   conflictFiles?: string[];
+  /**
+   * With `changedFiles`, on a refused dirty rebase: paths both the session
+   * (committed, uncommitted or untracked) and its base changed since the
+   * branch forked. Absent when the machine could not read them.
+   */
+  overlapFiles?: string[];
 }
 
 export interface RunnerFinalizeGitResultFrame {
@@ -1289,6 +1297,9 @@ function finalizeGitState(raw: unknown): FinalizeGitState {
   if (o.conflictFiles !== undefined) {
     state.conflictFiles = stringList(o, 'conflictFiles', FINALIZE_GIT_MAX_FILES, 4096);
   }
+  if (o.overlapFiles !== undefined) {
+    state.overlapFiles = stringList(o, 'overlapFiles', FINALIZE_GIT_MAX_FILES, 4096);
+  }
   return state;
 }
 
@@ -1804,6 +1815,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(typeof o.expectedBranch === 'string'
           ? { expectedBranch: branchName(o, 'expectedBranch') }
           : {}),
+        ...(o.changedFiles === true ? { changedFiles: true } : {}),
       };
     case 'cancel':
       return { type: 'cancel', turnId: id(o, 'turnId') };

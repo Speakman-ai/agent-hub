@@ -128,6 +128,43 @@ describe('runLocalFinalizeGit', () => {
     expect(git(work, 'stash', 'list')).toBe('');
   });
 
+  it('reports the overlap with the base on a dirty refusal when asked', async () => {
+    commit(other, 'b.txt', 'base edit\n', 'base touches b');
+    commit(other, 'c.txt', 'c\n', 'base adds c');
+    writeFileSync(path.join(work, 'a.txt'), 'uncommitted\n');
+    const err = await runLocalFinalizeGit({
+      folder: work,
+      op: 'rebase',
+      baseBranch: 'main',
+      changedFiles: true,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LocalFinalizeGitError);
+    // b.txt is committed on the branch, c.txt only on the base, a.txt only dirty here.
+    expect((err as LocalFinalizeGitError).state?.overlapFiles).toEqual(['b.txt']);
+    expect(git(work, 'status', '--porcelain')).toBe('M a.txt');
+  });
+
+  it('reports no overlap when the dirty session and the base touch different files', async () => {
+    commit(other, 'c.txt', 'c\n', 'base adds c');
+    writeFileSync(path.join(work, 'b.txt'), 'edited\n');
+    const err = await runLocalFinalizeGit({
+      folder: work,
+      op: 'rebase',
+      baseBranch: 'main',
+      changedFiles: true,
+    }).catch((e: unknown) => e);
+    expect((err as LocalFinalizeGitError).state?.overlapFiles).toEqual([]);
+  });
+
+  it('leaves the overlap out of a dirty refusal unless asked', async () => {
+    commit(other, 'b.txt', 'base edit\n', 'base touches b');
+    writeFileSync(path.join(work, 'b.txt'), 'edited\n');
+    const err = await runLocalFinalizeGit({ folder: work, op: 'rebase', baseBranch: 'main' }).catch(
+      (e: unknown) => e,
+    );
+    expect((err as LocalFinalizeGitError).state?.overlapFiles).toBeUndefined();
+  });
+
   it('refuses a fetch that fails', async () => {
     git(work, 'remote', 'set-url', 'origin', path.join(root, 'missing.git'));
     const err = await runLocalFinalizeGit({

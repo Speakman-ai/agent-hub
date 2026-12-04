@@ -393,6 +393,7 @@ import { clipUtf8StringToMaxBytes } from './utf8-clip.js';
 import { applyAssistantTextChunk } from './assistant-stream-buffer.js';
 import { createAgentPlanEmitter } from './agent-plan.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
+import { runPendingEpicSiblingRebase } from './epic-sibling-rebase.js';
 import type {
   Project,
   Agent,
@@ -8163,6 +8164,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           if (autonomousProjects.size > 0) {
             setTimeout(() => tryAutonomousDispatch(), 2000);
           }
+          // A sibling card in this epic merged while the turn ran.
+          await runPendingEpicSiblingRebase(sessionId);
           drainQueue(sessionId);
         };
 

@@ -353,6 +353,18 @@ describe('Finalize git steps on the machine', () => {
     });
   });
 
+  it('forwards the changed-files request to the git step', async () => {
+    const finalizeGit = vi.fn(async () => ({
+      branch: 'feat/x',
+      headSha: 'c'.repeat(40),
+      dirtyFiles: [],
+    }));
+    const t = makeDeps({ finalizeGit });
+    createLocalRunnerHost(t.deps).handleMessage(inbound({ ...gitFrame, changedFiles: true }));
+    await answered(t.sent);
+    expect(finalizeGit).toHaveBeenCalledWith(expect.objectContaining({ changedFiles: true }));
+  });
+
   it('passes a refusal through with its code and the worktree state, without local paths', async () => {
     const state = { branch: 'feat/x', headSha: 'c'.repeat(40), dirtyFiles: ['a.ts'] };
     const t = makeDeps({

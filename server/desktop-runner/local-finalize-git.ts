@@ -18,6 +18,7 @@ import type {
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import { defaultRunGit } from '../finalize/reviewer-dispatch.js';
 import { gitFailureReason } from './local-worktree.js';
+import { overlapOf } from '../changed-path-overlap.js';
 
 const GIT_TIMEOUT_MS = 60_000;
 const REBASE_TIMEOUT_MS = 5 * 60_000;
@@ -83,6 +84,33 @@ async function rebaseInProgress(
   return false;
 }
 
+/**
+ * Best effort: paths the branch changed (committed, uncommitted, untracked)
+ * that the base also changed since the fork. Undefined when the base cannot
+ * be read, so the caller treats overlap as unknown.
+ */
+async function overlapWithBase(
+  folder: string,
+  baseBranch: string,
+  runGit: RunGit,
+  env: NodeJS.ProcessEnv,
+): Promise<string[] | undefined> {
+  const opts = { cwd: folder, timeoutMs: GIT_TIMEOUT_MS, env };
+  const upstream = `refs/remotes/origin/${baseBranch}`;
+  try {
+    await runGit(['fetch', '--quiet', 'origin', `+refs/heads/${baseBranch}:${upstream}`], opts);
+    const mergeBase = (await runGit(['merge-base', 'HEAD', upstream], opts)).stdout.trim();
+    const base = lines((await runGit(['diff', '--name-only', mergeBase, upstream], opts)).stdout);
+    const branch = [
+      ...lines((await runGit(['diff', '--name-only', mergeBase], opts)).stdout),
+      ...lines((await runGit(['ls-files', '--others', '--exclude-standard'], opts)).stdout),
+    ];
+    return overlapOf(base, branch).slice(0, MAX_LISTED_FILES);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runLocalFinalizeGit(
   args: {
     folder: string;
@@ -90,6 +118,8 @@ export async function runLocalFinalizeGit(
     baseBranch: string;
     /** Refuse (`wrong_branch`) unless this branch is checked out. */
     expectedBranch?: string | null;
+    /** On a refused dirty rebase, also report the changed path lists. */
+    changedFiles?: boolean;
   },
   runGit: RunGit = defaultRunGit,
 ): Promise<FinalizeGitState> {
@@ -121,10 +151,13 @@ export async function runLocalFinalizeGit(
     );
   }
   if (state.dirtyFiles.length > 0) {
+    const overlapFiles = args.changedFiles
+      ? await overlapWithBase(folder, baseBranch, runGit, env)
+      : undefined;
     throw new LocalFinalizeGitError(
       'dirty',
       'The session worktree has uncommitted changes. Commit or revert them, then start Finalize again.',
-      state,
+      overlapFiles ? { ...state, overlapFiles } : state,
     );
   }
   const opts = { cwd: folder, timeoutMs: GIT_TIMEOUT_MS, env };

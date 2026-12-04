@@ -35,6 +35,7 @@ import {
   machineLabel,
   type DesktopRunnerTarget,
 } from './session-runner.js';
+import { runPendingEpicSiblingRebase } from '../epic-sibling-rebase.js';
 
 interface RunStmt {
   run(...args: unknown[]): unknown;
@@ -373,6 +374,8 @@ export async function runDesktopRunnerTurn(
       /* already gone */
     }
     deps.recomputeState(sessionId);
+    // A sibling card in this session's epic merged while the turn ran.
+    await runPendingEpicSiblingRebase(sessionId);
     deps.drainQueue(sessionId);
   }
   return outcome;
