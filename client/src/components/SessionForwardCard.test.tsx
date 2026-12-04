@@ -46,6 +46,7 @@ const {
   SessionForwardDock,
   SessionForwardDockContext,
   SessionForwardSourceMachineContext,
+  setSessionForwardPressedHereHandler,
 } = await import('./SessionForwardCard');
 
 const forward: ExtractedForward = {
@@ -190,6 +191,80 @@ describe('SessionForwardCard', () => {
       expect(dispatchSession.mock.calls[0][1].runner).toEqual({
         kind: 'desktop',
         machineId: 'mac-1',
+      });
+    });
+
+    describe('opening the started session in Code mode', () => {
+      let unregister: () => void = () => {};
+      afterEach(() => unregister());
+      const pressedHere = (onPressed: (started: unknown) => void, sessionId?: string) => {
+        unregister = setSessionForwardPressedHereHandler(onPressed);
+        return (
+          <SessionForwardSourceMachineContext.Provider value="mac-1">
+            <SessionForwardCard forward={forward} sessionId={sessionId} messageId="m-1" />
+          </SessionForwardSourceMachineContext.Provider>
+        );
+      };
+
+      it('hands a This computer press to the desktop app once, with the started session', async () => {
+        desktopApp(true);
+        dispatchSession.mockResolvedValue(started);
+        const onPressed = vi.fn();
+        render(pressedHere(onPressed));
+        await waitFor(() =>
+          expect((screen.getByTestId('session-forward-target') as HTMLSelectElement).value).toBe(
+            'this-computer',
+          ),
+        );
+        fireEvent.click(screen.getByTestId('session-forward'));
+        await waitFor(() => expect(onPressed).toHaveBeenCalledTimes(1));
+        expect(onPressed).toHaveBeenCalledWith({
+          agentId: 'ada',
+          sessionId: 'sess-1',
+          projectId: 'app',
+          machineId: 'mac-1',
+        });
+        // The prompt goes out once, as the dispatch's first message.
+        expect(dispatchSession).toHaveBeenCalledTimes(1);
+        expect(dispatchSession.mock.calls[0][1].prompt).toBe(forward.prompt);
+      });
+
+      it('does not hand off a Cloud press', async () => {
+        desktopApp(true);
+        dispatchSession.mockResolvedValue(started);
+        const onPressed = vi.fn();
+        render(pressedHere(onPressed));
+        await waitFor(() =>
+          expect(screen.getByTestId('session-forward-target').tagName).toBe('SELECT'),
+        );
+        fireEvent.change(screen.getByTestId('session-forward-target'), {
+          target: { value: 'cloud' },
+        });
+        fireEvent.click(screen.getByTestId('session-forward'));
+        await waitFor(() => expect(screen.getByText(/Forwarded as/)).toBeTruthy());
+        expect(onPressed).not.toHaveBeenCalled();
+      });
+
+      it('does not hand off a card the server started on its own', async () => {
+        desktopApp(true);
+        const onPressed = vi.fn();
+        render(pressedHere(onPressed, 'chat-1'));
+        await waitFor(() =>
+          expect((screen.getByTestId('session-forward-target') as HTMLSelectElement).value).toBe(
+            'this-computer',
+          ),
+        );
+        act(() => {
+          orchestrateLaunch.handleEvent({
+            type: 'session_forward_started',
+            sessionId: 'chat-1',
+            dispatchKey: CARD_KEY,
+            started: { sessionId: 'srv-1', agentId: 'ada', name: 'Fix login', mode: 'manual' },
+          });
+        });
+        await waitFor(() => expect(screen.getByText(/Forwarded as/)).toBeTruthy());
+        expect(onPressed).not.toHaveBeenCalled();
+        expect(dispatchSession).not.toHaveBeenCalled();
       });
     });
 

@@ -52,6 +52,7 @@ import SessionTail from './components/SessionTail';
 import {
   SessionForwardDock,
   SessionForwardDockContext,
+  setSessionForwardPressedHereHandler,
   SessionForwardSourceMachineContext,
 } from './components/SessionForwardCard';
 import MessageInput from './components/MessageInput';
@@ -348,7 +349,9 @@ import {
   openLocalSessionInCodeMode,
   opensLocalSessionsInCodeMode,
   localSessionWorktreePending,
+  openPressedLocalForward,
   routeNewLocalSession,
+  type PressedLocalForward,
 } from './utils/codeMode';
 import CodeModeFallbackBanner from './components/CodeModeFallbackBanner';
 import { extractSubmittedAskIds } from './utils/askAnswers';
@@ -5831,6 +5834,20 @@ export default function App({ initialView }: any = {}) {
       },
     });
   };
+  // A Session forward pressed with Runs on: This computer opens like a new
+  // local session. `created: false` because the forwarded prompt is already
+  // its first message, which the chat fallback must load.
+  const openLocalSessionHereRef = useRef(openLocalSessionHere);
+  openLocalSessionHereRef.current = openLocalSessionHere;
+  useEffect(
+    () =>
+      setSessionForwardPressedHereHandler((started: PressedLocalForward) => {
+        void openPressedLocalForward(started, (agentId, session) =>
+          openLocalSessionHereRef.current(agentId, session, { created: false }),
+        );
+      }),
+    [],
+  );
   const openNewLocalRunnerSession = async (agentId: string, machineId: string) => {
     const session = await handleNewSession(agentId, {
       runner: { kind: 'desktop', machineId },
