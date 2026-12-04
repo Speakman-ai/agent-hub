@@ -6,10 +6,7 @@
  * Gated by `userOwnsSession`, so the agent's `x-api-key` can list and stop its
  * own session's pollers too.
  */
-import {
-  desktopRunAutomationRefusal,
-  desktopRunnerTarget,
-} from '../desktop-runner/session-runner.js';
+import { desktopRunUnavailable, desktopRunnerTarget } from '../desktop-runner/session-runner.js';
 import { Router, type Request, type Response } from 'express';
 import type { RouteDeps, SessionRow } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -183,9 +180,7 @@ export default function createSessionPollerRoutes(deps: SessionPollerRouteDeps):
     if (!ctx) return;
     const desktopTarget = desktopRunnerTarget(ctx.session);
     if (desktopTarget) {
-      res
-        .status(409)
-        .json({ error: desktopRunAutomationRefusal(desktopTarget, 'A session poller') });
+      res.status(409).json({ error: desktopRunUnavailable(desktopTarget, 'Session pollers') });
       return;
     }
     const parsed = CreateSessionPollerBody.safeParse(req.body ?? {});

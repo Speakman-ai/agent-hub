@@ -2,6 +2,7 @@
  * Apply a ruling on a worker's disputed Finalize run (see `dispute-ruling.ts`).
  * Called by `POST /api/sessions/:sessionId/finalize/dispute-ruling`.
  */
+import { epicAutomationStartedBy } from '../desktop-runner/turn-policy.js';
 import { randomUUID } from 'crypto';
 import type { Database } from 'better-sqlite3';
 import type {
@@ -179,6 +180,13 @@ async function runContinuation(
         sessionId: session.id,
         content: buildReviewerRulingMessage(findings, args.note),
         _epicManagerRuling: true,
+        _desktopTurnSource: {
+          kind: 'epic-manager',
+          actingForUserId: card?.epic_id
+            ? epicAutomationStartedBy(deps.stmts, { epicId: card.epic_id, phaseId: card.phase_id })
+            : null,
+          ref: card?.epic_id ?? null,
+        },
       });
     } catch (err) {
       return fail(

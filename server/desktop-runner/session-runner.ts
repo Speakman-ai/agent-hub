@@ -3,13 +3,19 @@
  * owner's desktop app instead of a CLI the Hub spawns.
  *
  * The session row carries the runner target (`runner_kind = 'desktop'` plus
- * the machine id). Only the owner's own messages reach the machine: the turn
- * runs under their local login, in their linked folder, so nothing else may
- * start work there. Pollers, epic and autonomous dispatch, kanban assign,
- * review automation, Finalize and other users are all refused here.
+ * the machine id). Who may start a turn there is decided by
+ * `decideDesktopTurn` (turn-policy.ts): the owner, or automation acting for
+ * the owner on that session.
  */
 import type { SessionRow } from '../types.js';
 import { desktopRunnerRegistry, type DesktopRunnerRegistry } from './registry.js';
+import {
+  decideDesktopTurn,
+  type DesktopRunnerState,
+  type DesktopTurnActor,
+  type DesktopTurnDecision,
+  type DesktopTurnSource,
+} from './turn-policy.js';
 
 export interface DesktopRunnerTarget {
   kind: 'desktop';
@@ -38,9 +44,13 @@ export function machineLabel(target: DesktopRunnerTarget): string {
   return target.machineName?.trim() || target.machineId;
 }
 
-/** Shown wherever an automated path tries to run or pick a desktop-run session. */
-export function desktopRunAutomationRefusal(target: DesktopRunnerTarget, what: string): string {
-  return `${what} cannot use this session: it runs on ${machineLabel(target)}, and only its owner can send it messages.`;
+/**
+ * Shown where an entry point that is not open on desktop-run sessions yet is
+ * refused (mode changes, pollers, automated Finalize kickoff). `what` names
+ * the refused thing, e.g. "Ask mode".
+ */
+export function desktopRunUnavailable(target: DesktopRunnerTarget, what: string): string {
+  return `${what} is not available yet on sessions that run on a machine. This session runs on ${machineLabel(target)}.`;
 }
 
 /** The parts of a chat message that say who or what sent it. */
@@ -58,6 +68,8 @@ export interface DesktopTurnSender {
   fromServer: boolean;
   /** The message was queued while a turn ran; it passed this check when queued. */
   fromQueue: boolean;
+  /** What started an automated turn; wins over the flags below. */
+  source?: DesktopTurnSource | null;
   autoContinuation?: boolean;
   autoResume?: boolean;
   sessionPollerRun?: boolean;
@@ -69,11 +81,12 @@ export interface DesktopTurnSender {
   skipUserMessagePersist?: boolean;
 }
 
-function automationName(s: DesktopTurnSender): string | null {
+/** Name of an automation flag set without a source. */
+function flaggedAutomationName(s: DesktopTurnSender): string | null {
   if (s.sessionPollerRun) return 'A session poller';
   if (s.epicManagerWake || s.epicManagerRuling) return 'The epic manager';
-  if (s.fromAutonomousDispatch) return 'Autonomous dispatch';
-  if (s.finalizeInternal) return 'Finalize';
+  if (s.fromAutonomousDispatch) return 'Epic phase dispatch';
+  if (s.finalizeInternal) return 'Finalize automation';
   if (s.backgroundShellWake) return 'A background shell wake-up';
   if (s.autoResume) return 'Crash resume';
   if (s.autoContinuation) return 'A Hub continuation';
@@ -81,31 +94,36 @@ function automationName(s: DesktopTurnSender): string | null {
   return null;
 }
 
+export function desktopTurnActor(s: DesktopTurnSender): DesktopTurnActor {
+  if (s.source) return { kind: 'automation', source: s.source };
+  const what =
+    flaggedAutomationName(s) ?? (s.fromServer || !s.senderUserId ? 'An automated sender' : null);
+  if (what) return { kind: 'unattributed', what };
+  return { kind: 'person', userId: s.senderUserId!, machineId: s.senderMachineId ?? null };
+}
+
 /**
- * Why a message may not run on the session's desktop runner, or null when it
- * may. Queued messages were checked when they were queued.
+ * Whether a message may run on the session's desktop runner now, wait for
+ * the machine, or is refused. Queued messages were checked when queued.
  */
-export function desktopTurnRefusal(
+export function desktopTurnDecision(
   target: DesktopRunnerTarget,
   ownerUserId: string | null,
   sender: DesktopTurnSender,
-): string | null {
-  const automation = automationName(sender);
-  if (automation) return desktopRunAutomationRefusal(target, automation);
-  if (sender.fromQueue) return null;
-  if (sender.fromServer || !sender.senderUserId) {
-    return desktopRunAutomationRefusal(target, 'An automated sender');
+  runner: DesktopRunnerState,
+): DesktopTurnDecision {
+  const actor = desktopTurnActor(sender);
+  // Typed messages were checked when queued. Automation is checked again on
+  // dequeue, so a machine that went offline meanwhile holds it; an automation
+  // flag without a source is refused even from the queue.
+  if (
+    sender.fromQueue &&
+    actor.kind !== 'automation' &&
+    !(actor.kind === 'unattributed' && flaggedAutomationName(sender))
+  ) {
+    return { action: 'allow' };
   }
-  if (!ownerUserId || sender.senderUserId !== ownerUserId) {
-    return `This session runs on ${machineLabel(target)}. Only its owner can send it messages.`;
-  }
-  if (sender.senderMachineId !== target.machineId) return desktopRunWrongMachineRefusal(target);
-  return null;
-}
-
-/** Shown when the owner sends from a browser, phone or another machine. */
-export function desktopRunWrongMachineRefusal(target: DesktopRunnerTarget): string {
-  return `This session runs on ${machineLabel(target)}. Send messages from the desktop app there.`;
+  return decideDesktopTurn({ target, ownerUserId, actor, runner });
 }
 
 /** Message shown in the session when the machine is not connected. */
@@ -131,6 +149,16 @@ export function desktopRunnerOnline(
   if (!target || !row) return null;
   const owner = (ownerOf ?? ownerLookup)(row.id);
   return owner ? registry.getRunner(owner, target.machineId) !== null : false;
+}
+
+/** The machine's connection and automation switch, as the turn policy needs them. */
+export function desktopRunnerState(
+  ownerUserId: string | null,
+  target: DesktopRunnerTarget,
+  registry: DesktopRunnerRegistry = desktopRunnerRegistry,
+): DesktopRunnerState {
+  const info = ownerUserId ? registry.getRunner(ownerUserId, target.machineId) : null;
+  return { online: info !== null, automatedTurnsAllowed: info?.automatedTurns !== false };
 }
 
 /** WebSocket event telling a user's clients that one of their machines came or went. */

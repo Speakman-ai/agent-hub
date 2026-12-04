@@ -1755,6 +1755,13 @@ function initDb(dataDir: string): void {
   } catch {
     /* column already exists */
   }
+  // What started a queued automated turn on a desktop-run session, so the
+  // turn is checked again (and held if the machine is offline) when drained.
+  try {
+    db.exec('ALTER TABLE message_queue ADD COLUMN desktop_turn_source TEXT DEFAULT NULL');
+  } catch {
+    /* column already exists */
+  }
 
   // session_replays.updated_at — added for the continuous-replay dashboard's
   // live/in-progress signal. ALTER ADD COLUMN can't take a non-constant default,
@@ -3910,6 +3917,15 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE sessions ADD COLUMN runner_branch TEXT DEFAULT NULL');
     db.exec('ALTER TABLE sessions ADD COLUMN runner_worktree_name TEXT DEFAULT NULL');
+  }
+
+  // Who last set the session's Finalize automation level and mode, so
+  // automation on a desktop-run session can show it acts for the owner.
+  try {
+    db.prepare('SELECT finalize_automation_set_by FROM sessions LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE sessions ADD COLUMN finalize_automation_set_by TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE sessions ADD COLUMN session_mode_set_by TEXT DEFAULT NULL');
   }
 
   // Worktree removals owed to a desktop runner: the session was archived,
@@ -6133,6 +6149,10 @@ function initDb(dataDir: string): void {
     updateSessionFinalizeAutomation: db.prepare(
       "UPDATE sessions SET finalize_automation = ?, updated_at = datetime('now') WHERE id = ?",
     ),
+    setSessionFinalizeAutomationSetBy: db.prepare(
+      'UPDATE sessions SET finalize_automation_set_by = ? WHERE id = ?',
+    ),
+    setSessionModeSetBy: db.prepare('UPDATE sessions SET session_mode_set_by = ? WHERE id = ?'),
     getUserProjectSettings: db.prepare(
       'SELECT * FROM user_project_settings WHERE user_id = ? AND project_id = ?',
     ),
@@ -6721,6 +6741,9 @@ function initDb(dataDir: string): void {
     // Message queue
     enqueueMessage: db.prepare(
       'INSERT INTO message_queue (id, session_id, agent_id, content, attachments, position, internal) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ),
+    setQueuedDesktopTurnSource: db.prepare(
+      'UPDATE message_queue SET desktop_turn_source = ? WHERE id = ?',
     ),
     // Human-visible queue only: system-internal turns (internal = 1) are
     // hidden here so they never render as an editable "Queued" user message.

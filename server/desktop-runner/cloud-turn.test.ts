@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { DesktopRunnerRegistry, type RunnerRegistration } from './registry.js';
-import { runDesktopRunnerTurn, type DesktopTurnArgs, type DesktopTurnDeps } from './cloud-turn.js';
+import {
+  runDesktopRunnerTurn,
+  withAutomation,
+  type DesktopTurnArgs,
+  type DesktopTurnDeps,
+} from './cloud-turn.js';
 import type { HubToRunnerFrame } from '../../shared/utils/desktopRunnerProtocol.js';
 import type { ActiveChatProcess } from '../active-chat-process.js';
 
@@ -208,5 +213,60 @@ describe('runDesktopRunnerTurn', () => {
     await run;
     expect(t.messages[0]!.slice(0, 4)).toEqual(['a1', 's1', 'assistant', 'Half a reply']);
     expect(String(t.messages[1]![3])).toMatch(/Alice Mac disconnected/);
+  });
+});
+
+describe('automated turns', () => {
+  const automation = { source: 'poller' as const, actingForUserId: 'alice', ref: 'p1' };
+
+  it('sends what started the turn and stores it on the replies', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, { ...t.args, automation });
+    await tick();
+    const turn = t.sent.find((f) => f.type === 'turn') as { turnId: string; automation?: unknown };
+    expect(turn.automation).toEqual(automation);
+    t.reg!.handleFrame({
+      type: 'event',
+      turnId: turn.turnId,
+      sessionId: 's1',
+      event: {
+        type: 'done',
+        sessionId: 's1',
+        message: { id: 'a1', role: 'assistant', content: 'checked', metadata: { tools: 1 } },
+      },
+    });
+    t.reg!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: 's1' });
+    await run;
+    const stored = t.messages.find((m) => m[0] === 'a1')!;
+    expect(JSON.parse(stored[7] as string)).toEqual({
+      tools: 1,
+      desktopTurnSource: { kind: 'poller', actingForUserId: 'alice', ref: 'p1' },
+    });
+  });
+
+  it('reports the machine refusing an automated turn', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, { ...t.args, automation });
+    await tick();
+    const turn = t.sent.find((f) => f.type === 'turn') as { turnId: string };
+    t.reg!.handleFrame({
+      type: 'turn-error',
+      turnId: turn.turnId,
+      sessionId: 's1',
+      code: 'automation_disabled',
+      message: 'Automated turns are turned off in the desktop app on Alice Mac.',
+    });
+    await run;
+    expect(t.broadcasts).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        error: 'Automated turns are turned off in the desktop app on Alice Mac.',
+      }),
+    );
+  });
+
+  it('leaves metadata alone for a typed turn', () => {
+    expect(withAutomation('{"a":1}', null)).toBe('{"a":1}');
+    expect(withAutomation(null, null)).toBeNull();
   });
 });

@@ -73,12 +73,18 @@ class FakeSocket implements RunnerSocket {
 
 function memorySettings(allowed: string[] = []): DesktopRunnerSettings {
   const allow = new Set(allowed);
+  const automationOff = new Set<string>();
   return {
     machineId: () => 'machine-1',
     isAllowed: (url) => allow.has(url),
     setAllowed: (url, on) => {
       if (on) allow.add(url);
       else allow.delete(url);
+    },
+    automatedTurnsAllowed: (url) => !automationOff.has(url),
+    setAutomatedTurnsAllowed: (url, on) => {
+      if (on) automationOff.delete(url);
+      else automationOff.add(url);
     },
   };
 }
@@ -170,6 +176,55 @@ describe('desktop runner (Electron main)', () => {
         'session-cleanup',
         'turn-access',
       ],
+      automatedTurns: true,
+    });
+  });
+
+  describe('automated turns switch', () => {
+    const automatedTurn = {
+      type: 'turn' as const,
+      turnId: 't-auto',
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      agentId: 'a',
+      engine: 'claude-code',
+      model: null,
+      message: 'poll',
+      systemPrompt: 'sys',
+      automation: { source: 'poller' as const, actingForUserId: 'u1', ref: 'p1' },
+    };
+
+    it('refuses an automated turn when the switch is off, whatever the Hub thinks', async () => {
+      const settings = memorySettings([HUB.url]);
+      settings.setAutomatedTurnsAllowed(HUB.url, false);
+      const t = setup({ settings });
+      t.runner.sync();
+      const socket = await connected(t);
+      expect(socket.sent[0]).toMatchObject({ type: 'hello', automatedTurns: false });
+      const before = t.forwarded.length;
+      socket.receive(automatedTurn);
+      expect(t.forwarded.length).toBe(before);
+      expect(socket.sent.at(-1)).toEqual({
+        type: 'turn-error',
+        turnId: 't-auto',
+        sessionId: 's1',
+        code: 'automation_disabled',
+        message: 'Automated turns are turned off in the desktop app on Ana Mac.',
+      });
+      // A typed turn still runs.
+      socket.receive({ ...automatedTurn, turnId: 't-typed', automation: null });
+      expect(t.forwarded.length).toBe(before + 1);
+    });
+
+    it('stores the switch and tells the connected Hub', async () => {
+      const t = setup();
+      t.runner.sync();
+      const socket = await connected(t);
+      t.runner.setAutomatedTurnsAllowed(HUB.url, false);
+      expect(t.deps.settings.automatedTurnsAllowed(HUB.url)).toBe(false);
+      expect(socket.sent.at(-1)).toEqual({ type: 'runner-settings', automatedTurns: false });
+      socket.receive(automatedTurn);
+      expect(socket.sent.at(-1)).toMatchObject({ code: 'automation_disabled' });
     });
   });
 
@@ -570,6 +625,18 @@ describe('desktop runner settings', () => {
     settings.setAllowed('https://hub.example.com', false);
     expect(settings.isAllowed('https://hub.example.com')).toBe(false);
     expect(readFileSync(path.join(dir, 'desktop-runner.json'), 'utf8')).not.toContain('ahub_');
+  });
+
+  it('keeps automated turns on by default and stores turning them off per Hub', () => {
+    const settings = createDesktopRunnerSettings(dir);
+    expect(settings.automatedTurnsAllowed('https://hub.example.com')).toBe(true);
+    settings.setAutomatedTurnsAllowed('https://hub.example.com/', false);
+    expect(createDesktopRunnerSettings(dir).automatedTurnsAllowed('https://hub.example.com')).toBe(
+      false,
+    );
+    expect(settings.automatedTurnsAllowed('https://other.example.com')).toBe(true);
+    settings.setAutomatedTurnsAllowed('https://hub.example.com', true);
+    expect(settings.automatedTurnsAllowed('https://hub.example.com')).toBe(true);
   });
 });
 

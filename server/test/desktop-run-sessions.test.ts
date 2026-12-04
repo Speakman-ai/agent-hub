@@ -175,7 +175,7 @@ describe('automation on a desktop-run session', () => {
       .send({ pollerId: 'p', task: 'check', intervalMinutes: 5, durationMinutes: 60 })
       .expect(409);
     expect(res.body.error).toMatch(
-      /A session poller cannot use this session: it runs on Alice MacBook/,
+      /^Session pollers is not available yet on sessions that run on a machine\. This session runs on Alice MacBook\.$/,
     );
   });
 
@@ -186,6 +186,9 @@ describe('automation on a desktop-run session', () => {
       .set(as('alice'))
       .send({ finalize_automation: 'merge' })
       .expect(200);
+    const { getStmts } = await import('../db.js');
+    const row = getStmts().getSession.get(session.id) as Record<string, unknown>;
+    expect(row.finalize_automation_set_by).toBe('alice');
     const res = await request
       .patch(`/api/sessions/${session.id}`)
       .set(as('alice'))

@@ -38,6 +38,7 @@ function makeConfig(): AppConfig {
     schedulerTimezone: 'UTC',
     scheduledJobsViaQueue: true,
     scheduledJobsConcurrency: 10,
+    desktopHeldTurnTtlMinutes: 240,
     publicUrl: null,
     defaultReviewer: null,
     personalOAuth: null,

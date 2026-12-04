@@ -1,0 +1,236 @@
+/**
+ * Who may start a turn on a desktop-run session.
+ *
+ * A turn runs on the owner's machine, under their local CLI login, in their
+ * linked folder. It may start when it comes from the owner, or from
+ * automation acting for the owner on that session:
+ *
+ * - `mode`: a session mode the owner chose (`sessions.session_mode_set_by`, `modeActingFor`).
+ * - `poller`: a session poller (`actingForUserId` = `session_pollers.created_by`).
+ * - `epic-manager`: an epic manager wake-up or ruling for an epic the owner
+ *   started (`actingForUserId` = `kanban_epics.autonomous_enabled_by`).
+ * - `phase-dispatch`: autonomous phase dispatch of such an epic (same field).
+ * - `finalize-automation` / `reviewer`: Finalize and review automation: who
+ *   started the run (`finalize_runs.triggered_by_user_id`), or for a run
+ *   automation started, who set the level (`sessions.finalize_automation_set_by`).
+ *   See `finalizeAutomationActingFor`.
+ *
+ * The caller resolves `actingForUserId` from what it stored when the
+ * automation was set up. When it cannot (null), the turn is refused: the Hub
+ * never assumes automation belongs to the owner.
+ *
+ * Typed messages keep the owning-machine rule: the owner must send from the
+ * desktop app on that machine. `typedMessageMachineRule` is the one place
+ * that rule lives, so lifting it for the owner's other devices is one change.
+ */
+import {
+  DESKTOP_TURN_SOURCE_KINDS,
+  type DesktopTurnSourceKind,
+} from '../../shared/utils/desktopRunnerProtocol.js';
+import type { DesktopRunnerTarget } from './session-runner.js';
+
+export { DESKTOP_TURN_SOURCE_KINDS, type DesktopTurnSourceKind };
+
+/** What started an automated turn, and the user it acts for. */
+export interface DesktopTurnSource {
+  kind: DesktopTurnSourceKind;
+  /** The user who set the automation up; null when the Hub cannot tell. */
+  actingForUserId: string | null;
+  /** The poller, epic, mode or Finalize run behind the turn, for the record. */
+  ref?: string | null;
+}
+
+const SOURCE_LABELS: Record<DesktopTurnSourceKind, string> = {
+  mode: 'The session mode',
+  poller: 'A session poller',
+  'epic-manager': 'The epic manager',
+  'phase-dispatch': 'Epic phase dispatch',
+  'finalize-automation': 'Finalize automation',
+  reviewer: 'Review automation',
+};
+
+export function desktopTurnSourceLabel(kind: DesktopTurnSourceKind): string {
+  return SOURCE_LABELS[kind];
+}
+
+export function isDesktopTurnSourceKind(v: unknown): v is DesktopTurnSourceKind {
+  return typeof v === 'string' && (DESKTOP_TURN_SOURCE_KINDS as readonly string[]).includes(v);
+}
+
+/** The sender of one turn, as the policy sees it. */
+export type DesktopTurnActor =
+  /** A message a signed-in person sent from a client. */
+  | { kind: 'person'; userId: string; machineId: string | null }
+  /** Automation that named its source. */
+  | { kind: 'automation'; source: DesktopTurnSource }
+  /**
+   * A server-side sender with no named source (crash resume, Hub-side
+   * continuations, background shell wakes, REST injects). `what` names it
+   * in the refusal.
+   */
+  | { kind: 'unattributed'; what: string };
+
+export interface DesktopRunnerState {
+  online: boolean;
+  /** The machine's switch for automated turns on this Hub. */
+  automatedTurnsAllowed: boolean;
+}
+
+export type DesktopTurnRefusalCode =
+  | 'not_owner'
+  | 'wrong_machine'
+  | 'unattributed'
+  | 'not_owners_automation'
+  | 'automation_off';
+
+export type DesktopTurnDecision =
+  | { action: 'allow' }
+  | { action: 'hold'; message: string }
+  | { action: 'refuse'; code: DesktopTurnRefusalCode; message: string };
+
+export function machineLabelOf(target: DesktopRunnerTarget): string {
+  return target.machineName?.trim() || target.machineId;
+}
+
+/**
+ * Where a typed message from the owner may come from. Today only the desktop
+ * app on the owning machine; null when the message may run.
+ */
+function typedMessageMachineRule(
+  target: DesktopRunnerTarget,
+  senderMachineId: string | null,
+): DesktopTurnDecision | null {
+  if (senderMachineId === target.machineId) return null;
+  return {
+    action: 'refuse',
+    code: 'wrong_machine',
+    message: `This session runs on ${machineLabelOf(target)}. Send messages from the desktop app there.`,
+  };
+}
+
+export function decideDesktopTurn(args: {
+  target: DesktopRunnerTarget;
+  ownerUserId: string | null;
+  actor: DesktopTurnActor;
+  runner: DesktopRunnerState;
+}): DesktopTurnDecision {
+  const { target, ownerUserId, actor, runner } = args;
+  const machine = machineLabelOf(target);
+  if (actor.kind === 'person') {
+    if (!ownerUserId || actor.userId !== ownerUserId) {
+      return {
+        action: 'refuse',
+        code: 'not_owner',
+        message: `This session runs on ${machine}. Only its owner can send it messages.`,
+      };
+    }
+    return typedMessageMachineRule(target, actor.machineId) ?? { action: 'allow' };
+  }
+  if (actor.kind === 'unattributed') {
+    return {
+      action: 'refuse',
+      code: 'unattributed',
+      message: `${actor.what} cannot start a turn on this session: it runs on ${machine}, and the Hub cannot tell that its owner set it up.`,
+    };
+  }
+  const { source } = actor;
+  const label = desktopTurnSourceLabel(source.kind);
+  if (!source.actingForUserId) {
+    return {
+      action: 'refuse',
+      code: 'unattributed',
+      message: `${label} cannot start a turn on this session: it runs on ${machine}, and the Hub cannot tell that its owner set it up.`,
+    };
+  }
+  if (!ownerUserId || source.actingForUserId !== ownerUserId) {
+    return {
+      action: 'refuse',
+      code: 'not_owners_automation',
+      message: `${label} cannot start a turn on this session: it runs on ${machine}, and someone other than its owner set it up.`,
+    };
+  }
+  if (!runner.online) {
+    return {
+      action: 'hold',
+      message: `Waiting for ${machine}: ${label.charAt(0).toLowerCase()}${label.slice(1)} will run when it reconnects.`,
+    };
+  }
+  if (!runner.automatedTurnsAllowed) {
+    return {
+      action: 'refuse',
+      code: 'automation_off',
+      message: `${label} did not run: automated turns are turned off in the desktop app on ${machine}.`,
+    };
+  }
+  return { action: 'allow' };
+}
+
+interface EpicAutomationStmts {
+  getKanbanEpic: { get(id: string): unknown };
+  getKanbanPhase?: { get(id: string): unknown };
+}
+
+/**
+ * Who started an epic's automation: the phase's `autonomous_enabled_by`
+ * (who pressed Start on it), else the epic's. Null when neither is recorded.
+ */
+export function epicAutomationStartedBy(
+  stmts: EpicAutomationStmts,
+  ref: { epicId?: string | null; phaseId?: string | null },
+): string | null {
+  const enabledBy = (row: unknown): string | null => {
+    const v = (row as { autonomous_enabled_by?: unknown } | undefined)?.autonomous_enabled_by;
+    return typeof v === 'string' && v ? v : null;
+  };
+  try {
+    const fromPhase =
+      ref.phaseId && stmts.getKanbanPhase ? enabledBy(stmts.getKanbanPhase.get(ref.phaseId)) : null;
+    if (fromPhase) return fromPhase;
+    return ref.epicId ? enabledBy(stmts.getKanbanEpic.get(ref.epicId)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The id stored for a Finalize run nobody started by hand. */
+const AUTOMATION_TRIGGER = 'automation';
+
+/**
+ * Who a Finalize fix turn acts for: the person who started the run, or for
+ * a run automation started, who set the session's automation level.
+ */
+export function finalizeAutomationActingFor(
+  session: { finalize_automation_set_by?: string | null } | null | undefined,
+  run: { triggered_by_user_id?: string | null } | null | undefined,
+): string | null {
+  const trigger = run?.triggered_by_user_id;
+  if (trigger && trigger !== AUTOMATION_TRIGGER) return trigger;
+  return session?.finalize_automation_set_by || null;
+}
+
+/** Who chose the session's mode, for turns the mode starts. */
+export function modeActingFor(
+  session: { session_mode_set_by?: string | null } | null | undefined,
+): string | null {
+  return session?.session_mode_set_by || null;
+}
+
+/** Read a queued turn's stored source back as `_desktopTurnSource`. */
+export function queuedDesktopTurnSource(raw: string | null | undefined): {
+  _desktopTurnSource?: DesktopTurnSource;
+} {
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw) as Partial<DesktopTurnSource>;
+    if (!isDesktopTurnSourceKind(v.kind)) return {};
+    return {
+      _desktopTurnSource: {
+        kind: v.kind,
+        actingForUserId: typeof v.actingForUserId === 'string' ? v.actingForUserId : null,
+        ref: typeof v.ref === 'string' ? v.ref : null,
+      },
+    };
+  } catch {
+    return {};
+  }
+}

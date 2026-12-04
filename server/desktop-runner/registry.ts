@@ -44,6 +44,8 @@ export interface DesktopRunnerInfo {
   connectedAt: string;
   /** Optional features the app announced in its hello. */
   capabilities?: DesktopRunnerCapability[];
+  /** The machine's switch for automated turns on this Hub; absent means allowed. */
+  automatedTurns?: boolean;
 }
 
 /** The transport behind one registered runner. */
@@ -284,6 +286,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'folders':
         entry.info.folders = [...frame.folders];
         this.emit('folders', { ...entry.info });
+        return;
+      case 'runner-settings':
+        entry.info.automatedTurns = frame.automatedTurns;
         return;
       case 'event': {
         const turn = entry.turns.get(frame.turnId);
