@@ -55,7 +55,7 @@ import {
 } from './code-mode-ai-protocol.js';
 import type { AiStreamCall } from './ai-model-gateway.js';
 import type { EditorFinalizeResult } from './code-mode-finalize.js';
-import type { EditorReviewResult } from './code-mode-on-demand-review.js';
+import type { EditorBranchesResult, EditorReviewResult } from './code-mode-on-demand-review.js';
 import type { TurnRequestResult } from './code-mode-turn-changes.js';
 import type { ReviewActionResult } from './code-mode-review-actions.js';
 
@@ -151,9 +151,10 @@ export interface EditorBridgeDeps {
   onDemandReview?: {
     start(
       target: EditorBridgeTarget,
-      opts?: { engine?: string; rememberEngine?: boolean },
+      opts?: { engine?: string; rememberEngine?: boolean; baseBranch?: string | null },
     ): Promise<EditorReviewResult>;
     cancel(target: EditorBridgeTarget): Promise<EditorReviewResult>;
+    branches?(target: EditorBridgeTarget, query?: string): Promise<EditorBranchesResult>;
   };
   /** The model gateway for editor AI requests; `windowKey` is per window. */
   ai?: {
@@ -488,16 +489,35 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         },
       };
     }
+    if (msg.type === 'reviewBranches') {
+      if (!deps.onDemandReview?.branches) {
+        return fail(503, 'unavailable', 'On-demand reviews are not available here.');
+      }
+      const listed = await deps.onDemandReview.branches(target, msg.query);
+      if (listed.ok) return { status: 200, body: { ok: true, branches: listed.value } };
+      return {
+        status: listed.error === 'refused' ? 409 : 502,
+        body: {
+          ok: false,
+          error: listed.error,
+          message: listed.message,
+          ...(listed.hubError ? { hubError: listed.hubError } : {}),
+        },
+      };
+    }
     if (msg.type === 'startReview' || msg.type === 'cancelReview') {
       if (!deps.onDemandReview) {
         return fail(503, 'unavailable', 'On-demand reviews are not available here.');
       }
+      const base = msg.type === 'startReview' && msg.baseBranch !== undefined;
       const result =
         msg.type === 'startReview'
-          ? msg.engine
+          ? msg.engine || base
             ? await deps.onDemandReview.start(target, {
-                engine: msg.engine,
-                rememberEngine: msg.rememberEngine === true,
+                ...(msg.engine
+                  ? { engine: msg.engine, rememberEngine: msg.rememberEngine === true }
+                  : {}),
+                ...(base ? { baseBranch: msg.baseBranch } : {}),
               })
             : await deps.onDemandReview.start(target)
           : await deps.onDemandReview.cancel(target);

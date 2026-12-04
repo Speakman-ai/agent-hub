@@ -11,9 +11,11 @@ import {
   askToFixOnDemandPrompt,
   findingLocation,
   formatElapsed,
+  onDemandBaseLabel,
   onDemandEngineChoices,
   onDemandResultSummary,
   onDemandReviewAvailability,
+  onDemandReviewLabel,
   onDemandReviewNotes,
   onDemandReviewRan,
   parseOnDemandReviewMetadata,
@@ -24,6 +26,7 @@ import {
 import { engineLabel } from '@shared/utils/engineStartFailure';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
+import { OnDemandReviewBranchPicker } from './OnDemandReviewBranchPicker';
 
 /**
  * The Ask agent to fix sender for this screen, or undefined to hide the
@@ -167,7 +170,7 @@ export function OnDemandReviewBlock({
       <View style={styles.card}>
         <Text style={styles.title}>
           On-demand review: {onDemandResultSummary(review)}
-          {onDemandReviewRan(review) && review.baseBranch ? ` against ${review.baseBranch}` : ''}
+          {onDemandReviewRan(review) && review.baseBranch ? ` ${onDemandBaseLabel(review)}` : ''}
         </Text>
         {notes.map((n) => (
           <Text key={n} style={styles.note}>
@@ -231,6 +234,8 @@ export function OnDemandReviewAction({
   const { show } = onDemandReviewAvailability(session, { surface: 'mobile', currentUserId });
   const sessionId = session?.id ?? null;
   const [review, setReview] = useState<OnDemandReviewSummary | null>(null);
+  const [baseChoice, setBaseChoice] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
   const [tick, setTick] = useState(() => now());
   // The session shown now, and a counter bumped whenever newer state arrives.
   // An answer for another session, or a read that started before a start or
@@ -248,7 +253,10 @@ export function OnDemandReviewAction({
     const asked = generation.current;
     try {
       const res = await api.getOnDemandReview(sessionId);
-      if (generation.current === asked) apply(sessionId, res.review ?? null);
+      if (generation.current === asked && currentSession.current === sessionId) {
+        apply(sessionId, res.review ?? null);
+        setBaseChoice(res.baseChoice ?? null);
+      }
     } catch {
       // The next poll retries.
     }
@@ -256,6 +264,7 @@ export function OnDemandReviewAction({
   useEffect(() => {
     generation.current++;
     setReview(null);
+    setBaseChoice(null);
     if (show) void refresh();
   }, [show, refresh]);
   const running = review?.status === 'running';
@@ -271,10 +280,23 @@ export function OnDemandReviewAction({
   if (!show || !sessionId) return null;
   const fail = (err: unknown) =>
     Alert.alert('Review', err instanceof Error ? err.message : String(err));
+  const start = (opts: { baseBranch?: string | null } = {}) => {
+    setPicking(false);
+    api.startOnDemandReview(sessionId, opts).then((r) => {
+      // The screen may show another session by now; its state is not this answer's.
+      if (currentSession.current !== sessionId) return;
+      setTick(now());
+      apply(sessionId, r.review);
+      if (opts.baseBranch !== undefined) setBaseChoice(opts.baseBranch);
+    }, fail);
+  };
   if (running && review) {
     return (
       <View style={styles.row} testID="on-demand-review-action">
-        <Text style={styles.progress}>Reviewing {formatElapsed(tick - review.startedAt)}</Text>
+        <Text style={styles.progress}>
+          Reviewing{review.baseBranch ? ` against ${review.baseBranch}` : ''}{' '}
+          {formatElapsed(tick - review.startedAt)}
+        </Text>
         <TouchableOpacity
           testID="on-demand-review-cancel"
           accessibilityRole="button"
@@ -294,21 +316,35 @@ export function OnDemandReviewAction({
         testID="on-demand-review-start"
         accessibilityRole="button"
         accessibilityLabel="Review the current changes"
-        onPress={() =>
-          api.startOnDemandReview(sessionId).then((r) => {
-            setTick(now());
-            apply(sessionId, r.review);
-          }, fail)
-        }
+        onPress={() => start()}
         style={styles.button}
       >
-        <Text style={styles.buttonText}>Review</Text>
+        <Text style={styles.buttonText} numberOfLines={1}>
+          {onDemandReviewLabel(baseChoice)}
+        </Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        testID="on-demand-review-branch-toggle"
+        accessibilityRole="button"
+        accessibilityLabel="Choose the branch to review against"
+        onPress={() => setPicking(true)}
+        style={styles.button}
+      >
+        <Text style={styles.buttonText}>Branch</Text>
       </TouchableOpacity>
       {review && review.status !== 'running' ? (
         <Text style={styles.result} numberOfLines={1} testID="on-demand-review-result">
           {onDemandResultSummary(review)}
+          {onDemandReviewRan(review) && review.baseBranch ? ` ${onDemandBaseLabel(review)}` : ''}
         </Text>
       ) : null}
+      <OnDemandReviewBranchPicker
+        sessionId={sessionId}
+        visible={picking}
+        baseChoice={baseChoice}
+        onPick={(baseBranch) => start({ baseBranch })}
+        onClose={() => setPicking(false)}
+      />
     </View>
   );
 }

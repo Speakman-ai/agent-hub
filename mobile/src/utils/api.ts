@@ -2,7 +2,7 @@ import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
-import type { OnDemandReviewSummary } from '@shared/utils/onDemandReview';
+import type { OnDemandReviewBranches, OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
 import { createOrganizationApi } from '@shared/utils/organizations';
@@ -2229,18 +2229,33 @@ export const api = {
   /** The session's latest on-demand review (a review outside Finalize). */
   getOnDemandReview: (
     sessionId: string,
-  ): Promise<{ review: OnDemandReviewSummary | null; running: boolean }> =>
-    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`),
+  ): Promise<{
+    review: OnDemandReviewSummary | null;
+    running: boolean;
+    baseChoice?: string | null;
+  }> => fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`),
+  /**
+   * `baseBranch`: a name reviews against it, null against the default and
+   * forgets the remembered branch, absent against the remembered one.
+   */
   startOnDemandReview: (
     sessionId: string,
-    opts: { engine?: string; rememberEngine?: boolean } = {},
+    opts: { engine?: string; rememberEngine?: boolean; baseBranch?: string | null } = {},
   ): Promise<{ review: OnDemandReviewSummary; alreadyRunning: boolean }> =>
     fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`, {
       method: 'POST',
-      body: JSON.stringify(
-        opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {},
-      ),
+      body: JSON.stringify({
+        ...(opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {}),
+        ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
+      }),
     }),
+  /** Branches the session's review can compare against, read on the machine with the code. */
+  listOnDemandReviewBranches: (sessionId: string, query = ''): Promise<OnDemandReviewBranches> =>
+    fetchJSON(
+      `/sessions/${encodeURIComponent(sessionId)}/on-demand-review/branches${
+        query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ''
+      }`,
+    ),
   cancelOnDemandReview: (sessionId: string): Promise<{ review: OnDemandReviewSummary }> =>
     fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review/cancel`, {
       method: 'POST',

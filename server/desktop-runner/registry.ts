@@ -25,6 +25,7 @@ import type {
   ReviewDiffScope,
   FinalizeGitState,
   ReviewDiffPayload,
+  ReviewBranchRef,
   RunnerFolder,
   RunnerPreviewStatusFrame,
   RunnerScreencastFrame,
@@ -155,6 +156,20 @@ interface PendingReviewDiff {
   resolve(outcome: DesktopRunnerReviewDiffOutcome): void;
 }
 
+/** The branches the machine listed for a review, or why it could not. */
+export type DesktopRunnerReviewBranchesOutcome =
+  | { ok: true; branches: ReviewBranchRef[] }
+  | {
+      ok: false;
+      code: ReviewDiffErrorCode | 'offline' | 'unsupported' | 'disconnected' | 'timeout';
+      message: string;
+    };
+
+interface PendingReviewBranches {
+  sessionId: string;
+  resolve(outcome: DesktopRunnerReviewBranchesOutcome): void;
+}
+
 /** The machine's answer to a Finalize git step, or why there was none. */
 export type DesktopRunnerFinalizeGitOutcome =
   | { ok: true; state: FinalizeGitState }
@@ -184,6 +199,7 @@ interface Entry {
   turns: Map<string, PendingTurn>;
   pushes: Map<string, PendingPush>;
   reviewDiffs: Map<string, PendingReviewDiff>;
+  reviewBranches: Map<string, PendingReviewBranches>;
   finalizeGits: Map<string, PendingFinalizeGit>;
 }
 
@@ -296,6 +312,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       turns: new Map(),
       pushes: new Map(),
       reviewDiffs: new Map(),
+      reviewBranches: new Map(),
       finalizeGits: new Map(),
     };
     machines.set(info.machineId, entry);
@@ -348,6 +365,14 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       });
     }
     entry.reviewDiffs.clear();
+    for (const list of entry.reviewBranches.values()) {
+      list.resolve({
+        ok: false,
+        code: 'disconnected',
+        message: `${entry.info.machineName} disconnected before it listed the branches.`,
+      });
+    }
+    entry.reviewBranches.clear();
     for (const git of entry.finalizeGits.values()) {
       git.resolve({
         ok: false,
@@ -490,6 +515,21 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
                 ok: false,
                 code: frame.code ?? 'failed',
                 message: frame.message || 'The review diff failed.',
+              },
+        );
+        return;
+      }
+      case 'review-branches-result': {
+        const pending = entry.reviewBranches.get(frame.requestId);
+        if (!pending || pending.sessionId !== frame.sessionId) return;
+        entry.reviewBranches.delete(frame.requestId);
+        pending.resolve(
+          frame.ok && frame.branches
+            ? { ok: true, branches: frame.branches }
+            : {
+                ok: false,
+                code: frame.code ?? 'failed',
+                message: frame.message || 'Could not list the branches.',
               },
         );
         return;
@@ -719,6 +759,8 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       baseBranch: string;
       /** `working_tree` needs an app with `review-working-tree`. */
       scope?: ReviewDiffScope;
+      /** A base the person chose; apps without `review-branches` ignore it. */
+      strictBase?: boolean;
     },
     timeoutMs = 5 * 60_000,
   ): Promise<DesktopRunnerReviewDiffOutcome> {
@@ -769,12 +811,13 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
           resolve(outcome);
         },
       });
-      const { scope, ...rest } = req;
+      const { scope, strictBase, ...rest } = req;
       const sent = entry.transport.send({
         type: 'review-diff',
         requestId,
         ...rest,
         ...(scope === 'working_tree' ? { scope } : {}),
+        ...(strictBase ? { strictBase: true } : {}),
       });
       if (!sent) {
         entry.reviewDiffs.get(requestId)?.resolve({
@@ -783,6 +826,81 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
           message: 'Could not reach the machine.',
         });
         entry.reviewDiffs.delete(requestId);
+      }
+    });
+  }
+
+  /** Whether `machineId` can list review branches (`review-branches`). */
+  canListReviewBranches(userId: string, machineId: string): boolean {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    return !!entry?.info.capabilities?.includes('review-branches');
+  }
+
+  /**
+   * Ask `machineId` for the branches a session's review can compare against.
+   * Never throws, like {@link requestReviewDiff}.
+   */
+  requestReviewBranches(
+    userId: string,
+    machineId: string,
+    req: { sessionId: string; remoteProjectId: string; query?: string | null },
+    timeoutMs = 30_000,
+  ): Promise<DesktopRunnerReviewBranchesOutcome> {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) {
+      return Promise.resolve({
+        ok: false,
+        code: 'offline',
+        message: `Machine ${machineId} is not connected.`,
+      });
+    }
+    if (!entry.info.capabilities?.includes('review-branches')) {
+      return Promise.resolve({
+        ok: false,
+        code: 'unsupported',
+        message: `The desktop app on ${entry.info.machineName} is too old to list branches or review against a chosen one. Update it, or use the project default.`,
+      });
+    }
+    if (!entry.info.folders.some((f) => f.remoteProjectId === req.remoteProjectId)) {
+      return Promise.resolve({
+        ok: false,
+        code: 'not_linked',
+        message: `${entry.info.machineName} has no folder linked to ${req.remoteProjectId}.`,
+      });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!entry.reviewBranches.delete(requestId)) return;
+        resolve({
+          ok: false,
+          code: 'timeout',
+          message: `${entry.info.machineName} did not list the branches in time.`,
+        });
+      }, timeoutMs);
+      timer.unref?.();
+      entry.reviewBranches.set(requestId, {
+        sessionId: req.sessionId,
+        resolve: (outcome) => {
+          clearTimeout(timer);
+          resolve(outcome);
+        },
+      });
+      const query = req.query?.trim();
+      const sent = entry.transport.send({
+        type: 'review-branches',
+        requestId,
+        sessionId: req.sessionId,
+        remoteProjectId: req.remoteProjectId,
+        ...(query ? { query } : {}),
+      });
+      if (!sent) {
+        entry.reviewBranches.get(requestId)?.resolve({
+          ok: false,
+          code: 'disconnected',
+          message: 'Could not reach the machine.',
+        });
+        entry.reviewBranches.delete(requestId);
       }
     });
   }

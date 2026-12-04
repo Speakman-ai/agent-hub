@@ -16,6 +16,7 @@ import {
   isMachineReviewEngine,
   type EngineStartFailure,
 } from './engineStartFailure.js';
+import { isReviewBranchName } from './reviewBranchName.js';
 
 /**
  * Bump when a frame changes incompatibly. Both ends refuse other versions.
@@ -50,6 +51,11 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'finalize-local',
   /** Computes `review-diff` with `scope: 'working_tree'`, uncommitted work included. */
   'review-working-tree',
+  /**
+   * Lists the branches a review can compare against (`review-branches`), and
+   * honours `strictBase` on `review-diff`.
+   */
+  'review-branches',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -767,6 +773,46 @@ export interface HubReviewDiffFrame {
    * HEAD and stash are untouched. Absent: the committed branch, as Finalize.
    */
   scope?: ReviewDiffScope;
+  /**
+   * The person chose `baseBranch`: refuse a branch that is missing, checked
+   * out in the session, or shares no history, instead of falling back. Apps
+   * without `review-branches` ignore it.
+   */
+  strictBase?: boolean;
+}
+
+/** The Hub asks the machine which branches a session's review can compare against. */
+export interface HubReviewBranchesFrame {
+  type: 'review-branches';
+  requestId: string;
+  sessionId: string;
+  remoteProjectId: string;
+  /** Case-insensitive substring of the branch name; absent: all. */
+  query?: string;
+}
+
+/** One branch as the machine reports it: a name and a commit time, never a path. */
+export interface ReviewBranchRef {
+  name: string;
+  local: boolean;
+  remote: boolean;
+  /** The remotes that have it, `origin` first. Absent from older apps. */
+  remotes?: string[];
+  /** Unix seconds of the newest commit; null when unknown. */
+  committedAt: number | null;
+}
+
+/** Most branches a `review-branches-result` may carry. */
+export const REVIEW_BRANCHES_FRAME_MAX = 500;
+
+export interface RunnerReviewBranchesResultFrame {
+  type: 'review-branches-result';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  branches?: ReviewBranchRef[];
+  code?: ReviewDiffErrorCode;
+  message?: string;
 }
 
 export const REVIEW_DIFF_SCOPES = ['branch', 'working_tree'] as const;
@@ -875,6 +921,10 @@ export interface ReviewDiffPayload {
   fileListUnavailable: boolean;
   /** Working-tree scope: why the base is not the freshly fetched one (fetch failed, no such branch). */
   baseNote?: string;
+  /** Working-tree scope: a remote's copy, the local branch, or neither. */
+  baseSource?: 'remote' | 'local' | 'none';
+  /** The remote whose copy is the base, when `baseSource` is `remote`. */
+  baseRemote?: string;
 }
 
 /** Per-turn workspace access; the same fields the Hub derives for its own spawns. */
@@ -1004,6 +1054,7 @@ export type RunnerToHubFrame =
   | RunnerWorktreeCleanupResultFrame
   | RunnerWorktreeCleanupConfirmFrame
   | RunnerReviewDiffResultFrame
+  | RunnerReviewBranchesResultFrame
   | RunnerFinalizeGitResultFrame
   | PingFrame
   | PongFrame;
@@ -1028,6 +1079,7 @@ export type HubToRunnerFrame =
   | HubWorktreeCleanupFrame
   | HubWorktreeCleanupConfirmedFrame
   | HubReviewDiffFrame
+  | HubReviewBranchesFrame
   | HubFinalizeGitFrame
   | PingFrame
   | PongFrame;
@@ -1372,7 +1424,42 @@ function reviewDiff(raw: unknown): ReviewDiffPayload {
     ...(typeof o.baseNote === 'string' && o.baseNote.trim()
       ? { baseNote: o.baseNote.trim().slice(0, 1000) }
       : {}),
+    ...(o.baseSource === 'remote' || o.baseSource === 'local' || o.baseSource === 'none'
+      ? { baseSource: o.baseSource }
+      : {}),
+    ...(typeof o.baseRemote === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(o.baseRemote)
+      ? { baseRemote: o.baseRemote }
+      : {}),
   };
+}
+
+function reviewBranchRefs(raw: unknown): ReviewBranchRef[] {
+  if (!Array.isArray(raw)) throw new FrameError('branches must be a list');
+  if (raw.length > REVIEW_BRANCHES_FRAME_MAX) throw new FrameError('branches is too long');
+  const out: ReviewBranchRef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const b = item as Obj;
+    // A name that is not a safe branch name is dropped, not trusted.
+    if (!isReviewBranchName(b.name)) continue;
+    const at = b.committedAt;
+    const names = Array.isArray(b.remotes)
+      ? b.remotes
+          .filter(
+            (r): r is string =>
+              typeof r === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(r),
+          )
+          .slice(0, 20)
+      : [];
+    out.push({
+      name: b.name,
+      local: b.local === true,
+      remote: b.remote === true || names.length > 0,
+      ...(names.length ? { remotes: names } : {}),
+      committedAt: typeof at === 'number' && Number.isInteger(at) && at >= 0 ? at : null,
+    });
+  }
+  return out;
 }
 
 function finalizeGitState(raw: unknown): FinalizeGitState {
@@ -1813,6 +1900,28 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         message: text(o, 'message', 4096),
       };
     }
+    case 'review-branches-result': {
+      const ok = bool(o, 'ok');
+      const requestId = id(o, 'requestId');
+      const sessionId = id(o, 'sessionId');
+      if (ok) {
+        return {
+          type: 'review-branches-result',
+          requestId,
+          sessionId,
+          ok,
+          branches: reviewBranchRefs(o.branches),
+        };
+      }
+      return {
+        type: 'review-branches-result',
+        requestId,
+        sessionId,
+        ok,
+        code: oneOf(o, 'code', REVIEW_DIFF_ERROR_CODES),
+        message: text(o, 'message', 4096),
+      };
+    }
     case 'finalize-git-result': {
       const ok = bool(o, 'ok');
       const requestId = id(o, 'requestId');
@@ -1900,7 +2009,18 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         remoteProjectId: id(o, 'remoteProjectId'),
         baseBranch: branchName(o, 'baseBranch'),
         ...(o.scope === 'working_tree' ? { scope: 'working_tree' as const } : {}),
+        ...(o.strictBase === true ? { strictBase: true } : {}),
       };
+    case 'review-branches': {
+      const query = optText(o, 'query', 200);
+      return {
+        type: 'review-branches',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+        ...(query && query.trim() ? { query: query.trim() } : {}),
+      };
+    }
     case 'finalize-git':
       return {
         type: 'finalize-git',

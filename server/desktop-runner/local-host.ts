@@ -51,6 +51,8 @@ import {
   type DesktopTurnAccess,
   type HubTurnFrame,
   type HubReviewDiffFrame,
+  type HubReviewBranchesFrame,
+  type ReviewBranchRef,
   type HubFinalizeGitFrame,
   type FinalizeGitErrorCode,
   type FinalizeGitOp,
@@ -321,7 +323,14 @@ export interface LocalRunnerHostDeps {
     baseBranch: string;
     /** `working_tree`: uncommitted work included (an on-demand review). */
     scope?: 'branch' | 'working_tree';
+    /** A base the person chose: refused rather than fallen back from. */
+    strictBase?: boolean;
   }) => Promise<ReviewDiffPayload>;
+  /** The branches of `folder` a review can compare against (names only). */
+  listReviewBranches?: (args: {
+    folder: string;
+    query?: string | null;
+  }) => Promise<ReviewBranchRef[]>;
   /** Read or rebase the session worktree for Finalize (`local-finalize-git.ts`). */
   finalizeGit?: (args: {
     folder: string;
@@ -1081,6 +1090,47 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
+  /** Answer `review-branches`: the session folder's branch names, nothing else. */
+  async function reviewBranches(
+    hub: { hubUrl: string; hubId: string | null },
+    frame: HubReviewBranchesFrame,
+  ) {
+    const { requestId, sessionId } = frame;
+    const fail = (
+      code: 'not_linked' | 'no_worktree' | 'local_server_unavailable' | 'failed',
+      message: string,
+    ) =>
+      out(hub.hubUrl, {
+        type: 'review-branches-result',
+        requestId,
+        sessionId,
+        ok: false,
+        code,
+        message: redact(message),
+      });
+    if (!deps.listReviewBranches) {
+      fail('local_server_unavailable', 'This desktop app cannot list branches. Update it.');
+      return;
+    }
+    try {
+      const resolved = await reviewFolder(hub, sessionId, frame.remoteProjectId);
+      if (!resolved.ok) {
+        fail(resolved.code, resolved.message);
+        return;
+      }
+      const branches = await deps.listReviewBranches({
+        folder: resolved.folder,
+        query: frame.query ?? null,
+      });
+      out(hub.hubUrl, { type: 'review-branches-result', requestId, sessionId, ok: true, branches });
+    } catch (err) {
+      logger.warn(
+        `[desktop-runner] branch list for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
+      );
+      fail('failed', `Could not list the branches: ${gitFailureReason(err)}.`);
+    }
+  }
+
   /**
    * Answer `review-diff`: fetch the base, then diff the session branch (or,
    * for `working_tree`, the current changes) against it.
@@ -1116,6 +1166,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         folder: resolved.folder,
         baseBranch: frame.baseBranch,
         ...(frame.scope === 'working_tree' ? { scope: 'working_tree' as const } : {}),
+        ...(frame.strictBase ? { strictBase: true } : {}),
       });
       out(hub.hubUrl, { type: 'review-diff-result', requestId, sessionId, ok: true, diff });
     } catch (err) {
@@ -2184,6 +2235,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         break;
       case 'review-diff':
         void reviewDiff(hub, frame);
+        break;
+      case 'review-branches':
+        void reviewBranches(hub, frame);
         break;
       case 'worktree-cleanup':
         void cleanupWorktree(hub, frame);

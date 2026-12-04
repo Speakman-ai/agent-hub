@@ -111,6 +111,7 @@ describe('manifest', () => {
       'Agent Hub: Reject edit',
       'Agent Hub: Reply',
       'Agent Hub: Review changes',
+      'Agent Hub: Review changes against...',
       'Agent Hub: Send failure to chat',
       'Agent Hub: Send failures to chat',
       'Agent Hub: Send selection to Agent Hub',

@@ -9,8 +9,13 @@
  * cancel the ship state is read again, so the editor sees the change at once.
  */
 import type { EditorBridgeTarget } from './code-mode-editor-bridge.js';
+import { reviewBranchNameProblem } from '../shared/utils/reviewBranchName.js';
 import {
+  SHIP_BASE_SOURCES,
+  withBaseRemote,
   SHIP_ON_DEMAND_STATUSES,
+  type ShipBaseSource,
+  type ShipReviewBranches,
   type ShipOnDemandReview,
   type ShipOnDemandStatus,
   type ShipState,
@@ -24,6 +29,46 @@ export type EditorReviewResult =
       message: string;
       hubError?: string;
     };
+
+export type EditorBranchesResult =
+  | { ok: true; value: ShipReviewBranches }
+  | { ok: false; error: 'refused' | 'unavailable'; message: string; hubError?: string };
+
+/** The Hub's branch list, as the editor shows it. Null when malformed. */
+export function mapReviewBranches(raw: unknown): ShipReviewBranches | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.branches)) return null;
+  const name = (v: unknown) => (typeof v === 'string' && !reviewBranchNameProblem(v) ? v : null);
+  return {
+    supported: r.supported !== false,
+    message: text(r.message),
+    defaultBranch: name(r.defaultBranch),
+    baseChoice: name(r.baseChoice),
+    branches: r.branches.flatMap((b) => {
+      const o = (b && typeof b === 'object' ? b : {}) as Record<string, unknown>;
+      const n = name(o.name);
+      return n
+        ? [
+            {
+              name: n,
+              local: o.local === true,
+              remote: o.remote === true,
+              remotes: Array.isArray(o.remotes)
+                ? o.remotes.flatMap((r) => {
+                    const w = withBaseRemote(r).baseRemote;
+                    return w ? [w] : [];
+                  })
+                : [],
+              isDefault: o.isDefault === true,
+              remembered: o.remembered === true,
+              recent: o.recent === true,
+            },
+          ]
+        : [];
+    }),
+  };
+}
 
 export interface EditorReviewDeps {
   getKey(hubUrl: string): string;
@@ -62,6 +107,10 @@ export function mapReviewSummary(raw: unknown): ShipOnDemandReview | null {
     startedAt,
     finishedAt: isoOf(r.endedAt),
     baseBranch: text(r.baseBranch, 256),
+    ...((SHIP_BASE_SOURCES as readonly unknown[]).includes(r.baseSource)
+      ? { baseSource: r.baseSource as ShipBaseSource }
+      : {}),
+    ...withBaseRemote(r.baseRemote),
     message: text(r.message),
     ranOn: text(r.ranOn, 255),
     findingCount: findings,
@@ -88,7 +137,7 @@ export function createEditorOnDemandReview(deps: EditorReviewDeps) {
   async function post(
     target: EditorBridgeTarget,
     path: string,
-    body: Record<string, unknown> = {},
+    body: Record<string, unknown> | null = {},
   ): Promise<
     | { ok: true; body: Record<string, unknown> }
     | { ok: false; status: number | null; message: string; hubError?: string }
@@ -99,13 +148,14 @@ export function createEditorOnDemandReview(deps: EditorReviewDeps) {
     let res: Response;
     try {
       res = await fetchImpl(url, {
-        method: 'POST',
+        // A null body reads (GET); anything else posts it.
+        method: body === null ? 'GET' : 'POST',
         headers: {
           Accept: 'application/json',
-          'Content-Type': 'application/json',
+          ...(body === null ? {} : { 'Content-Type': 'application/json' }),
           'X-API-Key': deps.getKey(target.hubUrl),
         },
-        body: JSON.stringify(body),
+        ...(body === null ? {} : { body: JSON.stringify(body) }),
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -162,13 +212,16 @@ export function createEditorOnDemandReview(deps: EditorReviewDeps) {
 
   async function start(
     target: EditorBridgeTarget,
-    opts: { engine?: string; rememberEngine?: boolean } = {},
+    opts: { engine?: string; rememberEngine?: boolean; baseBranch?: string | null } = {},
   ): Promise<EditorReviewResult> {
-    const res = await post(
-      target,
-      '',
-      opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {},
-    );
+    if (typeof opts.baseBranch === 'string') {
+      const problem = reviewBranchNameProblem(opts.baseBranch);
+      if (problem) return { ok: false, error: 'refused', message: problem };
+    }
+    const res = await post(target, '', {
+      ...(opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {}),
+      ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
+    });
     if (!res.ok) {
       return {
         ok: false,
@@ -197,7 +250,28 @@ export function createEditorOnDemandReview(deps: EditorReviewDeps) {
     return done(res.body, target.sessionId, false);
   }
 
-  return { start, cancel };
+  /** The branches the session's review can compare against, read on the machine with the code. */
+  async function branches(
+    target: EditorBridgeTarget,
+    query?: string,
+  ): Promise<EditorBranchesResult> {
+    const q = query?.trim();
+    const res = await post(target, `/branches${q ? `?q=${encodeURIComponent(q)}` : ''}`, null);
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.status === null ? 'unavailable' : 'refused',
+        message: res.message,
+        ...(res.hubError ? { hubError: res.hubError } : {}),
+      };
+    }
+    const list = mapReviewBranches(res.body);
+    return list
+      ? { ok: true, value: list }
+      : { ok: false, error: 'unavailable', message: 'The Hub sent an unreadable branch list.' };
+  }
+
+  return { start, cancel, branches };
 }
 
 export type EditorOnDemandReview = ReturnType<typeof createEditorOnDemandReview>;

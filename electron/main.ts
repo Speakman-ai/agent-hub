@@ -565,6 +565,7 @@ const editorBridge = createEditorBridge({
   onDemandReview: {
     start: (target, opts) => editorOnDemandReview.start(target, opts),
     cancel: (target) => editorOnDemandReview.cancel(target),
+    branches: (target, query) => editorOnDemandReview.branches(target, query),
   },
   log: (message) => console.log(message),
 });

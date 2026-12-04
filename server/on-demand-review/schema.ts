@@ -43,11 +43,22 @@ export const ON_DEMAND_REVIEW_SCHEMA_SQL = `
   );
   CREATE INDEX IF NOT EXISTS on_demand_review_findings_review
     ON on_demand_review_findings(review_id, position);
+  CREATE TABLE IF NOT EXISTS on_demand_review_base_choice (
+    session_id TEXT PRIMARY KEY,
+    base_branch TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
 `;
 
 /**
- * Columns added after the table shipped: the engine the review ran with, and
- * when that engine could not start, the engines that can (a JSON list).
+ * Columns added after the table shipped: the engine the review ran with;
+ * when that engine could not start, the engines that can (a JSON list);
+ * where the base came from (`remote`, `local`, `none`) and which remote; and whether the
+ * person chose the base.
+ *
+ * `on_demand_review_base_choice` is the branch a session's next review
+ * compares against when nobody picks. It is never the session's, card's or
+ * epic's PR base, and Finalize never reads it.
  */
 export function migrateOnDemandReviewColumns(db: {
   prepare(sql: string): { all(): unknown[]; run(): unknown };
@@ -60,6 +71,9 @@ export function migrateOnDemandReviewColumns(db: {
   for (const [name, type] of [
     ['engine', 'TEXT'],
     ['engine_choices', 'TEXT'],
+    ['base_source', 'TEXT'],
+    ['base_chosen', 'INTEGER NOT NULL DEFAULT 0'],
+    ['base_remote', 'TEXT'],
   ] as const) {
     if (!have.has(name))
       db.prepare(`ALTER TABLE on_demand_reviews ADD COLUMN ${name} ${type}`).run();

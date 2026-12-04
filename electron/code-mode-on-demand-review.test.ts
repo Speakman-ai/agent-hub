@@ -346,3 +346,117 @@ describe('editor bridge', () => {
     }
   });
 });
+
+describe('reviewing against a chosen branch', () => {
+  function harnessFor(responses: Array<Response | Error>) {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      const next = responses.shift();
+      if (next instanceof Error) throw next;
+      return next!;
+    });
+    const review = createEditorOnDemandReview({
+      getKey: () => 'key-1',
+      refresh: vi.fn(async () => null),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    return { review, calls };
+  }
+
+  it('parses the base branch and the branch list request', () => {
+    expect(parseEditorBridgeRequest({ type: 'startReview', baseBranch: 'release/2.3' })).toEqual({
+      ok: true,
+      value: { type: 'startReview', baseBranch: 'release/2.3' },
+    });
+    expect(parseEditorBridgeRequest({ type: 'startReview', baseBranch: null })).toEqual({
+      ok: true,
+      value: { type: 'startReview', baseBranch: null },
+    });
+    expect(parseEditorBridgeRequest({ type: 'startReview', baseBranch: 7 }).ok).toBe(false);
+    expect(parseEditorBridgeRequest({ type: 'reviewBranches', query: 'rel' })).toEqual({
+      ok: true,
+      value: { type: 'reviewBranches', query: 'rel' },
+    });
+  });
+
+  it('sends the branch, and null for the project default', async () => {
+    const h = harnessFor([
+      jsonResponse(202, { review: summary({ baseBranch: 'release/2.3', baseSource: 'remote' }) }),
+      jsonResponse(202, { review: summary() }),
+    ]);
+    const first = await h.review.start(TARGET, { baseBranch: 'release/2.3' });
+    expect(JSON.parse(String(h.calls[0].init.body))).toEqual({ baseBranch: 'release/2.3' });
+    expect(first.ok && first.value.review).toMatchObject({
+      baseBranch: 'release/2.3',
+      baseSource: 'remote',
+    });
+    await h.review.start(TARGET, { baseBranch: null });
+    expect(JSON.parse(String(h.calls[1].init.body))).toEqual({ baseBranch: null });
+  });
+
+  it('refuses an unsafe branch name without calling the Hub', async () => {
+    const h = harnessFor([]);
+    const result = await h.review.start(TARGET, { baseBranch: '--upload-pack=x' });
+    expect(result).toMatchObject({ ok: false, error: 'refused' });
+    expect(h.calls).toEqual([]);
+  });
+
+  it('reads the branch list and drops unsafe names', async () => {
+    const h = harnessFor([
+      jsonResponse(200, {
+        supported: true,
+        message: null,
+        defaultBranch: 'main',
+        baseChoice: 'release/2.3',
+        branches: [
+          { name: 'release/2.3', remote: true, remotes: ['upstream', '-x'], remembered: true },
+          { name: '-evil', local: true },
+          { name: 'main', local: true, remote: true, isDefault: true },
+        ],
+      }),
+    ]);
+    const result = await h.review.branches(TARGET, 'r e');
+    expect(h.calls[0].url).toBe(
+      'https://hub.example.com/api/sessions/s1/on-demand-review/branches?q=r%20e',
+    );
+    expect(h.calls[0].init.method).toBe('GET');
+    expect(result.ok && result.value.branches.map((b) => b.name)).toEqual(['release/2.3', 'main']);
+    expect(result.ok && result.value.baseChoice).toBe('release/2.3');
+    expect(result.ok && result.value.branches[0].remotes).toEqual(['upstream']);
+  });
+
+  it('routes the branch list and the base branch through the bridge', async () => {
+    const review = mapReviewSummary(summary())!;
+    const start = vi.fn(async () => ({
+      ok: true as const,
+      value: { review, alreadyRunning: false },
+    }));
+    const list = {
+      supported: true,
+      message: null,
+      defaultBranch: 'main',
+      baseChoice: null,
+      branches: [],
+    };
+    const branches = vi.fn(async () => ({ ok: true as const, value: list }));
+    const bridge = createEditorBridge({
+      focusPanelTab: () => true,
+      loadContext: async (t) => ({ sessionId: t.sessionId, card: null, epicId: null }),
+      newToken: () => 'token-1',
+      onDemandReview: { start, cancel: vi.fn(), branches },
+    });
+    bridge.register(TARGET);
+    try {
+      expect(await bridge.handle('token-1', { type: 'reviewBranches', query: 'rel' })).toEqual({
+        status: 200,
+        body: { ok: true, branches: list },
+      });
+      expect(branches).toHaveBeenCalledWith(TARGET, 'rel');
+      await bridge.handle('token-1', { type: 'startReview', baseBranch: 'release/2.3' });
+      expect(start).toHaveBeenCalledWith(TARGET, { baseBranch: 'release/2.3' });
+    } finally {
+      await bridge.close();
+    }
+  });
+});

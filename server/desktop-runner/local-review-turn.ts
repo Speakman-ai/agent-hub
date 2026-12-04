@@ -42,14 +42,19 @@ type RunGit = typeof defaultRunGit;
  * included (an on-demand review; see working-tree-diff.ts).
  */
 export async function collectLocalReviewDiff(
-  args: { folder: string; baseBranch: string; scope?: 'branch' | 'working_tree' },
+  args: {
+    folder: string;
+    baseBranch: string;
+    scope?: 'branch' | 'working_tree';
+    strictBase?: boolean;
+  },
   runGit: RunGit = defaultRunGit,
 ): Promise<ReviewDiffPayload> {
   const { folder, baseBranch } = args;
   if (args.scope === 'working_tree') {
     try {
       const { noChanges: _noChanges, ...diff } = await collectWorkingTreeReviewDiff(
-        { folder, baseBranch },
+        { folder, baseBranch, ...(args.strictBase ? { strictBase: true } : {}) },
         runGit,
       );
       return diff;

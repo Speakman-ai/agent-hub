@@ -68,6 +68,36 @@ describe('on-demand review routes', () => {
     expect(res.body.error).toBe('invalid_body');
   });
 
+  it.each(['-x', 'a b', 'a..b', 'x.lock', 'a~1'])(
+    'rejects the unsafe base branch %j',
+    async (baseBranch) => {
+      const sessionId = seedSession();
+      const res = await request
+        .post(`/api/sessions/${sessionId}/on-demand-review`)
+        .send({ baseBranch })
+        .expect(400);
+      expect(res.body.error).toBe('invalid_base_branch');
+    },
+  );
+
+  it('rejects a base branch that is not a string or null', async () => {
+    const sessionId = seedSession();
+    const res = await request
+      .post(`/api/sessions/${sessionId}/on-demand-review`)
+      .send({ baseBranch: 7 })
+      .expect(400);
+    expect(res.body.error).toBe('invalid_body');
+  });
+
+  it('refuses the branch list for a session this Hub runs', async () => {
+    const sessionId = seedSession();
+    const res = await request
+      .get(`/api/sessions/${sessionId}/on-demand-review/branches`)
+      .expect(409);
+    expect(res.body.error).toBe('not_on_this_machine');
+    await request.get(`/api/sessions/${sessionId}/on-demand-review/branches?limit=0`).expect(400);
+  });
+
   it('404s for an unknown session', async () => {
     await request.post('/api/sessions/nope-missing/on-demand-review').expect(404);
   });
@@ -84,7 +114,7 @@ describe('on-demand review routes', () => {
     const sessionId = seedSession();
     expect(
       (await request.get(`/api/sessions/${sessionId}/on-demand-review`).expect(200)).body,
-    ).toEqual({ review: null, running: false, history: [] });
+    ).toEqual({ review: null, running: false, history: [], baseChoice: null });
     seedReview(sessionId);
     const res = await request.get(`/api/sessions/${sessionId}/on-demand-review`).expect(200);
     expect(res.body.running).toBe(false);

@@ -41,6 +41,12 @@ export interface OnDemandReviewRow {
   engine: string | null;
   /** JSON list: engines that can run it, when `engine` could not start. */
   engine_choices: string | null;
+  /** `remote`, `local` or `none`: where the base came from. */
+  base_source: string | null;
+  /** 1 when the person chose `base_branch` for this review. */
+  base_chosen: number;
+  /** The remote whose copy was the base, when `base_source` is `remote`. */
+  base_remote: string | null;
 }
 
 export interface OnDemandFindingRow {
@@ -196,6 +202,45 @@ export function findOnDemandFindingReview(
     .prepare('SELECT review_id FROM on_demand_review_findings WHERE session_id = ? AND id = ?')
     .get(sessionId, findingId) as { review_id: string } | undefined;
   return row?.review_id ?? null;
+}
+
+/** The branch the session's next review compares against when nobody picks; null: the default. */
+export function getOnDemandBaseChoice(db: Database.Database, sessionId: string): string | null {
+  const row = db
+    .prepare('SELECT base_branch FROM on_demand_review_base_choice WHERE session_id = ?')
+    .get(sessionId) as { base_branch: string } | undefined;
+  return row?.base_branch ?? null;
+}
+
+/** Remember `branch` for the session's next reviews; null goes back to the default. */
+export function setOnDemandBaseChoice(
+  db: Database.Database,
+  sessionId: string,
+  branch: string | null,
+  now = Date.now(),
+): void {
+  if (!branch) {
+    db.prepare('DELETE FROM on_demand_review_base_choice WHERE session_id = ?').run(sessionId);
+    return;
+  }
+  db.prepare(
+    `INSERT INTO on_demand_review_base_choice (session_id, base_branch, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(session_id) DO UPDATE SET base_branch = excluded.base_branch,
+                                           updated_at = excluded.updated_at`,
+  ).run(sessionId, branch, now);
+}
+
+/** Bases the person chose for this session's kept reviews, newest first, each once. */
+export function recentOnDemandBaseChoices(db: Database.Database, sessionId: string): string[] {
+  const rows = db
+    .prepare(
+      `SELECT base_branch FROM on_demand_reviews
+        WHERE session_id = ? AND base_chosen = 1 AND base_branch IS NOT NULL
+        ORDER BY started_at DESC, rowid DESC`,
+    )
+    .all(sessionId) as Array<{ base_branch: string }>;
+  return [...new Set(rows.map((r) => r.base_branch))];
 }
 
 /** Reviews left `running` by a process that stopped: they will never finish. */

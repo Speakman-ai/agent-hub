@@ -84,3 +84,38 @@ describe('<OnDemandReviewBlock />', () => {
     );
   });
 });
+
+describe('<OnDemandReviewBlock /> base branch', () => {
+  it('names the branch and where it came from', () => {
+    render(
+      <OnDemandReviewBlock
+        message={{
+          metadata: {
+            kind: 'on_demand_review',
+            review: {
+              id: 'r1',
+              sessionId: 's1',
+              status: 'approved',
+              verdict: 'approved',
+              startedAt: 1,
+              endedAt: 2,
+              baseBranch: 'release/2.3',
+              baseSource: 'remote',
+              headSha: null,
+              message: null,
+              baseNote: null,
+              ranOn: null,
+              changedFileCount: 1,
+              partial: false,
+              changesInProgress: false,
+              findings: [],
+            },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByTestId('on-demand-review-summary').textContent).toBe(
+      'Approved against release/2.3 (origin)',
+    );
+  });
+});

@@ -578,6 +578,67 @@ describe('review diffs on the machine', () => {
   });
 });
 
+describe('review branch lists on the machine', () => {
+  const listFrame = {
+    type: 'review-branches',
+    requestId: 'b1',
+    sessionId: 'cloud-s1',
+    remoteProjectId: 'cloud-proj',
+    query: 'rel',
+  };
+
+  async function answered(sent: HostOutboundMessage[]) {
+    await vi.waitFor(() =>
+      expect(sent.some((m) => m.frame.type === 'review-branches-result')).toBe(true),
+    );
+    return sent.find((m) => m.frame.type === 'review-branches-result')!.frame;
+  }
+
+  it("lists the session folder's branches, names only", async () => {
+    const branches = [{ name: 'release/2.3', local: false, remote: true, committedAt: 3 }];
+    const listReviewBranches = vi.fn(async () => branches);
+    const t = makeDeps({ listReviewBranches });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(listFrame));
+    expect(await answered(t.sent)).toEqual({
+      type: 'review-branches-result',
+      requestId: 'b1',
+      sessionId: 'cloud-s1',
+      ok: true,
+      branches,
+    });
+    expect(listReviewBranches).toHaveBeenCalledWith({ folder: FOLDER, query: 'rel' });
+  });
+
+  it('passes strictBase on a chosen base through to the diff', async () => {
+    const collectReviewDiff = vi.fn(async () => diff);
+    const t = makeDeps({ collectReviewDiff });
+    createLocalRunnerHost(t.deps).handleMessage(
+      inbound({
+        type: 'review-diff',
+        requestId: 'd2',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        baseBranch: 'release/2.3',
+        scope: 'working_tree',
+        strictBase: true,
+      }),
+    );
+    await vi.waitFor(() => expect(collectReviewDiff).toHaveBeenCalled());
+    expect(collectReviewDiff).toHaveBeenCalledWith({
+      folder: FOLDER,
+      baseBranch: 'release/2.3',
+      scope: 'working_tree',
+      strictBase: true,
+    });
+  });
+
+  it('says the app cannot list branches when it has no lister', async () => {
+    const t = makeDeps({});
+    createLocalRunnerHost(t.deps).handleMessage(inbound(listFrame));
+    expect(await answered(t.sent)).toMatchObject({ ok: false, code: 'local_server_unavailable' });
+  });
+});
+
 describe('Finalize git steps on the machine', () => {
   const gitFrame = {
     type: 'finalize-git',

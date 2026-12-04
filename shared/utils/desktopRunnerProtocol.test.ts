@@ -508,6 +508,7 @@ describe('screencast and verify frames', () => {
       'review-turn',
       'finalize-local',
       'review-working-tree',
+      'review-branches',
     ]);
   });
 });
