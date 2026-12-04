@@ -207,10 +207,11 @@ describe('ship state protocol', () => {
       parseShipState({ ...valid, run: { ...run, prUrl: 'https://a:b@h.example.com/p/1' } }),
     ).toBeNull();
     // An older main without the new fields still parses.
-    const { reviewerVerdict: _v, pushedLevel: _p, ...older } = run;
+    const { reviewerVerdict: _v, pushedLevel: _p, prMerge: _m, ...older } = run;
     expect(parseShipState({ ...valid, run: older })?.run).toMatchObject({
       reviewerVerdict: null,
       pushedLevel: null,
+      prMerge: null,
     });
   });
 
@@ -247,6 +248,65 @@ describe('ship state protocol', () => {
 });
 
 describe('mapHubShipState', () => {
+  const pushedAt = Date.UTC(2026, 11, 4, 10, 5, 0);
+  const pushed = (run: Record<string, unknown>) =>
+    hubAnswer({
+      run: {
+        ...hubAnswer().run,
+        status: 'pushed',
+        active: false,
+        endedAt: pushedAt,
+        pushedLevel: 'merge',
+        ...run,
+      },
+    });
+
+  it("carries the PR's merge state, with the number of a Hub-hosted PR whose link is dropped", async () => {
+    const state = await mapHubShipState(
+      pushed({
+        prUrl: '/projects/p/pulls/4',
+        prMerge: { state: 'merged', number: 4, at: pushedAt + 1_000, refusal: 'stale' },
+      }),
+      { sessionId: 's1', folder: null },
+    );
+    expect(state.run?.prUrl).toBeNull();
+    expect(state.run?.prMerge).toEqual({
+      state: 'merged',
+      number: 4,
+      at: new Date(pushedAt + 1_000).toISOString(),
+      refusal: null,
+    });
+    expect(parseShipState(state)?.run?.prMerge).toEqual(state.run?.prMerge);
+  });
+
+  it('keeps a refusal while the PR is open, and reads a missing or bad merge state as unknown', async () => {
+    const map = async (run: Record<string, unknown>) =>
+      (await mapHubShipState(pushed(run), { sessionId: 's1', folder: null })).run?.prMerge;
+    expect(
+      await map({
+        prUrl: 'https://github.com/o/r/pull/9',
+        prMerge: { state: 'open', number: 9, at: 5, refusal: 'merge conflicts' },
+      }),
+    ).toEqual({ state: 'open', number: 9, at: null, refusal: 'merge conflicts' });
+    // An older Hub sends no merge state.
+    expect(await map({ prUrl: 'https://github.com/o/r/pull/9' })).toEqual({
+      state: 'unknown',
+      number: null,
+      at: null,
+      refusal: null,
+    });
+    expect(
+      (await map({ prUrl: '/projects/p/pulls/2', prMerge: { state: 'weird', number: -1 } }))?.state,
+    ).toBe('unknown');
+    expect(
+      await map({
+        prUrl: 'https://github.com/o/r/pull/9',
+        prMerge: { state: 'pending', number: 9, at: null, refusal: null },
+      }),
+    ).toEqual({ state: 'pending', number: 9, at: null, refusal: null });
+    expect(await map({ prUrl: null, prMerge: { state: 'open' } })).toBeNull();
+  });
+
   it('maps the run, jobs, failures and findings onto the model', async () => {
     const folder = worktree();
     const state = await mapHubShipState(hubAnswer(), { sessionId: 's1', folder });
@@ -267,6 +327,7 @@ describe('mapHubShipState', () => {
         prUrl: null,
         reviewerVerdict: 'changes_requested',
         pushedLevel: null,
+        prMerge: null,
       },
       jobs: [
         { name: 'unit-tests', shard: '1/2', status: 'failed', durationMs: 3_500, logStepIndex: 1 },
@@ -694,6 +755,67 @@ describe('ship state followers', () => {
     expect(h.states()).toHaveLength(2);
     expect(h.states()[1]).toEqual(h.states()[0]);
     expect(await h.followers.current('other')).toBeNull();
+  });
+
+  it('keeps checking a PR waiting to merge and notices the merge after the run ended', async () => {
+    const endedAt = Date.UTC(2026, 11, 4, 10, 5, 0);
+    vi.setSystemTime(endedAt + 1_000);
+    const waiting = (prMerge: Record<string, unknown>) =>
+      hubAnswer({
+        run: {
+          ...hubAnswer().run,
+          status: 'pushed',
+          active: false,
+          endedAt,
+          pushedLevel: 'merge',
+          prUrl: '/projects/p/pulls/4',
+          prMerge: { number: 4, at: null, refusal: null, ...prMerge },
+        },
+      });
+    const open = waiting({ state: 'open' });
+    const merged = waiting({ state: 'merged', at: endedAt + 60_000 });
+    const h = harness([open, open, open, open, merged, merged, merged]);
+    h.followers.start(TARGET);
+    await vi.advanceTimersByTimeAsync(0);
+    // No back-off while it waits to merge: one check per idleMinMs.
+    for (let i = 2; i <= 5; i++) {
+      await vi.advanceTimersByTimeAsync(SHIP_STATE_POLL.idleMinMs);
+      expect(h.fetchShipState).toHaveBeenCalledTimes(i);
+    }
+    expect(h.states().map((s) => s.run?.prMerge?.state)).toEqual(['open', 'merged']);
+    // Merged: back to the idle back-off.
+    await vi.advanceTimersByTimeAsync(SHIP_STATE_POLL.idleMinMs);
+    expect(h.fetchShipState).toHaveBeenCalledTimes(6);
+    await vi.advanceTimersByTimeAsync(SHIP_STATE_POLL.idleMinMs);
+    expect(h.fetchShipState).toHaveBeenCalledTimes(6);
+    h.followers.stop('s1');
+  });
+
+  it('stops checking fast once the merge watch window has passed', async () => {
+    const endedAt = Date.UTC(2026, 11, 4, 10, 5, 0);
+    vi.setSystemTime(endedAt + SHIP_STATE_POLL.mergeWatchMs + 1);
+    const open = hubAnswer({
+      run: {
+        ...hubAnswer().run,
+        status: 'pushed',
+        active: false,
+        endedAt,
+        pushedLevel: 'merge',
+        prUrl: '/projects/p/pulls/4',
+        prMerge: { state: 'open', number: 4, at: null, refusal: null },
+      },
+    });
+    const h = harness([open]);
+    h.followers.start(TARGET);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(SHIP_STATE_POLL.idleMinMs);
+    expect(h.fetchShipState).toHaveBeenCalledTimes(2);
+    // Unchanged answer past the window: the wait doubles as for any idle state.
+    await vi.advanceTimersByTimeAsync(SHIP_STATE_POLL.idleMinMs);
+    expect(h.fetchShipState).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(SHIP_STATE_POLL.idleMinMs);
+    expect(h.fetchShipState).toHaveBeenCalledTimes(3);
+    h.followers.stop('s1');
   });
 
   it('keeps one push in flight and sends the latest state after it', async () => {

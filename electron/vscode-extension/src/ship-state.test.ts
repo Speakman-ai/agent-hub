@@ -29,6 +29,7 @@ const BASE: ShipState = {
     prUrl: null,
     reviewerVerdict: null,
     pushedLevel: null,
+    prMerge: null,
   },
   jobs: [{ name: 'unit', shard: '1/2', status: 'running', durationMs: null, logStepIndex: 0 }],
   failures: [],

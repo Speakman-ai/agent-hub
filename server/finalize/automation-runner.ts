@@ -209,12 +209,54 @@ export async function maybeAutoMergeAfterChecks(args: {
   const session = deps.stmts.getSession.get(intent.headSessionId) as SessionRow | undefined;
   if (!session) return;
   // The push this merge finishes may predate an errored turn; same gate as auto-push.
-  if (sessionTurnErrorBlocksAutomation(session, session.id, 'auto-merge')) return;
+  if (sessionTurnErrorBlocksAutomation(session, session.id, 'auto-merge')) {
+    noteRetryRefusal([session.id, intent.originSessionId], prUrl, { kind: 'turn_error' });
+    return;
+  }
 
   console.log(
     `[finalize-automation] checks passed for ${prUrl} — re-attempting deferred auto-merge`,
   );
-  await autoMergeFinalizedPr(prUrl, args.project, true, session.worktree_path ?? process.cwd());
+  const merge = await autoMergeFinalizedPr(
+    prUrl,
+    args.project,
+    true,
+    session.worktree_path ?? process.cwd(),
+  );
+  if (merge.kind === 'blocked') {
+    noteRetryRefusal([session.id, intent.originSessionId], prUrl, {
+      kind: 'blocked',
+      detail: merge.detail,
+    });
+  }
+}
+
+/**
+ * The checks-passed retry did not merge: say why on the timeline, the same
+ * note the push itself posts, so the session and the editor show the refusal.
+ * A session whose last message is already this note for this PR is skipped,
+ * so repeated checks-passed events do not repeat it. Never throws.
+ */
+function noteRetryRefusal(
+  sessionIds: Array<string | null | undefined>,
+  prUrl: string,
+  reason: Extract<PrWaitReason, { kind: 'blocked' | 'turn_error' }>,
+): void {
+  if (!routeDeps) return;
+  try {
+    const fresh = [...new Set(sessionIds)].filter(
+      (id): id is string => !!id && !lastNoteIs(id, prUrl, reason.kind),
+    );
+    if (fresh.length === 0) return;
+    writePrAwaitingMergeTimeline(
+      { stmts: routeDeps.stmts, broadcast: routeDeps.broadcast },
+      { sessionIds: fresh, prUrl, reason },
+    );
+  } catch (err) {
+    console.warn(
+      `[finalize-automation] could not note the refused merge of ${prUrl}: ${errText(err)}`,
+    );
+  }
 }
 
 export type BootMergeRecoveryOutcome =

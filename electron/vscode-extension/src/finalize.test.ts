@@ -9,6 +9,7 @@ import {
 import { memento, mockState, resetVscodeMock, window } from '../test/vscode-mock.js';
 import type { BridgeSend } from './bridge-client.js';
 import { FINALIZE_COMMAND, registerFinalize, STARTING_TIMEOUT_MS } from './finalize.js';
+import { MERGED_SHOW_MS } from './finalize-status.js';
 import { createShipStateStore } from './ship-state.js';
 
 function run(overrides: Partial<ShipRun> = {}): ShipRun {
@@ -25,6 +26,7 @@ function run(overrides: Partial<ShipRun> = {}): ShipRun {
     prUrl: null,
     reviewerVerdict: null,
     pushedLevel: null,
+    prMerge: null,
     ...overrides,
   };
 }
@@ -120,6 +122,83 @@ describe('Finalize status bar item', () => {
     shipState.set(state(PUSHED));
     expect(item.text).toBe('$(check) Finalize: PR #12 open');
     expect(item.backgroundColor).toBeUndefined();
+  });
+
+  it('goes from waiting to merge to merged, then back to idle, with one notification at the end', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.UTC(2026, 11, 4, 10, 10, 0);
+      vi.setSystemTime(now);
+      const { item, shipState } = harness();
+      const merging = (prMerge: ShipRun['prMerge']) =>
+        state({ ...PUSHED, prUrl: null, pushedLevel: 'merge', prMerge });
+      shipState.set(state(run()));
+      shipState.set(merging({ state: 'open', number: 12, at: null, refusal: null }));
+      expect(item.text).toBe('$(git-merge) Finalize: waiting to merge PR #12');
+      expect(item.backgroundColor).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(window.showInformationMessage).not.toHaveBeenCalled();
+
+      shipState.set(
+        merging({ state: 'merged', number: 12, at: new Date(now).toISOString(), refusal: null }),
+      );
+      expect(item.text).toBe('$(check) Finalize: PR #12 merged');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(window.showInformationMessage).toHaveBeenCalledTimes(1);
+      expect(window.showInformationMessage).toHaveBeenCalledWith(
+        'Agent Hub: PR #12 merged.',
+        'View in panel',
+      );
+      await vi.advanceTimersByTimeAsync(MERGED_SHOW_MS + 100);
+      expect(item.text).toBe('$(rocket) Finalize');
+      expect(item.command).toBe(FINALIZE_COMMAND);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows "merged" when the merge is learned long after it happened', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.UTC(2026, 11, 4, 12, 0, 0);
+      vi.setSystemTime(now);
+      const { item, shipState } = harness();
+      const merging = (prMerge: ShipRun['prMerge']) =>
+        state({ ...PUSHED, prUrl: null, pushedLevel: 'merge', prMerge });
+      shipState.set(state(run()));
+      shipState.set(merging({ state: 'pending', number: 12, at: null, refusal: null }));
+      expect(item.text).toBe('$(git-merge) Finalize: waiting to merge PR #12');
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      // GitHub reports a merge that happened three minutes ago.
+      shipState.set(
+        merging({
+          state: 'merged',
+          number: 12,
+          at: new Date(now).toISOString(),
+          refusal: null,
+        }),
+      );
+      expect(item.text).toBe('$(check) Finalize: PR #12 merged');
+      await vi.advanceTimersByTimeAsync(MERGED_SHOW_MS - 1_000);
+      expect(item.text).toBe('$(check) Finalize: PR #12 merged');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(item.text).toBe('$(rocket) Finalize');
+      expect(window.showInformationMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a refused merge and a closed PR in the error color', () => {
+    const { item, shipState } = harness();
+    const merging = (prMerge: ShipRun['prMerge']) =>
+      state({ ...PUSHED, pushedLevel: 'merge', prMerge });
+    shipState.set(merging({ state: 'open', number: 12, at: null, refusal: 'checks failed' }));
+    expect(item.text).toBe('$(error) Finalize: merge refused, PR #12');
+    expect(item.backgroundColor).toEqual({ id: 'statusBarItem.errorBackground' });
+    shipState.set(merging({ state: 'closed', number: 12, at: null, refusal: null }));
+    expect(item.text).toBe('$(error) Finalize: PR #12 closed');
+    expect(item.backgroundColor).toEqual({ id: 'statusBarItem.errorBackground' });
   });
 
   it('stays hidden when the editor is not connected to a session', () => {

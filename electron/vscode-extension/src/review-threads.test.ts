@@ -61,6 +61,7 @@ function state(findings: ShipFinding[], over: Partial<ShipState> = {}): ShipStat
       prUrl: null,
       reviewerVerdict: 'changes_requested',
       pushedLevel: null,
+      prMerge: null,
     },
     jobs: [],
     failures: [],

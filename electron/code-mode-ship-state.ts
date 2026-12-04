@@ -27,7 +27,9 @@ import {
   SHIP_FAILURE_KINDS,
   SHIP_FINDING_STATUSES,
   SHIP_JOB_STATUSES,
+  SHIP_PR_MERGE_STATES,
   SHIP_STATE_VERSION,
+  shipRunAwaitingMerge,
   type EditorBridgeEventBody,
   type ShipFailure,
   type ShipFailureKind,
@@ -38,6 +40,8 @@ import {
   type ShipJob,
   type ShipJobStatus,
   type ShipLocation,
+  type ShipPrMerge,
+  type ShipPrMergeState,
   type ShipRun,
   type ShipRunOutcome,
   type ShipState,
@@ -50,6 +54,8 @@ export const SHIP_STATE_POLL = {
   /** Idle: starts here after a change, doubles up to idleMaxMs. */
   idleMinMs: 10_000,
   idleMaxMs: 60_000,
+  /** A pushed Auto Merge run whose PR is still open: checked at idleMinMs this long after the push. */
+  mergeWatchMs: 2 * 60 * 60_000,
   /** Hub unreachable: starts here, doubles up to offlineMaxMs. */
   offlineMinMs: 5_000,
   offlineMaxMs: 120_000,
@@ -128,6 +134,27 @@ function webUrl(value: unknown): string | null {
   return url && isPlainWebUrl(url) ? url : null;
 }
 
+/**
+ * The PR's merge state; null without a PR. A Hub that sends no merge state
+ * (older than the field) reads as `unknown`, so the editor keeps the
+ * notify-at-push behavior instead of waiting on a merge it cannot see.
+ */
+function mapPrMerge(raw: unknown, hasPr: boolean): ShipPrMerge | null {
+  if (!hasPr) return null;
+  const r = rec(raw);
+  const state = (SHIP_PR_MERGE_STATES as readonly string[]).includes(r.state as string)
+    ? (r.state as ShipPrMergeState)
+    : 'unknown';
+  const number = positive(r.number) ?? null;
+  const refusal = str(r.refusal, 2048);
+  return {
+    state,
+    number,
+    at: state === 'merged' || state === 'closed' ? iso(r.at) : null,
+    refusal: state === 'merged' || state === 'closed' ? null : refusal,
+  };
+}
+
 function mapRun(raw: unknown): ShipRun | null {
   if (raw === null || raw === undefined) return null;
   const r = rec(raw);
@@ -149,6 +176,9 @@ function mapRun(raw: unknown): ShipRun | null {
     prUrl: webUrl(r.prUrl),
     reviewerVerdict: str(r.reviewerVerdict, 64),
     pushedLevel: str(r.pushedLevel, 32),
+    // A Hub-hosted PR link is a Hub route, not a web URL, so it can be dropped
+    // above while the PR still exists.
+    prMerge: mapPrMerge(r.prMerge, str(r.prUrl, 2048) !== null),
   };
 }
 
@@ -541,6 +571,9 @@ export function createShipStateFollowers(deps: ShipStateFollowersDeps) {
     if (state.run?.active) {
       f.idleDelay = poll.idleMinMs;
       schedule(f, poll.activeMs);
+    } else if (state.run && watchingMerge(state.run, poll.mergeWatchMs)) {
+      f.idleDelay = poll.idleMinMs;
+      schedule(f, poll.idleMinMs);
     } else {
       f.idleDelay = changed ? poll.idleMinMs : Math.min(f.idleDelay * 2, poll.idleMaxMs);
       schedule(f, f.idleDelay);
@@ -647,6 +680,13 @@ export function createShipStateFollowers(deps: ShipStateFollowersDeps) {
 }
 
 export type ShipStateFollowers = ReturnType<typeof createShipStateFollowers>;
+
+/** Keep checking a PR waiting to merge without backing off, for a while after the push. */
+function watchingMerge(run: ShipRun, windowMs: number): boolean {
+  if (!shipRunAwaitingMerge(run)) return false;
+  const pushedAt = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
+  return Number.isNaN(pushedAt) || Date.now() - pushedAt < windowMs;
+}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

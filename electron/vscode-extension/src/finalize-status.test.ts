@@ -8,6 +8,7 @@ import { memento } from '../test/vscode-mock.js';
 import {
   createRunNotifier,
   finalizeStatus,
+  MERGED_SHOW_MS,
   jobCounts,
   levelPickItems,
   NOTICE_KEYS,
@@ -28,6 +29,7 @@ function run(overrides: Partial<ShipRun> = {}): ShipRun {
     prUrl: null,
     reviewerVerdict: null,
     pushedLevel: null,
+    prMerge: null,
     ...overrides,
   };
 }
@@ -203,6 +205,77 @@ describe('Finalize status bar text', () => {
   });
 });
 
+describe('Finalize status after an Auto Merge push', () => {
+  const pushedAt = Date.UTC(2026, 11, 4, 10, 9, 0);
+  const merging = (prMerge: ShipRun['prMerge']) =>
+    finished({
+      status: 'pushed',
+      phase: 'push',
+      outcome: 'passed',
+      pushedLevel: 'merge',
+      prUrl: null,
+      prMerge,
+    });
+  const view = (prMerge: ShipRun['prMerge'], now = pushedAt, seenAt: number | null = null) =>
+    finalizeStatus(state(merging(prMerge)), null, now, seenAt);
+
+  it('waits to merge with the PR number, also for a Hub PR without a web link', () => {
+    expect(view({ state: 'open', number: 7, at: null, refusal: null })).toMatchObject({
+      text: '$(git-merge) Finalize: waiting to merge PR #7',
+      tone: 'working',
+    });
+  });
+
+  it('waits to merge while the Hub is still checking the PR', () => {
+    expect(view({ state: 'pending', number: 7, at: null, refusal: null })).toMatchObject({
+      text: '$(git-merge) Finalize: waiting to merge PR #7',
+      tone: 'working',
+    });
+  });
+
+  it('shows the merge as success for a while after this editor saw it, then goes back to idle', () => {
+    // The merge happened an hour before the editor learned of it.
+    const merged = {
+      state: 'merged' as const,
+      number: 7,
+      at: new Date(pushedAt - 60 * 60_000).toISOString(),
+      refusal: null,
+    };
+    expect(view(merged, pushedAt + 1_000, pushedAt)).toMatchObject({
+      text: '$(check) Finalize: PR #7 merged',
+      tone: 'success',
+      clickStarts: false,
+    });
+    const after = view(merged, pushedAt + MERGED_SHOW_MS + 1, pushedAt);
+    expect(after).toMatchObject({ text: '$(rocket) Finalize', tone: 'idle', clickStarts: true });
+    expect(after.tooltip).toContain('PR #7 merged');
+    // Not yet seen by this editor: idle.
+    expect(view(merged, pushedAt, null).text).toBe('$(rocket) Finalize');
+  });
+
+  it('turns to error with the reason when the merge is refused', () => {
+    const v = view({ state: 'open', number: 7, at: null, refusal: 'merge conflicts with main' });
+    expect(v).toMatchObject({ text: '$(error) Finalize: merge refused, PR #7', tone: 'error' });
+    expect(v.tooltip).toContain('merge conflicts with main');
+  });
+
+  it('turns to error when the PR is closed without merging', () => {
+    expect(
+      view({ state: 'closed', number: 7, at: new Date(pushedAt).toISOString(), refusal: null }),
+    ).toMatchObject({ text: '$(error) Finalize: PR #7 closed', tone: 'error' });
+  });
+
+  it('keeps the push-time text when the merge state is unknown or missing', () => {
+    for (const prMerge of [
+      null,
+      { state: 'unknown' as const, number: 7, at: null, refusal: null },
+    ]) {
+      expect(view(prMerge).text).toMatch(/^\$\(git-merge\) Finalize: merge, /);
+      expect(view(prMerge).tone).toBe('success');
+    }
+  });
+});
+
 describe('prNumber', () => {
   it('reads GitHub and Hub pull request links', () => {
     expect(prNumber('https://github.com/o/r/pull/12')).toBe('#12');
@@ -252,6 +325,114 @@ describe('completion notification', () => {
     expect(n.observe(state({ ...pushed, pushedLevel: 'merge', level: 'manual' }))?.message).toBe(
       'Agent Hub: Finalize pushed PR #12. It merges once its checks pass.',
     );
+  });
+
+  describe('for an Auto Merge run', () => {
+    const merge = (prMerge: ShipRun['prMerge']) =>
+      state({ ...pushed, pushedLevel: 'merge', level: 'manual', prMerge });
+    const open = { state: 'open' as const, number: 12, at: null, refusal: null };
+
+    it('fires when the merge lands, not at push time', () => {
+      const n = createRunNotifier(memento());
+      n.observe(state(run()));
+      expect(n.observe(merge(open))).toBeNull();
+      expect(n.observe(merge(open))).toBeNull();
+      expect(
+        n.observe(merge({ ...open, state: 'merged', at: '2026-12-04T10:10:00.000Z' })),
+      ).toEqual({
+        severity: 'info',
+        message: 'Agent Hub: PR #12 merged.',
+        prUrl: 'https://github.com/o/r/pull/12',
+      });
+      expect(n.observe(merge({ ...open, state: 'merged', at: 'x' }))).toBeNull();
+    });
+
+    it('fires as an error when the merge is refused or the PR closes', () => {
+      const refused = createRunNotifier(memento());
+      refused.observe(state(run()));
+      expect(refused.observe(merge({ ...open, refusal: 'checks failed' }))).toEqual({
+        severity: 'error',
+        message: 'Agent Hub: PR #12 did not merge automatically: checks failed',
+        prUrl: null,
+      });
+      const closed = createRunNotifier(memento());
+      closed.observe(state(run()));
+      expect(closed.observe(merge({ ...open, state: 'closed', at: null }))).toMatchObject({
+        severity: 'error',
+        message: 'Agent Hub: PR #12 was closed without merging.',
+      });
+    });
+
+    it('fires once across a reload while waiting to merge', () => {
+      const memory = memento();
+      const first = createRunNotifier(memory);
+      first.observe(state(run()));
+      expect(first.observe(merge(open))).toBeNull();
+      const reloaded = createRunNotifier(memory);
+      expect(reloaded.observe(merge({ ...open, state: 'merged', at: null }))?.message).toBe(
+        'Agent Hub: PR #12 merged.',
+      );
+      expect(
+        createRunNotifier(memory).observe(merge({ ...open, state: 'merged', at: null })),
+      ).toBeNull();
+    });
+
+    it('fires for a merge this window watched wait, but not for one already merged when it opened', () => {
+      const late = createRunNotifier(memento());
+      expect(late.observe(merge(open))).toBeNull();
+      expect(late.observe(merge({ ...open, state: 'merged', at: null }))?.message).toBe(
+        'Agent Hub: PR #12 merged.',
+      );
+      const after = createRunNotifier(memento());
+      expect(after.observe(merge({ ...open, state: 'merged', at: null }))).toBeNull();
+    });
+
+    it('keeps waiting while the Hub is still checking the PR', () => {
+      const n = createRunNotifier(memento());
+      n.observe(state(run()));
+      expect(n.observe(merge({ ...open, state: 'pending' }))).toBeNull();
+      expect(n.observe(merge({ ...open, state: 'merged', at: null }))?.message).toBe(
+        'Agent Hub: PR #12 merged.',
+      );
+    });
+
+    it('stays quiet when the Hub stops following a PR it was waiting on', () => {
+      const n = createRunNotifier(memento());
+      n.observe(state(run()));
+      expect(n.observe(merge(open))).toBeNull();
+      expect(n.observe(merge({ ...open, state: 'unknown' }))).toBeNull();
+      expect(n.observe(merge({ ...open, state: 'unknown' }))).toBeNull();
+    });
+
+    it('still announces the merge after the PR read unknown for a while', () => {
+      const n = createRunNotifier(memento());
+      n.observe(state(run()));
+      expect(n.observe(merge(open))).toBeNull();
+      expect(n.observe(merge({ ...open, state: 'unknown' }))).toBeNull();
+      expect(n.observe(merge(open))).toBeNull();
+      expect(n.observe(merge({ ...open, state: 'merged', at: null }))?.message).toBe(
+        'Agent Hub: PR #12 merged.',
+      );
+      expect(n.observe(merge({ ...open, state: 'merged', at: null }))).toBeNull();
+    });
+
+    it('fires the push-time notice once when a first lookup turns out unavailable', () => {
+      const n = createRunNotifier(memento());
+      n.observe(state(run()));
+      expect(n.observe(merge({ ...open, state: 'pending' }))).toBeNull();
+      expect(n.observe(merge({ ...open, state: 'unknown' }))?.message).toBe(
+        'Agent Hub: Finalize pushed PR #12. It merges once its checks pass.',
+      );
+      expect(n.observe(merge({ ...open, state: 'unknown' }))).toBeNull();
+    });
+
+    it('fires at push time when the merge state is unknown', () => {
+      const n = createRunNotifier(memento());
+      n.observe(state(run()));
+      expect(n.observe(merge({ ...open, state: 'unknown' }))?.message).toBe(
+        'Agent Hub: Finalize pushed PR #12. It merges once its checks pass.',
+      );
+    });
   });
 
   it('names the failing phase and the reason on failure', () => {

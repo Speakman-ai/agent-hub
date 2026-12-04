@@ -4,13 +4,21 @@
  */
 import '../test/setup.js';
 import type supertest from 'supertest';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
 import { getRequest } from '../test/helpers.js';
-import { getDb } from '../db.js';
+import { getDb, getStmts } from '../db.js';
 import { FinalizeShipStateResponseSchema } from './finalize.openapi.js';
 import { failureKind, repoRelativePath } from '../finalize/ship-state.js';
 import { recordFailedTests } from '../finalize/failed-tests-store.js';
+import { writePrAwaitingMergeTimeline } from '../finalize/pr-merge-intent.js';
+import { recordGithubPrMerge } from '../github-pr-merges.js';
+import {
+  buildFinalizeShipState,
+  GITHUB_MERGE_WATCH_MS,
+  startShipStateGithubCheck,
+} from '../finalize/ship-state.js';
+import { __testResetGithubPrState, githubPrObservation } from '../finalize/github-pr-state.js';
 
 let request: supertest.Agent;
 
@@ -105,6 +113,340 @@ function seedRound(runId: string, round: number): void {
     )
     .run(uuidv4(), runId, round);
 }
+
+function seedNativePr(
+  projectId: string,
+  number: number,
+  status: 'open' | 'merged' | 'closed',
+  at: number | null = null,
+): void {
+  getDb()
+    .prepare(
+      `INSERT INTO pull_requests (id, project_id, number, title, body, head_branch, base_branch,
+         head_sha, status, author, created_at, updated_at, merged_at, closed_at)
+       VALUES (?, ?, ?, 'T', '', 'feature/x', 'main', 'abc123', ?, 'user-1', 1, 1, ?, ?)`,
+    )
+    .run(
+      uuidv4(),
+      projectId,
+      number,
+      status,
+      status === 'merged' ? at : null,
+      status === 'closed' ? at : null,
+    );
+}
+
+function noteAwaitingMerge(
+  sessionId: string,
+  prUrl: string,
+  reason: Parameters<typeof writePrAwaitingMergeTimeline>[1]['reason'],
+): void {
+  writePrAwaitingMergeTimeline(
+    { stmts: getStmts(), broadcast: () => {} },
+    { sessionIds: [sessionId], prUrl, reason },
+  );
+}
+
+async function shipRun(sessionId: string) {
+  const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);
+  expect(FinalizeShipStateResponseSchema.safeParse(res.body).success).toBe(true);
+  return res.body.run;
+}
+
+describe('finalize-ship-state PR merge state', () => {
+  function pushedMergeRun(prUrl: string): string {
+    const sessionId = seedSession();
+    const runId = seedRun(sessionId, 'pushed', {
+      phase: 'push',
+      endedAt: 2_000,
+      prUrl,
+    });
+    getDb()
+      .prepare(`UPDATE finalize_runs SET pushed_automation_level = 'merge' WHERE id = ?`)
+      .run(runId);
+    return sessionId;
+  }
+
+  it('is null for a run without a PR', async () => {
+    const sessionId = seedSession();
+    seedRun(sessionId, 'running');
+    expect((await shipRun(sessionId)).prMerge).toBeNull();
+  });
+
+  it('reports an open native PR', async () => {
+    const project = `proj-${uuidv4().slice(0, 8)}`;
+    seedNativePr(project, 3, 'open');
+    const sessionId = pushedMergeRun(`/projects/${project}/pulls/3`);
+    expect((await shipRun(sessionId)).prMerge).toEqual({
+      state: 'open',
+      number: 3,
+      at: null,
+      refusal: null,
+    });
+  });
+
+  it('reports a merged native PR with its merge time', async () => {
+    const project = `proj-${uuidv4().slice(0, 8)}`;
+    seedNativePr(project, 4, 'merged', 5_000);
+    const sessionId = pushedMergeRun(`/projects/${project}/pulls/4`);
+    expect((await shipRun(sessionId)).prMerge).toEqual({
+      state: 'merged',
+      number: 4,
+      at: 5_000,
+      refusal: null,
+    });
+  });
+
+  it('reports a native PR closed without merging', async () => {
+    const project = `proj-${uuidv4().slice(0, 8)}`;
+    seedNativePr(project, 5, 'closed', 6_000);
+    const sessionId = pushedMergeRun(`/projects/${project}/pulls/5`);
+    expect((await shipRun(sessionId)).prMerge).toMatchObject({ state: 'closed', at: 6_000 });
+  });
+
+  it('reports why an automated merge was refused, until a later note clears it', async () => {
+    const project = `proj-${uuidv4().slice(0, 8)}`;
+    seedNativePr(project, 6, 'open');
+    const prUrl = `/projects/${project}/pulls/6`;
+    const sessionId = pushedMergeRun(prUrl);
+    noteAwaitingMerge(sessionId, '/projects/other/pulls/6', { kind: 'blocked', detail: 'other' });
+    noteAwaitingMerge(sessionId, prUrl, { kind: 'blocked', detail: 'merge conflicts with main' });
+    expect((await shipRun(sessionId)).prMerge).toMatchObject({
+      state: 'open',
+      refusal: 'merge conflicts with main',
+    });
+  });
+
+  it('reports a refusal from the checks-passed retry after a checks-pending note', async () => {
+    const project = `proj-${uuidv4().slice(0, 8)}`;
+    seedNativePr(project, 9, 'open');
+    const prUrl = `/projects/${project}/pulls/9`;
+    const sessionId = pushedMergeRun(prUrl);
+    noteAwaitingMerge(sessionId, prUrl, { kind: 'checks_pending' });
+    expect((await shipRun(sessionId)).prMerge).toMatchObject({ state: 'open', refusal: null });
+    noteAwaitingMerge(sessionId, prUrl, { kind: 'blocked', detail: 'Merge conflicts with main' });
+    expect((await shipRun(sessionId)).prMerge).toMatchObject({
+      state: 'open',
+      refusal: 'Merge conflicts with main',
+    });
+  });
+
+  it('reads the refusal from the note text when its metadata has no detail', async () => {
+    const project = `proj-${uuidv4().slice(0, 8)}`;
+    seedNativePr(project, 7, 'open');
+    const prUrl = `/projects/${project}/pulls/7`;
+    const sessionId = pushedMergeRun(prUrl);
+    getDb()
+      .prepare(
+        `INSERT INTO messages (id, session_id, role, content, metadata) VALUES (?, ?, 'system', ?, ?)`,
+      )
+      .run(
+        uuidv4(),
+        sessionId,
+        "Pushed. Auto-merge didn't go through (branch protection), so the PR waits for someone to merge it.",
+        JSON.stringify({ kind: 'pr_awaiting_merge', reason: 'blocked', prUrl }),
+      );
+    expect((await shipRun(sessionId)).prMerge.refusal).toBe('branch protection');
+  });
+
+  it('drops the refusal once the PR merged', async () => {
+    const project = `proj-${uuidv4().slice(0, 8)}`;
+    seedNativePr(project, 8, 'merged', 9_000);
+    const prUrl = `/projects/${project}/pulls/8`;
+    const sessionId = pushedMergeRun(prUrl);
+    noteAwaitingMerge(sessionId, prUrl, { kind: 'blocked', detail: 'checks failed' });
+    expect((await shipRun(sessionId)).prMerge).toMatchObject({ state: 'merged', refusal: null });
+  });
+
+  it('is unknown for a github.com PR the Hub has no merge for, and merged once it recorded one', async () => {
+    const prUrl = `https://github.com/o/r/pull/${Math.floor(Math.random() * 1e6)}`;
+    const sessionId = pushedMergeRun(prUrl);
+    getDb()
+      .prepare(`UPDATE finalize_runs SET project_id = 'gh-proj' WHERE session_id = ?`)
+      .run(sessionId);
+    const before = (await shipRun(sessionId)).prMerge;
+    expect(before.state).toBe('unknown');
+    expect(before.number).toBeGreaterThan(0);
+    recordGithubPrMerge({ projectId: 'gh-proj', prUrl, mergedAt: 7_000 });
+    expect((await shipRun(sessionId)).prMerge).toMatchObject({ state: 'merged', at: 7_000 });
+  });
+});
+
+describe('finalize-ship-state for a github.com PR followed through GitHub', () => {
+  const project = 'gh-watch';
+  function ghRun(n: number, endedAt = Date.now()) {
+    const prUrl = `https://github.com/o/r/pull/${n}`;
+    const sessionId = seedSession();
+    const runId = seedRun(sessionId, 'pushed', { phase: 'push', endedAt, prUrl });
+    getDb()
+      .prepare(
+        `UPDATE finalize_runs SET pushed_automation_level = 'merge', project_id = ? WHERE id = ?`,
+      )
+      .run(project, runId);
+    return { sessionId, prUrl };
+  }
+  /** A GitHub that answers each call with the next response. */
+  function github(...responses: Array<Response | Error | Promise<Response>>) {
+    let i = 0;
+    return vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => {
+      const r = responses[Math.min(i++, responses.length - 1)];
+      if (r instanceof Error) throw r;
+      return r;
+    });
+  }
+  const check = (sessionId: string, fetchImpl: unknown, now?: number, token = 'tok') =>
+    startShipStateGithubCheck(getDb(), getStmts(), sessionId, {
+      resolveToken: async () => token,
+      fetchImpl: fetchImpl as typeof fetch,
+      ...(now !== undefined ? { now } : {}),
+    });
+  const merge = (sessionId: string, githubFollowed = true) =>
+    buildFinalizeShipState(getDb(), getStmts(), sessionId, { githubFollowed }).run?.prMerge;
+  const setEnded = (sessionId: string, endedAt: number) =>
+    getDb()
+      .prepare('UPDATE finalize_runs SET ended_at = ? WHERE session_id = ?')
+      .run(endedAt, sessionId);
+
+  beforeEach(() => __testResetGithubPrState());
+
+  it('reads the PR by number and reports it open', async () => {
+    const { sessionId } = ghRun(101);
+    const fetchImpl = github(Response.json({ number: 101, state: 'open', merged: false }));
+    await check(sessionId, fetchImpl);
+    expect(String(fetchImpl.mock.calls[0][0])).toBe('https://api.github.com/repos/o/r/pulls/101');
+    expect(merge(sessionId)).toEqual({ state: 'open', number: 101, at: null, refusal: null });
+  });
+
+  it('is pending, not unknown, while the first check has not answered, then reports the merge', async () => {
+    const { sessionId } = ghRun(102);
+    let answer!: (r: Response) => void;
+    const slow = new Promise<Response>((resolve) => (answer = resolve));
+    const running = check(sessionId, github(slow));
+    // The route answers now; GitHub has not replied yet.
+    expect(merge(sessionId)).toMatchObject({ state: 'pending', number: 102 });
+    answer(Response.json({ state: 'closed', merged: true, merged_at: '2026-12-04T10:00:00Z' }));
+    await running;
+    expect(merge(sessionId)).toMatchObject({
+      state: 'merged',
+      at: Date.parse('2026-12-04T10:00:00Z'),
+    });
+  });
+
+  it('stays pending through a transient failure and retries after a short wait', async () => {
+    const { sessionId } = ghRun(103);
+    const now = Date.now();
+    const fetchImpl = github(
+      new Error('socket hang up'),
+      new Response('', { status: 502 }),
+      Response.json({ state: 'open', merged: false }),
+    );
+    await check(sessionId, fetchImpl, now);
+    expect(merge(sessionId)?.state).toBe('pending');
+    await check(sessionId, fetchImpl, now + 1_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await check(sessionId, fetchImpl, now + 31_000);
+    expect(merge(sessionId)?.state).toBe('pending');
+    await check(sessionId, fetchImpl, now + 62_000);
+    expect(merge(sessionId)?.state).toBe('open');
+  });
+
+  it('reports a PR closed on github.com without merging, and follows a reopen to its merge', async () => {
+    const { sessionId } = ghRun(104);
+    const now = Date.now();
+    const fetchImpl = github(
+      Response.json({ state: 'closed', merged: false, closed_at: '2026-12-04T11:00:00Z' }),
+      Response.json({ state: 'open', merged: false }),
+      Response.json({ state: 'closed', merged: true, merged_at: '2026-12-04T12:00:00Z' }),
+    );
+    await check(sessionId, fetchImpl, now);
+    expect(merge(sessionId)).toMatchObject({
+      state: 'closed',
+      at: Date.parse('2026-12-04T11:00:00Z'),
+    });
+    // Still throttled like any other answer.
+    await check(sessionId, fetchImpl, now + 60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await check(sessionId, fetchImpl, now + 3 * 60_000);
+    expect(merge(sessionId)?.state).toBe('open');
+    await check(sessionId, fetchImpl, now + 6 * 60_000);
+    expect(merge(sessionId)).toMatchObject({
+      state: 'merged',
+      at: Date.parse('2026-12-04T12:00:00Z'),
+    });
+    await check(sessionId, fetchImpl, now + 20 * 60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('records a merge done on github.com so it survives, and stops asking', async () => {
+    const { sessionId, prUrl } = ghRun(105);
+    const now = Date.now();
+    const fetchImpl = github(
+      Response.json({ state: 'closed', merged: true, merged_at: '2026-12-04T10:00:00Z' }),
+    );
+    await check(sessionId, fetchImpl, now);
+    __testResetGithubPrState();
+    expect(merge(sessionId)).toMatchObject({ state: 'merged' });
+    expect(githubPrObservation(project, prUrl)).toBeNull();
+    await check(sessionId, fetchImpl, now + 10 * 60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('is unknown when the Hub cannot read the PR, has no token, or does not follow it', async () => {
+    const refused = ghRun(106);
+    await check(refused.sessionId, github(new Response('', { status: 404 })));
+    expect(merge(refused.sessionId)?.state).toBe('unknown');
+    const noToken = ghRun(107);
+    const fetchImpl = github(Response.json({ state: 'open' }));
+    await check(noToken.sessionId, fetchImpl, undefined, '');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(merge(noToken.sessionId)?.state).toBe('unknown');
+    const notFollowed = ghRun(108);
+    expect(merge(notFollowed.sessionId, false)?.state).toBe('unknown');
+    const old = ghRun(109, Date.now() - 2 * 24 * 60 * 60_000);
+    const none = github(Response.json({ state: 'open' }));
+    await check(old.sessionId, none);
+    expect(none).not.toHaveBeenCalled();
+    expect(merge(old.sessionId)?.state).toBe('unknown');
+  });
+
+  it('turns an open PR unknown once following ends, but keeps a closed one closed', async () => {
+    const open = ghRun(112);
+    await check(open.sessionId, github(Response.json({ state: 'open' })));
+    expect(merge(open.sessionId)?.state).toBe('open');
+    // The watch window passes with the last answer still open.
+    setEnded(open.sessionId, Date.now() - GITHUB_MERGE_WATCH_MS - 1_000);
+    expect(merge(open.sessionId)?.state).toBe('unknown');
+    // The project stops being followed (no GitHub repo any more).
+    const unfollowed = ghRun(113);
+    await check(unfollowed.sessionId, github(Response.json({ state: 'open' })));
+    expect(merge(unfollowed.sessionId, false)?.state).toBe('unknown');
+
+    const closed = ghRun(114);
+    await check(closed.sessionId, github(Response.json({ state: 'closed', merged: false })));
+    setEnded(closed.sessionId, Date.now() - GITHUB_MERGE_WATCH_MS - 1_000);
+    expect(merge(closed.sessionId)?.state).toBe('closed');
+  });
+
+  it('checks once at a time and at most every two minutes after an answer', async () => {
+    const { sessionId } = ghRun(110);
+    const now = Date.now();
+    const fetchImpl = github(Response.json({ state: 'open' }), Response.json({ state: 'open' }));
+    await Promise.all([check(sessionId, fetchImpl, now), check(sessionId, fetchImpl, now)]);
+    await check(sessionId, fetchImpl, now + 60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await check(sessionId, fetchImpl, now + 121_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('a recorded Hub merge needs no GitHub check', async () => {
+    const { sessionId, prUrl } = ghRun(111);
+    recordGithubPrMerge({ projectId: project, prUrl, mergedAt: 7_000 });
+    const fetchImpl = github(Response.json({ state: 'open' }));
+    await check(sessionId, fetchImpl);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(merge(sessionId)).toMatchObject({ state: 'merged', at: 7_000 });
+  });
+});
 
 describe('GET /api/sessions/:sessionId/finalize-ship-state', () => {
   it('reports the level a pushed run pushed under', async () => {
