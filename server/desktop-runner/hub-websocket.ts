@@ -37,6 +37,8 @@ export interface DesktopRunnerWebSocketDeps {
   registry: DesktopRunnerRegistry;
   /** Resolve a personal key to its user; null when unknown, revoked or expired. */
   verifyKey: (key: string) => { userId: string } | null;
+  /** The Hub's per-machine epic worker cap, sent in `welcome` for the app to show. */
+  defaultWorkerSessionCap?: () => number | null | undefined;
   helloTimeoutMs?: number;
   pingIntervalMs?: number;
   maxPayloadBytes?: number;
@@ -204,10 +206,12 @@ export function attachDesktopRunnerWebSocket(
           },
           transport,
         );
+        const defaultCap = deps.defaultWorkerSessionCap?.();
         transport.send({
           type: 'welcome',
           protocolVersion: DESKTOP_RUNNER_PROTOCOL_VERSION,
           userId,
+          ...(defaultCap ? { defaultWorkerSessionCap: defaultCap } : {}),
         });
         logger.info(`[desktop-runner] ${frame.machineName} (${machineId}) connected`);
         return;

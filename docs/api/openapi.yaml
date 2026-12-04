@@ -13324,6 +13324,12 @@ components:
               minimum: 1
               maximum: 32
               description: Epic worker sessions this machine runs at once for this Hub. Null uses the Hub default.
+            hubWorkerSessionCap:
+              type: integer
+              nullable: true
+              minimum: 1
+              maximum: 32
+              description: The Hub's default for that cap, from its last welcome. Null before the first one or from a Hub that does not send it.
             state:
               type: string
               enum:

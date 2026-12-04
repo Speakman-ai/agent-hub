@@ -3068,6 +3068,7 @@ const terminalWebSocket = attachTerminalWebSocket(server, {
 // keys are accepted; the global key has no user to own the machine.
 const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
   registry: desktopRunnerRegistry,
+  defaultWorkerSessionCap: () => config.desktopWorkerSessionCap,
   verifyKey: (key) => {
     const verified = verifyPersonalApiKey(key);
     if (!verified || !getUserById(verified.userId)) return null;

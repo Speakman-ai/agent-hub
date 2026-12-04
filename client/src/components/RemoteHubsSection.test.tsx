@@ -14,7 +14,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 }));
 
 import { api } from '../utils/api';
-import RemoteHubsSection from './RemoteHubsSection';
+import RemoteHubsSection, { workerCapPlaceholder } from './RemoteHubsSection';
 
 const mocked = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
@@ -179,6 +179,35 @@ describe('RemoteHubsSection', () => {
     await waitFor(() =>
       expect(mocked.setRemoteHubWorkerSessionCap).toHaveBeenLastCalledWith('h1', null),
     );
+  });
+
+  it("shows the Hub's default worker cap as the placeholder once the Hub has sent it", async () => {
+    const runner = { allowed: true, state: 'connected', message: null, automatedTurns: true };
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ runner: { ...runner, workerSessionCap: null, hubWorkerSessionCap: 2 } })],
+      reuseCandidates: [],
+    });
+    render(<RemoteHubsSection />);
+    const field = (await screen.findByTestId('remote-hub-worker-cap-h1')) as HTMLInputElement;
+    expect(field.value).toBe('');
+    expect(field.placeholder).toBe('2');
+    expect(screen.getByTestId('remote-hub-h1')).toHaveTextContent(
+      "Leave it empty to use the Hub's default of 2.",
+    );
+  });
+
+  it('words the placeholder for a known or unknown Hub default', () => {
+    expect(workerCapPlaceholder(3)).toEqual({
+      placeholder: '3',
+      fallback: "the Hub's default of 3",
+    });
+    for (const unknown of [null, undefined]) {
+      expect(workerCapPlaceholder(unknown)).toEqual({
+        placeholder: 'Hub default',
+        fallback: 'the Hub default',
+      });
+    }
   });
 
   it('keeps the saved worker cap when the field holds text the browser cannot parse', async () => {

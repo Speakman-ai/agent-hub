@@ -64,6 +64,20 @@ function parseWorkerCapInput(text: string): number | null | undefined {
   return Math.min(WORKER_CAP_MAX, Math.max(WORKER_CAP_MIN, Number(trimmed)));
 }
 
+/**
+ * What the empty field says it falls back to: the Hub's own number once the
+ * Hub has told this app, otherwise a generic "Hub default".
+ */
+export function workerCapPlaceholder(hubDefault: number | null | undefined): {
+  placeholder: string;
+  /** Names the fallback in a sentence: "the Hub default" or "the Hub's default of 2". */
+  fallback: string;
+} {
+  return typeof hubDefault === 'number'
+    ? { placeholder: String(hubDefault), fallback: `the Hub's default of ${hubDefault}` }
+    : { placeholder: 'Hub default', fallback: 'the Hub default' };
+}
+
 function WorkerCapField({
   hub,
   enabled,
@@ -74,6 +88,7 @@ function WorkerCapField({
   onSave: (cap: number | null) => void;
 }) {
   const saved = hub.runner?.workerSessionCap ?? null;
+  const empty = workerCapPlaceholder(hub.runner?.hubWorkerSessionCap);
   const [draft, setDraft] = useState(saved === null ? '' : String(saved));
   const [invalid, setInvalid] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -113,7 +128,7 @@ function WorkerCapField({
           max={WORKER_CAP_MAX}
           step={1}
           value={draft}
-          placeholder="Hub default"
+          placeholder={empty.placeholder}
           disabled={!enabled}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
@@ -127,12 +142,12 @@ function WorkerCapField({
       </label>
       {invalid && (
         <div className="pl-0 text-[11px] text-amber-300">
-          Enter a whole number from 1 to 32, or leave it empty for the Hub default.
+          Enter a whole number from 1 to 32, or leave it empty for {empty.fallback}.
         </div>
       )}
       <div className="text-[11px] text-gray-500">
         More workers finish an epic sooner, but each runs its own agent and worktree on this
-        computer.
+        computer. Leave it empty to use {empty.fallback}.
       </div>
     </div>
   );

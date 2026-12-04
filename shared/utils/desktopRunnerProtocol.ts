@@ -628,6 +628,8 @@ export interface HubWelcomeFrame {
   type: 'welcome';
   protocolVersion: number;
   userId: string;
+  /** Epic workers the Hub lets a machine run at once when the app sets no cap. */
+  defaultWorkerSessionCap?: number;
 }
 
 export interface HubTurnFrame {
@@ -1290,6 +1292,17 @@ function finalizeGitState(raw: unknown): FinalizeGitState {
   return state;
 }
 
+/**
+ * The Hub's default worker cap from `welcome`. Only shown to the user, so a
+ * missing or out-of-range value is dropped instead of refusing the welcome.
+ */
+function defaultWorkerSessionCap(o: Obj): { defaultWorkerSessionCap?: number } {
+  const v = o.defaultWorkerSessionCap;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 32
+    ? { defaultWorkerSessionCap: v }
+    : {};
+}
+
 /** Optional `workerSessionCap`: a whole number from 1 to 32. */
 function workerSessionCap(o: Obj): { workerSessionCap?: number } {
   return o.workerSessionCap === undefined
@@ -1746,6 +1759,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         type: 'welcome',
         protocolVersion: int(o, 'protocolVersion', 1, 1_000_000),
         userId: text(o, 'userId', 256),
+        ...defaultWorkerSessionCap(o),
       };
     case 'turn':
       return {
