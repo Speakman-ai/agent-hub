@@ -51,6 +51,14 @@ import {
   type UpheldDispute,
 } from './review-dispute.js';
 import type { SettledDispute } from './dispute-ruling.js';
+import {
+  EMPTY_FINDING_FEEDBACK,
+  hasFindingFeedback,
+  mergeDisputes,
+  settleFindingFeedback,
+  type FindingFeedbackOutcome,
+  type HumanFindingFeedback,
+} from './finding-feedback.js';
 import { collectRetryCarryOver } from './retry-carry-over.js';
 import { randomUUID } from 'crypto';
 import { execFile } from 'child_process';
@@ -563,6 +571,22 @@ export interface OrchestratorDeps {
    * this session. Each review pass is told not to raise them again.
    */
   loadSettledDisputes?: (sessionId: string) => SettledDispute[];
+  /**
+   * Replies and disputes people left on findings, recorded at or before
+   * `before` and not yet weighed (`finding-feedback.ts`). Without it the
+   * reviewer sees only the agent's disputes.
+   */
+  loadFindingFeedback?: (args: {
+    sessionId: string;
+    runId: string;
+    before: number;
+  }) => HumanFindingFeedback;
+  /** Store what a review pass made of the replies it was given. */
+  recordFindingFeedback?: (args: {
+    runId: string;
+    round: number;
+    outcomes: FindingFeedbackOutcome[];
+  }) => void;
   /** Store a failed job instance's failed testcases for the ship state feed. Omitted in tests. */
   recordFailedTests?: (
     runId: string,
@@ -1552,10 +1576,14 @@ export async function runFinalize(
       // branch (or not at all).
       const timeoutRerun = pendingTimeoutRerun;
       pendingTimeoutRerun = false;
+      // What people said on the findings since the last pass. Their disputes
+      // join the agent's; a pass that does not run leaves them for the next.
+      const humanFeedback = readFindingFeedback(deps, runId, sessionId, log);
+      const passDisputes = mergeDisputes(pendingDisputes, humanFeedback.disputes);
       if (
         prevValidatedHead !== null &&
         headValidatedAgainst === prevValidatedHead &&
-        pendingDisputes.length > 0
+        passDisputes.length > 0
       ) {
         // A dispute is the agent's answer to the review, not a missing
         // commit: re-review at the same HEAD without spending the no-progress
@@ -1564,12 +1592,12 @@ export async function runFinalize(
         trace('same_sha_rerun', {
           round: loopCount,
           reason: 'review_dispute',
-          disputes: pendingDisputes.length,
+          disputes: passDisputes.length,
           head: headValidatedAgainst,
         });
         log(
           `[finalize-orchestrator] no code change at ${headValidatedAgainst} but ` +
-            `${pendingDisputes.length} disputed finding(s) — re-reviewing for run=${runId}`,
+            `${passDisputes.length} disputed finding(s) — re-reviewing for run=${runId}`,
         );
       } else if (prevValidatedHead !== null && headValidatedAgainst === prevValidatedHead) {
         // HEAD did not advance since the previous round — no code change. Give a
@@ -1929,7 +1957,9 @@ export async function runFinalize(
               // persistence.
               sessionId,
               signal: opts.signal,
-              disputes: pendingDisputes.length > 0 ? pendingDisputes : undefined,
+              disputes: passDisputes.length > 0 ? passDisputes : undefined,
+              findingComments:
+                humanFeedback.comments.length > 0 ? humanFeedback.comments : undefined,
               settledDisputes: readSettledDisputes(deps, sessionId, log),
               ...(reviewerTestSelection ? { testSelection: reviewerTestSelection } : {}),
             },
@@ -2046,18 +2076,29 @@ export async function runFinalize(
         // Settle the disputes this pass was asked to re-check. Any disputed
         // finding the reviewer still raises is a disagreement another fix turn
         // cannot settle: stop and hand it to a human.
-        if (pendingDisputes.length > 0) {
+        if (passDisputes.length > 0 || hasFindingFeedback(humanFeedback)) {
           const latest =
             lastReviewerOutcome.verdict === 'changes_requested'
               ? (reviewClusterHistory[reviewClusterHistory.length - 1]?.findings ?? [])
               : [];
-          const upheld = findUpheldDisputes(pendingDisputes, latest);
+          const upheld = findUpheldDisputes(passDisputes, latest);
           trace('review_dispute', {
             round: loopCount,
-            disputed: pendingDisputes.length,
+            disputed: passDisputes.length,
+            byPeople: humanFeedback.disputes.length,
+            comments: humanFeedback.comments.length,
             upheld: upheld.length,
           });
           pendingDisputes = [];
+          recordFindingFeedbackOutcomes(
+            deps,
+            runId,
+            loopCount,
+            humanFeedback,
+            passDisputes,
+            upheld,
+            log,
+          );
           if (upheld.length > 0) {
             trace('terminal', { result: REVIEW_DISPUTED_REASON, round: loopCount });
             return stopForDisputedReview(deps, runId, sessionId, upheld, log);
@@ -3727,6 +3768,7 @@ function stopForDisputedReview(
               line_end: u.dispute.line_end,
               reason: u.dispute.reason,
               finding: u.upheld,
+              raised_by: u.dispute.raised_by ?? null,
             })),
           },
         },
@@ -3758,6 +3800,58 @@ function stopForDisputedReview(
     // person's push is held back.
     managed ? { suppressPush: true, epic_manager_handles: true } : undefined,
   );
+}
+
+function readFindingFeedback(
+  deps: OrchestratorDeps,
+  runId: string,
+  sessionId: string | null,
+  log: (msg: string) => void,
+): HumanFindingFeedback {
+  if (!sessionId || !deps.loadFindingFeedback) return EMPTY_FINDING_FEEDBACK;
+  try {
+    return deps.loadFindingFeedback({ sessionId, runId, before: Date.now() });
+  } catch (err) {
+    log(
+      `[finalize-orchestrator] finding feedback read failed for run=${runId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return EMPTY_FINDING_FEEDBACK;
+  }
+}
+
+/** Mark the replies this pass was given as weighed, with what came of each. Best-effort. */
+function recordFindingFeedbackOutcomes(
+  deps: OrchestratorDeps,
+  runId: string,
+  round: number,
+  feedback: HumanFindingFeedback,
+  disputes: readonly ReviewDispute[],
+  upheld: readonly UpheldDispute[],
+  log: (msg: string) => void,
+): void {
+  if (!deps.recordFindingFeedback || !hasFindingFeedback(feedback)) return;
+  try {
+    const passFindings = deps.stmts.listReviewerThreadsForRun.all(runId) as Array<{
+      id: string;
+      file_path: string | null;
+      line_start: number | null;
+      line_end: number | null;
+      body: string | null;
+    }>;
+    deps.recordFindingFeedback({
+      runId,
+      round,
+      outcomes: settleFindingFeedback(feedback, disputes, upheld, passFindings),
+    });
+  } catch (err) {
+    log(
+      `[finalize-orchestrator] finding feedback record failed for run=${runId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
 }
 
 function readSettledDisputes(

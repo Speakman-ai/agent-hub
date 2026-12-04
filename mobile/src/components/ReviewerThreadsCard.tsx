@@ -3,7 +3,9 @@
  *
  * Ports the web `ReviewerThreadsPanel`: a read-only, diff-anchored list of the
  * reviewer's findings for a finalize run, grouped by file with a verdict pill
- * (approved / changes requested). Discovers threads from the run id and polls
+ * (approved / changes requested), the replies and disputes people left on
+ * each with what the review made of them, and earlier findings people
+ * replied to. Discovers threads from the run id and polls
  * while the run is still active (mobile has no `reviewer_thread_added` WS
  * bridge).
  */
@@ -19,6 +21,12 @@ import {
   isFreshGeneration,
 } from '../utils/finalizeView';
 import { isTerminalStatus } from '../utils/finalizeRun';
+import {
+  findingReplyBadge,
+  formatReplyTime,
+  normalizeFindingReplies,
+  type FindingReplyTone,
+} from '@shared/utils/findingReplies';
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 const POLL_MS = 4000;
 const VERDICT_META: Record<string, any> = {
@@ -28,6 +36,7 @@ const VERDICT_META: Record<string, any> = {
 export default function ReviewerThreadsCard({ projectId, runId, status }: any) {
   const [threads, setThreads] = useState<any[]>([]);
   const [verdict, setVerdict] = useState<any>(null);
+  const [earlier, setEarlier] = useState<any[]>([]);
   const [collapsed, setCollapsed] = useState<any>({});
   const [loaded, setLoaded] = useState(false);
   const timer = useRef<any>(null);
@@ -47,6 +56,7 @@ export default function ReviewerThreadsCard({ projectId, runId, status }: any) {
       const next = normalizeReviewerThreads(resp);
       setThreads(next.threads);
       setVerdict(next.verdict);
+      setEarlier(next.earlier);
     } catch {
       /* leave last-known threads in place on transient failure */
     } finally {
@@ -63,6 +73,7 @@ export default function ReviewerThreadsCard({ projectId, runId, status }: any) {
     const cleared = emptyReviewerThreads();
     setThreads(cleared.threads);
     setVerdict(cleared.verdict);
+    setEarlier(cleared.earlier);
     setLoaded(false);
     setCollapsed({});
   }, [projectId, runId]);
@@ -136,8 +147,61 @@ export default function ReviewerThreadsCard({ projectId, runId, status }: any) {
                     </Text>
                   )}
                   <Text style={styles.findingBody}>{t.body}</Text>
+                  <FindingReplies replies={t.replies} />
                 </View>
               ))}
+          </View>
+        );
+      })}
+      {earlier.length > 0 && (
+        <View style={styles.fileGroup} testID="reviewer-earlier-findings">
+          <View style={styles.fileHeader}>
+            <Text style={styles.fileName}>Replies on earlier findings</Text>
+          </View>
+          {earlier.map((f: any) => (
+            <View key={f.id} style={styles.finding}>
+              <Text style={styles.lineRef}>
+                {f.file_path}
+                {f.line_start ? `:${f.line_start}` : ''} · review pass {f.round}
+              </Text>
+              <Text style={styles.findingBody}>{f.body}</Text>
+              <FindingReplies replies={f.replies} />
+            </View>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+const TONE_COLOR: Record<FindingReplyTone, string> = {
+  neutral: colors.gray300,
+  waiting: colors.sky400,
+  good: colors.emerald400,
+  bad: colors.amber400,
+  muted: colors.gray500,
+};
+
+function FindingReplies({ replies }: { replies: unknown }) {
+  const list = normalizeFindingReplies(replies);
+  if (list.length === 0) return null;
+  return (
+    <View style={styles.replies}>
+      {list.map((r) => {
+        const badge = findingReplyBadge(r);
+        return (
+          <View key={r.id} style={styles.reply} testID="reviewer-finding-reply">
+            <Text style={styles.replyMeta}>
+              <Text style={styles.replyAuthor}>{r.author}</Text>
+              {`  ${formatReplyTime(r.createdAt)}  `}
+              <Text style={{ color: r.kind === 'dispute' ? colors.rose400 : colors.gray400 }}>
+                {badge.kind}
+              </Text>
+              {badge.outcome ? (
+                <Text style={{ color: TONE_COLOR[badge.tone] }}>{` · ${badge.outcome}`}</Text>
+              ) : null}
+            </Text>
+            <Text style={styles.replyBody}>{r.body}</Text>
           </View>
         );
       })}
@@ -220,6 +284,27 @@ const styles = StyleSheet.create({
     marginBottom: 3,
   },
   findingBody: {
+    fontSize: 12,
+    color: colors.gray300,
+    lineHeight: 17,
+  },
+  replies: {
+    marginTop: 6,
+    paddingLeft: 8,
+    borderLeftWidth: 1,
+    borderLeftColor: colors.gray700,
+    gap: 6,
+  },
+  reply: {},
+  replyMeta: {
+    fontSize: 10,
+    color: colors.gray500,
+  },
+  replyAuthor: {
+    color: colors.gray300,
+    fontWeight: '600',
+  },
+  replyBody: {
     fontSize: 12,
     color: colors.gray300,
     lineHeight: 17,

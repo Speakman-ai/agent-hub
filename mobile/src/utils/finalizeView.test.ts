@@ -186,7 +186,7 @@ describe('emptyReviewerThreads', () => {
   it('clears threads + verdict so a new run shows no prior review', () => {
     // ReviewerThreadsCard resets to this when projectId/runId changes so an
     // old run's findings/verdict never render under a new run.
-    expect(emptyReviewerThreads()).toEqual({ threads: [], verdict: null });
+    expect(emptyReviewerThreads()).toEqual({ threads: [], verdict: null, earlier: [] });
   });
   it('returns a fresh object each call', () => {
     const a = emptyReviewerThreads();
@@ -200,12 +200,23 @@ describe('normalizeReviewerThreads', () => {
     expect(normalizeReviewerThreads({ threads, reviewer_verdict: 'changes_requested' })).toEqual({
       threads,
       verdict: 'changes_requested',
+      earlier: [],
     });
+  });
+  it('keeps earlier findings people replied to', () => {
+    const earlier = [{ id: 'old', file_path: 'a.js', body: 'x', round: 1, replies: [] }];
+    expect(normalizeReviewerThreads({ threads: [], earlier_findings: earlier }).earlier).toEqual(
+      earlier,
+    );
   });
   it('collapses missing/garbage fields to the cleared shape', () => {
     expect(normalizeReviewerThreads(null)).toEqual(emptyReviewerThreads());
     expect(normalizeReviewerThreads({})).toEqual(emptyReviewerThreads());
-    expect(normalizeReviewerThreads({ threads: 'nope' })).toEqual({ threads: [], verdict: null });
+    expect(normalizeReviewerThreads({ threads: 'nope' })).toEqual({
+      threads: [],
+      verdict: null,
+      earlier: [],
+    });
   });
 });
 describe('isFreshGeneration', () => {

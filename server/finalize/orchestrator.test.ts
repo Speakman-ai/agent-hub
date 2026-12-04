@@ -4795,6 +4795,147 @@ describe('runFinalize — implementer disputes a reviewer finding', () => {
     expect(runSteps).toHaveBeenCalledTimes(1);
   });
 
+  function personDispute(replyId: string) {
+    return {
+      file_path: 'server/foo.ts',
+      line_start: 10,
+      line_end: 12,
+      reason: 'CI timings are not something a commit can add.',
+      finding: FINDING.body,
+      raised_by: 'ana',
+      reply_id: replyId,
+    };
+  }
+
+  it("weighs a person's dispute next to the agent's on the same finding, and stops as disputed naming the person when upheld", async () => {
+    const runReview = vi
+      .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()
+      .mockResolvedValue(CHANGES);
+    const { deps, stmts, broadcast } = makeDeps({
+      runReviewerDispatch: runReview as never,
+      resolveHeadSha: vi.fn().mockResolvedValue('sha-same'),
+    });
+    (deps.stmts.listReviewerThreadsForRun as unknown as { all: ReturnType<typeof vi.fn> }).all = vi
+      .fn()
+      .mockReturnValueOnce([FINDING])
+      .mockReturnValue([
+        { ...FINDING, id: 't2', body: '**[6/10]** [upholds D2] Timings are still needed.' },
+      ]);
+    wireFixReply(deps, DISPUTE_REPLY);
+    // Nothing on the first pass; the person disputes during the fix turn.
+    const loadFindingFeedback = vi
+      .fn()
+      .mockReturnValueOnce({ disputes: [], comments: [], notSent: [] })
+      .mockReturnValue({
+        disputes: [personDispute('reply-1')],
+        comments: [
+          {
+            reply_id: 'reply-2',
+            finding_id: 't1',
+            file_path: 'server/foo.ts',
+            line_start: 10,
+            line_end: 12,
+            finding: FINDING.body,
+            author: 'bo',
+            body: 'See the release checklist.',
+          },
+        ],
+        notSent: ['reply-3'],
+      });
+    const recordFindingFeedback = vi.fn();
+    Object.assign(deps, { loadFindingFeedback, recordFindingFeedback });
+
+    const result = await runFinalize(deps, baseOpts());
+
+    expect(result.kind === 'failed' && result.status).toBe('disputed');
+    const second = runReview.mock.calls[1][1] as {
+      disputes?: Array<Record<string, unknown>>;
+      findingComments?: Array<Record<string, unknown>>;
+    };
+    // Agent and person both dispute the finding: both go, numbered in order.
+    expect(second.disputes?.map((d) => [d.id, d.raised_by ?? 'agent'])).toEqual([
+      ['D1', 'agent'],
+      ['D2', 'ana'],
+    ]);
+    expect(second.findingComments).toEqual([expect.objectContaining({ reply_id: 'reply-2' })]);
+    expect(recordFindingFeedback).toHaveBeenCalledTimes(1);
+    expect(recordFindingFeedback.mock.calls[0][0]).toEqual({
+      runId: expect.any(String),
+      round: 2,
+      outcomes: [
+        { replyId: 'reply-1', outcome: 'upheld', carriedFindingId: 't2' },
+        { replyId: 'reply-2', outcome: 'sent', carriedFindingId: 't2' },
+        { replyId: 'reply-3', outcome: 'not_sent', carriedFindingId: null },
+      ],
+    });
+    expect(stmts.failCalls.at(-1)).toMatchObject({ status: 'disputed', reason: 'review_disputed' });
+    const notice = (stmts.stmts.addMessage.run as ReturnType<typeof vi.fn>).mock.calls
+      .map((call) => ({ content: call[3] as string, meta: JSON.parse(call[7] as string) }))
+      .find((m) => m.meta.kind === 'finalize_review_disputed');
+    expect(notice?.meta.disputes).toEqual([
+      expect.objectContaining({ raised_by: 'ana', reason: personDispute('x').reason }),
+    ]);
+    expect(
+      broadcast.mock.calls.some(
+        ([m]) => m?.type === 'finalize_run_completed' && m.status === 'disputed',
+      ),
+    ).toBe(true);
+  });
+
+  it("re-reviews at the same HEAD for a person's dispute alone, and moves on when the reviewer withdraws it", async () => {
+    const runReview = vi
+      .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()
+      .mockResolvedValueOnce(CHANGES)
+      .mockResolvedValueOnce(REVIEW_OK);
+    const { deps } = makeDeps({
+      runReviewerDispatch: runReview as never,
+      runJobPhase: fakeRunSteps(STEPS_OK),
+      resolveHeadSha: vi.fn().mockResolvedValue('sha-same'),
+    });
+    (deps.stmts.listReviewerThreadsForRun as unknown as { all: ReturnType<typeof vi.fn> }).all =
+      vi.fn(() => [FINDING]);
+    wireFixReply(deps, 'I agree with the person; nothing to change.');
+    const recordFindingFeedback = vi.fn();
+    Object.assign(deps, {
+      loadFindingFeedback: vi
+        .fn()
+        .mockReturnValueOnce({ disputes: [], comments: [], notSent: [] })
+        .mockReturnValueOnce({ disputes: [personDispute('reply-1')], comments: [], notSent: [] })
+        .mockReturnValue({ disputes: [], comments: [], notSent: [] }),
+      recordFindingFeedback,
+    });
+
+    const result = await runFinalize(deps, baseOpts());
+
+    expect(result.kind).toBe('ready_to_push');
+    expect(runReview).toHaveBeenCalledTimes(2);
+    expect((runReview.mock.calls[1][1] as { disputes?: unknown[] }).disputes).toHaveLength(1);
+    expect(recordFindingFeedback.mock.calls[0][0].outcomes).toEqual([
+      { replyId: 'reply-1', outcome: 'withdrawn', carriedFindingId: null },
+    ]);
+  });
+
+  it('leaves a dispute unweighed when the review pass fails', async () => {
+    const runReview = vi
+      .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()
+      .mockRejectedValue(new Error('reviewer crashed'));
+    const { deps } = makeDeps({ runReviewerDispatch: runReview as never });
+    const recordFindingFeedback = vi.fn();
+    Object.assign(deps, {
+      loadFindingFeedback: vi.fn(() => ({
+        disputes: [personDispute('reply-1')],
+        comments: [],
+        notSent: [],
+      })),
+      recordFindingFeedback,
+    });
+
+    const result = await runFinalize(deps, baseOpts());
+
+    expect(result.kind === 'failed' && result.failureReason).toBe('review_failed');
+    expect(recordFindingFeedback).not.toHaveBeenCalled();
+  });
+
   it('keeps the no-progress rules when the fix turn neither commits nor disputes', async () => {
     const runReview = vi
       .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()

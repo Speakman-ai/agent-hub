@@ -24,6 +24,7 @@ import {
   FINDING_REPLY_MAX,
   isRelativeWorktreePath,
   SHIP_FINDING_REPLY_KINDS,
+  SHIP_FINDING_REPLY_OUTCOMES,
   SHIP_FAILURE_KINDS,
   SHIP_FINDING_STATUSES,
   SHIP_JOB_STATUSES,
@@ -36,6 +37,7 @@ import {
   type ShipFinding,
   type ShipFindingReply,
   type ShipFindingReplyKind,
+  type ShipFindingReplyOutcome,
   type ShipFindingStatus,
   type ShipJob,
   type ShipJobStatus,
@@ -287,7 +289,17 @@ function mapFindingReply(raw: unknown): ShipFindingReply | null {
     ? (r.kind as ShipFindingReplyKind)
     : null;
   if (!id || !body || !createdAt || !kind) return null;
-  return { id, kind, body, author: str(r.author, 256) ?? '', createdAt };
+  const outcome = (SHIP_FINDING_REPLY_OUTCOMES as readonly string[]).includes(r.outcome as string)
+    ? (r.outcome as ShipFindingReplyOutcome)
+    : null;
+  return {
+    id,
+    kind,
+    body,
+    author: str(r.author, 256) ?? '',
+    createdAt,
+    ...(outcome ? { outcome } : {}),
+  };
 }
 
 async function mapList<T>(raw: unknown, map: (item: unknown) => Promise<T | null>): Promise<T[]> {

@@ -98,6 +98,12 @@ describe('POST /api/sessions/:sessionId/finalize-findings/:findingId/replies', (
       ['dispute', 'The caller already checks it'],
     ]);
     expect(typeof finding.replies[0].author).toBe('string');
+    // Neither has been weighed by a review pass yet.
+    expect(finding.replies.map((r: { outcome: string }) => r.outcome)).toEqual([
+      'pending',
+      'pending',
+    ]);
+    expect(reply.body.reply.outcome).toBe('pending');
   });
 
   it('refuses an empty reply and a finding the session does not have', async () => {

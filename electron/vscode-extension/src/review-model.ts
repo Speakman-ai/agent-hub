@@ -6,7 +6,12 @@
  * Lines here are 0-based, as VS Code ranges are. A finding's line comes from
  * the Hub 1-based and as of the reviewed commit.
  */
-import type { ShipFinding } from '../../code-mode-editor-protocol.js';
+import type {
+  ShipFinding,
+  ShipFindingReply,
+  ShipFindingReplyKind,
+  ShipFindingReplyOutcome,
+} from '../../code-mode-editor-protocol.js';
 
 /** A tracked range of whole lines, inclusive. */
 export interface LineSpan {
@@ -216,9 +221,10 @@ export function askToFixPrompt(finding: ShipFinding, line: number | null): strin
 }
 
 /**
- * Composer text for Dispute. The reviewer weighs a dispute only when the
- * session agent raises it in its answer to a review fix request, so the
- * message asks the agent to do that.
+ * Composer text for Dispute on a Hub that does not weigh recorded disputes
+ * itself (its reply carries no outcome). The reviewer then sees a dispute only
+ * when the session agent raises it in its answer to a review fix request, so
+ * the message asks the agent to do that.
  */
 export function disputePrompt(finding: ShipFinding, line: number | null, reason: string): string {
   return (
@@ -227,6 +233,28 @@ export function disputePrompt(finding: ShipFinding, line: number | null, reason:
     'Do not change the code for it. When Finalize next asks you to address the review, ' +
     'dispute this finding with that reason in an `<agenthub:review-dispute>` block so the reviewer weighs it.\n'
   );
+}
+
+const REPLY_OUTCOME_TEXT: Record<ShipFindingReplyOutcome, Record<ShipFindingReplyKind, string>> = {
+  pending: {
+    dispute: 'waiting for the next review pass',
+    reply: 'waiting for the next review pass',
+  },
+  sent: { dispute: 'sent to the reviewer', reply: 'shown to the reviewer' },
+  withdrawn: { dispute: 'reviewer withdrew the finding', reply: 'shown to the reviewer' },
+  upheld: { dispute: 'reviewer upheld the finding', reply: 'shown to the reviewer' },
+  not_sent: { dispute: 'not sent, the finding was settled', reply: 'not sent' },
+};
+
+/**
+ * Comment label for a reply: `Dispute · reviewer upheld the finding`. Hubs
+ * that do not report outcomes get the kind alone for a dispute and no label
+ * for a reply.
+ */
+export function replyLabel(reply: ShipFindingReply): string | undefined {
+  const kind = reply.kind === 'dispute' ? 'Dispute' : 'Reply';
+  if (!reply.outcome) return reply.kind === 'dispute' ? kind : undefined;
+  return `${kind} · ${REPLY_OUTCOME_TEXT[reply.outcome][reply.kind]}`;
 }
 
 /** Why the finding actions are off, or null when they work. */

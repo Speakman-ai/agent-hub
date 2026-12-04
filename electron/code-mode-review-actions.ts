@@ -12,8 +12,10 @@ import type { EditorBridgeTarget } from './code-mode-editor-bridge.js';
 import {
   FINDING_REPLY_MAX,
   SHIP_FINDING_REPLY_KINDS,
+  SHIP_FINDING_REPLY_OUTCOMES,
   type ShipFindingReply,
   type ShipFindingReplyKind,
+  type ShipFindingReplyOutcome,
   type TurnFileContent,
 } from './code-mode-editor-protocol.js';
 import { readCommitFile } from './code-mode-turn-snapshot.js';
@@ -101,6 +103,9 @@ function mapReply(raw: unknown): ShipFindingReply | null {
     body: r.body,
     author: typeof r.author === 'string' ? r.author.slice(0, 256) : '',
     createdAt: at.toISOString(),
+    ...((SHIP_FINDING_REPLY_OUTCOMES as readonly string[]).includes(r.outcome as string)
+      ? { outcome: r.outcome as ShipFindingReplyOutcome }
+      : {}),
   };
 }
 

@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, AlertTriangle, FileText, ChevronDown, ChevronRight } from 'lucide-react';
 import { api } from '../../utils/api';
+import {
+  findingReplyBadge,
+  formatReplyTime,
+  normalizeFindingReplies,
+  type FindingReplyTone,
+  type FindingReplyView,
+} from '@shared/utils/findingReplies';
 
 /**
  * Diff-anchored sidecar that renders every cold-eye-reviewer finding tied
  * to the most-recent Finalize run for a session.
  *
- * Read-only at v0: the panel shows file-grouped findings + the run-level
- * verdict pill, and that's it — no reply input, no resolve button, no
- * mutation surface. Replies happen in the originating session, where the
- * reviewer's notes are also dispatched verbatim as part of the fix-
- * dispatch message body.
+ * Read-only: the panel shows file-grouped findings, the run-level verdict
+ * pill, and under each finding the replies and disputes people left on it
+ * from the Code mode editor, with what the review made of each (waiting for
+ * the next pass, withdrawn, upheld). Findings of earlier passes that people
+ * replied to are listed after the current ones so a dispute's outcome stays
+ * visible once its finding is gone.
  *
  * Discovery flow:
  *
@@ -171,6 +179,9 @@ export default function ReviewerThreadsPanel({ sessionId, prefetchedRun }: any) 
 
   const verdict = threadsResp?.reviewer_verdict ?? null;
   const totalThreads = threadsResp?.threads?.length ?? 0;
+  const earlier: any[] = Array.isArray(threadsResp?.earlier_findings)
+    ? threadsResp.earlier_findings
+    : [];
 
   // Don't render anything if there's no finalize run for this session,
   // or if the run has neither a verdict nor any threads yet. Avoids
@@ -246,6 +257,7 @@ export default function ReviewerThreadsPanel({ sessionId, prefetchedRun }: any) 
                           {formatAnchor(t)}
                         </div>
                         <div className="whitespace-pre-wrap break-words">{t.body}</div>
+                        <FindingReplies replies={t.replies} />
                       </li>
                     ))}
                   </ol>
@@ -255,7 +267,73 @@ export default function ReviewerThreadsPanel({ sessionId, prefetchedRun }: any) 
           })}
         </div>
       )}
+      {earlier.length > 0 ? (
+        <section data-testid="reviewer-earlier-findings" className="px-4 pb-3">
+          <div className="mb-1 text-[11px] font-medium text-slate-400">
+            Replies on earlier findings
+          </div>
+          <ol className="divide-y divide-slate-700/60 rounded border border-slate-700 bg-slate-800/40">
+            {earlier.map((f: any) => (
+              <li key={f.id} data-testid="reviewer-earlier-finding" className="px-3 py-2 text-xs">
+                <div className="mb-0.5 font-mono text-[10px] text-slate-500">
+                  {f.file_path}
+                  {formatAnchor(f) === '(file-level note)' ? '' : formatAnchor(f)} · review pass{' '}
+                  {f.round}
+                </div>
+                <div className="whitespace-pre-wrap break-words text-slate-400">{f.body}</div>
+                <FindingReplies replies={f.replies} />
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
     </aside>
+  );
+}
+
+const TONE_CLASS: Record<FindingReplyTone, string> = {
+  neutral: 'bg-slate-700/60 text-slate-300',
+  waiting: 'bg-sky-900/40 text-sky-300',
+  good: 'bg-emerald-900/40 text-emerald-300',
+  bad: 'bg-amber-900/40 text-amber-300',
+  muted: 'bg-slate-800 text-slate-500',
+};
+
+function FindingReplies({ replies }: { replies: unknown }) {
+  const list: FindingReplyView[] = normalizeFindingReplies(replies);
+  if (list.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-1.5 border-l border-slate-700 pl-2">
+      {list.map((r) => {
+        const badge = findingReplyBadge(r);
+        return (
+          <li
+            key={r.id}
+            data-testid="reviewer-finding-reply"
+            data-kind={r.kind}
+            data-outcome={r.outcome ?? ''}
+          >
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+              <span className="font-medium text-slate-300">{r.author}</span>
+              <span>{formatReplyTime(r.createdAt)}</span>
+              <span
+                className={`rounded px-1 py-px font-medium ${
+                  r.kind === 'dispute' ? 'bg-rose-900/40 text-rose-300' : TONE_CLASS.neutral
+                }`}
+              >
+                {badge.kind}
+              </span>
+              {badge.outcome ? (
+                <span className={`rounded px-1 py-px ${TONE_CLASS[badge.tone]}`}>
+                  {badge.outcome}
+                </span>
+              ) : null}
+            </div>
+            <div className="whitespace-pre-wrap break-words text-slate-300">{r.body}</div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

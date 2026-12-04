@@ -32,6 +32,8 @@ export interface DisputedFinding {
   reason: string;
   /** The reviewer's upheld finding. */
   finding: string;
+  /** Display name of the person who raised the dispute; absent or null when the worker did. */
+  raised_by?: string | null;
 }
 
 /** A finding the manager ruled in the worker's favour. */
@@ -55,12 +57,14 @@ function coerceFindings(raw: unknown): DisputedFinding[] {
     const d = item as Record<string, unknown>;
     const file_path = str(d.file_path);
     if (!file_path) continue;
+    const raisedBy = str(d.raised_by).trim();
     out.push({
       file_path,
       line_start: line(d.line_start),
       line_end: line(d.line_end),
       reason: str(d.reason),
       finding: str(d.finding),
+      ...(raisedBy ? { raised_by: raisedBy } : {}),
     });
   }
   return out;
@@ -212,7 +216,11 @@ export function renderSettledDisputesForReviewer(settled: readonly SettledDisput
   if (settled.length === 0) return '';
   const blocks = settled.map((s) => {
     const lines = [`### \`${location(s)}\``, '', 'Earlier finding:', quote(s.finding || '(none)')];
-    lines.push('', 'Implementer:', quote(s.reason || '(none)'));
+    lines.push(
+      '',
+      s.raised_by ? `${flat(s.raised_by, 80)}, a person on the team:` : 'Implementer:',
+      quote(s.reason || '(none)'),
+    );
     if (s.note.trim()) lines.push('', 'Ruling:', quote(s.note));
     return lines.join('\n');
   });
@@ -230,7 +238,7 @@ ${blocks.join('\n\n')}
 export function summarizeDisputesForManager(findings: readonly DisputedFinding[]): string[] {
   return findings.map(
     (f) =>
-      `\`${location(f)}\`\n    Worker: ${flat(f.reason, SUMMARY_FIELD_LIMIT)}\n    Reviewer: ${flat(
+      `\`${location(f)}\`\n    ${f.raised_by ? `${flat(f.raised_by, 80)} (a person, not the worker)` : 'Worker'}: ${flat(f.reason, SUMMARY_FIELD_LIMIT)}\n    Reviewer: ${flat(
         f.finding,
         SUMMARY_FIELD_LIMIT,
       )}`,
@@ -248,7 +256,9 @@ export function buildReviewerRulingMessage(
     '',
     'Sent by the server for the epic manager; no person wrote this turn.',
     '',
-    'Finalize stopped because you disputed these findings and the reviewer upheld them. The epic manager reviewed both sides and ruled for the reviewer:',
+    findings.some((f) => f.raised_by)
+      ? 'Finalize stopped because these findings were disputed and the reviewer upheld them. The epic manager reviewed both sides and ruled for the reviewer:'
+      : 'Finalize stopped because you disputed these findings and the reviewer upheld them. The epic manager reviewed both sides and ruled for the reviewer:',
     '',
     ...items,
     ...(note.trim() ? ['', 'Manager:', quote(note)] : []),
