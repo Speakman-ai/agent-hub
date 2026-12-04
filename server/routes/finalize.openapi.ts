@@ -883,6 +883,10 @@ const ShipStateJobSchema = z.object({
     description:
       'Step whose output explains the job (its first failed step, else its last), for the step output route.',
   }),
+  failuresCapped: z.boolean().openapi({
+    description:
+      "True when some of the job's lint or typecheck failures were not stored: the Hub keeps a bounded number per job and per run, and parses only the step output it kept.",
+  }),
 });
 
 const ShipStateFailureSchema = z.object({
@@ -890,7 +894,7 @@ const ShipStateFailureSchema = z.object({
   matrixKey: z.string().nullable(),
   kind: z.enum(['test', 'lint', 'typecheck', 'other']).openapi({
     description:
-      '`test` for a failed testcase; for a job-level failure, guessed from the job and step names.',
+      '`test` for a failed testcase; `lint` or `typecheck` for an ESLint or tsc error parsed from the failed step output; for a job-level failure, guessed from the job and step names.',
   }),
   message: z.string(),
   stepIndex: z.number().int().nullable(),
@@ -900,7 +904,7 @@ const ShipStateFailureSchema = z.object({
   }),
   path: z.string().nullable().openapi({
     description:
-      'Repo-relative test file and line from the JUnit report, when it names them. Lint and typecheck failures carry none: the Hub does not store their locations.',
+      'Repo-relative file: the test file from the JUnit report, or the file an ESLint or tsc error names. Null when the source names no file or one outside the repo.',
   }),
   line: z.number().int().nullable(),
   column: z.number().int().nullable(),

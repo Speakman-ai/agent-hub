@@ -558,6 +558,17 @@ export interface RunStepsSequenceOptions {
    * would drive fix-dispatch or a same-commit retry).
    */
   signal?: CancelSignal;
+  /**
+   * Called once with the output of a step that genuinely failed (a non-zero
+   * exit classified as a code failure; not timeouts, infra errors or
+   * cancels), as the log store will keep it. Errors it throws are logged.
+   */
+  onFailedStepOutput?: (args: {
+    stepIndex: number;
+    run: string;
+    lines: string[];
+    truncated: boolean;
+  }) => void;
 }
 /**
  * Run an ordered list of steps — the body of one job instance (matrix shard).
@@ -968,6 +979,23 @@ export async function runStepsSequence(
           writeRunTerminal,
         ),
       );
+    }
+
+    if (opts.onFailedStepOutput) {
+      try {
+        opts.onFailedStepOutput({
+          stepIndex,
+          run: step.run,
+          lines: runOutcome.logSnapshot.lines.map((l) => l.text),
+          truncated: runOutcome.logSnapshot.truncated,
+        });
+      } catch (err) {
+        console.warn(
+          `[finalize-step-runner] step ${stepIndex} failed-output hook failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
 
     return finishStepSequence(
