@@ -95,7 +95,7 @@ export interface CodeModeOpenTarget {
 
 type OpenResult = { ok: true } | { ok: false; error: string };
 
-/** Folder lookups for a session created a moment ago, before its worktree exists. */
+/** Folder lookups for a desktop-run session created a moment ago, before its worktree exists. */
 export const CODE_MODE_FOLDER_ATTEMPTS = 5;
 export const CODE_MODE_FOLDER_RETRY_MS = 1_000;
 
@@ -306,7 +306,10 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     target: CodeModeOpenTarget,
     retry: boolean,
   ): Promise<CodeModeFolderResult> {
-    const attempts = retry ? CODE_MODE_FOLDER_ATTEMPTS : 1;
+    // The local server makes a local session's worktree within one lookup, so
+    // a refusal is final; retrying would hide its reason (a failed creation
+    // leaves the session working in place).
+    const attempts = retry && target.hub !== 'local' ? CODE_MODE_FOLDER_ATTEMPTS : 1;
     for (let attempt = 1; ; attempt++) {
       const resolved = await deps.resolveFolder(target);
       if (resolved.ok || attempt >= attempts) return resolved;

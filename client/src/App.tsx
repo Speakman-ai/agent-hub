@@ -340,7 +340,7 @@ import {
   isDesktopLocalUi,
   openLocalSessionInCodeMode,
   opensLocalSessionsInCodeMode,
-  prepareLocalSessionFolder,
+  localSessionWorktreePending,
   routeNewLocalSession,
 } from './utils/codeMode';
 import CodeModeFallbackBanner from './components/CodeModeFallbackBanner';
@@ -5739,7 +5739,8 @@ export default function App({ initialView }: any = {}) {
     insertCreatedSession(agentId, session);
     if (opts.openInChat === false) return session;
     // The desktop app's local UI opens a new session of a code project in Code
-    // mode (preparing its worktree first when it uses one), with the chat fallback.
+    // mode (the local server makes its worktree first when it uses one), with
+    // the chat fallback.
     if (
       !opts.runner &&
       session?.id &&
@@ -5770,8 +5771,14 @@ export default function App({ initialView }: any = {}) {
     const projectId = agents.find((a: any) => a.id === agentId)?.projectId;
     return isWorkflowProject(projects.find((p: any) => p.id === projectId));
   };
-  const prepareForCodeMode = (session: any) =>
-    prepareLocalSessionFolder(session, (id) => api.ensureSessionWorkspace(id));
+  // Code mode makes a new worktree session's worktree before the editor can
+  // open, which can take a while on a large repo: say so meanwhile.
+  const openInCodeModeWithProgress = (session: any, projectId: string | null) => {
+    if (localSessionWorktreePending(session)) {
+      showToast('Preparing the session worktree for Code mode...', 'info');
+    }
+    return openLocalSessionInCodeMode(session, projectId);
+  };
   const openLocalSessionHere = (
     agentId: string,
     session: any,
@@ -5783,7 +5790,6 @@ export default function App({ initialView }: any = {}) {
       codeMode: opensLocalSessionsInCodeMode(session, {
         workflowProject: agentIsInWorkflowProject(agentId),
       }),
-      prepare: prepareForCodeMode,
       showInSidebar: (s) => {
         // Select it in the sidebar, but leave an open chat alone.
         if (currentViewRef.current === 'chat') return;
@@ -5791,7 +5797,7 @@ export default function App({ initialView }: any = {}) {
         setActiveAgentId(agentId);
         setActiveSessionId(s.id);
       },
-      openCodeMode: (s) => openLocalSessionInCodeMode(s, projectId),
+      openCodeMode: (s) => openInCodeModeWithProgress(s, projectId),
       openChat: (s, error) => {
         if (opts.created) showCreatedSessionInChat(agentId, s);
         else focusAgentSession(agentId, s.id);
@@ -5812,11 +5818,7 @@ export default function App({ initialView }: any = {}) {
   const retryCodeModeFallback = async () => {
     const fallback = codeModeFallback;
     if (!fallback) return;
-    const prepared = await prepareForCodeMode(fallback.session);
-    const error =
-      'error' in prepared
-        ? prepared.error
-        : await openLocalSessionInCodeMode(prepared.session, fallback.projectId);
+    const error = await openInCodeModeWithProgress(fallback.session, fallback.projectId);
     setCodeModeFallback((current) =>
       current?.session.id !== fallback.session.id ? current : error ? { ...fallback, error } : null,
     );

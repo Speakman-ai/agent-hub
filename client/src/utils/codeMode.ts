@@ -70,16 +70,16 @@ export async function openCodeMode(
 
 /**
  * A session of the local server that will work in its own worktree but has
- * none yet (worktrees are made on demand). It must be prepared before Code
- * mode can open on it.
+ * none yet (worktrees are made on demand). Opening Code mode makes it first,
+ * which can take a while on a large repo.
  */
-export function localSessionNeedsWorktree(session: CodeModeSession | null | undefined): boolean {
+export function localSessionWorktreePending(session: CodeModeSession | null | undefined): boolean {
   return (
     !!session?.id &&
     !session.runner_kind &&
     !session.worktree_path &&
     !session.sidebar_parent_id &&
-    Number(session.use_worktree ?? 1) === 1
+    Number(session.use_worktree ?? 1) !== 0
   );
 }
 
@@ -88,7 +88,8 @@ export function localSessionNeedsWorktree(session: CodeModeSession | null | unde
  * view. On a remote Hub page: every new desktop-run session. On the desktop
  * app's local UI: every session of a code project (not an internal workflow
  * project), whether it works in place, has its worktree, or still needs one
- * prepared first. Never in a plain browser.
+ * (the local server makes it when Code mode asks for the folder). Never in a
+ * plain browser.
  */
 export function opensLocalSessionsInCodeMode(
   session?: CodeModeSession | null,
@@ -99,7 +100,7 @@ export function opensLocalSessionsInCodeMode(
   }
   if (window.electronAPI.codeModeLocalUi !== true) return true;
   if (!session || opts.workflowProject) return false;
-  return codeModeAvailable(session) || (isDesktopLocalUi() && localSessionNeedsWorktree(session));
+  return codeModeAvailable(session);
 }
 
 /** Open a new local session in Code mode, editor up and the panel on its chat. */
@@ -122,11 +123,6 @@ export async function routeNewLocalSession<S extends CodeModeSession>(
   deps: {
     codeMode: boolean;
     showInSidebar(session: S): void;
-    /**
-     * Make the session's folder ready (create its worktree) before the editor
-     * opens; resolves with the updated session, or with the error text.
-     */
-    prepare?(session: S): Promise<{ session: S } | { error: string }>;
     openCodeMode(session: S): Promise<string | null>;
     openChat(session: S, codeModeError?: string): void;
   },
@@ -136,41 +132,8 @@ export async function routeNewLocalSession<S extends CodeModeSession>(
     return 'chat';
   }
   deps.showInSidebar(session);
-  let ready = session;
-  if (deps.prepare) {
-    const prepared = await deps.prepare(session).catch((err: unknown) => ({
-      error: err instanceof Error ? err.message : String(err),
-    }));
-    if ('error' in prepared) {
-      deps.openChat(session, prepared.error);
-      return 'chat';
-    }
-    ready = prepared.session;
-  }
-  const error = await deps.openCodeMode(ready);
+  const error = await deps.openCodeMode(session);
   if (error === null) return 'code-mode';
-  deps.openChat(ready, error);
+  deps.openChat(session, error);
   return 'chat';
-}
-
-/**
- * Create the worktree of a local session that needs one, through the
- * server's workspace ensure; other sessions come back as they are.
- */
-export async function prepareLocalSessionFolder<S extends CodeModeSession>(
-  session: S,
-  ensure: (sessionId: string) => Promise<{ session?: Partial<S> | null } | null | undefined>,
-): Promise<{ session: S } | { error: string }> {
-  if (!localSessionNeedsWorktree(session)) return { session };
-  try {
-    const result = await ensure(String(session.id));
-    const updated = { ...session, ...(result?.session ?? {}) } as S;
-    if (!updated.worktree_path) {
-      return { error: 'The session worktree could not be prepared.' };
-    }
-    return { session: updated };
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    return { error: `The session worktree could not be prepared: ${detail}` };
-  }
 }
