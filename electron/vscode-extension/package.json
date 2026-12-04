@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed with per-hunk accept and reject, Finalize with its failed checks and review findings, on-demand reviews of the current changes, and the session's epic.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed with per-hunk accept and reject, Finalize with its failed checks and review findings, on-demand reviews of the current changes, and the session's epic, and Tab completions from your own model.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -46,6 +46,47 @@
           "default": "",
           "scope": "window",
           "description": "Set by the Agent Hub desktop app for this Code mode window."
+        },
+        "agentHub.completions.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Tab completions from your own model (set up in the desktop app under Settings, AI providers)."
+        },
+        "agentHub.completions.languages": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "markdownDescription": "Turn Tab completions on or off per language id, for example `{ \"markdown\": false }`. A language not listed follows `#agentHub.completions.enabled#`."
+        },
+        "agentHub.completions.debounceMs": {
+          "type": "number",
+          "default": 150,
+          "minimum": 0,
+          "maximum": 2000,
+          "description": "How long to wait after you stop typing before asking the model, in milliseconds."
+        },
+        "agentHub.completions.maxLines": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "The most lines a completion may add when the cursor starts a new line or block."
+        },
+        "agentHub.completions.ignore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/.git/**",
+            "**/*.min.js",
+            "**/package-lock.json",
+            "**/*.lock"
+          ],
+          "markdownDescription": "Glob patterns (relative to the workspace) for files that never get Tab completions. Env files, keys and certificates are always skipped."
         }
       }
     },
@@ -233,6 +274,31 @@
         "title": "Previous agent change",
         "category": "Agent Hub",
         "icon": "$(arrow-up)"
+      },
+      {
+        "command": "agentHub.completions.menu",
+        "title": "Tab completion options",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.completions.toggle",
+        "title": "Turn Tab completions on or off",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.completions.toggleLanguage",
+        "title": "Turn Tab completions on or off for this language",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.completions.openProviders",
+        "title": "Open AI providers settings",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.completions.showLog",
+        "title": "Show Tab completion errors",
+        "category": "Agent Hub"
       }
     ],
     "menus": {

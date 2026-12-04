@@ -76,6 +76,10 @@ export const mockState = {
   /** Edits passed to `workspace.applyEdit`, in order. */
   appliedEdits: [] as WorkspaceEdit[],
   decorationTypes: [] as Array<{ key: string; options: unknown }>,
+  configListeners: [] as Array<Listener<unknown>>,
+  readOnlySchemes: new Set<string>(),
+  activeEditorListeners: [] as Array<Listener<unknown>>,
+  inlineProviders: [] as Array<{ selector: unknown; provider: unknown }>,
 };
 
 export interface MockCommentThread {
@@ -156,6 +160,10 @@ export function resetVscodeMock(): void {
   mockState.codeLensProviders.length = 0;
   mockState.appliedEdits.length = 0;
   mockState.decorationTypes.length = 0;
+  mockState.configListeners.length = 0;
+  mockState.readOnlySchemes.clear();
+  mockState.activeEditorListeners.length = 0;
+  mockState.inlineProviders.length = 0;
   mockState.opened.length = 0;
   mockState.clipboard = '';
   window.showInformationMessage.mockClear();
@@ -272,7 +280,33 @@ export class CodeLens {
   ) {}
 }
 
+/** A settings change, as onDidChangeConfiguration reports it. */
+export function fireConfigurationChange(key: string): void {
+  const event = {
+    affectsConfiguration: (section: string) => key === section || key.startsWith(`${section}.`),
+  };
+  for (const l of mockState.configListeners) l(event);
+}
+
+export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 } as const;
+export const InlineCompletionTriggerKind = { Invoke: 0, Automatic: 1 } as const;
+
+export class InlineCompletionItem {
+  constructor(
+    public insertText: string,
+    public range?: Range,
+  ) {}
+}
+
 export const languages = {
+  registerInlineCompletionItemProvider: vi.fn((selector: unknown, provider: unknown) => {
+    const entry = { selector, provider };
+    mockState.inlineProviders.push(entry);
+    return disposable(() => {
+      const i = mockState.inlineProviders.indexOf(entry);
+      if (i >= 0) mockState.inlineProviders.splice(i, 1);
+    });
+  }),
   registerCodeLensProvider: vi.fn(
     (selector: unknown, provider: (typeof mockState.codeLensProviders)[number]['provider']) => {
       mockState.codeLensProviders.push({ selector, provider });
@@ -340,6 +374,9 @@ export class Selection extends Range {
     readonly active: Position,
   ) {
     super(anchor, active);
+  }
+  get isEmpty(): boolean {
+    return this.start.line === this.end.line && this.start.character === this.end.character;
   }
 }
 
@@ -552,7 +589,10 @@ export class CancellationTokenSource {
 }
 
 export const window = {
-  onDidChangeActiveTextEditor: vi.fn((_listener: Listener<unknown>) => disposable()),
+  onDidChangeActiveTextEditor: vi.fn((listener: Listener<unknown>) => {
+    mockState.activeEditorListeners.push(listener);
+    return disposable();
+  }),
   tabGroups: { all: [] as Array<{ tabs: Array<{ input: unknown }> }> },
   createStatusBarItem: vi.fn((id: string, alignment: number, priority: number) => {
     const item: MockStatusBarItem = {
@@ -601,6 +641,7 @@ export const window = {
     return {
       name,
       appendLine: (line: string) => lines.push(line),
+      show: vi.fn(),
       dispose: () => {},
     };
   }),
@@ -675,7 +716,25 @@ export const env = {
 
 export const workspace = {
   findFiles: vi.fn(async (..._args: unknown[]): Promise<Uri[]> => []),
-  getConfiguration: vi.fn(() => ({ get: (key: string) => mockState.settings.get(key) })),
+  getConfiguration: vi.fn((section?: string) => {
+    const full = (key: string) => (section ? `${section}.${key}` : key);
+    return {
+      get: (key: string) => mockState.settings.get(full(key)),
+      update: vi.fn(async (key: string, value: unknown) => {
+        mockState.settings.set(full(key), value);
+        fireConfigurationChange(full(key));
+      }),
+    };
+  }),
+  onDidChangeConfiguration: vi.fn((listener: Listener<unknown>) => {
+    mockState.configListeners.push(listener);
+    return disposable();
+  }),
+  asRelativePath: vi.fn((uri: Uri | string) => {
+    const p = typeof uri === 'string' ? uri : uri.fsPath;
+    const root = mockState.workspaceFolders?.[0]?.uri.fsPath;
+    return root && p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p;
+  }),
   get workspaceFolders() {
     return mockState.workspaceFolders;
   },
@@ -713,6 +772,7 @@ export const workspace = {
     },
   ),
   fs: {
+    isWritableFileSystem: vi.fn((scheme: string) => !mockState.readOnlySchemes.has(scheme)),
     stat: vi.fn(async (uri: Uri) => {
       const size = mockState.fileSizes.get(uri.fsPath);
       if (size === undefined) throw new Error(`ENOENT ${uri.fsPath}`);

@@ -91,6 +91,7 @@ describe('manifest', () => {
       'Agent Hub: Focus chat',
       'Agent Hub: Initialize git repository',
       'Agent Hub: Next agent change',
+      'Agent Hub: Open AI providers settings',
       'Agent Hub: Open board',
       'Agent Hub: Open card in panel',
       'Agent Hub: Open changes',
@@ -109,11 +110,15 @@ describe('manifest', () => {
       'Agent Hub: Send failure to chat',
       'Agent Hub: Send failures to chat',
       'Agent Hub: Send selection to Agent Hub',
+      'Agent Hub: Show Tab completion errors',
       'Agent Hub: Show agent changes',
       'Agent Hub: Show changes from an earlier turn',
       'Agent Hub: Show review findings',
       'Agent Hub: Show the finding',
       'Agent Hub: Stop automated turn',
+      'Agent Hub: Tab completion options',
+      'Agent Hub: Turn Tab completions on or off',
+      'Agent Hub: Turn Tab completions on or off for this language',
     ]);
     expect(manifest.contributes.commands.map((c) => c.command).sort()).toEqual(
       Object.values(COMMANDS).sort(),

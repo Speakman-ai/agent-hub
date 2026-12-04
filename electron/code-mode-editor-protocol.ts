@@ -87,7 +87,9 @@ export type EditorBridgeRequest =
   /** Cancel the session's on-demand review that is running. */
   | { type: 'cancelReview' }
   /** The answer to a `refQuery` event, matched by `searchId`. */
-  | { type: 'refAnswer'; answer: RefAnswer };
+  | { type: 'refAnswer'; answer: RefAnswer }
+  /** Open the desktop app's Settings on AI providers, where editor AI keys are entered. */
+  | { type: 'openAiProviders' };
 
 /**
  * What a panel tab opens on: a card on the Board tab, an epic on the Epic
@@ -409,6 +411,8 @@ export function parseEditorBridgeRequest(
       return { ok: true, value: { type: 'startReview' } };
     case 'cancelReview':
       return { ok: true, value: { type: 'cancelReview' } };
+    case 'openAiProviders':
+      return { ok: true, value: { type: 'openAiProviders' } };
     case 'startFinalize':
       if (!isFinalizeLevel(r.level)) {
         return { ok: false, message: `level must be one of ${FINALIZE_LEVELS.join(', ')}.` };

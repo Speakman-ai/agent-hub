@@ -1,14 +1,21 @@
 /**
- * Bring up Settings, Remote Hubs from main (the Automation menu). The tab
- * lives only in the app's own local UI. When the main window shows it, the
+ * Bring up a Settings tab from main: Remote Hubs for the Automation menu, AI
+ * providers for the Code mode editor. These tabs live only in the app's own
+ * local UI. When the main window shows it, the
  * tab opens in place. When it shows a remote Hub page (the usual view for
  * desktop-run sessions), the local UI opens in its own window so the Hub
  * page keeps its place, and the tab opens once that page has loaded.
  */
 
+export const SETTINGS_VIEWS = ['settings:remote-hubs', 'settings:ai-providers'] as const;
+export type SettingsView = (typeof SETTINGS_VIEWS)[number];
+
 /** What the local UI listens for to switch views. */
-export const OPEN_REMOTE_HUBS_SCRIPT =
-  "window.dispatchEvent(new CustomEvent('agenthub:open-view', { detail: { view: 'settings:remote-hubs' } }))";
+export function openViewScript(view: SettingsView): string {
+  return `window.dispatchEvent(new CustomEvent('agenthub:open-view', { detail: { view: '${view}' } }))`;
+}
+
+export const OPEN_REMOTE_HUBS_SCRIPT = openViewScript('settings:remote-hubs');
 
 /**
  * The app mounts its listener after the page load event; a dispatch before
@@ -50,24 +57,27 @@ export function createRemoteHubsSettingsOpener(deps: RemoteHubsSettingsOpenerDep
     win.focus();
   };
 
-  const dispatch = (win: SettingsWindowLike, retries: number[]) => {
+  const dispatch = (win: SettingsWindowLike, view: SettingsView, retries: number[]) => {
+    const script = openViewScript(view);
     for (const ms of retries) {
       setTimer(() => {
-        if (!win.isDestroyed()) void win.executeJavaScript(OPEN_REMOTE_HUBS_SCRIPT).catch(() => {});
+        if (!win.isDestroyed()) void win.executeJavaScript(script).catch(() => {});
       }, ms);
     }
   };
 
-  return async function open(): Promise<'in-place' | 'local-window' | 'none'> {
+  return async function open(
+    view: SettingsView = 'settings:remote-hubs',
+  ): Promise<'in-place' | 'local-window' | 'none'> {
     const main = deps.mainWindow();
     if (main && !main.isDestroyed() && deps.isLocalUi(main.getURL())) {
       raise(main);
-      dispatch(main, [0]);
+      dispatch(main, view, [0]);
       return 'in-place';
     }
     if (localWindow && !localWindow.isDestroyed() && deps.isLocalUi(localWindow.getURL())) {
       raise(localWindow);
-      dispatch(localWindow, [0]);
+      dispatch(localWindow, view, [0]);
       return 'local-window';
     }
     const win = deps.createLocalWindow();
@@ -78,7 +88,7 @@ export function createRemoteHubsSettingsOpener(deps: RemoteHubsSettingsOpenerDep
     } catch {
       return 'none';
     }
-    dispatch(win, OPEN_REMOTE_HUBS_RETRY_MS);
+    dispatch(win, view, OPEN_REMOTE_HUBS_RETRY_MS);
     return 'local-window';
   };
 }
