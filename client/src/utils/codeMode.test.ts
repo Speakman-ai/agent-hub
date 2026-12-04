@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   codeModeAvailable,
   isDesktopLocalUi,
+  localSessionWorktreePending,
   openLocalSessionInCodeMode,
   opensLocalSessionsInCodeMode,
-  prepareLocalSessionFolder,
   routeNewLocalSession,
 } from './codeMode';
 
@@ -39,22 +39,21 @@ describe('routeNewLocalSession', () => {
     expect(d.openChat).toHaveBeenCalledWith(SESSION, 'Could not download the code editor');
   });
 
-  it('prepares the session folder first, then opens Code mode on the prepared session', async () => {
-    const ready = { ...SESSION, worktree_path: '/ws/s-1' };
-    const d = deps({ prepare: vi.fn(async () => ({ session: ready })) });
-    await expect(routeNewLocalSession(SESSION, d)).resolves.toBe('code-mode');
-    expect(d.showInSidebar).toHaveBeenCalledWith(SESSION);
-    expect(d.openCodeMode).toHaveBeenCalledWith(ready);
+  it('opens a new worktree session with no worktree yet straight into Code mode', async () => {
+    (window as any).electronAPI = { openCodeMode: vi.fn(), codeModeLocalUi: true };
+    const pending = { id: 'w1', project_id: 'app', use_worktree: 1, worktree_path: null };
+    const d = deps({ codeMode: opensLocalSessionsInCodeMode(pending) });
+    await expect(routeNewLocalSession(pending, d)).resolves.toBe('code-mode');
+    expect(d.openCodeMode).toHaveBeenCalledWith(pending);
+    expect(d.openChat).not.toHaveBeenCalled();
   });
 
-  it('falls back to the chat view when the folder cannot be prepared', async () => {
-    const d = deps({ prepare: vi.fn(async () => ({ error: 'clone failed' })) });
-    await expect(routeNewLocalSession(SESSION, d)).resolves.toBe('chat');
-    expect(d.openCodeMode).not.toHaveBeenCalled();
-    expect(d.openChat).toHaveBeenCalledWith(SESSION, 'clone failed');
-    const thrown = deps({ prepare: vi.fn(async () => Promise.reject(new Error('offline'))) });
-    await routeNewLocalSession(SESSION, thrown);
-    expect(thrown.openChat).toHaveBeenCalledWith(SESSION, 'offline');
+  it('falls back to the chat view with the reason when its worktree cannot be made', async () => {
+    const pending = { id: 'w1', project_id: 'app', use_worktree: 1, worktree_path: null };
+    const error = 'The session worktree could not be created: fatal: unable to access origin';
+    const d = deps({ openCodeMode: vi.fn(async () => error) });
+    await expect(routeNewLocalSession(pending, d)).resolves.toBe('chat');
+    expect(d.openChat).toHaveBeenCalledWith(pending, error);
   });
 
   it('opens the chat view as before when this desktop app has no Code mode', async () => {
@@ -79,7 +78,7 @@ describe('opensLocalSessionsInCodeMode', () => {
     (window as any).electronAPI = { openCodeMode: vi.fn(), codeModeLocalUi: true };
     const inPlace = { id: 'l1', project_id: 'notes', use_worktree: 0, worktree_path: null };
     expect(opensLocalSessionsInCodeMode(inPlace)).toBe(true);
-    // A worktree session still waiting for its worktree opens too; it is prepared first.
+    // A worktree session still waiting for its worktree opens too; the local server makes it.
     expect(opensLocalSessionsInCodeMode({ ...inPlace, use_worktree: 1 })).toBe(true);
     expect(opensLocalSessionsInCodeMode({ ...inPlace, worktree_path: '/ws/l1' })).toBe(true);
     expect(opensLocalSessionsInCodeMode(inPlace, { workflowProject: true })).toBe(false);
@@ -124,7 +123,11 @@ describe('codeModeAvailable', () => {
     (window as any).electronAPI = { openCodeMode: vi.fn(), codeModeLocalUi: true };
     expect(isDesktopLocalUi()).toBe(true);
     expect(codeModeAvailable(local)).toBe(true);
-    expect(codeModeAvailable({ ...local, worktree_path: null })).toBe(false);
+    // No worktree yet: opening Code mode makes it.
+    expect(codeModeAvailable({ ...local, worktree_path: null })).toBe(true);
+    expect(codeModeAvailable({ ...local, worktree_path: null, sidebar_parent_id: 'p' })).toBe(
+      false,
+    );
     expect(codeModeAvailable(desktop)).toBe(false);
   });
 
@@ -141,39 +144,14 @@ describe('codeModeAvailable', () => {
   });
 });
 
-describe('prepareLocalSessionFolder', () => {
-  const pending = {
-    id: 'w1',
-    project_id: 'app',
-    use_worktree: 1,
-    worktree_path: null as string | null,
-  };
-
-  it('creates the worktree of a session that needs one', async () => {
-    const ensure = vi.fn(async () => ({ session: { worktree_path: '/ws/w1' } }));
-    await expect(prepareLocalSessionFolder(pending, ensure)).resolves.toEqual({
-      session: { ...pending, worktree_path: '/ws/w1' },
-    });
-    expect(ensure).toHaveBeenCalledWith('w1');
-  });
-
-  it('leaves sessions that work in place or have a worktree alone', async () => {
-    const ensure = vi.fn();
-    const inPlace = { ...pending, use_worktree: 0 };
-    await expect(prepareLocalSessionFolder(inPlace, ensure)).resolves.toEqual({ session: inPlace });
-    const ready = { ...pending, worktree_path: '/ws/w1' };
-    await expect(prepareLocalSessionFolder(ready, ensure)).resolves.toEqual({ session: ready });
-    expect(ensure).not.toHaveBeenCalled();
-  });
-
-  it('reports a failed or empty ensure', async () => {
-    await expect(
-      prepareLocalSessionFolder(pending, async () => {
-        throw new Error('clone failed');
-      }),
-    ).resolves.toEqual({ error: 'The session worktree could not be prepared: clone failed' });
-    await expect(
-      prepareLocalSessionFolder(pending, async () => ({ session: {} })),
-    ).resolves.toEqual({ error: 'The session worktree could not be prepared.' });
+describe('localSessionWorktreePending', () => {
+  it('is true only for a local session that still needs its worktree', () => {
+    const pending = { id: 'w1', use_worktree: 1, worktree_path: null };
+    expect(localSessionWorktreePending(pending)).toBe(true);
+    expect(localSessionWorktreePending({ ...pending, worktree_path: '/ws/w1' })).toBe(false);
+    expect(localSessionWorktreePending({ ...pending, use_worktree: 0 })).toBe(false);
+    expect(localSessionWorktreePending({ ...pending, sidebar_parent_id: 'p' })).toBe(false);
+    expect(localSessionWorktreePending({ ...pending, runner_kind: 'desktop' })).toBe(false);
+    expect(localSessionWorktreePending(null)).toBe(false);
   });
 });

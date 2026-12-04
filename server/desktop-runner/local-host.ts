@@ -63,7 +63,7 @@ import {
   type RemoveLocalWorktreeArgs,
   type RemoveLocalWorktreeResult,
 } from './local-worktree.js';
-import { localCodeModeFolder } from './local-code-mode-folder.js';
+import { createLocalCodeModeFolders } from './local-code-mode-folder.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -207,6 +207,13 @@ export interface LocalRunnerHostDeps {
   prepareWorktree?: (
     args: Pick<LocalWorktreeArgs, 'repoDir' | 'projectId' | 'agentId' | 'sessionId' | 'reuseOnly'>,
   ) => Promise<LocalWorktreeResult>;
+  /**
+   * Create a local-server session's own worktree before its first turn, for
+   * Code mode. Absent: such sessions are refused until a turn has made one.
+   */
+  prepareLocalSessionWorktree?: (sessionId: string) => Promise<unknown>;
+  /** How long a local Code mode lookup waits on a worktree being made (default 110 s). */
+  localWorktreeReplyMs?: number;
   /** Point the session's chat spawns, terminal and background shells at its worktree. */
   setSessionWorktree?: (sessionId: string, worktreePath: string | null) => void;
   /** The branch checked out in a folder (null when detached). */
@@ -1264,17 +1271,43 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
-  /** Code mode for a session of this local server: its worktree or, working in place, its project folder. */
-  function localSessionFolder(raw: Record<string, unknown>): void {
+  const localFolders = createLocalCodeModeFolders({
+    getSession: (sessionId) => deps.getSession(sessionId),
+    getProject: (projectId) => deps.getProjects().find((p) => p.id === projectId),
+    ...(deps.isDirectory ? { isDirectory: deps.isDirectory } : {}),
+    ...(deps.prepareLocalSessionWorktree
+      ? { prepareWorktree: deps.prepareLocalSessionWorktree }
+      : {}),
+    watchWorktreeFailure: (sessionId, onFailure) =>
+      deps.addBroadcastTap((data) => {
+        if (data.type === 'worktree_failed' && data.sessionId === sessionId) {
+          onFailure(typeof data.error === 'string' && data.error ? data.error : 'unknown error');
+        }
+      }),
+    ...(deps.localWorktreeReplyMs !== undefined
+      ? { replyWithinMs: deps.localWorktreeReplyMs }
+      : {}),
+  });
+
+  /**
+   * Code mode for a session of this local server: its worktree (made now when
+   * a new session has none yet) or, working in place, its project folder.
+   */
+  async function localSessionFolder(raw: Record<string, unknown>): Promise<void> {
     const id = typeof raw.id === 'string' ? raw.id : null;
     if (!id) return;
     const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : '';
-    const result = sessionId
-      ? localCodeModeFolder(deps.getSession(sessionId), {
-          getProject: (projectId) => deps.getProjects().find((p) => p.id === projectId),
-          ...(deps.isDirectory ? { isDirectory: deps.isDirectory } : {}),
-        })
-      : { ok: false as const, error: 'Malformed Code mode request.' };
+    let result: { ok: true; folder: string } | { ok: false; error: string };
+    try {
+      result = sessionId
+        ? await localFolders.resolve(sessionId)
+        : { ok: false, error: 'Malformed Code mode request.' };
+    } catch (err) {
+      result = {
+        ok: false,
+        error: (err as Error)?.message || 'Could not find the session folder.',
+      };
+    }
     try {
       deps.send({ type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT, id, ...result });
     } catch (err) {
@@ -1487,7 +1520,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       return true;
     }
     if (closed.type === DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER) {
-      localSessionFolder(raw as Record<string, unknown>);
+      void localSessionFolder(raw as Record<string, unknown>);
       return true;
     }
     if (closed.type === DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT) {

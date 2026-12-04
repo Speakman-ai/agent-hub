@@ -146,6 +146,7 @@ import { maybeAutoProvisionOwner } from './auth-bootstrap.js';
 import { getProjectMode, sessionUsesWorktree } from './project-mode.js';
 import { resolveSessionWorktreePath } from './session-env/workflow-session-env.js';
 import { isSessionWorktreeLocked } from './session-worktree-lock.js';
+import { prepareLocalSessionWorktree } from './desktop-runner/local-code-mode-folder.js';
 import {
   ensureSessionWorkspace,
   provisionCheckoutDependencies,
@@ -3241,6 +3242,24 @@ const localRunnerHost = attachLocalRunnerHostIpc(
         rootDir: path.join(config.dataDir, 'runner-worktrees'),
       }),
     setSessionWorktree: setDesktopRunnerWorktree,
+    // Code mode on a new local session: make its worktree now, under the same
+    // lock as the workspace ensure route, so a first turn arriving meanwhile
+    // waits in the queue and then reuses it.
+    prepareLocalSessionWorktree: (sessionId) =>
+      prepareLocalSessionWorktree(sessionId, {
+        provision: (id) => routeDeps.provisionSessionWorkspace!(id),
+        onReady: (id, worktreePath) => {
+          const updated = stmts!.getSession.get(id) as SessionRow | undefined;
+          if (!updated) return;
+          broadcast({
+            type: 'session_workspace_ready',
+            sessionId: id,
+            worktreePath,
+            session: enrichSessionForClientForEpic(updated, stmts!),
+          });
+        },
+        drainQueue,
+      }),
     ptyHost,
     createPreview: (send) => {
       const nodeDeps = nodeLocalPreviewDeps();

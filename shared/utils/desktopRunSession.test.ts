@@ -125,14 +125,15 @@ describe('canOpenCodeModeHere', () => {
 
   it('offers a local-server session with a worktree on the local UI only', () => {
     expect(canOpenCodeModeHere(localSession, localUi)).toBe(true);
-    expect(canOpenCodeModeHere({ ...localSession, worktree_path: null }, localUi)).toBe(false);
+    // No worktree yet: the local server makes it when Code mode opens.
+    expect(canOpenCodeModeHere({ ...localSession, worktree_path: null }, localUi)).toBe(true);
     expect(canOpenCodeModeHere(localSession, remoteHere)).toBe(false);
   });
 
-  it('offers a local session that works in place, but not one waiting for a worktree', () => {
+  it('offers a local session that works in place or is waiting for its worktree', () => {
     const inPlace = { id: 'l2', runner_kind: null, worktree_path: null, use_worktree: 0 };
     expect(canOpenCodeModeHere(inPlace, localUi)).toBe(true);
-    expect(canOpenCodeModeHere({ ...inPlace, use_worktree: 1 }, localUi)).toBe(false);
+    expect(canOpenCodeModeHere({ ...inPlace, use_worktree: 1 }, localUi)).toBe(true);
     expect(canOpenCodeModeHere({ ...inPlace, sidebar_parent_id: 'p' }, localUi)).toBe(false);
     expect(canOpenCodeModeHere(inPlace, browser)).toBe(false);
   });

@@ -359,6 +359,20 @@ describe('Code mode windows', () => {
       expect(h.windows).toHaveLength(0);
     });
 
+    it('does not retry a local session, so the reason its worktree failed shows', async () => {
+      const h = setup({ wait: async () => {} });
+      const error = 'The session worktree could not be created: no network';
+      h.resolveFolder
+        .mockResolvedValueOnce({ ok: false, error } as never)
+        .mockResolvedValue({ ok: true, folder: '/repo/app' } as never);
+      await expect(h.manager.open({ ...LAUNCH, hub: 'local' })).resolves.toEqual({
+        ok: false,
+        error,
+      });
+      expect(h.resolveFolder).toHaveBeenCalledTimes(1);
+      expect(h.windows).toHaveLength(0);
+    });
+
     it('does not retry the folder for a plain open', async () => {
       const h = setup({ wait: async () => {} });
       h.resolveFolder.mockResolvedValue({ ok: false, error: 'no worktree' } as never);
