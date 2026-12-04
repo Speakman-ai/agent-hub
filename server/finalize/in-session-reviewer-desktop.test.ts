@@ -16,6 +16,8 @@ vi.mock('../per-user-cli-spawn.js', () => ({
 
 import { reviewerTransportFor, runReviewerTurn } from './in-session-reviewer.js';
 import { ReviewerModelUnavailableError } from './reviewer-provider-error.js';
+import { ReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
+import { runReviewerDispatch } from './reviewer-dispatch.js';
 import { DesktopReviewError, takeReviewEngineFailure } from './desktop-reviewer.js';
 import { CODEX_LAUNCHER_DUMP } from '../../shared/utils/__fixtures__/codexLauncherDump.js';
 import { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
@@ -240,6 +242,7 @@ function makeDeps(
     getGrokBin: () => '/fake/grok',
     getConfig: () => config,
     spawn: opts.spawn ?? hubSpawnThatMustNotRun(),
+    readAccess: { check: async () => ({ mode: 'sandbox' as const, file: 'package.json' }) },
     probeAvailability: vi.fn(async () => {
       throw new Error('a machine review must not probe Hub engines');
     }),
@@ -788,5 +791,96 @@ describe('runReviewerTurn for an on-demand review', () => {
       }),
     ).rejects.toBeInstanceOf(DesktopReviewError);
     expect(turnFrames(laptop)).toHaveLength(0);
+  });
+});
+
+describe('machine reviewer cannot read the worktree', () => {
+  const unreadableTurn = (frame: HubTurnFrame, reply: (f: Record<string, unknown>) => void) =>
+    reply({
+      type: 'turn-error',
+      turnId: frame.turnId,
+      sessionId: frame.sessionId,
+      code: 'failed',
+      reason: 'worktree_unreadable',
+      message:
+        'The reviewer could not read the worktree: its sandbox refused every file read it tried (2 of 2 reads refused).',
+    });
+
+  it('surfaces as the unreadable infrastructure error, not a turn failure', async () => {
+    const laptop = makeLaptop(unreadableTurn);
+    laptop.connect();
+    const err = await runReviewerTurn(makeDeps(laptop).deps as never, runArgs).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ReviewerWorktreeUnreadableError);
+    expect((err as Error).message).toBe(
+      'The reviewer could not read the worktree: on Ryan MacBook, its sandbox refused every file read it tried (2 of 2 reads refused).',
+    );
+  });
+
+  it('ends the Finalize review as reviewer_worktree_unreadable through the dispatcher', async () => {
+    const laptop = makeLaptop(unreadableTurn);
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    const addMessage = vi.fn();
+    const failFinalizeRun = vi.fn();
+    const outcome = await runReviewerDispatch(
+      {
+        stmts: {
+          getFinalizeRun: { get: vi.fn(() => ({ session_id: 'sess-1', loop_round: 1 })) },
+          updateFinalizeRunPhase: { run: vi.fn() },
+          updateFinalizeRunActiveSeconds: { run: vi.fn() },
+          updateFinalizeRunReviewerVerdict: { run: vi.fn() },
+          insertReviewerThread: { run: vi.fn() },
+          deleteReviewerThreadsForRun: { run: vi.fn() },
+          failFinalizeRun: { run: failFinalizeRun },
+          addMessage: { run: addMessage },
+          touchSession: { run: vi.fn() },
+          getMessageById: { get: vi.fn() },
+        } as never,
+        broadcast: vi.fn(),
+        runReviewer: (a) => runReviewerTurn(deps as never, { ...a, baseBranch: 'main' }),
+        transactional: (fn) => fn(),
+      },
+      {
+        runId: 'run-1',
+        worktreePath: '/hub/wt',
+        inputs: hubInputs,
+        card,
+        project,
+        sessionId: 'sess-1',
+        baseBranch: 'main',
+      },
+    );
+    expect(outcome).toMatchObject({
+      kind: 'failed',
+      failureReason: 'reviewer_worktree_unreadable',
+    });
+    expect(failFinalizeRun).toHaveBeenCalledWith(
+      'infra_error',
+      'reviewer_worktree_unreadable',
+      'run-1',
+    );
+    const notice = addMessage.mock.calls.find((c) =>
+      String(c[7]).includes('finalize_review_unreadable'),
+    );
+    expect(notice?.[3]).toContain('on Ryan MacBook');
+  });
+
+  it('an older desktop app without the reason still fails as a plain turn failure', async () => {
+    const laptop = makeLaptop((frame, reply) =>
+      reply({
+        type: 'turn-error',
+        turnId: frame.turnId,
+        sessionId: frame.sessionId,
+        code: 'failed',
+        message: 'boom',
+      }),
+    );
+    laptop.connect();
+    const err = await runReviewerTurn(makeDeps(laptop).deps as never, runArgs).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(DesktopReviewError);
   });
 });

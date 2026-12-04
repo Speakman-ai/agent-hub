@@ -297,6 +297,12 @@ export interface RunnerTurnErrorFrame {
    * engines that can. The raw output stays in the machine's log.
    */
   engineFailure?: EngineStartFailure;
+  /**
+   * With `failed`: the reviewer could not read the worktree (its read check
+   * failed, or its sandbox refused every read). Hubs that do not know the
+   * field still read a plain `failed`.
+   */
+  reason?: 'worktree_unreadable';
 }
 
 export interface PtyDataFrame {
@@ -1761,6 +1767,9 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         code,
         message: text(o, 'message', 4096),
         ...(code === 'engine_unavailable' ? engineFailure(o.engineFailure) : {}),
+        ...(code === 'failed' && o.reason === 'worktree_unreadable'
+          ? { reason: 'worktree_unreadable' as const }
+          : {}),
       };
     }
     case 'pty-exit':

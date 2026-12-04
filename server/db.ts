@@ -2144,6 +2144,13 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN local_approval_run_id TEXT');
   }
+  // reviewer_diff_only: the latest review pass did not read the worktree and
+  // reviewed the diff alone ('no_access' | 'reads_failed'); null when it read it.
+  try {
+    db.prepare('SELECT reviewer_diff_only FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN reviewer_diff_only TEXT');
+  }
 
   try {
     db.prepare('SELECT next_run_at FROM crons LIMIT 1').get();
@@ -4169,6 +4176,10 @@ function initDb(dataDir: string): void {
     );
     if (roundCols.length > 0 && !roundCols.includes('head_sha')) {
       db.exec('ALTER TABLE finalize_review_rounds ADD COLUMN head_sha TEXT');
+    }
+    // Set when the pass reviewed the diff alone, without reading the worktree.
+    if (roundCols.length > 0 && !roundCols.includes('diff_only')) {
+      db.exec('ALTER TABLE finalize_review_rounds ADD COLUMN diff_only TEXT');
     }
     db.exec(
       'CREATE INDEX IF NOT EXISTS finalize_review_findings_thread ON finalize_review_findings(thread_id) WHERE thread_id IS NOT NULL',
@@ -8670,6 +8681,9 @@ function initDb(dataDir: string): void {
           SET reviewer_verdict = ?
         WHERE id = ?`,
     ),
+    updateFinalizeRunReviewerDiffOnly: db.prepare(
+      'UPDATE finalize_runs SET reviewer_diff_only = ? WHERE id = ?',
+    ),
     // Record the GitHub PR URL the push step opened for a finalize run.
     // Written atomically with the `git push` + `gh pr create` sequence
     // by the push gate so the webhook handler can use
@@ -9174,6 +9188,9 @@ function initDb(dataDir: string): void {
     ),
     setFinalizeReviewRoundHeadSha: db.prepare(
       'UPDATE finalize_review_rounds SET head_sha = ? WHERE id = ?',
+    ),
+    setFinalizeReviewRoundDiffOnly: db.prepare(
+      'UPDATE finalize_review_rounds SET diff_only = ? WHERE id = ?',
     ),
     getLatestFinalizeReviewRoundForRun: db.prepare(
       `SELECT * FROM finalize_review_rounds WHERE run_id = ? ORDER BY round DESC LIMIT 1`,

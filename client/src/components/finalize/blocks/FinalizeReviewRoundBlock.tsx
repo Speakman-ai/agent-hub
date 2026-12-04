@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertTriangle, FileText, ChevronDown, ChevronRight } from 'lucide-react';
 import {
   finalizeRanOnLabel,
+  diffOnlyReviewLabel,
   parseFinalizeReviewRoundMetadata,
 } from '../../../utils/finalizeTimeline';
 import {
@@ -139,6 +140,12 @@ export default function FinalizeReviewRoundBlock({ message }: any) {
           </div>
           {meta.verdict ? <VerdictPill verdict={meta.verdict} /> : null}
         </header>
+
+        {diffOnlyReviewLabel(meta.diffOnly) ? (
+          <p className="text-xs text-amber-300 mb-2" data-testid="finalize-review-diff-only">
+            {diffOnlyReviewLabel(meta.diffOnly)}
+          </p>
+        ) : null}
 
         {meta.threads.length > 0 ? (
           <RepeatedFindingSuggestions runId={meta.runId} round={meta.round} />

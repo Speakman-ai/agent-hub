@@ -79,6 +79,8 @@ export interface FinalizeShipStateRun {
   active: boolean;
   failureReason: string | null;
   reviewerVerdict: string | null;
+  /** The latest review pass read only the diff: `no_access` / `reads_failed`. Null: it read the worktree. */
+  reviewerDiffOnly: string | null;
   prUrl: string | null;
   /**
    * The level the run pushed under; null until it pushes. The session's own
@@ -770,6 +772,7 @@ export function buildFinalizeShipState(
       active: !FINALIZE_SETTLED_STATUSES.includes(run.status),
       failureReason: run.failure_reason ?? null,
       reviewerVerdict: run.reviewer_verdict ?? null,
+      reviewerDiffOnly: run.reviewer_diff_only ?? null,
       prUrl: run.pr_url ?? null,
       pushedLevel: run.pushed_automation_level ?? null,
       ranOn: run.runner_machine_id ? (run.runner_machine_name ?? run.runner_machine_id) : null,

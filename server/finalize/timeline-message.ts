@@ -27,6 +27,9 @@ export const FINALIZE_TIMELINE_KINDS = [
   // The reviewer upheld findings the session agent disputed; the run stopped
   // as `disputed` for a human to rule on.
   'finalize_review_disputed',
+  // The reviewer could not read the worktree it reviews, so the review step
+  // failed as infrastructure instead of producing a verdict from the diff alone.
+  'finalize_review_unreadable',
 ] as const;
 
 export type FinalizeTimelineKind = (typeof FINALIZE_TIMELINE_KINDS)[number];
@@ -339,21 +342,27 @@ export function writeFinalizeReviewRoundTimeline(
     threads: ReviewRoundThreadSnapshot[];
     /** The machine whose approval of this exact commit the Hub reused instead of reviewing. */
     reusedFrom?: { machine: string; runId: string } | null;
+    /** The pass reviewed the diff alone: `no_access` / `reads_failed`. */
+    diffOnly?: string | null;
   },
 ): string | null {
   const verdictLabel = args.verdict === 'approved' ? 'approved' : 'changes requested';
+  const diffOnlyLabel = args.diffOnly
+    ? ' · diff only, the reviewer could not read the worktree'
+    : '';
   return writeFinalizeTimelineMessage(deps, {
     sessionId: args.sessionId,
     kind: 'finalize_review_round',
     content: args.reusedFrom
       ? `Review · approved on ${args.reusedFrom.machine} · not repeated on the Hub`
-      : `Review · round ${args.round} · ${verdictLabel}`,
+      : `Review · round ${args.round} · ${verdictLabel}${diffOnlyLabel}`,
     payload: {
       runId: args.runId,
       round: args.round,
       verdict: args.verdict,
       threads: args.threads,
       ...(args.reusedFrom ? { reusedFrom: args.reusedFrom } : {}),
+      ...(args.diffOnly ? { diffOnly: args.diffOnly } : {}),
     },
   });
 }

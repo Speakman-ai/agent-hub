@@ -128,6 +128,14 @@ export interface BuildSessionMultiSpawnArgsInput {
    */
   reviewerReadOnly?: boolean;
   /**
+   * How a reviewer turn is kept read-only (see finalize/reviewer-read-access.ts).
+   * `guarded`: Codex's own sandbox cannot run on this host, so the reviewer
+   * runs without it; runReviewerCliTurn then launches it under Landlock,
+   * which keeps the worktree read-only. Anything else keeps the engine's
+   * read-only sandbox.
+   */
+  reviewerSandbox?: 'sandbox' | 'guarded' | 'unsandboxed';
+  /**
    * Directive pinned at the very end of the combined prompt. Concatenated-argv
    * engines (grok/gemini/cursor) push `systemPrompt + userPrompt` through a
    * single `-p` argument, so a large enriched system prompt plus a big diff can
@@ -371,10 +379,14 @@ export function buildSessionMultiSpawnArgs(
 
   if (engine === 'codex-cli') {
     const args: string[] = ['exec', '--json', '--skip-git-repo-check'];
-    appendCodexExecSandboxFlags(args, {
-      askMode: advisory,
-      dangerBypass: !advisory && !!codexDangerBypass,
-    });
+    if (reviewerReadOnly && input.reviewerSandbox === 'guarded') {
+      args.push('--dangerously-bypass-approvals-and-sandbox');
+    } else {
+      appendCodexExecSandboxFlags(args, {
+        askMode: advisory,
+        dangerBypass: !advisory && !!codexDangerBypass,
+      });
+    }
     appendCodexShellEnvironmentPolicyArgs(args, input.codexEnv);
     const codexAuth = detectCodexAuthMode();
     if (

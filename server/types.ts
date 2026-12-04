@@ -1860,6 +1860,8 @@ export interface FinalizeRunRow {
    * current phase waits on, e.g. the session's offline machine. NULL: nothing.
    */
   phase_detail?: string | null;
+  /** The latest review pass reviewed the diff alone: `no_access` / `reads_failed`. NULL: it read the worktree. */
+  reviewer_diff_only?: string | null;
 }
 
 /**
@@ -2071,6 +2073,8 @@ export interface FinalizeReviewRoundRow {
   created_at: number;
   /** The commit the pass reviewed; its findings' lines are as of it. Null on rows written before it was kept. */
   head_sha?: string | null;
+  /** Set when the pass reviewed the diff alone: `no_access` or `reads_failed`. */
+  diff_only?: string | null;
 }
 
 /** One finding raised in a review round. Never wiped between rounds. */
@@ -3252,6 +3256,7 @@ export interface Stmts {
   updateFinalizeRunActiveSeconds: Stmt;
   failFinalizeRun: Stmt;
   updateFinalizeRunReviewerVerdict: Stmt;
+  updateFinalizeRunReviewerDiffOnly: Stmt;
   /**
    * Set `finalize_runs.pr_url` for a run id. Written atomically with
    * the push step so the webhook-side provenance lookup
@@ -3344,6 +3349,7 @@ export interface Stmts {
   // finalize_review_rounds / finalize_review_findings — per-round review history.
   insertFinalizeReviewRound: Stmt;
   setFinalizeReviewRoundHeadSha: Stmt;
+  setFinalizeReviewRoundDiffOnly: Stmt;
   getLatestFinalizeReviewRoundForRun: Stmt;
   listFinalizeReviewRoundsForRun: Stmt;
   listFinalizeReviewRoundsForProject: Stmt;
@@ -3978,6 +3984,12 @@ export interface Project {
    * pool. Ignored unless both pools are configured (`ciSpotChoiceAvailable`).
    */
   finalizeRunner?: { spot?: boolean };
+  /**
+   * Finalize review policy. `allowDiffOnly` (default false): when the reviewer
+   * cannot read the worktree, review the diff alone and mark the verdict
+   * diff-only, instead of failing the review step as infrastructure.
+   */
+  finalizeReview?: { allowDiffOnly?: boolean };
   /**
    * Feature-request voting / approval system. When `enabled`, submitted
    * `feature_request` support tickets require an Admin to approve them before
@@ -4620,6 +4632,17 @@ export interface AppConfig {
    * `AGENT_HUB_CURSOR_SANDBOX_BYPASS` (`false` / `0` / `off` to disable).
    */
   cursorSandboxBypass: boolean;
+  /**
+   * How a Hub reviewer is kept read-only (see finalize/reviewer-read-access.ts).
+   * `auto` (default) uses the engine's own read-only sandbox when a probe shows
+   * it can run here, else the guarded mode: no CLI sandbox, launched under
+   * Linux Landlock so writes are allowed only in Codex's home, a scratch dir
+   * and /dev, plus the git write block on PATH. Guarded mode is refused where
+   * Landlock is unavailable. `sandbox` never falls back (a failed probe fails
+   * the review step as infrastructure); `guarded` skips the Codex probe.
+   * Env `AGENT_HUB_REVIEWER_SANDBOX`.
+   */
+  reviewerSandboxMode?: 'auto' | 'sandbox' | 'guarded';
   /**
    * Backend for agent desktops. Desktops always run in containers, so `auto`
    * and `container` behave the same. Configure via `desktopRuntime` in

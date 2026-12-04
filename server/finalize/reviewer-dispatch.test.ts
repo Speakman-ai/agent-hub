@@ -67,6 +67,7 @@ import {
 import { ReviewerInfraStallError } from './reviewer-infra-stall.js';
 import { ReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { classifyFailureReason } from './infra-retry.js';
+import { ReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
 
 interface FakeStmts {
   getFinalizeRun: { get: ReturnType<typeof vi.fn> };
@@ -2672,5 +2673,99 @@ describe('runReviewerDispatch: reviewer model unavailable', () => {
       'run-unavailable',
     );
     expect(classifyFailureReason(outcome.failureReason)).toBe('infra');
+  });
+});
+
+describe('runReviewerDispatch: reviewer cannot read the worktree', () => {
+  it('ends as reviewer_worktree_unreadable (infra_error) and says why in the timeline', async () => {
+    const runner = vi
+      .fn<ReviewerDispatchDeps['runReviewer']>()
+      .mockRejectedValue(
+        new ReviewerWorktreeUnreadableError(
+          "Codex's read-only sandbox cannot run on this host (bwrap: No permissions to create a new namespace)",
+        ),
+      );
+    const { deps, stmts } = makeDeps({ rows: [] }, runner, vi.fn());
+    const outcome = await runReviewerDispatch(deps, {
+      runId: 'run-unreadable',
+      worktreePath: '/tmp/wt',
+      inputs: fakeInputs,
+      card: fakeCard,
+      project: fakeProject,
+      sessionId: 'sess-1',
+    });
+    if (outcome.kind !== 'failed') throw new Error('unreachable');
+    expect(outcome.failureReason).toBe('reviewer_worktree_unreadable');
+    expect(stmts.failFinalizeRun.run).toHaveBeenCalledWith(
+      'infra_error',
+      'reviewer_worktree_unreadable',
+      'run-unreadable',
+    );
+    expect(classifyFailureReason(outcome.failureReason)).toBe('infra');
+    expect(stmts.updateFinalizeRunReviewerVerdict.run).not.toHaveBeenCalledWith(
+      'approved',
+      'run-unreadable',
+    );
+    const [, , role, content, , , , metadata] = stmts.addMessage.run.mock.calls[0] as string[];
+    expect(role).toBe('system');
+    expect(content).toContain('Review did not run: The reviewer could not read the worktree');
+    expect(content).toContain('bwrap: No permissions to create a new namespace');
+    expect(JSON.parse(metadata)).toMatchObject({
+      kind: 'finalize_review_unreadable',
+      runId: 'run-unreadable',
+    });
+  });
+});
+
+describe('runReviewerDispatch: diff-only verdict', () => {
+  it('stores the marker on the run and the round, and shows it in the timeline', async () => {
+    const runner = vi.fn<ReviewerDispatchDeps['runReviewer']>().mockResolvedValue({
+      verdict: 'approved',
+      threads: [],
+      diffOnly: { reason: 'reads_failed', detail: null },
+    });
+    const { deps, stmts } = makeDeps({ rows: [] }, runner, vi.fn());
+    const updateDiffOnly = vi.fn();
+    (deps.stmts as unknown as Record<string, unknown>).updateFinalizeRunReviewerDiffOnly = {
+      run: updateDiffOnly,
+    };
+    const outcome = await runReviewerDispatch(deps, {
+      runId: 'run-diff-only',
+      worktreePath: '/tmp/wt',
+      inputs: fakeInputs,
+      card: fakeCard,
+      project: fakeProject,
+      sessionId: 'sess-1',
+    });
+    expect(outcome.kind).toBe('success');
+    expect(updateDiffOnly).toHaveBeenCalledWith('reads_failed', 'run-diff-only');
+    const [, , , content, , , , metadata] = stmts.addMessage.run.mock.calls[0] as string[];
+    expect(content).toBe(
+      'Review · round 1 · approved · diff only, the reviewer could not read the worktree',
+    );
+    expect(JSON.parse(metadata)).toMatchObject({
+      kind: 'finalize_review_round',
+      diffOnly: 'reads_failed',
+    });
+  });
+
+  it('clears the marker when the next pass read the worktree', async () => {
+    const runner = vi
+      .fn<ReviewerDispatchDeps['runReviewer']>()
+      .mockResolvedValue({ verdict: 'approved', threads: [] });
+    const { deps } = makeDeps({ rows: [] }, runner, vi.fn());
+    const updateDiffOnly = vi.fn();
+    (deps.stmts as unknown as Record<string, unknown>).updateFinalizeRunReviewerDiffOnly = {
+      run: updateDiffOnly,
+    };
+    await runReviewerDispatch(deps, {
+      runId: 'run-read',
+      worktreePath: '/tmp/wt',
+      inputs: fakeInputs,
+      card: fakeCard,
+      project: fakeProject,
+      sessionId: 'sess-1',
+    });
+    expect(updateDiffOnly).toHaveBeenCalledWith(null, 'run-read');
   });
 });

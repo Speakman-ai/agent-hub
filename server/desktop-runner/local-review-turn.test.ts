@@ -14,6 +14,10 @@ import { ReviewTurnError } from './local-host.js';
 import { CODEX_LAUNCHER_DUMP } from '../../shared/utils/__fixtures__/codexLauncherDump.js';
 import { BLOCK_GIT_WRITES_ENV } from '../finalize/spawn-ship-guards.js';
 import type { AppConfig } from '../types.js';
+import {
+  LANDLOCK_EXEC_PATH,
+  ReviewerWorktreeUnreadableError,
+} from '../finalize/reviewer-read-access.js';
 
 const BASE = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -91,7 +95,7 @@ function fakeProc(): EventEmitter & Record<string, unknown> {
   return proc;
 }
 
-function runner(spawn: unknown) {
+function runner(spawn: unknown, readAccess?: Record<string, unknown>) {
   return createLocalReviewTurnRunner({
     getConfig: () => config,
     bins: () => ({
@@ -104,7 +108,30 @@ function runner(spawn: unknown) {
     spawnEnv: () => ({ PATH: '/usr/bin', HOME: '/Users/ryan' }),
     spawn: spawn as never,
     timeoutMs: 5_000,
+    readAccess: (readAccess as never) ?? {
+      check: async () => ({ mode: 'sandbox' as const, file: 'package.json' }),
+    },
   });
+}
+
+function okSpawn(seen: Array<{ bin: string; args: string[]; cwd: string }>) {
+  return (bin: string, args: string[], opts: { cwd: string }) => {
+    seen.push({ bin, args, cwd: opts.cwd });
+    const proc = fakeProc();
+    setImmediate(() => {
+      (proc.stdout as EventEmitter).emit(
+        'data',
+        Buffer.from(
+          JSON.stringify({
+            type: 'assistant',
+            message: { content: [{ type: 'text', text: 'ok' }] },
+          }) + '\n',
+        ),
+      );
+      proc.emit('close', 0);
+    });
+    return proc as unknown as ChildProcess;
+  };
 }
 
 const baseArgs = {
@@ -242,5 +269,78 @@ describe('createLocalReviewTurnRunner', () => {
     await new Promise((r) => setTimeout(r, 10));
     controller.abort();
     await expect(pending).rejects.toThrow('cancelled');
+  });
+});
+
+describe('createLocalReviewTurnRunner: worktree read check', () => {
+  it('fails the review with the reason, and never spawns, when the worktree is unreadable', async () => {
+    const seen: Array<{ bin: string; args: string[]; cwd: string }> = [];
+    const err = await runner(okSpawn(seen), {
+      check: async () => {
+        throw new ReviewerWorktreeUnreadableError('package.json: EACCES');
+      },
+    })({ ...baseArgs, signal: new AbortController().signal, onText: () => {} }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({
+      code: 'worktree_unreadable',
+      message: 'The reviewer could not read the worktree: package.json: EACCES',
+    });
+    expect(seen).toHaveLength(0);
+  });
+
+  it('runs a guarded Codex turn under the Landlock launcher in the worktree', async () => {
+    const seen: Array<{ bin: string; args: string[]; cwd: string }> = [];
+    const reply = await runner(okSpawn(seen), {
+      check: async () => ({ mode: 'guarded' as const, file: 'package.json' }),
+    })({
+      ...baseArgs,
+      engine: 'codex-cli',
+      model: 'gpt-5.4',
+      signal: new AbortController().signal,
+      onText: () => {},
+    });
+    expect(reply).toBe('');
+    expect(seen[0]!.bin).toBe('python3');
+    expect(seen[0]!.args[1]).toBe(LANDLOCK_EXEC_PATH);
+    expect(seen[0]!.cwd).toBe('/wt');
+    expect(seen[0]!.args).toContain('--dangerously-bypass-approvals-and-sandbox');
+  });
+});
+
+describe('createLocalReviewTurnRunner: reads refused at run time', () => {
+  it('fails the review when the sandbox refused every read the reviewer tried', async () => {
+    const BWRAP = 'bwrap: No permissions to create a new namespace';
+    const spawn = () => {
+      const proc = fakeProc();
+      setImmediate(() => {
+        const emit = (ev: unknown) =>
+          (proc.stdout as EventEmitter).emit('data', Buffer.from(JSON.stringify(ev) + '\n'));
+        emit({
+          type: 'item.started',
+          item: { id: 'c1', type: 'command_execution', command: 'cat a' },
+        });
+        emit({
+          type: 'item.completed',
+          item: { id: 'c1', type: 'command_execution', aggregated_output: BWRAP, exit_code: 1 },
+        });
+        emit({
+          type: 'item.completed',
+          item: { id: 'm', type: 'agent_message', text: 'approved' },
+        });
+        emit({ type: 'turn.completed' });
+        proc.emit('close', 0);
+      });
+      return proc as unknown as ChildProcess;
+    };
+    const err = await runner(spawn)({
+      ...baseArgs,
+      engine: 'codex-cli',
+      model: 'gpt-5.4',
+      signal: new AbortController().signal,
+      onText: () => {},
+    }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'worktree_unreadable' });
+    expect((err as Error).message).toContain('its sandbox refused every file read it tried');
   });
 });

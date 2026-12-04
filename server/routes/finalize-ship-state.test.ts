@@ -899,3 +899,16 @@ describe('machine runs of desktop-run sessions', () => {
     });
   });
 });
+
+describe('finalize-ship-state diff-only review', () => {
+  it('reports a run whose latest review read only the diff, and null when it read the worktree', async () => {
+    const diffOnlySession = seedSession();
+    const runId = seedRun(diffOnlySession, 'ready_to_push');
+    getStmts().updateFinalizeRunReviewerDiffOnly.run('reads_failed', runId);
+    expect((await shipRun(diffOnlySession)).reviewerDiffOnly).toBe('reads_failed');
+
+    const readSession = seedSession();
+    seedRun(readSession, 'ready_to_push');
+    expect((await shipRun(readSession)).reviewerDiffOnly).toBeNull();
+  });
+});

@@ -864,6 +864,10 @@ const ShipStateRunSchema = z.object({
   }),
   failureReason: z.string().nullable(),
   reviewerVerdict: ReviewerVerdictEnum.nullable(),
+  reviewerDiffOnly: z.enum(['no_access', 'reads_failed']).nullable().openapi({
+    description:
+      'Set when the latest review pass did not read the worktree and reviewed the diff alone: `no_access` (the read check failed and the project allows diff-only reviews) or `reads_failed` (its sandbox refused every read). Null when it read the worktree.',
+  }),
   prUrl: z.string().nullable(),
   pushedLevel: z.enum(['manual', 'review', 'push', 'merge']).nullable().openapi({
     description:

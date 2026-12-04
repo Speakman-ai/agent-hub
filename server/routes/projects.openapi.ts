@@ -894,6 +894,14 @@ export const ProjectUpdateRequestSchema = z
     baseDrift: BaseDriftSettingsSchema.nullable().optional().openapi({
       description: 'Merged over the stored value; `null` clears it.',
     }),
+    finalizeReview: z
+      .object({ allowDiffOnly: z.boolean().optional() })
+      .nullable()
+      .optional()
+      .openapi({
+        description:
+          'Finalize review policy, merged over the stored value; `null` clears it. `allowDiffOnly` (default false): when the reviewer cannot read the worktree, review the diff alone and mark the verdict diff-only instead of failing the review step as infrastructure.',
+      }),
     workInPlace: z.boolean().nullable().optional().openapi({
       description:
         'Local desktop server only: new sessions edit the project folder directly instead of a per-session worktree. A hosted Hub returns `400`. `null` clears it.',

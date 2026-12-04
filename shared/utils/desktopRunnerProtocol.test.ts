@@ -170,6 +170,27 @@ describe('desktop runner protocol', () => {
     ).toBe(false);
   });
 
+  it('keeps the worktree_unreadable reason on a failed turn and drops it elsewhere', () => {
+    const ok = parseRunnerToHubFrame({
+      type: 'turn-error',
+      turnId: 't',
+      sessionId: 's',
+      code: 'failed',
+      message: 'x',
+      reason: 'worktree_unreadable',
+    });
+    expect(ok.ok && ok.frame).toMatchObject({ reason: 'worktree_unreadable' });
+    const other = parseRunnerToHubFrame({
+      type: 'turn-error',
+      turnId: 't',
+      sessionId: 's',
+      code: 'busy',
+      message: 'x',
+      reason: 'worktree_unreadable',
+    });
+    expect(other.ok && 'reason' in other.frame).toBe(false);
+  });
+
   it('does not echo a long or odd peer-supplied type into the error', () => {
     const parsed = parseRunnerToHubFrame({ type: `${'x'.repeat(500)}\n<script>` });
     expect(parsed.ok).toBe(false);

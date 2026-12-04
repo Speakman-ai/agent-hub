@@ -121,6 +121,22 @@ import {
   type PreparedDesktopReview,
 } from './desktop-reviewer.js';
 import { warmCursorAuthForSpawn } from '../cursor-auth-warm.js';
+import { applySessionGitGuards } from './spawn-ship-guards.js';
+import {
+  addReviewerToolStats,
+  checkReviewerReadAccess,
+  coerceReviewerSandboxMode,
+  diffOnlyReviewNotice,
+  emptyReviewerToolStats,
+  landlockLaunch,
+  recordReviewerToolResult,
+  reviewerReadsAllDenied,
+  ReviewerWorktreeUnreadableError,
+  type DiffOnlyReason,
+  type ReadAccessDecision,
+  type ReviewerReadMode,
+  type ReviewerToolStats,
+} from './reviewer-read-access.js';
 
 /** Wall-clock cap on a single reviewer turn (ms). */
 export const REVIEWER_TURN_TIMEOUT_MS_DEFAULT = 10 * 60 * 1000;
@@ -267,6 +283,19 @@ export interface InSessionReviewerDeps {
   sleep?: (ms: number, signal?: ReviewerCancelSignal) => Promise<void>;
   /** Jitter source (defaults to Math.random). */
   random?: () => number;
+  /** The pre-review read check; tests inject a fake. */
+  readAccess?: Partial<ReviewerReadAccessDeps>;
+}
+
+/** See reviewer-read-access.ts. */
+export interface ReviewerReadAccessDeps {
+  check: typeof checkReviewerReadAccess;
+}
+
+export function resolveReviewerReadAccessDeps(
+  over: Partial<ReviewerReadAccessDeps> | undefined,
+): ReviewerReadAccessDeps {
+  return { check: over?.check ?? checkReviewerReadAccess };
 }
 
 /**
@@ -598,8 +627,46 @@ export async function runReviewerTurn(
         });
         mergeProjectAwsSpawnEnv(spawnEnv, reviewerProject, { ownerUserId: roomOwnerId ?? null });
       }
+      // The reviewer never writes: refuse every git write, as on a machine review.
+      applySessionGitGuards(spawnEnv, null, { noGuardrails: false, blockGitWrites: true });
       return spawnEnv;
     };
+
+    // Before the reviewer runs, confirm it can read the worktree the way its
+    // tool calls will, and pick how it stays read-only. A review that cannot
+    // read it fails as infrastructure, unless the project lets a diff-only
+    // review through, and then the verdict says so.
+    const allowDiffOnly = project.finalizeReview?.allowDiffOnly === true;
+    const sandboxSetting = coerceReviewerSandboxMode(config.reviewerSandboxMode);
+    const accessByEngine = new Map<string, ReadAccessDecision | null>();
+    const readAccess = resolveReviewerReadAccessDeps(deps.readAccess);
+    let diffOnly: { reason: DiffOnlyReason; detail: string | null } | null = null;
+    const toolStatsTotal = emptyReviewerToolStats();
+    const ensureReadAccess = async (eng: SupportedEngine): Promise<ReadAccessDecision | null> => {
+      if (accessByEngine.has(eng)) return accessByEngine.get(eng) ?? null;
+      let decision: ReadAccessDecision | null = null;
+      try {
+        decision = await readAccess.check({
+          engine: eng,
+          cwd,
+          setting: sandboxSetting,
+          codexBin: deps.getCodexBin(),
+          env: buildSpawnEnv(eng),
+          preferredFiles: reviewInputs.changedFiles ?? [],
+          spawnFn,
+          log,
+        });
+      } catch (err) {
+        if (!(err instanceof ReviewerWorktreeUnreadableError) || !allowDiffOnly) throw err;
+        log(
+          `[in-session-reviewer] run=${runId}: ${err.message}; project allows a diff-only review`,
+        );
+        diffOnly = { reason: 'no_access', detail: err.reason };
+      }
+      accessByEngine.set(eng, decision);
+      return decision;
+    };
+    if (!desktopReview) await ensureReadAccess(engine);
 
     // Pre-spawn cancel check — beats the persist-message write so a
     // cancellation race with attach + spawn does not leave a partial chat
@@ -718,46 +785,54 @@ export async function runReviewerTurn(
       return classifyReviewerProviderError(err, { producedOutput: attemptOutput });
     };
 
-    const runOneTurn = (prompt: string, logSuffix: string): Promise<string> => {
+    const runOneTurn = async (prompt: string, logSuffix: string): Promise<string> => {
       attemptOutput = false;
       if (desktopReview) {
         return runOnMachine(desktopReview, prompt);
       }
-      return runReviewerCliTurn({
-        engine,
-        model,
-        systemPrompt,
-        userPrompt: prompt,
-        reviewCorpus,
-        bins: {
-          claude: deps.getClaudeBin(),
-          cursor: deps.getCursorBin(),
-          gemini: deps.getGeminiBin(),
-          codex: deps.getCodexBin(),
-          grok: deps.getGrokBin(),
-        },
-        cwd,
-        spawnEnv: buildSpawnEnv(engine),
-        logTag: `finalize ${runId} reviewer ${reviewer.id}${logSuffix}`,
-        codexDangerBypass: !!config.codexDangerBypass,
-        cursorSandboxBypass: config.cursorSandboxBypass !== false,
-        codexProfile: config.codexProfile,
-        reviewerReadOnly: true,
-        tailReminder: FINALIZE_REVIEWER_TAIL_REMINDER,
-        timeoutMs,
-        signal: args.signal,
-        sessionId,
-        activeProcesses: reviewerSlot,
-        spawnFn,
-        broadcast: trackingBroadcast,
-        reviewerName: reviewer.name,
-        reviewerColor: reviewer.color,
-        reviewerId: reviewer.id,
-        assistantMsgId,
-        config,
-        ownerUserId: roomOwnerId,
-        dataDir: config.dataDir,
-      });
+      const access = await ensureReadAccess(engine);
+      const toolStats = emptyReviewerToolStats();
+      try {
+        return await runReviewerCliTurn({
+          engine,
+          model,
+          systemPrompt,
+          userPrompt: prompt,
+          reviewCorpus,
+          bins: {
+            claude: deps.getClaudeBin(),
+            cursor: deps.getCursorBin(),
+            gemini: deps.getGeminiBin(),
+            codex: deps.getCodexBin(),
+            grok: deps.getGrokBin(),
+          },
+          cwd,
+          spawnEnv: buildSpawnEnv(engine),
+          logTag: `finalize ${runId} reviewer ${reviewer.id}${logSuffix}`,
+          codexDangerBypass: !!config.codexDangerBypass,
+          cursorSandboxBypass: config.cursorSandboxBypass !== false,
+          codexProfile: config.codexProfile,
+          reviewerReadOnly: true,
+          ...(access ? { reviewerSandbox: access.mode } : {}),
+          toolStats,
+          tailReminder: FINALIZE_REVIEWER_TAIL_REMINDER,
+          timeoutMs,
+          signal: args.signal,
+          sessionId,
+          activeProcesses: reviewerSlot,
+          spawnFn,
+          broadcast: trackingBroadcast,
+          reviewerName: reviewer.name,
+          reviewerColor: reviewer.color,
+          reviewerId: reviewer.id,
+          assistantMsgId,
+          config,
+          ownerUserId: roomOwnerId,
+          dataDir: config.dataDir,
+        });
+      } finally {
+        addReviewerToolStats(toolStatsTotal, toolStats);
+      }
     };
 
     const unavailable = (
@@ -819,6 +894,10 @@ export async function runReviewerTurn(
               err,
               `The fallback model ${reviewerModelLabel(fallback.engine, fallback.model)} could not start on ${machineLabel(desktopReview.target)}: ${err.message}`,
             );
+          }
+          if (err instanceof ReviewerWorktreeUnreadableError) {
+            clearWait();
+            throw err;
           }
           const cls = classifyAttemptError(err);
           if (cls.kind !== 'transient') {
@@ -907,6 +986,7 @@ export async function runReviewerTurn(
           rawText = await runTurnWithProviderRetry(userPrompt, '');
         } catch (err) {
           if (err instanceof ReviewerModelUnavailableError) throw err;
+          if (err instanceof ReviewerWorktreeUnreadableError) throw err;
           if (
             err instanceof DesktopReviewError &&
             err.providerError &&
@@ -963,6 +1043,8 @@ export async function runReviewerTurn(
         }
         // Retries already ran out on a passing provider error: infrastructure.
         if (err instanceof ReviewerModelUnavailableError) throw err;
+        // Another engine would not read the worktree any better from here.
+        if (err instanceof ReviewerWorktreeUnreadableError) throw err;
         const errorText = err instanceof Error ? err.message : String(err);
         // A model this account cannot use fails the same way on every retry.
         if (classifyAttemptError(err).kind === 'model_access') {
@@ -1100,7 +1182,11 @@ export async function runReviewerTurn(
         if (args.signal?.aborted || (err instanceof Error && err.message === 'cancelled')) {
           throw err;
         }
-        if (err instanceof DesktopReviewError || err instanceof ReviewerModelUnavailableError) {
+        if (
+          err instanceof DesktopReviewError ||
+          err instanceof ReviewerModelUnavailableError ||
+          err instanceof ReviewerWorktreeUnreadableError
+        ) {
           throw err;
         }
         // An engine error on the retry (auth/quota/timeout) can happen even
@@ -1117,6 +1203,20 @@ export async function runReviewerTurn(
         throw reviewerGiveUpError(err);
       }
       parsed = detectReviewVerdictBlock(rawText);
+    }
+    // Second line of defence: the reviewer did try to read files and its
+    // sandbox refused every one, so it saw only the diff.
+    // Without the project's opt-in that is the same failure as a failed read
+    // check, so no verdict from the diff alone.
+    if (!diffOnly && !desktopReview && reviewerReadsAllDenied(toolStatsTotal)) {
+      const reason = `its sandbox refused every file read it tried (${toolStatsTotal.sandboxDenials} of ${toolStatsTotal.readAttempts} reads refused)`;
+      if (!allowDiffOnly) throw new ReviewerWorktreeUnreadableError(reason);
+      diffOnly = { reason: 'reads_failed', detail: null };
+      log(`[in-session-reviewer] run=${runId}: ${reason}; project allows a diff-only review`);
+    }
+    const diffOnlyFinal = diffOnly as { reason: DiffOnlyReason; detail: string | null } | null;
+    if (diffOnlyFinal) {
+      failoverNotices.unshift(diffOnlyReviewNotice(diffOnlyFinal.reason, diffOnlyFinal.detail));
     }
     // Prepend any engine-switch notices so the human reading the review knows a
     // different model produced it — the user did not ask for the switch, so it
@@ -1237,6 +1337,7 @@ export async function runReviewerTurn(
       threads,
       selection: parsed.task.selection,
       reviewedBy: { engine, model, fallback: usingFallback },
+      ...(diffOnlyFinal ? { diffOnly: diffOnlyFinal } : {}),
     };
   }
 }
@@ -1445,6 +1546,10 @@ export interface OneTurnArgs {
   codexProfile: string | null | undefined;
   /** Keep the engine's auto-approve flag so a stray tool call cannot stall. */
   reviewerReadOnly: boolean;
+  /** From the pre-review read check; `guarded` drops Codex's sandbox and runs it under Landlock. */
+  reviewerSandbox?: ReviewerReadMode;
+  /** Filled with the turn's tool results, to spot a review whose reads were all refused. */
+  toolStats?: ReviewerToolStats;
   /** Directive pinned at the tail of the combined prompt (survives the argv cap). */
   tailReminder: string;
   timeoutMs: number;
@@ -1508,6 +1613,7 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
           codexProfile: args.codexProfile,
           advisory: true,
           reviewerReadOnly: args.reviewerReadOnly,
+          ...(args.reviewerSandbox ? { reviewerSandbox: args.reviewerSandbox } : {}),
           tailReminder: args.tailReminder,
           sessionId: args.sessionId,
           cwd: args.cwd,
@@ -1528,12 +1634,21 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
       let cancelled = false;
 
       const stdinSetting: 'ignore' | 'pipe' = plan.stdinPrompt !== null ? 'pipe' : 'ignore';
-      const proc = args.spawnFn(plan.bin, plan.args, {
+      const baseEnv = plan.extraEnv ? { ...args.spawnEnv, ...plan.extraEnv } : args.spawnEnv;
+      // Guarded mode turns the CLI's own sandbox off, so it only ever runs
+      // under the Landlock launcher, where the kernel keeps the worktree
+      // read-only.
+      const launch =
+        args.reviewerSandbox === 'guarded'
+          ? landlockLaunch(plan.bin, plan.args, baseEnv)
+          : { bin: plan.bin, args: plan.args, env: baseEnv, cleanup: () => {} };
+      const proc = args.spawnFn(launch.bin, launch.args, {
         cwd: args.cwd,
-        env: plan.extraEnv ? { ...args.spawnEnv, ...plan.extraEnv } : args.spawnEnv,
+        env: launch.env,
         stdio: [stdinSetting, 'pipe', 'pipe'],
         detached: true,
       }) as ChildProcess;
+      const toolCalls = new Map<string, { tool: string; input: unknown }>();
 
       // Key by sessionId so handleMultiAgentCancel can SIGTERM us, but never
       // over a chat turn that is still running in this session.
@@ -1606,6 +1721,12 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
           if (ev.type === 'result' && ev.isError && ev.text) {
             if (!streamErrorMessage) streamErrorMessage = ev.text;
           }
+          if (ev.type === 'tool_use' && args.toolStats) {
+            toolCalls.set(ev.id, { tool: ev.tool, input: ev.input });
+          }
+          if (ev.type === 'tool_result' && args.toolStats) {
+            recordReviewerToolResult(args.toolStats, toolCalls.get(ev.toolUseId) ?? null, ev);
+          }
         }
       });
       proc.stderr!.on('data', (chunk: Buffer) => {
@@ -1614,6 +1735,7 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
 
       proc.on('close', (code: number | null) => {
         clearTimeout(timer);
+        launch.cleanup();
         if (plan.systemPromptFileCleanup) {
           plan.systemPromptFileCleanup();
         }
@@ -1657,6 +1779,7 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
       proc.on('error', (err: Error) => {
         spawnErrored = true;
         clearTimeout(timer);
+        launch.cleanup();
         if (plan.systemPromptFileCleanup) {
           plan.systemPromptFileCleanup();
         }

@@ -191,6 +191,28 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
         </View>
 
         {project.mode !== 'workflow' && (
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleTextCol}>
+              <Text style={styles.toggleTitle}>Allow diff-only reviews</Text>
+              <Text style={styles.toggleDesc}>
+                When the Finalize reviewer cannot read the worktree, review the diff alone and mark
+                the verdict diff-only. Off (default) fails the review step as an infrastructure
+                problem instead.
+              </Text>
+            </View>
+            <Switch
+              testID={`project-allow-diff-only-${projectId}`}
+              value={project.finalizeReview?.allowDiffOnly === true}
+              disabled={saving}
+              onValueChange={(next: boolean) =>
+                saveField({ finalizeReview: { allowDiffOnly: next } })
+              }
+              trackColor={{ true: colors.amber400, false: colors.gray600 }}
+            />
+          </View>
+        )}
+
+        {project.mode !== 'workflow' && (
           <ReflectorSection project={project} saving={saving} saveField={saveField} />
         )}
 

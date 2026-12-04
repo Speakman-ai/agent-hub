@@ -4020,7 +4020,8 @@ function outcomeFromFailed(
           // `infra_error` status the reviewer-dispatch terminate wrote so the
           // broadcast payload matches the durable row.
           failureReason === 'review_stalled' ||
-          failureReason === 'reviewer_model_unavailable'
+          failureReason === 'reviewer_model_unavailable' ||
+          failureReason === 'reviewer_worktree_unreadable'
         ? 'infra_error'
         : 'failed';
   // Tell the user, in the session timeline, that the reviewer step could not

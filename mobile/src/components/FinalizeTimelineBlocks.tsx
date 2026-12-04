@@ -30,6 +30,7 @@ import {
   parseFinalizeFixDispatchMetadata,
   parseFinalizeReadyToPushMetadata,
   parseFinalizeRebaseMetadata,
+  diffOnlyReviewLabel,
   parseFinalizeReviewRoundMetadata,
   parseFinalizeRunStartedMetadata,
   parseFinalizeRunSummaryMetadata,
@@ -248,6 +249,14 @@ export function FinalizeReviewRoundBlock({ message, onOpenSession }: any) {
       />
       <Text style={styles.muted}>{plural(meta.threads.length, 'finding')}</Text>
       {ranOn ? <RanOn label={ranOn} /> : null}
+      {diffOnlyReviewLabel(meta.diffOnly) ? (
+        <Text
+          style={[styles.muted, { color: TONES.amber.text }]}
+          testID="finalize-review-diff-only"
+        >
+          {diffOnlyReviewLabel(meta.diffOnly)}
+        </Text>
+      ) : null}
       {meta.threads.length > 0 ? (
         <RepeatedFindingSuggestions
           runId={meta.runId}
@@ -851,6 +860,7 @@ export function renderTimelineSystemMessage(
     case 'finalize_review_stalled':
     case 'finalize_review_not_converging':
     case 'finalize_review_disputed':
+    case 'finalize_review_unreadable':
       return <FinalizeReviewNoticeBlock message={message} />;
     default:
       break;

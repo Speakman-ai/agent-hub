@@ -29,6 +29,7 @@ import { resolveGoogleOAuthConfig } from './google-oauth-config.js';
 import { resolveGoogleChatEventsConfig } from './google-chat-events-config.js';
 import { normalizeSmtpConfig } from './smtp-config.js';
 import { coerceDesktopRuntimeMode } from './desktop/desktop-runtime.js';
+import { coerceReviewerSandboxMode } from './finalize/reviewer-read-access.js';
 import { coerceExecApprovalPatterns } from './desktop/computer-exec-patterns.js';
 import { CODEX_DEFAULT_MODEL } from './codex-model-capability.js';
 import { MUSE_DEFAULT_MODEL, MUSE_MODELS, applyMuseSpawnEnv } from './muse-cli.js';
@@ -652,6 +653,10 @@ const config: AppConfig = {
     }
     return coerceConfigBooleanLoose(fileConfig.cursorSandboxBypass, true);
   })(),
+
+  reviewerSandboxMode: coerceReviewerSandboxMode(
+    resolve('AGENT_HUB_REVIEWER_SANDBOX', 'reviewerSandboxMode', 'auto'),
+  ),
 
   // Backend for agent desktops (the `computer` tool). Desktops always run in
   // containers; see server/desktop/desktop-runtime-selection.ts.

@@ -42,11 +42,17 @@ export interface PostFinalizeApprovalReviewArgs {
 }
 
 /** Compose the approval review body from the reviewer's diff notes. */
-export function buildApprovalReviewBody(threads: ReviewerThreadRow[]): string {
+export function buildApprovalReviewBody(
+  threads: ReviewerThreadRow[],
+  diffOnly: string | null = null,
+): string {
   const header =
     'Approved by Finalize review — the change passed the in-hub reviewer and CI checks before this push.';
+  const lead = diffOnly
+    ? `${header}\n\n**Diff-only review:** the reviewer could not read the worktree, so it reviewed the diff alone and did not check the code around the change.`
+    : header;
   const notes = formatThreadsForDispatchBody(threads);
-  return notes ? `${header}\n\n${notes}` : header;
+  return notes ? `${lead}\n\n${notes}` : lead;
 }
 
 /**
@@ -90,7 +96,7 @@ export function postFinalizeApprovalReview(args: PostFinalizeApprovalReviewArgs)
       project,
       number: parsed.number,
       state: 'approved',
-      body: buildApprovalReviewBody(threads),
+      body: buildApprovalReviewBody(threads, reviewRun?.reviewer_diff_only ?? null),
       reviewer: reviewer.name?.trim() || 'Reviewer',
     });
     console.log(

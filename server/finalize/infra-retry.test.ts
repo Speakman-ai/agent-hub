@@ -246,7 +246,15 @@ describe('classifyFailureReason', () => {
       'hub_unavailable',
       'runner_lost',
       'reviewer_model_unavailable',
+      'reviewer_worktree_unreadable',
     ]);
+  });
+
+  it('reviewer_worktree_unreadable is infra with the conservative generation cap', () => {
+    expect(classifyFailureReason('reviewer_worktree_unreadable')).toBe('infra');
+    expect(resolveRetryGenerationCap('reviewer_worktree_unreadable')).toBe(
+      MAX_INFRA_RETRY_GENERATIONS,
+    );
   });
 
   it('reviewer_model_unavailable is infra with the conservative generation cap', () => {

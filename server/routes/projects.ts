@@ -2231,6 +2231,27 @@ This workspace has no git repo and no PR automation — your job is planning, or
       pendingAskBeforeCommands = raw;
     }
 
+    // A diff-only review lets a verdict through that never saw the code
+    // around the change; only a person may allow it, never an agent.
+    {
+      const rawFrv = (req.body as Record<string, unknown>).finalizeReview as
+        | Record<string, unknown>
+        | null
+        | undefined;
+      if (
+        rawFrv &&
+        typeof rawFrv === 'object' &&
+        rawFrv.allowDiffOnly === true &&
+        ((req as AuthenticatedRequest).authViaApiKey ||
+          (req as AuthenticatedRequest).authSpawnSessionId)
+      ) {
+        return res.status(403).json({
+          error: 'Diff-only reviews must be allowed by a person in project settings.',
+          code: 'finalize_review_diff_only_requires_person',
+        });
+      }
+    }
+
     // Checked before any in-place mutation so a refused toggle cannot leave
     // other fields of the same PATCH half-applied.
     let pendingNoGuardrails: { enabled?: boolean } | null | undefined;
@@ -2510,6 +2531,23 @@ This workspace has no git repo and no PR automation — your job is planning, or
         project.finalizeRunner = {
           ...(project.finalizeRunner ?? {}),
           ...(spot !== undefined ? { spot } : {}),
+        };
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body as object, 'finalizeReview')) {
+      const rawFrv = (req.body as Record<string, unknown>).finalizeReview;
+      if (rawFrv === null) {
+        delete (project as Record<string, unknown>).finalizeReview;
+      } else if (typeof rawFrv !== 'object' || Array.isArray(rawFrv)) {
+        return res.status(400).json({ error: 'finalizeReview must be an object or null' });
+      } else {
+        const allowDiffOnly = (rawFrv as Record<string, unknown>).allowDiffOnly;
+        if (allowDiffOnly !== undefined && typeof allowDiffOnly !== 'boolean') {
+          return res.status(400).json({ error: 'finalizeReview.allowDiffOnly must be a boolean' });
+        }
+        project.finalizeReview = {
+          ...(project.finalizeReview ?? {}),
+          ...(allowDiffOnly !== undefined ? { allowDiffOnly } : {}),
         };
       }
     }
