@@ -50,12 +50,17 @@ interface SettingsFile {
   machineId?: string;
   /** Normalized Hub URL -> allowed. Absent means off. */
   allow?: Record<string, boolean>;
+  /** Normalized Hub URL -> automated turns allowed. Absent means on. */
+  automatedTurns?: Record<string, boolean>;
 }
 
 export interface DesktopRunnerSettings {
   machineId(): string;
   isAllowed(hubUrl: string): boolean;
   setAllowed(hubUrl: string, allowed: boolean): void;
+  /** Whether automation the owner set up on that Hub may start turns here; on by default. */
+  automatedTurnsAllowed(hubUrl: string): boolean;
+  setAutomatedTurnsAllowed(hubUrl: string, allowed: boolean): void;
 }
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -105,6 +110,19 @@ export function createDesktopRunnerSettings(
       if (allowed) allow[base] = true;
       else delete allow[base];
       write({ ...current, allow });
+    },
+    automatedTurnsAllowed(hubUrl) {
+      const base = normalizeRemoteBase(hubUrl);
+      return !base || read().automatedTurns?.[base] !== false;
+    },
+    setAutomatedTurnsAllowed(hubUrl, allowed) {
+      const base = normalizeRemoteBase(hubUrl);
+      if (!base) throw new Error('Not a Hub URL.');
+      const current = read();
+      const automatedTurns = { ...(current.automatedTurns ?? {}) };
+      if (allowed) delete automatedTurns[base];
+      else automatedTurns[base] = false;
+      write({ ...current, automatedTurns });
     },
   };
 }
@@ -317,6 +335,17 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       case 'pong':
         return;
       case 'turn':
+        // The machine's own switch wins over whatever the Hub believes.
+        if (frame.automation && !deps.settings.automatedTurnsAllowed(conn.hub.url)) {
+          send(conn, {
+            type: 'turn-error',
+            turnId: frame.turnId,
+            sessionId: frame.sessionId,
+            code: 'automation_disabled',
+            message: `Automated turns are turned off in the desktop app on ${deps.machineName()}.`,
+          });
+          return;
+        }
         if (!linked(conn, frame.remoteProjectId)) {
           send(conn, {
             type: 'turn-error',
@@ -521,6 +550,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
             (c !== 'preview-screencast' || !!deps.screencast) &&
             (c !== 'session-handoff' || !!deps.pushBranch),
         ),
+        automatedTurns: deps.settings.automatedTurnsAllowed(conn.hub.url),
       });
     });
     socket.addEventListener('message', (ev) => {
@@ -780,6 +810,14 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     sync({ retryStopped: true });
   }
 
+  /** Store the switch for automated turns and tell the Hub if connected. */
+  function setAutomatedTurnsAllowed(hubUrl: string, allowed: boolean) {
+    deps.settings.setAutomatedTurnsAllowed(hubUrl, allowed);
+    const base = normalizeRemoteBase(hubUrl) ?? hubUrl;
+    const conn = connections.get(base);
+    if (conn) send(conn, { type: 'runner-settings', automatedTurns: allowed });
+  }
+
   return {
     sync,
     stopAll: () => {
@@ -789,6 +827,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     refreshFolders,
     status,
     setAllowed,
+    setAutomatedTurnsAllowed,
   };
 }
 

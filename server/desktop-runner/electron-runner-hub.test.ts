@@ -53,7 +53,13 @@ function runnerFor(key: string) {
   const hub: RunnerHub = { id: 'hub-1', url: base, status: 'ok' };
   const timers: Array<() => void> = [];
   const runner = createDesktopRunner({
-    settings: { machineId: () => 'mac-1', isAllowed: () => true, setAllowed: () => {} },
+    settings: {
+      machineId: () => 'mac-1',
+      isAllowed: () => true,
+      setAllowed: () => {},
+      automatedTurnsAllowed: () => true,
+      setAutomatedTurnsAllowed: () => {},
+    },
     hubs: () => [hub],
     getKey: () => key,
     listFolders: async () => [{ remoteProjectId: 'proj', folderName: 'proj' }],

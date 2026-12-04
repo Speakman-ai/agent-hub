@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { epicAutomationStartedBy } from './desktop-runner/turn-policy.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import cron from 'node-cron';
@@ -2008,6 +2009,14 @@ async function startEpicWorkerTurn(args: {
       // (`resolveGithubSpawnToken`) strips the owner's per-user OAuth token so
       // the worker cannot post a formal PR review as the human.
       _fromAutonomousDispatch: true,
+      _desktopTurnSource: {
+        kind: 'phase-dispatch',
+        actingForUserId: epicAutomationStartedBy(d.stmts, {
+          epicId: card.epic_id,
+          phaseId: card.phase_id,
+        }),
+        ref: card.phase_id ?? card.epic_id ?? null,
+      },
       ...(Object.keys(extraEnv).length > 0 ? { extraEnv } : {}),
     })
       .catch(args.rollbackCard)

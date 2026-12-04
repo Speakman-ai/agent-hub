@@ -150,6 +150,17 @@ export interface RunnerHelloFrame {
   folders: RunnerFolder[];
   /** Features this app serves beyond turns and terminals. Absent on older apps. */
   capabilities?: DesktopRunnerCapability[];
+  /**
+   * Whether this machine runs automated turns (pollers, epic manager, review
+   * and Finalize automation) for this Hub. Absent means allowed.
+   */
+  automatedTurns?: boolean;
+}
+
+/** Sent when the machine's settings for this Hub change while connected. */
+export interface RunnerSettingsFrame {
+  type: 'runner-settings';
+  automatedTurns: boolean;
 }
 
 /** Sent when folders are linked or unlinked while connected. */
@@ -177,6 +188,8 @@ export interface RunnerTurnDoneFrame {
 export type TurnErrorCode =
   | 'not_linked'
   | 'disabled'
+  /** The turn was automated and this machine has automated turns turned off. */
+  | 'automation_disabled'
   | 'busy'
   | 'invalid'
   | 'local_server_unavailable'
@@ -613,6 +626,8 @@ export interface HubTurnFrame {
    * `turn-access` capability, since an older app would drop it.
    */
   access?: DesktopTurnAccess | null;
+  /** Set when automation started the turn rather than a typed message. */
+  automation?: TurnAutomation | null;
 }
 
 /** Per-turn workspace access; the same fields the Hub derives for its own spawns. */
@@ -623,6 +638,26 @@ export interface DesktopTurnAccess {
   blockCodeMutationTools: boolean;
   /** Refuse every git write through the spawn `git` shim, for this turn's CLI only. */
   blockGitWrites: boolean;
+}
+
+/** What may start an automated turn on a machine. */
+export const DESKTOP_TURN_SOURCE_KINDS = [
+  'mode',
+  'poller',
+  'epic-manager',
+  'phase-dispatch',
+  'finalize-automation',
+  'reviewer',
+] as const;
+export type DesktopTurnSourceKind = (typeof DESKTOP_TURN_SOURCE_KINDS)[number];
+
+/** What started an automated turn, sent with the turn and stored with it. */
+export interface TurnAutomation {
+  source: DesktopTurnSourceKind;
+  /** The Hub user the automation acts for (the session owner). */
+  actingForUserId: string;
+  /** The poller, epic, mode or Finalize run behind the turn. */
+  ref?: string | null;
 }
 
 export interface HubCancelFrame {
@@ -671,6 +706,7 @@ export interface HubPreviewStopFrame {
 
 export type RunnerToHubFrame =
   | RunnerHelloFrame
+  | RunnerSettingsFrame
   | RunnerFoldersFrame
   | RunnerEventFrame
   | RunnerTurnDoneFrame
@@ -724,6 +760,7 @@ const MAX_DIMENSION = 10_000;
 const TURN_ERROR_CODES = new Set<TurnErrorCode>([
   'not_linked',
   'disabled',
+  'automation_disabled',
   'busy',
   'invalid',
   'local_server_unavailable',
@@ -908,6 +945,25 @@ function devServerSpec(raw: unknown): LocalDevServerSpec {
     cwd,
     env,
     port,
+  };
+}
+
+function turnAutomation(v: unknown): TurnAutomation {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) {
+    throw new FrameError('automation must be an object');
+  }
+  const o = v as Obj;
+  const source = o.source;
+  if (
+    typeof source !== 'string' ||
+    !(DESKTOP_TURN_SOURCE_KINDS as readonly string[]).includes(source)
+  ) {
+    throw new FrameError('automation.source is not a known source');
+  }
+  return {
+    source: source as DesktopTurnSourceKind,
+    actingForUserId: text(o, 'actingForUserId', 256),
+    ref: optText(o, 'ref', 256),
   };
 }
 
@@ -1126,8 +1182,11 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         appVersion: text(o, 'appVersion', 64),
         folders: folders(o),
         ...(caps ? { capabilities: caps } : {}),
+        ...(o.automatedTurns !== undefined ? { automatedTurns: bool(o, 'automatedTurns') } : {}),
       };
     }
+    case 'runner-settings':
+      return { type: 'runner-settings', automatedTurns: bool(o, 'automatedTurns') };
     case 'folders':
       return { type: 'folders', folders: folders(o) };
     case 'event': {
@@ -1329,6 +1388,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         cliSessionId: optText(o, 'cliSessionId', 256),
         ...(o.devServer ? { devServer: devServerSpec(o.devServer) } : {}),
         ...(o.access ? { access: turnAccess(o.access) } : {}),
+        ...(o.automation ? { automation: turnAutomation(o.automation) } : {}),
       };
     case 'cancel':
       return { type: 'cancel', turnId: id(o, 'turnId') };

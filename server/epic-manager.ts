@@ -19,6 +19,7 @@
  * nudges an otherwise quiet manager after 30 minutes without output,
  * outcomes, or card changes.
  */
+import { epicAutomationStartedBy } from './desktop-runner/turn-policy.js';
 import type { Database } from 'better-sqlite3';
 import type {
   BroadcastFn,
@@ -842,6 +843,11 @@ export class EpicManager implements EpicManagerPort {
           sessionId: manager.id,
           content,
           _epicManagerWake: true,
+          _desktopTurnSource: {
+            kind: 'epic-manager',
+            actingForUserId: epicAutomationStartedBy(this.deps.stmts, { epicId }),
+            ref: epicId,
+          },
         }),
       ).then(delivered, failed);
     } catch (err) {

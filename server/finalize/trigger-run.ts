@@ -1,10 +1,7 @@
 /**
  * Shared Finalize run kickoff for card and session routes.
  */
-import {
-  desktopRunAutomationRefusal,
-  desktopRunnerTarget,
-} from '../desktop-runner/session-runner.js';
+import { desktopRunUnavailable, desktopRunnerTarget } from '../desktop-runner/session-runner.js';
 import { settleSessionRetarget } from '../session-retarget.js';
 import {
   isSpikeSession,
@@ -198,7 +195,7 @@ async function kickoffFinalizeRunBody(
     return {
       kind: 'error',
       error: 'desktop_run_session',
-      message: desktopRunAutomationRefusal(desktopTarget, 'Finalize'),
+      message: desktopRunUnavailable(desktopTarget, 'Automated Finalize'),
     };
   }
   if (!session.worktree_path) {

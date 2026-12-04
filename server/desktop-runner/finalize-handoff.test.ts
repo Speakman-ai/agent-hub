@@ -20,7 +20,7 @@ import { DesktopRunnerRegistry, type RunnerRegistration } from './registry.js';
 import {
   desktopHandoffInFlight,
   desktopRunnerTarget,
-  desktopTurnRefusal,
+  desktopTurnDecision,
   releaseDesktopHandoff,
 } from './session-runner.js';
 import { runDesktopFinalizeHandoff, startDesktopFinalizeHandoff } from './finalize-handoff.js';
@@ -510,12 +510,18 @@ describe('automated senders on a desktop-run session', () => {
   it('stay refused until the hand-off clears the runner target', () => {
     const target = { kind: 'desktop' as const, machineId: MACHINE, machineName: 'Laptop' };
     expect(
-      desktopTurnRefusal(target, USER, {
-        senderUserId: null,
-        fromServer: true,
-        fromQueue: false,
-        finalizeInternal: true,
-      }),
-    ).toContain('Finalize cannot use this session');
+      desktopTurnDecision(
+        target,
+        USER,
+        {
+          senderUserId: null,
+          fromServer: true,
+          fromQueue: false,
+          finalizeInternal: true,
+          source: { kind: 'finalize-automation', actingForUserId: null },
+        },
+        { online: true, automatedTurnsAllowed: true },
+      ),
+    ).toMatchObject({ action: 'refuse', code: 'unattributed' });
   });
 });

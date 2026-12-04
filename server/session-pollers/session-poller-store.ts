@@ -148,6 +148,14 @@ export class SessionPollerStore {
     return row ? toPoller(row) : null;
   }
 
+  /** Who started the poller; null for rows written before this was recorded. */
+  createdBy(id: string): string | null {
+    const row = this.db.prepare(`SELECT created_by FROM session_pollers WHERE id = ?`).get(id) as
+      | { created_by: string | null }
+      | undefined;
+    return row?.created_by ?? null;
+  }
+
   getByPollerId(sessionId: string, pollerId: string): SessionPoller | null {
     const row = this.db
       .prepare(`SELECT * FROM session_pollers WHERE session_id = ? AND poller_id = ?`)

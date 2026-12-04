@@ -196,6 +196,7 @@ export function attachDesktopRunnerWebSocket(
             appVersion: frame.appVersion,
             folders: frame.folders,
             ...(frame.capabilities ? { capabilities: frame.capabilities } : {}),
+            ...(frame.automatedTurns !== undefined ? { automatedTurns: frame.automatedTurns } : {}),
           },
           transport,
         );

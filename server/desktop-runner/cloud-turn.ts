@@ -20,6 +20,7 @@ import type { BroadcastFn } from '../types.js';
 import type {
   DesktopTurnAccess,
   LocalDevServerSpec,
+  TurnAutomation,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import { DESKTOP_RUN_UPDATE_APP_REFUSAL } from '../../shared/utils/desktopRunModes.js';
 import {
@@ -71,6 +72,8 @@ export interface DesktopTurnArgs {
   devServer?: LocalDevServerSpec | null;
   /** Workspace access from the session's mode; null or absent runs unrestricted. */
   access?: DesktopTurnAccess | null;
+  /** What started the turn when automation did; sent to the machine and stored on replies. */
+  automation?: TurnAutomation | null;
 }
 
 /** Local events that describe local state the cloud keeps for itself. */
@@ -96,6 +99,35 @@ function str(v: unknown): string | null {
   return typeof v === 'string' && v !== '' ? v : null;
 }
 
+/** The row's metadata as stored, with `desktopTurnSource` added for automated turns. */
+export function withAutomation(raw: unknown, automation: TurnAutomation | null): string | null {
+  if (!automation) {
+    if (raw == null) return null;
+    return typeof raw === 'string' ? raw : JSON.stringify(raw);
+  }
+  let base: Record<string, unknown> = {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = parsed as Record<string, unknown>;
+      }
+    } catch {
+      /* not JSON: replaced by the source record */
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    base = raw as Record<string, unknown>;
+  }
+  return JSON.stringify({
+    ...base,
+    desktopTurnSource: {
+      kind: automation.source,
+      actingForUserId: automation.actingForUserId,
+      ref: automation.ref ?? null,
+    },
+  });
+}
+
 function errorText(err: unknown): string {
   if (err instanceof DesktopRunnerTurnError) return err.message;
   return err instanceof Error ? err.message : String(err);
@@ -115,12 +147,7 @@ export async function runDesktopRunnerTurn(
     // The runner echoes the user turn it was given; the cloud already has it.
     if (!id || !role || role === 'user' || stored.has(id)) return;
     stored.add(id);
-    const metadata =
-      row.metadata == null
-        ? null
-        : typeof row.metadata === 'string'
-          ? row.metadata
-          : JSON.stringify(row.metadata);
+    const metadata = withAutomation(row.metadata, args.automation ?? null);
     try {
       deps.stmts.addMessage.run(
         id,
@@ -224,6 +251,7 @@ export async function runDesktopRunnerTurn(
       cliSessionId: args.cliSessionId,
       ...(args.devServer ? { devServer: args.devServer } : {}),
       ...(args.access ? { access: args.access } : {}),
+      ...(args.automation ? { automation: args.automation } : {}),
     });
   } catch (err) {
     const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';

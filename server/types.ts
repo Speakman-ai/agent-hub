@@ -1,4 +1,5 @@
 import type { UploadedAttachment } from '../shared/types/uploads.js';
+import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import type { Request, Response, NextFunction, Router } from 'express';
 import type Database from 'better-sqlite3';
 import type { DevServerConfig } from './dev-server-config.js';
@@ -106,6 +107,10 @@ export interface SessionRow {
   runner_branch?: string | null;
   /** Desktop-run sessions: the name (not path) of the folder the session works in. */
   runner_worktree_name?: string | null;
+  /** Who last set `finalize_automation` through the session PATCH. */
+  finalize_automation_set_by?: string | null;
+  /** Who last set `session_mode` through the session PATCH. */
+  session_mode_set_by?: string | null;
   /** Claude Code session id the SideBar's first turn forks (`--fork-session`). */
   fork_from_engine_session_id?: string | null;
   /** Per-parent SideBar creation order (1, 2, …). */
@@ -1084,6 +1089,8 @@ export interface MessageQueueRow {
   position: number;
   /** 1 = system-internal turn hidden from the human-visible queue. */
   internal: number;
+  /** JSON `DesktopTurnSource` of a queued automated turn on a desktop-run session. */
+  desktop_turn_source?: string | null;
   created_at: string;
 }
 
@@ -2505,6 +2512,8 @@ export interface Stmts {
   updateSessionPendingSkillContext: Stmt;
   updateSessionAutoShipOnComplete: Stmt;
   updateSessionFinalizeAutomation: Stmt;
+  setSessionFinalizeAutomationSetBy: Stmt;
+  setSessionModeSetBy: Stmt;
   getUserProjectSettings: Stmt;
   upsertUserProjectDefaultFinalizeAutomation: Stmt;
   updateSessionState: Stmt;
@@ -2706,6 +2715,7 @@ export interface Stmts {
   getQueuedMessages: Stmt;
   countQueuedMessages: Stmt;
   getNextQueuedMessage: Stmt;
+  setQueuedDesktopTurnSource: Stmt;
   dequeueMessage: Stmt;
   clearSessionQueue: Stmt;
   getMaxQueuePosition: Stmt;
@@ -4424,6 +4434,8 @@ export interface AppConfig {
    * `AGENT_HUB_SCHEDULED_JOBS_CONCURRENCY`; config.json: `scheduledJobsConcurrency`.
    */
   scheduledJobsConcurrency: number;
+  /** Minutes an automated desktop-run turn waits for its offline machine (default 240). */
+  desktopHeldTurnTtlMinutes: number;
   /**
    * Wildcard subdomain base for "subdomain preview" mode. When set
    * (e.g. `preview.agenthub.dev.example.com`), the request
@@ -5032,6 +5044,11 @@ export interface ChatMessage {
   _roomTurnSnapshot?: RoomTurnSnapshot;
   /** Internal: Finalize-dispatched turns run under the Finalize worktree lock. */
   _finalizeInternal?: boolean;
+  /**
+   * Internal: what started an automated turn and the user it acts for. A
+   * desktop-run session runs the turn only when that user is its owner.
+   */
+  _desktopTurnSource?: DesktopTurnSource;
 }
 
 export interface CancelMessage {

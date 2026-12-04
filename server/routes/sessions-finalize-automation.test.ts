@@ -58,6 +58,8 @@ function makeApp(
         session.finalize_automation = level;
       }),
     },
+    setSessionFinalizeAutomationSetBy: { run: vi.fn() },
+    setSessionModeSetBy: { run: vi.fn() },
     updateSessionName: { run: vi.fn() },
     getSession: { get: vi.fn(() => session) },
     getSessionAgents: { all: vi.fn(() => []) },
@@ -102,6 +104,10 @@ function makeApp(
   } as unknown as RouteDeps;
   const app = express();
   app.use(express.json());
+  app.use((req, _res, next) => {
+    (req as unknown as { authUserId: string }).authUserId = 'alice';
+    next();
+  });
   app.use(createSessionRoutes(deps));
   return { app, session, stmts, broadcast: deps.broadcast as ReturnType<typeof vi.fn> };
 }
@@ -128,6 +134,7 @@ describe('PATCH /api/sessions/:sessionId finalize_automation', () => {
 
       expect(res.body.finalize_automation).toBe(level);
       expect(stmts.updateSessionFinalizeAutomation.run).toHaveBeenCalledWith(level, 'sess-1');
+      expect(stmts.setSessionFinalizeAutomationSetBy.run).toHaveBeenCalledWith('alice', 'sess-1');
       expect(mocks.maybeAutoStartFinalizeForSession).not.toHaveBeenCalled();
     },
   );

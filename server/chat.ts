@@ -14,9 +14,12 @@ import { desktopTurnAccess } from './desktop-runner/turn-access.js';
 import {
   DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE,
   desktopHandoffInFlight,
+  desktopRunnerState,
   desktopRunnerTarget,
-  desktopTurnRefusal,
+  desktopTurnDecision,
 } from './desktop-runner/session-runner.js';
+import { desktopHeldTurnStore, heldTurnPayload } from './desktop-runner/held-turns.js';
+import { desktopTurnSourceLabel, machineLabelOf } from './desktop-runner/turn-policy.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
 import type { LocalTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
@@ -3093,30 +3096,88 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         persistLegacyWikiHybridGateIfNeeded(session, sessionId);
       }
 
-      // A desktop-run session's turns run on its owner's machine, so only the
-      // owner's own messages may reach it. Checked before anything is queued.
+      // A desktop-run session's turns run on its owner's machine: only the
+      // owner, or automation acting for the owner, may start one there.
+      // Checked before anything is queued.
       const desktopTarget = desktopRunnerTarget(session);
+      const desktopSource = desktopTarget ? (msg._desktopTurnSource ?? null) : null;
+      // Stored on the turn's messages so the transcript says what started it.
+      const desktopSourceMetadata = desktopSource
+        ? JSON.stringify({ desktopTurnSource: desktopSource })
+        : null;
       if (desktopTarget) {
-        const refusal = desktopTurnRefusal(desktopTarget, getSessionOwner(sessionId), {
-          senderUserId: ownerUserIdForChatSpawn(ws),
-          senderMachineId: getWsClientMachineId(ws as unknown as AuthStampedWs | null),
-          fromServer: ws === null,
-          fromQueue: msg._fromQueue === true,
-          autoContinuation: isAutoContinuation,
-          autoResume: msg._autoResume === true,
-          sessionPollerRun: msg._sessionPollerRun === true,
-          epicManagerWake: msg._epicManagerWake === true,
-          epicManagerRuling: msg._epicManagerRuling === true,
-          backgroundShellWake: msg._backgroundShellWake === true,
-          finalizeInternal: msg._finalizeInternal === true,
-          fromAutonomousDispatch: msg._fromAutonomousDispatch === true,
-          skipUserMessagePersist: msg._skipUserMessagePersist === true,
-        });
+        const desktopOwnerId = getSessionOwner(sessionId);
+        const decision = desktopTurnDecision(
+          desktopTarget,
+          desktopOwnerId,
+          {
+            source: msg._desktopTurnSource ?? null,
+            senderUserId: ownerUserIdForChatSpawn(ws),
+            senderMachineId: getWsClientMachineId(ws as unknown as AuthStampedWs | null),
+            fromServer: ws === null,
+            fromQueue: msg._fromQueue === true,
+            autoContinuation: isAutoContinuation,
+            autoResume: msg._autoResume === true,
+            sessionPollerRun: msg._sessionPollerRun === true,
+            epicManagerWake: msg._epicManagerWake === true,
+            epicManagerRuling: msg._epicManagerRuling === true,
+            backgroundShellWake: msg._backgroundShellWake === true,
+            finalizeInternal: msg._finalizeInternal === true,
+            fromAutonomousDispatch: msg._fromAutonomousDispatch === true,
+            skipUserMessagePersist: msg._skipUserMessagePersist === true,
+          },
+          desktopRunnerState(desktopOwnerId, desktopTarget),
+        );
+        if (decision.action === 'hold') {
+          const store = desktopHeldTurnStore();
+          const source = msg._desktopTurnSource;
+          if (store && source?.actingForUserId && desktopOwnerId) {
+            const held = store.hold({
+              sessionId,
+              ownerUserId: desktopOwnerId,
+              machineId: desktopTarget.machineId,
+              source: { ...source, actingForUserId: source.actingForUserId },
+              payload: heldTurnPayload(msg),
+            });
+            const label = desktopTurnSourceLabel(source.kind);
+            const machine = machineLabelOf(desktopTarget);
+            if (held.ok) {
+              console.info(`[desktop-runner] held ${source.kind} turn for ${sessionId}`);
+              persistCloseCardGateSystemMessage(sessionId, decision.message, {
+                kind: 'desktop_turn_held',
+                source: source.kind,
+                actingForUserId: source.actingForUserId,
+                machineId: desktopTarget.machineId,
+                expiresAt: held.heldTurn.expiresAt,
+              });
+              reportUserMessagePersisted(true);
+            } else {
+              const error = `${label} did not run: ${machine} is offline and already has ${store.countForSession(sessionId)} turns waiting for this session.`;
+              persistCloseCardGateSystemMessage(sessionId, error, {
+                kind: 'desktop_turn_refused',
+                code: 'held_turns_full',
+                source: source.kind,
+              });
+              reportUserMessagePersisted(false);
+            }
+            return;
+          }
+        }
+        // Without a store a held turn runs now and fails as offline.
+        const refusal = decision.action === 'refuse' ? decision.message : null;
         const blocked =
           refusal ?? (desktopHandoffInFlight(sessionId) ? DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE : null);
         if (blocked) {
           console.info(`[desktop-runner] refused turn for ${sessionId}: ${blocked}`);
           if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: blocked }));
+          // Automation has nobody watching a socket: say it in the session.
+          else if (refusal && desktopSource && decision.action === 'refuse') {
+            persistCloseCardGateSystemMessage(sessionId, refusal, {
+              kind: 'desktop_turn_refused',
+              code: decision.code,
+              source: desktopSource.kind,
+            });
+          }
           reportUserMessagePersisted(false);
           return;
         }
@@ -3330,7 +3391,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             null,
             null,
             attachments,
-            null,
+            desktopSourceMetadata,
             null,
             null,
             null,
@@ -3347,6 +3408,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           position,
           queueInternal ? 1 : 0,
         );
+        if (desktopSource) {
+          stmts.setQueuedDesktopTurnSource.run(JSON.stringify(desktopSource), queueMsgId);
+        }
 
         if (!queueInternal) {
           broadcast({
@@ -3426,7 +3490,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           null,
           null,
           attachments,
-          null,
+          desktopSourceMetadata,
           null,
           null,
           null,
@@ -4215,6 +4279,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               hasWorktree: true,
               spikeSession: scopingSpikeSession,
             }),
+            ...(desktopSource?.actingForUserId
+              ? {
+                  automation: {
+                    source: desktopSource.kind,
+                    actingForUserId: desktopSource.actingForUserId,
+                    ref: desktopSource.ref ?? null,
+                  },
+                }
+              : {}),
           },
         );
         return;

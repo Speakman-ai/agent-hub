@@ -39,6 +39,7 @@
  * during `removalWindowMs` after a confirmation, the time the machine's own
  * timeouts allow the removal to take.
  */
+import { dropDesktopHeldTurns } from './held-turns.js';
 import { randomUUID } from 'node:crypto';
 import { getDb } from '../db.js';
 import type { SessionRow } from '../types.js';
@@ -540,6 +541,8 @@ export function queueDesktopWorktreeCleanup(
   reason: WorktreeCleanupReason,
   opts: { pushedSha?: string | null; remoteProjectId?: string | null } = {},
 ): string | null {
+  // Turns waiting for the machine go with the session.
+  if (row) dropDesktopHeldTurns(row.id);
   if (!active || !row) return null;
   try {
     return active.queue(row, reason, opts);

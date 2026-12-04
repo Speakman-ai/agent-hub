@@ -1,4 +1,8 @@
-import type { ChatMessage, Stmts } from '../types.js';
+import type { ChatMessage, SessionRow, Stmts } from '../types.js';
+import {
+  finalizeAutomationActingFor,
+  type DesktopTurnSource,
+} from '../desktop-runner/turn-policy.js';
 
 /**
  * Fallback turn content, used ONLY when the §7 dispatch body is
@@ -30,7 +34,7 @@ export function composeFixTurnContent(body: string | null | undefined): string {
 }
 
 export interface SpawnFinalizeFixTurnDeps {
-  stmts: Pick<Stmts, 'getSession'>;
+  stmts: Pick<Stmts, 'getSession'> & Partial<Pick<Stmts, 'getLatestFinalizeRunForSession'>>;
   findAgent: (agentId: string) => { agent: { id: string } } | null;
   handleChat: (ws: unknown, msg: ChatMessage) => Promise<void>;
   log?: (msg: string) => void;
@@ -46,6 +50,24 @@ export type SpawnFinalizeFixTurnFn = (args: {
  * lands. Mirrors `dispatchReviewFeedback` in webhooks — without this the
  * orchestrator waits forever on turn-end.
  */
+/** The run behind a fix turn and the user it acts for. */
+export function finalizeFixTurnSource(
+  deps: Pick<SpawnFinalizeFixTurnDeps, 'stmts'>,
+  sessionId: string,
+): DesktopTurnSource {
+  const session = deps.stmts.getSession.get(sessionId) as
+    | Pick<SessionRow, 'finalize_automation_set_by'>
+    | undefined;
+  const run = deps.stmts.getLatestFinalizeRunForSession?.get(sessionId) as
+    | { id?: string; triggered_by_user_id?: string | null }
+    | undefined;
+  return {
+    kind: 'finalize-automation',
+    actingForUserId: finalizeAutomationActingFor(session, run),
+    ref: run?.id ?? null,
+  };
+}
+
 export function createSpawnFinalizeFixTurn(deps: SpawnFinalizeFixTurnDeps): SpawnFinalizeFixTurnFn {
   const log = deps.log ?? ((msg: string) => console.warn(msg));
 
@@ -79,6 +101,8 @@ export function createSpawnFinalizeFixTurn(deps: SpawnFinalizeFixTurnDeps): Spaw
         content: composeFixTurnContent(args.body),
         _skipUserMessagePersist: true,
         _finalizeInternal: true,
+        // A desktop-run session runs this only when it acts for its owner.
+        _desktopTurnSource: finalizeFixTurnSource(deps, sessionId),
       });
       return { spawned: true };
     } catch (err) {

@@ -344,6 +344,13 @@ import createDesktopRunnersRoutes from './routes/desktop-runners.js';
 import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import {
+  attachHeldTurnDelivery,
+  DesktopHeldTurnStore,
+  dropDesktopHeldTurns,
+  setDesktopHeldTurnStore,
+} from './desktop-runner/held-turns.js';
+import { desktopTurnSourceLabel, queuedDesktopTurnSource } from './desktop-runner/turn-policy.js';
+import {
   attachDesktopRunnerStatusBroadcast,
   setDesktopRunnerOwnerLookup,
   desktopRunnerTarget,
@@ -2995,6 +3002,68 @@ const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
 
 setDesktopRunnerOwnerLookup(getSessionOwner);
 attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
+// Automated turns for desktop-run sessions whose machine is offline wait in
+// SQLite and run when it reconnects (desktop-runner/held-turns.ts).
+{
+  const heldTurns = new DesktopHeldTurnStore(getDb(), {
+    ttlMs: config.desktopHeldTurnTtlMinutes * 60_000,
+  });
+  setDesktopHeldTurnStore(heldTurns);
+  const noteInSession = (sessionId: string, content: string, meta: Record<string, unknown>) => {
+    const id = uuidv4();
+    const metadata = JSON.stringify(meta);
+    stmts!.addMessage.run(
+      id,
+      sessionId,
+      'system',
+      content,
+      null,
+      null,
+      null,
+      metadata,
+      null,
+      null,
+      null,
+    );
+    stmts!.touchSession.run(sessionId);
+    broadcast({
+      type: 'message',
+      message: {
+        id,
+        session_id: sessionId,
+        role: 'system',
+        content,
+        metadata,
+        created_at: new Date().toISOString(),
+      },
+    });
+  };
+  attachHeldTurnDelivery({
+    store: heldTurns,
+    registry: desktopRunnerRegistry,
+    deliver: async (turn) => {
+      const session = stmts!.getSession.get(turn.sessionId) as SessionRow | undefined;
+      if (!session || session.deleted_at || !handleChat) return;
+      await handleChat(null, {
+        ...(turn.payload as unknown as ChatMessage),
+        sessionId: turn.sessionId,
+        _desktopTurnSource: turn.source,
+      });
+    },
+    onExpired: (turn) => {
+      const session = stmts!.getSession.get(turn.sessionId) as SessionRow | undefined;
+      if (!session || session.deleted_at) return;
+      const target = desktopRunnerTarget(session);
+      const machine = target ? machineLabel(target) : 'The machine';
+      const minutes = Math.round(heldTurns.ttlMs / 60_000);
+      noteInSession(
+        turn.sessionId,
+        `${desktopTurnSourceLabel(turn.source.kind)} did not run: ${machine} stayed offline for ${minutes} minutes.`,
+        { kind: 'desktop_turn_expired', source: turn.source.kind, heldAt: turn.heldAt },
+      );
+    },
+  });
+}
 // Desktop-run sessions preview the owner's localhost: the runner reports
 // ports and dev-server state, and the session preview routes go through here.
 setDesktopPreviewHub(
@@ -3433,6 +3502,7 @@ if (process.env.AGENT_HUB_DISABLE_PUSH_CI !== '1') {
 
 function handleCancel(sessionId: string): void {
   cancelSessionChatRun({ sessionId, activeProcesses });
+  dropDesktopHeldTurns(sessionId);
   handleMultiAgentCancel(sessionId);
   stmts!.clearSessionQueue.run(sessionId);
   broadcast({ type: 'queue_updated', sessionId, queue: [] });
@@ -3477,6 +3547,7 @@ function drainQueue(sessionId: string): void {
           session_id: string;
           content: string;
           attachments: string | null;
+          desktop_turn_source?: string | null;
         }
       | undefined;
     if (!next) {
@@ -3499,6 +3570,7 @@ function drainQueue(sessionId: string): void {
       images: next.attachments ? JSON.parse(next.attachments) : undefined,
       _fromQueue: true,
       _existingMsgId: next.id,
+      ...queuedDesktopTurnSource(next.desktop_turn_source),
     });
   } finally {
     drainingLock.delete(sessionId);

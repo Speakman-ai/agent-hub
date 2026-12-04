@@ -31,6 +31,23 @@ describe('desktop runner protocol', () => {
         appVersion: '1.2.3',
         folders: [{ remoteProjectId: 'agent-hub', folderName: 'agent-hub' }],
       },
+      {
+        type: 'hello',
+        protocolVersion: DESKTOP_RUNNER_PROTOCOL_VERSION,
+        machineId: 'm-1',
+        machineName: 'Mac',
+        appVersion: '1.2.3',
+        folders: [],
+        automatedTurns: false,
+      },
+      { type: 'runner-settings', automatedTurns: true },
+      {
+        type: 'turn-error',
+        turnId: 't1',
+        sessionId: 's1',
+        code: 'automation_disabled',
+        message: 'off',
+      },
       { type: 'folders', folders: [] },
       { type: 'event', turnId: 't1', sessionId: 's1', event: { type: 'stream', chunk: 'hi' } },
       { type: 'turn-done', turnId: 't1', sessionId: 's1' },
@@ -62,6 +79,20 @@ describe('desktop runner protocol', () => {
         systemPrompt: 'You are dev',
         cliSessionId: null,
       },
+      {
+        type: 'turn',
+        turnId: 't2',
+        sessionId: 's1',
+        remoteProjectId: 'agent-hub',
+        agentId: 'agent-hub-dev',
+        agentRole: null,
+        engine: 'claude-code',
+        model: null,
+        message: 'check dev',
+        systemPrompt: 'You are dev',
+        cliSessionId: null,
+        automation: { source: 'poller', actingForUserId: 'u1', ref: 'p1' },
+      },
       { type: 'cancel', turnId: 't1' },
       { type: 'pty-open', sessionId: 's1', remoteProjectId: 'p', cols: 80, rows: 24 },
       { type: 'pty-data', sessionId: 's1', data: '' },
@@ -83,6 +114,20 @@ describe('desktop runner protocol', () => {
       parseRunnerToHubFrame({ type: 'pty-data', sessionId: 's', data: 'not base64!' }).ok,
     ).toBe(false);
     expect(parseHubToRunnerFrame({ type: 'cancel', turnId: '../etc' }).ok).toBe(false);
+    expect(parseRunnerToHubFrame({ type: 'runner-settings', automatedTurns: 'no' }).ok).toBe(false);
+    expect(
+      parseHubToRunnerFrame({
+        type: 'turn',
+        turnId: 't1',
+        sessionId: 's1',
+        remoteProjectId: 'p',
+        agentId: 'a',
+        engine: 'e',
+        message: 'm',
+        systemPrompt: 's',
+        automation: { source: 'cron', actingForUserId: 'u1' },
+      }).ok,
+    ).toBe(false);
     expect(
       parseRunnerToHubFrame({
         type: 'turn-error',

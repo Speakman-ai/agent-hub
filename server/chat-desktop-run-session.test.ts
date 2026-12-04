@@ -12,6 +12,14 @@ import { setSessionOwner } from './session-ownership.js';
 import { desktopRunnerRegistry, type RunnerRegistration } from './desktop-runner/registry.js';
 import type { HubToRunnerFrame } from '../shared/utils/desktopRunnerProtocol.js';
 import type { Agent, EnrichedAgent, MessageRow, Project } from './types.js';
+import { getDb } from './db.js';
+import {
+  attachHeldTurnDelivery,
+  DesktopHeldTurnStore,
+  setDesktopHeldTurnStore,
+} from './desktop-runner/held-turns.js';
+import { queuedDesktopTurnSource } from './desktop-runner/turn-policy.js';
+import type { MessageQueueRow } from './types.js';
 
 vi.mock('./per-user-cli-spawn.js', () => ({
   EngineAuthRequiredError: class EngineAuthRequiredError extends Error {},
@@ -22,7 +30,22 @@ let registration: RunnerRegistration | null = null;
 afterEach(() => {
   registration?.unregister();
   registration = null;
+  setDesktopHeldTurnStore(null);
 });
+
+function connectRunner(projectId: string, sent: HubToRunnerFrame[], automatedTurns?: boolean) {
+  registration = desktopRunnerRegistry.register(
+    {
+      userId: 'alice',
+      machineId: 'mac-1',
+      machineName: 'Alice Mac',
+      appVersion: '1',
+      folders: [{ remoteProjectId: projectId, folderName: 'proj' }],
+      ...(automatedTurns !== undefined ? { automatedTurns } : {}),
+    },
+    { send: (f) => (sent.push(f), true), close: () => {} },
+  );
+}
 
 function setup() {
   const prefix = `drs-${randomUUID().slice(0, 8)}`;
@@ -88,6 +111,7 @@ function setup() {
   });
   return {
     ...createChatHandler(deps),
+    projectId,
     agentId,
     sessionId,
     stmts,
@@ -182,4 +206,146 @@ describe('handleChat on a desktop-run session', () => {
     expect(String(err?.error)).toMatch(/^Offline: Alice Mac is not connected/);
     expect(t.getClaudeBin).not.toHaveBeenCalled();
   }, 20_000);
+
+  describe('automation acting for the owner', () => {
+    const pollerRun = (t: ReturnType<typeof setup>, actingForUserId: string | null) =>
+      t.handleChat(null, {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content: 'scheduled check',
+        _sessionPollerRun: true,
+        _desktopTurnSource: { kind: 'poller', actingForUserId, ref: 'p1' },
+      } as never);
+    const systemRows = (t: ReturnType<typeof setup>) =>
+      (t.stmts.getMessages.all(t.sessionId) as MessageRow[]).filter((m) => m.role === 'system');
+
+    it('runs a poller the owner started and records what started it', async () => {
+      const t = setup();
+      const run = pollerRun(t, 'alice');
+      await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+        timeout: 10_000,
+      });
+      const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+        HubToRunnerFrame,
+        { type: 'turn' }
+      >;
+      expect(turn.automation).toEqual({ source: 'poller', actingForUserId: 'alice', ref: 'p1' });
+      registration!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: t.sessionId });
+      await run;
+      const user = (t.stmts.getMessages.all(t.sessionId) as MessageRow[]).find(
+        (m) => m.role === 'user',
+      )!;
+      expect(JSON.parse(String(user.metadata))).toEqual({
+        desktopTurnSource: { kind: 'poller', actingForUserId: 'alice', ref: 'p1' },
+      });
+    }, 20_000);
+
+    it('refuses a poller someone else started, saying so in the session', async () => {
+      const t = setup();
+      await pollerRun(t, 'bob');
+      expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+      const rows = systemRows(t);
+      expect(rows.map((m) => m.content)).toEqual([
+        'A session poller cannot start a turn on this session: it runs on Alice Mac, and someone other than its owner set it up.',
+      ]);
+      expect(JSON.parse(String(rows[0]!.metadata))).toMatchObject({
+        kind: 'desktop_turn_refused',
+        code: 'not_owners_automation',
+      });
+    });
+
+    it('refuses when the machine turned automated turns off', async () => {
+      const t = setup();
+      registration!.unregister();
+      connectRunner(t.projectId, t.sent, false);
+      await pollerRun(t, 'alice');
+      expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+      expect(systemRows(t).map((m) => m.content)).toEqual([
+        'A session poller did not run: automated turns are turned off in the desktop app on Alice Mac.',
+      ]);
+    });
+
+    it('holds the turn while the machine is offline and runs it on reconnect', async () => {
+      const t = setup();
+      const store = new DesktopHeldTurnStore(getDb(), { ttlMs: 60_000 });
+      setDesktopHeldTurnStore(store);
+      const delivery = attachHeldTurnDelivery({
+        store,
+        registry: desktopRunnerRegistry,
+        deliver: (turn) =>
+          t.handleChat(null, {
+            ...(turn.payload as Record<string, unknown>),
+            _desktopTurnSource: turn.source,
+          } as never),
+        onExpired: () => {},
+        setInterval: () => 0,
+        clearInterval: () => {},
+      });
+      try {
+        registration!.unregister();
+        registration = null;
+        await pollerRun(t, 'alice');
+        expect(store.countForSession(t.sessionId)).toBe(1);
+        expect(systemRows(t).map((m) => m.content)).toEqual([
+          'Waiting for Alice Mac: a session poller will run when it reconnects.',
+        ]);
+        expect(t.stmts.getMessages.all(t.sessionId)).toHaveLength(1);
+
+        connectRunner(t.projectId, t.sent);
+        await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+          timeout: 10_000,
+        });
+        const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+          HubToRunnerFrame,
+          { type: 'turn' }
+        >;
+        expect(turn.message).toContain('scheduled check');
+        expect(turn.automation?.source).toBe('poller');
+        expect(store.countForSession(t.sessionId)).toBe(0);
+        registration!.handleFrame({
+          type: 'turn-done',
+          turnId: turn.turnId,
+          sessionId: t.sessionId,
+        });
+      } finally {
+        delivery.stop();
+      }
+    }, 20_000);
+
+    it('keeps the source on a queued turn and holds it if the machine dropped before dequeue', async () => {
+      const t = setup();
+      const store = new DesktopHeldTurnStore(getDb(), { ttlMs: 60_000 });
+      setDesktopHeldTurnStore(store);
+      // Busy session: the poller run is queued.
+      t.activeProcesses.set(t.sessionId, { kind: 'guest', kill: () => true } as never);
+      await pollerRun(t, 'alice');
+      const queued = t.stmts.getNextQueuedMessage.get(t.sessionId) as MessageQueueRow;
+      expect(JSON.parse(String(queued.desktop_turn_source))).toEqual({
+        kind: 'poller',
+        actingForUserId: 'alice',
+        ref: 'p1',
+      });
+
+      // The machine disconnects, then the queue drains as index.ts drainQueue does.
+      t.activeProcesses.delete(t.sessionId);
+      registration!.unregister();
+      registration = null;
+      t.stmts.dequeueMessage.run(queued.id);
+      await t.handleChat(null, {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content: queued.content,
+        _fromQueue: true,
+        _existingMsgId: queued.id,
+        ...queuedDesktopTurnSource(queued.desktop_turn_source),
+      } as never);
+      expect(store.countForSession(t.sessionId)).toBe(1);
+      expect(t.broadcasts.some((b) => b.type === 'error')).toBe(false);
+      expect(systemRows(t).map((m) => m.content)).toContain(
+        'Waiting for Alice Mac: a session poller will run when it reconnects.',
+      );
+    });
+  });
 });

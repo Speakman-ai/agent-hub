@@ -8,6 +8,7 @@
  * store schedules the following run on the original cadence so a long defer
  * does not cause back-to-back catch-up runs.
  */
+import type { DesktopTurnSource } from '../desktop-runner/turn-policy.js';
 import {
   expectedPollerRuns,
   formatPollerMinutes,
@@ -55,6 +56,8 @@ export interface PollerChatMessage {
   sessionId: string;
   content: string;
   _sessionPollerRun: true;
+  /** The poller and who started it, so a desktop-run session can check it is its owner. */
+  _desktopTurnSource: DesktopTurnSource;
 }
 
 export interface SessionPollerSchedulerDeps {
@@ -229,6 +232,11 @@ export class SessionPollerScheduler {
           sessionId: session.id,
           content,
           _sessionPollerRun: true,
+          _desktopTurnSource: {
+            kind: 'poller',
+            actingForUserId: this.deps.store.createdBy(poller.id),
+            ref: poller.id,
+          },
         }),
       ).then(
         () => settle(true),

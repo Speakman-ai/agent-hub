@@ -485,6 +485,12 @@ const config: AppConfig = {
     1,
     resolveInt('AGENT_HUB_SCHEDULED_JOBS_CONCURRENCY', 'scheduledJobsConcurrency', 10),
   ),
+  // How long an automated turn for a desktop-run session waits for its
+  // machine to reconnect before it is dropped with a note in the session.
+  desktopHeldTurnTtlMinutes: Math.max(
+    1,
+    resolveInt('AGENT_HUB_DESKTOP_HELD_TURN_TTL_MINUTES', 'desktopHeldTurnTtlMinutes', 240),
+  ),
   // Wildcard subdomain base for "subdomain preview" mode. When set
   // (e.g. `preview.agenthub.dev.example.com`), the request
   // dispatcher accepts `<sessionId>.<base>` hostnames and rewrites

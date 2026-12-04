@@ -105,3 +105,48 @@ describe('createSpawnFinalizeFixTurn', () => {
     expect(result.spawned).toBe(false);
   });
 });
+
+describe('fix turn source on a desktop-run session', () => {
+  const spawnWith = (
+    session: Record<string, unknown>,
+    run: Record<string, unknown> | undefined,
+  ) => {
+    const handleChat = vi.fn().mockResolvedValue(undefined);
+    const spawn = createSpawnFinalizeFixTurn({
+      stmts: {
+        getSession: { get: vi.fn(() => ({ agent_id: 'lead-1', ...session })) },
+        getLatestFinalizeRunForSession: { get: vi.fn(() => run) },
+      } as never,
+      findAgent: vi.fn(() => ({ agent: { id: 'lead-1' } })),
+      handleChat,
+    });
+    return { spawn, handleChat };
+  };
+  const sourceOf = (handleChat: ReturnType<typeof vi.fn>) =>
+    (handleChat.mock.calls[0]![1] as { _desktopTurnSource: unknown })._desktopTurnSource;
+
+  it('acts for the person who started the Finalize run', async () => {
+    const t = spawnWith({}, { id: 'run-1', triggered_by_user_id: 'alice' });
+    await t.spawn({ sessionId: 's1', body: REVIEWER_BODY });
+    expect(sourceOf(t.handleChat)).toEqual({
+      kind: 'finalize-automation',
+      actingForUserId: 'alice',
+      ref: 'run-1',
+    });
+  });
+
+  it('acts for who set the automation level when automation started the run', async () => {
+    const t = spawnWith(
+      { finalize_automation_set_by: 'alice' },
+      { id: 'run-2', triggered_by_user_id: 'automation' },
+    );
+    await t.spawn({ sessionId: 's1', body: REVIEWER_BODY });
+    expect(sourceOf(t.handleChat)).toMatchObject({ actingForUserId: 'alice', ref: 'run-2' });
+  });
+
+  it('names nobody when neither is recorded, so a desktop-run session refuses it', async () => {
+    const t = spawnWith({}, { id: 'run-3', triggered_by_user_id: 'automation' });
+    await t.spawn({ sessionId: 's1', body: REVIEWER_BODY });
+    expect(sourceOf(t.handleChat)).toMatchObject({ actingForUserId: null });
+  });
+});

@@ -4,7 +4,9 @@ import {
   attachDesktopRunnerStatusBroadcast,
   desktopRunnerOnline,
   desktopRunnerTarget,
-  desktopTurnRefusal,
+  desktopRunnerState,
+  desktopRunUnavailable,
+  desktopTurnDecision,
   type DesktopTurnSender,
 } from './session-runner.js';
 
@@ -31,19 +33,19 @@ describe('desktopRunnerTarget', () => {
   });
 });
 
-describe('desktopTurnRefusal', () => {
+const up = { online: true, automatedTurnsAllowed: true };
+const refusal = (sender: DesktopTurnSender, ownerId: string | null = 'alice') => {
+  const d = desktopTurnDecision(target, ownerId, sender, up);
+  return d.action === 'refuse' ? d.message : null;
+};
+
+describe('desktopTurnDecision', () => {
   it("lets the owner's own message through", () => {
-    expect(desktopTurnRefusal(target, 'alice', owner)).toBeNull();
+    expect(desktopTurnDecision(target, 'alice', owner, up)).toEqual({ action: 'allow' });
   });
 
   it('lets a queued message through (it was checked when queued)', () => {
-    expect(
-      desktopTurnRefusal(target, 'alice', {
-        senderUserId: null,
-        fromServer: true,
-        fromQueue: true,
-      }),
-    ).toBeNull();
+    expect(refusal({ senderUserId: null, fromServer: true, fromQueue: true })).toBeNull();
   });
 
   it.each([
@@ -51,54 +53,119 @@ describe('desktopTurnRefusal', () => {
     ['a plain browser or mobile (no machine id)', null],
     ['an untagged client', undefined],
   ])('refuses the owner sending from %s', (_label, senderMachineId) => {
-    expect(desktopTurnRefusal(target, 'alice', { ...owner, senderMachineId })).toBe(
+    expect(refusal({ ...owner, senderMachineId })).toBe(
       'This session runs on Alice Mac. Send messages from the desktop app there.',
     );
   });
 
-  it('refuses another user even on the owning machine', () => {
-    expect(
-      desktopTurnRefusal(target, 'alice', {
-        ...owner,
-        senderUserId: 'bob',
-        senderMachineId: 'mac-1',
-      }),
-    ).toMatch(/Only its owner can send it messages/);
-  });
-
-  it('refuses another user', () => {
-    expect(desktopTurnRefusal(target, 'alice', { ...owner, senderUserId: 'bob' })).toMatch(
+  it('refuses another user, even on the owning machine', () => {
+    expect(refusal({ ...owner, senderUserId: 'bob', senderMachineId: 'mac-1' })).toMatch(
       /Only its owner can send it messages/,
     );
+    expect(refusal({ ...owner, senderUserId: 'bob' })).toMatch(/Only its owner/);
   });
 
   it.each([
     ['sessionPollerRun', 'A session poller'],
     ['epicManagerWake', 'The epic manager'],
-    ['fromAutonomousDispatch', 'Autonomous dispatch'],
-    ['finalizeInternal', 'Finalize'],
+    ['fromAutonomousDispatch', 'Epic phase dispatch'],
+    ['finalizeInternal', 'Finalize automation'],
     ['backgroundShellWake', 'A background shell wake-up'],
     ['autoResume', 'Crash resume'],
-  ] as const)('refuses %s by name, even when queued', (flag, name) => {
-    const refusal = desktopTurnRefusal(target, 'alice', {
-      senderUserId: null,
-      fromServer: true,
-      fromQueue: true,
-      [flag]: true,
-    });
-    expect(refusal).toBe(
-      `${name} cannot use this session: it runs on Alice Mac, and only its owner can send it messages.`,
+  ] as const)('refuses %s without a source by name, even when queued', (flag, name) => {
+    expect(refusal({ senderUserId: null, fromServer: true, fromQueue: true, [flag]: true })).toBe(
+      `${name} cannot start a turn on this session: it runs on Alice Mac, and the Hub cannot tell that its owner set it up.`,
     );
   });
 
-  it('refuses a server-side sender with no automation flag (REST, kanban assign)', () => {
+  it('checks queued automation again, holding it when the machine went offline', () => {
+    const sender: DesktopTurnSender = {
+      senderUserId: null,
+      fromServer: true,
+      fromQueue: true,
+      source: { kind: 'poller', actingForUserId: 'alice', ref: 'p1' },
+    };
+    const offline = { online: false, automatedTurnsAllowed: true };
+    expect(desktopTurnDecision(target, 'alice', sender, offline)).toMatchObject({
+      action: 'hold',
+    });
     expect(
-      desktopTurnRefusal(target, 'alice', {
-        senderUserId: null,
-        fromServer: true,
-        fromQueue: false,
-      }),
-    ).toMatch(/An automated sender cannot use this session/);
+      desktopTurnDecision(
+        target,
+        'alice',
+        { ...sender, source: { ...sender.source!, actingForUserId: 'bob' } },
+        up,
+      ),
+    ).toMatchObject({ action: 'refuse', code: 'not_owners_automation' });
+  });
+
+  it('refuses a server-side sender with no source (REST, kanban assign)', () => {
+    expect(refusal({ senderUserId: null, fromServer: true, fromQueue: false })).toMatch(
+      /^An automated sender cannot start a turn/,
+    );
+  });
+
+  it('lets a poller the owner started run, and holds it while the machine is offline', () => {
+    const sender: DesktopTurnSender = {
+      senderUserId: null,
+      fromServer: true,
+      fromQueue: false,
+      sessionPollerRun: true,
+      source: { kind: 'poller', actingForUserId: 'alice', ref: 'p1' },
+    };
+    expect(desktopTurnDecision(target, 'alice', sender, up)).toEqual({ action: 'allow' });
+    expect(
+      desktopTurnDecision(target, 'alice', sender, { online: false, automatedTurnsAllowed: true }),
+    ).toMatchObject({ action: 'hold' });
+  });
+});
+
+describe('entry point messages', () => {
+  it('names the refused thing', () => {
+    expect(desktopRunUnavailable(target, 'Session pollers')).toMatch(/^Session pollers is not/);
+  });
+});
+
+describe('desktopRunnerState', () => {
+  it('reads online and the automation switch from the registry, defaulting the switch on', () => {
+    const registry = new DesktopRunnerRegistry();
+    expect(desktopRunnerState('alice', target, registry)).toEqual({
+      online: false,
+      automatedTurnsAllowed: true,
+    });
+    const reg = registry.register(
+      {
+        userId: 'alice',
+        machineId: 'mac-1',
+        machineName: 'Alice Mac',
+        appVersion: '1',
+        folders: [],
+      },
+      { send: () => true, close: () => {} },
+    );
+    expect(desktopRunnerState('alice', target, registry)).toEqual({
+      online: true,
+      automatedTurnsAllowed: true,
+    });
+    reg.handleFrame({ type: 'runner-settings', automatedTurns: false });
+    expect(desktopRunnerState('alice', target, registry).automatedTurnsAllowed).toBe(false);
+    expect(desktopRunnerState(null, target, registry).online).toBe(false);
+  });
+
+  it('takes the switch from hello', () => {
+    const registry = new DesktopRunnerRegistry();
+    registry.register(
+      {
+        userId: 'alice',
+        machineId: 'mac-1',
+        machineName: 'Alice Mac',
+        appVersion: '1',
+        folders: [],
+        automatedTurns: false,
+      },
+      { send: () => true, close: () => {} },
+    );
+    expect(desktopRunnerState('alice', target, registry).automatedTurnsAllowed).toBe(false);
   });
 });
 

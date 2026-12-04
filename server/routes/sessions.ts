@@ -2065,6 +2065,10 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         // end-of-turn auto-commit (see maybeAutoStartFinalizeForSession via
         // auto-git.ts).
         stmts.updateSessionFinalizeAutomation.run(parsed.finalize_automation, sessionId);
+        stmts.setSessionFinalizeAutomationSetBy.run(
+          (req as AuthenticatedRequest).authUserId ?? null,
+          sessionId,
+        );
       } else if (shouldClearFinalizeAutomation) {
         stmts.updateSessionFinalizeAutomation.run('manual', sessionId);
       }
@@ -2073,6 +2077,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
       if (nextMode !== undefined) {
         stmts.updateSessionMode.run(nextMode, sessionId);
+        stmts.setSessionModeSetBy.run((req as AuthenticatedRequest).authUserId ?? null, sessionId);
       }
     });
     persistPatch();
