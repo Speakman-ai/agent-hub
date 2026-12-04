@@ -19,9 +19,11 @@
  * automation was set up. When it cannot (null), the turn is refused: the Hub
  * never assumes automation belongs to the owner.
  *
- * Typed messages keep the owning-machine rule: the owner must send from the
- * desktop app on that machine. `typedMessageMachineRule` is the one place
- * that rule lives, so lifting it for the owner's other devices is one change.
+ * Messages the owner types may come from any of their devices: the desktop
+ * app on that machine or another one, the web app or mobile. The turn runs on
+ * the session's machine either way. While that machine is offline the message
+ * is queued for its reconnect, unless the owner turned local sessions off for
+ * this Hub in the desktop app there.
  */
 import {
   DESKTOP_TURN_SOURCE_KINDS,
@@ -74,11 +76,13 @@ export interface DesktopRunnerState {
   online: boolean;
   /** The machine's switch for automated turns on this Hub. */
   automatedTurnsAllowed: boolean;
+  /** Offline because its user turned "Allow local sessions" off for this Hub. */
+  localSessionsOff?: boolean;
 }
 
 export type DesktopTurnRefusalCode =
   | 'not_owner'
-  | 'wrong_machine'
+  | 'local_sessions_off'
   | 'unattributed'
   | 'not_owners_automation'
   | 'automation_off';
@@ -86,26 +90,17 @@ export type DesktopTurnRefusalCode =
 export type DesktopTurnDecision =
   | { action: 'allow' }
   | { action: 'hold'; message: string }
+  /** A typed message for an offline machine: keep it in the session's queue until it reconnects. */
+  | { action: 'queue'; message: string }
   | { action: 'refuse'; code: DesktopTurnRefusalCode; message: string };
 
 export function machineLabelOf(target: DesktopRunnerTarget): string {
   return target.machineName?.trim() || target.machineId;
 }
 
-/**
- * Where a typed message from the owner may come from. Today only the desktop
- * app on the owning machine; null when the message may run.
- */
-function typedMessageMachineRule(
-  target: DesktopRunnerTarget,
-  senderMachineId: string | null,
-): DesktopTurnDecision | null {
-  if (senderMachineId === target.machineId) return null;
-  return {
-    action: 'refuse',
-    code: 'wrong_machine',
-    message: `This session runs on ${machineLabelOf(target)}. Send messages from the desktop app there.`,
-  };
+/** Shown under the composer and on a message queued for an offline machine. */
+export function desktopMachineOfflineQueueMessage(machine: string): string {
+  return `${machine} is offline. Your message will be sent when it reconnects.`;
 }
 
 export function decideDesktopTurn(args: {
@@ -124,7 +119,15 @@ export function decideDesktopTurn(args: {
         message: `This session runs on ${machine}. Only its owner can send it messages.`,
       };
     }
-    return typedMessageMachineRule(target, actor.machineId) ?? { action: 'allow' };
+    if (runner.online) return { action: 'allow' };
+    if (runner.localSessionsOff) {
+      return {
+        action: 'refuse',
+        code: 'local_sessions_off',
+        message: `This session runs on ${machine}, and local sessions for this Hub are turned off in the desktop app there. Turn them on to send messages.`,
+      };
+    }
+    return { action: 'queue', message: desktopMachineOfflineQueueMessage(machine) };
   }
   if (actor.kind === 'unattributed') {
     return {

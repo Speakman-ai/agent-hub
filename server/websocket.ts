@@ -772,6 +772,7 @@ export default function createWebSocket(
           extraEnv: _drop,
           _desktopTurnSource: _dropSource,
           _desktopTurnPerson: _dropPerson,
+          _desktopSentFrom: _dropSentFrom,
           ...safeMsg
         } = msg;
         void handleChat(ws, safeMsg as unknown as import('./types.js').ChatMessage).catch(

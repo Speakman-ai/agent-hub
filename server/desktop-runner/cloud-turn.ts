@@ -21,6 +21,7 @@ import type {
   DesktopTurnAccess,
   LocalDevServerSpec,
   TurnAutomation,
+  TurnSentFrom,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import { DESKTOP_RUN_UPDATE_APP_REFUSAL } from '../../shared/utils/desktopRunModes.js';
 import {
@@ -75,6 +76,8 @@ export interface DesktopTurnArgs {
   access?: DesktopTurnAccess | null;
   /** What started the turn when automation did; sent to the machine and stored on replies. */
   automation?: TurnAutomation | null;
+  /** For a typed message: the device it came from, sent to the machine for its notice. */
+  sentFrom?: TurnSentFrom | null;
   /**
    * Called instead of writing an error when the turn never reached the
    * machine (offline at send, app too old for a restricted turn). The caller
@@ -280,6 +283,7 @@ export async function runDesktopRunnerTurn(
       ...(args.devServer ? { devServer: args.devServer } : {}),
       ...(args.access ? { access: args.access } : {}),
       ...(args.automation ? { automation: args.automation } : {}),
+      ...(args.sentFrom && !args.automation ? { sentFrom: args.sentFrom } : {}),
       ...(skillPaths?.skillFiles.length ? { skillFiles: skillPaths.skillFiles } : {}),
     });
   } catch (err) {

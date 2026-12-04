@@ -40,6 +40,7 @@
  * timeouts allow the removal to take.
  */
 import { dropDesktopHeldTurns } from './held-turns.js';
+import { dropDesktopQueuedMessages } from './queued-messages.js';
 import { randomUUID } from 'node:crypto';
 import { getDb } from '../db.js';
 import type { SessionRow } from '../types.js';
@@ -541,8 +542,10 @@ export function queueDesktopWorktreeCleanup(
   reason: WorktreeCleanupReason,
   opts: { pushedSha?: string | null; remoteProjectId?: string | null } = {},
 ): string | null {
-  // Turns waiting for the machine go with the session.
+  // Turns waiting for the machine go with the session. A hand-off keeps
+  // queued messages: the Hub runs them once the session is its own.
   if (row) dropDesktopHeldTurns(row.id);
+  if (row && reason !== 'handoff') dropDesktopQueuedMessages(row.id);
   if (!active || !row) return null;
   try {
     return active.queue(row, reason, opts);

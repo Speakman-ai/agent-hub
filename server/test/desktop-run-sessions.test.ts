@@ -121,6 +121,20 @@ describe('POST /api/agents/:agentId/sessions with runner', () => {
     });
   });
 
+  it('starts sessions on each of two connected machines, each naming its own', async () => {
+    const onMac = await createDesktopSession('mac-1');
+    const onStudio = await createDesktopSession('mac-3');
+    expect(onMac).toMatchObject({
+      runner_machine_id: 'mac-1',
+      runner_machine_name: 'Alice MacBook',
+    });
+    expect(onStudio).toMatchObject({
+      runner_machine_id: 'mac-3',
+      runner_machine_name: 'Alice Studio',
+      runner_online: true,
+    });
+  });
+
   it('leaves other sessions without a runner', async () => {
     const res = await request
       .post(`/api/agents/${agentId}/sessions`)

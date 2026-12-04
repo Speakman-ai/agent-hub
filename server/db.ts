@@ -1762,6 +1762,13 @@ function initDb(dataDir: string): void {
   } catch {
     /* column already exists */
   }
+  // The device a typed message for a desktop-run session came from, so the
+  // turn still names it when the queue drains (desktop-runner/queued-messages.ts).
+  try {
+    db.exec('ALTER TABLE message_queue ADD COLUMN desktop_sent_from TEXT DEFAULT NULL');
+  } catch {
+    /* column already exists */
+  }
 
   // session_replays.updated_at — added for the continuous-replay dashboard's
   // live/in-progress signal. ALTER ADD COLUMN can't take a non-constant default,
@@ -6759,6 +6766,13 @@ function initDb(dataDir: string): void {
     ),
     setQueuedDesktopTurnSource: db.prepare(
       'UPDATE message_queue SET desktop_turn_source = ? WHERE id = ?',
+    ),
+    setQueuedDesktopSentFrom: db.prepare(
+      'UPDATE message_queue SET desktop_sent_from = ? WHERE id = ?',
+    ),
+    // A cancelled or expired queued message never ran; its transcript row goes too.
+    deleteQueuedUserMessage: db.prepare(
+      "DELETE FROM messages WHERE id = ? AND session_id = ? AND role = 'user'",
     ),
     // Human-visible queue only: system-internal turns (internal = 1) are
     // hidden here so they never render as an editable "Queued" user message.

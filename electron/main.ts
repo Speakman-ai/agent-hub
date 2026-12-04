@@ -36,7 +36,11 @@ import {
   statSync,
 } from 'fs';
 import { createServerConnectionStore } from './server-connections.js';
-import { createNotificationHandlers, showNotification } from './notifications.js';
+import {
+  createNotificationHandlers,
+  showNotification,
+  turnFromOtherDeviceNotice,
+} from './notifications.js';
 import {
   createServerSupervisor,
   localServerBannerText,
@@ -363,6 +367,8 @@ const desktopRunner = createDesktopRunner({
   appVersion: () => app.getVersion(),
   // Read at call time: the Code mode windows are created further down.
   isCodeModeOpen: (sessionId) => codeModeWindows.sessions().includes(sessionId),
+  onTurnFromOtherDevice: ({ sessionName }) =>
+    showNotification(turnFromOtherDeviceNotice(sessionName, mainWindow)),
   pushBranch: (req) =>
     pushSessionBranch(
       {

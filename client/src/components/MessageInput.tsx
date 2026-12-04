@@ -34,6 +34,7 @@ function MessageInput(
     onCancel,
     disabled: disabledProp,
     disabledReason = null,
+    statusNote = null,
     isProcessing,
     queueLength = 0,
     agentColor,
@@ -1124,6 +1125,11 @@ function MessageInput(
           </button>
         )}
       </div>
+      {statusNote && !disabledReason && (
+        <div className="mt-1.5 px-1 text-[11px] text-gray-500" data-testid="composer-status-note">
+          {statusNote}
+        </div>
+      )}
 
       {/* Drag overlay hint */}
       {dragOver && (

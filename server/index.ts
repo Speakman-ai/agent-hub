@@ -349,17 +349,28 @@ import {
   dropDesktopHeldTurns,
   setDesktopHeldTurnStore,
 } from './desktop-runner/held-turns.js';
+import {
+  attachDesktopQueueDelivery,
+  cancelQueuedMessage,
+  desktopQueuedMessageExpiredNote,
+  desktopQueuedSessionsForMachine,
+  parseDesktopSentFrom,
+  setDesktopQueuedMessageDropper,
+  takeExpiredDesktopQueuedMessages,
+} from './desktop-runner/queued-messages.js';
 import { desktopTurnSourceLabel, queuedDesktopTurnSource } from './desktop-runner/turn-policy.js';
 import {
   attachDesktopRunnerStatusBroadcast,
   setDesktopRunnerOwnerLookup,
   desktopAutomationCheck,
   desktopRunnerState,
+  desktopRunnerOnline,
   desktopRunnerTarget,
   machineLabel,
 } from './desktop-runner/session-runner.js';
 import {
   createDesktopRunnerPtyHost,
+  mayAttachDesktopTerminal,
   routeDesktopPtyHost,
 } from './desktop-runner/terminal-bridge.js';
 import {
@@ -3001,8 +3012,9 @@ const terminalWebSocket = attachTerminalWebSocket(server, {
   ptyHost: routeDesktopPtyHost(ptyHost, desktopRunnerPtyHost),
   mayAttach: (sessionId, caller) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
-    if (!desktopRunnerTarget(session)) return true;
-    return !caller.viaApiKey && !!caller.userId && caller.userId === getSessionOwner(sessionId);
+    const target = desktopRunnerTarget(session);
+    if (!target) return true;
+    return mayAttachDesktopTerminal(target, getSessionOwner(sessionId), caller);
   },
   sessionExists: (sessionId) => {
     try {
@@ -3107,6 +3119,80 @@ attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
         `${desktopTurnSourceLabel(turn.source.kind)} did not run: ${machine} stayed offline for ${minutes} minutes.`,
         { kind: 'desktop_turn_expired', source: turn.source.kind, heldAt: turn.heldAt },
       );
+    },
+  });
+}
+// Messages the owner sends while the session's machine is offline wait in the
+// session's queue and drain when it connects (desktop-runner/queued-messages.ts).
+{
+  const ttlMs = config.desktopHeldTurnTtlMinutes * 60_000;
+  const removeQueued = (sessionId: string, messageId: string) => {
+    stmts!.deleteQueuedUserMessage.run(messageId, sessionId);
+    broadcast({ type: 'queue_item_cancelled', sessionId, messageId });
+  };
+  setDesktopQueuedMessageDropper((sessionId) => {
+    const queued = stmts!.getQueuedMessages.all(sessionId) as Array<{ id: string }>;
+    stmts!.clearSessionQueue.run(sessionId);
+    for (const row of queued) removeQueued(sessionId, row.id);
+    broadcast({ type: 'queue_updated', sessionId, queue: [] });
+  });
+  attachDesktopQueueDelivery({
+    registry: desktopRunnerRegistry,
+    queuedSessions: (ownerUserId, machineId) =>
+      desktopQueuedSessionsForMachine(getDb(), ownerUserId, machineId),
+    drainQueue,
+    sweep: () => {
+      const expired = takeExpiredDesktopQueuedMessages(getDb(), {
+        ttlMs,
+        isOffline: (sessionId) =>
+          desktopRunnerOnline(stmts!.getSession.get(sessionId) as SessionRow | undefined) === false,
+      });
+      const touched = new Set<string>();
+      for (const item of expired) {
+        touched.add(item.sessionId);
+        removeQueued(item.sessionId, item.id);
+        const session = stmts!.getSession.get(item.sessionId) as SessionRow | undefined;
+        const target = desktopRunnerTarget(session);
+        const id = uuidv4();
+        const content = desktopQueuedMessageExpiredNote(
+          target ? machineLabel(target) : 'The machine',
+          Math.round(ttlMs / 60_000),
+          item.content,
+        );
+        const metadata = JSON.stringify({ kind: 'desktop_queued_message_expired' });
+        stmts!.addMessage.run(
+          id,
+          item.sessionId,
+          'system',
+          content,
+          null,
+          null,
+          null,
+          metadata,
+          null,
+          null,
+          null,
+        );
+        broadcast({
+          type: 'message',
+          message: {
+            id,
+            session_id: item.sessionId,
+            role: 'system',
+            content,
+            metadata,
+            created_at: new Date().toISOString(),
+          },
+        });
+      }
+      for (const sessionId of touched) {
+        stmts!.touchSession.run(sessionId);
+        broadcast({
+          type: 'queue_updated',
+          sessionId,
+          queue: stmts!.getQueuedMessages.all(sessionId),
+        });
+      }
     },
   });
 }
@@ -3584,12 +3670,7 @@ function handleCancel(sessionId: string): void {
 }
 
 function handleDequeue(sessionId: string, messageId: string): void {
-  stmts!.dequeueMessage.run(messageId);
-  broadcast({
-    type: 'queue_updated',
-    sessionId,
-    queue: stmts!.getQueuedMessages.all(sessionId),
-  });
+  cancelQueuedMessage({ stmts: stmts!, broadcast }, sessionId, messageId);
 }
 
 function handleEditQueueItem(sessionId: string, messageId: string, content: string): void {
@@ -3612,6 +3693,10 @@ function drainQueue(sessionId: string): void {
   if (activeProcesses.has(sessionId)) return;
   if (isSessionWorktreeLocked(sessionId)) return;
   if (drainingLock.has(sessionId)) return;
+  // A desktop-run session's queue waits for its machine; it drains on connect.
+  if (desktopRunnerOnline(stmts!.getSession.get(sessionId) as SessionRow | undefined) === false) {
+    return;
+  }
 
   drainingLock.add(sessionId);
   try {
@@ -3623,6 +3708,7 @@ function drainQueue(sessionId: string): void {
           content: string;
           attachments: string | null;
           desktop_turn_source?: string | null;
+          desktop_sent_from?: string | null;
         }
       | undefined;
     if (!next) {
@@ -3646,6 +3732,9 @@ function drainQueue(sessionId: string): void {
       _fromQueue: true,
       _existingMsgId: next.id,
       ...queuedDesktopTurnSource(next.desktop_turn_source),
+      ...(parseDesktopSentFrom(next.desktop_sent_from)
+        ? { _desktopSentFrom: parseDesktopSentFrom(next.desktop_sent_from)! }
+        : {}),
     });
   } finally {
     drainingLock.delete(sessionId);

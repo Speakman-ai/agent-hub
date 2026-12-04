@@ -430,10 +430,20 @@ describe('<TopBar /> Open in Code mode', () => {
     });
   });
 
-  it('is hidden for a session that runs on another machine', () => {
+  it('says where it opens, disabled, in the desktop app on another machine', () => {
     withBridge({ desktopRunnerMachineId: 'other', openCodeMode: vi.fn() }, () => {
       renderTopBar({ desktopRunSession: session });
       expect(screen.queryByTestId('topbar-open-code-mode')).toBeNull();
+      const elsewhere = screen.getByTestId('topbar-code-mode-elsewhere') as HTMLButtonElement;
+      expect(elsewhere.textContent).toBe('Code mode: Opens on Ana Mac');
+      expect(elsewhere.disabled).toBe(true);
+    });
+  });
+
+  it('shows neither in a browser, which never has Code mode', () => {
+    withBridge(undefined, () => {
+      renderTopBar({ desktopRunSession: session });
+      expect(screen.queryByTestId('topbar-code-mode-elsewhere')).toBeNull();
     });
   });
 

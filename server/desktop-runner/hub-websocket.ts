@@ -18,6 +18,7 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { claimUpgrade, isUpgradeClaimed } from '../upgrade-claim.js';
 import {
   DESKTOP_RUNNER_CLOSE,
+  DESKTOP_RUNNER_TURNED_OFF_REASON,
   DESKTOP_RUNNER_PROTOCOL_VERSION,
   DESKTOP_RUNNER_SUBPROTOCOL,
   DESKTOP_RUNNER_WS_PATH,
@@ -218,10 +219,12 @@ export function attachDesktopRunnerWebSocket(
       registration?.handleFrame(frame);
     });
 
-    ws.on('close', () => {
+    ws.on('close', (_code: number, reason: Buffer) => {
       clearTimeout(helloTimer);
       clearInterval(pingTimer);
-      registration?.unregister();
+      registration?.unregister({
+        turnedOff: reason?.toString('utf8') === DESKTOP_RUNNER_TURNED_OFF_REASON,
+      });
     });
     ws.on('error', (err) => {
       logger.warn(`[desktop-runner] socket error: ${err.message}`);

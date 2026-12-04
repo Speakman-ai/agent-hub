@@ -3,8 +3,9 @@ import {
   applyDesktopRunnerStatus,
   canOpenCodeMode,
   canOpenCodeModeHere,
-  desktopRunComposerBlock,
+  desktopRunComposerState,
   desktopRunFinalizeBlock,
+  desktopRunMachineBoundReason,
   desktopRunOfflineReason,
   epicManagerWaitLabel,
   isDesktopRunnerStatusEvent,
@@ -13,6 +14,7 @@ import {
 
 const desktop = {
   id: 's1',
+  owner_user_id: 'alice',
   runner_kind: 'desktop',
   runner_machine_id: 'mac-1',
   runner_machine_name: 'Alice Mac',
@@ -26,26 +28,64 @@ describe('desktop-run session helpers', () => {
     expect(runsOnLabel({ ...desktop, runner_machine_name: '' })).toBe('Runs on mac-1');
   });
 
-  it('on the owning machine, blocks the composer only when it is offline', () => {
-    expect(desktopRunComposerBlock(desktop, 'mac-1')).toBeNull();
-    expect(desktopRunComposerBlock({ ...desktop, runner_online: false }, 'mac-1')).toBe(
-      'Offline: Alice Mac is not connected',
+  // Every device the owner may use: the desktop app on that machine, another
+  // machine's desktop app, and web or mobile (no machine id).
+  const ownerDevices = [
+    ['on the session machine', 'mac-1'],
+    ['on another machine', 'mac-2'],
+    ['on web or mobile', null],
+  ] as const;
+
+  it.each(ownerDevices)('enables the composer for the owner %s, naming the machine', (_l, m) => {
+    expect(desktopRunComposerState(desktop, { clientMachineId: m, viewerUserId: 'alice' })).toEqual(
+      { block: null, note: 'Runs on Alice Mac' },
     );
   });
 
-  it('locks the composer on web, mobile and other machines, naming the machine', () => {
-    const lock = 'Runs on Alice Mac. Send messages from the desktop app there.';
-    expect(desktopRunComposerBlock(desktop, null)).toBe(lock);
-    expect(desktopRunComposerBlock(desktop, 'mac-2')).toBe(lock);
-    expect(desktopRunComposerBlock({ ...desktop, runner_online: false }, null)).toBe(lock);
+  it.each(ownerDevices)('says a message from %s will wait for an offline machine', (_l, m) => {
+    expect(
+      desktopRunComposerState(
+        { ...desktop, runner_online: false },
+        { clientMachineId: m, viewerUserId: 'alice' },
+      ),
+    ).toEqual({
+      block: null,
+      note: 'Alice Mac is offline. Your message will be sent when it reconnects.',
+    });
   });
 
-  it('never blocks a session with no runner target, such as one handed off to the Hub', () => {
+  it('keeps the composer read-only for anyone but the owner, on any device', () => {
+    const readOnly = {
+      block: 'Runs on Alice Mac. Only its owner can send it messages.',
+      note: null,
+    };
+    for (const clientMachineId of ['mac-1', 'mac-2', null]) {
+      expect(desktopRunComposerState(desktop, { clientMachineId, viewerUserId: 'bob' })).toEqual(
+        readOnly,
+      );
+    }
+  });
+
+  it('enables the composer when the client does not know its user (the server still checks)', () => {
+    expect(desktopRunComposerState(desktop, { clientMachineId: null, viewerUserId: null })).toEqual(
+      { block: null, note: 'Runs on Alice Mac' },
+    );
+  });
+
+  it('never touches a session with no runner target, such as one handed off to the Hub', () => {
     const handedOff = { ...desktop, runner_kind: null, runner_machine_id: null };
-    expect(desktopRunComposerBlock(handedOff, null)).toBeNull();
-    expect(desktopRunComposerBlock(handedOff, 'mac-2')).toBeNull();
-    expect(desktopRunComposerBlock({ runner_online: false }, null)).toBeNull();
-    expect(desktopRunComposerBlock(null, null)).toBeNull();
+    const none = { block: null, note: null };
+    const bob = { clientMachineId: 'mac-2', viewerUserId: 'bob' };
+    expect(desktopRunComposerState(handedOff, bob)).toEqual(none);
+    expect(desktopRunComposerState({ runner_online: false }, bob)).toEqual(none);
+    expect(desktopRunComposerState(null, bob)).toEqual(none);
+  });
+
+  it('opens machine-bound surfaces only in the desktop app on the session machine', () => {
+    expect(desktopRunMachineBoundReason(desktop, 'mac-1')).toBeNull();
+    expect(desktopRunMachineBoundReason(desktop, 'mac-2')).toBe('Opens on Alice Mac');
+    expect(desktopRunMachineBoundReason(desktop, null)).toBe('Opens on Alice Mac');
+    expect(desktopRunMachineBoundReason({ runner_kind: null }, null)).toBeNull();
   });
 
   it('reports offline status for labels regardless of the client machine', () => {

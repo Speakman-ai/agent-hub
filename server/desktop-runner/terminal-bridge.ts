@@ -170,6 +170,25 @@ export function createDesktopRunnerPtyHost(deps: {
   };
 }
 
+/**
+ * Who may open a desktop-run session's terminal: its signed-in owner, from the
+ * desktop app on the machine the session runs on. Messages may come from any
+ * of the owner's devices; the shell stays with the machine, like Code mode.
+ * The machine id is client-claimed, so ownership is the security check.
+ */
+export function mayAttachDesktopTerminal(
+  target: { machineId: string },
+  ownerUserId: string | null,
+  caller: { userId: string | null; viaApiKey: boolean; machineId: string | null },
+): boolean {
+  return (
+    !caller.viaApiKey &&
+    !!caller.userId &&
+    caller.userId === ownerUserId &&
+    caller.machineId === target.machineId
+  );
+}
+
 /** Desktop-run sessions use `desktop`; every other session uses `local`. */
 export function routeDesktopPtyHost(
   local: TerminalPtyHost,

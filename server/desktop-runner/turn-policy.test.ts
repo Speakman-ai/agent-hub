@@ -24,11 +24,36 @@ describe('decideDesktopTurn', () => {
     });
   });
 
-  it('refuses the owner typing elsewhere', () => {
-    expect(decide({ kind: 'person', userId: 'alice', machineId: null })).toMatchObject({
-      action: 'refuse',
-      code: 'wrong_machine',
+  it('allows the owner typing on another machine, or on web or mobile (no machine id)', () => {
+    expect(decide({ kind: 'person', userId: 'alice', machineId: 'mac-2' })).toEqual({
+      action: 'allow',
     });
+    expect(decide({ kind: 'person', userId: 'alice', machineId: null })).toEqual({
+      action: 'allow',
+    });
+  });
+
+  it("queues the owner's message while the machine is offline, from any device", () => {
+    const down: DesktopRunnerState = { online: false, automatedTurnsAllowed: true };
+    for (const machineId of ['mac-1', 'mac-2', null]) {
+      expect(decide({ kind: 'person', userId: 'alice', machineId }, down)).toEqual({
+        action: 'queue',
+        message: 'Alice Mac is offline. Your message will be sent when it reconnects.',
+      });
+    }
+  });
+
+  it('refuses rather than queues when the owner turned local sessions off there', () => {
+    const off: DesktopRunnerState = {
+      online: false,
+      automatedTurnsAllowed: true,
+      localSessionsOff: true,
+    };
+    const d = decide({ kind: 'person', userId: 'alice', machineId: null }, off);
+    expect(d).toMatchObject({ action: 'refuse', code: 'local_sessions_off' });
+    expect(d.action === 'refuse' && d.message).toMatch(
+      /local sessions for this Hub are turned off/,
+    );
   });
 
   it('refuses another org member, and any person when the session has no owner', () => {
@@ -36,6 +61,16 @@ describe('decideDesktopTurn', () => {
       action: 'refuse',
       code: 'not_owner',
     });
+    // The machine id is client-claimed: naming the session's machine changes nothing.
+    expect(
+      decide(
+        { kind: 'person', userId: 'bob', machineId: 'mac-1' },
+        {
+          online: false,
+          automatedTurnsAllowed: true,
+        },
+      ),
+    ).toMatchObject({ action: 'refuse', code: 'not_owner' });
     expect(decide({ kind: 'person', userId: 'alice', machineId: 'mac-1' }, up, null)).toMatchObject(
       { action: 'refuse', code: 'not_owner' },
     );

@@ -6,6 +6,7 @@
  */
 
 export interface DesktopRunSessionFields {
+  owner_user_id?: string | null;
   runner_kind?: string | null;
   runner_machine_id?: string | null;
   runner_machine_name?: string | null;
@@ -42,29 +43,64 @@ export function desktopRunOfflineReason(
   return `Offline: ${machineName(s)} is not connected`;
 }
 
+/** Who is looking at the session: this client's machine (null on web and mobile) and user. */
+export interface DesktopRunViewer {
+  clientMachineId: string | null;
+  /** The signed-in user; null when the client does not know (no-auth installs). */
+  viewerUserId: string | null;
+}
+
+export interface DesktopRunComposerState {
+  /** Why the composer is read-only, or null when this viewer can send. */
+  block: string | null;
+  /** One line under the composer: the machine that runs the turn, or that it is offline. */
+  note: string | null;
+}
+
 /**
- * Why the composer is disabled, or null when messages can be sent. A
- * desktop-run session takes messages only from the desktop app on its own
- * machine; `clientMachineId` is this client's machine (null on web and
- * mobile). Sessions with no runner target, including ones handed off to the
- * Hub, are never blocked. The transcript stays readable either way.
+ * The composer for a desktop-run session. Its owner can send from any device
+ * (the desktop app on that machine or another, web, mobile); the turn runs on
+ * the session's machine, and while that machine is offline the message waits
+ * in the queue. Everyone else reads the transcript only. Sessions with no
+ * runner target, including ones handed off to the Hub, are never affected.
  */
-export function desktopRunComposerBlock(
+export function desktopRunComposerState(
+  s: DesktopRunSessionFields | null | undefined,
+  viewer: DesktopRunViewer,
+): DesktopRunComposerState {
+  if (!s || !isDesktopRunSession(s)) return { block: null, note: null };
+  const machine = machineName(s);
+  if (viewer.viewerUserId && s.owner_user_id && viewer.viewerUserId !== s.owner_user_id) {
+    return { block: `Runs on ${machine}. Only its owner can send it messages.`, note: null };
+  }
+  if (s.runner_online === false) {
+    return {
+      block: null,
+      note: `${machine} is offline. Your message will be sent when it reconnects.`,
+    };
+  }
+  return { block: null, note: `Runs on ${machine}` };
+}
+
+/**
+ * Why a surface that lives on the session's machine (its terminal, Code mode,
+ * its local preview) cannot open on this device, or null when it can or the
+ * session is not desktop-run. Only the desktop app on that machine opens them.
+ */
+export function desktopRunMachineBoundReason(
   s: DesktopRunSessionFields | null | undefined,
   clientMachineId: string | null,
 ): string | null {
   if (!s || !isDesktopRunSession(s)) return null;
-  if (clientMachineId !== s.runner_machine_id) {
-    return `Runs on ${machineName(s)}. Send messages from the desktop app there.`;
-  }
-  return desktopRunOfflineReason(s);
+  if (clientMachineId && clientMachineId === s.runner_machine_id) return null;
+  return `Opens on ${machineName(s)}`;
 }
 
 /**
  * Why Finalize cannot start on a desktop-run session, or null when it can.
  * Finalize moves the session to the Hub, and only the owning machine can push
  * its branch, so it starts only from the desktop app there while connected
- * (the same rule as the composer). Null for sessions the Hub runs.
+ * Null for sessions the Hub runs.
  */
 export function desktopRunFinalizeBlock(
   s: DesktopRunSessionFields | null | undefined,

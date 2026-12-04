@@ -36,6 +36,7 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { z } from 'zod';
 import { authenticateWsDetailed, type WsAuthResult } from '../auth.js';
 import {
+  parseWsClientMachineId,
   userOwnsSession as defaultUserOwnsSession,
   type OwnerResolvable,
 } from '../session-ownership.js';
@@ -107,9 +108,14 @@ export interface TerminalWebSocketDeps {
   userOwnsSession?: (req: OwnerResolvable | undefined, sessionId: string) => boolean;
   /**
    * Extra per-session check after ownership. Desktop-run sessions use it to
-   * refuse every caller but the signed-in owner, the global key included.
+   * refuse every caller but the signed-in owner, the global key included, and
+   * every device but the desktop app on the session's machine (`machineId`,
+   * the `?machineId=` the desktop app adds; null elsewhere).
    */
-  mayAttach?: (sessionId: string, caller: { userId: string | null; viaApiKey: boolean }) => boolean;
+  mayAttach?: (
+    sessionId: string,
+    caller: { userId: string | null; viaApiKey: boolean; machineId: string | null },
+  ) => boolean;
   maxPayloadBytes?: number;
   maxBufferedBytes?: number;
   maxInputBytes?: number;
@@ -214,6 +220,7 @@ export function attachTerminalWebSocket(
         !deps.mayAttach(sessionId, {
           userId: auth.userId ?? null,
           viaApiKey: Boolean(auth.viaApiKey),
+          machineId: parseWsClientMachineId(request.url),
         }))
     ) {
       denyUpgrade(socket, 'HTTP/1.1 404 Not Found');

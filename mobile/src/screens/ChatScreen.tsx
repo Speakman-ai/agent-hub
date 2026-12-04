@@ -1,5 +1,8 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
-import { desktopRunComposerBlock, runsOnLabel } from '@shared/utils/desktopRunSession';
+import {
+  desktopRunComposerState,
+  desktopRunMachineBoundReason,
+} from '@shared/utils/desktopRunSession';
 import { runnerWorkspaceLabel } from '@shared/utils/desktopRunWorkspace';
 import { View, Text, FlatList, StyleSheet, TouchableOpacity, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -205,8 +208,14 @@ export default function ChatScreen({
     () => sessions?.find((s: any) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId],
   );
-  // The phone is never a desktop runner, so a desktop-run session is read-only here.
-  const desktopComposerBlock = desktopRunComposerBlock(activeSession, null);
+  // The owner can message a desktop-run session from the phone; the turn runs
+  // on the session's machine. The phone is never that machine.
+  const desktopComposer = desktopRunComposerState(activeSession, {
+    clientMachineId: null,
+    viewerUserId: getAuthRecord()?.user?.id ?? null,
+  });
+  // Its shell lives on that machine and opens only in the desktop app there.
+  const terminalElsewhere = desktopRunMachineBoundReason(activeSession, null);
   // Embedded used to mean "this is the Hub assistant". A simple project chat
   // is also embedded, and must keep sending as that project agent.
   const hubBound = (embedded && !simple) || simpleServer;
@@ -635,7 +644,8 @@ export default function ChatScreen({
                 <TouchableOpacity
                   testID="toggle-mobile-terminal"
                   accessibilityRole="button"
-                  accessibilityState={{ expanded: showTerminal }}
+                  accessibilityState={{ expanded: showTerminal, disabled: !!terminalElsewhere }}
+                  disabled={!!terminalElsewhere}
                   onPress={() => setShowTerminal((open) => !open)}
                   style={[styles.actionRow, showTerminal && styles.actionRowActive]}
                 >
@@ -644,7 +654,11 @@ export default function ChatScreen({
                     color={showTerminal ? colors.teal300 : colors.gray300}
                   />
                   <Text style={styles.terminalToggleText}>
-                    {showTerminal ? 'Hide terminal' : 'Open terminal'}
+                    {terminalElsewhere
+                      ? `Terminal: ${terminalElsewhere}`
+                      : showTerminal
+                        ? 'Hide terminal'
+                        : 'Open terminal'}
                   </Text>
                 </TouchableOpacity>
               ) : null}
@@ -732,7 +746,7 @@ export default function ChatScreen({
               }}
             />
           ) : null}
-          {showTerminal && !consultLike ? (
+          {showTerminal && !consultLike && !terminalElsewhere ? (
             <MobileTerminalPane
               sessionId={activeSessionId}
               onClose={() => setShowTerminal(false)}
@@ -820,10 +834,10 @@ export default function ChatScreen({
                 <Text style={styles.sessionsBarText}>Sessions</Text>
               </TouchableOpacity>
             ) : null}
-            {runsOnLabel(activeSession) && !desktopComposerBlock ? (
-              <Text style={styles.runsOnLabel} testID="chat-runs-on" numberOfLines={1}>
-                {runsOnLabel(activeSession)}
-                {runnerWorkspaceLabel(activeSession)
+            {desktopComposer.note ? (
+              <Text style={styles.runsOnLabel} testID="chat-runs-on" numberOfLines={2}>
+                {desktopComposer.note}
+                {activeSession?.runner_online !== false && runnerWorkspaceLabel(activeSession)
                   ? ` · ${runnerWorkspaceLabel(activeSession)}`
                   : ''}
               </Text>
@@ -833,7 +847,7 @@ export default function ChatScreen({
               onSend={sendChat}
               onCancel={handleCancel}
               disabled={!activeAgentId || !connected || isProcessing || hubComposerLocked}
-              disabledReason={desktopComposerBlock}
+              disabledReason={desktopComposer.block}
               isProcessing={isProcessing}
               agentColor={activeAgent?.color}
               skills={skills}

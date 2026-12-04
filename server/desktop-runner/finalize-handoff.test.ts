@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getDb, getStmts } from '../db.js';
 import type { KanbanCardRow, MessageRow, Project, RouteDeps, SessionRow } from '../types.js';
 import type { BranchOrigin } from '../session-handoff-origin.js';
-import { desktopRunComposerBlock } from '../../shared/utils/desktopRunSession.js';
+import { desktopRunComposerState } from '../../shared/utils/desktopRunSession.js';
 import type {
   DesktopRunnerCapability,
   HubToRunnerFrame,
@@ -344,8 +344,11 @@ describe('desktop Finalize hand-off', () => {
     expect(args.session.id).toBe(id);
     expect(args.session.runner_kind).toBeNull();
 
-    // From here on the session is Hub-run: a browser or phone may send.
-    expect(desktopRunComposerBlock(row, null)).toBeNull();
+    // From here on the session is Hub-run: anyone who can see it sends as usual.
+    expect(desktopRunComposerState(row, { clientMachineId: null, viewerUserId: 'bob' })).toEqual({
+      block: null,
+      note: null,
+    });
   });
 
   it('names the default branch in the push request, so a laptop on it pushes nothing', async () => {
