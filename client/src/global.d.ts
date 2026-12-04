@@ -66,6 +66,12 @@ interface ElectronAPI {
   appUpdateControls?: import('./utils/appUpdatesBridge').AppUpdateControls;
   /** Desktop local UI only: bring-your-own-key AI provider settings (keys stay in main). */
   aiProviders?: import('./utils/aiProvidersBridge').AiProvidersBridge;
+  /** Desktop local UI only: first-run setup's import row. */
+  desktopSetup?: {
+    /** True once across setup and the first Code mode window: the import may be offered. */
+    claimImportOffer(): Promise<boolean>;
+    openImport(): Promise<boolean>;
+  };
   /** Desktop local UI only: record a folder for File > Open Recent; false when refused. */
   addRecentFolder?: (folder: string) => Promise<boolean>;
   /** Desktop only: a folder was picked under File > Open Recent. Returns an unsubscribe. */

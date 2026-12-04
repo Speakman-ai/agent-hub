@@ -37,6 +37,8 @@ export interface UseOpenFolderDeps {
   ) => Promise<unknown> | unknown;
   /** The project's most recent session, for File > Open Recent. */
   lastSession?: (project: any) => Promise<any | null>;
+  /** The engine for a new folder's agent when the caller names none (picked in setup). */
+  defaultEngine?: () => string | null;
   /** Called right before navigating, e.g. to close the mobile sidebar. */
   beforeNavigate?: () => void;
   showToast: (message: string, kind: 'error') => void;
@@ -75,7 +77,7 @@ export function useOpenFolder(deps: UseOpenFolderDeps) {
       const { project } = await (d.open ?? openFolderAsProject)({
         path: dir,
         name: options.name,
-        engine: options.engine,
+        engine: options.engine ?? d.defaultEngine?.() ?? null,
       });
       d.refreshAgents();
       void Promise.resolve(electronApi()?.addRecentFolder?.(dir)).catch(() => {});

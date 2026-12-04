@@ -87,5 +87,19 @@ export function createEditorImportWindows(opts: {
     }
   }
 
-  return { open, offerOnce };
+  /**
+   * First-run setup's import row: true when it may ask, using the same
+   * shown-once flag as the first Code mode window, so the user is asked once
+   * across both.
+   */
+  async function claimForSetup(): Promise<boolean> {
+    try {
+      return await opts.flow.claimOffer();
+    } catch (err) {
+      log(`[editor-import] setup offer failed: ${(err as Error)?.message ?? err}`);
+      return false;
+    }
+  }
+
+  return { open, offerOnce, claimForSetup };
 }

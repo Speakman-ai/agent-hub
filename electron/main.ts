@@ -93,6 +93,7 @@ import {
 import { UPDATE_FEED_PLATFORMS, updateFeedUrl } from './update-feed.mjs';
 import { createUpdateQuitGuard, createUpdateRestart, type RunningTurn } from './update-restart.js';
 import { createUnsavedFilesQuery } from './code-mode-unsaved-files.js';
+import { DESKTOP_SETUP_CHANNELS } from './desktop-setup-channels.js';
 import { RECENT_FOLDERS_ADD_CHANNEL, createRecentFolders } from './recent-folders.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
 import { safeStorageCipher } from './key-cipher.js';
@@ -1254,6 +1255,18 @@ const recentFolders = createRecentFolders({
   log: (message) => console.log(message),
 });
 
+// First-run setup (local UI only): the import row asks once, sharing the
+// shown-once flag with the first Code mode window's offer.
+ipcMain.handle(DESKTOP_SETUP_CHANNELS.importOffer, async (event): Promise<boolean> => {
+  if (!senderIsLocalUi(event)) return false;
+  return editorImportWindows.claimForSetup();
+});
+ipcMain.handle(DESKTOP_SETUP_CHANNELS.openImport, (event): boolean => {
+  if (!senderIsLocalUi(event)) return false;
+  editorImportWindows.open('first-launch', BrowserWindow.fromWebContents(event.sender));
+  return true;
+});
+
 ipcMain.handle(RECENT_FOLDERS_ADD_CHANNEL, (event, folder): boolean => {
   try {
     if (!senderIsLocalUi(event)) return false;
@@ -2178,7 +2191,10 @@ function buildMenu() {
       label: 'Window',
       submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }],
     },
-    helpMenuTemplate({ onCheckForUpdates: () => void checkForUpdatesFromMenu() }),
+    helpMenuTemplate({
+      onSetUp: () => void openSettingsView('desktop-setup').catch(() => {}),
+      onCheckForUpdates: () => void checkForUpdatesFromMenu(),
+    }),
   ];
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));

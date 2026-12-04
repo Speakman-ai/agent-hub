@@ -95,13 +95,21 @@ export function openRecentItems(recent: RecentFoldersMenu): MenuItemConstructorO
   return items;
 }
 
-/** Help menu. Check for Updates runs an update check now and reports the result. */
+export const SET_UP_MENU_LABEL = 'Set Up Agent Hub';
+
+/**
+ * Help menu. Set Up Agent Hub reopens first-run setup at any time; it shows
+ * the current status, so it doubles as a check of what agent chat needs.
+ * Check for Updates runs an update check now and reports the result.
+ */
 export function helpMenuTemplate(handlers: {
+  onSetUp: () => void;
   onCheckForUpdates: () => void;
 }): MenuItemConstructorOptions {
   return {
     role: 'help',
     submenu: [
+      { label: SET_UP_MENU_LABEL, click: () => handlers.onSetUp() },
       {
         label: 'Check for Updates…',
         click: () => handlers.onCheckForUpdates(),

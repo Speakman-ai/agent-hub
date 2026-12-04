@@ -1,13 +1,18 @@
 /**
  * Bring up a Settings tab from main: Remote Hubs for the Automation menu, AI
- * providers for the Code mode editor. These tabs live only in the app's own
+ * providers for the Code mode editor, first-run setup for Help > Set Up Agent
+ * Hub. These views live only in the app's own
  * local UI. When the main window shows it, the
  * tab opens in place. When it shows a remote Hub page (the usual view for
  * desktop-run sessions), the local UI opens in its own window so the Hub
  * page keeps its place, and the tab opens once that page has loaded.
  */
 
-export const SETTINGS_VIEWS = ['settings:remote-hubs', 'settings:ai-providers'] as const;
+export const SETTINGS_VIEWS = [
+  'settings:remote-hubs',
+  'settings:ai-providers',
+  'desktop-setup',
+] as const;
 export type SettingsView = (typeof SETTINGS_VIEWS)[number];
 
 /** What the local UI listens for to switch views. */

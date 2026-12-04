@@ -6726,6 +6726,43 @@ components:
         - reason
         - screen
       description: Agent desktop runtime backend for this host.
+    DesktopSetupErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          description: "Machine-readable reason: `requires_local_mode`, `agent_caller`, `unknown_engine`."
+      required:
+        - error
+        - code
+      description: Error envelope.
+    DesktopSetupEngineCheck:
+      type: object
+      properties:
+        engine:
+          type: string
+        status:
+          type: string
+          enum:
+            - ready
+            - not_installed
+            - broken_install
+            - not_signed_in
+            - failed_to_start
+          description: "`ready`: the CLI starts. Otherwise why it does not: not installed, install broken, not signed in, or failed to start."
+        auth:
+          type: string
+          enum:
+            - signed_in
+            - api_key
+            - unknown
+          description: "With `ready`: signed in per its status command, an API key in its environment, or no cheap way to tell."
+      required:
+        - engine
+        - status
+      description: One engine CLI's start check on this computer.
     DevServerWizardErrorResponse:
       type: object
       properties:
@@ -38023,6 +38060,95 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DesktopRuntimeStatus"
+  /api/desktop-setup/engines:
+    get:
+      tags:
+        - Local
+      summary: Which agent CLIs start and are signed in on this computer (local desktop app only)
+      description: Runs the same engine start check local reviews use, for every engine first-run setup lists. A pass is cached briefly; `recheck=1` runs the check again now.
+      parameters:
+        - schema:
+            type: string
+            enum:
+              - "0"
+              - "1"
+          required: false
+          name: recheck
+          in: query
+      responses:
+        "200":
+          description: Per-engine results, in setup order, and the computer platform.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  platform:
+                    type: string
+                    description: "`darwin`, `linux` or `win32`."
+                  engines:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DesktopSetupEngineCheck"
+                required:
+                  - platform
+                  - engines
+        "400":
+          description: Not the desktop app local server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DesktopSetupErrorResponse"
+  /api/desktop-setup/engines/{engine}/test:
+    post:
+      tags:
+        - Local
+      summary: Send one short test request through an agent CLI (local desktop app only)
+      description: For a CLI with no cheap sign-in check. Sends a minimal prompt with the user account; only called when the person presses Test.
+      parameters:
+        - schema:
+            type: string
+            enum:
+              - claude-code
+              - codex-cli
+              - cursor-agent
+              - grok-cli
+            description: Engine id, e.g. `claude-code`.
+          required: true
+          description: Engine id, e.g. `claude-code`.
+          name: engine
+          in: path
+      responses:
+        "200":
+          description: Whether the CLI answered.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: string
+                    enum:
+                      - passed
+                      - failed
+                  message:
+                    type: string
+                    nullable: true
+                required:
+                  - result
+                  - message
+        "400":
+          description: Not the desktop app local server, or an unknown engine.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DesktopSetupErrorResponse"
+        "403":
+          description: Agents may not send requests on the user account from here.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DesktopSetupErrorResponse"
   /api/projects/{projectId}/dev-server/setup-draft:
     get:
       tags:

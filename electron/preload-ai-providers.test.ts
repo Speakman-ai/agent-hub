@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { AI_PROVIDER_CHANNELS } from './ai-provider-ipc.js';
+import { DESKTOP_SETUP_CHANNELS } from './desktop-setup-channels.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
@@ -48,5 +49,17 @@ describe('preload AI providers API', () => {
     expect(run('local-session:allowed').api.aiProviders).toBeUndefined();
     expect(run('code-mode:panel-allowed').api.aiProviders).toBeUndefined();
     expect(run(null).api.aiProviders).toBeUndefined();
+  });
+});
+
+describe('preload first-run setup API', () => {
+  it('is exposed to the local UI only, on the setup channels', async () => {
+    const { api, invoke } = run('code-mode:local-ui');
+    await api.desktopSetup.claimImportOffer();
+    await api.desktopSetup.openImport();
+    const channels = invoke.mock.calls.map((c) => (c as unknown[])[0]);
+    expect(channels).toEqual(Object.values(DESKTOP_SETUP_CHANNELS));
+    expect(run('local-session:allowed').api.desktopSetup).toBeUndefined();
+    expect(run('code-mode:panel-allowed').api.desktopSetup).toBeUndefined();
   });
 });

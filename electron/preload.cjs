@@ -220,6 +220,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
           resetUsage: (provider) =>
             ipcRenderer.invoke('ai-providers:reset-usage', provider ? { provider } : {}),
         },
+        // First-run setup: the import row (asks once, shared with Code mode's
+        // first-open offer) and the import window. Channels: desktop-setup-channels.ts.
+        desktopSetup: {
+          claimImportOffer: () => ipcRenderer.invoke('desktop-setup:import-offer'),
+          openImport: () => ipcRenderer.invoke('desktop-setup:open-import'),
+        },
         focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
         onCodeModeRequest: (callback) => {
           const handler = () => callback();

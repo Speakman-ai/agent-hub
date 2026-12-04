@@ -353,6 +353,9 @@ import createSessionFolderRoutes from './routes/session-folders.js';
 import createMeBrowserProfilesRoutes from './routes/me-browser-profiles.js';
 import createApprovalsRoutes from './routes/approvals.js';
 import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
+import createDesktopSetupRoutes from './routes/desktop-setup.js';
+import { runOneShotPrompt } from './one-shot-spawn.js';
+import { tmpdir as osTmpdir } from 'node:os';
 import createDesktopRunnersRoutes from './routes/desktop-runners.js';
 import createEpicRunTargetRoutes from './routes/epic-run-target.js';
 import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
@@ -434,7 +437,7 @@ import {
   nodeLocalPreviewDeps,
   setLocalPreviewContext,
 } from './desktop-runner/local-preview.js';
-import { SELECTABLE_ENGINES } from './engine-availability.js';
+import { SELECTABLE_ENGINES, type SupportedEngine } from './engine-availability.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { verifyApiKey as verifyPersonalApiKey } from './api-keys-store.js';
 import createLocalProjectLinkRoutes from './routes/local-project-link.js';
@@ -2872,6 +2875,34 @@ const localEnginePreflight = createEnginePreflight({
   env: (engine) =>
     resolveSessionCliSpawnEnv({ cfg: config, ownerId: null, credsOwnerId: null, engine }),
 });
+// First-run setup in the desktop app reads the same check.
+app.use(
+  createDesktopSetupRoutes({
+    preflight: localEnginePreflight,
+    testEngine: async (engine) => {
+      const out = await runOneShotPrompt(
+        {
+          engine: engine as SupportedEngine,
+          model: '',
+          prompt: 'Reply with the word OK and nothing else.',
+          cwd: osTmpdir(),
+          timeoutMs: 90_000,
+          env: resolveSessionCliSpawnEnv({
+            cfg: config,
+            ownerId: null,
+            credsOwnerId: null,
+            engine,
+          }),
+          detailed: true,
+        },
+        config,
+      );
+      return out.code === 0 && out.stdout.trim()
+        ? { ok: true as const }
+        : { ok: false as const, error: out.stderr || out.stdout || `exit ${out.code}` };
+    },
+  }),
+);
 
 app.use(
   createOnDemandReviewRoutes(
