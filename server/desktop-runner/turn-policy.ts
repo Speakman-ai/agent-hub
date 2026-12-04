@@ -103,6 +103,11 @@ export function desktopMachineOfflineQueueMessage(machine: string): string {
   return `${machine} is offline. Your message will be sent when it reconnects.`;
 }
 
+/** Refusal for a message to a machine whose user turned local sessions off for this Hub. */
+export function desktopLocalSessionsOffMessage(machine: string): string {
+  return `This session runs on ${machine}, and local sessions for this Hub are turned off in the desktop app there. Turn them on to send messages.`;
+}
+
 export function decideDesktopTurn(args: {
   target: DesktopRunnerTarget;
   ownerUserId: string | null;
@@ -124,7 +129,7 @@ export function decideDesktopTurn(args: {
       return {
         action: 'refuse',
         code: 'local_sessions_off',
-        message: `This session runs on ${machine}, and local sessions for this Hub are turned off in the desktop app there. Turn them on to send messages.`,
+        message: desktopLocalSessionsOffMessage(machine),
       };
     }
     return { action: 'queue', message: desktopMachineOfflineQueueMessage(machine) };
@@ -150,6 +155,13 @@ export function decideDesktopTurn(args: {
       action: 'refuse',
       code: 'not_owners_automation',
       message: `${label} cannot start a turn on this session: it runs on ${machine}, and someone other than its owner set it up.`,
+    };
+  }
+  if (!runner.online && runner.localSessionsOff) {
+    return {
+      action: 'refuse',
+      code: 'local_sessions_off',
+      message: `${label} did not run: local sessions for this Hub are turned off in the desktop app on ${machine}.`,
     };
   }
   if (!runner.online) {

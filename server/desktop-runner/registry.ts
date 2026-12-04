@@ -40,6 +40,7 @@ import type {
   RunnerToHubFrame,
   TurnErrorCode,
 } from '../../shared/utils/desktopRunnerProtocol.js';
+import { MemoryTurnedOffStore, type DesktopRunnerTurnedOffStore } from './turned-off-store.js';
 
 export interface DesktopRunnerInfo {
   userId: string;
@@ -257,15 +258,20 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
   setSessionNameLookup(fn: ((sessionId: string) => string | null) | null): void {
     this.#sessionName = fn;
   }
-  /** `userId\0machineId` of machines whose last close was the user turning local sessions off. */
-  readonly #turnedOff = new Set<string>();
+  /** Machines whose last close was the user turning local sessions off. */
+  #turnedOff: DesktopRunnerTurnedOffStore = new MemoryTurnedOffStore();
+
+  /** Keep the turned-off state somewhere that outlives this process (the Hub's SQLite). */
+  setTurnedOffStore(store: DesktopRunnerTurnedOffStore): void {
+    this.#turnedOff = store;
+  }
 
   /** Register a connection after its hello. Replaces an older one for the same machine. */
   register(
     info: Omit<DesktopRunnerInfo, 'connectedAt'>,
     transport: RunnerTransport,
   ): RunnerRegistration {
-    this.#turnedOff.delete(`${info.userId}\0${info.machineId}`);
+    this.#turnedOff.remove(info.userId, info.machineId);
     const previous = this.#byUser.get(info.userId)?.get(info.machineId);
     if (previous) {
       this.#drop(previous, 'disconnected', 'This machine reconnected; the turn was lost.');
@@ -299,7 +305,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       },
       unregister: (opts) => {
         if (!this.#current(entry)) return;
-        if (opts?.turnedOff) this.#turnedOff.add(`${entry.info.userId}\0${entry.info.machineId}`);
+        if (opts?.turnedOff) this.#turnedOff.add(entry.info.userId, entry.info.machineId);
         this.#drop(
           entry,
           'disconnected',
@@ -355,11 +361,11 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
 
   /**
    * True while the machine is disconnected because its user turned "Allow
-   * local sessions" off for this Hub. Cleared when it connects again; not
-   * kept across a Hub restart.
+   * local sessions" off for this Hub. Cleared when it connects again; kept
+   * across a Hub restart once the Hub attaches its SQLite store.
    */
   localSessionsTurnedOff(userId: string, machineId: string): boolean {
-    return this.#turnedOff.has(`${userId}\0${machineId}`);
+    return this.#turnedOff.has(userId, machineId);
   }
 
   listRunners(userId: string): DesktopRunnerInfo[] {

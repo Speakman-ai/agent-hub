@@ -183,6 +183,45 @@ describe('POST /api/agents/:agentId/sessions with runner', () => {
   });
 });
 
+describe('runner_local_sessions_off', () => {
+  it('reports a machine whose owner turned local sessions off, in detail and list', async () => {
+    const { desktopRunnerRegistry } = await import('../desktop-runner/registry.js');
+    const info = {
+      userId: 'alice',
+      machineId: 'mac-off',
+      machineName: 'Alice Laptop',
+      appVersion: '2.0.0',
+      folders: [{ remoteProjectId: projectId, folderName: 'desktop-run' }],
+    };
+    const transport = { send: () => true, close: () => {} };
+    const first = desktopRunnerRegistry.register(info, transport);
+    const created = await createDesktopSession('mac-off');
+    expect(created.runner_local_sessions_off).toBe(false);
+    first.unregister();
+    const offline = await request.get(`/api/sessions/${created.id}`).set(as('alice')).expect(200);
+    expect(offline.body).toMatchObject({ runner_online: false, runner_local_sessions_off: false });
+    desktopRunnerRegistry.register(info, transport).unregister({ turnedOff: true });
+    try {
+      const detail = await request.get(`/api/sessions/${created.id}`).set(as('alice')).expect(200);
+      expect(detail.body).toMatchObject({ runner_online: false, runner_local_sessions_off: true });
+      const list = await request
+        .get(`/api/agents/${agentId}/sessions`)
+        .set(as('alice'))
+        .expect(200);
+      const rows = (Array.isArray(list.body) ? list.body : list.body.sessions) as Array<
+        Record<string, unknown>
+      >;
+      expect(rows.find((r) => r.id === created.id)).toMatchObject({
+        runner_local_sessions_off: true,
+      });
+    } finally {
+      desktopRunnerRegistry.register(info, transport).unregister();
+    }
+    const after = await request.get(`/api/sessions/${created.id}`).set(as('alice')).expect(200);
+    expect(after.body.runner_local_sessions_off).toBe(false);
+  });
+});
+
 describe('automation on a desktop-run session', () => {
   it('lets the owner start a poller and refuses anyone else', async () => {
     const session = await createDesktopSession();

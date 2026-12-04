@@ -98,6 +98,13 @@ export function pollerSkipFromDecision(
       machine,
     };
   }
+  if (decision.code === 'local_sessions_off') {
+    return {
+      code: decision.code,
+      reason: `local sessions for this Hub are turned off in the desktop app on ${machine}.`,
+      machine,
+    };
+  }
   return { code: decision.code, reason: decision.message, machine };
 }
 

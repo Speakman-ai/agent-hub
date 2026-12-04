@@ -161,6 +161,21 @@ export function desktopRunnerOnline(
   return owner ? registry.getRunner(owner, target.machineId) !== null : false;
 }
 
+/**
+ * Whether the session's machine is offline because its owner turned local
+ * sessions off for this Hub; null for sessions without a runner.
+ */
+export function desktopRunnerLocalSessionsOff(
+  row: (Partial<RunnerRow> & { id: string }) | null | undefined,
+  registry: DesktopRunnerRegistry = desktopRunnerRegistry,
+  ownerOf?: (sessionId: string) => string | null,
+): boolean | null {
+  const target = desktopRunnerTarget(row);
+  if (!target || !row) return null;
+  const owner = (ownerOf ?? ownerLookup)(row.id);
+  return owner ? desktopRunnerState(owner, target, registry).localSessionsOff === true : false;
+}
+
 /** The machine's connection and automation switch, as the turn policy needs them. */
 export function desktopRunnerState(
   ownerUserId: string | null,
@@ -238,6 +253,7 @@ export function attachDesktopRunnerStatusBroadcast(
       machineId: info.machineId,
       machineName: info.machineName,
       online,
+      localSessionsOff: !online && registry.localSessionsTurnedOff(info.userId, info.machineId),
     });
   const onConnect = (info: { userId: string; machineId: string; machineName: string }) =>
     send(info, true);
