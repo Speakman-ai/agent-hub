@@ -30,6 +30,7 @@ import type {
   EditorBridgeEventBody,
   TurnChangesSummary,
   TurnFileContent,
+  TurnFileMoment,
 } from './code-mode-editor-protocol.js';
 import * as snapshots from './code-mode-turn-snapshot.js';
 import { isTurnId } from './code-mode-turn-snapshot.js';
@@ -284,12 +285,13 @@ export function createTurnChanges(deps: TurnChangesDeps) {
     sessionId: string,
     turnId: string,
     relPath: string,
+    at: TurnFileMoment = 'start',
   ): Promise<TurnRequestResult<TurnFileContent>> {
     const got = folderFor<TurnFileContent>(sessionId);
     if (!('folder' in got)) return got;
     try {
       const file = await serial(got.folder, () =>
-        git.readTurnFile(got.folder, sessionId, turnId, relPath),
+        git.readTurnFile(got.folder, sessionId, turnId, relPath, at),
       );
       return file
         ? { ok: true, value: file }

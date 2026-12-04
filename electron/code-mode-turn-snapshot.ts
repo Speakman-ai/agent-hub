@@ -25,6 +25,7 @@ import {
   type TurnChangesSummary,
   type TurnFileChange,
   type TurnFileContent,
+  type TurnFileMoment,
 } from './code-mode-editor-protocol.js';
 import { removeWorktreeFile, writeWorktreeFile } from './code-mode-worktree-path.js';
 
@@ -616,18 +617,36 @@ async function turnStartEntry(
   return raw ? { ...raw, mode: stored.mode } : stored;
 }
 
+/** A file in the end snapshot, which stores git's normalized blobs only. */
+async function turnEndEntry(
+  folder: string,
+  sessionId: string,
+  turnId: string,
+  relPath: string,
+): Promise<TreeEntry | null | 'no-turn'> {
+  const end = await resolveRef(folder, turnRef(sessionId, turnId, 'end'));
+  if (!end) return 'no-turn';
+  return treeEntry(folder, end, relPath);
+}
+
 function looksBinary(buf: Buffer): boolean {
   return buf.subarray(0, 8000).includes(0);
 }
 
-/** A file's content at the start of a turn, for the left side of the diff. */
+/**
+ * A file's content at the start of a turn, for the left side of the diff, or
+ * as the turn left it (`end`), which tells the agent's edits from later ones.
+ */
 export async function readTurnFile(
   folder: string,
   sessionId: string,
   turnId: string,
   relPath: string,
+  at: TurnFileMoment = 'start',
 ): Promise<TurnFileContent | null> {
-  const entry = await turnStartEntry(folder, sessionId, turnId, relPath);
+  const entry = await (at === 'end'
+    ? turnEndEntry(folder, sessionId, turnId, relPath)
+    : turnStartEntry(folder, sessionId, turnId, relPath));
   if (entry === 'no-turn') return null;
   if (!entry) return { kind: 'absent' };
   if (entry.mode === '160000') return { kind: 'binary' };

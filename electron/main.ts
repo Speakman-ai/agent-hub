@@ -504,7 +504,7 @@ const editorBridge = createEditorBridge({
   }),
   turns: {
     list: (sessionId) => turnChanges.turns(sessionId),
-    file: (sessionId, turnId, file) => turnChanges.turnFile(sessionId, turnId, file),
+    file: (sessionId, turnId, file, at) => turnChanges.turnFile(sessionId, turnId, file, at),
     discard: (sessionId, turnId, file) => turnChanges.discardFile(sessionId, turnId, file),
     initRepo: (sessionId) => turnChanges.initRepo(sessionId),
   },

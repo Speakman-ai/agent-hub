@@ -50,8 +50,8 @@ export type EditorBridgeRequest =
   | { type: 'ack'; id: string }
   /** The session's recent finished turns and the files each changed, newest first. */
   | { type: 'turns' }
-  /** A file's content at the start of a turn (worktree-relative path). */
-  | { type: 'turnFile'; turnId: string; path: string }
+  /** A file's content at the start of a turn (worktree-relative path), or at its end with `at: 'end'`. */
+  | { type: 'turnFile'; turnId: string; path: string; at?: TurnFileMoment }
   /** Put a file back the way it was at the start of a turn. */
   | { type: 'discardFile'; turnId: string; path: string }
   /** Run `git init` in the folder of a session that is not a git repository (the user confirmed). */
@@ -228,7 +228,10 @@ export interface TurnChangesSummary {
   truncated: boolean;
 }
 
-/** A file at the start of a turn. `absent`: the turn created it. */
+/** Which snapshot of a turn a `turnFile` request reads. */
+export type TurnFileMoment = 'start' | 'end';
+
+/** A file at the start (or end) of a turn. `absent`: the file did not exist then. */
 export type TurnFileContent =
   | { kind: 'text'; text: string }
   | { kind: 'absent' }
@@ -415,6 +418,11 @@ export function parseEditorBridgeRequest(
       }
       if (typeof r.path !== 'string' || !isRelativeWorktreePath(r.path)) {
         return { ok: false, message: 'path must be a path relative to the worktree.' };
+      }
+      if (r.type === 'turnFile' && r.at !== undefined) {
+        if (r.at !== 'start' && r.at !== 'end')
+          return { ok: false, message: 'at must be start or end.' };
+        return { ok: true, value: { type: 'turnFile', turnId: r.turnId, path: r.path, at: r.at } };
       }
       return { ok: true, value: { type: r.type, turnId: r.turnId, path: r.path } };
     }

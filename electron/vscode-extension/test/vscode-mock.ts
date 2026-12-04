@@ -64,6 +64,18 @@ export const mockState = {
   }>,
   openListeners: [] as Array<Listener<unknown>>,
   closeListeners: [] as Array<Listener<unknown>>,
+  /** Editors on screen; `window.visibleTextEditors`. */
+  visibleEditors: [] as MockTextEditor[],
+  codeLensProviders: [] as Array<{
+    selector: unknown;
+    provider: {
+      onDidChangeCodeLenses?: unknown;
+      provideCodeLenses(doc: unknown): CodeLens[] | undefined;
+    };
+  }>,
+  /** Edits passed to `workspace.applyEdit`, in order. */
+  appliedEdits: [] as WorkspaceEdit[],
+  decorationTypes: [] as Array<{ key: string; options: unknown }>,
 };
 
 export interface MockCommentThread {
@@ -140,6 +152,10 @@ export function resetVscodeMock(): void {
   mockState.openListeners.length = 0;
   mockState.closeListeners.length = 0;
   mockState.quickPickAnswer = undefined;
+  mockState.visibleEditors.length = 0;
+  mockState.codeLensProviders.length = 0;
+  mockState.appliedEdits.length = 0;
+  mockState.decorationTypes.length = 0;
   mockState.opened.length = 0;
   mockState.clipboard = '';
   window.showInformationMessage.mockClear();
@@ -249,7 +265,20 @@ export class CodeAction {
   ) {}
 }
 
+export class CodeLens {
+  constructor(
+    readonly range: Range,
+    readonly command?: { title: string; command: string; arguments?: unknown[] },
+  ) {}
+}
+
 export const languages = {
+  registerCodeLensProvider: vi.fn(
+    (selector: unknown, provider: (typeof mockState.codeLensProviders)[number]['provider']) => {
+      mockState.codeLensProviders.push({ selector, provider });
+      return disposable();
+    },
+  ),
   createDiagnosticCollection: vi.fn((name: string) => {
     const c: MockDiagnosticCollection = {
       name,
@@ -303,6 +332,91 @@ export class Range {
     readonly start: Position,
     readonly end: Position,
   ) {}
+}
+
+export class Selection extends Range {
+  constructor(
+    readonly anchor: Position,
+    readonly active: Position,
+  ) {
+    super(anchor, active);
+  }
+}
+
+export const EndOfLine = { LF: 1, CRLF: 2 } as const;
+export const OverviewRulerLane = { Left: 1, Center: 2, Right: 4, Full: 7 } as const;
+
+export class WorkspaceEdit {
+  readonly edits: Array<{ uri: Uri; range: Range; text: string }> = [];
+  replace(uri: Uri, range: Range, text: string): void {
+    this.edits.push({ uri, range, text });
+  }
+}
+
+/**
+ * An open document whose text edits change, as the editor's would: applyEdit
+ * writes into it, marks it dirty and fires the change listeners.
+ */
+export class MockTextDocument {
+  readonly uri: Uri;
+  isDirty = false;
+  eol: number = EndOfLine.LF;
+  version = 1;
+  readonly languageId = 'typescript';
+  constructor(
+    fsPath: string,
+    public text: string,
+  ) {
+    this.uri = Uri.file(fsPath);
+  }
+  get lineCount(): number {
+    return this.text.split('\n').length;
+  }
+  getText(): string {
+    return this.text;
+  }
+  offsetAt(p: Position): number {
+    const lines = this.text.split('\n');
+    let o = 0;
+    for (let l = 0; l < p.line; l++) o += lines[l].length + 1;
+    return o + p.character;
+  }
+  /** Replace the whole text, as typing or an undo would, and fire the change listeners. */
+  setText(text: string, dirty = true): void {
+    this.text = text;
+    this.isDirty = dirty;
+    this.version++;
+    for (const l of mockState.editListeners) l({ document: this, contentChanges: [] });
+  }
+}
+
+export interface MockTextEditor {
+  document: { uri: Uri };
+  selection: Selection;
+  /** Ranges per decoration type key, from the last setDecorations. */
+  decorations: Map<string, Array<{ range: Range; hoverMessage?: MarkdownString }>>;
+  revealed: Range | null;
+  setDecorations(type: { key: string }, ranges: unknown[]): void;
+  revealRange(range: Range): void;
+}
+
+export function mockEditor(document: { uri: Uri }, line = 0): MockTextEditor {
+  const editor: MockTextEditor = {
+    document,
+    selection: new Selection(new Position(line, 0), new Position(line, 0)),
+    decorations: new Map(),
+    revealed: null,
+    setDecorations(type, ranges) {
+      editor.decorations.set(
+        type.key,
+        ranges as Array<{ range: Range; hoverMessage?: MarkdownString }>,
+      );
+    },
+    revealRange(range) {
+      editor.revealed = range;
+    },
+  };
+  return editor;
 }
 
 export class Uri {
@@ -512,6 +626,15 @@ export const window = {
   get activeTextEditor() {
     return mockState.activeTextEditor;
   },
+  get visibleTextEditors() {
+    return mockState.visibleEditors;
+  },
+  onDidChangeVisibleTextEditors: vi.fn(() => disposable()),
+  createTextEditorDecorationType: vi.fn((options: unknown) => {
+    const type = { key: `decoration-${mockState.decorationTypes.length}`, options, dispose() {} };
+    mockState.decorationTypes.push(type);
+    return type;
+  }),
   showTextDocument: vi.fn(
     async (doc: { uri: { fsPath: string } } | Uri, opts?: { selection: Range }) => {
       const entry = {
@@ -571,6 +694,17 @@ export const workspace = {
   onDidOpenTextDocument: vi.fn((listener: Listener<unknown>) => {
     mockState.openListeners.push(listener);
     return disposable();
+  }),
+  applyEdit: vi.fn(async (edit: WorkspaceEdit) => {
+    mockState.appliedEdits.push(edit);
+    for (const { uri, range, text } of edit.edits) {
+      const doc = mockState.textDocuments.find((d) => d.uri.toString() === uri.toString());
+      if (!(doc instanceof MockTextDocument)) return false;
+      const from = doc.offsetAt(range.start);
+      const to = doc.offsetAt(range.end);
+      doc.setText(doc.text.slice(0, from) + text + doc.text.slice(to));
+    }
+    return true;
   }),
   registerTextDocumentContentProvider: vi.fn(
     (scheme: string, provider: { provideTextDocumentContent(uri: Uri): unknown }) => {

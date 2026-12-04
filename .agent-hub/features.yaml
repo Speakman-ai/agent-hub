@@ -704,6 +704,7 @@ features:
       - Have an unsaved edit in one file, then send a message that makes the agent edit that file, add a file and delete another
       - Open the Agent Hub view in the activity bar and click each changed file
       - Use "Discard this file's changes" on one file and confirm
+      - Send a message that makes the agent change several places in one file and add a new file; open the changed file, click Accept above one hunk and Reject above another, undo the reject, type a line near the top, then reload the window; use Reject all on the added file
       - In local mode, open a session with a worktree and click "Open in Code mode" in its header; close the window and use View > Code mode
       - Edit a file in that editor, then send the agent a message in the main window that asks it to read the file
       - In that window's panel, send a message asking the agent to edit a file, then click a file:line in its reply; switch through Board, Epic and Wiki
@@ -742,6 +743,7 @@ features:
       - The Agent changes view lists the edited, added and deleted files with their badges, the status bar shows the count, and each opens as a diff against the turn-start content
       - The file with unsaved edits is marked, keeps the unsaved text, and offers a compare with the agent's version; discarding it is refused until it is saved or reverted
       - After a confirmed discard the file has its pre-turn content again
+      - Each changed hunk is highlighted with a gutter mark and has Accept and Reject above it, with "Accept all (N hunks pending)" and "Reject all" on the first line; deleted lines show as a line marker whose hover shows the removed text. Accept clears the highlight; Reject puts the turn-start lines back as an unsaved edit that Ctrl/Cmd+Z undoes, and the other highlights stay on their lines after typing elsewhere. Lines you typed after the turn, even right next to an agent edit, are not highlighted, and Reject and Reject all leave them; an agent change you edited inside or right beside stays pending but its lens reads "Reject unavailable", and one you undid by hand disappears once its lines match turn start. The Agent changes rows show "N hunks pending" or "reviewed" as soon as the turn finishes, before any file is opened, and the view badge counts pending hunks; a deleted file counts as one deletion, cleared by the row's Accept all action (shown only on the last turn's rows) or by restoring it with Discard. When every counted item is reviewed the badge clears. Reject on one hunk of the added file edits just that hunk; Reject all on it asks to delete the file. After the reload, accepted hunks stay accepted
       - In local mode the editor opens on the session worktree with the panel on the session's Chat tab and no login screen, one window per session, and the agent reads the edited file on its next turn
       - A message sent from the local panel edits the file in the worktree and the editor shows the change; the file:line click opens it at that line
       - The remote session's panel and the local session's panel both show their chats at the same time, with no login screen in either

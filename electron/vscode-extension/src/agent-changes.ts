@@ -27,6 +27,7 @@ import {
   fileDescription,
   fileTooltip,
   parseTurnQuery,
+  pendingHunksText,
   STATUS_LETTER,
   TURN_SCHEME,
   turnDetail,
@@ -34,6 +35,7 @@ import {
   turnQuery,
   type ChangeNode,
   type FileNode,
+  type HunkCount,
 } from './changes-tree.js';
 
 export const CHANGES_VIEW_ID = 'agentHub.changes';
@@ -49,6 +51,8 @@ export const CHANGES_COMMANDS = {
 
 /** Context key the view's welcome text switches on. */
 export const CHANGES_STATE_KEY = 'agentHub.changesState';
+/** Context key: the view shows the newest turn, whose rows can be reviewed. */
+export const CHANGES_LATEST_KEY = 'agentHub.changesShowLatest';
 export type ChangesState = 'disconnected' | 'notGit' | 'noTurns' | 'empty' | 'files';
 
 /** A changed file as it is on disk now. */
@@ -77,7 +81,22 @@ export interface AgentChanges {
   current(): TurnChangesSummary | null;
   /** The turns the history holds, newest first. */
   list(): TurnChangesSummary[];
+  /** The newest turn, whichever one the view shows. */
+  latest(): TurnChangesSummary | null;
+  /** The turn list or the view changed. */
+  onDidChange: vscode.Event<void>;
+  /** A file row of the view was opened. */
+  onDidOpenFile: vscode.Event<FileNode>;
+  /** A file's changes were discarded on disk. */
+  onDidDiscard: vscode.Event<FileNode>;
+  /** Where per-file hunk counts come from, for the latest turn's rows and the badge. */
+  setReviewCounts(source: ReviewCounts): void;
+  /** Redraw rows and badge after review counts changed. */
+  redrawCounts(): void;
 }
+
+/** Hunks of a latest-turn file still to review, or null when not computed. */
+export type ReviewCounts = (turnId: string, relPath: string) => HunkCount | null;
 
 export function registerAgentChanges(
   context: vscode.ExtensionContext,
@@ -92,6 +111,13 @@ export function registerAgentChanges(
   const turnContent = new Map<string, string>();
   const changed = new vscode.EventEmitter<ChangeNode | undefined>();
   const decorationsChanged = new vscode.EventEmitter<vscode.Uri | vscode.Uri[] | undefined>();
+  const didChange = new vscode.EventEmitter<void>();
+  const didOpenFile = new vscode.EventEmitter<FileNode>();
+  const didDiscard = new vscode.EventEmitter<FileNode>();
+  let reviewCounts: ReviewCounts = () => null;
+  /** Counts only describe the newest turn: hunks are reviewed against its start. */
+  const countsFor = (turnId: string, relPath: string): HunkCount | null =>
+    turnId === turns[0]?.turnId ? reviewCounts(turnId, relPath) : null;
 
   const current = (): TurnChangesSummary | null =>
     turns.find((t) => t.turnId === selected) ?? turns[0] ?? null;
@@ -142,7 +168,8 @@ export function registerAgentChanges(
         path: `/${change.path}`,
         query: `status=${STATUS_LETTER[change.status]}`,
       });
-      item.description = fileDescription(change, { dirty, discarded: wasDiscarded });
+      const review = countsFor(turnId, change.path);
+      item.description = fileDescription(change, { dirty, discarded: wasDiscarded, review });
       item.tooltip = fileTooltip(change, { dirty });
       if (dirty) item.iconPath = new vscode.ThemeIcon('warning');
       item.contextValue = wasDiscarded
@@ -180,10 +207,16 @@ export function registerAgentChanges(
             : 'empty';
     void vscode.commands.executeCommand('setContext', CHANGES_STATE_KEY, state);
     const latest = turns[0];
+    // Review actions on rows apply to the newest turn only.
+    void vscode.commands.executeCommand(
+      'setContext',
+      CHANGES_LATEST_KEY,
+      !!turn && turn === latest,
+    );
     view.title = turn && turn !== latest ? 'Agent changes (earlier turn)' : 'Agent changes';
     view.description = turn ? turnDetail(turn) : undefined;
     const count = latest?.files.length ?? 0;
-    view.badge = count ? { value: count, tooltip: changedFilesText(count) } : undefined;
+    view.badge = viewBadge(latest, count);
     if (count) {
       statusItem.text = `$(diff) ${count}`;
       statusItem.tooltip = `${changedFilesText(count)}. Click to review.`;
@@ -192,6 +225,40 @@ export function registerAgentChanges(
     dirtyMark = dirtySignature();
     changed.fire(undefined);
     decorationsChanged.fire(undefined);
+    didChange.fire();
+  }
+
+  /**
+   * Pending hunks once any file of the latest turn has been counted, nothing
+   * when every counted item is reviewed, else the changed-file count.
+   */
+  function viewBadge(
+    latest: TurnChangesSummary | undefined,
+    count: number,
+  ): vscode.ViewBadge | undefined {
+    if (!latest || !count) return undefined;
+    let pending = 0;
+    let counted = 0;
+    for (const f of latest.files) {
+      const c = countsFor(latest.turnId, f.path);
+      if (!c) continue;
+      counted++;
+      pending += c.pending;
+    }
+    if (counted && !pending) return undefined;
+    if (pending) {
+      return {
+        value: pending,
+        tooltip: `${pendingHunksText(pending)} in ${counted} ${counted === 1 ? 'file' : 'files'}; ${changedFilesText(count)}`,
+      };
+    }
+    return { value: count, tooltip: changedFilesText(count) };
+  }
+
+  function redrawCounts(): void {
+    const latest = turns[0];
+    view.badge = viewBadge(latest, latest?.files.length ?? 0);
+    changed.fire(undefined);
   }
 
   // Main's list of turns is the truth; the local list is that answer plus the
@@ -370,6 +437,7 @@ export function registerAgentChanges(
   }
 
   async function openChange(node: FileNode): Promise<void> {
+    didOpenFile.fire(node);
     const { change, turnId } = node;
     const abs = absolute(change.path);
     if (!abs) return;
@@ -446,6 +514,7 @@ export function registerAgentChanges(
     }
     discarded.add(discardKey(turnId, change.path));
     render();
+    didDiscard.fire(node);
   }
 
   async function pickTurn(): Promise<void> {
@@ -547,6 +616,9 @@ export function registerAgentChanges(
     statusItem,
     changed,
     decorationsChanged,
+    didChange,
+    didOpenFile,
+    didDiscard,
     vscode.workspace.registerTextDocumentContentProvider(TURN_SCHEME, content),
     vscode.workspace.registerTextDocumentContentProvider(DISK_SCHEME, diskContent),
     vscode.window.registerFileDecorationProvider(decorations),
@@ -587,5 +659,14 @@ export function registerAgentChanges(
     isDirty,
     current,
     list: () => [...turns],
+    latest: () => turns[0] ?? null,
+    onDidChange: didChange.event,
+    onDidOpenFile: didOpenFile.event,
+    onDidDiscard: didDiscard.event,
+    setReviewCounts(source) {
+      reviewCounts = source;
+      redrawCounts();
+    },
+    redrawCounts,
   };
 }

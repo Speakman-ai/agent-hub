@@ -225,6 +225,21 @@ describe('turn-start content', () => {
     expect(await readTurnFile(repo, 's1', 'missing', 'src/edit.ts')).toBeNull();
   });
 
+  it('serves the file as the turn left it from the end snapshot', async () => {
+    expect(await readTurnFile(repo, 's1', 't1', 'src/edit.ts', 'end')).toBeNull();
+    write('src/edit.ts', 'agent edit\n');
+    await recordTurnEnd(repo, 's1', 't1');
+    write('src/edit.ts', 'later edit\n');
+    expect(await readTurnFile(repo, 's1', 't1', 'src/edit.ts', 'end')).toEqual({
+      kind: 'text',
+      text: 'agent edit\n',
+    });
+    expect(await readTurnFile(repo, 's1', 't1', 'src/edit.ts')).toEqual({
+      kind: 'text',
+      text: 'one\ntwo\n',
+    });
+  });
+
   it('restores modified and deleted files and deletes added ones', async () => {
     write('src/edit.ts', 'agent edit\n');
     rmSync(path.join(repo, 'src/gone.ts'));

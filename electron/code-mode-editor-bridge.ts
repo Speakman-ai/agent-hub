@@ -40,6 +40,7 @@ import {
   type ShipState,
   type TurnChangesSummary,
   type TurnFileContent,
+  type TurnFileMoment,
 } from './code-mode-editor-protocol.js';
 import type { EditorFinalizeResult } from './code-mode-finalize.js';
 import type { EditorReviewResult } from './code-mode-on-demand-review.js';
@@ -96,6 +97,7 @@ export interface EditorBridgeDeps {
       sessionId: string,
       turnId: string,
       path: string,
+      at?: TurnFileMoment,
     ): Promise<TurnRequestResult<TurnFileContent>>;
     discard(sessionId: string, turnId: string, path: string): Promise<TurnRequestResult<null>>;
     /** `git init` in the session's folder, for a folder that is not a repository. */
@@ -361,7 +363,7 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         msg.type === 'turns'
           ? await deps.turns.list(target.sessionId)
           : msg.type === 'turnFile'
-            ? await deps.turns.file(target.sessionId, msg.turnId, msg.path)
+            ? await deps.turns.file(target.sessionId, msg.turnId, msg.path, msg.at)
             : msg.type === 'discardFile'
               ? await deps.turns.discard(target.sessionId, msg.turnId, msg.path)
               : await initRepo!(target.sessionId);

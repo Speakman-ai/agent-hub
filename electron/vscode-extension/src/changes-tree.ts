@@ -84,9 +84,20 @@ export function lineCounts(change: TurnFileChange): string {
   return `+${change.additions} -${change.deletions}`;
 }
 
+/** Hunks of a file to review: still pending, and all the file has now. */
+export interface HunkCount {
+  pending: number;
+  total: number;
+}
+
+/** `3 hunks pending`. */
+export function pendingHunksText(pending: number): string {
+  return `${pending} ${pending === 1 ? 'hunk' : 'hunks'} pending`;
+}
+
 export function fileDescription(
   change: TurnFileChange,
-  flags: { dirty: boolean; discarded: boolean },
+  flags: { dirty: boolean; discarded: boolean; review?: HunkCount | null },
 ): string {
   const parts: string[] = [];
   if (flags.discarded) parts.push('discarded');
@@ -94,6 +105,9 @@ export function fileDescription(
     if (change.status === 'renamed' && change.oldPath) parts.push(`from ${change.oldPath}`);
     const counts = lineCounts(change);
     if (counts) parts.push(counts);
+    if (flags.review) {
+      parts.push(flags.review.pending ? pendingHunksText(flags.review.pending) : 'reviewed');
+    }
   }
   if (flags.dirty) parts.push('unsaved edits');
   return parts.join('  ');
