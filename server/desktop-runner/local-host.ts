@@ -49,6 +49,12 @@ import {
   type VerifyEvidenceEntry,
   type VerifyFeatureRef,
 } from '../../shared/utils/desktopRunnerProtocol.js';
+import {
+  removeRunnerSkillCache,
+  resolveRunnerSkillPaths,
+  runnerSkillCacheDir,
+  writeDeliveredSkillFiles,
+} from './skill-paths.js';
 import type {
   LocalPreviewDriveRequest,
   LocalPreviewDriveResult,
@@ -178,6 +184,12 @@ export interface LocalRunnerHostDeps {
    * continuations included. Null access derives it from the local row.
    */
   setSystemPrompt(sessionId: string, prompt: string, access: DesktopTurnAccess | null): void;
+  /**
+   * Where skill placeholders in a Hub prompt resolve: this app's bundled
+   * default skills, and the root of the per-session cache for files the Hub
+   * delivers. Absent: prompts are used as the Hub sent them.
+   */
+  skillPaths?: { defaultSkillsDir: string; cacheRoot: string };
   /** Back to the locally built prompt; called when the remote turn settles. */
   clearSystemPrompt(sessionId: string): void;
   ptyHost: {
@@ -784,6 +796,28 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
+  /** The Hub's prompt with its skill file placeholders resolved on this machine. */
+  function localSystemPrompt(frame: HubTurnFrame, folder: string | null): string {
+    const roots = deps.skillPaths;
+    if (!roots) return frame.systemPrompt;
+    const cacheDir = runnerSkillCacheDir(roots.cacheRoot, frame.sessionId);
+    let deliveredDir: string | null = null;
+    if (cacheDir) {
+      try {
+        deliveredDir = writeDeliveredSkillFiles(cacheDir, frame.skillFiles ?? []);
+      } catch (err) {
+        console.warn(
+          `[desktop-runner] could not write skill files for ${frame.sessionId}: ${(err as Error).message}`,
+        );
+      }
+    }
+    return resolveRunnerSkillPaths(frame.systemPrompt, {
+      defaultSkillsDir: roots.defaultSkillsDir,
+      worktree: folder,
+      deliveredDir,
+    });
+  }
+
   async function runTurn(hub: { hubUrl: string; hubId: string | null }, frame: HubTurnFrame) {
     const { turnId, sessionId } = frame;
     const hubKey = hubKeyOf(hub);
@@ -863,7 +897,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       await snapshotTurn('start', sessionId, turnId, folder);
       snapshotted = true;
-      deps.setSystemPrompt(sessionId, frame.systemPrompt, frame.access ?? null);
+      deps.setSystemPrompt(sessionId, localSystemPrompt(frame, folder), frame.access ?? null);
       untap = deps.addBroadcastTap((data) => {
         if (data.sessionId !== sessionId) return;
         // The Hub knows the cloud agent, not the local one it was mapped to.
@@ -1374,6 +1408,16 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     frame: HubWorktreeCleanupFrame,
   ): Promise<void> {
     const { sessionId, cleanupId, worktreeName } = frame;
+    // Skill files the Hub delivered for this session are of no further use.
+    if (deps.skillPaths && !busySessions.has(sessionId)) {
+      try {
+        removeRunnerSkillCache(deps.skillPaths.cacheRoot, sessionId);
+      } catch (err) {
+        console.warn(
+          `[desktop-runner] could not remove skill files for ${sessionId}: ${(err as Error).message}`,
+        );
+      }
+    }
     const reply = (
       outcome: RunnerWorktreeCleanupResult['outcome'],
       message: string,

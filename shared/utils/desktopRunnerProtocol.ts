@@ -37,6 +37,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'session-cleanup',
   /** Applies a turn's `access` (read-only CLI flags, blocked tools, git write block). */
   'turn-access',
+  /** Resolves skill file placeholders in a turn's prompt and takes `skillFiles`. */
+  'skill-paths',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -620,6 +622,8 @@ export interface HubTurnFrame {
   cliSessionId?: string | null;
   /** The project's dev server, so the agent's `preview` start can run it locally. */
   devServer?: LocalDevServerSpec | null;
+  /** Skill files the machine cannot have, listed in the prompt under the delivered root. */
+  skillFiles?: RunnerSkillFile[];
   /**
    * How the turn's CLI may touch the workspace, from the session's mode on
    * the Hub. Absent means unrestricted. Sent only to runners that list the
@@ -658,6 +662,28 @@ export interface TurnAutomation {
   actingForUserId: string;
   /** The poller, epic, mode or Finalize run behind the turn. */
   ref?: string | null;
+}
+
+/** One text file of a Hub-only skill, sent with a turn. */
+export interface RunnerSkillFile {
+  /** `<skill>/references/<file>` or `<skill>/scripts/<file>`, `/`-separated. */
+  path: string;
+  content: string;
+  executable?: boolean;
+}
+
+export const RUNNER_SKILL_FILE_MAX_BYTES = 128 * 1024;
+export const RUNNER_SKILL_FILES_MAX_TOTAL_BYTES = 1024 * 1024;
+export const RUNNER_SKILL_FILES_MAX_COUNT = 200;
+
+/** A relative `/`-separated path with no empty, dot or dot-dot segments. */
+export function isSafeRunnerSkillFilePath(p: string): boolean {
+  if (!p || p.length > 512 || p.includes('\\') || p.includes('\0') || p.startsWith('/')) {
+    return false;
+  }
+  return p
+    .split('/')
+    .every((seg) => seg !== '' && seg !== '.' && seg !== '..' && !seg.includes(':'));
 }
 
 export interface HubCancelFrame {
@@ -909,6 +935,25 @@ function capabilities(o: Obj): DesktopRunnerCapability[] | undefined {
   // Unknown capabilities come from newer apps; keep only the ones this build knows.
   const known = new Set<string>(DESKTOP_RUNNER_CAPABILITIES);
   return v.filter((c): c is DesktopRunnerCapability => typeof c === 'string' && known.has(c));
+}
+
+function skillFiles(raw: unknown): RunnerSkillFile[] {
+  if (!Array.isArray(raw) || raw.length > RUNNER_SKILL_FILES_MAX_COUNT) {
+    throw new FrameError('skillFiles must be a list');
+  }
+  let total = 0;
+  return raw.map((f) => {
+    if (!f || typeof f !== 'object' || Array.isArray(f)) {
+      throw new FrameError('skillFiles entries must be objects');
+    }
+    const o = f as Obj;
+    const p = text(o, 'path', 512);
+    if (!isSafeRunnerSkillFilePath(p)) throw new FrameError('skillFiles path is not allowed');
+    const content = text(o, 'content', RUNNER_SKILL_FILE_MAX_BYTES);
+    total += content.length;
+    if (total > RUNNER_SKILL_FILES_MAX_TOTAL_BYTES) throw new FrameError('skillFiles is too large');
+    return { path: p, content, ...(o.executable === true ? { executable: true } : {}) };
+  });
 }
 
 function devServerSpec(raw: unknown): LocalDevServerSpec {
@@ -1389,6 +1434,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.devServer ? { devServer: devServerSpec(o.devServer) } : {}),
         ...(o.access ? { access: turnAccess(o.access) } : {}),
         ...(o.automation ? { automation: turnAutomation(o.automation) } : {}),
+        ...(o.skillFiles ? { skillFiles: skillFiles(o.skillFiles) } : {}),
       };
     case 'cancel':
       return { type: 'cancel', turnId: id(o, 'turnId') };

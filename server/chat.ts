@@ -11,6 +11,7 @@ import { localDevServerSpecFromConfig } from './desktop-runner/hub-preview.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import { runDesktopRunnerTurn } from './desktop-runner/cloud-turn.js';
 import { desktopTurnAccess } from './desktop-runner/turn-access.js';
+import { DEFAULT_SKILLS_DIR } from './routes/skills.js';
 import {
   DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE,
   desktopHandoffInFlight,
@@ -4288,6 +4289,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   },
                 }
               : {}),
+            skillRoots: { defaultSkillsDir: DEFAULT_SKILLS_DIR, repoDir: project.cwd || null },
           },
         );
         return;

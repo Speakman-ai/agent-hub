@@ -175,6 +175,7 @@ describe('desktop runner (Electron main)', () => {
         'session-worktree',
         'session-cleanup',
         'turn-access',
+        'skill-paths',
       ],
       automatedTurns: true,
     });
@@ -240,6 +241,7 @@ describe('desktop runner (Electron main)', () => {
         'session-worktree',
         'session-cleanup',
         'turn-access',
+        'skill-paths',
       ],
     });
   });

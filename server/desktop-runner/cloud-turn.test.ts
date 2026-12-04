@@ -270,3 +270,48 @@ describe('automated turns', () => {
     expect(withAutomation(null, null)).toBeNull();
   });
 });
+
+describe('runDesktopRunnerTurn skill paths', () => {
+  const prompt = [
+    '## Loaded Skill: demo',
+    'Source: default',
+    '',
+    'body',
+    '',
+    '### References',
+    '- references/a.md — 1 bytes — `/hub/default-skills/demo/references/a.md`',
+  ].join('\n');
+
+  async function sentPrompt(capabilities: string[] | null) {
+    const t = setup({ connect: false });
+    t.reg = t.registry.register(
+      {
+        userId: 'alice',
+        machineId: 'mac-1',
+        machineName: 'Alice Mac',
+        appVersion: '1',
+        folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
+        ...(capabilities ? { capabilities: capabilities as never } : {}),
+      },
+      { send: (f) => (t.sent.push(f), true), close: () => {} },
+    );
+    void runDesktopRunnerTurn(t.deps, {
+      ...t.args,
+      systemPrompt: prompt,
+      skillRoots: { defaultSkillsDir: '/hub/default-skills', repoDir: null },
+    });
+    await tick();
+    return t.sent.find((f) => f.type === 'turn') as { systemPrompt: string };
+  }
+
+  it('sends placeholder skill roots to a machine that resolves them', async () => {
+    const turn = await sentPrompt(['skill-paths']);
+    expect(turn.systemPrompt).toContain('`{{agent-hub-skill-root:default}}/demo/references/a.md`');
+    expect(turn.systemPrompt).not.toContain('/hub/default-skills');
+  });
+
+  it('sends the prompt unchanged to an app without the capability', async () => {
+    const turn = await sentPrompt(null);
+    expect(turn.systemPrompt).toBe(prompt);
+  });
+});

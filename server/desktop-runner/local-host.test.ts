@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   clearDesktopRunnerSystemPrompt,
   desktopRunnerSystemPromptFor,
@@ -718,5 +721,51 @@ describe('hand-off push requests', () => {
     fresh.host.handleMessage(inbound(pushFrame));
     await vi.waitFor(() => expect(results(fresh.t.sent)).toHaveLength(1));
     expect(results(fresh.t.sent)[0]).toMatchObject({ ok: false, code: 'no_worktree' });
+  });
+});
+
+describe('local desktop runner host skill paths', () => {
+  it('resolves skill placeholders on this machine and drops the cache on cleanup', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-skill-paths-'));
+    try {
+      const defaults = path.join(root, 'default-skills');
+      fs.mkdirSync(path.join(defaults, 'demo', 'references'), { recursive: true });
+      fs.writeFileSync(path.join(defaults, 'demo', 'references', 'a.md'), 'A');
+      const cacheRoot = path.join(root, 'cache');
+      const t = makeDeps({ skillPaths: { defaultSkillsDir: defaults, cacheRoot } });
+      const host = createLocalRunnerHost(t.deps);
+      const systemPrompt = [
+        '## Loaded Skill: demo',
+        '### References',
+        '- references/a.md — 1 bytes — `{{agent-hub-skill-root:default}}/demo/references/a.md`',
+        '- references/b.md — 1 bytes — `{{agent-hub-skill-root:delivered}}/ws/references/b.md`',
+      ].join('\n');
+      host.handleMessage(
+        inbound({
+          ...turn({ systemPrompt }),
+          skillFiles: [{ path: 'ws/references/b.md', content: 'B' }],
+        }),
+      );
+      await settle(t.sent);
+      const local = t.prompts.get('cloud-s1')!;
+      const cached = path.join(cacheRoot, 'cloud-s1', 'ws', 'references', 'b.md');
+      expect(local).toContain(`\`${path.join(defaults, 'demo', 'references', 'a.md')}\``);
+      expect(local).toContain(`\`${cached}\``);
+      expect(fs.readFileSync(cached, 'utf-8')).toBe('B');
+
+      host.handleMessage(
+        inbound({
+          type: 'worktree-cleanup',
+          cleanupId: 'c1',
+          sessionId: 'cloud-s1',
+          remoteProjectId: 'cloud-proj',
+          worktreeName: 'session-cloud-s1',
+          pushedSha: null,
+        }),
+      );
+      await vi.waitFor(() => expect(fs.existsSync(path.join(cacheRoot, 'cloud-s1'))).toBe(false));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
