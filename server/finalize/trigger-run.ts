@@ -1,6 +1,7 @@
 /**
  * Shared Finalize run kickoff for card and session routes.
  */
+import { beginFinalizeForSession } from '../on-demand-review/finalize-hook.js';
 import { desktopRunnerTarget, machineLabel } from '../desktop-runner/session-runner.js';
 import { settleSessionRetarget } from '../session-retarget.js';
 import {
@@ -453,6 +454,20 @@ async function kickoffFinalizeRunBody(
  * promise after kickoff, then released when that promise settles.
  */
 async function kickoffFinalizeRun(
+  deps: RouteDeps,
+  args: Omit<KickoffFinalizeRunArgs, 'onFinalizeStarted' | 'onFinalizeSettled'>,
+): ReturnType<typeof kickoffFinalizeRunBody> {
+  // No on-demand review may run or start while Finalize starts; once the
+  // run row exists the review service refuses on its own.
+  const release = beginFinalizeForSession(args.session.id);
+  try {
+    return await kickoffFinalizeRunExclusive(deps, args);
+  } finally {
+    release();
+  }
+}
+
+async function kickoffFinalizeRunExclusive(
   deps: RouteDeps,
   args: Omit<KickoffFinalizeRunArgs, 'onFinalizeStarted' | 'onFinalizeSettled'>,
 ): ReturnType<typeof kickoffFinalizeRunBody> {

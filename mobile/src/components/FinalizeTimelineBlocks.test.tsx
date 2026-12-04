@@ -285,3 +285,43 @@ describe('where a Finalize step ran', () => {
     expect(text).toContain('so the Hub did not review it');
   });
 });
+
+describe('renderTimelineSystemMessage on-demand review', () => {
+  it('renders the result and each finding', () => {
+    const msg = systemMessage({
+      kind: 'on_demand_review',
+      review: {
+        id: 'r1',
+        sessionId: 's1',
+        status: 'changes_requested',
+        verdict: 'changes_requested',
+        startedAt: 0,
+        endedAt: 1,
+        baseBranch: 'main',
+        headSha: null,
+        message: null,
+        baseNote: null,
+        ranOn: null,
+        changedFileCount: 1,
+        partial: false,
+        changesInProgress: false,
+        findings: [
+          {
+            id: 'f1',
+            path: 'src/a.ts',
+            lineStart: 3,
+            lineEnd: 3,
+            severity: 6,
+            body: 'Off by one.',
+          },
+        ],
+      },
+    });
+    const renderer = render(renderTimelineSystemMessage(msg));
+    const text = allText(renderer);
+    expect(text).toContain('1 finding');
+    expect(text).toContain('src/a.ts:3');
+    expect(text).toContain('Off by one.');
+    expect(byTestId(renderer, 'on-demand-review-finding')).toHaveLength(1);
+  });
+});

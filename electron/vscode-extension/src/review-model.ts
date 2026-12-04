@@ -177,9 +177,16 @@ const STATUS_TEXT: Record<ShipFinding['status'], string> = {
   settled: 'settled',
 };
 
-/** Thread label: `Review round 2 · severity 7/10 · open`. */
+/** Label of an on-demand review, kept apart from any Finalize round. */
+export const ON_DEMAND_REVIEW_LABEL = 'On-demand review';
+
+/** Thread label: `Review round 2 · severity 7/10 · open`, or `On-demand review · ...`. */
 export function threadLabel(finding: ShipFinding): string {
-  const round = finding.round !== null ? `Review round ${finding.round}` : 'Review';
+  const round = finding.onDemand
+    ? ON_DEMAND_REVIEW_LABEL
+    : finding.round !== null
+      ? `Review round ${finding.round}`
+      : 'Review';
   return `${round} · ${severityText(finding)} · ${STATUS_TEXT[finding.status]}`;
 }
 
@@ -209,13 +216,14 @@ function where(finding: ShipFinding, line: number | null): string {
 }
 
 function header(finding: ShipFinding): string {
-  const round = finding.round !== null ? `round ${finding.round}, ` : '';
+  const round = !finding.onDemand && finding.round !== null ? `round ${finding.round}, ` : '';
   return `(${round}${severityText(finding)})`;
 }
 
 /** Composer text for Ask agent to fix. `line` is where the finding is now, 1-based. */
 export function askToFixPrompt(finding: ShipFinding, line: number | null): string {
-  return `Fix this Finalize review finding ${header(finding)}${where(finding, line)}:\n\n${quote(
+  const kind = finding.onDemand ? 'on-demand review' : 'Finalize review';
+  return `Fix this ${kind} finding ${header(finding)}${where(finding, line)}:\n\n${quote(
     finding.body,
   )}\n`;
 }

@@ -31,6 +31,7 @@ import { FINALIZE_METRICS_SCHEMA } from './finalize/metrics-schema.js';
 import { migrateFinalizeOutcomes, UPSERT_FINALIZE_OUTCOME_SQL } from './finalize/outcomes.js';
 import { TEST_INVENTORY_SCHEMA_SQL } from './finalize/test-inventory-schema.js';
 import { FAILED_TESTS_SCHEMA_SQL } from './finalize/failed-tests-schema.js';
+import { ON_DEMAND_REVIEW_SCHEMA_SQL } from './on-demand-review/schema.js';
 import { LOG_FAILURES_SCHEMA_SQL } from './finalize/log-failures-schema.js';
 import { REFLECTOR_RUNS_SCHEMA } from './reflector-schema.js';
 import {
@@ -1509,6 +1510,7 @@ function initDb(dataDir: string): void {
   db.exec(LESSON_EVAL_REQUESTS_SCHEMA);
   db.exec(TEST_INVENTORY_SCHEMA_SQL);
   db.exec(FAILED_TESTS_SCHEMA_SQL);
+  db.exec(ON_DEMAND_REVIEW_SCHEMA_SQL);
   db.exec(LOG_FAILURES_SCHEMA_SQL);
 
   // Finalize↔GitHub parity harness — one row per (project, commit) recording

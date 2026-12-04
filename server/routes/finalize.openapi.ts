@@ -44,9 +44,9 @@ const FindingReplySchema = z.object({
   body: z.string(),
   author: z.string(),
   createdAt: z.number().int().openapi({ description: 'Unix millis.' }),
-  outcome: z.enum(FINDING_REPLY_OUTCOMES).openapi({
+  outcome: z.enum(FINDING_REPLY_OUTCOMES).optional().openapi({
     description:
-      'What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran.',
+      'Absent on replies to an on-demand review finding, which no review pass weighs. What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran.',
   }),
 });
 
@@ -950,6 +950,26 @@ const ShipStateFindingSchema = z.object({
   replies: z.array(ShipStateFindingReplySchema).openapi({
     description: 'Replies a person left on the finding, oldest first.',
   }),
+  onDemand: z.literal(true).optional().openapi({
+    description:
+      "From the session's latest on-demand review, not a Finalize run: `round` is null, `commit` is the working-tree snapshot it read, and it cannot be disputed.",
+  }),
+});
+
+const ShipStateOnDemandReviewSchema = z.object({
+  id: z.string(),
+  status: z.enum(['running', 'approved', 'changes_requested', 'no_changes', 'failed', 'cancelled']),
+  verdict: z.string().nullable(),
+  startedAt: z.number().int().openapi({ description: 'Unix millis.' }),
+  endedAt: z.number().int().nullable(),
+  baseBranch: z.string().nullable(),
+  message: z.string().nullable().openapi({
+    description: 'Why it failed, was cancelled, or had nothing to review.',
+  }),
+  ranOn: z.string().nullable(),
+  findingCount: z.number().int(),
+  partial: z.boolean(),
+  changesInProgress: z.boolean(),
 });
 
 export const FinalizeShipStateResponseSchema = registerComponent(
@@ -966,7 +986,11 @@ export const FinalizeShipStateResponseSchema = registerComponent(
       }),
       findings: z.array(ShipStateFindingSchema).openapi({
         description:
-          "Reviewer findings from the latest run's latest review pass, plus the previous pass's findings the latest no longer raised (status `settled`).",
+          "Reviewer findings from the latest run's latest review pass, plus the previous pass's findings the latest no longer raised (status `settled`), then the latest on-demand review's findings (`onDemand: true`).",
+      }),
+      onDemandReview: ShipStateOnDemandReviewSchema.nullable().openapi({
+        description:
+          "The session's latest on-demand review (a review run on request, outside Finalize); null when it never had one.",
       }),
     })
     .openapi({

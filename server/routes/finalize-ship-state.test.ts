@@ -468,7 +468,13 @@ describe('GET /api/sessions/:sessionId/finalize-ship-state', () => {
   it('returns an empty state for a session with no runs', async () => {
     const sessionId = seedSession();
     const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);
-    expect(res.body).toEqual({ run: null, jobs: [], failures: [], findings: [] });
+    expect(res.body).toEqual({
+      run: null,
+      jobs: [],
+      failures: [],
+      findings: [],
+      onDemandReview: null,
+    });
     expect(FinalizeShipStateResponseSchema.safeParse(res.body).success).toBe(true);
   });
 

@@ -6,6 +6,8 @@
  * Metadata parsing is shared with web (`@shared/utils/finalizeTimeline`,
  * `@shared/utils/turnChangeSummary`); only the presentation lives here.
  */
+import { parseOnDemandReviewMetadata } from '@shared/utils/onDemandReview';
+import { OnDemandReviewBlock } from './OnDemandReview';
 import React, { useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'react-native';
 import AppIcon from './AppIcon';
@@ -813,6 +815,9 @@ export function renderTimelineSystemMessage(
   }
   if (parseAgentPlanMetadata(message.metadata)) {
     return <AgentPlanBlock message={message} />;
+  }
+  if (parseOnDemandReviewMetadata(message.metadata)) {
+    return <OnDemandReviewBlock message={message} />;
   }
   switch (parseFinalizeTimelineKind(message.metadata)) {
     case 'finalize_run_started':

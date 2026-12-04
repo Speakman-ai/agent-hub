@@ -1,4 +1,6 @@
 import React, { memo, useState, useMemo } from 'react';
+import OnDemandReviewBlock from './OnDemandReviewBlock';
+import { parseOnDemandReviewMetadata } from '@shared/utils/onDemandReview';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
@@ -388,6 +390,8 @@ function ChatMessage({
   onInterrupt,
   onOpenPrDetail,
   onStartFollowUp,
+  /** Put text in the composer (Ask agent to fix on an on-demand review finding). */
+  onAskAgent,
   inFlightWhileStreaming = false,
 }: any) {
   const isSystem = message.role === 'system';
@@ -424,6 +428,9 @@ function ChatMessage({
     }
     if (parseAgentPlanMetadata(message.metadata)) {
       return <AgentPlanBlock message={message} />;
+    }
+    if (parseOnDemandReviewMetadata(message.metadata)) {
+      return <OnDemandReviewBlock message={message} onAskAgent={onAskAgent} />;
     }
     const finalizeKind = parseFinalizeTimelineKind(message.metadata);
     if (finalizeKind === 'finalize_run_started') {

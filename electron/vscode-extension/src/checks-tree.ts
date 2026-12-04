@@ -11,7 +11,7 @@ import * as vscode from 'vscode';
 import type { ShipFailure, ShipFinding } from '../../code-mode-editor-protocol.js';
 import type { FailedChecksSource } from './ci-diagnostics.js';
 import { clip, locationText, type FailedJob } from './ci-failures.js';
-import { findingSummary, severityText } from './review-model.js';
+import { findingSummary, ON_DEMAND_REVIEW_LABEL, severityText } from './review-model.js';
 
 export const CHECKS_VIEW_ID = 'agentHub.checks';
 export const CHECK_GROUPS = ['failures', 'findings'] as const;
@@ -93,8 +93,13 @@ function failureLabel(failure: ShipFailure): string {
   return clip(failure.test ? `${failure.test}: ${first}` : first, 160) || 'Failure';
 }
 
+/**
+ * `agentHubFinding <online|offline> <status>`; an on-demand finding is
+ * `agentHubOnDemandFinding ...`, which the Dispute menus do not match.
+ */
 export function findingContextValue(finding: ShipFinding, online: boolean): string {
-  return `agentHubFinding ${online ? 'online' : 'offline'} ${finding.status}`;
+  const kind = finding.onDemand ? 'agentHubOnDemandFinding' : 'agentHubFinding';
+  return `${kind} ${online ? 'online' : 'offline'} ${finding.status}`;
 }
 
 export function createChecksTree(deps: ChecksTreeDeps) {
@@ -222,7 +227,7 @@ export function createChecksTree(deps: ChecksTreeDeps) {
         : finding.location
           ? `${finding.location.path} (not in this folder)`
           : 'no location';
-      item.description = `${at} · ${severityText(finding)} · ${finding.status}`;
+      item.description = `${finding.onDemand ? `${ON_DEMAND_REVIEW_LABEL} · ` : ''}${at} · ${severityText(finding)} · ${finding.status}`;
       item.tooltip = new vscode.MarkdownString(finding.body);
       item.iconPath = new vscode.ThemeIcon(STATUS_ICON[finding.status]);
       item.contextValue = findingContextValue(finding, deps.online());

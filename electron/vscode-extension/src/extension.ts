@@ -8,7 +8,8 @@
  * starts or cancels a run; a second status bar item follows it. The Epic
  * view lists the session's epic (or the owner's cards) as main pushes it.
  * Reviewer findings show as comment threads and in the checks view; failed
- * checks show in the Problems panel and the checks view.
+ * checks show in the Problems panel and the checks view. `Agent Hub: Review
+ * changes` runs an on-demand review of the current changes on this machine.
  */
 import * as vscode from 'vscode';
 import type {
@@ -24,6 +25,7 @@ import { watchBranch, type BranchWatch } from './branch.js';
 import { EPIC_COMMANDS, registerEpicProgress } from './epic-progress.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
+import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes.js';
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { buildSelection } from './selection.js';
 import {
@@ -43,6 +45,7 @@ export const COMMANDS = {
   ...CHANGES_COMMANDS,
   ...EPIC_COMMANDS,
   ...REVIEW_COMMANDS,
+  ...REVIEW_CHANGES_COMMANDS,
   ...CI_COMMANDS,
 } as const;
 
@@ -208,6 +211,7 @@ export function activate(
   registerFinalize(context, { send, shipState, focusChat: () => focus('chat') });
   const failures = registerCiFailures(context, { send, folder, store: shipState });
   const review = registerReviewFindings(context, { send, folder, store: shipState, failures });
+  registerReviewChanges(context, { send, shipState });
   async function refreshShipState(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'shipState' });

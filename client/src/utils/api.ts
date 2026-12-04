@@ -2,6 +2,7 @@ import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
+import type { OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { SessionPoller } from '@shared/utils/sessionPoller';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
@@ -3104,6 +3105,24 @@ export const api = {
       // click came from the machine it runs on.
       body: JSON.stringify(machineId ? { mode, machineId } : { mode }),
     }),
+  /** The session's latest on-demand review (a review outside Finalize) and its history. */
+  getOnDemandReview: (sessionId: string, opts: { signal?: AbortSignal } = {}) =>
+    fetchJSON<{
+      review: OnDemandReviewSummary | null;
+      history: OnDemandReviewSummary[];
+      running: boolean;
+    }>(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`, { signal: opts.signal }),
+  /** Review the session's current changes on its machine; returns the running review when one runs. */
+  startOnDemandReview: (sessionId: string) =>
+    fetchJSON<{ review: OnDemandReviewSummary; alreadyRunning: boolean }>(
+      `/sessions/${encodeURIComponent(sessionId)}/on-demand-review`,
+      { method: 'POST', body: '{}' },
+    ),
+  cancelOnDemandReview: (sessionId: string) =>
+    fetchJSON<{ review: OnDemandReviewSummary }>(
+      `/sessions/${encodeURIComponent(sessionId)}/on-demand-review/cancel`,
+      { method: 'POST', body: '{}' },
+    ),
   pushFinalizeRun: (projectId: any, runId: any, { force = false }: any = {}) =>
     fetchJSON(`/projects/${projectId}/finalize/${runId}/push`, {
       method: 'POST',

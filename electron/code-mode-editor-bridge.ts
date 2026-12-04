@@ -41,6 +41,7 @@ import {
   type TurnFileContent,
 } from './code-mode-editor-protocol.js';
 import type { EditorFinalizeResult } from './code-mode-finalize.js';
+import type { EditorReviewResult } from './code-mode-on-demand-review.js';
 import type { TurnRequestResult } from './code-mode-turn-changes.js';
 import type { ReviewActionResult } from './code-mode-review-actions.js';
 
@@ -126,6 +127,11 @@ export interface EditorBridgeDeps {
   finalize?: {
     start(target: EditorBridgeTarget, level: FinalizeLevel): Promise<EditorFinalizeResult>;
     cancel(target: EditorBridgeTarget): Promise<EditorFinalizeResult>;
+  };
+  /** On-demand reviews of the session's current changes, on its Hub. */
+  onDemandReview?: {
+    start(target: EditorBridgeTarget): Promise<EditorReviewResult>;
+    cancel(target: EditorBridgeTarget): Promise<EditorReviewResult>;
   };
   log?: (message: string) => void;
   newToken?: () => string;
@@ -406,6 +412,35 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         },
       };
     }
+    if (msg.type === 'startReview' || msg.type === 'cancelReview') {
+      if (!deps.onDemandReview) {
+        return fail(503, 'unavailable', 'On-demand reviews are not available here.');
+      }
+      const result =
+        msg.type === 'startReview'
+          ? await deps.onDemandReview.start(target)
+          : await deps.onDemandReview.cancel(target);
+      if (result.ok) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            review: result.value.review,
+            ...(result.value.alreadyRunning ? { alreadyRunning: true } : {}),
+          },
+        };
+      }
+      const status = { refused: 409, 'no-review': 409, unavailable: 502 }[result.error];
+      return {
+        status,
+        body: {
+          ok: false,
+          error: result.error,
+          message: result.message,
+          ...(result.hubError ? { hubError: result.hubError } : {}),
+        },
+      };
+    }
     if (msg.type === 'epicProgress') {
       if (!deps.epicProgress) return fail(503, 'unavailable', 'Epic progress is not available.');
       if (msg.refresh) await deps.epicProgress.refresh(target.sessionId);
@@ -423,6 +458,7 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       const sent = deps.askAgent(target.sessionId, {
         prompt: msg.prompt,
         ...(msg.selection ? { selection: msg.selection } : {}),
+        ...(msg.send ? { send: true as const } : {}),
       });
       return sent.ok ? { status: 200, body: { ok: true } } : fail(409, sent.error, sent.message);
     }

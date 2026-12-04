@@ -9,7 +9,7 @@ import { createDispatchAndWaitForTurnEnd } from './dispatch-and-wait.js';
 import { createPushAndCreatePr } from './push-and-create-pr.js';
 import type { CancelSignal, FixDispatchTrigger } from './fix-dispatch.js';
 import type { RunReviewerOnLocalDiff } from './reviewer-dispatch.js';
-import { createInSessionReviewer } from './in-session-reviewer.js';
+import { createInSessionReviewer, type InSessionReviewerDeps } from './in-session-reviewer.js';
 import { finalizeTurnEndSubscriber } from './turn-end.js';
 import { createSpawnFinalizeFixTurn } from './spawn-fix-turn.js';
 import { buildEnrichedPrompt } from '../chat.js';
@@ -48,14 +48,13 @@ async function stubDispatchAndWaitForTurnEnd(_args: {
   );
 }
 
-// Public API
-
-export function buildOrchestratorDeps(
-  routeDeps: RouteDeps,
-  card: KanbanCardRow,
-  projectId: string,
-): OrchestratorDeps {
-  const runReviewer = createInSessionReviewer({
+/**
+ * The in-session reviewer's dependencies bound to the live server: the
+ * Finalize review phase and the on-demand review both use them, so both run
+ * the same reviewer the same way.
+ */
+export function buildInSessionReviewerDeps(routeDeps: RouteDeps): InSessionReviewerDeps {
+  return {
     stmts: routeDeps.stmts,
     broadcast: routeDeps.broadcast,
     getEnrichedAgent: routeDeps.getEnrichedAgent,
@@ -89,7 +88,17 @@ export function buildOrchestratorDeps(
       holdMs: routeDeps.config.desktopHeldTurnTtlMinutes * 60_000,
       reportPhaseDetail: createFinalizePhaseDetailReporter(routeDeps),
     },
-  });
+  };
+}
+
+// Public API
+
+export function buildOrchestratorDeps(
+  routeDeps: RouteDeps,
+  card: KanbanCardRow,
+  projectId: string,
+): OrchestratorDeps {
+  const runReviewer = createInSessionReviewer(buildInSessionReviewerDeps(routeDeps));
 
   // One spawn helper, shared by both dispatch seams: the fix-dispatch loop
   // (failed step / reviewer changes) and the rebase-conflict dispatch. Both

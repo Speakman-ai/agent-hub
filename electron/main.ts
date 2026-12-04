@@ -143,6 +143,7 @@ import {
   createHubBoardProgressFetcher,
 } from './code-mode-epic-progress.js';
 import { createEditorFinalize } from './code-mode-finalize.js';
+import { createEditorOnDemandReview } from './code-mode-on-demand-review.js';
 import { createHubFindingReplies, createReviewActions } from './code-mode-review-actions.js';
 import { createCodeModeWorkspaces } from './code-mode-workspace.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
@@ -523,6 +524,10 @@ const editorBridge = createEditorBridge({
     start: (target, level) => editorFinalize.start(target, level),
     cancel: (target) => editorFinalize.cancel(target),
   },
+  onDemandReview: {
+    start: (target) => editorOnDemandReview.start(target),
+    cancel: (target) => editorOnDemandReview.cancel(target),
+  },
   log: (message) => console.log(message),
 });
 
@@ -681,6 +686,14 @@ const editorFinalize = createEditorFinalize({
   getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
   // A desktop-run session's hand-off checks the request came from its machine.
   machineId: (target) => (isLocalUiHub(target.hubUrl) ? null : desktopRunnerSettings.machineId()),
+  refresh: (sessionId) => shipStateFollowers.refresh(sessionId),
+  log: (message) => console.log(message),
+});
+
+// Agent Hub: Review changes in the editor starts and cancels an on-demand
+// review of the session's current changes on its Hub.
+const editorOnDemandReview = createEditorOnDemandReview({
+  getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
   refresh: (sessionId) => shipStateFollowers.refresh(sessionId),
   log: (message) => console.log(message),
 });

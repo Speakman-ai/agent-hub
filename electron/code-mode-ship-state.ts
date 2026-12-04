@@ -28,6 +28,7 @@ import {
   SHIP_FAILURE_KINDS,
   SHIP_FINDING_STATUSES,
   SHIP_JOB_STATUSES,
+  SHIP_ON_DEMAND_STATUSES,
   SHIP_PR_MERGE_STATES,
   SHIP_STATE_VERSION,
   shipRunAwaitingMerge,
@@ -42,6 +43,8 @@ import {
   type ShipJob,
   type ShipJobStatus,
   type ShipLocation,
+  type ShipOnDemandReview,
+  type ShipOnDemandStatus,
   type ShipPrMerge,
   type ShipPrMergeState,
   type ShipRun,
@@ -282,7 +285,34 @@ async function mapFinding(
   if (commit && /^[0-9a-f]{7,64}$/.test(commit)) finding.commit = commit;
   const location = await mapLocation(folder, r, resolve, 'line', 'endLine');
   if (location) finding.location = location;
+  if (r.onDemand === true) finding.onDemand = true;
   return finding;
+}
+
+/** The Hub's latest on-demand review; null when it reports none (or is older than the field). */
+function mapOnDemandReview(raw: unknown): ShipOnDemandReview | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = rec(raw);
+  const id = str(r.id, 128);
+  const status = (SHIP_ON_DEMAND_STATUSES as readonly string[]).includes(r.status as string)
+    ? (r.status as ShipOnDemandStatus)
+    : null;
+  const startedAt = iso(r.startedAt);
+  if (!id || !status || !startedAt) return null;
+  const count = int(r.findingCount);
+  return {
+    id,
+    status,
+    verdict: str(r.verdict, 64),
+    startedAt,
+    finishedAt: iso(r.endedAt),
+    baseBranch: str(r.baseBranch, 256),
+    message: str(r.message, 4096),
+    ranOn: str(r.ranOn, 255),
+    findingCount: count !== null && count >= 0 ? count : 0,
+    partial: r.partial === true,
+    changesInProgress: r.changesInProgress === true,
+  };
 }
 
 function mapFindingReply(raw: unknown): ShipFindingReply | null {
@@ -344,6 +374,8 @@ export async function mapHubShipState(
     failures: await mapList(r.failures, (f) => mapFailure(f, ctx.folder, cached)),
     findings: await mapList(r.findings, (f) => mapFinding(f, ctx.folder, cached)),
   };
+  const onDemandReview = mapOnDemandReview(r.onDemandReview);
+  if (onDemandReview) state.onDemandReview = onDemandReview;
   return scrubShipState(state, ctx.folder);
 }
 
@@ -585,7 +617,7 @@ export function createShipStateFollowers(deps: ShipStateFollowersDeps) {
     f.state = state;
     f.answers++;
     sendLatest(f);
-    if (state.run?.active) {
+    if (state.run?.active || state.onDemandReview?.status === 'running') {
       f.idleDelay = poll.idleMinMs;
       schedule(f, poll.activeMs);
     } else if (state.run && watchingMerge(state.run, poll.mergeWatchMs)) {

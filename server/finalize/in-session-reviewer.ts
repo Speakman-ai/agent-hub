@@ -294,6 +294,8 @@ export async function runReviewerTurn(
      * the run, or who set the Finalize level. Defaults to the level's setter.
      */
     actingForUserId?: string | null;
+    /** An on-demand review: see {@link OnDemandReviewerOptions}. */
+    onDemand?: OnDemandReviewerOptions;
   },
 ): Promise<ReviewerRunResult> {
   const { runId, worktreePath, card, project, inputs } = args;
@@ -419,9 +421,17 @@ export async function runReviewerTurn(
     // the wait for an offline machine and the diff all happen there before
     // the prompt is built, so the prompt describes the machine's branch.
     const desktopTarget = desktopRunnerTarget(session);
-    let desktopReview: PreparedDesktopReview | null = null;
+    const onDemand = args.onDemand ?? null;
+    let desktopReview: PreparedDesktopReview | null = onDemand?.desktop ?? null;
     let reviewInputs: ReviewerLocalDiffInputs = inputs;
-    if (desktopTarget) {
+    if (desktopTarget && onDemand && !desktopReview) {
+      // The caller computed the diff; it must also have cleared the machine.
+      throw new DesktopReviewError(
+        'unsupported',
+        `This session runs on ${machineLabel(desktopTarget)}; its review must run there.`,
+      );
+    }
+    if (desktopTarget && !onDemand) {
       if (!deps.desktop) {
         throw new DesktopReviewError(
           'unsupported',
@@ -466,7 +476,11 @@ export async function runReviewerTurn(
       project,
       embedDiff: false,
       fullSpecAttached,
+      ...(onDemand ? { scope: 'working_tree' as const, baseNote: onDemand.baseNote ?? null } : {}),
     });
+    // An on-demand review leaves the session's process slot free, so the
+    // session agent can keep working; its own cancel signal stops it.
+    const reviewerSlot = onDemand ? undefined : deps.activeProcesses;
 
     const enrichedSystem = deps.buildEnrichedPrompt(reviewer);
     const systemPrompt = composeReviewerSystemPrompt(enrichedSystem, project, card);
@@ -576,7 +590,7 @@ export async function runReviewerTurn(
         timeoutMs,
         signal: args.signal,
         skillRoots: { defaultSkillsDir: DEFAULT_SKILLS_DIR, repoDir: project.cwd || null },
-        activeProcesses: deps.activeProcesses,
+        activeProcesses: reviewerSlot,
         onText: (content) =>
           deps.broadcast({
             type: 'stream',
@@ -629,7 +643,7 @@ export async function runReviewerTurn(
           timeoutMs,
           signal: args.signal,
           sessionId,
-          activeProcesses: deps.activeProcesses,
+          activeProcesses: reviewerSlot,
           spawnFn,
           broadcast: deps.broadcast,
           reviewerName: reviewer.name,
@@ -804,7 +818,7 @@ export async function runReviewerTurn(
           timeoutMs,
           signal: args.signal,
           sessionId,
-          activeProcesses: deps.activeProcesses,
+          activeProcesses: reviewerSlot,
           spawnFn,
           broadcast: deps.broadcast,
           reviewerName: reviewer.name,
@@ -839,10 +853,11 @@ export async function runReviewerTurn(
     // Prepend any engine-switch notices so the human reading the review knows a
     // different model produced it — the user did not ask for the switch, so it
     // has to be visible rather than letting another engine answer silently.
-    const visibleText = prependFailoverNotices(
+    const reviewText = prependFailoverNotices(
       buildVisibleReviewerText(rawText, parsed.task),
       failoverNotices,
     );
+    const visibleText = onDemand ? `${onDemand.label}\n\n${reviewText}` : reviewText;
 
     // Persist the assistant message into the session timeline. Use the
     // SAME id we used for the streaming events so subscribers can join
@@ -856,7 +871,7 @@ export async function runReviewerTurn(
         engine,
         model,
         null,
-        desktopReview ? withAutomation(null, desktopReview.automation) : null,
+        reviewerMessageMetadata(desktopReview, onDemand),
         reviewer.id,
         reviewer.name,
         reviewer.color ?? null,
@@ -950,6 +965,36 @@ export async function runReviewerTurn(
       selection: parsed.task.selection,
     };
   }
+}
+
+/**
+ * How an on-demand review (no Finalize run) differs from a Finalize review:
+ * the caller has already computed the diff of the current changes, cleared a
+ * desktop-run session's machine, and wants the reply labelled in the chat.
+ */
+export interface OnDemandReviewerOptions {
+  reviewId: string;
+  /** First line of the reviewer's chat message. */
+  label: string;
+  /** Note on the base the diff was taken against (could not be refreshed, not found). */
+  baseNote?: string | null;
+  /** For a desktop-run session: the machine review the caller prepared. */
+  desktop?: PreparedDesktopReview | null;
+}
+
+function reviewerMessageMetadata(
+  desktopReview: PreparedDesktopReview | null,
+  onDemand: OnDemandReviewerOptions | null,
+): string | null {
+  const base = desktopReview ? withAutomation(null, desktopReview.automation) : null;
+  if (!onDemand) return base;
+  let meta: Record<string, unknown> = {};
+  try {
+    meta = base ? (JSON.parse(base) as Record<string, unknown>) : {};
+  } catch {
+    meta = {};
+  }
+  return JSON.stringify({ ...meta, onDemandReviewId: onDemand.reviewId });
 }
 
 /**

@@ -1,0 +1,459 @@
+/**
+ * On-demand review service: transport per session kind, the diff it hands
+ * the reviewer, the one-at-a-time rule, the Finalize interplay, and that it
+ * leaves Finalize runs, the card and git alone. The reviewer, the local diff
+ * and the desktop machine are fakes; no CLI runs.
+ */
+import '../test/setup.js';
+import { EventEmitter } from 'node:events';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { v4 as uuidv4 } from 'uuid';
+import { getDb, getStmts } from '../db.js';
+import type { AgentLookup, Project } from '../types.js';
+import type { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
+import type { ReviewerRunResult } from '../finalize/reviewer-dispatch.js';
+import { buildFinalizeShipState } from '../finalize/ship-state.js';
+import { beginFinalizeForSession, cancelOnDemandReviewForFinalize } from './finalize-hook.js';
+import {
+  createOnDemandReviewService,
+  onDemandReviewTransport,
+  ON_DEMAND_REVIEW_NOTE_KIND,
+  type OnDemandReviewDeps,
+  type OnDemandReviewerArgs,
+} from './service.js';
+import { ON_DEMAND_REVIEW_HISTORY, finishOnDemandReview, insertOnDemandReview } from './store.js';
+import type { WorkingTreeReviewDiff } from './working-tree-diff.js';
+
+const OWNER = 'user-owner';
+
+function project(withReviewer = true): Project {
+  return {
+    id: `proj-${uuidv4().slice(0, 6)}`,
+    name: 'Proj',
+    cwd: '/tmp/proj',
+    agents: [
+      { id: 'dev', name: 'Dev', role: 'dev', engine: 'claude-code' },
+      ...(withReviewer
+        ? [{ id: 'rev', name: 'Reviewer', role: 'reviewer', engine: 'claude-code' }]
+        : []),
+    ],
+  } as unknown as Project;
+}
+
+function seedSession(
+  opts: { desktop?: boolean; worktree?: string | null; owner?: string } = {},
+): string {
+  const id = `odr-${uuidv4().slice(0, 8)}`;
+  getDb()
+    .prepare(
+      `INSERT INTO sessions (id, agent_id, name, created_at, updated_at, owner_user_id,
+         worktree_path, runner_kind, runner_machine_id, runner_machine_name)
+       VALUES (?, 'dev', 'Odr session', datetime('now'), datetime('now'), ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      opts.owner ?? OWNER,
+      opts.worktree === undefined ? '/tmp/worktree' : opts.worktree,
+      opts.desktop ? 'desktop' : null,
+      opts.desktop ? 'mac-1' : null,
+      opts.desktop ? 'Laptop' : null,
+    );
+  return id;
+}
+
+function diffWith(files: string[]): WorkingTreeReviewDiff {
+  return {
+    baseSha: 'a'.repeat(40),
+    headSha: 'b'.repeat(40),
+    changedFiles: files,
+    unifiedDiff: files.map((f) => `diff --git a/${f} b/${f}\n+x`).join('\n'),
+    omittedFileCount: 0,
+    omittedFiles: [],
+    severedPatch: false,
+    diffDegraded: false,
+    fileListUnavailable: false,
+    noChanges: files.length === 0,
+  };
+}
+
+function fakeRegistry(online = true, capabilities = ['review-turn', 'review-working-tree']) {
+  const emitter = new EventEmitter();
+  const requestReviewDiff = vi.fn(async () => ({ ok: true as const, diff: diffWith(['a.ts']) }));
+  const registry = {
+    getRunner: vi.fn(() => (online ? { automatedTurns: true, capabilities } : null)),
+    supports: vi.fn((_u: string, _m: string, c: string) => capabilities.includes(c)),
+    requestReviewDiff,
+    on: emitter.on.bind(emitter),
+    off: emitter.off.bind(emitter),
+  };
+  return { registry: registry as unknown as DesktopRunnerRegistry, requestReviewDiff };
+}
+
+function setup(over: Partial<OnDemandReviewDeps> & { proj?: Project } = {}) {
+  const proj = over.proj ?? project();
+  const defaultReviewer = vi.fn(
+    async (_args: OnDemandReviewerArgs): Promise<ReviewerRunResult> => ({
+      verdict: 'changes_requested',
+      threads: [
+        { file_path: 'a.ts', line_start: 3, line_end: 4, body: '**[6/10]** Off by one.' },
+        { file_path: 'b.ts', line_start: null, line_end: null, body: '**[2/10]** Nit.' },
+      ],
+    }),
+  );
+  const defaultDiff = vi.fn(async () => diffWith(['a.ts', 'b.ts']));
+  const deps: OnDemandReviewDeps = {
+    db: getDb(),
+    stmts: getStmts(),
+    broadcast: vi.fn(),
+    findAgent: () => ({ project: proj }) as unknown as AgentLookup,
+    isLocalServer: () => true,
+    runReviewer: defaultReviewer,
+    collectLocalDiff: defaultDiff,
+    localDefaultBranch: async () => 'main',
+    ...over,
+  };
+  return {
+    service: createOnDemandReviewService(deps),
+    runReviewer: deps.runReviewer as typeof defaultReviewer,
+    collectLocalDiff: deps.collectLocalDiff as typeof defaultDiff,
+    proj,
+    deps,
+  };
+}
+
+function notes(sessionId: string) {
+  return (
+    getDb()
+      .prepare(`SELECT content, metadata FROM messages WHERE session_id = ? AND role = 'system'`)
+      .all(sessionId) as Array<{ content: string; metadata: string | null }>
+  ).filter((m) => m.metadata?.includes(ON_DEMAND_REVIEW_NOTE_KIND));
+}
+
+function finalizeRunCount(sessionId: string): number {
+  return (
+    getDb()
+      .prepare('SELECT COUNT(*) AS n FROM finalize_runs WHERE session_id = ?')
+      .get(sessionId) as {
+      n: number;
+    }
+  ).n;
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('onDemandReviewTransport', () => {
+  it('runs desktop-run sessions on their machine and local-server sessions locally', () => {
+    const desktop = {
+      runner_kind: 'desktop' as const,
+      runner_machine_id: 'm',
+      runner_machine_name: null,
+    };
+    const hubRun = { runner_kind: null, runner_machine_id: null, runner_machine_name: null };
+    expect(onDemandReviewTransport(desktop, { localServer: false })).toBe('desktop');
+    expect(onDemandReviewTransport(hubRun, { localServer: true })).toBe('local');
+    expect(onDemandReviewTransport(hubRun, { localServer: false })).toBeNull();
+  });
+});
+
+describe('on-demand review service', () => {
+  it('reviews the current changes locally and records findings without a Finalize run', async () => {
+    const { service, runReviewer, collectLocalDiff } = setup();
+    const sessionId = seedSession();
+    const result = service.start({ sessionId, userId: OWNER });
+    expect(result.kind).toBe('started');
+    await (result as { done: Promise<void> }).done;
+
+    expect(collectLocalDiff).toHaveBeenCalledWith({ folder: '/tmp/worktree', baseBranch: 'main' });
+    const args = runReviewer.mock.calls[0][0];
+    expect(args.inputs.changedFiles).toEqual(['a.ts', 'b.ts']);
+    expect(args.onDemand.label).toMatch(/On-demand review/);
+    expect(args.onDemand.desktop).toBeNull();
+
+    const latest = service.latest(sessionId)!;
+    expect(latest.status).toBe('changes_requested');
+    expect(latest.findings.map((f) => [f.path, f.lineStart, f.severity])).toEqual([
+      ['a.ts', 3, 6],
+      ['b.ts', null, 2],
+    ]);
+    expect(finalizeRunCount(sessionId)).toBe(0);
+    const note = notes(sessionId).at(-1)!;
+    expect(note.content).toMatch(/Changes requested: 2 findings/);
+
+    const ship = buildFinalizeShipState(getDb(), getStmts(), sessionId);
+    expect(ship.run).toBeNull();
+    expect(ship.onDemandReview).toMatchObject({ status: 'changes_requested', findingCount: 2 });
+    expect(ship.findings).toHaveLength(2);
+    expect(ship.findings[0]).toMatchObject({ onDemand: true, round: null, path: 'a.ts', line: 3 });
+  });
+
+  it('says there is nothing to review and runs no reviewer when nothing changed', async () => {
+    const { service, runReviewer } = setup({ collectLocalDiff: vi.fn(async () => diffWith([])) });
+    const sessionId = seedSession();
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    expect(runReviewer).not.toHaveBeenCalled();
+    expect(service.latest(sessionId)).toMatchObject({ status: 'no_changes', findings: [] });
+    expect(notes(sessionId).at(-1)!.content).toMatch(/Nothing to review/);
+  });
+
+  it('runs one review per session: a second start returns the running one', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { service, runReviewer } = setup({
+      runReviewer: vi.fn(async () => {
+        await gate;
+        return { verdict: 'approved' as const, threads: [] };
+      }),
+    });
+    const sessionId = seedSession();
+    const first = service.start({ sessionId, userId: OWNER });
+    const second = service.start({ sessionId, userId: OWNER });
+    expect(second.kind).toBe('running');
+    expect((second as { review: { id: string } }).review.id).toBe(
+      (first as { review: { id: string } }).review.id,
+    );
+    release();
+    await (first as { done: Promise<void> }).done;
+    expect(runReviewer).toHaveBeenCalledTimes(1);
+    expect(service.latest(sessionId)?.status).toBe('approved');
+    const third = service.start({ sessionId, userId: OWNER });
+    expect(third.kind).toBe('started');
+    await (third as { done: Promise<void> }).done;
+  });
+
+  it('is refused while Finalize is reviewing, and a Finalize start cancels a running one', async () => {
+    const { service } = setup({
+      runReviewer: vi.fn(
+        (args: OnDemandReviewerArgs) =>
+          new Promise<ReviewerRunResult>((_resolve, reject) => {
+            args.signal.onAbort(() => reject(new Error('cancelled')));
+          }),
+      ),
+    });
+    const sessionId = seedSession();
+    const runId = `run-${uuidv4().slice(0, 8)}`;
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_runs (id, card_id, session_id, project_id, branch, head_sha,
+           idempotency_key, status, phase, trigger_source, worktree_path, triggered_by_user_id,
+           author_name, author_email, active_seconds_consumed, started_at, mode)
+         VALUES (?, 'c', ?, 'p', 'b', 'h', ?, 'reviewing', 'review', 'ui_button', '/w', ?,
+           'a', 'a@a', 0, ?, 'full')`,
+      )
+      .run(runId, sessionId, runId, OWNER, Date.now());
+    expect(service.start({ sessionId, userId: OWNER })).toMatchObject({
+      kind: 'refused',
+      error: 'finalize_reviewing',
+    });
+    getDb()
+      .prepare(`UPDATE finalize_runs SET status = 'failed', ended_at = ? WHERE id = ?`)
+      .run(Date.now(), runId);
+
+    const started = service.start({ sessionId, userId: OWNER });
+    expect(started.kind).toBe('started');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(cancelOnDemandReviewForFinalize(sessionId)).toBe(true);
+    await (started as { done: Promise<void> }).done;
+    expect(service.latest(sessionId)).toMatchObject({ status: 'cancelled' });
+    expect(service.latest(sessionId)?.message).toMatch(/Finalize started/);
+    expect(service.isRunning(sessionId)).toBe(false);
+  });
+
+  it('refuses a start between the kickoff cancel and Finalize reaching its review', async () => {
+    const { service, runReviewer } = setup();
+    const sessionId = seedSession();
+    // Kickoff holds the exclusion while it does its git and claim work.
+    const release = beginFinalizeForSession(sessionId);
+    expect(service.start({ sessionId, userId: OWNER })).toMatchObject({
+      kind: 'refused',
+      error: 'finalize_reviewing',
+    });
+    // The run row exists and is rebasing, not reviewing yet: still refused.
+    const runId = `run-${uuidv4().slice(0, 8)}`;
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_runs (id, card_id, session_id, project_id, branch, head_sha,
+           idempotency_key, status, phase, trigger_source, worktree_path, triggered_by_user_id,
+           author_name, author_email, active_seconds_consumed, started_at, mode)
+         VALUES (?, 'c', ?, 'p', 'b', 'h', ?, 'rebasing', 'rebase', 'ui_button', '/w', ?,
+           'a', 'a@a', 0, ?, 'full')`,
+      )
+      .run(runId, sessionId, runId, OWNER, Date.now());
+    release();
+    expect(service.start({ sessionId, userId: OWNER })).toMatchObject({
+      kind: 'refused',
+      error: 'finalize_reviewing',
+    });
+    expect(runReviewer).not.toHaveBeenCalled();
+    // Parked waiting for a push: its review is done, so an on-demand one may run.
+    getDb().prepare(`UPDATE finalize_runs SET status = 'ready_to_push' WHERE id = ?`).run(runId);
+    const started = service.start({ sessionId, userId: OWNER });
+    expect(started.kind).toBe('started');
+    await (started as { done: Promise<void> }).done;
+  });
+
+  it('a Finalize kickoff cancels a running review and blocks a new one until it releases', async () => {
+    const { service } = setup({
+      runReviewer: vi.fn(
+        (args: OnDemandReviewerArgs) =>
+          new Promise<ReviewerRunResult>((_resolve, reject) => {
+            args.signal.onAbort(() => reject(new Error('cancelled')));
+          }),
+      ),
+    });
+    const sessionId = seedSession();
+    const started = service.start({ sessionId, userId: OWNER });
+    await new Promise((r) => setTimeout(r, 10));
+    const release = beginFinalizeForSession(sessionId);
+    await (started as { done: Promise<void> }).done;
+    expect(service.latest(sessionId)?.status).toBe('cancelled');
+    expect(service.start({ sessionId, userId: OWNER }).kind).toBe('refused');
+    release();
+    expect(service.start({ sessionId, userId: OWNER }).kind).toBe('started');
+    service.cancel(sessionId);
+  });
+
+  it('cancels on request', async () => {
+    const { service } = setup({
+      runReviewer: vi.fn(
+        (args: OnDemandReviewerArgs) =>
+          new Promise<ReviewerRunResult>((_resolve, reject) => {
+            args.signal.onAbort(() => reject(new Error('cancelled')));
+          }),
+      ),
+    });
+    const sessionId = seedSession();
+    const started = service.start({ sessionId, userId: OWNER });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(service.cancel(sessionId).kind).toBe('cancelled');
+    await (started as { done: Promise<void> }).done;
+    expect(service.latest(sessionId)?.status).toBe('cancelled');
+    expect(service.cancel(sessionId).kind).toBe('not_running');
+  });
+
+  it('refuses sessions a cloud Hub runs, without running anything', () => {
+    const { service, runReviewer, collectLocalDiff } = setup({ isLocalServer: () => false });
+    const sessionId = seedSession();
+    expect(service.start({ sessionId, userId: OWNER })).toMatchObject({
+      kind: 'refused',
+      error: 'not_on_this_machine',
+    });
+    expect(runReviewer).not.toHaveBeenCalled();
+    expect(collectLocalDiff).not.toHaveBeenCalled();
+  });
+
+  it('reads a desktop-run session on its machine, never with the local diff', async () => {
+    const { registry, requestReviewDiff } = fakeRegistry();
+    const { service, runReviewer, collectLocalDiff } = setup({
+      isLocalServer: () => false,
+      desktop: { registry, defaultBranch: async () => 'main' },
+    });
+    const sessionId = seedSession({ desktop: true });
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    expect(collectLocalDiff).not.toHaveBeenCalled();
+    expect(requestReviewDiff).toHaveBeenCalledWith(OWNER, 'mac-1', {
+      sessionId,
+      remoteProjectId: expect.any(String),
+      baseBranch: 'main',
+      scope: 'working_tree',
+    });
+    const args = runReviewer.mock.calls[0][0];
+    expect(args.onDemand.desktop?.automation).toMatchObject({
+      source: 'reviewer',
+      actingForUserId: OWNER,
+    });
+    expect(service.latest(sessionId)?.ranOn).toBe('Laptop');
+  });
+
+  it('refuses a desktop-run session whose machine is offline', () => {
+    const { registry } = fakeRegistry(false);
+    const { service, runReviewer } = setup({ isLocalServer: () => false, desktop: { registry } });
+    const sessionId = seedSession({ desktop: true });
+    expect(service.start({ sessionId, userId: OWNER })).toMatchObject({
+      kind: 'refused',
+      error: 'machine_offline',
+    });
+    expect(runReviewer).not.toHaveBeenCalled();
+  });
+
+  it('fails with the reason when the machine app cannot read uncommitted changes', async () => {
+    const { registry } = fakeRegistry(true, ['review-turn']);
+    (registry.requestReviewDiff as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: false,
+      code: 'unsupported',
+      message: 'The desktop app on Laptop is too old to review uncommitted changes.',
+    });
+    const { service, runReviewer } = setup({ isLocalServer: () => false, desktop: { registry } });
+    const sessionId = seedSession({ desktop: true });
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    expect(runReviewer).not.toHaveBeenCalled();
+    expect(service.latest(sessionId)).toMatchObject({ status: 'failed' });
+    expect(service.latest(sessionId)?.message).toMatch(/too old/);
+  });
+
+  it('gives a readable reason when the reviewer engine is not installed', async () => {
+    const { service } = setup({
+      runReviewer: vi.fn(async () => {
+        throw Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' });
+      }),
+    });
+    const sessionId = seedSession();
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    expect(service.latest(sessionId)?.message).toMatch(
+      /uses claude-code, which is not installed on this computer/,
+    );
+  });
+
+  it('refuses a project with no reviewer agent', () => {
+    const { service } = setup({ proj: project(false) });
+    expect(service.start({ sessionId: seedSession(), userId: OWNER })).toMatchObject({
+      kind: 'refused',
+      error: 'no_reviewer',
+    });
+  });
+
+  it('keeps a short history per session', async () => {
+    const { service } = setup();
+    const sessionId = seedSession();
+    const db = getDb();
+    for (let i = 0; i < ON_DEMAND_REVIEW_HISTORY + 3; i++) {
+      const row = insertOnDemandReview(db, {
+        sessionId,
+        projectId: 'p',
+        startedBy: OWNER,
+        ranOn: null,
+        now: 1000 + i,
+      });
+      finishOnDemandReview(db, row.id, {
+        status: 'changes_requested',
+        findings: [{ file_path: 'x.ts', line_start: 1, line_end: 1, body: 'b' }],
+        now: 1000 + i,
+      });
+    }
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    const count = (
+      db
+        .prepare('SELECT COUNT(*) AS n FROM on_demand_reviews WHERE session_id = ?')
+        .get(sessionId) as {
+        n: number;
+      }
+    ).n;
+    expect(count).toBe(ON_DEMAND_REVIEW_HISTORY);
+    const orphans = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM on_demand_review_findings f
+            WHERE f.session_id = ? AND NOT EXISTS (SELECT 1 FROM on_demand_reviews r WHERE r.id = f.review_id)`,
+        )
+        .get(sessionId) as { n: number }
+    ).n;
+    expect(orphans).toBe(0);
+    expect(service.history(sessionId)).toHaveLength(ON_DEMAND_REVIEW_HISTORY);
+  });
+});

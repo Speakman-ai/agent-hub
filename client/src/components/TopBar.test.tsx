@@ -454,3 +454,53 @@ describe('<TopBar /> Open in Code mode', () => {
     });
   });
 });
+
+describe('<TopBar /> Review', () => {
+  const session = {
+    id: 'session-1',
+    runner_kind: 'desktop',
+    runner_machine_id: 'mac-1',
+    runner_online: true,
+  };
+
+  async function withMachine(machineId: string | null, run: () => void | Promise<void>) {
+    const { api } = await import('../utils/api');
+    const spy = vi.spyOn(api, 'getOnDemandReview').mockResolvedValue({
+      review: null,
+      history: [],
+      running: false,
+    });
+    const previous = window.electronAPI;
+    (window as any).electronAPI = machineId ? { desktopRunnerMachineId: machineId } : undefined;
+    try {
+      await run();
+    } finally {
+      (window as any).electronAPI = previous;
+      spy.mockRestore();
+    }
+  }
+
+  it('shows for a session that runs on this machine', async () => {
+    await withMachine('mac-1', () => {
+      renderTopBar({ desktopRunSession: session });
+      expect(screen.getByTestId('on-demand-review-start')).toBeTruthy();
+    });
+  });
+
+  it('is hidden in a browser, on another machine, and in the Code mode panel', async () => {
+    await withMachine(null, () => {
+      const { unmount } = renderTopBar({ desktopRunSession: session });
+      expect(screen.queryByTestId('on-demand-review-start')).toBeNull();
+      unmount();
+    });
+    await withMachine('other', () => {
+      const { unmount } = renderTopBar({ desktopRunSession: session });
+      expect(screen.queryByTestId('on-demand-review-start')).toBeNull();
+      unmount();
+    });
+    await withMachine('mac-1', () => {
+      renderTopBar({ desktopRunSession: session, showOnDemandReview: false });
+      expect(screen.queryByTestId('on-demand-review-start')).toBeNull();
+    });
+  });
+});

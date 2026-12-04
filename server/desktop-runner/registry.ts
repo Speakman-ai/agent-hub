@@ -22,6 +22,7 @@ import type {
   ReviewDiffErrorCode,
   FinalizeGitErrorCode,
   FinalizeGitOp,
+  ReviewDiffScope,
   FinalizeGitState,
   ReviewDiffPayload,
   RunnerFolder,
@@ -693,7 +694,13 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
   requestReviewDiff(
     userId: string,
     machineId: string,
-    req: { sessionId: string; remoteProjectId: string; baseBranch: string },
+    req: {
+      sessionId: string;
+      remoteProjectId: string;
+      baseBranch: string;
+      /** `working_tree` needs an app with `review-working-tree`. */
+      scope?: ReviewDiffScope;
+    },
     timeoutMs = 5 * 60_000,
   ): Promise<DesktopRunnerReviewDiffOutcome> {
     const entry = this.#byUser.get(userId)?.get(machineId);
@@ -709,6 +716,13 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         ok: false,
         code: 'unsupported',
         message: `The desktop app on ${entry.info.machineName} is too old to run reviews. Update it and try again.`,
+      });
+    }
+    if (req.scope === 'working_tree' && !entry.info.capabilities?.includes('review-working-tree')) {
+      return Promise.resolve({
+        ok: false,
+        code: 'unsupported',
+        message: `The desktop app on ${entry.info.machineName} is too old to review uncommitted changes. Update it and try again.`,
       });
     }
     if (!entry.info.folders.some((f) => f.remoteProjectId === req.remoteProjectId)) {
@@ -736,7 +750,13 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
           resolve(outcome);
         },
       });
-      const sent = entry.transport.send({ type: 'review-diff', requestId, ...req });
+      const { scope, ...rest } = req;
+      const sent = entry.transport.send({
+        type: 'review-diff',
+        requestId,
+        ...rest,
+        ...(scope === 'working_tree' ? { scope } : {}),
+      });
       if (!sent) {
         entry.reviewDiffs.get(requestId)?.resolve({
           ok: false,

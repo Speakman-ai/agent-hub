@@ -1099,14 +1099,13 @@ components:
                   - withdrawn
                   - upheld
                   - not_sent
-                description: "What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
+                description: "Absent on replies to an on-demand review finding, which no review pass weighs. What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
             required:
               - id
               - kind
               - body
               - author
               - createdAt
-              - outcome
           description: Replies and disputes people left on the finding, oldest first.
       required:
         - id
@@ -1183,14 +1182,13 @@ components:
                         - withdrawn
                         - upheld
                         - not_sent
-                      description: "What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
+                      description: "Absent on replies to an on-demand review finding, which no review pass weighs. What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
                   required:
                     - id
                     - kind
                     - body
                     - author
                     - createdAt
-                    - outcome
             required:
               - id
               - file_path
@@ -2383,15 +2381,19 @@ components:
                         - withdrawn
                         - upheld
                         - not_sent
-                      description: "What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
+                      description: "Absent on replies to an on-demand review finding, which no review pass weighs. What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
                   required:
                     - id
                     - kind
                     - body
                     - author
                     - createdAt
-                    - outcome
                 description: Replies a person left on the finding, oldest first.
+              onDemand:
+                type: boolean
+                enum:
+                  - true
+                description: "From the session's latest on-demand review, not a Finalize run: `round` is null, `commit` is the working-tree snapshot it read, and it cannot be disputed."
             required:
               - id
               - severity
@@ -2403,12 +2405,66 @@ components:
               - round
               - commit
               - replies
-          description: Reviewer findings from the latest run's latest review pass, plus the previous pass's findings the latest no longer raised (status `settled`).
+          description: "Reviewer findings from the latest run's latest review pass, plus the previous pass's findings the latest no longer raised (status `settled`), then the latest on-demand review's findings (`onDemand: true`)."
+        onDemandReview:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            status:
+              type: string
+              enum:
+                - running
+                - approved
+                - changes_requested
+                - no_changes
+                - failed
+                - cancelled
+            verdict:
+              type: string
+              nullable: true
+            startedAt:
+              type: integer
+              description: Unix millis.
+            endedAt:
+              type: integer
+              nullable: true
+            baseBranch:
+              type: string
+              nullable: true
+            message:
+              type: string
+              nullable: true
+              description: Why it failed, was cancelled, or had nothing to review.
+            ranOn:
+              type: string
+              nullable: true
+            findingCount:
+              type: integer
+            partial:
+              type: boolean
+            changesInProgress:
+              type: boolean
+          required:
+            - id
+            - status
+            - verdict
+            - startedAt
+            - endedAt
+            - baseBranch
+            - message
+            - ranOn
+            - findingCount
+            - partial
+            - changesInProgress
+          description: The session's latest on-demand review (a review run on request, outside Finalize); null when it never had one.
       required:
         - run
         - jobs
         - failures
         - findings
+        - onDemandReview
       description: The session's latest Finalize run, its jobs, failures and reviewer findings, read from stored rows.
     PushFinalizeRunResponse:
       type: object
@@ -7348,14 +7404,13 @@ components:
                 - withdrawn
                 - upheld
                 - not_sent
-              description: "What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
+              description: "Absent on replies to an on-demand review finding, which no review pass weighs. What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
           required:
             - id
             - kind
             - body
             - author
             - createdAt
-            - outcome
       required:
         - reply
     FinalizeFindingReplyError:
@@ -15922,6 +15977,120 @@ components:
         - createdAt
         - readAt
       description: One row in the caller's notification inbox.
+    OnDemandReview:
+      type: object
+      properties:
+        id:
+          type: string
+        sessionId:
+          type: string
+        status:
+          type: string
+          enum:
+            - running
+            - approved
+            - changes_requested
+            - no_changes
+            - failed
+            - cancelled
+        verdict:
+          type: string
+          nullable: true
+          enum:
+            - approved
+            - changes_requested
+            - null
+        startedAt:
+          type: integer
+          description: Unix millis.
+        endedAt:
+          type: integer
+          nullable: true
+        baseBranch:
+          type: string
+          nullable: true
+        headSha:
+          type: string
+          nullable: true
+          description: The working-tree snapshot commit the reviewer read (on no ref); finding lines are as of it.
+        message:
+          type: string
+          nullable: true
+          description: Why it failed, was cancelled, or had nothing to review.
+        baseNote:
+          type: string
+          nullable: true
+          description: Why the base is not the freshly fetched branch, when it is not.
+        ranOn:
+          type: string
+          nullable: true
+          description: "The machine it ran on (a desktop-run session); null: this server."
+        changedFileCount:
+          type: integer
+          nullable: true
+        partial:
+          type: boolean
+          description: Part of the diff did not fit the reviewer prompt size budget.
+        changesInProgress:
+          type: boolean
+          description: The session agent was working while the review read the changes.
+        findings:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              path:
+                type: string
+                nullable: true
+                description: Repo-relative file; null for a general note.
+              lineStart:
+                type: integer
+                nullable: true
+              lineEnd:
+                type: integer
+                nullable: true
+              severity:
+                type: integer
+                nullable: true
+                description: 1 to 10; null when unscored.
+              body:
+                type: string
+            required:
+              - id
+              - path
+              - lineStart
+              - lineEnd
+              - severity
+              - body
+      required:
+        - id
+        - sessionId
+        - status
+        - verdict
+        - startedAt
+        - endedAt
+        - baseBranch
+        - headSha
+        - message
+        - baseNote
+        - ranOn
+        - changedFileCount
+        - partial
+        - changesInProgress
+        - findings
+      description: A review of the session's current changes (uncommitted work included) against the base branch, run on the machine the code is on. Not a Finalize run.
+    OnDemandReviewError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
     OrchestrateLaunchSettings:
       type: object
       properties:
@@ -38532,7 +38701,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/FinalizeFindingReplyResponse"
         "400":
-          description: Invalid body.
+          description: Invalid body, or a dispute on an on-demand review finding (`dispute_not_supported`).
           content:
             application/json:
               schema:
@@ -55707,6 +55876,118 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/NotificationsErrorResponse"
+  /api/sessions/{sessionId}/on-demand-review:
+    post:
+      tags:
+        - Finalize
+      summary: Review the session's current changes now
+      description: Starts a review of the session's current changes against its base branch, uncommitted work included, with the project's reviewer agent on the machine the session runs on. Nothing is committed, pushed or rebased and no Finalize run is created. While one runs, the running one is returned. With no changes it finishes as `no_changes` without running the reviewer. Only for desktop-run sessions and sessions on the desktop app's local server.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "202":
+          description: Started, or already running (`alreadyRunning`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  review:
+                    $ref: "#/components/schemas/OnDemandReview"
+                  alreadyRunning:
+                    type: boolean
+                required:
+                  - review
+                  - alreadyRunning
+        "404":
+          description: Session not found or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
+        "409":
+          description: "Refused: `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
+    get:
+      tags:
+        - Finalize
+      summary: The session's latest on-demand review
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: The latest review with its findings, and the kept history without findings.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  review:
+                    allOf:
+                      - $ref: "#/components/schemas/OnDemandReview"
+                      - nullable: true
+                  running:
+                    type: boolean
+                  history:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/OnDemandReview"
+                required:
+                  - review
+                  - running
+                  - history
+        "404":
+          description: Session not found or not readable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
+  /api/sessions/{sessionId}/on-demand-review/cancel:
+    post:
+      tags:
+        - Finalize
+      summary: Cancel the running on-demand review
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Cancelling.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  review:
+                    $ref: "#/components/schemas/OnDemandReview"
+                required:
+                  - review
+        "404":
+          description: Session not found or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
+        "409":
+          description: No review is running (`not_running`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
   /api/auth/me/onepassword:
     get:
       tags:

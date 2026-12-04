@@ -24,6 +24,13 @@ export interface EditorSelectionForComposer {
 export interface AgentPromptForComposer {
   prompt: string;
   selection?: EditorSelectionForComposer;
+  /** Send it to the session agent instead of leaving it in the composer. */
+  send?: boolean;
+}
+
+/** The editor asked for this prompt to be sent to the agent, not just inserted. */
+export function isSendToAgent(value: unknown): boolean {
+  return !!value && typeof value === 'object' && (value as { send?: unknown }).send === true;
 }
 
 export type ComposerInsertFromEditor = EditorSelectionForComposer | AgentPromptForComposer;

@@ -72,11 +72,15 @@ export type EditorBridgeRequest =
    * Put a message for the session agent into the panel composer and focus
    * it; nothing is sent. `selection` adds the code it is about.
    */
-  | { type: 'askAgent'; prompt: string; selection?: EditorSelection }
+  | { type: 'askAgent'; prompt: string; selection?: EditorSelection; send?: true }
   /** A file as it was in a commit (worktree-relative path), to map review lines onto the file now. */
   | { type: 'reviewedFile'; commit: string; path: string }
   /** Stop the automated turn running on the session on this computer. */
-  | { type: 'stopAutomatedTurn' };
+  | { type: 'stopAutomatedTurn' }
+  /** Start an on-demand review of the session's current changes (no Finalize, nothing pushed). */
+  | { type: 'startReview' }
+  /** Cancel the session's on-demand review that is running. */
+  | { type: 'cancelReview' };
 
 /**
  * What a panel tab opens on: a card on the Board tab, an epic on the Epic
@@ -246,6 +250,8 @@ export interface EditorSelection {
 export interface AgentPrompt {
   prompt: string;
   selection?: EditorSelection;
+  /** Send it to the session agent as a message instead of leaving it in the composer. */
+  send?: true;
 }
 
 /** What main hands the panel composer: an editor selection, or a prompt. */
@@ -319,6 +325,8 @@ export type EditorBridgeErrorCode =
   | 'no-run'
   /** Start was asked for while a Finalize run is in progress; nothing was changed. */
   | 'run-in-progress'
+  /** Cancel review was asked for, but no on-demand review is running. */
+  | 'no-review'
   | 'unavailable';
 
 export type EditorBridgeResponse =
@@ -331,6 +339,10 @@ export type EditorBridgeResponse =
       finalize?: FinalizeAccepted;
       epicProgress?: EpicProgress;
       reply?: ShipFindingReply;
+      /** For `startReview` and `cancelReview`: the review as the Hub reported it. */
+      review?: ShipOnDemandReview;
+      /** For `startReview`: a review was already running, and this is it. */
+      alreadyRunning?: boolean;
     }
   | {
       ok: false;
@@ -381,6 +393,10 @@ export function parseEditorBridgeRequest(
       return { ok: true, value: { type: 'shipState' } };
     case 'stopAutomatedTurn':
       return { ok: true, value: { type: 'stopAutomatedTurn' } };
+    case 'startReview':
+      return { ok: true, value: { type: 'startReview' } };
+    case 'cancelReview':
+      return { ok: true, value: { type: 'cancelReview' } };
     case 'startFinalize':
       if (!isFinalizeLevel(r.level)) {
         return { ok: false, message: `level must be one of ${FINALIZE_LEVELS.join(', ')}.` };
@@ -432,11 +448,15 @@ export function parseEditorBridgeRequest(
       ) {
         return { ok: false, message: `prompt must be 1 to ${ASK_AGENT_PROMPT_MAX} characters.` };
       }
+      const send = r.send === true ? { send: true as const } : {};
       if (r.selection === undefined)
-        return { ok: true, value: { type: 'askAgent', prompt: r.prompt } };
+        return { ok: true, value: { type: 'askAgent', prompt: r.prompt, ...send } };
       const selection = parseEditorSelection(r.selection);
       return selection.ok
-        ? { ok: true, value: { type: 'askAgent', prompt: r.prompt, selection: selection.value } }
+        ? {
+            ok: true,
+            value: { type: 'askAgent', prompt: r.prompt, selection: selection.value, ...send },
+          }
         : selection;
     }
     case 'reviewedFile': {
@@ -712,6 +732,39 @@ export interface ShipFinding {
    */
   commit?: string;
   replies: ShipFindingReply[];
+  /** From the session's latest on-demand review, not a Finalize run: it cannot be disputed. */
+  onDemand?: true;
+}
+
+export const SHIP_ON_DEMAND_STATUSES = [
+  'running',
+  'approved',
+  'changes_requested',
+  'no_changes',
+  'failed',
+  'cancelled',
+] as const;
+export type ShipOnDemandStatus = (typeof SHIP_ON_DEMAND_STATUSES)[number];
+
+/** The session's latest on-demand review: one a person asked for outside Finalize. */
+export interface ShipOnDemandReview {
+  id: string;
+  status: ShipOnDemandStatus;
+  /** `approved` or `changes_requested`; null until it finished with a verdict. */
+  verdict: string | null;
+  /** ISO 8601. */
+  startedAt: string;
+  finishedAt: string | null;
+  baseBranch: string | null;
+  /** Why it failed or was cancelled, or the no-changes text. */
+  message: string | null;
+  /** The machine it ran on; null: the session's own server. */
+  ranOn: string | null;
+  findingCount: number;
+  /** Part of the diff did not fit the reviewer's size budget. */
+  partial: boolean;
+  /** The session agent was working while it read the changes. */
+  changesInProgress: boolean;
 }
 
 export interface ShipState {
@@ -724,6 +777,8 @@ export interface ShipState {
   jobs: ShipJob[];
   failures: ShipFailure[];
   findings: ShipFinding[];
+  /** The latest on-demand review; null or absent when there was none. */
+  onDemandReview?: ShipOnDemandReview | null;
 }
 
 const SHIP_TEXT_MAX = 64 * 1024;
@@ -924,7 +979,34 @@ function parseShipFinding(raw: unknown): ShipFinding | null {
   if (typeof r.commit === 'string' && COMMIT_RE.test(r.commit)) finding.commit = r.commit;
   const location = parseShipLocation(r.location);
   if (location) finding.location = location;
+  if (r.onDemand === true) finding.onDemand = true;
   return finding;
+}
+
+/** An on-demand review from main; null when absent or malformed. */
+export function parseShipOnDemandReview(raw: unknown): ShipOnDemandReview | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = text(r.id, 128);
+  const status = oneOf(SHIP_ON_DEMAND_STATUSES, r.status);
+  const startedAt = text(r.startedAt, 64);
+  const findingCount = nonNegInt(r.findingCount);
+  if (!id || !status || !startedAt || typeof findingCount !== 'number') return null;
+  const opt = (value: unknown, max: number) =>
+    typeof value === 'string' && value.length <= max ? value : null;
+  return {
+    id,
+    status,
+    verdict: opt(r.verdict, 64),
+    startedAt,
+    finishedAt: opt(r.finishedAt, 64),
+    baseBranch: opt(r.baseBranch, 256),
+    message: opt(r.message, 4096),
+    ranOn: opt(r.ranOn, 255),
+    findingCount,
+    partial: r.partial === true,
+    changesInProgress: r.changesInProgress === true,
+  };
 }
 
 export function parseShipFindingReply(raw: unknown): ShipFindingReply | null {
@@ -965,6 +1047,7 @@ export function parseShipState(raw: unknown): ShipState | null {
   const failures = parseList(r.failures, parseShipFailure);
   const findings = parseList(r.findings, parseShipFinding);
   if (!jobs || !failures || !findings) return null;
+  const onDemandReview = parseShipOnDemandReview(r.onDemandReview);
   return {
     version: SHIP_STATE_VERSION,
     sessionId,
@@ -973,6 +1056,7 @@ export function parseShipState(raw: unknown): ShipState | null {
     jobs,
     failures,
     findings,
+    ...(onDemandReview ? { onDemandReview } : {}),
   };
 }
 

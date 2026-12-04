@@ -2,6 +2,10 @@
  * A person's reply to one reviewer finding, sent from the Code mode editor.
  * The reply is stored against the finding and comes back in the session's
  * ship state (`GET /api/sessions/:sessionId/finalize-ship-state`).
+ *
+ * Findings of an on-demand review take plain replies too, recorded against
+ * the review; no review pass weighs them, so they carry no outcome. Disputes
+ * are refused for them: there is no next pass to withdraw or uphold one.
  */
 import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -17,6 +21,7 @@ import {
   replyToWire,
 } from '../finalize/finding-replies.js';
 import { ShipStateFindingReplySchema } from './finalize.openapi.js';
+import { findOnDemandFindingReview } from '../on-demand-review/store.js';
 
 const FindingReplyRequest = registerComponent(
   'FinalizeFindingReplyRequest',
@@ -58,7 +63,11 @@ registerPath({
   },
   responses: {
     201: { description: 'Reply recorded.', content: json(FindingReplyResponse) },
-    400: { description: 'Invalid body.', content: json(FindingReplyError) },
+    400: {
+      description:
+        'Invalid body, or a dispute on an on-demand review finding (`dispute_not_supported`).',
+      content: json(FindingReplyError),
+    },
     404: {
       description: 'Session not found, not owned by the caller, or it has no such finding.',
       content: json(FindingReplyError),
@@ -86,6 +95,27 @@ export default function createFinalizeFindingReplyRoutes(): Router {
         return res.status(400).json({ error: 'invalid_body', message });
       }
       const db = getDb();
+      const onDemandReviewId = findOnDemandFindingReview(db, sessionId, findingId);
+      if (onDemandReviewId) {
+        if (parsed.data.kind === 'dispute') {
+          return res.status(400).json({
+            error: 'dispute_not_supported',
+            message:
+              'On-demand review findings cannot be disputed: no later review pass weighs them. Reply instead, or ask the agent to fix it.',
+          });
+        }
+        const reply = recordFindingReply(db, {
+          sessionId,
+          runId: onDemandReviewId,
+          findingId,
+          kind: 'reply',
+          body: parsed.data.body,
+          authorUserId: authReq.authUserId ?? null,
+          authorName: replyAuthorName(db, authReq.authUserId),
+        });
+        const { outcome: _outcome, ...wire } = replyToWire(reply);
+        return res.status(201).json({ reply: wire });
+      }
       const runId = findFindingRun(db, sessionId, findingId);
       if (!runId) {
         return res.status(404).json({
