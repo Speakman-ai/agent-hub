@@ -1288,6 +1288,19 @@ describe('resolveFinalizeAttempt', () => {
     expect(r).toEqual({ kind: 'start', attempt: 2, idempotencyKey: keyOf(2) });
   });
 
+  it('agent_block with supersedeParked opens a fresh attempt past a parked run', () => {
+    const r = resolveFinalizeAttempt({
+      ...base,
+      triggerSource: 'agent_block',
+      supersedeParked: true,
+      lookup: lookupFrom({
+        1: { id: 'r1', status: 'ready_to_push' } as FinalizeRunRow,
+        2: { id: 'r2', status: 'failed' } as FinalizeRunRow,
+      }),
+    });
+    expect(r).toEqual({ kind: 'start', attempt: 3, idempotencyKey: keyOf(3) });
+  });
+
   it('agent_block still reports ready_to_push instead of re-running', () => {
     const ready = { id: 'r1', status: 'ready_to_push' } as FinalizeRunRow;
     const r = resolveFinalizeAttempt({

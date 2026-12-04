@@ -8393,6 +8393,21 @@ function initDb(dataDir: string): void {
     // need the picker to be deterministic across SQLite versions. Sorting
     // by a UUID is lexicographic but stable, which is all the tiebreak
     // needs to be.
+    listParkedFinalizeRuns: db.prepare(
+      `SELECT *
+         FROM finalize_runs
+        WHERE status = 'ready_to_push' AND session_id IS NOT NULL
+        ORDER BY ended_at ASC, id ASC`,
+    ),
+    countSessionSystemMessagesByKind: db.prepare(
+      `SELECT COUNT(*) AS n
+         FROM messages
+        WHERE session_id = ?
+          AND role = 'system'
+          AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.kind') END = ?
+          AND (? IS NULL
+               OR CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.runId') END = ?)`,
+    ),
     getLatestFinalizeRunForSession: db.prepare(
       `SELECT *
          FROM finalize_runs

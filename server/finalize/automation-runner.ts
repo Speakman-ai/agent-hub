@@ -25,8 +25,18 @@ import { AUTO_MERGE_ACTOR, autoMergeReadyPr } from './auto-merge-ready-pr.js';
 import { tryAutoMergeArmedNativePr } from '../native-pr/auto-merge-armed.js';
 import { handleGithubCardOnMerge } from '../github-card-on-merge.js';
 import { ensureKanbanCardForSession } from './ensure-kanban-card.js';
-import { runFinalizePush } from './push-run.js';
-import { acquirePushLock, type PushLockStmts } from './push-lock.js';
+import { isFinalizeRunPushInProgress, runFinalizePush } from './push-run.js';
+import { acquirePushLock, onPushLockReleased, type PushLockStmts } from './push-lock.js';
+import {
+  RESTART_ON_REFUSALS,
+  countParkedRestarts,
+  parkedNoticePosted,
+  resolveMaxParkedRestarts,
+  resolveParkedNoticeMs,
+  restartLimitReason,
+  writeParkedNoticeTimeline,
+  writeParkedRestartTimeline,
+} from './parked-run.js';
 import { resolveFinalizeBaseBranchForCard } from './resolve-base-branch.js';
 import { startFinalizeRunBackground } from './trigger-run.js';
 import { desktopHandoffInFlight, isDesktopRunSession } from '../desktop-runner/session-runner.js';
@@ -502,6 +512,10 @@ async function loadSessionContext(sessionId: string): Promise<{
 export async function maybeAutoStartFinalizeForSession(sessionId: string): Promise<void> {
   if (!routeDeps) return;
   if (sessionPostFinalizePushBlocksAutomation(sessionId, 'auto-start')) return;
+  // A run already parked at ready_to_push needs a push, not a new run, and a
+  // push does not take the worktree lock, so chat in flight must not hold it
+  // back. This is the turn-end retry of a push the first attempt deferred.
+  if (retryParkedPushAtTurnEnd(sessionId)) return;
   if (sessionPendingChatBlocksAutomation(sessionId)) return;
   const row = routeDeps.stmts.getSession.get(sessionId) as SessionRow | undefined;
   // A desktop-run session's code is on its owner's machine: Finalize starts
@@ -637,6 +651,8 @@ async function maybeAutoStartDesktopFinalize(session: SessionRow): Promise<void>
  */
 export type AutoPushReadyOutcome =
   | { kind: 'pushed' }
+  /** The push was refused as stale; `runId` is the new Finalize run that replaces it. */
+  | { kind: 'restarted'; runId: string }
   | { kind: 'push_failed'; error: string; stillParked: boolean }
   | { kind: 'deferred'; reason: string }
   | { kind: 'blocked'; reason: string };
@@ -657,8 +673,160 @@ function runIsParked(runId: string): boolean {
   return run?.status === 'ready_to_push';
 }
 
-/** {@link maybeAutoPushReadyFinalizeRun}, reporting what happened. Never throws. */
+/**
+ * The latest run of a session parks at ready_to_push under a level that
+ * pushes: try the push now. Returns false when there is no such run.
+ */
+function retryParkedPushAtTurnEnd(sessionId: string): boolean {
+  if (!routeDeps) return false;
+  const session = routeDeps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+  if (!session || isDesktopRunSession(session)) return false;
+  const latest = routeDeps.stmts.getLatestFinalizeRunForSession.get(sessionId) as
+    | FinalizeRunRow
+    | undefined;
+  if (latest?.status !== 'ready_to_push') return false;
+  if (!shouldAutoPushAfterReady(resolveSessionFinalizeAutomation(session))) return false;
+  void maybeAutoPushReadyFinalizeRun({ sessionId, runId: latest.id });
+  return true;
+}
+
+/** Runs with an automatic push attempt in progress, so two triggers don't race. */
+const autoPushInFlight = new Set<string>();
+
+/** Runs whose push waited on another run's landing lock, keyed by run id. */
+const lockWaiters = new Map<string, { sessionId: string; projectId: string; baseBranch: string }>();
+let lockListenerInstalled = false;
+
+function installLockListener(): void {
+  if (lockListenerInstalled) return;
+  lockListenerInstalled = true;
+  onPushLockReleased(({ projectId, baseBranch }) => {
+    for (const [runId, waiter] of lockWaiters) {
+      if (waiter.projectId !== projectId || waiter.baseBranch !== baseBranch) continue;
+      lockWaiters.delete(runId);
+      console.log(
+        `[finalize-automation] landing lock for ${projectId}/${baseBranch} released; ` +
+          `retrying deferred auto-push run=${runId}`,
+      );
+      void maybeAutoPushReadyFinalizeRun({ sessionId: waiter.sessionId, runId });
+    }
+  });
+}
+
+/**
+ * {@link maybeAutoPushReadyFinalizeRun}, reporting what happened. Never throws.
+ *
+ * A push refused because the base moved onto this branch's files, or HEAD
+ * moved, leaves a result that can never push. Instead of leaving it parked,
+ * start a new Finalize run for the session (rebase, review, checks) at the
+ * same level, up to {@link resolveMaxParkedRestarts} times per session.
+ */
 export async function autoPushReadyFinalizeRun(args: {
+  sessionId: string;
+  runId: string;
+}): Promise<AutoPushReadyOutcome> {
+  if (autoPushInFlight.has(args.runId)) {
+    return { kind: 'deferred', reason: 'an automatic push of this run is already running' };
+  }
+  installLockListener();
+  // Held through the restart too: another trigger for the same parked run
+  // must not push it again or start a second replacement meanwhile.
+  autoPushInFlight.add(args.runId);
+  try {
+    const outcome = await attemptAutoPush(args);
+    if (
+      outcome.kind === 'push_failed' &&
+      outcome.stillParked &&
+      RESTART_ON_REFUSALS.has(outcome.error)
+    ) {
+      return await restartParkedRun(args, outcome.error);
+    }
+    return outcome;
+  } finally {
+    autoPushInFlight.delete(args.runId);
+  }
+}
+
+async function restartParkedRun(
+  args: { sessionId: string; runId: string },
+  refusal: string,
+): Promise<AutoPushReadyOutcome> {
+  if (!routeDeps) return { kind: 'deferred', reason: 'Finalize automation is not ready yet' };
+  const deps = routeDeps;
+  const limit = resolveMaxParkedRestarts();
+  let used: number;
+  try {
+    used = countParkedRestarts(deps.stmts, args.sessionId);
+  } catch (err) {
+    return { kind: 'deferred', reason: `could not count earlier restarts: ${errText(err)}` };
+  }
+  if (used >= limit) {
+    console.warn(
+      `[finalize-automation] Not restarting session=${args.sessionId} run=${args.runId}: ` +
+        `push refused (${refusal}) and the restart limit (${limit}) is used up`,
+    );
+    return { kind: 'blocked', reason: restartLimitReason(refusal, limit) };
+  }
+  // A new run locks the worktree; a turn in progress finishes first. The
+  // turn-end retry and the sweep come back to it.
+  if (sessionPendingChatBlocksAutomation(args.sessionId)) {
+    return {
+      kind: 'deferred',
+      reason: `the push was refused (${refusal}); a new run starts once the session is idle`,
+    };
+  }
+  const ctx = await loadSessionContext(args.sessionId).catch(() => null);
+  if (!ctx) return { kind: 'deferred', reason: 'could not load the session context' };
+  // A run that already replaced this one (a person's click, or an earlier
+  // restart) is the session's work now; don't start or count another.
+  const latest = deps.stmts.getLatestFinalizeRunForSession.get(args.sessionId) as
+    | FinalizeRunRow
+    | undefined;
+  if (latest && latest.id !== args.runId) {
+    return { kind: 'blocked', reason: `run ${latest.id} already replaced this run` };
+  }
+  const parked = deps.stmts.getFinalizeRun.get(args.runId) as FinalizeRunRow | undefined;
+  const started = await startFinalizeRunBackground(deps, {
+    project: ctx.project,
+    card: ctx.card,
+    session: ctx.session,
+    triggerSource: 'agent_block',
+    // Inherit who started the parked run, as infra retries do: a person's
+    // re-run after a dispute stays theirs, so its restart may still push.
+    triggeredByUserId: parked?.triggered_by_user_id || 'automation',
+    supersedeParked: true,
+  }).catch((err: unknown) => ({ ok: false as const, error: errText(err) }));
+  if (!started.ok || !started.runId || started.runId === args.runId) {
+    const why = started.ok ? 'no new run was opened' : started.error;
+    console.warn(
+      `[finalize-automation] Restart after ${refusal} failed session=${args.sessionId} ` +
+        `run=${args.runId}: ${why}`,
+    );
+    return { kind: 'deferred', reason: `a new Finalize run could not start (${why})` };
+  }
+  console.log(
+    `[finalize-automation] push of run=${args.runId} refused (${refusal}); started run=${started.runId} ` +
+      `session=${args.sessionId} (restart ${used + 1} of ${limit})`,
+  );
+  try {
+    writeParkedRestartTimeline(
+      { stmts: deps.stmts, broadcast: deps.broadcast },
+      {
+        sessionId: args.sessionId,
+        runId: args.runId,
+        newRunId: started.runId,
+        refusal,
+        restart: used + 1,
+        limit,
+      },
+    );
+  } catch (err) {
+    console.warn(`[finalize-automation] could not note the restart: ${errText(err)}`);
+  }
+  return { kind: 'restarted', runId: started.runId };
+}
+
+async function attemptAutoPush(args: {
   sessionId: string;
   runId: string;
 }): Promise<AutoPushReadyOutcome> {
@@ -733,8 +901,13 @@ export async function autoPushReadyFinalizeRun(args: {
     return { kind: 'deferred', reason: `could not take the landing lock: ${errText(err)}` };
   }
   if (!lock.ok) {
-    // Non-terminal: the run stays ready_to_push, so the next automation pass
-    // or a human push picks it up once the current holder lands.
+    // Non-terminal: the run stays ready_to_push. The lock's release retries
+    // it, and the parked-run sweep backs that up.
+    lockWaiters.set(run.id, {
+      sessionId: args.sessionId,
+      projectId: ctx.project.id,
+      baseBranch: lockBaseBranch,
+    });
     console.warn(
       `[finalize-automation] Auto-push deferred session=${args.sessionId} run=${args.runId}: ` +
         `landing lock for ${ctx.project.id}/${lockBaseBranch} held by run=${lock.heldBy ?? 'unknown'}`,
@@ -797,6 +970,180 @@ export async function autoPushReadyFinalizeRun(args: {
   } finally {
     lock.handle.release();
   }
+}
+
+/** A run parked this recently may still be waiting on its own ready hook. */
+const SWEEP_MIN_PARKED_MS = 2 * 60_000;
+const SWEEP_BACKOFF_BASE_MS = 60_000;
+const SWEEP_BACKOFF_MAX_MS = 30 * 60_000;
+
+export type ParkedSweepOutcome = AutoPushReadyOutcome | { kind: 'skipped'; reason: string };
+
+export interface ParkedSweepResult {
+  runId: string;
+  sessionId: string;
+  outcome: ParkedSweepOutcome;
+  /** This pass posted the run's parked notice. */
+  noticed: boolean;
+}
+
+/** Per-run retry spacing for runs whose automatic push keeps failing. */
+const sweepBackoff = new Map<string, { failures: number; nextAt: number; reason: string }>();
+let sweepRunning = false;
+
+export function __resetParkedRunStateForTests(): void {
+  sweepBackoff.clear();
+  lockWaiters.clear();
+  autoPushInFlight.clear();
+  sweepRunning = false;
+}
+
+function outcomeReason(outcome: ParkedSweepOutcome): string | null {
+  switch (outcome.kind) {
+    case 'pushed':
+    case 'restarted':
+      return null;
+    case 'push_failed':
+      return `the push failed (${outcome.error})`;
+    default:
+      return outcome.reason;
+  }
+}
+
+/**
+ * Periodic backstop for runs parked at ready_to_push under a level that
+ * pushes. Retries the automatic push of each session's latest parked run (a
+ * refused-as-stale push restarts Finalize), and once a run has waited past
+ * {@link resolveParkedNoticeMs} posts one timeline message saying why, and
+ * wakes the epic manager when the session works a card in a managed epic.
+ *
+ * Skips runs parked on purpose: Manual and Build and Review levels, a flake
+ * gate that wants a person's push, runs a newer run superseded, and runs
+ * already being pushed. Idempotent: a pass that finds nothing to do changes
+ * nothing, and each run's notice is posted once.
+ */
+export async function sweepParkedFinalizeRuns(
+  now: number = Date.now(),
+): Promise<ParkedSweepResult[]> {
+  if (!routeDeps || sweepRunning) return [];
+  const deps = routeDeps;
+  sweepRunning = true;
+  try {
+    const rows = deps.stmts.listParkedFinalizeRuns.all() as FinalizeRunRow[];
+    const live = new Set(rows.map((r) => r.id));
+    for (const runId of sweepBackoff.keys()) if (!live.has(runId)) sweepBackoff.delete(runId);
+    const results: ParkedSweepResult[] = [];
+    for (const row of rows) {
+      const sessionId = row.session_id;
+      if (!sessionId) continue;
+      const skip = (reason: string): void => {
+        results.push({
+          runId: row.id,
+          sessionId,
+          outcome: { kind: 'skipped', reason },
+          noticed: false,
+        });
+      };
+      const session = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+      if (!session || session.deleted_at) {
+        skip('the session is gone');
+        continue;
+      }
+      const latest = deps.stmts.getLatestFinalizeRunForSession.get(sessionId) as
+        | FinalizeRunRow
+        | undefined;
+      if (latest?.id !== row.id) {
+        skip('a newer run replaced it');
+        continue;
+      }
+      if (!shouldAutoPushAfterReady(resolveSessionFinalizeAutomation(session))) {
+        skip('the automation level waits for a manual push');
+        continue;
+      }
+      if (flakeGateBlocksAutoPush(row)) {
+        skip('the flake gate needs a manual push');
+        continue;
+      }
+      const parkedAt = row.ended_at ?? now;
+      if (now - parkedAt < SWEEP_MIN_PARKED_MS) {
+        skip('parked too recently');
+        continue;
+      }
+      if (autoPushInFlight.has(row.id) || isFinalizeRunPushInProgress(row.id)) {
+        skip('a push of this run is in progress');
+        continue;
+      }
+
+      let outcome: ParkedSweepOutcome;
+      const backoff = sweepBackoff.get(row.id);
+      if (backoff && now < backoff.nextAt) {
+        outcome = { kind: 'deferred', reason: backoff.reason };
+      } else {
+        outcome = await autoPushReadyFinalizeRun({ sessionId, runId: row.id });
+        const reason = outcomeReason(outcome);
+        if (reason === null) {
+          sweepBackoff.delete(row.id);
+        } else {
+          const failures = (backoff?.failures ?? 0) + 1;
+          const wait = Math.min(SWEEP_BACKOFF_BASE_MS * 2 ** (failures - 1), SWEEP_BACKOFF_MAX_MS);
+          sweepBackoff.set(row.id, { failures, nextAt: now + wait, reason });
+          console.log(
+            `[finalize-automation] parked-run sweep: run=${row.id} session=${sessionId} ` +
+              `not pushed (${reason}); next try in ${Math.round(wait / 1000)}s`,
+          );
+        }
+      }
+
+      const reason = outcomeReason(outcome);
+      let noticed = false;
+      if (reason !== null && now - parkedAt >= resolveParkedNoticeMs() && runIsParked(row.id)) {
+        noticed = await noteParkedRun(row, sessionId, reason, now - parkedAt);
+      }
+      results.push({ runId: row.id, sessionId, outcome, noticed });
+    }
+    return results;
+  } catch (err) {
+    console.warn(`[finalize-automation] parked-run sweep failed: ${errText(err)}`);
+    return [];
+  } finally {
+    sweepRunning = false;
+  }
+}
+
+/** Post the run's one parked notice and wake its epic manager. Never throws. */
+async function noteParkedRun(
+  run: FinalizeRunRow,
+  sessionId: string,
+  reason: string,
+  parkedMs: number,
+): Promise<boolean> {
+  if (!routeDeps) return false;
+  const deps = routeDeps;
+  try {
+    if (parkedNoticePosted(deps.stmts, sessionId, run.id)) return false;
+    writeParkedNoticeTimeline(
+      { stmts: deps.stmts, broadcast: deps.broadcast },
+      { sessionId, runId: run.id, reason, parkedMinutes: Math.floor(parkedMs / 60_000) },
+    );
+  } catch (err) {
+    console.warn(`[finalize-automation] could not post the parked notice: ${errText(err)}`);
+    return false;
+  }
+  try {
+    const card = deps.stmts.getKanbanCardBySession.get(sessionId) as KanbanCardRow | undefined;
+    if (card?.epic_id) {
+      const { getEpicManager } = await import('../epic-manager.js');
+      getEpicManager()?.noteWorkerEvent(card.epic_id, {
+        kind: 'finalize_parked',
+        cardId: card.id,
+        sessionId,
+        detail: reason,
+      });
+    }
+  } catch (err) {
+    console.warn(`[finalize-automation] could not tell the epic manager: ${errText(err)}`);
+  }
+  return true;
 }
 
 function safeReadPrMergeIntent(prUrl: string): PrMergeIntent | null {

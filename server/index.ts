@@ -492,6 +492,7 @@ import { setReadyToPushAutomationHook } from './finalize/orchestrator.js';
 import {
   maybeAutoPushReadyFinalizeRun,
   maybeAutoMergeAfterChecks,
+  sweepParkedFinalizeRuns,
   recoverDroppedMergesOnBoot,
   setFinalizeAutomationRouteDeps,
 } from './finalize/automation-runner.js';
@@ -2370,6 +2371,19 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
       });
     },
     { name: 'finalize-source-reaper' },
+  );
+
+  // Runs parked at ready_to_push under a level that pushes: retry a push a
+  // missed event left behind, restart Finalize when the base moved under it,
+  // and say why a run is still waiting. See finalize/automation-runner.ts.
+  cron.schedule(
+    FINALIZE_REAPER_CRON,
+    () => {
+      void sweepParkedFinalizeRuns().catch((err: unknown) => {
+        console.warn('[finalize-automation] parked-run sweep tick failed:', (err as Error).message);
+      });
+    },
+    { name: 'finalize-parked-run-sweep' },
   );
 
   // Runtime stuck-run reaper — steady-state analog to boot-recovery. boot only

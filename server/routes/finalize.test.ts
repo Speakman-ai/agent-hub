@@ -627,6 +627,30 @@ describe('GET /api/sessions/:sessionId/finalize-runs/latest — staleness', () =
     expect(res.body.stale).toBe(true);
   });
 
+  it('does not flag a parked run stale when its validated head is the worktree HEAD', async () => {
+    // head_sha is where the run started; its fix rounds committed and it
+    // validated a later head, which is still HEAD. That result is current.
+    const projectId = await freshProject();
+    const sessionId = `sess-${uuidv4().slice(0, 8)}`;
+    const { dir, headSha } = makeGitRepo();
+    seedSessionWithWorktree(sessionId, dir);
+    const runId = seedRunWithHead(
+      projectId,
+      sessionId,
+      'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+      {
+        status: 'ready_to_push',
+        phase: null,
+      },
+    );
+    getDb()
+      .prepare('UPDATE finalize_runs SET validated_head_sha = ? WHERE id = ?')
+      .run(headSha, runId);
+
+    const res = await request.get(`/api/sessions/${sessionId}/finalize-runs/latest`).expect(200);
+    expect(res.body.stale).toBe(false);
+  });
+
   it('flags stale=false when the run head_sha matches the worktree HEAD', async () => {
     const projectId = await freshProject();
     const sessionId = `sess-${uuidv4().slice(0, 8)}`;

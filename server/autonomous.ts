@@ -455,7 +455,9 @@ export type EpicWorkerEventKind =
   /** Dispatch to the epic's machine waits (offline, not linked, automation off). */
   | 'machine_wait'
   /** A worker finished on its machine and waits for someone to press Finalize. */
-  | 'finalize_wait';
+  | 'finalize_wait'
+  /** A worker's approved Finalize run sits at ready to push and automation has not pushed it. */
+  | 'finalize_parked';
 
 export interface EpicWorkerEvent {
   kind: EpicWorkerEventKind;

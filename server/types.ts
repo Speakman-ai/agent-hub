@@ -3151,6 +3151,13 @@ export interface Stmts {
    * the client to track run lifecycle events.
    */
   getLatestFinalizeRunForSession: Stmt;
+  /** Runs parked at `ready_to_push` with a session, for the parked-run sweep. */
+  listParkedFinalizeRuns: Stmt;
+  /**
+   * Count a session's system messages whose metadata `kind` matches, optionally
+   * only those for one run (`runId` in metadata). Params: sessionId, kind, runId, runId.
+   */
+  countSessionSystemMessagesByKind: Stmt;
   getPushedFinalizeRunForSession: Stmt;
   /** Count of `finalize_runs` for a session with status `pushed`. */
   countPushedFinalizeRunsForSession: Stmt;

@@ -43,7 +43,8 @@ CONSTANTS
     \* Mutations; TRUE is the code.
     ChecksGate,                \* branch protection checks the head's checks
     TurnErrorGate,             \* auto-start and auto-push skip after an errored turn
-    AutoStartReusesTerminal    \* agent_block kickoff reuses a finished run for the head
+    AutoStartReusesTerminal,   \* agent_block kickoff reuses a finished run for the head
+    RestartInheritsStarter     \* a restart of a parked run keeps who started that run
 
 Heads == 1..MaxHead
 \* The resolve session's rebased head: a commit the original session never made.
@@ -258,6 +259,22 @@ HumanPush ==
     /\ prAuto' = FALSE
     /\ UNCHANGED <<head, turnErr, nRuns, validated, armed, apc, hook, mergeVars,
                    disputePush, restarts>>
+
+\* autoPushReadyFinalizeRun when the push of the latest parked run is refused
+\* because the base or HEAD moved (the base is not modeled, so any parked run
+\* may be refused): a new run for the same head, past the parked one
+\* (supersedeParked), credited to whoever started the parked run.
+AutoRestartParked ==
+    LET r == nRuns IN
+    /\ nRuns > 0
+    /\ runs[r].st = "ready"
+    /\ (TurnErrorGate => ~turnErr)
+    /\ apc = "idle"
+    /\ ~Pushed
+    /\ ~LiveRun
+    /\ StartRun(runs[r].h, IF RestartInheritsStarter THEN runs[r].by ELSE "auto")
+    /\ UNCHANGED <<head, turnErr, pr, prHead, prAuto, branchGone, checks, validated, armed,
+                   apc, hook, mergeVars, disputePush, restarts>>
 
 \* A person pushes the session branch, or Update branch moves the PR head.
 ExternalPush ==
@@ -604,7 +621,7 @@ Init ==
 
 \* Actions that never touch the reaped-orchestrator bookkeeping.
 Other ==
-    \/ AutoStart \/ HumanRerun
+    \/ AutoStart \/ HumanRerun \/ AutoRestartParked
     \/ \E r \in Used : RunReady(r)
     \/ \E r \in Used : RunFails(r)
     \/ \E r \in Used : RunDisputed(r)

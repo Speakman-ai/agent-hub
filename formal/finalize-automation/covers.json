@@ -20,9 +20,10 @@
     "server/finalize/terminal-statuses.ts",
     "server/finalize/pr-merge-intent.ts",
     "server/finalize/push-run.ts",
+    "server/finalize/parked-run.ts",
     "server/native-pr/auto-resolve.ts",
     "server/git-host/push-ci.ts",
     "server/git-host/push-ci-boot-rerun.ts"
   ],
-  "lastVerifiedCommit": "115aaf3c4cbb95873eb813e1cb667b4339afa9c1"
+  "lastVerifiedCommit": "389604362324510bc685252559791276a2ea7072"
 }
