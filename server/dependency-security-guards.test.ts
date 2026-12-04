@@ -1870,9 +1870,17 @@ describe('unpatched advisories (containment guards)', () => {
     const root = join(here, '..');
     const out = spawnSync('git', ['ls-files', '-z', 'electron'], { cwd: root, encoding: 'utf8' });
     expect(out.status, `git ls-files electron failed: ${out.stderr}`).toBe(0);
+    // electron/vscode-extension/ is the editor extension bundled into code-server: it runs in
+    // the editor's extension host, never in Electron main or a renderer, and its
+    // `vscode.extensions` is the VS Code API, not Electron's extension loading.
     const shell = out.stdout
       .split('\0')
-      .filter((f) => /\.[cm]?[jt]s$/.test(f) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(f));
+      .filter(
+        (f) =>
+          /\.[cm]?[jt]s$/.test(f) &&
+          !/\.(test|spec)\.[cm]?[jt]sx?$/.test(f) &&
+          !f.startsWith('electron/vscode-extension/'),
+      );
     expect(shell.length, 'expected electron/ sources').toBeGreaterThan(0);
     const sources = shell.map((f) => [f, readFileSync(join(root, f), 'utf8')] as const);
 

@@ -14,6 +14,7 @@
  */
 import {
   AI_PROVIDER_LABELS,
+  AI_PURPOSES,
   sameOrigin,
   validateCustomBaseUrl,
   type AiProviderErrorKind,
@@ -603,7 +604,14 @@ export function createAiProviderGateway(opts: {
     return r.ok ? r.use : null;
   }
 
-  return { test, listModels, getProviderForUse, resolveProviderForUse };
+  /** Whether each purpose has a usable provider, key and model; reads no key. */
+  function readiness(): Record<AiPurpose, boolean> {
+    const out = {} as Record<AiPurpose, boolean>;
+    for (const purpose of AI_PURPOSES) out[purpose] = resolveProviderForUse(purpose).ok;
+    return out;
+  }
+
+  return { test, listModels, getProviderForUse, resolveProviderForUse, readiness };
 }
 
 export type AiProviderGateway = ReturnType<typeof createAiProviderGateway>;

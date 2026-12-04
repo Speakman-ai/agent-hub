@@ -35,6 +35,31 @@ describe('completionStatus', () => {
     );
   });
 
+  it('shows set up as soon as main says no provider is set up, before any request', () => {
+    const s = status({ providerReady: false });
+    expect(s.kind).toBe('no-provider');
+    expect(s.text).toBe('$(gear) Tab: set up');
+    expect(s.opensProviders).toBe(true);
+    expect(status({ providerReady: true }).kind).toBe('on');
+    expect(status({ providerReady: null }).kind).toBe('on');
+    // Off wins: nothing would be sent anyway.
+    expect(status({ providerReady: false, enabled: false }).kind).toBe('off');
+  });
+
+  it('says why the focused file is skipped and which setting changes it', () => {
+    const git = status({ skipped: 'git-ignored' });
+    expect(git.kind).toBe('skipped');
+    expect(git.tooltip).toContain('git ignores it');
+    expect(git.opensSetting).toBe('agentHub.ai.skipGitIgnored');
+    expect(status({ skipped: 'ignore-list' }).opensSetting).toBe('agentHub.completions.ignore');
+    expect(status({ skipped: 'secret' }).tooltip).toContain('looks like it holds secrets');
+    expect(status({ skipped: 'secret' }).opensSetting).toBeUndefined();
+    expect(status({ skipped: 'too-large' }).tooltip).toContain('over 1 MB');
+    for (const reason of ['git-ignored', 'ignore-list', 'secret', 'too-large'] as const) {
+      expect(status({ skipped: reason }).tooltip).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+
   it('counts down a rate-limit pause', () => {
     const error: AiError = { kind: 'rate_limited', message: 'Slow down.', retryAfterSeconds: 20 };
     const paused = status({ engine: { busy: false, error, pausedUntil: 20_000 }, now: 4_500 });

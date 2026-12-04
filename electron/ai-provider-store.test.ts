@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -168,5 +168,44 @@ describe('AI provider store', () => {
     expect(again.defaults()).toEqual({ completion: 'anthropic', edit: 'openai' });
     expect(() => again.setDefaults({ completion: 'gemini' })).toThrow(/Save that provider/);
     expect(() => again.setModels('openai', { completion: 'bad model' })).toThrow();
+  });
+});
+
+describe('AI provider changes and readiness', () => {
+  it('tells listeners after each saved change, and readiness follows the key', async () => {
+    const { createAiProviderGateway } = await import('./ai-provider-auth.js');
+    const cipher = fakeCipher();
+    const decrypt = vi.spyOn(cipher, 'decryptString');
+    const store = createAiProviderStore(dir, cipher);
+    const gateway = createAiProviderGateway({ store });
+    const changed = vi.fn();
+    const off = store.onChange(changed);
+    expect(gateway.readiness()).toEqual({ completion: false, edit: false });
+
+    store.save({ provider: 'openai', key: 'sk-proj-abcdefghijklmnop' });
+    expect(changed).toHaveBeenCalledTimes(1);
+    // A key with no model chosen is not ready yet.
+    expect(gateway.readiness()).toEqual({ completion: false, edit: false });
+    store.setModels('openai', { completion: 'gpt-x-mini' });
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(gateway.readiness()).toEqual({ completion: true, edit: false });
+    // Readiness never decrypts a key.
+    expect(decrypt).not.toHaveBeenCalled();
+
+    store.remove('openai');
+    expect(changed).toHaveBeenCalledTimes(3);
+    expect(gateway.readiness()).toEqual({ completion: false, edit: false });
+
+    off();
+    store.save({ provider: 'gemini', key: 'AIzaSyExampleKey123456' });
+    expect(changed).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps saving when a listener throws', () => {
+    const store = createAiProviderStore(dir, fakeCipher());
+    store.onChange(() => {
+      throw new Error('boom');
+    });
+    expect(() => store.save({ provider: 'openai', key: 'sk-proj-abcdefghijklmnop' })).not.toThrow();
   });
 });

@@ -21,6 +21,7 @@
 import path from 'path';
 import * as vscode from 'vscode';
 import type { AiRequest, AiStreamResult } from '../../code-mode-ai-protocol.js';
+import { SKIP_GIT_IGNORED_SETTING, type AiGuard } from './ai-guard.js';
 import type { BridgeSend } from './bridge-client.js';
 import { fence, gutterBar } from './editor-decorations.js';
 import {
@@ -134,6 +135,8 @@ export function registerInlineEdit(
     stream: StreamEdit | null;
     send: BridgeSend | null;
     folder: string | undefined;
+    /** The git-ignore rule and provider readiness; without it neither applies. */
+    guard?: AiGuard | null;
     ask?: AskInstruction;
     renderMs?: number;
   },
@@ -311,6 +314,33 @@ export function registerInlineEdit(
       });
   }
 
+  const OPEN_SETTING = 'Open setting';
+
+  /** False (after telling the user why) when the rule keeps this file from the model. */
+  async function allowedToSend(doc: vscode.TextDocument): Promise<boolean> {
+    if (!opts.guard || !(await opts.guard.ignored(doc.uri))) return true;
+    const why =
+      opts.guard.peekIgnored(doc.uri) === true
+        ? 'git ignores this file'
+        : opts.guard.waiting(doc.uri)
+          ? 'git has not said yet whether it ignores this file'
+          : 'git could not say whether it ignores this file';
+    void vscode.window
+      .showWarningMessage(
+        `Agent Hub edit: ${why}, so it is not sent to a model. To allow it, turn off ${SKIP_GIT_IGNORED_SETTING}.`,
+        OPEN_SETTING,
+      )
+      .then((choice) => {
+        if (choice === OPEN_SETTING) {
+          void vscode.commands.executeCommand(
+            'workbench.action.openSettings',
+            SKIP_GIT_IGNORED_SETTING,
+          );
+        }
+      });
+    return false;
+  }
+
   /**
    * The document still holds the original lines where the edit sits, as
    * whole lines: a change that joined a neighbouring line onto them (its line
@@ -344,6 +374,13 @@ export function registerInlineEdit(
       showError(built.message, false);
       return backOff(p);
     }
+    // Checked again right before sending: the file may have become ignored
+    // while the instruction was typed. Nothing below awaits before the request.
+    if (!(await allowedToSend(p.doc))) {
+      if (edits.get(keyOf(p.doc)) === p) backOff(p);
+      return;
+    }
+    if (edits.get(keyOf(p.doc)) !== p) return;
     const abort = new AbortController();
     p.abort = abort;
     p.raw = '';
@@ -419,7 +456,15 @@ export function registerInlineEdit(
       );
       return;
     }
+    if (opts.guard?.providers()?.edit === false) {
+      showError(
+        'no AI provider is set up for inline edit. Add a key in Settings, AI providers.',
+        true,
+      );
+      return;
+    }
     const doc = editor.document;
+    if (!(await allowedToSend(doc))) return;
     const existing = edits.get(keyOf(doc));
     if (existing) {
       const choice = await vscode.window.showWarningMessage(
@@ -605,6 +650,9 @@ export function registerInlineEdit(
       history,
     });
     if (!instruction?.trim() || edits.get(keyOf(p.doc)) !== p || p.phase !== 'ready') return;
+    // The file may have been added to .gitignore since the edit started.
+    if (!(await allowedToSend(p.doc))) return;
+    if (edits.get(keyOf(p.doc)) !== p || p.phase !== 'ready') return;
     history = rememberInstruction(history, instruction);
     p.rounds.push({ instruction: p.instruction, proposal: p.proposal });
     p.instruction = instruction.trim();

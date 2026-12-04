@@ -382,3 +382,68 @@ describe('automated turn (status bar item)', () => {
     expect((await bridge.handle('token-2', { type: 'stopAutomatedTurn' })).status).toBe(404);
   });
 });
+
+describe('AI provider readiness', () => {
+  const ack = (bridge: ReturnType<typeof setup>, token: string, event: EditorBridgeEvent) =>
+    bridge.handle(token, { type: 'ack', id: event.id });
+
+  it('answers which editor AI purposes have a provider, without a model request', async () => {
+    const aiProviders = vi.fn(() => ({ completion: false, edit: true }));
+    const bridge = setup({ aiProviders });
+    bridge.register(TARGET);
+    expect(await bridge.handle('token-1', { type: 'aiProviders' })).toEqual({
+      status: 200,
+      body: { ok: true, aiProviders: { completion: false, edit: true } },
+    });
+    aiProviders.mockImplementationOnce(() => {
+      throw new Error('keystore locked');
+    });
+    expect(await bridge.handle('token-1', { type: 'aiProviders' })).toMatchObject({
+      status: 503,
+      body: { ok: false, error: 'unavailable' },
+    });
+    const without = setup({ newToken: () => 'other-token' });
+    without.register(TARGET);
+    expect((await without.handle('other-token', { type: 'aiProviders' })).status).toBe(503);
+  });
+
+  it('sends the state when a stream opens, and broadcasts changes to every window', async () => {
+    let ready = { completion: false, edit: false };
+    const bridge = setup({ holdMs: 2000, aiProviders: () => ready });
+    await bridge.register(TARGET).settings;
+    bridge.register({ ...TARGET, sessionId: 'other' });
+    const port = bridge.port()!;
+    const mine = await openStream(port, { token: 'token-1' });
+    const theirs = await openStream(port, { token: 'token-2' });
+    await until(() => mine.events.length === 1 && theirs.events.length === 1);
+    expect(mine.events[0]).toMatchObject({ type: 'aiProviders', state: ready });
+    await ack(bridge, 'token-1', mine.events[0]);
+    await ack(bridge, 'token-2', theirs.events[0]);
+
+    ready = { completion: true, edit: true };
+    bridge.broadcast({ type: 'aiProviders', state: ready });
+    await until(() => mine.events.length === 2 && theirs.events.length === 2);
+    expect(mine.events[1]).toMatchObject({ type: 'aiProviders', state: ready });
+    expect(theirs.events[1]).toMatchObject({ type: 'aiProviders', state: ready });
+    mine.close();
+    theirs.close();
+  });
+
+  it('parses the request and event, and drops a malformed state', () => {
+    expect(parseEditorBridgeRequest({ type: 'aiProviders' })).toEqual({
+      ok: true,
+      value: { type: 'aiProviders' },
+    });
+    expect(
+      parseEditorBridgeEvent({
+        type: 'aiProviders',
+        id: 'e1',
+        state: { completion: true, edit: false },
+      }),
+    ).toEqual({ type: 'aiProviders', id: 'e1', state: { completion: true, edit: false } });
+    expect(
+      parseEditorBridgeEvent({ type: 'aiProviders', id: 'e1', state: { completion: 'yes' } }),
+    ).toBeNull();
+    expect(parseEditorBridgeEvent({ type: 'aiProviders', id: 'e1' })).toBeNull();
+  });
+});

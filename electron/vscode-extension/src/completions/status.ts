@@ -12,6 +12,7 @@ export type CompletionStatusKind =
   | 'off-language'
   | 'inline-suggest-off'
   | 'no-provider'
+  | 'skipped'
   | 'bad-key'
   | 'rate-limited'
   | 'error';
@@ -25,7 +26,52 @@ export interface CompletionStatusInput {
   inlineSuggestEnabled: boolean;
   engine: EngineState;
   now: number;
+  /** False when main says no provider is set up for completions; null before it answers. */
+  providerReady?: boolean | null;
+  /** Why completions skip the focused file, if they do. */
+  skipped?: CompletionSkipShown | null;
 }
+
+/** Skip reasons the status bar explains; the rest (a selection, a read-only view) pass quickly. */
+export type CompletionSkipShown =
+  | 'git-ignored'
+  | 'git-unknown'
+  | 'git-pending'
+  | 'ignore-list'
+  | 'secret'
+  | 'too-large';
+
+export const SKIP_TEXT: Record<CompletionSkipShown, { tooltip: string; setting: string | null }> = {
+  'git-ignored': {
+    tooltip:
+      'Tab completions are skipped for this file because git ignores it. Ignored files often hold local secrets. Click to change agentHub.ai.skipGitIgnored.',
+    setting: 'agentHub.ai.skipGitIgnored',
+  },
+  'git-pending': {
+    tooltip:
+      'Tab completions are waiting for git to say whether it ignores this file, so nothing is sent yet. They start once git answers. Click to change agentHub.ai.skipGitIgnored.',
+    setting: 'agentHub.ai.skipGitIgnored',
+  },
+  'git-unknown': {
+    tooltip:
+      'Tab completions are paused for this file because git could not say whether it ignores the file, so nothing is sent. They resume once git answers. Click to change agentHub.ai.skipGitIgnored.',
+    setting: 'agentHub.ai.skipGitIgnored',
+  },
+  'ignore-list': {
+    tooltip:
+      'Tab completions are skipped for this file because it matches your ignore list. Click to edit agentHub.completions.ignore.',
+    setting: 'agentHub.completions.ignore',
+  },
+  secret: {
+    tooltip:
+      'Tab completions are skipped for this file because it looks like it holds secrets (env files, keys, certificates, credentials). This cannot be turned off.',
+    setting: null,
+  },
+  'too-large': {
+    tooltip: 'Tab completions are skipped for this file because it is over 1 MB.',
+    setting: null,
+  },
+};
 
 export interface CompletionStatus {
   kind: CompletionStatusKind;
@@ -33,6 +79,8 @@ export interface CompletionStatus {
   tooltip: string;
   /** Click opens Settings, AI providers instead of the menu. */
   opensProviders: boolean;
+  /** Click opens the editor setting with this id instead of the menu. */
+  opensSetting?: string;
   warning: boolean;
 }
 
@@ -44,7 +92,7 @@ export function completionStatus(input: CompletionStatusInput): CompletionStatus
     kind: CompletionStatusKind,
     text: string,
     tooltip: string,
-    extra: Partial<Pick<CompletionStatus, 'opensProviders' | 'warning'>> = {},
+    extra: Partial<Pick<CompletionStatus, 'opensProviders' | 'opensSetting' | 'warning'>> = {},
   ): CompletionStatus => ({
     kind,
     text,
@@ -72,12 +120,21 @@ export function completionStatus(input: CompletionStatusInput): CompletionStatus
       { warning: true },
     );
   }
-  if (e.error?.kind === 'no_provider') {
+  if (input.providerReady === false || e.error?.kind === 'no_provider') {
     return status(
       'no-provider',
       '$(gear) Tab: set up',
       'No AI provider is set for completions. Click to add a key in Settings, AI providers.',
       { opensProviders: true, warning: true },
+    );
+  }
+  if (input.skipped) {
+    const skip = SKIP_TEXT[input.skipped];
+    return status(
+      'skipped',
+      '$(eye-closed) Tab',
+      skip.tooltip,
+      skip.setting ? { opensSetting: skip.setting } : {},
     );
   }
   if (e.error?.kind === 'bad_key' || e.error?.kind === 'no_access') {

@@ -47,6 +47,11 @@
           "scope": "window",
           "description": "Set by the Agent Hub desktop app for this Code mode window."
         },
+        "agentHub.ai.skipGitIgnored": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Never send a file that git ignores to a model, for Tab completions (as the file you type in or as context from another tab) or inline edit. Ignored files often hold local secrets and private config. Follows nested `.gitignore` files, the repository's exclude file and your global excludes."
+        },
         "agentHub.completions.enabled": {
           "type": "boolean",
           "default": true,

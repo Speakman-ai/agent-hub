@@ -29,6 +29,7 @@ import {
   parseEditorBridgeRequest,
   shortCardId,
   type AgentPrompt,
+  type AiProvidersReady,
   type EditorBridgeEvent,
   type EditorBridgeEventBody,
   type EditorBridgeResponse,
@@ -157,6 +158,8 @@ export interface EditorBridgeDeps {
   };
   /** Show Settings, AI providers in the desktop app; false when it could not open. */
   openAiProviders?(): Promise<boolean>;
+  /** Which editor AI purposes have a provider set up; read without a model request. */
+  aiProviders?(): AiProvidersReady;
   /** The extension's answer to a `refQuery` event; false when no search waits for it. */
   refAnswer?(sessionId: string, answer: RefAnswer): boolean;
   log?: (message: string) => void;
@@ -287,6 +290,15 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         error: 'The Code mode window for this session is closed.',
       });
     }
+    return pushTo(token, body);
+  }
+
+  /** Send an event to every open window's extension, e.g. a desktop-wide settings change. */
+  function broadcast(body: EditorBridgeEventBody): void {
+    for (const token of registrations.keys()) void pushTo(token, body);
+  }
+
+  function pushTo(token: string, body: EditorBridgeEventBody): Promise<EditorPushResult> {
     return new Promise((resolve) => {
       const id = `e${++eventSeq}`;
       const entry: PendingEvent = {
@@ -344,6 +356,13 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       deps.shipState?.replay(sessionId);
       deps.epicProgress?.replay(sessionId);
       deps.automatedTurn?.replay(sessionId);
+    }
+    if (deps.aiProviders) {
+      try {
+        void pushTo(token, { type: 'aiProviders', state: deps.aiProviders() });
+      } catch (err) {
+        log(`Could not read AI provider settings: ${errorText(err)}`);
+      }
     }
   }
 
@@ -421,6 +440,14 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         return fail(503, 'unavailable', 'Could not open Settings in the desktop app.');
       }
       return { status: 200, body: { ok: true } };
+    }
+    if (msg.type === 'aiProviders') {
+      if (!deps.aiProviders) return fail(503, 'unavailable', 'AI providers are not available.');
+      try {
+        return { status: 200, body: { ok: true, aiProviders: deps.aiProviders() } };
+      } catch (err) {
+        return fail(503, 'unavailable', `Could not read AI provider settings: ${errorText(err)}`);
+      }
     }
     if (msg.type === 'stopAutomatedTurn') {
       if (!deps.automatedTurn?.stop(target.sessionId)) {
@@ -729,6 +756,7 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     register,
     handle,
     push,
+    broadcast,
     connected,
     close,
     port: () => (server?.address() as AddressInfo | null)?.port,

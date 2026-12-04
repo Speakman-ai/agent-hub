@@ -9,6 +9,7 @@
  * prompts or completions.
  */
 import * as vscode from 'vscode';
+import type { AiGuard } from '../ai-guard.js';
 import type { BridgeSend } from '../bridge-client.js';
 import { createCompletionEngine, type EngineState, type StreamFn } from './engine.js';
 import { buildCompletionPrompt, completionMode, type Neighbor } from './prompt.js';
@@ -18,8 +19,14 @@ import {
   readCompletionSettings,
   type CompletionSettings,
 } from './settings.js';
-import { COMPLETION_SCHEMES, isSecretPath, matchesAnyGlob, skipReason } from './skip.js';
-import { completionStatus } from './status.js';
+import {
+  COMPLETION_SCHEMES,
+  isSecretPath,
+  matchesAnyGlob,
+  MAX_DOCUMENT_CHARS,
+  skipReason,
+} from './skip.js';
+import { completionStatus, type CompletionSkipShown } from './status.js';
 
 export const COMPLETION_COMMANDS = {
   completionsMenu: 'agentHub.completions.menu',
@@ -41,6 +48,8 @@ export interface CompletionsDeps {
   send: BridgeSend | null;
   /** Null when the editor is not connected to Agent Hub. */
   stream: StreamFn | null;
+  /** The git-ignore rule and provider readiness; without it neither applies. */
+  guard?: AiGuard | null;
   now?: () => number;
 }
 
@@ -111,24 +120,35 @@ export function registerCompletions(context: vscode.ExtensionContext, deps: Comp
     return p.startsWith('/') ? vscode.workspace.asRelativePath(p, false) : p;
   }
 
-  function neighbors(doc: vscode.TextDocument, s: CompletionSettings): Neighbor[] {
+  /**
+   * Other open files that may be sent as context, most recent first. A file
+   * git ignores is left out, and so is one whose answer is not in yet.
+   */
+  async function neighborDocs(
+    doc: vscode.TextDocument,
+    s: CompletionSettings,
+  ): Promise<Array<{ doc: vscode.TextDocument; path: string }>> {
     const open = new Map(vscode.workspace.textDocuments.map((d) => [d.uri.toString(), d]));
-    const out: Neighbor[] = [];
+    const candidates: Array<{ doc: vscode.TextDocument; path: string }> = [];
     for (const key of recent) {
-      if (out.length >= MAX_NEIGHBORS) break;
       const other = open.get(key) as vscode.TextDocument | undefined;
       if (!other || key === doc.uri.toString() || other.languageId !== doc.languageId) continue;
       if (!(COMPLETION_SCHEMES as readonly string[]).includes(other.uri.scheme)) continue;
       const path = relativePathOf(other);
       if (isSecretDoc(other, path) || matchesAnyGlob(path, s.ignore)) continue;
-      out.push({ path, text: other.getText() });
+      candidates.push({ doc: other, path });
     }
-    return out;
+    const guard = deps.guard;
+    if (!guard) return candidates.slice(0, MAX_NEIGHBORS);
+    const ignored = await Promise.all(candidates.map((c) => guard.ignored(c.doc.uri)));
+    return candidates.filter((_, i) => !ignored[i]).slice(0, MAX_NEIGHBORS);
   }
 
   const provider: vscode.InlineCompletionItemProvider = {
     async provideInlineCompletionItems(document, position, ctx, token) {
       if (!deps.stream) return undefined;
+      // Main said no provider is set up: asking would only fail.
+      if (deps.guard?.providers()?.completion === false) return undefined;
       const s = settings();
       if (!enabledFor(s, document.languageId)) return undefined;
       const editor = vscode.window.activeTextEditor;
@@ -148,6 +168,11 @@ export function registerCompletions(context: vscode.ExtensionContext, deps: Comp
         ignoreGlobs: s.ignore,
       });
       if (skip) return undefined;
+      const [ignored, nearby] = await Promise.all([
+        deps.guard ? deps.guard.ignored(document.uri) : Promise.resolve(false),
+        neighborDocs(document, s),
+      ]);
+      if (ignored || token.isCancellationRequested) return undefined;
 
       const firstLine = Math.max(0, position.line - LINES_BEFORE);
       const lastLine = Math.min(document.lineCount - 1, position.line + LINES_AFTER);
@@ -165,14 +190,19 @@ export function registerCompletions(context: vscode.ExtensionContext, deps: Comp
           after,
           mode,
           maxLines: s.maxLines,
-          allowed: () => enabledFor(settings(), document.languageId),
+          // Read again right before sending: an ignore file may have changed since the check.
+          allowed: () =>
+            enabledFor(settings(), document.languageId) &&
+            (deps.guard?.allowedNow(document.uri) ?? true),
           build: () =>
             buildCompletionPrompt({
               before,
               after,
               languageId: document.languageId,
               relativePath,
-              neighbors: neighbors(document, s),
+              neighbors: nearby
+                .filter((n) => deps.guard?.allowedNow(n.doc.uri) ?? true)
+                .map((n): Neighbor => ({ path: n.path, text: n.doc.getText() })),
               mode,
               maxLines: s.maxLines,
             }),
@@ -191,13 +221,30 @@ export function registerCompletions(context: vscode.ExtensionContext, deps: Comp
   );
   item.name = 'Agent Hub Tab completions';
 
+  /** Why completions skip the focused document, when the status bar should say so. */
+  function shownSkip(
+    doc: vscode.TextDocument | undefined,
+    s: CompletionSettings,
+  ): CompletionSkipShown | null {
+    if (!doc || !(COMPLETION_SCHEMES as readonly string[]).includes(doc.uri.scheme)) return null;
+    const relativePath = relativePathOf(doc);
+    if (isSecretDoc(doc, relativePath)) return 'secret';
+    if (matchesAnyGlob(relativePath, s.ignore)) return 'ignore-list';
+    if (deps.guard?.peekIgnored(doc.uri) === true) return 'git-ignored';
+    if (deps.guard?.blocked(doc.uri)) return 'git-unknown';
+    if (deps.guard?.waiting(doc.uri)) return 'git-pending';
+    const large = doc.lineCount > 50_000 || doc.getText().length > MAX_DOCUMENT_CHARS;
+    return large ? 'too-large' : null;
+  }
+
   function render(): void {
     if (!deps.stream) {
       item.hide();
       return;
     }
     const s = settings();
-    const languageId = vscode.window.activeTextEditor?.document.languageId ?? null;
+    const activeDoc = vscode.window.activeTextEditor?.document;
+    const languageId = activeDoc?.languageId ?? null;
     const state = engine.state();
     const status = completionStatus({
       enabled: s.enabled,
@@ -207,12 +254,20 @@ export function registerCompletions(context: vscode.ExtensionContext, deps: Comp
         vscode.workspace.getConfiguration('editor').get('inlineSuggest.enabled') !== false,
       engine: state,
       now: now(),
+      providerReady: deps.guard?.providers()?.completion ?? null,
+      skipped: shownSkip(activeDoc, s),
     });
     item.text = status.text;
     item.tooltip = status.tooltip;
     item.command = status.opensProviders
       ? COMPLETION_COMMANDS.completionsOpenProviders
-      : COMPLETION_COMMANDS.completionsMenu;
+      : status.opensSetting
+        ? {
+            title: 'Open setting',
+            command: 'workbench.action.openSettings',
+            arguments: [status.opensSetting],
+          }
+        : COMPLETION_COMMANDS.completionsMenu;
     item.backgroundColor = status.warning
       ? new vscode.ThemeColor('statusBarItem.warningBackground')
       : undefined;
@@ -292,6 +347,17 @@ export function registerCompletions(context: vscode.ExtensionContext, deps: Comp
 
   render();
   context.subscriptions.push(
+    ...(deps.guard
+      ? [
+          deps.guard.onDidChange(() => render()),
+          // Any provider settings change (a key added, removed or replaced)
+          // makes an earlier set-up error stale, even when readiness is unchanged.
+          deps.guard.onDidChangeProviders(() => {
+            engine.clearSetupError();
+            render();
+          }),
+        ]
+      : []),
     vscode.languages.registerInlineCompletionItemProvider(
       COMPLETION_SCHEMES.map((scheme) => ({ scheme })),
       provider,
