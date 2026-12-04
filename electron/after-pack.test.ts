@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -81,6 +82,34 @@ describe('electron-builder afterPack', () => {
     await expect(prepareNodePtyForPackaging(root, () => {})).resolves.toEqual({
       dirs: [],
       helpers: [],
+      pruned: [],
     });
+  });
+
+  it('keeps only the target platform prebuilds of node-pty', async () => {
+    const { dir } = fakeNodePty();
+    for (const d of ['prebuilds/win32-x64', 'prebuilds/win32-arm64']) {
+      mkdirSync(path.join(dir, d), { recursive: true });
+      writeFileSync(path.join(dir, d, 'conpty.node'), 'bin');
+    }
+    await afterPack({ appOutDir: root, electronPlatformName: 'linux' });
+    expect(readdirSync(path.join(dir, 'prebuilds'))).toEqual([]);
+    // The Linux build's own binary lives in build/Release, which stays.
+    expect(statSync(path.join(dir, 'build/Release/spawn-helper')).isFile()).toBe(true);
+  });
+
+  it('keeps the Windows prebuilds in a Windows package and drops the macOS ones', async () => {
+    const { dir } = fakeNodePty();
+    mkdirSync(path.join(dir, 'prebuilds/win32-x64'), { recursive: true });
+    writeFileSync(path.join(dir, 'prebuilds/win32-x64/conpty.node'), 'bin');
+    await afterPack({ appOutDir: root, electronPlatformName: 'win32' });
+    expect(readdirSync(path.join(dir, 'prebuilds'))).toEqual(['win32-x64']);
+  });
+
+  it('keeps both macOS architectures in a macOS package', async () => {
+    const { dir } = fakeNodePty();
+    mkdirSync(path.join(dir, 'prebuilds/win32-x64'), { recursive: true });
+    await afterPack({ appOutDir: root, electronPlatformName: 'darwin' });
+    expect(readdirSync(path.join(dir, 'prebuilds')).sort()).toEqual(['darwin-arm64', 'darwin-x64']);
   });
 });

@@ -28,6 +28,8 @@ export const CODE_MODE_FOCUS_LAST_CHANNEL = 'code-mode:focus-last';
  * Code mode for sessions of the bundled server.
  */
 export const CODE_MODE_LOCAL_UI_CHANNEL = 'code-mode:local-ui';
+/** Preload to main (sync): can the code editor run on this platform at all? */
+export const CODE_MODE_SUPPORTED_CHANNEL = 'code-mode:supported';
 /** Main to page: View > Code mode was picked; open the current session. */
 export const CODE_MODE_MENU_CHANNEL = 'menu:code-mode';
 

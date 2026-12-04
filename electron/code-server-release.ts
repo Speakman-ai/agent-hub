@@ -81,3 +81,31 @@ export function codeServerTarget(platform: string, arch: string): CodeServerTarg
     ? (key as CodeServerTarget)
     : null;
 }
+
+/**
+ * Architecture of the editor to run. macOS prefers the native arm64 editor
+ * when an Intel build runs under Rosetta. Windows on Arm runs the x64 app
+ * under emulation, and code-server has no Windows arm64 build, so the x64
+ * editor runs under the same emulation.
+ */
+export function codeServerArch(
+  platform: string,
+  processArch: string,
+  runningUnderArm64Translation: boolean | undefined,
+): string {
+  return platform !== 'win32' && runningUnderArm64Translation ? 'arm64' : processArch;
+}
+
+export type CodeModeSupport = { supported: true } | { supported: false; reason: string };
+
+/**
+ * Whether Code mode can run here. Where it cannot, the app hides it instead
+ * of failing when a session opens.
+ */
+export function codeModeSupport(platform: string, arch: string): CodeModeSupport {
+  if (codeServerTarget(platform, arch)) return { supported: true };
+  return {
+    supported: false,
+    reason: `Code mode is not available on ${platform} ${arch}: the code editor has no build for it.`,
+  };
+}

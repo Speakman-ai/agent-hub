@@ -231,3 +231,92 @@ describe('electron-builder packaging supports auto-update', () => {
     expect(readBuildConfig().files).toContain('electron/**/*');
   });
 });
+
+interface PlatformTargets {
+  target?: (string | { target: string; arch?: string[] })[];
+  icon?: string;
+  executableName?: string;
+  artifactName?: string;
+  syncDesktopName?: boolean;
+}
+
+describe('electron-builder packaging for Windows and Linux', () => {
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
+    desktopName?: string;
+    homepage?: string;
+    author?: { email?: string };
+    scripts: Record<string, string>;
+    build: {
+      win: PlatformTargets;
+      linux: PlatformTargets;
+      nsis: { artifactName?: string; oneClick?: boolean; perMachine?: boolean };
+      deb: { depends?: string[]; recommends?: string[] };
+      asarUnpack: string[];
+      files: string[];
+    };
+  };
+  const targets = (p: PlatformTargets) =>
+    (p.target ?? []).map((t) => (typeof t === 'string' ? { target: t, arch: [] } : t));
+
+  it('builds only the x64 NSIS installer on Windows (no portable exe)', () => {
+    expect(targets(pkg.build.win)).toEqual([{ target: 'nsis', arch: ['x64'] }]);
+    expect(pkg.build.win.icon).toBe('client/public/icon.png');
+    // Per-user install: no admin prompt, and electron-updater can replace it.
+    expect(pkg.build.nsis.perMachine).toBe(false);
+  });
+
+  it('builds the x64 AppImage and deb on Linux', () => {
+    expect(targets(pkg.build.linux)).toEqual([
+      { target: 'AppImage', arch: ['x64'] },
+      { target: 'deb', arch: ['x64'] },
+    ]);
+    expect(pkg.build.linux.icon).toBe('client/public/icon.png');
+  });
+
+  it('names the Linux executable the way the smoke test and desktop entry expect', async () => {
+    const { packagedExecutable } = await import('./packaged-smoke.mjs');
+    expect(pkg.build.linux.executableName).toBe('agent-hub');
+    expect(packagedExecutable('/x', 'linux')).toBe(
+      path.join('/x', pkg.build.linux.executableName!),
+    );
+    expect(pkg.desktopName).toBe('agent-hub.desktop');
+    expect(pkg.build.linux.syncDesktopName).toBe(true);
+  });
+
+  it('has the metadata the deb needs (homepage and maintainer email)', () => {
+    expect(pkg.homepage).toMatch(/^https:\/\//);
+    expect(pkg.author?.email).toBeTruthy();
+  });
+
+  it('makes the deb pull in git and a secret store for saved keys', () => {
+    expect(pkg.build.deb.depends).toContain('git');
+    expect(pkg.build.deb.depends).toContain('libsecret-1-0');
+    expect(pkg.build.deb.recommends).toContain('gnome-keyring');
+  });
+
+  it('unpacks the server tree, where node-pty and its spawn-helper or conpty binaries live', () => {
+    const serverPkg = JSON.parse(readFileSync(path.join(SERVER_DIR, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+    };
+    expect(
+      serverPkg.dependencies?.['node-pty'] ?? serverPkg.optionalDependencies?.['node-pty'],
+    ).toBeTruthy();
+    expect(pkg.build.asarUnpack).toContain('server/**/*');
+    expect(pkg.build.files).toContain('server/**/*');
+  });
+
+  it('offers release scripts for both platforms', () => {
+    expect(pkg.scripts['release:windows']).toBe(
+      'node electron/release-desktop.mjs --platform windows',
+    );
+    expect(pkg.scripts['release:linux']).toBe('node electron/release-desktop.mjs --platform linux');
+  });
+
+  it('builds the editor extension in the Windows/Linux release script before electron-builder runs', () => {
+    const release = readFileSync(path.join(ROOT, 'electron', 'release-desktop.mjs'), 'utf8');
+    const buildAt = release.indexOf("run('npm', ['run', 'build:vscode-extension'])");
+    expect(buildAt).toBeGreaterThan(-1);
+    expect(buildAt).toBeLessThan(release.indexOf("run('npx', platform === 'windows'"));
+  });
+});

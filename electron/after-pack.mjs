@@ -7,6 +7,10 @@
  * - Re-apply the node-pty asar path fix in case the packaged copy came from an install
  *   that skipped postinstall (`npm ci --ignore-scripts`). An unrecognized node-pty
  *   fails the build rather than shipping a broken terminal.
+ * - Drop node-pty prebuilds for other operating systems. node-pty ships macOS and
+ *   Windows binaries in every install; a Linux package has no use for them and a
+ *   macOS one would otherwise carry Windows executables. The server tree is
+ *   unpacked from app.asar, where electron-builder's `files` excludes do not reach.
  */
 import fs from 'fs';
 import path from 'path';
@@ -55,14 +59,38 @@ export function findSpawnHelpers(nodePtyDir) {
 }
 
 /**
+ * Remove `prebuilds/<os>-<arch>` directories whose OS is not `platform` (a Node
+ * platform name: darwin, win32, linux). Returns the removed directories.
+ */
+export function pruneForeignPrebuilds(nodePtyDir, platform) {
+  const prebuilds = path.join(nodePtyDir, 'prebuilds');
+  let entries;
+  try {
+    entries = fs.readdirSync(prebuilds, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const removed = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(`${platform}-`)) continue;
+    const dir = path.join(prebuilds, entry.name);
+    fs.rmSync(dir, { recursive: true, force: true });
+    removed.push(dir);
+  }
+  return removed;
+}
+
+/**
  * Fix every node-pty under `appOutDir`. Returns what changed; throws when a node-pty
  * copy can't be patched.
  */
-export async function prepareNodePtyForPackaging(appOutDir, log = console.log) {
+export async function prepareNodePtyForPackaging(appOutDir, log = console.log, platform = null) {
   const { nodePtyAsarPatchOk, patchNodePtyAsarPaths } = await import(PATCH_MODULE);
   const dirs = findNodePtyDirs(appOutDir);
   const helpers = [];
+  const pruned = [];
   for (const dir of dirs) {
+    if (platform) pruned.push(...pruneForeignPrebuilds(dir, platform));
     const results = patchNodePtyAsarPaths(dir);
     if (!nodePtyAsarPatchOk(results)) {
       const detail = results.map((r) => `${r.file}: ${r.status}`).join(', ');
@@ -76,12 +104,17 @@ export async function prepareNodePtyForPackaging(appOutDir, log = console.log) {
     }
   }
   log(
-    `afterPack: prepared ${dirs.length} node-pty copies, ${helpers.length} spawn-helpers set to 0755`,
+    `afterPack: prepared ${dirs.length} node-pty copies, ${helpers.length} spawn-helpers set to 0755, ` +
+      `${pruned.length} prebuilds for other platforms removed`,
   );
-  return { dirs, helpers };
+  return { dirs, helpers, pruned };
 }
 
 /** electron-builder resolves the named `afterPack` export. */
 export async function afterPack(context) {
-  await prepareNodePtyForPackaging(context.appOutDir);
+  await prepareNodePtyForPackaging(
+    context.appOutDir,
+    console.log,
+    context.electronPlatformName ?? null,
+  );
 }

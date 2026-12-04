@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
+  isInsideRoot,
   parseFileOpenRequest,
   resolveWorktreePath,
   resolveWorktreeTarget,
@@ -190,5 +191,30 @@ describe('resolveWorktreeTarget', () => {
       error: "out/secret.txt is outside this session's worktree.",
     });
     expect(await resolveWorktreeTarget(worktree, 'out/missing/x.ts')).toMatchObject({ ok: false });
+  });
+});
+
+describe('worktree containment with Windows paths', () => {
+  const root = 'C:\\Users\\ana\\.agent-hub\\workspaces\\app\\session-1';
+  const win = path.win32;
+
+  it('accepts files under the worktree, whatever the case or slash style', () => {
+    expect(isInsideRoot(root, `${root}\\src\\main.ts`, win)).toBe(true);
+    expect(isInsideRoot(root, root, win)).toBe(true);
+    expect(isInsideRoot(root, 'c:/users/ANA/.agent-hub/workspaces/app/session-1/a.ts', win)).toBe(
+      true,
+    );
+    expect(isInsideRoot(root, `${root}\\..config`, win)).toBe(true);
+  });
+
+  it('refuses parent folders, siblings, other drives and UNC shares', () => {
+    expect(isInsideRoot(root, `${root}\\..\\session-2\\a.ts`, win)).toBe(false);
+    expect(isInsideRoot(root, 'C:\\Users\\ana\\.agent-hub\\workspaces\\app\\session-10', win)).toBe(
+      false,
+    );
+    expect(
+      isInsideRoot(root, 'D:\\Users\\ana\\.agent-hub\\workspaces\\app\\session-1\\a.ts', win),
+    ).toBe(false);
+    expect(isInsideRoot(root, '\\\\server\\share\\a.ts', win)).toBe(false);
   });
 });

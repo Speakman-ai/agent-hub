@@ -22,7 +22,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useClientBuildVersion } from './useClientBuildVersion';
-import { compareSemver, buildDmgDownloadUrl } from '../utils/version';
+import { compareSemver, buildInstallerDownloadUrl } from '../utils/version';
 import { useAppUpdates } from './useAppUpdates';
 import { selfUpdating } from '../utils/appUpdatesBridge';
 
@@ -91,7 +91,9 @@ export function useVersionCheck({ serverVersion }: any = {}) {
 
   const downloadUrl = useMemo(
     () =>
-      normalizedServer ? buildDmgDownloadUrl({ version: normalizedServer, platform, arch }) : null,
+      normalizedServer
+        ? buildInstallerDownloadUrl({ version: normalizedServer, platform, arch })
+        : null,
     [normalizedServer, platform, arch],
   );
 

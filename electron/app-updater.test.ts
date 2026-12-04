@@ -16,7 +16,11 @@ import {
   macAppBundlePath,
   nextCheckDelayMs,
   parseCodesignDetails,
+  publishersFromAppUpdateYml,
+  readPackagedPublishers,
+  resolveLinuxPackage,
   resolveUpdateSkip,
+  updateSkipMessage,
   shouldPrompt,
   updateNoteLine,
   type LastPrompt,
@@ -25,7 +29,7 @@ import {
   type UpdateState,
   type UpdaterLike,
 } from './app-updater.js';
-import { updateFeedUrl } from './update-feed.mjs';
+import { UPDATE_FEED_PLATFORMS, updateFeedUrl } from './update-feed.mjs';
 
 // ── Fakes ───────────────────────────────────────────────────────────────────
 
@@ -193,9 +197,71 @@ describe('resolveUpdateSkip', () => {
     expect(await resolveUpdateSkip({ ...base, env: { [UPDATE_DISABLE_ENV]: '0' } })).toBeNull();
   });
 
-  it('skips platforms without a feed yet', async () => {
-    expect(await resolveUpdateSkip({ ...base, platform: 'win32' })).toBe('no-feed');
-    expect(await resolveUpdateSkip({ ...base, platform: 'linux' })).toBe('no-feed');
+  it('skips platforms without a feed', async () => {
+    expect(await resolveUpdateSkip({ ...base, platform: 'freebsd' })).toBe('no-feed');
+    expect(await resolveUpdateSkip({ ...base, platform: 'win32', feedPlatforms: ['darwin'] })).toBe(
+      'no-feed',
+    );
+  });
+
+  it('publishes a feed for macOS, Windows and Linux', () => {
+    expect([...UPDATE_FEED_PLATFORMS].sort()).toEqual(['darwin', 'linux', 'win32']);
+  });
+
+  describe('Windows', () => {
+    const win: UpdateSkipInputs = {
+      isPackaged: true,
+      platform: 'win32',
+      env: {},
+      feedPlatforms: UPDATE_FEED_PLATFORMS,
+    };
+
+    it('updates a signed build, whose app-update.yml names its publisher', async () => {
+      expect(await resolveUpdateSkip({ ...win, windowsPublishers: () => ['Agent Hub Inc'] })).toBe(
+        null,
+      );
+    });
+
+    it('skips an unsigned build: nothing would check the downloaded installer', async () => {
+      expect(await resolveUpdateSkip({ ...win, windowsPublishers: () => [] })).toBe(
+        'windows-unsigned',
+      );
+      expect(await resolveUpdateSkip(win)).toBe('windows-unsigned');
+      expect(updateSkipMessage('windows-unsigned')).toMatch(/installer/);
+    });
+
+    it('never asks for a macOS signature', async () => {
+      const macSignature = vi.fn(async () => 'developer-id' as const);
+      await resolveUpdateSkip({ ...win, macSignature, windowsPublishers: () => ['A'] });
+      expect(macSignature).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Linux', () => {
+    const linux: UpdateSkipInputs = {
+      isPackaged: true,
+      platform: 'linux',
+      env: {},
+      feedPlatforms: UPDATE_FEED_PLATFORMS,
+    };
+
+    it('updates the AppImage', async () => {
+      expect(await resolveUpdateSkip({ ...linux, linuxPackage: () => 'appimage' })).toBeNull();
+    });
+
+    it('leaves a deb install to the package manager and says how to update', async () => {
+      expect(await resolveUpdateSkip({ ...linux, linuxPackage: () => 'deb' })).toBe(
+        'linux-package',
+      );
+      expect(updateSkipMessage('linux-package')).toMatch(/sudo apt install/);
+    });
+
+    it('skips an unpacked or unknown install', async () => {
+      expect(await resolveUpdateSkip({ ...linux, linuxPackage: () => 'other' })).toBe(
+        'not-appimage',
+      );
+      expect(await resolveUpdateSkip(linux)).toBe('not-appimage');
+    });
   });
 
   it('skips ad hoc, unsigned and otherwise signed builds by checking the signature', async () => {
@@ -218,6 +284,53 @@ describe('resolveUpdateSkip', () => {
     const macSignature = vi.fn(async () => 'developer-id' as const);
     await resolveUpdateSkip({ ...base, isPackaged: false, macSignature });
     expect(macSignature).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveLinuxPackage', () => {
+  it('is the AppImage when electron-updater can see the AppImage path', () => {
+    expect(resolveLinuxPackage({ APPIMAGE: '/home/a/Agent Hub.AppImage' }, () => 'deb')).toBe(
+      'appimage',
+    );
+  });
+
+  it('reads the package type electron-builder wrote', () => {
+    expect(resolveLinuxPackage({}, () => 'deb\n')).toBe('deb');
+    expect(resolveLinuxPackage({}, () => 'rpm')).toBe('rpm');
+    expect(resolveLinuxPackage({}, () => 'snap')).toBe('other');
+  });
+
+  it('is other when there is no package-type file', () => {
+    expect(
+      resolveLinuxPackage({}, () => {
+        throw new Error('ENOENT');
+      }),
+    ).toBe('other');
+  });
+});
+
+describe('Windows publisher names', () => {
+  it('reads a single publisher, a list and an inline list', () => {
+    expect(publishersFromAppUpdateYml('provider: generic\npublisherName: Agent Hub Inc\n')).toEqual(
+      ['Agent Hub Inc'],
+    );
+    expect(
+      publishersFromAppUpdateYml(
+        "provider: generic\npublisherName:\n  - 'Agent Hub Inc'\n  - Agent Hub LLC\nupdaterCacheDirName: x\n",
+      ),
+    ).toEqual(['Agent Hub Inc', 'Agent Hub LLC']);
+    expect(publishersFromAppUpdateYml('publisherName: [A, "B"]')).toEqual(['A', 'B']);
+  });
+
+  it('is empty for an unsigned build', () => {
+    expect(
+      publishersFromAppUpdateYml('provider: generic\nurl: https://x/desktop/stable\n'),
+    ).toEqual([]);
+    expect(
+      readPackagedPublishers('/res', () => {
+        throw new Error('ENOENT');
+      }),
+    ).toEqual([]);
   });
 });
 

@@ -44,10 +44,23 @@ export function parseFileOpenRequest(
   };
 }
 
-function inside(root: string, target: string): boolean {
-  const rel = path.relative(root, target);
+/**
+ * Whether `target` is `root` or inside it. `p` is the platform's path module
+ * (tests pass path.win32): on Windows the comparison ignores case, and a
+ * target on another drive comes back from relative() as an absolute path.
+ */
+export function isInsideRoot(
+  root: string,
+  target: string,
+  p: typeof path.posix | typeof path.win32 = path,
+): boolean {
+  const rel = p.relative(root, target);
   // `..config` is a child; only `..` itself or `../…` leaves the root.
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel));
+}
+
+function inside(root: string, target: string): boolean {
+  return isInsideRoot(root, target);
 }
 
 export async function resolveWorktreePath(

@@ -5,6 +5,10 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// False only when the code editor cannot run on this platform: every page
+// then lacks openCodeMode, which is how the web client hides Code mode.
+const codeModeSupported = ipcRenderer.sendSync('code-mode:supported') !== false;
+
 contextBridge.exposeInMainWorld('electronAPI', {
   /** Opens a native directory picker dialog. Returns the path or null if cancelled. */
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
@@ -180,7 +184,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         localSessionStatus: (payload) => ipcRenderer.invoke('local-session:status', payload),
         // Open (or focus) the Code mode window for a desktop-run session this
         // machine runs: ({ hubUrl, projectId, sessionId }) => { ok } | { ok: false, error }.
-        openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload),
+        ...(codeModeSupported
+          ? { openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload) }
+          : {}),
         // Focus the most recent Code mode window; resolves false when none is open.
         focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
         // View > Code mode was picked. Returns an unsubscribe function.
@@ -204,7 +210,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...(ipcRenderer.sendSync('code-mode:local-ui') === true
     ? {
         codeModeLocalUi: true,
-        openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload),
+        ...(codeModeSupported
+          ? { openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload) }
+          : {}),
         // Record a folder opened with Open Folder for File > Open Recent.
         addRecentFolder: (folder) => ipcRenderer.invoke('recent-folders:add', folder),
         // Settings > AI providers. Main never returns a key, only a masked prefix.

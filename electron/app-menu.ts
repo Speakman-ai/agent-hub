@@ -53,11 +53,25 @@ export const TOGGLE_HUB_PANEL_ACCELERATOR = 'CmdOrCtrl+Alt+A';
  * the other, so each keeps its state. Toggle Agent Hub Panel collapses or
  * reopens the panel in the focused Code mode window.
  */
-export function viewModeMenuItems(handlers: {
-  onCloudMode: () => void;
-  onCodeMode: () => void;
-  onToggleHubPanel: () => void;
-}): MenuItemConstructorOptions[] {
+export function viewModeMenuItems(
+  handlers: {
+    onCloudMode: () => void;
+    onCodeMode: () => void;
+    onToggleHubPanel: () => void;
+  },
+  opts: { codeMode?: boolean } = {},
+): MenuItemConstructorOptions[] {
+  // Where the editor cannot run, Code mode is left out of the menu entirely.
+  if (opts.codeMode === false) {
+    return [
+      {
+        label: 'Cloud mode',
+        accelerator: 'CmdOrCtrl+Shift+1',
+        click: () => handlers.onCloudMode(),
+      },
+      { type: 'separator' },
+    ];
+  }
   return [
     {
       label: 'Cloud mode',
@@ -116,4 +130,53 @@ export function helpMenuTemplate(handlers: {
       },
     ],
   };
+}
+
+/**
+ * Fit the menu to Windows and Linux, where each window carries its own menu
+ * bar and there is no application menu: About moves to Help, Quit becomes
+ * File > Exit (Quit on Linux), and macOS-only roles go. macOS is unchanged.
+ *
+ * `appMenuLabel` names the macOS application menu (the first one).
+ */
+export function adaptMenuForPlatform(
+  template: MenuItemConstructorOptions[],
+  platform: NodeJS.Platform,
+  appMenuLabel: string,
+): MenuItemConstructorOptions[] {
+  if (platform === 'darwin') return template;
+  const MAC_ONLY_ROLES = new Set(['zoom', 'front', 'hide', 'hideOthers', 'unhide', 'services']);
+  const appMenu = template.find((m) => m.label === appMenuLabel);
+  const appItems = Array.isArray(appMenu?.submenu) ? appMenu.submenu : [];
+  const hasAbout = appItems.some((i) => i.role === 'about');
+  const hasQuit = appItems.some((i) => i.role === 'quit');
+  const strip = (items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] =>
+    items
+      .filter((i) => !(i.role && MAC_ONLY_ROLES.has(i.role)))
+      .map((i) => (Array.isArray(i.submenu) ? { ...i, submenu: strip(i.submenu) } : i));
+  return strip(template.filter((m) => m !== appMenu)).map((menu) => {
+    const items = Array.isArray(menu.submenu) ? menu.submenu : null;
+    if (!items) return menu;
+    if (menu.label === 'File' && hasQuit) {
+      return {
+        ...menu,
+        submenu: [
+          ...items,
+          { type: 'separator' },
+          { role: 'quit', label: platform === 'win32' ? 'Exit' : 'Quit' },
+        ],
+      };
+    }
+    if (menu.role === 'help' && hasAbout) {
+      return {
+        ...menu,
+        submenu: [
+          ...items,
+          { type: 'separator' },
+          { role: 'about', label: `About ${appMenuLabel}` },
+        ],
+      };
+    }
+    return menu;
+  });
 }

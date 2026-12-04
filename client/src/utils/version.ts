@@ -104,6 +104,30 @@ export function buildDmgDownloadUrl({ version, platform, arch }: any = {}) {
 }
 
 /**
+ * The installer an install that cannot update itself should download:
+ *
+ *   darwin       → the DMG for its arch (see buildDmgDownloadUrl)
+ *   win32        → https://…/v1.2.3/Agent%20Hub-1.2.3-x64-setup.exe
+ *   linux x64    → https://…/v1.2.3/Agent%20Hub-1.2.3-amd64.deb
+ *   anything else → null (nothing published)
+ *
+ * Windows always gets the x64 installer: it is the only one published, and
+ * Windows on Arm runs it under emulation. On Linux the AppImage updates
+ * itself, so an install shown this link is a deb (or unpacked) one.
+ */
+export function buildInstallerDownloadUrl({ version, platform, arch }: any = {}) {
+  if (platform === 'darwin') return buildDmgDownloadUrl({ version, platform, arch });
+  if (platform !== 'win32' && platform !== 'linux') return null;
+  if (platform === 'linux' && arch && arch !== 'x64') return null;
+  if (typeof version !== 'string' || !version.trim()) return null;
+  const base = resolveReleaseBucketBase();
+  if (!base) return null;
+  const v = version.trim().replace(/^[vV]/, '');
+  const name = platform === 'win32' ? `Agent Hub-${v}-x64-setup.exe` : `Agent Hub-${v}-amd64.deb`;
+  return `${base}/v${encodeURIComponent(v)}/${encodeURIComponent(name)}`;
+}
+
+/**
  * Build the desktop download URL for the release represented by the current
  * web bundle. Browser user agents do not expose the Mac CPU architecture, so
  * the default is Apple Silicon; pass `arch: 'x64'` for the Intel link.
