@@ -279,6 +279,18 @@ describe('review diffs on the machine', () => {
     expect(collectReviewDiff).toHaveBeenCalledWith({ folder: FOLDER, baseBranch: 'main' });
   });
 
+  it('passes the working-tree scope of an on-demand review through', async () => {
+    const collectReviewDiff = vi.fn(async () => diff);
+    const t = makeDeps({ collectReviewDiff });
+    createLocalRunnerHost(t.deps).handleMessage(inbound({ ...diffFrame, scope: 'working_tree' }));
+    expect(await answered(t.sent)).toMatchObject({ ok: true, diff });
+    expect(collectReviewDiff).toHaveBeenCalledWith({
+      folder: FOLDER,
+      baseBranch: 'main',
+      scope: 'working_tree',
+    });
+  });
+
   it('reports a failed fetch without naming local paths', async () => {
     const t = makeDeps({
       collectReviewDiff: vi.fn(async () => {

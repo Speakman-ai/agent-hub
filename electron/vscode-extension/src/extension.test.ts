@@ -81,6 +81,7 @@ describe('manifest', () => {
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
       'Agent Hub: Ask agent to fix',
+      'Agent Hub: Cancel review',
       'Agent Hub: Copy card id',
       "Agent Hub: Discard this file's changes",
       'Agent Hub: Dispute',
@@ -98,6 +99,7 @@ describe('manifest', () => {
       'Agent Hub: Refresh agent changes',
       'Agent Hub: Refresh epic',
       'Agent Hub: Reply',
+      'Agent Hub: Review changes',
       'Agent Hub: Send failure to chat',
       'Agent Hub: Send failures to chat',
       'Agent Hub: Send selection to Agent Hub',
@@ -118,7 +120,33 @@ describe('manifest', () => {
     ]);
     expect(manifest.contributes.keybindings).toEqual([
       expect.objectContaining({ command: COMMANDS.sendSelection, when: 'editorTextFocus' }),
+      { command: COMMANDS.reviewChanges, key: 'ctrl+alt+r', mac: 'cmd+alt+r' },
     ]);
+  });
+
+  it('offers Dispute only on Finalize findings, Ask agent to fix on on-demand ones too', () => {
+    const menus = manifest.contributes.menus as Record<
+      string,
+      Array<{ command: string; when?: string }>
+    >;
+    const whenOf = (menu: string, command: string) =>
+      menus[menu].filter((m) => m.command === command).map((m) => m.when ?? '');
+    const matches = (when: string, value: string) => {
+      const re = /=~ \/(.*)\/$/.exec(when)?.[1];
+      return re ? new RegExp(re).test(value) : false;
+    };
+    const finding = 'agentHubFinding online open';
+    const onDemand = 'agentHubOnDemandFinding online open';
+    for (const menu of ['view/item/context', 'comments/commentThread/title']) {
+      for (const when of whenOf(menu, COMMANDS.dispute)) {
+        expect(matches(when, finding)).toBe(true);
+        expect(matches(when, onDemand)).toBe(false);
+      }
+      for (const when of whenOf(menu, COMMANDS.askToFix)) {
+        expect(matches(when, finding)).toBe(true);
+        expect(matches(when, onDemand)).toBe(true);
+      }
+    }
   });
 
   it('puts the finding actions on Agent Hub review threads and the checks view', () => {

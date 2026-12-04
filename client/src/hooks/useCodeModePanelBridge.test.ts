@@ -117,3 +117,35 @@ describe('useCodeModePanelBridge', () => {
     expect(notify).toHaveBeenCalledWith("../x.ts is outside this session's worktree.");
   });
 });
+
+describe('useCodeModePanelBridge send to agent', () => {
+  it('sends a prompt marked send to the agent instead of inserting it', () => {
+    let listener: ((s: unknown) => void) | null = null;
+    const api = {
+      openFile: vi.fn(async () => ({ ok: true as const })),
+      onInsertIntoComposer: vi.fn((cb: (s: unknown) => void) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      }),
+    } as unknown as CodeModePanelApi;
+    const insertIntoComposer = vi.fn(() => true);
+    const sendToAgent = vi.fn();
+    renderHook(() =>
+      useCodeModePanelBridge({
+        api,
+        showChat: vi.fn(),
+        insertIntoComposer,
+        sendToAgent,
+        notify: vi.fn(),
+      }),
+    );
+    act(() => listener?.({ prompt: 'Fix this finding', send: true }));
+    expect(sendToAgent).toHaveBeenCalledWith('Fix this finding\n');
+    expect(insertIntoComposer).not.toHaveBeenCalled();
+
+    act(() => listener?.({ prompt: 'Look at this' }));
+    expect(insertIntoComposer).toHaveBeenCalledWith('Look at this\n');
+  });
+});

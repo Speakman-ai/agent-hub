@@ -522,3 +522,55 @@ describe('runReviewerTurn on a desktop-run session', () => {
     await expect(pending).rejects.toThrow('cancelled');
   });
 });
+
+describe('runReviewerTurn for an on-demand review', () => {
+  it('uses the diff and machine the caller prepared, labels the reply, and leaves the session slot free', async () => {
+    const laptop = makeLaptop();
+    laptop.connect({ capabilities: ['turn-access', 'review-turn', 'review-working-tree'] });
+    const { deps, messages } = makeDeps(laptop);
+    const activeProcesses = new Map();
+    const prepared = {
+      sessionId: 'sess-1',
+      ownerUserId: OWNER,
+      target: { kind: 'desktop' as const, machineId: MACHINE, machineName: 'Ryan MacBook' },
+      remoteProjectId: 'proj-1',
+      automation: { source: 'reviewer' as const, actingForUserId: OWNER, ref: 'odr-1' },
+    };
+    const workingTree = { ...machineDiff, headSha: 'c'.repeat(40) };
+
+    const result = await runReviewerTurn({ ...(deps as object), activeProcesses } as never, {
+      ...runArgs,
+      inputs: workingTree,
+      onDemand: {
+        reviewId: 'odr-1',
+        label: '**On-demand review** of the current changes.',
+        desktop: prepared,
+      },
+    });
+
+    expect(result.verdict).toBe('changes_requested');
+    // No committed-branch diff was asked for: the caller's working-tree diff is used.
+    expect(laptop.frames.some((f) => f.type === 'review-diff')).toBe(false);
+    const [turn] = turnFrames(laptop);
+    expect(turn!.review!.userPrompt).toContain('c'.repeat(40));
+    expect(turn!.review!.userPrompt).toContain('uncommitted work');
+    expect(turn!.automation).toEqual(prepared.automation);
+    expect(activeProcesses.size).toBe(0);
+    const reply = messages.find((m) => m.role === 'assistant')!;
+    expect(reply.content.startsWith('**On-demand review**')).toBe(true);
+    expect(JSON.parse(reply.metadata as string)).toMatchObject({ onDemandReviewId: 'odr-1' });
+  });
+
+  it('refuses a desktop-run session when the caller did not prepare the machine', async () => {
+    const laptop = makeLaptop();
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    await expect(
+      runReviewerTurn(deps as never, {
+        ...runArgs,
+        onDemand: { reviewId: 'odr-2', label: 'On-demand review' },
+      }),
+    ).rejects.toBeInstanceOf(DesktopReviewError);
+    expect(turnFrames(laptop)).toHaveLength(0);
+  });
+});

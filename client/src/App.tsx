@@ -390,6 +390,9 @@ import {
 import { HubPanelFrame, HubPanelNoEpic } from './components/HubPanelShell';
 import { codeModePanelApi } from './utils/fileRef';
 import { useCodeModePanelBridge } from './hooks/useCodeModePanelBridge';
+import { ON_DEMAND_REVIEW_WINDOW_EVENT } from './hooks/useOnDemandReview';
+import OnDemandReviewButton from './components/OnDemandReviewButton';
+import { ON_DEMAND_REVIEW_EVENT } from '@shared/utils/onDemandReview';
 import { isSessionOwnedByOtherUser } from './utils/sessionNotificationOwnership';
 import {
   firstEngineWithAuthenticatedModels,
@@ -2868,6 +2871,9 @@ export default function App({ initialView }: any = {}) {
               return [...prev, data.message];
             });
           }
+          break;
+        case ON_DEMAND_REVIEW_EVENT:
+          window.dispatchEvent(new CustomEvent(ON_DEMAND_REVIEW_WINDOW_EVENT, { detail: data }));
           break;
         case 'desktop_runner_status':
           if (isDesktopRunnerStatusEvent(data)) {
@@ -5555,8 +5561,13 @@ export default function App({ initialView }: any = {}) {
     api: codeModePanel,
     showChat: () => selectPanelTab('chat'),
     insertIntoComposer: (text) => messageInputRef.current?.insertBlock?.(text) === true,
+    sendToAgent: (text) => void handleSend(text),
     notify: (message) => showToast(message, 'warning', 6000),
   });
+  // Ask agent to fix on a finding in the chat: the finding is sent to the session agent.
+  const askAgentFromChat = (text: string) => {
+    void handleSend(text);
+  };
   const hubPanelProps = panelRoute
     ? {
         projectId: panelRoute.projectId,
@@ -5565,6 +5576,13 @@ export default function App({ initialView }: any = {}) {
         onSelectTab: selectPanelTab,
         onOpenLink: openPanelLink,
         onOpenFile: openFileInEditor,
+        headerAction: (
+          <OnDemandReviewButton
+            session={panelLiveSession ?? null}
+            currentUserId={getAuthRecord()?.user?.id ?? null}
+            showToast={showToast}
+          />
+        ),
       }
     : null;
   const terminalExplicitChoice: boolean | undefined = activeSessionId
@@ -7740,6 +7758,7 @@ export default function App({ initialView }: any = {}) {
                         hosted={activeChatProject?.gitHost === 'agenthub'}
                         onOpenPrDetail={handleOpenPrDetail}
                         onStartFollowUp={() => handleStartFollowUpSession(activeSessionId)}
+                        onAskAgent={askAgentFromChat}
                       />
                     ),
                   )}
@@ -8218,6 +8237,7 @@ export default function App({ initialView }: any = {}) {
                         )?.remoteLink ?? null
                       }
                       desktopRunSession={activeSession ?? null}
+                      showOnDemandReview={!panelRoute}
                       showToast={showToast}
                       onOpenForward={() => setShowForward(true)}
                       canForward={
@@ -9356,6 +9376,7 @@ export default function App({ initialView }: any = {}) {
                                             onStartFollowUp={() =>
                                               handleStartFollowUpSession(activeSessionId)
                                             }
+                                            onAskAgent={askAgentFromChat}
                                           />
                                         </div>
                                       ) : (
@@ -9369,6 +9390,7 @@ export default function App({ initialView }: any = {}) {
                                           onStartFollowUp={() =>
                                             handleStartFollowUpSession(activeSessionId)
                                           }
+                                          onAskAgent={askAgentFromChat}
                                         />
                                       ),
                                     )}

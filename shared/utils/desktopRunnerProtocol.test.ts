@@ -491,6 +491,7 @@ describe('screencast and verify frames', () => {
       'skill-paths',
       'review-turn',
       'finalize-local',
+      'review-working-tree',
     ]);
   });
 });

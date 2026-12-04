@@ -2,6 +2,7 @@ import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
+import type { OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
 import { createOrganizationApi } from '@shared/utils/organizations';
@@ -2217,6 +2218,23 @@ export const api = {
     fetchJSON(`/projects/${projectId}/cards/${cardId}/finalize`, {
       method: 'POST',
       body: JSON.stringify({}),
+    }),
+  /** The session's latest on-demand review (a review outside Finalize). */
+  getOnDemandReview: (
+    sessionId: string,
+  ): Promise<{ review: OnDemandReviewSummary | null; running: boolean }> =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`),
+  startOnDemandReview: (
+    sessionId: string,
+  ): Promise<{ review: OnDemandReviewSummary; alreadyRunning: boolean }> =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  cancelOnDemandReview: (sessionId: string): Promise<{ review: OnDemandReviewSummary }> =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review/cancel`, {
+      method: 'POST',
+      body: '{}',
     }),
   startFinalizeRunForSession: (projectId: any, sessionId: any) =>
     fetchJSON(`/projects/${projectId}/sessions/${sessionId}/finalize`, {

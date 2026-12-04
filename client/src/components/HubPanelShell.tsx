@@ -33,6 +33,8 @@ type Props = {
   onOpenFile?: ((ref: FileRef) => void) | null;
   /** Defaults to the page origin; injectable for tests. */
   origin?: string;
+  /** An action beside the session name (Review). */
+  headerAction?: ReactNode;
   children: ReactNode;
 };
 
@@ -49,6 +51,7 @@ export default function HubPanelShell({
   onOpenLink,
   onOpenFile,
   origin,
+  headerAction,
   children,
 }: Props) {
   const handleClickCapture = (event: MouseEvent<HTMLDivElement>) => {
@@ -86,12 +89,15 @@ export default function HubPanelShell({
       onClickCapture={handleClickCapture}
     >
       <header className="flex-shrink-0 border-b border-gray-800 bg-gray-900">
-        <div
-          className="truncate px-3 pt-2 text-sm font-medium text-gray-200"
-          data-testid="hub-panel-session-name"
-          title={sessionName || undefined}
-        >
-          {sessionName || 'Session'}
+        <div className="flex min-w-0 items-center gap-2 px-3 pt-2">
+          <div
+            className="min-w-0 flex-1 truncate text-sm font-medium text-gray-200"
+            data-testid="hub-panel-session-name"
+            title={sessionName || undefined}
+          >
+            {sessionName || 'Session'}
+          </div>
+          {headerAction}
         </div>
         <div role="tablist" aria-label="Panel" className="flex min-w-0 px-1">
           {PANEL_TABS.map((tab) => {

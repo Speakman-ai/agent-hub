@@ -43,6 +43,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'review-turn',
   /** Runs Finalize's git steps in the session worktree (`finalize-git`): status and rebase. */
   'finalize-local',
+  /** Computes `review-diff` with `scope: 'working_tree'`, uncommitted work included. */
+  'review-working-tree',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -686,7 +688,17 @@ export interface HubReviewDiffFrame {
   remoteProjectId: string;
   /** The branch the work merges into; the machine fetches it from `origin` first. */
   baseBranch: string;
+  /**
+   * `working_tree` (apps with `review-working-tree`): the current changes,
+   * staged, unstaged and untracked files included, against the merge base
+   * with the base branch, read through a throwaway index so the real index,
+   * HEAD and stash are untouched. Absent: the committed branch, as Finalize.
+   */
+  scope?: ReviewDiffScope;
 }
+
+export const REVIEW_DIFF_SCOPES = ['branch', 'working_tree'] as const;
+export type ReviewDiffScope = (typeof REVIEW_DIFF_SCOPES)[number];
 
 export type ReviewDiffErrorCode =
   | 'not_linked'
@@ -781,6 +793,8 @@ export interface ReviewDiffPayload {
   severedPatch: boolean;
   diffDegraded: boolean;
   fileListUnavailable: boolean;
+  /** Working-tree scope: why the base is not the freshly fetched one (fetch failed, no such branch). */
+  baseNote?: string;
 }
 
 /** Per-turn workspace access; the same fields the Hub derives for its own spawns. */
@@ -1251,6 +1265,9 @@ function reviewDiff(raw: unknown): ReviewDiffPayload {
     severedPatch: flag('severedPatch'),
     diffDegraded: flag('diffDegraded'),
     fileListUnavailable: flag('fileListUnavailable'),
+    ...(typeof o.baseNote === 'string' && o.baseNote.trim()
+      ? { baseNote: o.baseNote.trim().slice(0, 1000) }
+      : {}),
   };
 }
 
@@ -1760,6 +1777,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         sessionId: id(o, 'sessionId'),
         remoteProjectId: id(o, 'remoteProjectId'),
         baseBranch: branchName(o, 'baseBranch'),
+        ...(o.scope === 'working_tree' ? { scope: 'working_tree' as const } : {}),
       };
     case 'finalize-git':
       return {

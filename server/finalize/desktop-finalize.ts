@@ -33,6 +33,7 @@
  * An app without `finalize-local` gets the earlier order: hand off first,
  * review on the Hub.
  */
+import { beginFinalizeForSession } from '../on-demand-review/finalize-hook.js';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   FinalizeRunMode,
@@ -583,6 +584,21 @@ function stoppedNote(machine: string, reason: string): string {
  * failed) or handed off. Never throws.
  */
 export async function runDesktopFinalize(
+  deps: RouteDeps,
+  args: DesktopFinalizeArgs,
+  opts: DesktopFinalizeOptions,
+): Promise<DesktopFinalizeResult> {
+  // Finalize reviews these changes itself: no on-demand review may run or
+  // start alongside its machine part (rebase, review, hand-off).
+  const release = beginFinalizeForSession(args.session.id);
+  try {
+    return await runDesktopFinalizeExclusive(deps, args, opts);
+  } finally {
+    release();
+  }
+}
+
+async function runDesktopFinalizeExclusive(
   deps: RouteDeps,
   args: DesktopFinalizeArgs,
   opts: DesktopFinalizeOptions,

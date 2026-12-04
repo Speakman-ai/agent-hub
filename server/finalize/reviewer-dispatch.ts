@@ -896,6 +896,24 @@ export async function collectLocalDiffInputs(
   if (!baseSha || !headSha) {
     throw new Error(`failed to resolve base/head SHA (base=${baseSha}, head=${headSha})`);
   }
+  return collectDiffBetween({ cwd: worktreePath, env, runGit, baseSha, headSha });
+}
+
+/**
+ * The changed-file list and the size-capped patch between two resolved
+ * revisions (commits or trees), with the same never-fatal fallbacks as
+ * {@link collectLocalDiffInputs}. Exported for the on-demand review, which
+ * diffs a snapshot of the working tree.
+ */
+export async function collectDiffBetween(args: {
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  runGit: NonNullable<ReviewerDispatchDeps['runGit']>;
+  baseSha: string;
+  headSha: string;
+}): Promise<ReviewerLocalDiffInputs> {
+  const { cwd, env, runGit, baseSha, headSha } = args;
+  const spawnOpts = { cwd, env, timeoutMs: 60_000 };
 
   // File list + unified diff. We use `baseSha..headSha` (two-dot) so
   // the diff reflects what's actually on the feature branch relative
@@ -1850,8 +1868,17 @@ export function buildLocalDiffReviewerPrompt(args: {
    * {@link buildReviewerCorpus}), so a clipped inline copy does not block.
    */
   fullSpecAttached?: boolean;
+  /**
+   * `working_tree`: an on-demand review of the session's current changes,
+   * uncommitted work included, against the merge base with the base branch.
+   * Nothing was rebased and no Finalize run exists.
+   */
+  scope?: 'branch' | 'working_tree';
+  /** Shown in the prompt when the base could not be refreshed or was not found. */
+  baseNote?: string | null;
 }): string {
   const { inputs, card, project } = args;
+  const workingTree = args.scope === 'working_tree';
   const embedDiff = args.embedDiff !== false;
   const fileList = inputs.fileListUnavailable
     ? '_(the changed-file list could not be read — see the diff below)_'
@@ -1934,13 +1961,32 @@ the card never stated.**`;
     : '';
   const selectionContract = inputs.testSelection ? `\n\n${REVIEWER_SELECTION_OUTPUT_CONTRACT}` : '';
 
-  return `# Pre-PR Code Review (Local Diff)
+  const intro = workingTree
+    ? `# On-demand Code Review (Current Changes)
+${coverageNotice}
+
+You are reviewing the **current changes** in the session's worktree for
+project \`${project.id}\` (${projectName}), "${cardTitle}". The diff covers
+committed work on the branch **and uncommitted work** (staged, unstaged and
+untracked files), taken as a snapshot when the review started. The session
+owner asked for this review mid-task: nothing was rebased, committed or
+pushed, and no Finalize run exists. Line numbers refer to the working tree
+at review time.${args.baseNote ? `\n\n> ${flattenUntrustedLine(args.baseNote, 400)}` : ''}
+`
+    : `# Pre-PR Code Review (Local Diff)
 ${coverageNotice}
 
 You are reviewing the **local diff** of a feature branch in the session's
 worktree for project \`${project.id}\` (${projectName}), card
 \`${card.id}\` — "${cardTitle}".
+`;
+  const baseLine = workingTree
+    ? `- **Base SHA**: \`${inputs.baseSha}\` (merge base of the session's changes with the base branch)
+- **Head**: \`${inputs.headSha}\` (snapshot of the working tree, uncommitted changes included)`
+    : `- **Base SHA**: \`${inputs.baseSha}\` (tip of \`origin/<default>\` after rebase)
+- **Head SHA**: \`${inputs.headSha}\` (worktree HEAD)`;
 
+  return `${intro}
 **No GitHub PR exists yet.** Do NOT call \`gh\`, the GitHub API, or any
 HTTP endpoint to fetch PR data — there is nothing to fetch. ${
     anyTruncation
@@ -1958,8 +2004,7 @@ ${specTruncationDirective}
 
 ## Diff inputs
 
-- **Base SHA**: \`${inputs.baseSha}\` (tip of \`origin/<default>\` after rebase)
-- **Head SHA**: \`${inputs.headSha}\` (worktree HEAD)
+${baseLine}
 - **Changed files** (${inputs.changedFiles.length}):
 
 ${fileList}

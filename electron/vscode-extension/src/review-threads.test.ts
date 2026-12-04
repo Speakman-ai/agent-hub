@@ -578,3 +578,72 @@ describe('finding actions', () => {
     expect(thread.contextValue).toBe('agentHubFinding online open');
   });
 });
+
+describe('on-demand review findings', () => {
+  const onDemand = (over: Partial<ShipFinding> = {}) =>
+    finding({ id: 'od1', round: null, commit: undefined, onDemand: true, ...over });
+
+  it('labels the thread as an on-demand review and hides Dispute from it', async () => {
+    const h = harness();
+    await h.set(state([finding(), onDemand({ location: { path: 'src/b.ts', line: 3 } })]));
+    const thread = h.live().find((t) => t.uri.fsPath === B)!;
+    expect(thread.label).toBe('On-demand review · severity 7/10 · open');
+    expect(thread.contextValue).toBe('agentHubOnDemandFinding online open');
+    expect(h.live().find((t) => t.uri.fsPath === A)!.contextValue).toBe(
+      'agentHubFinding online open',
+    );
+    const items = h.treeFindings().map((n) => h.tree.provider.getTreeItem(n) as vscode.TreeItem);
+    const item = items.find((i) => i.id === 'finding:od1')!;
+    expect(item.description).toMatch(/^On-demand review · src\/b\.ts:3/);
+    expect(item.contextValue).toBe('agentHubOnDemandFinding online open');
+  });
+
+  it('anchors at the current line when the review recorded no commit', async () => {
+    const h = harness();
+    setFile(A, ['new 1', ...lines(20)].join('\n'));
+    await h.set(state([onDemand()]));
+    expect(startLine(h.live()[0])).toBe(4);
+    expect(h.requests.filter((r) => r.type === 'reviewedFile')).toEqual([]);
+  });
+
+  it('refuses Dispute and sends nothing to the Hub', async () => {
+    const h = harness();
+    await h.set(state([onDemand()]));
+    const [thread] = h.live();
+    mockState.inputAnswers.push('not wrong');
+    await h.command(REVIEW_COMMANDS.dispute)(thread);
+    expect(h.requests.filter((r) => r.type === 'disputeFinding')).toEqual([]);
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('on-demand review findings cannot be disputed'),
+    );
+  });
+
+  it('Ask agent to fix names the on-demand review, not a Finalize round', async () => {
+    const h = harness();
+    await h.set(state([onDemand()]));
+    await h.command(REVIEW_COMMANDS.askToFix)(h.live()[0]);
+    expect(h.requests.at(-1)).toMatchObject({
+      type: 'askAgent',
+      prompt: expect.stringMatching(
+        /^Fix this on-demand review finding \(severity 7\/10\) in `src\/a\.ts` at line 5:/,
+      ),
+      // Sent to the agent, not left in the composer.
+      send: true,
+    });
+  });
+
+  it('leaves a Finalize finding in the composer for the user to send', async () => {
+    const h = harness();
+    await h.set(state([finding()]));
+    await h.command(REVIEW_COMMANDS.askToFix)(h.live()[0]);
+    expect(h.requests.at(-1)).not.toHaveProperty('send');
+  });
+
+  it('drops the previous review threads when a new review starts', async () => {
+    const h = harness();
+    await h.set(state([onDemand()]));
+    expect(h.live()).toHaveLength(1);
+    await h.set(state([]));
+    expect(h.live()).toHaveLength(0);
+  });
+});

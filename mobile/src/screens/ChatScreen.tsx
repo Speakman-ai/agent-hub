@@ -31,6 +31,7 @@ import { mapRowsFromMessageEventsApi } from '../utils/sessionTailEventsLoad';
 // FinalizeBar — single action row (Summary, View changes, Build, Finalize, Push).
 import SessionAgentsPanel from '../components/SessionAgentsPanel';
 import FinalizeBar from '../components/FinalizeBar';
+import { OnDemandReviewAction } from '../components/OnDemandReview';
 import SpawnedSessionsSheet from '../components/SpawnedSessionsSheet';
 import SessionDesignFilesPanel from '../components/SessionDesignFilesPanel';
 import SessionArtifactsPanel from '../components/SessionArtifactsPanel';
@@ -841,6 +842,12 @@ export default function ChatScreen({
                   ? ` · ${runnerWorkspaceLabel(activeSession)}`
                   : ''}
               </Text>
+            ) : null}
+            {!simple && !hubSession ? (
+              <OnDemandReviewAction
+                session={activeSession}
+                currentUserId={getAuthRecord()?.user?.id ?? null}
+              />
             ) : null}
             {/* Input */}
             <MessageInput

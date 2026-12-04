@@ -14,6 +14,12 @@
  * error parsed from its failed step's output (log-failures-store.ts), else
  * one job-level failure naming its first failed step.
  *
+ * The latest on-demand review of the session (a review a person asked for
+ * outside Finalize) is reported beside the run, and its findings follow the
+ * run's with `onDemand: true`: they are not a Finalize round, cannot be
+ * disputed, and their lines are as of the working-tree snapshot it read.
+ * Starting a new on-demand review replaces them.
+ *
  * Paths are repo-relative. A path under the run's worktree is made relative
  * here; any other absolute path is passed through as-is for the client to
  * drop, since it names a location on another machine.
@@ -38,6 +44,7 @@ import {
 } from './finding-replies.js';
 import { parseNativePrUrl } from '../native-pr/url.js';
 import { githubPrObservation, startGithubPrCheck } from './github-pr-state.js';
+import { readLatestOnDemandReview } from '../on-demand-review/read.js';
 import type {
   FinalizeReviewFindingRow,
   FinalizeReviewRoundRow,
@@ -142,6 +149,8 @@ export interface FinalizeShipStateFinding {
   commit: string | null;
   /** Replies a person left on the finding, oldest first. */
   replies: FinalizeShipStateFindingReply[];
+  /** From the session's latest on-demand review, not a Finalize run. */
+  onDemand?: true;
 }
 
 export interface FinalizeShipStateFindingReply {
@@ -150,8 +159,26 @@ export interface FinalizeShipStateFindingReply {
   body: string;
   author: string;
   createdAt: number;
-  /** What the review made of it; `pending` until a review pass weighs it. */
-  outcome: FindingReplyOutcome;
+  /**
+   * What the review made of it; `pending` until a review pass weighs it.
+   * Absent on an on-demand finding's replies, which no pass weighs.
+   */
+  outcome?: FindingReplyOutcome;
+}
+
+/** The session's latest on-demand review, as the ship state reports it. */
+export interface FinalizeShipStateOnDemandReview {
+  id: string;
+  status: string;
+  verdict: string | null;
+  startedAt: number;
+  endedAt: number | null;
+  baseBranch: string | null;
+  message: string | null;
+  ranOn: string | null;
+  findingCount: number;
+  partial: boolean;
+  changesInProgress: boolean;
 }
 
 export interface FinalizeShipState {
@@ -159,6 +186,8 @@ export interface FinalizeShipState {
   jobs: FinalizeShipStateJob[];
   failures: FinalizeShipStateFailure[];
   findings: FinalizeShipStateFinding[];
+  /** Null when the session never had an on-demand review. */
+  onDemandReview: FinalizeShipStateOnDemandReview | null;
 }
 
 type ShipStateStmts = Pick<
@@ -639,6 +668,55 @@ export function startShipStateGithubCheck(
   return startGithubPrCheck({ projectId: run.project_id, prUrl: run.pr_url, ...follow, now });
 }
 
+/** The latest on-demand review and its findings, for the ship state. */
+function buildOnDemand(
+  db: Database.Database,
+  sessionId: string,
+  worktreePath: string | null,
+): { review: FinalizeShipStateOnDemandReview | null; findings: FinalizeShipStateFinding[] } {
+  const latest = readLatestOnDemandReview(db, sessionId);
+  if (!latest) return { review: null, findings: [] };
+  const replies = latest.findings.length ? listFindingReplies(db, latest.id) : new Map();
+  const findings: FinalizeShipStateFinding[] = latest.findings.map((f) => {
+    const filePath = f.path ? repoRelativePath(f.path, worktreePath) : '';
+    return {
+      id: f.id,
+      severity: f.severity,
+      body: f.body,
+      status: 'open',
+      path: filePath || null,
+      line: filePath ? f.lineStart : null,
+      endLine: filePath ? (f.lineEnd ?? f.lineStart) : null,
+      round: null,
+      commit: latest.headSha,
+      replies: (replies.get(f.id) ?? []).map((r: FinalizeShipStateFindingReply) => ({
+        id: r.id,
+        kind: r.kind,
+        body: r.body,
+        author: r.author,
+        createdAt: r.createdAt,
+      })),
+      onDemand: true,
+    };
+  });
+  return {
+    review: {
+      id: latest.id,
+      status: latest.status,
+      verdict: latest.verdict,
+      startedAt: latest.startedAt,
+      endedAt: latest.endedAt,
+      baseBranch: latest.baseBranch,
+      message: latest.message,
+      ranOn: latest.ranOn,
+      findingCount: latest.findings.length,
+      partial: latest.partial,
+      changesInProgress: latest.changesInProgress,
+    },
+    findings,
+  };
+}
+
 export function buildFinalizeShipState(
   db: Database.Database,
   stmts: ShipStateStmts,
@@ -646,8 +724,17 @@ export function buildFinalizeShipState(
   opts: { githubFollowed?: boolean } = {},
 ): FinalizeShipState {
   const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as FinalizeRunRow | undefined;
-  if (!run) return { run: null, jobs: [], failures: [], findings: [] };
   const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+  const onDemand = buildOnDemand(db, sessionId, session?.worktree_path ?? null);
+  if (!run) {
+    return {
+      run: null,
+      jobs: [],
+      failures: [],
+      findings: onDemand.findings,
+      onDemandReview: onDemand.review,
+    };
+  }
   const steps = stmts.listFinalizeRunStepsForRun.all(run.id) as FinalizeRunStepRow[];
   const jobRows = stmts.listFinalizeRunJobsForRun.all(run.id) as FinalizeRunJobRow[];
   const logRows = listLogFailures(db, run.id);
@@ -682,6 +769,7 @@ export function buildFinalizeShipState(
       listFailedTests(db, run.id),
       logRows,
     ),
-    findings: buildFindings(db, stmts, run, sessionId),
+    findings: [...buildFindings(db, stmts, run, sessionId), ...onDemand.findings],
+    onDemandReview: onDemand.review,
   };
 }

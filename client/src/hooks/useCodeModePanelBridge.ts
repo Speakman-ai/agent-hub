@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { formatComposerInsert, type CodeModePanelApi, type FileRef } from '../utils/fileRef';
+import {
+  formatComposerInsert,
+  isSendToAgent,
+  type CodeModePanelApi,
+  type FileRef,
+} from '../utils/fileRef';
 
 const INSERT_RETRY_MS = 50;
 const INSERT_ATTEMPTS = 60;
@@ -35,7 +40,8 @@ export function retryUntilReady(
 /**
  * The Code mode panel's side of the editor bridge. File references clicked in
  * the panel open in the editor; selections sent from the editor land in the
- * composer on the Chat tab. With no `api` (a plain browser, the main window)
+ * composer on the Chat tab, and prompts marked `send` go to the session
+ * agent as a message (Ask agent to fix on an on-demand review finding). With no `api` (a plain browser, the main window)
  * it does nothing and `openFile` is null.
  */
 export function useCodeModePanelBridge(params: {
@@ -43,6 +49,8 @@ export function useCodeModePanelBridge(params: {
   showChat: () => void;
   /** Insert text into the composer; false when it is not mounted yet. */
   insertIntoComposer: (text: string) => boolean;
+  /** Send text to the session agent as a message. */
+  sendToAgent?: (text: string) => void;
   notify: (message: string) => void;
 }): { openFile: ((ref: FileRef) => void) | null } {
   const { api } = params;
@@ -56,6 +64,11 @@ export function useCodeModePanelBridge(params: {
       const text = formatComposerInsert(insert);
       if (text === null) return;
       latest.current.showChat();
+      const sendToAgent = latest.current.sendToAgent;
+      if (isSendToAgent(insert) && sendToAgent) {
+        sendToAgent(text);
+        return;
+      }
       const cancel = retryUntilReady(() => latest.current.insertIntoComposer(text), {
         onGiveUp: () =>
           latest.current.notify('The selection could not be added: the chat composer is not open.'),

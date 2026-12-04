@@ -248,6 +248,7 @@ describe('desktop runner (Electron main)', () => {
         'turn-access',
         'skill-paths',
         'review-turn',
+        'review-working-tree',
       ],
       automatedTurns: true,
     });
@@ -538,6 +539,7 @@ describe('desktop runner (Electron main)', () => {
         'turn-access',
         'skill-paths',
         'review-turn',
+        'review-working-tree',
       ],
     });
   });

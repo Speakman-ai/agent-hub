@@ -296,7 +296,12 @@ export interface LocalRunnerHostDeps {
    */
   runReviewTurn?: (args: LocalReviewTurnArgs) => Promise<string>;
   /** Fetch `origin/<baseBranch>` in `folder` and diff the branch against it. */
-  collectReviewDiff?: (args: { folder: string; baseBranch: string }) => Promise<ReviewDiffPayload>;
+  collectReviewDiff?: (args: {
+    folder: string;
+    baseBranch: string;
+    /** `working_tree`: uncommitted work included (an on-demand review). */
+    scope?: 'branch' | 'working_tree';
+  }) => Promise<ReviewDiffPayload>;
   /** Read or rebase the session worktree for Finalize (`local-finalize-git.ts`). */
   finalizeGit?: (args: {
     folder: string;
@@ -974,7 +979,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
-  /** Answer `review-diff`: fetch the base, then diff the session branch against it. */
+  /**
+   * Answer `review-diff`: fetch the base, then diff the session branch (or,
+   * for `working_tree`, the current changes) against it.
+   */
   async function reviewDiff(
     hub: { hubUrl: string; hubId: string | null },
     frame: HubReviewDiffFrame,
@@ -1005,6 +1013,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       const diff = await deps.collectReviewDiff({
         folder: resolved.folder,
         baseBranch: frame.baseBranch,
+        ...(frame.scope === 'working_tree' ? { scope: 'working_tree' as const } : {}),
       });
       out(hub.hubUrl, { type: 'review-diff-result', requestId, sessionId, ok: true, diff });
     } catch (err) {

@@ -15,6 +15,8 @@ import {
 } from '../utils/export';
 import { CodeXml, GitBranch, Laptop, Radio } from 'lucide-react';
 import { codeModeAvailable, codeModeElsewhereReason, openCodeMode } from '../utils/codeMode';
+import { getAuthRecord } from '../utils/auth';
+import OnDemandReviewButton from './OnDemandReviewButton';
 import { api } from '../utils/api';
 import { computerToolResetLabel, computerToolSourceLabel } from '@shared/utils/computerTool';
 import SessionStateIcon from './SessionStateIcon';
@@ -154,6 +156,8 @@ export default function TopBar({
   /** Remote Hub link of the session's local project, when it has one. */
   remoteLink = null,
   desktopRunSession = null,
+  /** False in the Code mode panel, whose header carries its own Review action. */
+  showOnDemandReview = true,
   showToast,
   onOpenForward,
   canForward,
@@ -356,6 +360,15 @@ export default function TopBar({
                     <CodeXml size={11} className="flex-shrink-0" />
                     Code mode: {codeModeElsewhereReason(desktopRunSession)}
                   </button>
+                )}
+                {!simple && showOnDemandReview && (
+                  <span className="hidden sm:inline-flex">
+                    <OnDemandReviewButton
+                      session={desktopRunSession}
+                      currentUserId={getAuthRecord()?.user?.id ?? null}
+                      showToast={showToast}
+                    />
+                  </span>
                 )}
               </div>
             </div>

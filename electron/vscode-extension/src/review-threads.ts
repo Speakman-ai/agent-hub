@@ -24,6 +24,10 @@
  * not weigh disputes itself, so Dispute then puts a message asking the
  * session agent to raise it into the panel composer instead. Ask agent to fix puts the finding and its code in the panel
  * composer; nothing is sent to the agent without the user pressing send.
+ *
+ * Findings of an on-demand review (`onDemand`) come and go with the latest
+ * such review: a new one replaces their threads. They take replies but not
+ * disputes, and are labelled apart from Finalize rounds.
  */
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -387,19 +391,26 @@ export function registerReviewFindings(
   }
 
   /**
-   * Fills the composer with `build(line)` and the finding's code. Every action
-   * that names where a finding is goes through here, so the line and the code
-   * both come from the span as the file is now.
+   * Fills the composer with `build(line)` and the finding's code, or with
+   * `sendNow` sends both to the session agent. Every action that names where
+   * a finding is goes through here, so the line and the code both come from
+   * the span as the file is now.
    */
   async function askAgent(
     entry: Entry | null,
     build: (line: number | null) => string,
+    sendNow = false,
   ): Promise<boolean> {
     if (!send) return false;
     const span = entry ? await currentSpan(entry) : null;
     const prompt = build(span ? span.start + 1 : null);
     const selection = entry && span ? await selectionFor(entry, span) : undefined;
-    const res = await send({ type: 'askAgent', prompt, ...(selection ? { selection } : {}) });
+    const res = await send({
+      type: 'askAgent',
+      prompt,
+      ...(selection ? { selection } : {}),
+      ...(sendNow ? { send: true as const } : {}),
+    });
     if (!res.ok) warn(res.message);
     return res.ok;
   }
@@ -412,12 +423,27 @@ export function registerReviewFindings(
       warn(`cannot ask the agent: ${reason}`);
       return;
     }
-    await askAgent(target.entry, (line) => askToFixPrompt(target.finding, line));
+    // An on-demand finding goes straight to the agent: the review was asked
+    // for mid-task to get fixes, and no later review pass weighs it.
+    const sent = await askAgent(
+      target.entry,
+      (line) => askToFixPrompt(target.finding, line),
+      !!target.finding.onDemand,
+    );
+    if (sent && target.finding.onDemand) {
+      void vscode.window.showInformationMessage('Agent Hub: sent the finding to the agent.');
+    }
   }
 
   async function dispute(arg: unknown): Promise<void> {
     const target = findingFrom(arg);
     if (!target) return;
+    if (target.finding.onDemand) {
+      warn(
+        'on-demand review findings cannot be disputed: no later review pass weighs them. Reply instead, or ask the agent to fix it.',
+      );
+      return;
+    }
     const disabled = disabledReason();
     if (disabled || !send) {
       warn(`cannot dispute: ${disabled}`);

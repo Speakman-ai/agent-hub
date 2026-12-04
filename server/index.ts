@@ -285,6 +285,13 @@ import createFinalizeParityRoutes from './routes/finalize-parity.js';
 import createFinalizeQuarantineRoutes from './routes/finalize-quarantine.js';
 import createFinalizeDisputeRulingRoutes from './routes/finalize-dispute-ruling.js';
 import createFinalizeFindingReplyRoutes from './routes/finalize-finding-replies.js';
+import createOnDemandReviewRoutes from './routes/on-demand-review.js';
+import { createOnDemandReviewService } from './on-demand-review/service.js';
+import { collectWorkingTreeReviewDiff } from './on-demand-review/working-tree-diff.js';
+import { runReviewerTurn } from './finalize/in-session-reviewer.js';
+import { buildInSessionReviewerDeps } from './finalize/orchestrator-deps.js';
+import { defaultOriginFor } from './desktop-runner/finalize-handoff.js';
+import { resolveFinalizeBaseBranchForCard } from './finalize/resolve-base-branch.js';
 import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.js';
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
 import createFinalizeWizardRoutes from './routes/finalize-wizard.js';
@@ -2824,6 +2831,27 @@ app.use(createFinalizeParityRoutes(routeDeps));
 app.use(createFinalizeQuarantineRoutes(routeDeps));
 app.use(createFinalizeDisputeRulingRoutes(routeDeps));
 app.use(createFinalizeFindingReplyRoutes());
+app.use(
+  createOnDemandReviewRoutes(
+    createOnDemandReviewService({
+      db: getDb(),
+      stmts: routeDeps.stmts,
+      broadcast,
+      findAgent: routeDeps.findAgent,
+      isLocalServer: isLocalBundledServer,
+      runReviewer: (args) => runReviewerTurn(buildInSessionReviewerDeps(routeDeps), args),
+      desktop: {
+        registry: desktopRunnerRegistry,
+        defaultBranch: async (project, ownerUserId) =>
+          (await defaultOriginFor(project, ownerUserId)).defaultBranch,
+      },
+      collectLocalDiff: (args) => collectWorkingTreeReviewDiff(args),
+      localDefaultBranch: (folder) =>
+        resolveFinalizeBaseBranchForCard({ card: null, session: null, worktreePath: folder }),
+      sessionBusy: (sessionId) => routeDeps.activeProcesses.has(sessionId),
+    }),
+  ),
+);
 app.use(createFinalizeTestInventoryRoutes(routeDeps));
 app.use(createDefaultBranchHealthRoutes(routeDeps));
 app.use(createFinalizeWizardRoutes(routeDeps));

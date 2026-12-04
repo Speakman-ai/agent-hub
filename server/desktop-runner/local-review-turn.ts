@@ -4,7 +4,8 @@
  * `collectLocalReviewDiff` fetches the base branch from `origin` and diffs
  * the session branch against it with the same function the Hub uses for its
  * own worktrees, so both see the same scope: committed work on the branch
- * (uncommitted changes are not reviewed, as on the Hub).
+ * (uncommitted changes are not reviewed, as on the Hub). An on-demand review
+ * asks for the working tree instead.
  *
  * `createLocalReviewTurnRunner` spawns the reviewer's engine with the local
  * CLI login, in the session worktree, with the reviewer's read-only flags
@@ -21,17 +22,37 @@ import { classifyEngineFailure } from '../engine-failover.js';
 import type { AppConfig } from '../types.js';
 import { gitFailureReason } from './local-worktree.js';
 import { ReviewTurnError, type LocalReviewTurnArgs } from './local-host.js';
+import {
+  collectWorkingTreeReviewDiff,
+  WorkingTreeDiffError,
+} from '../on-demand-review/working-tree-diff.js';
 
 const FETCH_TIMEOUT_MS = 60_000;
 
 type RunGit = typeof defaultRunGit;
 
-/** The session branch against the freshly fetched `origin/<baseBranch>`. */
+/**
+ * The session branch against the freshly fetched `origin/<baseBranch>`, or
+ * with `scope: 'working_tree'` the current changes, uncommitted work
+ * included (an on-demand review; see working-tree-diff.ts).
+ */
 export async function collectLocalReviewDiff(
-  args: { folder: string; baseBranch: string },
+  args: { folder: string; baseBranch: string; scope?: 'branch' | 'working_tree' },
   runGit: RunGit = defaultRunGit,
 ): Promise<ReviewDiffPayload> {
   const { folder, baseBranch } = args;
+  if (args.scope === 'working_tree') {
+    try {
+      const { noChanges: _noChanges, ...diff } = await collectWorkingTreeReviewDiff(
+        { folder, baseBranch },
+        runGit,
+      );
+      return diff;
+    } catch (err) {
+      if (err instanceof WorkingTreeDiffError) throw new ReviewTurnError('failed', err.message);
+      throw err;
+    }
+  }
   try {
     // Named refspec: a single-branch clone's default refspec may not cover the base.
     await runGit(
