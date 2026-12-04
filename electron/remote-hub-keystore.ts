@@ -11,33 +11,22 @@
  * to plaintext.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import {
+  hasSecureStorage,
+  KEY_PREFIX_LENGTH,
+  KeystoreUnavailableError,
+  readJson,
+  writeAtomic,
+  type KeyCipher,
+} from './key-cipher.js';
 
-export interface KeyCipher {
-  isEncryptionAvailable(): boolean;
-  encryptString(plain: string): Buffer;
-  decryptString(encrypted: Buffer): string;
-  /**
-   * Linux only (Electron safeStorage): the backend in use. `basic_text`
-   * encrypts with a hardcoded password, so it protects nothing.
-   */
-  getSelectedStorageBackend?(): string;
-}
-
-/** Backends that do not give us an OS-protected secret. */
-const INSECURE_BACKENDS = new Set(['basic_text', 'unknown']);
-
-/** True when the cipher is backed by a real OS secret store. */
-export function hasSecureStorage(cipher: KeyCipher): boolean {
-  if (!cipher.isEncryptionAvailable()) return false;
-  if (typeof cipher.getSelectedStorageBackend !== 'function') return true;
-  try {
-    return !INSECURE_BACKENDS.has(cipher.getSelectedStorageBackend());
-  } catch {
-    return false;
-  }
-}
+export {
+  hasSecureStorage,
+  KEY_PREFIX_LENGTH,
+  KeystoreUnavailableError,
+  type KeyCipher,
+} from './key-cipher.js';
 
 export type RemoteHubStatus = 'ok' | 'signed_out' | 'unreachable';
 
@@ -62,31 +51,6 @@ export interface RemoteHubRecord {
   lastVerifiedAt: string | null;
   status: RemoteHubStatus;
   statusMessage: string | null;
-}
-
-export class KeystoreUnavailableError extends Error {
-  readonly code = 'keystore_unavailable';
-  constructor() {
-    super(
-      'This computer has no secure credential storage available, so the key was not saved. On Linux, install and unlock a keyring (GNOME Keyring or KWallet) and try again.',
-    );
-  }
-}
-
-export const KEY_PREFIX_LENGTH = 12;
-
-function writeAtomic(file: string, contents: string): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, contents, { mode: 0o600 });
-  renameSync(tmp, file);
-}
-
-function readJson<T>(file: string, fallback: T): T {
-  try {
-    if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')) as T;
-  } catch {}
-  return fallback;
 }
 
 export interface AddRemoteHubInput {

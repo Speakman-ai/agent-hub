@@ -60,6 +60,8 @@ interface ElectronAPI {
   codeMode?: import('./utils/fileRef').CodeModePanelApi;
   /** Desktop only: focus the most recent Code mode window; false when none is open. */
   focusCodeMode?: () => Promise<boolean>;
+  /** Desktop local UI only: bring-your-own-key AI provider settings (keys stay in main). */
+  aiProviders?: import('./utils/aiProvidersBridge').AiProvidersBridge;
   /** Desktop local UI only: record a folder for File > Open Recent; false when refused. */
   addRecentFolder?: (folder: string) => Promise<boolean>;
   /** Desktop only: a folder was picked under File > Open Recent. Returns an unsubscribe. */
