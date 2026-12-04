@@ -21,6 +21,7 @@ import {
   EDITOR_BRIDGE_EVENTS_PATH,
   EDITOR_BRIDGE_MAX_BODY_BYTES,
   EDITOR_BRIDGE_PATH,
+  isFinalizeLevel,
   parseEditorBridgeRequest,
   shortCardId,
   type EditorBridgeEvent,
@@ -29,10 +30,12 @@ import {
   type EditorPanelTab,
   type EditorSelection,
   type EditorSessionContext,
+  type FinalizeLevel,
   type ShipState,
   type TurnChangesSummary,
   type TurnFileContent,
 } from './code-mode-editor-protocol.js';
+import type { EditorFinalizeResult } from './code-mode-finalize.js';
 import type { TurnRequestResult } from './code-mode-turn-changes.js';
 
 const LOOPBACK = '127.0.0.1';
@@ -74,6 +77,11 @@ export interface EditorBridgeDeps {
     current(sessionId: string): Promise<ShipState | null>;
     /** The extension opened its event stream (it started or reconnected). */
     replay(sessionId: string): void;
+  };
+  /** Start and cancel the session's Finalize run on its Hub. */
+  finalize?: {
+    start(target: EditorBridgeTarget, level: FinalizeLevel): Promise<EditorFinalizeResult>;
+    cancel(target: EditorBridgeTarget): Promise<EditorFinalizeResult>;
   };
   log?: (message: string) => void;
   newToken?: () => string;
@@ -321,6 +329,29 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       }
       return { status: 200, body: { ok: true, shipState: state } };
     }
+    if (msg.type === 'startFinalize' || msg.type === 'cancelFinalize') {
+      if (!deps.finalize) return fail(503, 'unavailable', 'Finalize is not available here.');
+      const result =
+        msg.type === 'startFinalize'
+          ? await deps.finalize.start(target, msg.level)
+          : await deps.finalize.cancel(target);
+      if (result.ok) return { status: 200, body: { ok: true, finalize: result.value } };
+      const status = {
+        refused: 409,
+        'no-run': 409,
+        'run-in-progress': 409,
+        unavailable: 502,
+      }[result.error];
+      return {
+        status,
+        body: {
+          ok: false,
+          error: result.error,
+          message: result.message,
+          ...(result.hubError ? { hubError: result.hubError } : {}),
+        },
+      };
+    }
     if (msg.type === 'sendSelection') {
       if (!deps.sendSelection) return fail(503, 'unavailable', 'The panel cannot take selections.');
       const sent = deps.sendSelection(target.sessionId, msg.selection);
@@ -504,6 +535,9 @@ export function createHubSessionContextLoader(deps: {
       typeof session.linked_epic_id === 'string' && session.linked_epic_id
         ? session.linked_epic_id
         : null;
-    return { sessionId: target.sessionId, card, epicId };
+    const finalizeLevel = isFinalizeLevel(session.finalize_automation)
+      ? session.finalize_automation
+      : null;
+    return { sessionId: target.sessionId, card, epicId, finalizeLevel };
   };
 }

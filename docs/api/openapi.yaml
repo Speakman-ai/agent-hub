@@ -2044,6 +2044,16 @@ components:
             prUrl:
               type: string
               nullable: true
+            pushedLevel:
+              type: string
+              nullable: true
+              enum:
+                - manual
+                - review
+                - push
+                - merge
+                - null
+              description: The automation level the run pushed under; null until it pushes. `merge` means the PR merges once its checks pass.
           required:
             - id
             - status
@@ -2057,6 +2067,7 @@ components:
             - failureReason
             - reviewerVerdict
             - prUrl
+            - pushedLevel
           description: "`null` when the session has never run Finalize."
         jobs:
           type: array

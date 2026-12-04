@@ -52,6 +52,11 @@ export interface FinalizeShipStateRun {
   failureReason: string | null;
   reviewerVerdict: string | null;
   prUrl: string | null;
+  /**
+   * The level the run pushed under; null until it pushes. The session's own
+   * level resets to manual after a push, so this is what says a merge follows.
+   */
+  pushedLevel: string | null;
 }
 
 export interface FinalizeShipStateJob {
@@ -369,6 +374,7 @@ export function buildFinalizeShipState(
       failureReason: run.failure_reason ?? null,
       reviewerVerdict: run.reviewer_verdict ?? null,
       prUrl: run.pr_url ?? null,
+      pushedLevel: run.pushed_automation_level ?? null,
     },
     jobs,
     failures: withFailedTests(run, buildFailures(run, steps, jobs), listFailedTests(db, run.id)),

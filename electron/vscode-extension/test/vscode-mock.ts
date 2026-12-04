@@ -12,6 +12,7 @@ export interface MockStatusBarItem {
   text: string;
   tooltip: string;
   command: string | undefined;
+  backgroundColor: ThemeColor | undefined;
   visible: boolean;
   show(): void;
   hide(): void;
@@ -46,7 +47,22 @@ export const mockState = {
   settings: new Map<string, unknown>(),
   /** Lines written to output channels, by channel name. */
   output: new Map<string, string[]>(),
+  /** URIs handed to `env.openExternal`. */
+  opened: [] as string[],
 };
+
+/** An in-memory `ExtensionContext.workspaceState`; pass the same one again to model a reload. */
+export function memento(initial: Record<string, unknown> = {}) {
+  const store = new Map<string, unknown>(Object.entries(initial));
+  return {
+    store,
+    get: (key: string) => store.get(key),
+    update: async (key: string, value: unknown) => {
+      store.set(key, value);
+    },
+    keys: () => [...store.keys()],
+  };
+}
 
 export interface MockTreeView {
   id: string;
@@ -79,7 +95,9 @@ export function resetVscodeMock(): void {
   mockState.fileSizes.clear();
   mockState.answers.length = 0;
   mockState.quickPickAnswer = undefined;
+  mockState.opened.length = 0;
   window.showInformationMessage.mockClear();
+  window.showErrorMessage.mockClear();
   window.showWarningMessage.mockClear();
   window.showQuickPick.mockClear();
 }
@@ -120,6 +138,10 @@ export class Uri {
   }
   static file(fsPath: string): Uri {
     return new Uri('file', fsPath, '');
+  }
+  static parse(value: string): Uri {
+    const at = value.indexOf(':');
+    return new Uri(value.slice(0, at), value.slice(at + 1), '');
   }
   static from(parts: { scheme: string; path?: string; query?: string }): Uri {
     return new Uri(parts.scheme, parts.path ?? '', parts.query ?? '');
@@ -231,6 +253,7 @@ export const window = {
       text: '',
       tooltip: '',
       command: undefined,
+      backgroundColor: undefined,
       visible: false,
       show: () => {
         item.visible = true;
@@ -250,6 +273,10 @@ export const window = {
       mockState.answers.shift(),
   ),
   showWarningMessage: vi.fn(
+    async (_message: string, ..._items: unknown[]): Promise<string | undefined> =>
+      mockState.answers.shift(),
+  ),
+  showErrorMessage: vi.fn(
     async (_message: string, ..._items: unknown[]): Promise<string | undefined> =>
       mockState.answers.shift(),
   ),
@@ -308,6 +335,13 @@ export const window = {
 const onTextDocument = (listener: Listener<unknown>) => {
   mockState.textDocumentListeners.push(listener);
   return disposable();
+};
+
+export const env = {
+  openExternal: vi.fn(async (uri: Uri) => {
+    mockState.opened.push(uri.toString());
+    return true;
+  }),
 };
 
 export const workspace = {

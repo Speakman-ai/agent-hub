@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  memento,
   mockDocument,
   mockState,
   Position,
@@ -36,7 +37,10 @@ function contextReply(card: typeof CARD | null = CARD, epicId: string | null = '
 function harness(opts: { send?: BridgeSend | null; branch?: string | null } = {}) {
   let pushEvent: ((event: EditorBridgeEvent) => void) | null = null;
   const eventsDispose = vi.fn();
-  const extContext = { subscriptions: [] as Array<{ dispose(): unknown }> };
+  const extContext = {
+    subscriptions: [] as Array<{ dispose(): unknown }>,
+    workspaceState: memento(),
+  };
   let branchChanged: ((b: string | null) => void) | null = null;
   const watch = vi.fn((_folder: string, onChange: (b: string | null) => void): BranchWatch => {
     branchChanged = onChange;
@@ -77,6 +81,7 @@ describe('manifest', () => {
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
       "Agent Hub: Discard this file's changes",
+      'Agent Hub: Finalize',
       'Agent Hub: Focus chat',
       'Agent Hub: Initialize git repository',
       'Agent Hub: Open board',

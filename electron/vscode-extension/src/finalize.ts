@@ -1,0 +1,197 @@
+/**
+ * Finalize from the editor: the `Agent Hub: Finalize` command, a status bar
+ * item that follows the run, and a notification when it finishes. Starting
+ * and cancelling go to Electron main over the bridge, which calls the
+ * session's Hub; state comes from the ship state store.
+ */
+import * as vscode from 'vscode';
+import { isPlainWebUrl } from '../../code-mode-editor-protocol.js';
+import type { BridgeSend } from './bridge-client.js';
+import {
+  createRunNotifier,
+  finalizePhase,
+  finalizeStatus,
+  levelPickItems,
+  runInProgress,
+  type FinalizeNotice,
+  type FinalizeStarting,
+  type LevelPickItem,
+} from './finalize-status.js';
+import type { ShipStateStore } from './ship-state.js';
+
+export const FINALIZE_COMMAND = 'agentHub.finalize';
+
+/** How long the status bar says "starting" before giving up on the run showing up. */
+export const STARTING_TIMEOUT_MS = 3 * 60_000;
+
+const NOT_CONNECTED = 'Agent Hub: this editor is not connected to an Agent Hub session.';
+
+export interface FinalizeDeps {
+  send: BridgeSend | null;
+  shipState: ShipStateStore;
+  /** Show the session chat in the panel, where the Finalize timeline is. */
+  focusChat(): Promise<void>;
+}
+
+export function registerFinalize(context: vscode.ExtensionContext, deps: FinalizeDeps): void {
+  const { send, shipState } = deps;
+  const notifier = createRunNotifier(context.workspaceState);
+  let starting: (FinalizeStarting & { previousRunId: string | null }) | null = null;
+  let startingTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Beside the card and branch item (priority 100), never in its slot.
+  const item = vscode.window.createStatusBarItem(
+    'agentHub.finalize',
+    vscode.StatusBarAlignment.Left,
+    99,
+  );
+  item.name = 'Agent Hub Finalize';
+
+  function clearStarting(): void {
+    starting = null;
+    if (startingTimer) clearTimeout(startingTimer);
+    startingTimer = null;
+  }
+
+  function render(): void {
+    const view = finalizeStatus(shipState.current(), starting);
+    item.text = view.text;
+    item.tooltip = view.tooltip;
+    item.command = view.clickStarts ? FINALIZE_COMMAND : 'agentHub.focusChat';
+    item.backgroundColor =
+      view.tone === 'error'
+        ? new vscode.ThemeColor('statusBarItem.errorBackground')
+        : view.tone === 'warning'
+          ? new vscode.ThemeColor('statusBarItem.warningBackground')
+          : undefined;
+  }
+
+  async function notify(notice: FinalizeNotice): Promise<void> {
+    if (notice.prUrl && isPlainWebUrl(notice.prUrl)) {
+      const choice = await vscode.window.showInformationMessage(notice.message, 'Open PR');
+      if (choice === 'Open PR') await vscode.env.openExternal(vscode.Uri.parse(notice.prUrl));
+      return;
+    }
+    const show =
+      notice.severity === 'error'
+        ? vscode.window.showErrorMessage
+        : notice.severity === 'warning'
+          ? vscode.window.showWarningMessage
+          : vscode.window.showInformationMessage;
+    const action = notice.severity === 'info' ? 'View in panel' : 'View details';
+    const choice = await show(notice.message, action);
+    if (choice === action) await deps.focusChat();
+  }
+
+  async function refused(verb: string, message: string): Promise<void> {
+    const choice = await vscode.window.showErrorMessage(
+      `Agent Hub: Finalize ${verb}. ${message}`,
+      'Open panel',
+    );
+    if (choice === 'Open panel') await deps.focusChat();
+  }
+
+  /** A start being sent from this window, or accepted with its run not in the state yet. */
+  let startInFlight = false;
+
+  function runNowInProgress(): boolean {
+    if (startInFlight || starting) return true;
+    const run = shipState.current()?.run;
+    return !!run && runInProgress(run);
+  }
+
+  /** Every path that finds a run in progress ends here instead of starting another. */
+  async function offerInProgress(): Promise<void> {
+    const latest = shipState.current()?.run;
+    const run = latest && runInProgress(latest) ? latest : null;
+    const phase = run ? (finalizePhase(run) ?? 'queued') : null;
+    // Until the run shows up there is nothing to cancel yet.
+    const actions = run ? ['View progress', 'Cancel run'] : ['View progress'];
+    const choice = await vscode.window.showInformationMessage(
+      `Agent Hub: Finalize is already running${phase ? ` (${phase})` : ''}.`,
+      ...actions,
+    );
+    if (choice === 'View progress') await deps.focusChat();
+    if (choice === 'Cancel run' && send) {
+      const reply = await send({ type: 'cancelFinalize' });
+      if (!reply.ok) await refused('was not cancelled', reply.message);
+    }
+  }
+
+  async function finalize(): Promise<void> {
+    if (!send) {
+      void vscode.window.showWarningMessage(NOT_CONNECTED);
+      return;
+    }
+    // Also a run about to push on its own: a new start would race it, and the
+    // level change before a start would change what that push does.
+    if (runNowInProgress()) return offerInProgress();
+    const context = await send({ type: 'context' });
+    const current = context.ok ? (context.context?.finalizeLevel ?? null) : null;
+    const picked = await vscode.window.showQuickPick<LevelPickItem & vscode.QuickPickItem>(
+      levelPickItems(current),
+      {
+        title: 'Agent Hub: Finalize',
+        placeHolder: 'How far should Finalize go?',
+        ignoreFocusOut: true,
+      },
+    );
+    if (!picked) return;
+    // A run may have started from the panel or automation while the picker was open.
+    if (runNowInProgress()) return offerInProgress();
+    // Taken before the request: the new run's state can arrive before the reply.
+    const previousRunId = shipState.current()?.run?.id ?? null;
+    startInFlight = true;
+    let reply: Awaited<ReturnType<BridgeSend>>;
+    try {
+      reply = await send({ type: 'startFinalize', level: picked.level });
+    } finally {
+      startInFlight = false;
+    }
+    if (!reply.ok) {
+      // Main read the Hub and found a run in progress; it changed nothing.
+      if (reply.error === 'run-in-progress') return offerInProgress();
+      await refused('did not start', reply.message);
+      return;
+    }
+    notifier.expectNewRun(previousRunId);
+    const latest = shipState.current();
+    const latestRunId = latest?.run?.id ?? null;
+    if (latestRunId !== previousRunId && latest) {
+      // The new run's state came in before this reply, possibly already over:
+      // look at it again now that it counts as this window's run.
+      const notice = notifier.observe(latest);
+      if (notice) void notify(notice);
+    } else {
+      // No new run yet: say it is starting until it shows up.
+      clearStarting();
+      starting = { status: reply.finalize?.status ?? 'queued', previousRunId };
+      startingTimer = setTimeout(() => {
+        clearStarting();
+        render();
+      }, STARTING_TIMEOUT_MS);
+    }
+    render();
+    // The hand-off says what happens next; a queued run speaks through the status bar.
+    if (reply.finalize?.message && reply.finalize.status === 'handing_off') {
+      void vscode.window.showInformationMessage(`Agent Hub: ${reply.finalize.message}`);
+    }
+  }
+
+  const listener = shipState.onDidChange((next) => {
+    if (starting && next.run && next.run.id !== starting.previousRunId) clearStarting();
+    render();
+    const notice = notifier.observe(next);
+    if (notice) void notify(notice);
+  });
+
+  render();
+  if (send) item.show();
+
+  context.subscriptions.push(
+    item,
+    listener,
+    vscode.commands.registerCommand(FINALIZE_COMMAND, () => finalize()),
+    { dispose: clearStarting },
+  );
+}

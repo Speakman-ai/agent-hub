@@ -117,6 +117,7 @@ import {
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
 import { createHubShipStateFetcher, createShipStateFollowers } from './code-mode-ship-state.js';
+import { createEditorFinalize } from './code-mode-finalize.js';
 import { createCodeModeWorkspaces } from './code-mode-workspace.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
 import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
@@ -450,6 +451,11 @@ const editorBridge = createEditorBridge({
     current: (sessionId) => shipStateFollowers.current(sessionId),
     replay: (sessionId) => shipStateFollowers.replay(sessionId),
   },
+  // Read at call time: the followers are created below.
+  finalize: {
+    start: (target, level) => editorFinalize.start(target, level),
+    cancel: (target) => editorFinalize.cancel(target),
+  },
   log: (message) => console.log(message),
 });
 
@@ -461,6 +467,16 @@ const shipStateFollowers = createShipStateFollowers({
   }),
   folderOf: (sessionId) => codeModeWindows.folderOf(sessionId),
   push: (sessionId, event) => editorBridge.push(sessionId, event),
+  log: (message) => console.log(message),
+});
+
+// Agent Hub: Finalize in the editor starts and cancels runs on the session's
+// Hub, sending what the panel's Finalize button sends.
+const editorFinalize = createEditorFinalize({
+  getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
+  // A desktop-run session's hand-off checks the request came from its machine.
+  machineId: (target) => (isLocalUiHub(target.hubUrl) ? null : desktopRunnerSettings.machineId()),
+  refresh: (sessionId) => shipStateFollowers.refresh(sessionId),
   log: (message) => console.log(message),
 });
 

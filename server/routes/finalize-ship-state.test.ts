@@ -107,6 +107,21 @@ function seedRound(runId: string, round: number): void {
 }
 
 describe('GET /api/sessions/:sessionId/finalize-ship-state', () => {
+  it('reports the level a pushed run pushed under', async () => {
+    const sessionId = seedSession();
+    const runId = seedRun(sessionId, 'pushed', {
+      phase: 'push',
+      endedAt: 2_000,
+      prUrl: 'https://github.com/o/r/pull/12',
+    });
+    getDb()
+      .prepare(`UPDATE finalize_runs SET pushed_automation_level = 'merge' WHERE id = ?`)
+      .run(runId);
+    const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);
+    expect(FinalizeShipStateResponseSchema.safeParse(res.body).success).toBe(true);
+    expect(res.body.run).toMatchObject({ status: 'pushed', pushedLevel: 'merge', active: false });
+  });
+
   it('returns an empty state for a session with no runs', async () => {
     const sessionId = seedSession();
     const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);
@@ -140,6 +155,7 @@ describe('GET /api/sessions/:sessionId/finalize-ship-state', () => {
       active: true,
       startedAt: 1_000,
       endedAt: null,
+      pushedLevel: null,
     });
     expect(res.body.jobs).toEqual(
       expect.arrayContaining([

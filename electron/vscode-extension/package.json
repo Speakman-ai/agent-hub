@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, and what each agent turn changed.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed, and Finalize.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -68,6 +68,11 @@
       {
         "command": "agentHub.sendSelection",
         "title": "Send selection to Agent Hub",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.finalize",
+        "title": "Finalize",
         "category": "Agent Hub"
       },
       {
