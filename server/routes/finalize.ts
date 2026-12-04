@@ -103,6 +103,11 @@ import { buildFormalTraceView } from '../formal/finalize-trace.js';
 import { buildFinalizeShipState, startShipStateGithubCheck } from '../finalize/ship-state.js';
 import { resolveOrgOwnerGithubToken } from '../auto-git.js';
 import { getDb } from '../db.js';
+import {
+  listEarlierRepliedFindings,
+  listFindingReplies,
+  replyToWire,
+} from '../finalize/finding-replies.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -256,10 +261,20 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       }
 
       const threads = stmts.listReviewerThreadsForRun.all(runId) as ReviewerThreadRow[];
+      const db = getDb();
+      const replies = listFindingReplies(db, runId);
       return res.json({
         run_id: runId,
         reviewer_verdict: run.reviewer_verdict ?? null,
-        threads,
+        threads: threads.map((t) => ({
+          ...t,
+          replies: (replies.get(t.id) ?? []).map(replyToWire),
+        })),
+        earlier_findings: listEarlierRepliedFindings(
+          db,
+          replies,
+          new Set(threads.map((t) => t.id)),
+        ),
       });
     },
   );

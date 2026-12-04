@@ -20,6 +20,7 @@ import { waitForPreFinalizeBackgroundShells } from './pre-finalize-background-sh
 import { resolveTestSelection } from './test-selection.js';
 import { collectReviewerSelectionContext } from './reviewer-selection-context.js';
 import { listSettledDisputes } from './dispute-ruling.js';
+import { loadPendingFindingFeedback, recordFindingFeedbackOutcomes } from './finding-feedback.js';
 import { recordFailedTests } from './failed-tests-store.js';
 import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
 
@@ -120,6 +121,8 @@ export function buildOrchestratorDeps(
     collectReviewerSelectionContext: (args) =>
       collectReviewerSelectionContext({ ...args, db: getDb() }),
     loadSettledDisputes: (sessionId) => listSettledDisputes(getDb(), sessionId),
+    loadFindingFeedback: (args) => loadPendingFindingFeedback(getDb(), args),
+    recordFindingFeedback: (args) => recordFindingFeedbackOutcomes(getDb(), args),
     recordFailedTests: (runId, report) => recordFailedTests(getDb(), runId, report),
     epicManagerHandlesDispute: (sessionId) =>
       runningEpicManagerForWorker(routeDeps.stmts, sessionId) !== null,

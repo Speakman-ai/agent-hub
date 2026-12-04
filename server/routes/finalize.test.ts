@@ -157,6 +157,7 @@ describe('GET /api/projects/:projectId/finalize/:runId/reviewer-threads', () => 
       run_id: runId,
       reviewer_verdict: null,
       threads: [],
+      earlier_findings: [],
     });
   });
 
@@ -214,6 +215,141 @@ describe('GET /api/projects/:projectId/finalize/:runId/reviewer-threads', () => 
     });
     expect(typeof sample.id).toBe('string');
     expect(typeof sample.created_at).toBe('number');
+  });
+
+  it('returns the replies and disputes on each thread with their outcome, and earlier findings that have replies', async () => {
+    const projectId = await freshProject();
+    const sessionId = `sess-${uuidv4().slice(0, 8)}`;
+    getDb()
+      .prepare(
+        `INSERT INTO sessions (id, agent_id, name, created_at, updated_at)
+         VALUES (?, ?, ?, datetime('now'), datetime('now'))`,
+      )
+      .run(sessionId, `agent-${uuidv4().slice(0, 8)}`, 'Replies session');
+    const runId = seedFinalizeRun({ projectId, sessionId, verdict: 'changes_requested' });
+    seedThreads(runId, [
+      { file_path: 'src/a.ts', line_start: 4, line_end: 4, body: '[6/10] current' },
+    ]);
+    const thread = (getStmts().listReviewerThreadsForRun.all(runId) as Array<{ id: string }>)[0];
+    // A finding of the first pass the second pass dropped.
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_review_findings
+          (id, round_id, run_id, project_id, round, file_path, line_start, line_end, category,
+           severity, cluster_key, fingerprint, body, still_raised, created_at, thread_id)
+         VALUES ('earlier-1', 'r', ?, ?, 1, 'src/b.ts', 9, 9, 'bug', 6, NULL, 'fp', '[6/10] earlier', 0, 1, 'thread-old')`,
+      )
+      .run(runId, projectId);
+    const insert = getDb().prepare(
+      `INSERT INTO finalize_finding_replies
+         (id, session_id, run_id, finding_id, kind, body, author_user_id, author_name, created_at, outcome, carried_finding_id, consumed_run_id)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 'ana', ?, ?, ?, ?)`,
+    );
+    insert.run(
+      'rep-1',
+      sessionId,
+      runId,
+      thread.id,
+      'reply',
+      'Keep the name.',
+      10,
+      null,
+      null,
+      null,
+    );
+    insert.run(
+      'rep-2',
+      sessionId,
+      runId,
+      'thread-old',
+      'dispute',
+      'Wrong.',
+      11,
+      'withdrawn',
+      null,
+      runId,
+    );
+    // An upheld dispute moved to the finding that cites it.
+    insert.run(
+      'rep-3',
+      sessionId,
+      runId,
+      'thread-x',
+      'dispute',
+      'No.',
+      12,
+      'upheld',
+      thread.id,
+      runId,
+    );
+
+    const res = await request
+      .get(`/api/projects/${projectId}/finalize/${runId}/reviewer-threads`)
+      .expect(200);
+    expect(
+      res.body.threads[0].replies.map((r: { id: string; kind: string; outcome: string }) => [
+        r.id,
+        r.kind,
+        r.outcome,
+      ]),
+    ).toEqual([
+      ['rep-1', 'reply', 'pending'],
+      ['rep-3', 'dispute', 'upheld'],
+    ]);
+    expect(res.body.earlier_findings).toEqual([
+      expect.objectContaining({
+        id: 'thread-old',
+        file_path: 'src/b.ts',
+        body: '[6/10] earlier',
+        round: 1,
+        replies: [expect.objectContaining({ id: 'rep-2', outcome: 'withdrawn', author: 'ana' })],
+      }),
+    ]);
+  });
+
+  it('keeps a reply carried to a later run under its own finding when the original run is read', async () => {
+    const projectId = await freshProject();
+    const sessionId = `sess-${uuidv4().slice(0, 8)}`;
+    getDb()
+      .prepare(
+        `INSERT INTO sessions (id, agent_id, name, created_at, updated_at)
+         VALUES (?, ?, ?, datetime('now'), datetime('now'))`,
+      )
+      .run(sessionId, `agent-${uuidv4().slice(0, 8)}`, 'Two-run replies');
+    const runA = seedFinalizeRun({ projectId, sessionId, verdict: 'changes_requested' });
+    const runB = seedFinalizeRun({ projectId, sessionId, verdict: 'changes_requested' });
+    seedThreads(runA, [{ file_path: 'src/a.ts', line_start: 4, line_end: 4, body: '[6/10] A' }]);
+    seedThreads(runB, [{ file_path: 'src/a.ts', line_start: 4, line_end: 4, body: '[6/10] B' }]);
+    const threadOf = (runId: string) =>
+      (getStmts().listReviewerThreadsForRun.all(runId) as Array<{ id: string }>)[0].id;
+    const tA = threadOf(runA);
+    const tB = threadOf(runB);
+    const finding = getDb().prepare(
+      `INSERT INTO finalize_review_findings
+        (id, round_id, run_id, project_id, round, file_path, line_start, line_end, category,
+         severity, cluster_key, fingerprint, body, still_raised, created_at, thread_id)
+       VALUES (?, 'r', ?, ?, 1, 'src/a.ts', 4, 4, 'bug', 6, NULL, 'fp', ?, NULL, 1, ?)`,
+    );
+    finding.run(uuidv4(), runA, projectId, '[6/10] A', tA);
+    finding.run(uuidv4(), runB, projectId, '[6/10] B', tB);
+    // Recorded on A's finding, weighed by B's first pass and carried to B's finding.
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_finding_replies
+           (id, session_id, run_id, finding_id, kind, body, author_user_id, author_name, created_at,
+            consumed_run_id, consumed_round, consumed_at, outcome, carried_finding_id)
+         VALUES ('rep-x', ?, ?, ?, 'reply', 'Keep it.', NULL, 'ana', 10, ?, 1, 20, 'sent', ?)`,
+      )
+      .run(sessionId, runA, tA, runB, tB);
+
+    const get = (runId: string) =>
+      request.get(`/api/projects/${projectId}/finalize/${runId}/reviewer-threads`).expect(200);
+    const a = await get(runA);
+    expect(a.body.threads[0].replies.map((r: { id: string }) => r.id)).toEqual(['rep-x']);
+    expect(a.body.earlier_findings).toEqual([]);
+    const b = await get(runB);
+    expect(b.body.threads[0].replies.map((r: { id: string }) => r.id)).toEqual(['rep-x']);
+    expect(b.body.earlier_findings).toEqual([]);
   });
 
   it('surfaces the approved verdict when the run is approved', async () => {

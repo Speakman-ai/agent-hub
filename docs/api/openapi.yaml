@@ -1071,6 +1071,43 @@ components:
           type: string
         created_at:
           type: integer
+        replies:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - reply
+                  - dispute
+                description: "`dispute`: the reply disputes the finding and gives the reason."
+              body:
+                type: string
+              author:
+                type: string
+              createdAt:
+                type: integer
+                description: Unix millis.
+              outcome:
+                type: string
+                enum:
+                  - pending
+                  - sent
+                  - withdrawn
+                  - upheld
+                  - not_sent
+                description: "What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
+            required:
+              - id
+              - kind
+              - body
+              - author
+              - createdAt
+              - outcome
+          description: Replies and disputes people left on the finding, oldest first.
       required:
         - id
         - run_id
@@ -1080,6 +1117,7 @@ components:
         - body
         - author
         - created_at
+        - replies
       description: One diff-anchored finding produced by the cold-eye reviewer agent during the review phase of a Finalize run.
     ReviewerThreadsResponse:
       type: object
@@ -1098,10 +1136,76 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ReviewerThread"
+        earlier_findings:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              file_path:
+                type: string
+              line_start:
+                type: integer
+                nullable: true
+              line_end:
+                type: integer
+                nullable: true
+              body:
+                type: string
+              round:
+                type: integer
+              replies:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    kind:
+                      type: string
+                      enum:
+                        - reply
+                        - dispute
+                      description: "`dispute`: the reply disputes the finding and gives the reason."
+                    body:
+                      type: string
+                    author:
+                      type: string
+                    createdAt:
+                      type: integer
+                      description: Unix millis.
+                    outcome:
+                      type: string
+                      enum:
+                        - pending
+                        - sent
+                        - withdrawn
+                        - upheld
+                        - not_sent
+                      description: "What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
+                  required:
+                    - id
+                    - kind
+                    - body
+                    - author
+                    - createdAt
+                    - outcome
+            required:
+              - id
+              - file_path
+              - line_start
+              - line_end
+              - body
+              - round
+              - replies
+            description: A finding of an earlier review pass of the run that people replied to and the latest pass no longer shows, with those replies.
+          description: Findings of earlier passes that have replies, so the outcome of a dispute on a withdrawn finding stays visible.
       required:
         - run_id
         - reviewer_verdict
         - threads
+        - earlier_findings
       description: All reviewer threads for a finalize run, ordered by `file_path ASC, line_start ASC, created_at ASC` so the side-panel can group by file without re-sorting.
     FinalizeRun:
       type: object
@@ -2248,12 +2352,22 @@ components:
                     createdAt:
                       type: integer
                       description: Unix millis.
+                    outcome:
+                      type: string
+                      enum:
+                        - pending
+                        - sent
+                        - withdrawn
+                        - upheld
+                        - not_sent
+                      description: "What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
                   required:
                     - id
                     - kind
                     - body
                     - author
                     - createdAt
+                    - outcome
                 description: Replies a person left on the finding, oldest first.
             required:
               - id
@@ -7084,7 +7198,7 @@ components:
             - reply
             - dispute
           default: reply
-          description: "`dispute` marks the reply as disputing the finding. It is recorded only; the reviewer weighs a dispute when the session agent raises it in its fix turn."
+          description: "`dispute` marks the reply as disputing the finding. The run's next review pass weighs it like an implementer dispute: the reviewer withdraws the finding or upholds it, and an upheld dispute stops the run as `disputed`. A plain `reply` is shown to that pass as a comment."
       required:
         - body
       description: A reply to one reviewer finding.
@@ -7109,12 +7223,22 @@ components:
             createdAt:
               type: integer
               description: Unix millis.
+            outcome:
+              type: string
+              enum:
+                - pending
+                - sent
+                - withdrawn
+                - upheld
+                - not_sent
+              description: "What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran."
           required:
             - id
             - kind
             - body
             - author
             - createdAt
+            - outcome
       required:
         - reply
     FinalizeFindingReplyError:
@@ -27462,7 +27586,7 @@ paths:
       tags:
         - Finalize
       summary: List reviewer threads for a Finalize run
-      description: Returns every diff-anchored reviewer thread tied to the run, plus the run-level verdict. Read-only at v0 — replies happen in the originating session, not on the threads themselves.
+      description: Returns every diff-anchored reviewer thread tied to the run with the replies and disputes people left on it, earlier findings of the run that have replies, and the run-level verdict. Replies are written from the Code mode editor (`POST /api/sessions/{sessionId}/finalize-findings/{findingId}/replies`).
       parameters:
         - schema:
             type: string

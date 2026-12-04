@@ -28,7 +28,11 @@ import {
 } from './dispute-ruling.js';
 import { FINALIZE_SETTLED_STATUSES } from './terminal-statuses.js';
 import { listFailedTests, type FailedTestRow } from './failed-tests-store.js';
-import { listFindingReplies, type FindingReplyKind } from './finding-replies.js';
+import {
+  listFindingReplies,
+  type FindingReplyKind,
+  type FindingReplyOutcome,
+} from './finding-replies.js';
 import { parseNativePrUrl } from '../native-pr/url.js';
 import { githubPrObservation, startGithubPrCheck } from './github-pr-state.js';
 import type {
@@ -131,6 +135,8 @@ export interface FinalizeShipStateFindingReply {
   body: string;
   author: string;
   createdAt: number;
+  /** What the review made of it; `pending` until a review pass weighs it. */
+  outcome: FindingReplyOutcome;
 }
 
 export interface FinalizeShipState {
@@ -412,6 +418,7 @@ function buildFindings(
         body: r.body,
         author: r.author,
         createdAt: r.createdAt,
+        outcome: r.outcome,
       })),
     };
   });

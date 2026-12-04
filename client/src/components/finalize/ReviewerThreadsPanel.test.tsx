@@ -105,6 +105,72 @@ describe('<ReviewerThreadsPanel />', () => {
     expect(screen.getByText(/no findings on this pass/i)).toBeInTheDocument();
   });
 
+  it('shows replies and disputes under each finding with author, kind and outcome, and earlier findings people replied to', async () => {
+    (api.getLatestFinalizeRunForSession as any).mockResolvedValue({ run: fakeRun() });
+    (api.getReviewerThreads as any).mockResolvedValue({
+      run_id: 'run-1',
+      reviewer_verdict: 'changes_requested',
+      threads: [
+        fakeThread({
+          id: 't1',
+          body: '[6/10] [upholds D1] Still missing.',
+          replies: [
+            {
+              id: 'r1',
+              kind: 'dispute',
+              body: 'The caller checks it.',
+              author: 'ana',
+              createdAt: 1_700_000_000_000,
+              outcome: 'upheld',
+            },
+            {
+              id: 'r2',
+              kind: 'reply',
+              body: 'See the checklist.',
+              author: 'bo',
+              createdAt: 1_700_000_100_000,
+              outcome: 'pending',
+            },
+          ],
+        }),
+      ],
+      earlier_findings: [
+        {
+          id: 'old-1',
+          file_path: 'server/bar.ts',
+          line_start: 9,
+          line_end: 9,
+          body: '[5/10] Rename this.',
+          round: 1,
+          replies: [
+            {
+              id: 'r3',
+              kind: 'dispute',
+              body: 'Public API name.',
+              author: 'ana',
+              createdAt: 1_699_000_000_000,
+              outcome: 'withdrawn',
+            },
+          ],
+        },
+      ],
+    });
+    render(<ReviewerThreadsPanel sessionId="s1" />);
+    const replies = await screen.findAllByTestId('reviewer-finding-reply');
+    expect(replies.map((r) => [r.dataset.kind, r.dataset.outcome])).toEqual([
+      ['dispute', 'upheld'],
+      ['reply', 'pending'],
+      ['dispute', 'withdrawn'],
+    ]);
+    expect(replies[0]).toHaveTextContent('ana');
+    expect(replies[0]).toHaveTextContent('Reviewer upheld the finding');
+    expect(replies[0]).toHaveTextContent('The caller checks it.');
+    expect(replies[1]).toHaveTextContent('Waiting for the next review pass');
+    const earlier = screen.getByTestId('reviewer-earlier-findings');
+    expect(earlier).toHaveTextContent('server/bar.ts:9');
+    expect(earlier).toHaveTextContent('Reviewer withdrew the finding');
+  });
+
   it('groups findings by file_path and renders file-level + ranged anchors', async () => {
     (api.getLatestFinalizeRunForSession as any).mockResolvedValue({ run: fakeRun() });
     (api.getReviewerThreads as any).mockResolvedValue({

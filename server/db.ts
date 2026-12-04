@@ -1450,7 +1450,10 @@ function initDb(dataDir: string): void {
     -- Replies a person left on one reviewer finding (from the Code mode
     -- editor). finding_id is the id the ship state reports for the finding:
     -- its reviewer thread id, else its finalize_review_findings id. kind
-    -- 'dispute' marks a reply that disputes the finding.
+    -- 'dispute' marks a reply that disputes the finding. The next review pass
+    -- weighs each reply once: consumed_* name that pass, outcome what came of
+    -- it (sent, withdrawn, upheld, not_sent; NULL while waiting), and
+    -- carried_finding_id the finding of that pass it now sits under.
     CREATE TABLE IF NOT EXISTS finalize_finding_replies (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -1460,7 +1463,12 @@ function initDb(dataDir: string): void {
       body TEXT NOT NULL,
       author_user_id TEXT,
       author_name TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      consumed_run_id TEXT,
+      consumed_round INTEGER,
+      consumed_at INTEGER,
+      outcome TEXT,
+      carried_finding_id TEXT
     );
     CREATE INDEX IF NOT EXISTS finalize_finding_replies_run
       ON finalize_finding_replies(run_id, finding_id, created_at);
@@ -4086,6 +4094,25 @@ function initDb(dataDir: string): void {
     }
     db.exec(
       'CREATE INDEX IF NOT EXISTS finalize_review_findings_thread ON finalize_review_findings(thread_id) WHERE thread_id IS NOT NULL',
+    );
+    // Which review pass weighed a person's reply, what came of it, and the
+    // finding of that pass it now belongs to (a re-raised or upholding one).
+    const replyCols = (db.pragma('table_info(finalize_finding_replies)') as { name: string }[]).map(
+      (c) => c.name,
+    );
+    for (const [name, type] of [
+      ['consumed_run_id', 'TEXT'],
+      ['consumed_round', 'INTEGER'],
+      ['consumed_at', 'INTEGER'],
+      ['outcome', 'TEXT'],
+      ['carried_finding_id', 'TEXT'],
+    ] as const) {
+      if (replyCols.length > 0 && !replyCols.includes(name)) {
+        db.exec(`ALTER TABLE finalize_finding_replies ADD COLUMN ${name} ${type}`);
+      }
+    }
+    db.exec(
+      'CREATE INDEX IF NOT EXISTS finalize_finding_replies_pending ON finalize_finding_replies(session_id, created_at) WHERE consumed_at IS NULL',
     );
   }
 

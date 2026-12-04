@@ -176,7 +176,7 @@ export function normalizeFinalizeRunResult(data: any) {
  * @returns {{ threads: Array<never>, verdict: null }}
  */
 export function emptyReviewerThreads() {
-  return { threads: [], verdict: null };
+  return { threads: [], verdict: null, earlier: [] };
 }
 /**
  * Normalize a `GET /reviewer-threads` payload into the review-card shape.
@@ -188,6 +188,8 @@ export function normalizeReviewerThreads(resp: any) {
   return {
     threads: Array.isArray(resp?.threads) ? resp.threads : [],
     verdict: resp?.reviewer_verdict ?? null,
+    // Findings of earlier passes people replied to; absent from older Hubs.
+    earlier: Array.isArray(resp?.earlier_findings) ? resp.earlier_findings : [],
   };
 }
 

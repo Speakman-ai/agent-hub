@@ -14,6 +14,7 @@ import {
   findFindingRun,
   recordFindingReply,
   replyAuthorName,
+  replyToWire,
 } from '../finalize/finding-replies.js';
 import { ShipStateFindingReplySchema } from './finalize.openapi.js';
 
@@ -26,7 +27,7 @@ const FindingReplyRequest = registerComponent(
       }),
       kind: z.enum(FINDING_REPLY_KINDS).default('reply').openapi({
         description:
-          '`dispute` marks the reply as disputing the finding. It is recorded only; the reviewer weighs a dispute when the session agent raises it in its fix turn.',
+          "`dispute` marks the reply as disputing the finding. The run's next review pass weighs it like an implementer dispute: the reviewer withdraws the finding or upholds it, and an upheld dispute stops the run as `disputed`. A plain `reply` is shown to that pass as a comment.",
       }),
     })
     .openapi({ description: 'A reply to one reviewer finding.' }),
@@ -102,13 +103,7 @@ export default function createFinalizeFindingReplyRoutes(): Router {
         authorName: replyAuthorName(db, authReq.authUserId),
       });
       return res.status(201).json({
-        reply: {
-          id: reply.id,
-          kind: reply.kind,
-          body: reply.body,
-          author: reply.author,
-          createdAt: reply.createdAt,
-        },
+        reply: replyToWire(reply),
       });
     },
   );

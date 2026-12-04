@@ -4,6 +4,7 @@ import {
   disputePrompt,
   findingSummary,
   mapLineThroughDiff,
+  replyLabel,
   reviewedSpan,
   shiftSpan,
   shiftSpanByEdits,
@@ -101,6 +102,9 @@ describe('finding text', () => {
       'Fix this Finalize review finding (round 2, severity 7/10) in `src/a.ts` at line 15:\n\n' +
         '> **[7/10]** Missing null check\n>\n> The caller passes null.\n',
     );
+  });
+
+  it('builds the dispute relay prompt for Hubs that do not weigh disputes themselves', () => {
     const dispute = disputePrompt(
       finding({ location: undefined }),
       null,
@@ -109,5 +113,20 @@ describe('finding text', () => {
     expect(dispute).toContain('I dispute this Finalize review finding (round 2, severity 7/10):');
     expect(dispute).toContain('Reason: It is checked upstream');
     expect(dispute).toContain('<agenthub:review-dispute>');
+  });
+
+  it('labels replies by kind and outcome, and copes with Hubs that send no outcome', () => {
+    const base = { id: 'r', body: 'b', author: 'a', createdAt: '2026-12-04T10:00:00.000Z' };
+    expect(replyLabel({ ...base, kind: 'dispute' })).toBe('Dispute');
+    expect(replyLabel({ ...base, kind: 'reply' })).toBeUndefined();
+    expect(replyLabel({ ...base, kind: 'dispute', outcome: 'pending' })).toBe(
+      'Dispute · waiting for the next review pass',
+    );
+    expect(replyLabel({ ...base, kind: 'dispute', outcome: 'not_sent' })).toBe(
+      'Dispute · not sent, the finding was settled',
+    );
+    expect(replyLabel({ ...base, kind: 'reply', outcome: 'sent' })).toBe(
+      'Reply · shown to the reviewer',
+    );
   });
 });

@@ -48,6 +48,7 @@
  */
 import type { ReviewerSelection } from './test-selection.js';
 import { renderDisputesForReviewer, type ReviewDispute } from './review-dispute.js';
+import { renderFindingCommentsForReviewer, type FindingComment } from './finding-feedback.js';
 import { renderSettledDisputesForReviewer, type SettledDispute } from './dispute-ruling.js';
 import {
   REVIEWER_SELECTION_OUTPUT_CONTRACT,
@@ -274,6 +275,8 @@ export interface ReviewerLocalDiffInputs {
   implementerDisputes?: ReviewDispute[];
   /** Findings an epic manager ruled in the implementer's favour; never re-raised. */
   settledDisputes?: SettledDispute[];
+  /** Plain replies people left on the previous pass's findings, shown as context. */
+  findingComments?: FindingComment[];
   /**
    * Dynamic test selection state (`testSelection.mode: dynamic` only). When
    * set, the prompt lists the tests the session ran and the job inventory and
@@ -420,6 +423,8 @@ export interface ReviewerDispatchOptions {
   disputes?: ReviewDispute[];
   /** Findings an epic manager already settled; see {@link ReviewerLocalDiffInputs.settledDisputes}. */
   settledDisputes?: SettledDispute[];
+  /** People's replies on findings; see {@link ReviewerLocalDiffInputs.findingComments}. */
+  findingComments?: FindingComment[];
   /** Dynamic-mode selection context; see {@link ReviewerLocalDiffInputs.testSelection}. */
   testSelection?: ReviewerSelectionContext;
 }
@@ -523,6 +528,9 @@ export async function runReviewerDispatch(
   }
   if (opts.settledDisputes && opts.settledDisputes.length > 0) {
     inputs = { ...inputs, settledDisputes: opts.settledDisputes };
+  }
+  if (opts.findingComments && opts.findingComments.length > 0) {
+    inputs = { ...inputs, findingComments: opts.findingComments };
   }
   if (opts.testSelection) {
     inputs = { ...inputs, testSelection: opts.testSelection };
@@ -1905,9 +1913,11 @@ the card never stated.**`;
 
   const disputes = inputs.implementerDisputes ?? [];
   const settled = inputs.settledDisputes ?? [];
+  const comments = inputs.findingComments ?? [];
   const disputeSection =
     (settled.length > 0 ? `${renderSettledDisputesForReviewer(settled)}\n` : '') +
-    (disputes.length > 0 ? `${renderDisputesForReviewer(disputes)}\n` : '');
+    (disputes.length > 0 ? `${renderDisputesForReviewer(disputes)}\n` : '') +
+    (comments.length > 0 ? `${renderFindingCommentsForReviewer(comments)}\n` : '');
   const selectionSection = inputs.testSelection
     ? `${renderReviewerSelectionSection(inputs.testSelection)}\n\n`
     : '';

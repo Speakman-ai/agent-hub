@@ -599,6 +599,14 @@ export interface ShipFailure {
 
 export const SHIP_FINDING_REPLY_KINDS = ['reply', 'dispute'] as const;
 export type ShipFindingReplyKind = (typeof SHIP_FINDING_REPLY_KINDS)[number];
+export const SHIP_FINDING_REPLY_OUTCOMES = [
+  'pending',
+  'sent',
+  'withdrawn',
+  'upheld',
+  'not_sent',
+] as const;
+export type ShipFindingReplyOutcome = (typeof SHIP_FINDING_REPLY_OUTCOMES)[number];
 
 /** A reply a person left on a finding. */
 export interface ShipFindingReply {
@@ -608,6 +616,12 @@ export interface ShipFindingReply {
   author: string;
   /** ISO 8601. */
   createdAt: string;
+  /**
+   * What the review made of it: waiting for the next pass, shown to the
+   * reviewer, a dispute withdrawn or upheld, or not sent because the finding
+   * was settled. Absent from Hubs that do not report it.
+   */
+  outcome?: ShipFindingReplyOutcome;
 }
 
 export interface ShipFinding {
@@ -839,7 +853,8 @@ export function parseShipFindingReply(raw: unknown): ShipFindingReply | null {
   const author = text(r.author, 256);
   const createdAt = text(r.createdAt, 64);
   if (!id || !kind || !body || author === null || !createdAt) return null;
-  return { id, kind, body, author, createdAt };
+  const outcome = oneOf(SHIP_FINDING_REPLY_OUTCOMES, r.outcome);
+  return { id, kind, body, author, createdAt, ...(outcome ? { outcome } : {}) };
 }
 
 function parseList<T>(raw: unknown, parse: (item: unknown) => T | null): T[] | null {

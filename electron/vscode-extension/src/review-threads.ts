@@ -17,11 +17,13 @@
  * open, every edit moves the thread with it; when it is opened again after
  * being closed, the thread is anchored again from the reviewed commit.
  *
- * Actions: Reply and Dispute record a reply on the Hub through main. A
- * dispute the reviewer weighs comes from the session agent, so Dispute also
- * puts a dispute message for the agent into the panel composer. Ask agent to
- * fix puts the finding and its code there. Nothing is sent to the agent
- * without the user pressing send.
+ * Actions: Reply and Dispute record a reply on the Hub through main. The
+ * run's next review pass weighs it: a dispute is withdrawn or upheld by the
+ * reviewer, a reply is shown to it as a comment, and each comment's label
+ * says which. A Hub whose recorded reply comes back without an outcome does
+ * not weigh disputes itself, so Dispute then puts a message asking the
+ * session agent to raise it into the panel composer instead. Ask agent to fix puts the finding and its code in the panel
+ * composer; nothing is sent to the agent without the user pressing send.
  */
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -45,6 +47,7 @@ import {
   clampLine,
   disputePrompt,
   mapSpanThroughDiff,
+  replyLabel,
   reviewedSpan,
   shiftSpanByEdits,
   threadLabel,
@@ -143,7 +146,7 @@ export function registerReviewFindings(
         body: r.body,
         mode: vscode.CommentMode.Preview,
         author: { name: r.author || 'You' },
-        ...(r.kind === 'dispute' ? { label: 'Dispute' } : {}),
+        ...(replyLabel(r) ? { label: replyLabel(r) } : {}),
         timestamp: new Date(r.createdAt),
       })),
     ];
@@ -413,7 +416,7 @@ export function registerReviewFindings(
     const reason = await vscode.window.showInputBox({
       title: 'Dispute review finding',
       prompt:
-        'Why is this finding wrong? The reason is recorded on the Hub and goes to the session agent, which raises the dispute with the reviewer.',
+        "Why is this finding wrong? The reviewer weighs the reason on the run's next review pass and withdraws or upholds the finding.",
       ignoreFocusOut: true,
       validateInput: (value: string) => (value.trim() ? null : 'A dispute needs a reason.'),
     });
@@ -424,7 +427,13 @@ export function registerReviewFindings(
       return;
     }
     addLocalReply(target.finding.id, res.reply);
-    await askAgent(target.entry, (line) => disputePrompt(target.finding, line, reason));
+    if (!res.reply?.outcome) {
+      await askAgent(target.entry, (line) => disputePrompt(target.finding, line, reason));
+      return;
+    }
+    void vscode.window.showInformationMessage(
+      "Agent Hub: dispute recorded. The reviewer weighs it on the run's next review pass.",
+    );
   }
 
   async function reveal(id: unknown): Promise<void> {

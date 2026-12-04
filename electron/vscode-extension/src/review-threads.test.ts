@@ -75,7 +75,14 @@ function setFile(fsPath: string, text: string): void {
   mockState.fileSizes.set(fsPath, text.length);
 }
 
-function harness(opts: { reviewed?: Record<string, string>; send?: BridgeSend | null } = {}) {
+function harness(
+  opts: {
+    reviewed?: Record<string, string>;
+    send?: BridgeSend | null;
+    /** A Hub that records replies but reports no outcome, and does not weigh disputes. */
+    olderHub?: boolean;
+  } = {},
+) {
   const requests: EditorBridgeRequest[] = [];
   let replies = 0;
   const send =
@@ -103,6 +110,7 @@ function harness(opts: { reviewed?: Record<string, string>; send?: BridgeSend | 
                 body: msg.type === 'replyFinding' ? msg.body : msg.reason,
                 author: 'ryan',
                 createdAt: '2026-12-04T10:06:00.000Z',
+                ...(opts.olderHub ? {} : { outcome: 'pending' as const }),
               },
             };
           }
@@ -211,6 +219,43 @@ describe('review comment threads', () => {
       author: { name: 'ryan' },
       label: 'Dispute',
     });
+  });
+
+  it('labels each reply with what the review made of it', async () => {
+    const h = harness();
+    const at = '2026-12-04T10:06:00.000Z';
+    await h.set(
+      state([
+        finding({
+          status: 'disputed',
+          replies: [
+            {
+              id: 'r1',
+              kind: 'dispute',
+              body: 'a',
+              author: 'ryan',
+              createdAt: at,
+              outcome: 'upheld',
+            },
+            { id: 'r2', kind: 'reply', body: 'b', author: 'ryan', createdAt: at, outcome: 'sent' },
+            {
+              id: 'r3',
+              kind: 'dispute',
+              body: 'c',
+              author: 'ryan',
+              createdAt: at,
+              outcome: 'withdrawn',
+            },
+          ],
+        }),
+      ]),
+    );
+    const [thread] = h.live();
+    expect(thread.comments.slice(1).map((c: { label?: string }) => c.label)).toEqual([
+      'Dispute · reviewer upheld the finding',
+      'Reply · shown to the reviewer',
+      'Dispute · reviewer withdrew the finding',
+    ]);
   });
 
   it('moves the thread with edits above it while the document is open', async () => {
@@ -383,7 +428,7 @@ describe('finding actions', () => {
     expect(thread.comments).toHaveLength(2);
   });
 
-  it('Dispute asks for a reason, records it, and puts a dispute message for the agent in the composer', async () => {
+  it('Dispute asks for a reason and records it for the next review pass, without relaying it through the agent', async () => {
     const h = harness();
     await h.set(state([finding()]));
     const [thread] = h.live();
@@ -403,12 +448,36 @@ describe('finding actions', () => {
       findingId: 'f1',
       reason: 'The caller checks it',
     });
-    const ask = h.requests.find((r) => r.type === 'askAgent');
-    expect(ask).toMatchObject({
+    // The reviewer weighs it directly; nothing goes to the agent's composer.
+    expect(h.requests.find((r) => r.type === 'askAgent')).toBeUndefined();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(
+      "Agent Hub: dispute recorded. The reviewer weighs it on the run's next review pass.",
+    );
+    expect(thread.comments[1]).toMatchObject({
+      label: 'Dispute · waiting for the next review pass',
+      body: 'The caller checks it',
+    });
+  });
+
+  it('Dispute on an older Hub that reports no outcome still asks the agent to raise it', async () => {
+    const h = harness({ olderHub: true });
+    await h.set(state([finding()]));
+    const [thread] = h.live();
+    mockState.inputAnswers.push('The caller checks it');
+    await h.command(REVIEW_COMMANDS.dispute)(thread);
+    expect(h.requests).toContainEqual({
+      type: 'disputeFinding',
+      findingId: 'f1',
+      reason: 'The caller checks it',
+    });
+    expect(h.requests.find((r) => r.type === 'askAgent')).toMatchObject({
       type: 'askAgent',
       prompt: expect.stringContaining('Reason: The caller checks it'),
       selection: { path: 'src/a.ts', startLine: 5, endLine: 5, text: 'line 5' },
     });
+    expect(window.showInformationMessage).not.toHaveBeenCalledWith(
+      expect.stringContaining('dispute recorded'),
+    );
     expect(thread.comments[1]).toMatchObject({ label: 'Dispute', body: 'The caller checks it' });
   });
 

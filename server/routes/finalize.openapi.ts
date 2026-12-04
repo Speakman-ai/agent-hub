@@ -10,6 +10,7 @@
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { METRIC_NAMES } from '../finalize/metrics.js';
+import { FINDING_REPLY_OUTCOMES } from '../finalize/finding-replies.js';
 
 const FINALIZE_RUN_STATUSES = [
   'queued',
@@ -35,6 +36,20 @@ const TRIGGER_SOURCES = ['ui_button', 'agent_block'] as const;
 
 const ReviewerVerdictEnum = z.enum(['approved', 'changes_requested']);
 
+const FindingReplySchema = z.object({
+  id: z.string(),
+  kind: z.enum(['reply', 'dispute']).openapi({
+    description: '`dispute`: the reply disputes the finding and gives the reason.',
+  }),
+  body: z.string(),
+  author: z.string(),
+  createdAt: z.number().int().openapi({ description: 'Unix millis.' }),
+  outcome: z.enum(FINDING_REPLY_OUTCOMES).openapi({
+    description:
+      'What the review made of it. `pending`: no review pass has weighed it yet; it goes to the next one. `sent`: a plain reply the reviewer was shown. `withdrawn` / `upheld`: the reviewer dropped the disputed finding, or kept it and stopped the run as `disputed`. `not_sent`: the finding was settled or gone before a pass ran.',
+  }),
+});
+
 export const ReviewerThreadComponent = registerComponent(
   'ReviewerThread',
   z
@@ -49,12 +64,30 @@ export const ReviewerThreadComponent = registerComponent(
       body: z.string(),
       author: z.string(),
       created_at: z.number().int(),
+      replies: z.array(FindingReplySchema).openapi({
+        description: 'Replies and disputes people left on the finding, oldest first.',
+      }),
     })
     .openapi({
       description:
         'One diff-anchored finding produced by the cold-eye reviewer agent during the review phase of a Finalize run.',
     }),
 );
+
+const EarlierFindingSchema = z
+  .object({
+    id: z.string(),
+    file_path: z.string(),
+    line_start: z.number().int().nullable(),
+    line_end: z.number().int().nullable(),
+    body: z.string(),
+    round: z.number().int(),
+    replies: z.array(FindingReplySchema),
+  })
+  .openapi({
+    description:
+      'A finding of an earlier review pass of the run that people replied to and the latest pass no longer shows, with those replies.',
+  });
 
 export const ReviewerThreadsResponseSchema = registerComponent(
   'ReviewerThreadsResponse',
@@ -66,6 +99,10 @@ export const ReviewerThreadsResponseSchema = registerComponent(
           'Reviewer verdict for the run (`approved` / `changes_requested`); `null` while the review phase is still pending.',
       }),
       threads: z.array(ReviewerThreadComponent),
+      earlier_findings: z.array(EarlierFindingSchema).openapi({
+        description:
+          'Findings of earlier passes that have replies, so the outcome of a dispute on a withdrawn finding stays visible.',
+      }),
     })
     .openapi({
       description:
@@ -263,7 +300,7 @@ registerPath({
   tags: ['Finalize'],
   summary: 'List reviewer threads for a Finalize run',
   description:
-    'Returns every diff-anchored reviewer thread tied to the run, plus the run-level verdict. Read-only at v0 — replies happen in the originating session, not on the threads themselves.',
+    'Returns every diff-anchored reviewer thread tied to the run with the replies and disputes people left on it, earlier findings of the run that have replies, and the run-level verdict. Replies are written from the Code mode editor (`POST /api/sessions/{sessionId}/finalize-findings/{findingId}/replies`).',
   request: {
     params: z.object({
       projectId: z.string().openapi({ description: 'Project slug or id.' }),
@@ -869,15 +906,7 @@ const ShipStateFailureSchema = z.object({
   column: z.number().int().nullable(),
 });
 
-export const ShipStateFindingReplySchema = z.object({
-  id: z.string(),
-  kind: z.enum(['reply', 'dispute']).openapi({
-    description: '`dispute`: the reply disputes the finding and gives the reason.',
-  }),
-  body: z.string(),
-  author: z.string(),
-  createdAt: z.number().int().openapi({ description: 'Unix millis.' }),
-});
+export const ShipStateFindingReplySchema = FindingReplySchema;
 
 const ShipStateFindingSchema = z.object({
   id: z.string(),
