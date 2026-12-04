@@ -96,7 +96,11 @@ export interface AgentTransport {
    * lease reaper. Best-effort — the lease reaper is still the backstop if the
    * agent dies so hard it can't make this call.
    */
-  reportError(jobId: string, detail: string): Promise<void>;
+  reportError(
+    jobId: string,
+    detail: string,
+    opts?: { returnedBeforeStart?: boolean },
+  ): Promise<void>;
   /**
    * Report how long each bring-up phase took, once, before the first poll.
    * Telemetry only: callers ignore failures (an older Hub answers 404).
@@ -304,6 +308,14 @@ export async function runAgentJob(args: {
    */
   checkSpot?: () => Promise<boolean>;
   /**
+   * Aborted when the task gets SIGTERM. The job keeps running (task protection
+   * should keep a busy task alive), but if the stop is Spot-driven the Hub is
+   * told right away so the loss is classified as a Spot reclaim.
+   */
+  shutdown?: AbortSignal;
+  /** Why the task is stopping; defaults to {@link stopIsSpotDriven}. Injectable for tests. */
+  checkStopIsSpot?: () => Promise<boolean>;
+  /**
    * Retry knobs for critical-message delivery (step-result / finish posts).
    * Injectable so tests exercise the retry loop without real backoff waits.
    */
@@ -386,6 +398,21 @@ export async function runAgentJob(args: {
       });
   }, args.spotProbeMs ?? 5_000);
   unref(spotProbe);
+  const onShutdown = (): void => {
+    if (spotInterruption) return;
+    void (args.checkStopIsSpot ?? stopIsSpotDriven)()
+      .then((spot) => {
+        if (!spot || spotInterruption) return;
+        console.log(
+          `[runner-agent] stopping for a Spot reclaim; reporting job ${jobId} as reclaimed`,
+        );
+        spotInterruption = true;
+        sendHeartbeat(true);
+      })
+      .catch(() => {});
+  };
+  if (args.shutdown?.aborted) onShutdown();
+  else args.shutdown?.addEventListener('abort', onShutdown, { once: true });
   // Host resource sampler runs for the WHOLE job (materialize, DinD startup,
   // every step). Because the fleet reserves ~the whole box per task (one job
   // per host), host memory == job memory — see job-resource-sampler.ts.
@@ -547,6 +574,7 @@ export async function runAgentJob(args: {
     sampler.stop();
     clearInterval(heartbeat);
     clearInterval(spotProbe);
+    args.shutdown?.removeEventListener('abort', onShutdown);
     // Job done (or failed): release protection so deploys / scale-to-zero can
     // replace this now-idle task. Awaited so the next claim can't race a deploy
     // that's waiting on this task to drain. Still best-effort — expiry is the
@@ -1045,11 +1073,14 @@ export function httpTransport(hubUrl: string, token: string): AgentTransport & D
         throw new Error(`desktop home rejection report failed: ${res.status}`);
       }
     },
-    async reportError(jobId, detail) {
+    async reportError(jobId, detail, opts) {
       await fetch(`${base}/api/runners/jobs/${jobId}/error`, {
         method: 'POST',
         headers: auth,
-        body: JSON.stringify({ detail }),
+        body: JSON.stringify({
+          detail,
+          ...(opts?.returnedBeforeStart ? { returnedBeforeStart: true } : {}),
+        }),
         signal: AbortSignal.timeout(CRITICAL_POST_TIMEOUT_MS),
       });
     },
@@ -1177,9 +1208,31 @@ export async function agentIsDraining(
   return interrupted || rebalance;
 }
 
-/** Loss detail when an agent returns a job it claimed while shutting down. */
+/**
+ * Loss detail when an agent returns a job it claimed while shutting down. The
+ * Hub requeues it (see runner-job-return.ts); keep "before the job started" in
+ * the text, which Hubs that predate the structured flag match on.
+ */
 export const AGENT_SHUTDOWN_DETAIL =
   'runner task stopping (SIGTERM) before the job started; requeued on another runner';
+
+/**
+ * Is this instance stopping because of Spot: an interruption notice, or a
+ * rebalance recommendation (Capacity Rebalancing terminates the instance once
+ * its replacement is up)? Read when SIGTERM lands mid-job, so a running job the
+ * task is about to lose is reported as a Spot reclaim, which earns the generous
+ * retry cap. Unlike {@link agentIsDraining} this ignores the drain-on-rebalance
+ * switch: that decides whether to stop claiming, not why the task is stopping.
+ */
+export async function stopIsSpotDriven(
+  checkSpot: () => Promise<boolean> = async () => (await checkSpotInterruption()).pending,
+  checkRebalance: () => Promise<boolean> = async () =>
+    (await checkRebalanceRecommendation()).recommended,
+): Promise<boolean> {
+  const safe = (probe: () => Promise<boolean>): Promise<boolean> => probe().catch(() => false);
+  const [interrupted, rebalance] = await Promise.all([safe(checkSpot), safe(checkRebalance)]);
+  return interrupted || rebalance;
+}
 
 /**
  * Turn SIGTERM / SIGINT into an abort signal for the claim loop. The agent runs
@@ -1250,7 +1303,9 @@ export async function runAgentClaimLoop(args: {
     // leaving the Hub to wait out the lease.
     if (args.shutdown?.aborted) {
       console.log(`[runner-agent] shutting down; returning claimed job ${claimed.jobId}`);
-      await args.transport.reportError(claimed.jobId, AGENT_SHUTDOWN_DETAIL).catch(() => {});
+      await args.transport
+        .reportError(claimed.jobId, AGENT_SHUTDOWN_DETAIL, { returnedBeforeStart: true })
+        .catch(() => {});
       return;
     }
     console.log(`[runner-agent] claimed job ${claimed.jobId} (${claimed.spec.jobId})`);
@@ -1303,9 +1358,10 @@ export async function runAgentMain(): Promise<void> {
   const desktopDocker = native ? null : realDesktopAgentDocker();
 
   console.log(`[runner-agent] registered; polling ${hubUrl} (scope=${orgScope})`);
+  const shutdown = installShutdownSignals();
   await runAgentClaimLoop({
     transport,
-    shutdown: installShutdownSignals(),
+    shutdown,
     runJob: (job) => {
       // A desktop holds this agent until the Hub stops it.
       if (job.spec.kind === 'desktop') {
@@ -1342,6 +1398,7 @@ export async function runAgentMain(): Promise<void> {
         docker,
         materialize,
         protection,
+        shutdown,
       });
     },
   });

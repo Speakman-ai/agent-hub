@@ -295,6 +295,40 @@ export function claimRunnerJob(args: {
   };
 }
 
+/**
+ * Put a job the agent claimed but never started back in the queue. Only a
+ * `claimed` row of kind `job` held by this agent qualifies; `running` means a
+ * step reached the agent. Returns the number of claims so far (each earlier one
+ * also ended in a return, since that is the only way back to `queued`), or null
+ * when the row did not qualify.
+ */
+export function requeueReturnedRunnerJob(args: {
+  jobId: string;
+  agentId: string;
+}): { returns: number } | null {
+  const row = getOrgsDb()
+    .prepare(
+      `UPDATE runner_jobs
+          SET state='queued', claimed_by=NULL, claimed_at=NULL,
+              lease_expires_at=NULL, heartbeat_at=NULL
+        WHERE id=@jobId AND claimed_by=@agentId AND state='claimed' AND kind='job'
+        RETURNING attempt`,
+    )
+    .get(args) as { attempt: number } | undefined;
+  return row ? { returns: row.attempt } : null;
+}
+
+/** Claims taken on a live job so far, or null when it is not `claimed` by this agent. */
+export function claimedRunnerJobAttempts(jobId: string, agentId: string): number | null {
+  const row = getOrgsDb()
+    .prepare(
+      `SELECT attempt FROM runner_jobs
+        WHERE id=? AND claimed_by=? AND state='claimed' AND kind='job'`,
+    )
+    .get(jobId, agentId) as { attempt: number } | undefined;
+  return row ? row.attempt : null;
+}
+
 /** Mark a claimed job as actively running (first step started). */
 export function markRunnerJobRunning(jobId: string, now: number): void {
   getOrgsDb()
@@ -690,12 +724,13 @@ export interface RunnerJobLossProbe {
 export function probeRunnerJobLoss(jobId: string, now: number): RunnerJobLossProbe | null {
   const row = getOrgsDb()
     .prepare(
-      `SELECT state, lease_expires_at, heartbeat_at, spot_interruption_at, detail
+      `SELECT state, attempt, lease_expires_at, heartbeat_at, spot_interruption_at, detail
          FROM runner_jobs WHERE id=?`,
     )
     .get(jobId) as
     | {
         state: RunnerJobState;
+        attempt: number;
         lease_expires_at: number | null;
         heartbeat_at: number | null;
         spot_interruption_at: number | null;
@@ -706,7 +741,9 @@ export function probeRunnerJobLoss(jobId: string, now: number): RunnerJobLossPro
   const live = row.state === 'claimed' || row.state === 'running';
   return {
     state: row.state,
-    lost: row.state === 'lost',
+    // `queued` after a claim means a stopping runner handed it back and no
+    // runner has taken it since: whatever the step waited for never started.
+    lost: row.state === 'lost' || (row.state === 'queued' && row.attempt > 0),
     leaseExpired: live && row.lease_expires_at != null && row.lease_expires_at < now,
     spotInterrupted: row.spot_interruption_at != null,
     heartbeatAt: row.heartbeat_at ?? null,

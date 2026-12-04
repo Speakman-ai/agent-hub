@@ -100,12 +100,72 @@ export class RunnerJobChannel implements RemoteStepSink {
 
   /** Called when a live agent owns the job (claim) or first polls — Hub may proceed. */
   attach(): void {
+    if (this.awaitingReclaim) {
+      this.awaitingReclaim = false;
+      this.clearReclaimTimer();
+    }
     if (!this.settled) {
       this.attached = true;
       this.settled = true;
       this.attachedAt = this.now();
       this.readyResolve();
     }
+  }
+
+  /**
+   * How long a job handed back before it started may wait for another runner,
+   * set by the backend from the same queue time limit acquire used. `deadlineAt`
+   * caps it at the run's remaining budget. `onTimeout` marks the job lost.
+   */
+  reclaimWindow: {
+    timeoutMs: number;
+    deadlineAt: number | null;
+    onTimeout: (returns: number, timeoutMs: number) => void;
+  } | null = null;
+  private awaitingReclaim = false;
+  private reclaimTimer: ReturnType<typeof setTimeout> | null = null;
+  private runStepDelivered = false;
+  /** Times a runner handed this job back before it started. */
+  returns = 0;
+
+  /** True while no step has reached a runner and the channel is still open. */
+  get canRequeue(): boolean {
+    return !this.failed && !this.disposed && !this.runStepDelivered;
+  }
+
+  /**
+   * The runner that claimed this job handed it back before running anything,
+   * and the queue row is `queued` again. Steps keep waiting: their `run_step`
+   * directives are still queued here and go to whichever runner claims next.
+   * Writes `note` to each waiting step's log and starts the reclaim timer.
+   */
+  requeue(note: string): boolean {
+    if (!this.canRequeue) return false;
+    this.returns += 1;
+    this.awaitingReclaim = true;
+    for (const step of this.steps.values()) step.feed('stderr', `${note}\n`);
+    const window = this.reclaimWindow;
+    if (window) {
+      this.clearReclaimTimer();
+      const untilDeadline =
+        window.deadlineAt === null ? window.timeoutMs : window.deadlineAt - this.now();
+      const timeoutMs = Math.max(0, Math.min(window.timeoutMs, untilDeadline));
+      const returns = this.returns;
+      this.reclaimTimer = setTimeout(() => {
+        this.reclaimTimer = null;
+        if (this.awaitingReclaim && !this.failed && !this.disposed) {
+          window.onTimeout(returns, timeoutMs);
+        }
+      }, timeoutMs);
+      const t = this.reclaimTimer as { unref?: () => void };
+      t.unref?.();
+    }
+    return true;
+  }
+
+  private clearReclaimTimer(): void {
+    if (this.reclaimTimer) clearTimeout(this.reclaimTimer);
+    this.reclaimTimer = null;
   }
 
   /** The agent reported how long each of its bring-up phases took. */
@@ -192,7 +252,9 @@ export class RunnerJobChannel implements RemoteStepSink {
   private readonly deliveryCallbacks = new Map<number, () => void>();
 
   private markDispatched(d: RunnerDirective): void {
-    if (d.type === 'run_step') this.deliveryCallbacks.get(d.stepIndex)?.();
+    if (d.type !== 'run_step') return;
+    this.runStepDelivered = true;
+    this.deliveryCallbacks.get(d.stepIndex)?.();
   }
 
   /**
@@ -239,6 +301,7 @@ export class RunnerJobChannel implements RemoteStepSink {
   /** Transport dropped / agent lost: fail any unsettled steps so step-runner unblocks. */
   fail(err: Error): void {
     this.failed = true;
+    this.clearReclaimTimer();
     this.failure ??= err;
     // Revoke commands before consumers observe loss and retry elsewhere.
     for (let i = this.outbound.length - 1; i >= 0; i--) {
@@ -263,6 +326,7 @@ export class RunnerJobChannel implements RemoteStepSink {
 
   dispose(): void {
     this.disposed = true;
+    this.clearReclaimTimer();
     this.firstDispatchResolve(null);
     this.outbound.length = 0;
     this.deliveryCallbacks.clear();
