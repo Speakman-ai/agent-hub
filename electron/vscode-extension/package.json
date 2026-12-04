@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed with per-hunk accept and reject, Finalize with its failed checks and review findings, on-demand reviews of the current changes, and the session's epic, and Tab completions from your own model.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed with per-hunk accept and reject, Finalize with its failed checks and review findings, on-demand reviews of the current changes, the session's epic, Tab completions from your own model, and inline edits of a selection with your own AI provider key.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -299,6 +299,30 @@
         "command": "agentHub.completions.showLog",
         "title": "Show Tab completion errors",
         "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.inlineEdit",
+        "title": "Edit selection",
+        "category": "Agent Hub",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "agentHub.inlineEdit.accept",
+        "title": "Accept edit",
+        "category": "Agent Hub",
+        "icon": "$(check)"
+      },
+      {
+        "command": "agentHub.inlineEdit.reject",
+        "title": "Reject edit",
+        "category": "Agent Hub",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "agentHub.inlineEdit.refine",
+        "title": "Refine edit",
+        "category": "Agent Hub",
+        "icon": "$(edit)"
       }
     ],
     "menus": {
@@ -307,6 +331,11 @@
           "command": "agentHub.sendSelection",
           "when": "resourceScheme == file",
           "group": "9_agentHub@1"
+        },
+        {
+          "command": "agentHub.inlineEdit",
+          "when": "!editorReadonly",
+          "group": "9_agentHub@2"
         }
       ],
       "view/title": [
@@ -465,6 +494,18 @@
         {
           "command": "agentHub.hunk.previous",
           "when": "agentHub.hasPendingHunks"
+        },
+        {
+          "command": "agentHub.inlineEdit.accept",
+          "when": "agentHub.inlineEditState == 'ready'"
+        },
+        {
+          "command": "agentHub.inlineEdit.reject",
+          "when": "agentHub.inlineEditState"
+        },
+        {
+          "command": "agentHub.inlineEdit.refine",
+          "when": "agentHub.inlineEditState == 'ready'"
         }
       ],
       "comments/commentThread/context": [
@@ -484,6 +525,21 @@
           "command": "agentHub.review.dispute",
           "group": "navigation@2",
           "when": "commentController == agentHub.review && commentThread =~ /^agentHubFinding .* open$/"
+        },
+        {
+          "command": "agentHub.inlineEdit.accept",
+          "group": "navigation@1",
+          "when": "commentController == agentHub.inlineEdit && commentThread == 'agentHubInlineEdit ready'"
+        },
+        {
+          "command": "agentHub.inlineEdit.refine",
+          "group": "navigation@2",
+          "when": "commentController == agentHub.inlineEdit && commentThread == 'agentHubInlineEdit ready'"
+        },
+        {
+          "command": "agentHub.inlineEdit.reject",
+          "group": "navigation@3",
+          "when": "commentController == agentHub.inlineEdit"
         }
       ]
     },
@@ -522,6 +578,29 @@
         "key": "ctrl+alt+[",
         "mac": "cmd+alt+[",
         "when": "editorTextFocus && agentHub.hasPendingHunks"
+      },
+      {
+        "command": "agentHub.inlineEdit",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "editorTextFocus && !editorReadonly && agentHub.inlineEditState != 'ready'"
+      },
+      {
+        "command": "agentHub.inlineEdit.accept",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "editorTextFocus && agentHub.inlineEditState == 'ready'"
+      },
+      {
+        "command": "agentHub.inlineEdit.accept",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && agentHub.inlineEditState == 'ready'"
+      },
+      {
+        "command": "agentHub.inlineEdit.reject",
+        "key": "escape",
+        "when": "editorTextFocus && agentHub.inlineEditState && !suggestWidgetVisible && !inlineSuggestionVisible && !parameterHintsVisible && !findWidgetVisible && !inSnippetMode && !renameInputVisible"
       }
     ],
     "viewsContainers": {

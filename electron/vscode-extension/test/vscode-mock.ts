@@ -400,17 +400,31 @@ export class MockTextDocument {
   eol: number = EndOfLine.LF;
   version = 1;
   readonly languageId = 'typescript';
+  /** Text before each undo step, oldest first; `MockTextEditor.edit` pushes and merges like the editor. */
+  readonly undoStack: string[] = [];
+  /** The text when last saved; an undo back to it makes the document clean again. */
+  savedText: string;
   constructor(
     fsPath: string,
     public text: string,
+    scheme = 'file',
   ) {
-    this.uri = Uri.file(fsPath);
+    this.uri = scheme === 'file' ? Uri.file(fsPath) : new Uri(scheme, fsPath, '');
+    this.savedText = text;
+  }
+  get isUntitled(): boolean {
+    return this.uri.scheme === 'untitled';
   }
   get lineCount(): number {
     return this.text.split('\n').length;
   }
-  getText(): string {
-    return this.text;
+  getText(range?: Range): string {
+    if (!range) return this.text;
+    return this.text.slice(this.offsetAt(range.start), this.offsetAt(range.end));
+  }
+  lineAt(line: number): { text: string; range: Range } {
+    const text = this.text.split('\n')[line];
+    return { text, range: new Range(new Position(line, 0), new Position(line, text.length)) };
   }
   offsetAt(p: Position): number {
     const lines = this.text.split('\n');
@@ -418,12 +432,35 @@ export class MockTextDocument {
     for (let l = 0; l < p.line; l++) o += lines[l].length + 1;
     return o + p.character;
   }
+  positionAt(offset: number): Position {
+    const lines = this.text.split('\n');
+    let o = Math.max(0, Math.min(offset, this.text.length));
+    for (let l = 0; l < lines.length; l++) {
+      if (o <= lines[l].length) return new Position(l, o);
+      o -= lines[l].length + 1;
+    }
+    return new Position(lines.length - 1, lines[lines.length - 1].length);
+  }
   /** Replace the whole text, as typing or an undo would, and fire the change listeners. */
   setText(text: string, dirty = true): void {
     this.text = text;
     this.isDirty = dirty;
     this.version++;
     for (const l of mockState.editListeners) l({ document: this, contentChanges: [] });
+  }
+  /** Replace `[from, to)` as typing does, firing a change with its offsets. */
+  replace(from: number, to: number, text: string): void {
+    this.text = this.text.slice(0, from) + text + this.text.slice(to);
+    this.isDirty = this.text !== this.savedText;
+    this.version++;
+    const change = { rangeOffset: from, rangeLength: to - from, text };
+    for (const l of mockState.editListeners) l({ document: this, contentChanges: [change] });
+  }
+  /** Undo the last step, as the editor's Undo does. */
+  undo(): void {
+    const before = this.undoStack.pop();
+    if (before === undefined) return;
+    this.setText(before, before !== this.savedText);
   }
 }
 
@@ -435,6 +472,12 @@ export interface MockTextEditor {
   revealed: Range | null;
   setDecorations(type: { key: string }, ranges: unknown[]): void;
   revealRange(range: Range): void;
+  /** Options of each `edit` call, in order. */
+  edits: Array<{ undoStopBefore?: boolean; undoStopAfter?: boolean }>;
+  edit(
+    build: (b: { replace(range: Range, text: string): void }) => void,
+    options?: { undoStopBefore: boolean; undoStopAfter: boolean },
+  ): Promise<boolean>;
 }
 
 export function mockEditor(document: { uri: Uri }, line = 0): MockTextEditor {
@@ -451,6 +494,28 @@ export function mockEditor(document: { uri: Uri }, line = 0): MockTextEditor {
     },
     revealRange(range) {
       editor.revealed = range;
+    },
+    edits: [],
+    // One undo step per call unless the call asks to merge with the previous one.
+    async edit(build, options) {
+      editor.edits.push({ ...options });
+      const doc = editor.document;
+      if (!(doc instanceof MockTextDocument)) return false;
+      const ops: Array<{ range: Range; text: string }> = [];
+      build({ replace: (range, text) => ops.push({ range, text }) });
+      const before = doc.text;
+      let text = doc.text;
+      for (const op of [...ops].sort(
+        (a, b) => doc.offsetAt(b.range.start) - doc.offsetAt(a.range.start),
+      )) {
+        text =
+          text.slice(0, doc.offsetAt(op.range.start)) +
+          op.text +
+          text.slice(doc.offsetAt(op.range.end));
+      }
+      if (options?.undoStopBefore !== false || !doc.undoStack.length) doc.undoStack.push(before);
+      doc.setText(text, text !== doc.savedText);
+      return true;
     },
   };
   return editor;

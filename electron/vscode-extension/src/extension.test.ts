@@ -82,11 +82,13 @@ describe('manifest', () => {
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
       'Agent Hub: Accept agent change at cursor',
       'Agent Hub: Accept all agent changes in file',
+      'Agent Hub: Accept edit',
       'Agent Hub: Ask agent to fix',
       'Agent Hub: Cancel review',
       'Agent Hub: Copy card id',
       "Agent Hub: Discard this file's changes",
       'Agent Hub: Dispute',
+      'Agent Hub: Edit selection',
       'Agent Hub: Finalize',
       'Agent Hub: Focus chat',
       'Agent Hub: Initialize git repository',
@@ -101,10 +103,12 @@ describe('manifest', () => {
       'Agent Hub: Open linked epic',
       'Agent Hub: Open the failure',
       'Agent Hub: Previous agent change',
+      'Agent Hub: Refine edit',
       'Agent Hub: Refresh agent changes',
       'Agent Hub: Refresh epic',
       'Agent Hub: Reject agent change at cursor',
       'Agent Hub: Reject all agent changes in file',
+      'Agent Hub: Reject edit',
       'Agent Hub: Reply',
       'Agent Hub: Review changes',
       'Agent Hub: Send failure to chat',
@@ -128,6 +132,7 @@ describe('manifest', () => {
   it('puts Send selection in the editor context menu with a keybinding', () => {
     expect(manifest.contributes.menus['editor/context'].map((m) => m.command)).toEqual([
       COMMANDS.sendSelection,
+      COMMANDS.inlineEdit,
     ]);
     expect(manifest.contributes.keybindings).toEqual([
       expect.objectContaining({ command: COMMANDS.sendSelection, when: 'editorTextFocus' }),
@@ -135,6 +140,20 @@ describe('manifest', () => {
       ...[COMMANDS.accept, COMMANDS.reject, COMMANDS.next, COMMANDS.previous].map((command) =>
         expect.objectContaining({ command, when: 'editorTextFocus && agentHub.hasPendingHunks' }),
       ),
+      expect.objectContaining({ command: COMMANDS.inlineEdit, key: 'ctrl+i', mac: 'cmd+i' }),
+      // The same key accepts once a proposal is ready.
+      expect.objectContaining({
+        command: 'agentHub.inlineEdit.accept',
+        key: 'ctrl+i',
+        mac: 'cmd+i',
+      }),
+      expect.objectContaining({ command: 'agentHub.inlineEdit.accept', key: 'ctrl+enter' }),
+      expect.objectContaining({
+        command: 'agentHub.inlineEdit.reject',
+        key: 'escape',
+        // Esc dismisses Tab completion ghost text first, not the pending edit.
+        when: expect.stringContaining('!inlineSuggestionVisible'),
+      }),
     ]);
   });
 
@@ -174,9 +193,20 @@ describe('manifest', () => {
         when: 'commentController == agentHub.review',
       }),
     ]);
-    expect(menus['comments/commentThread/title'].map((m) => m.command)).toEqual([
-      COMMANDS.askToFix,
-      COMMANDS.dispute,
+    expect(
+      menus['comments/commentThread/title']
+        .filter((m) => m.when?.includes('agentHub.review'))
+        .map((m) => m.command),
+    ).toEqual([COMMANDS.askToFix, COMMANDS.dispute]);
+    // Inline edit threads carry only their own actions.
+    expect(
+      menus['comments/commentThread/title']
+        .filter((m) => m.when?.includes('agentHub.inlineEdit'))
+        .map((m) => m.command),
+    ).toEqual([
+      'agentHub.inlineEdit.accept',
+      'agentHub.inlineEdit.refine',
+      'agentHub.inlineEdit.reject',
     ]);
     const hidden = menus.commandPalette.filter((m) => m.when === 'false').map((m) => m.command);
     expect(hidden).toEqual(
