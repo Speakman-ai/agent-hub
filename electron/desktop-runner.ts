@@ -61,6 +61,23 @@ interface SettingsFile {
   automatedTurnsOffUnsent?: Record<string, boolean>;
   /** Hubs that already showed the first automated turn notice. */
   automatedTurnNoticeShown?: Record<string, boolean>;
+  /** Normalized Hub URL -> epic workers this machine runs at once. Absent uses the Hub default. */
+  workerSessionCap?: Record<string, number>;
+}
+
+export const WORKER_SESSION_CAP_MIN = 1;
+export const WORKER_SESSION_CAP_MAX = 32;
+
+/**
+ * A worker cap from user input: a whole number clamped to 1 to 32, null for
+ * "use the Hub default". Throws on anything that is not a number.
+ */
+export function normalizeWorkerSessionCap(raw: unknown): number | null {
+  if (raw === null) return null;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    throw new Error('workerSessionCap must be a number from 1 to 32, or null.');
+  }
+  return Math.min(WORKER_SESSION_CAP_MAX, Math.max(WORKER_SESSION_CAP_MIN, Math.round(raw)));
 }
 
 export interface DesktopRunnerSettings {
@@ -75,6 +92,9 @@ export interface DesktopRunnerSettings {
   setAutomatedTurnsOffUnsent(hubUrl: string, unsent: boolean): void;
   /** True the first time it is called for a Hub, false after that. */
   claimFirstAutomatedTurnNotice(hubUrl: string): boolean;
+  /** Epic workers this machine runs at once for the Hub; null uses the Hub default. */
+  workerSessionCap(hubUrl: string): number | null;
+  setWorkerSessionCap(hubUrl: string, cap: number | null): void;
 }
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -163,6 +183,26 @@ export function createDesktopRunnerSettings(
       });
       return true;
     },
+    workerSessionCap(hubUrl) {
+      const base = normalizeRemoteBase(hubUrl);
+      const v = base ? read().workerSessionCap?.[base] : undefined;
+      return typeof v === 'number' &&
+        Number.isInteger(v) &&
+        v >= WORKER_SESSION_CAP_MIN &&
+        v <= WORKER_SESSION_CAP_MAX
+        ? v
+        : null;
+    },
+    setWorkerSessionCap(hubUrl, cap) {
+      const base = normalizeRemoteBase(hubUrl);
+      if (!base) throw new Error('Not a Hub URL.');
+      const value = normalizeWorkerSessionCap(cap);
+      const current = read();
+      const caps = { ...(current.workerSessionCap ?? {}) };
+      if (value === null) delete caps[base];
+      else caps[base] = value;
+      write({ ...current, workerSessionCap: caps });
+    },
   };
 }
 
@@ -195,6 +235,8 @@ export interface RunnerStatus {
   allowed: boolean;
   /** Automation the owner set up on this Hub may start turns here. */
   automatedTurns: boolean;
+  /** Epic workers this machine runs at once for the Hub; null uses the Hub default. */
+  workerSessionCap: number | null;
   state: RunnerState;
   message: string | null;
 }
@@ -332,6 +374,8 @@ interface Connection {
   welcomed: boolean;
   /** What the current socket's hello said about automated turns. */
   helloAutomatedTurns: boolean | null;
+  /** The worker cap the current socket's hello carried. */
+  helloWorkerSessionCap: number | null;
 }
 
 export function createDesktopRunner(deps: DesktopRunnerDeps) {
@@ -357,6 +401,16 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     conn.state = state;
     conn.message = message;
     notify();
+  }
+
+  /** Every setting the Hub keeps per machine; the Hub replaces them all on each frame. */
+  function runnerSettingsFrame(hubUrl: string): RunnerToHubFrame {
+    const cap = deps.settings.workerSessionCap(hubUrl);
+    return {
+      type: 'runner-settings',
+      automatedTurns: deps.settings.automatedTurnsAllowed(hubUrl),
+      ...(cap !== null ? { workerSessionCap: cap } : {}),
+    };
   }
 
   function send(conn: Connection, frame: RunnerToHubFrame): boolean {
@@ -400,11 +454,11 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         ) {
           deps.settings.setAutomatedTurnsOffUnsent(conn.hub.url, false);
         }
-        if (deps.settings.automatedTurnsAllowed(conn.hub.url) !== conn.helloAutomatedTurns) {
-          send(conn, {
-            type: 'runner-settings',
-            automatedTurns: deps.settings.automatedTurnsAllowed(conn.hub.url),
-          });
+        if (
+          deps.settings.automatedTurnsAllowed(conn.hub.url) !== conn.helloAutomatedTurns ||
+          deps.settings.workerSessionCap(conn.hub.url) !== conn.helloWorkerSessionCap
+        ) {
+          send(conn, runnerSettingsFrame(conn.hub.url));
         }
         setState(conn, 'connected');
         return;
@@ -702,11 +756,14 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     conn.socket = socket;
     conn.welcomed = false;
     conn.helloAutomatedTurns = null;
+    conn.helloWorkerSessionCap = null;
     socket.addEventListener('open', () => {
       const automatedTurns =
         deps.settings.automatedTurnsAllowed(conn.hub.url) &&
         !deps.settings.automatedTurnsOffUnsent(conn.hub.url);
+      const workerSessionCap = deps.settings.workerSessionCap(conn.hub.url);
       conn.helloAutomatedTurns = automatedTurns;
+      conn.helloWorkerSessionCap = workerSessionCap;
       send(conn, {
         type: 'hello',
         protocolVersion: DESKTOP_RUNNER_PROTOCOL_VERSION,
@@ -722,6 +779,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
             (c !== 'finalize-local' || !!deps.pushBranch),
         ),
         automatedTurns,
+        ...(workerSessionCap !== null ? { workerSessionCap } : {}),
       });
     });
     socket.addEventListener('message', (ev) => {
@@ -860,6 +918,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         closing: false,
         welcomed: false,
         helloAutomatedTurns: null,
+        helloWorkerSessionCap: null,
       };
       connections.set(url, conn);
       void open(conn);
@@ -982,18 +1041,28 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     const base = normalizeRemoteBase(hubUrl) ?? hubUrl;
     const allowed = deps.settings.isAllowed(base);
     const automatedTurns = deps.settings.automatedTurnsAllowed(base);
+    const workerSessionCap = deps.settings.workerSessionCap(base);
     const conn = connections.get(base);
     if (!conn) {
       const reason = allowed ? stopped.get(base) : undefined;
-      if (reason) return { allowed, automatedTurns, state: 'stopped', message: reason };
+      if (reason) {
+        return { allowed, automatedTurns, workerSessionCap, state: 'stopped', message: reason };
+      }
       return {
         allowed,
         automatedTurns,
+        workerSessionCap,
         state: 'off',
         message: allowed ? 'Signed out of this Hub.' : null,
       };
     }
-    return { allowed, automatedTurns, state: conn.state, message: conn.message };
+    return {
+      allowed,
+      automatedTurns,
+      workerSessionCap,
+      state: conn.state,
+      message: conn.message,
+    };
   }
 
   function setAllowed(hubUrl: string, allowed: boolean) {
@@ -1010,8 +1079,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     deps.settings.setAutomatedTurnsAllowed(hubUrl, allowed);
     const base = normalizeRemoteBase(hubUrl) ?? hubUrl;
     const conn = connections.get(base);
-    const sent =
-      !!conn && conn.welcomed && send(conn, { type: 'runner-settings', automatedTurns: allowed });
+    const sent = !!conn && conn.welcomed && send(conn, runnerSettingsFrame(base));
     if (!allowed && !sent) deps.settings.setAutomatedTurnsOffUnsent(base, true);
     // Between hello and welcome the Hub already acted on the hello (it drains
     // held turns on connect), so no later frame can take it back in order.
@@ -1022,6 +1090,20 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       sync();
     }
     deps.onAutomatedTurnsChange?.();
+  }
+
+  /**
+   * Store how many epic workers this machine runs at once for the Hub and
+   * tell it now, without reconnecting. The Hub applies it to the next card it
+   * dispatches; workers already running keep running. Before the Hub's
+   * welcome, the welcome handler sends it if the hello carried another value.
+   */
+  function setWorkerSessionCap(hubUrl: string, cap: number | null) {
+    deps.settings.setWorkerSessionCap(hubUrl, cap);
+    const base = normalizeRemoteBase(hubUrl) ?? hubUrl;
+    const conn = connections.get(base);
+    if (conn?.welcomed) send(conn, runnerSettingsFrame(base));
+    notify();
   }
 
   /**
@@ -1058,6 +1140,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     status,
     setAllowed,
     setAutomatedTurnsAllowed,
+    setWorkerSessionCap,
     stopAutomatedTurn,
     automatedTurns: (): AutomatedTurn[] => automated.list(),
     automatedTurn: (hubUrl: string, turnId: string) => automated.get(hubUrl, turnId),
@@ -1098,7 +1181,10 @@ export function linkedFolders(
  */
 export function withRunnerOps(
   service: RemoteHubService,
-  runner: Pick<DesktopRunner, 'status' | 'setAllowed' | 'sync' | 'setAutomatedTurnsAllowed'>,
+  runner: Pick<
+    DesktopRunner,
+    'status' | 'setAllowed' | 'sync' | 'setAutomatedTurnsAllowed' | 'setWorkerSessionCap'
+  >,
 ): RemoteHubBridgeService {
   const withStatus = <T extends { url: string }>(hub: T) => ({
     ...hub,
@@ -1130,17 +1216,25 @@ export function withRunnerOps(
     verify: thenSync(service.verify, withStatus),
     // The removed Hub has no runner any more; its row disappears.
     remove: thenSync(service.remove),
-    setRunnerAllowed: ({ id, allowed, automatedTurns }) => {
+    setRunnerAllowed: ({ id, allowed, automatedTurns, workerSessionCap }) => {
       const valid = (v: unknown) => v === undefined || typeof v === 'boolean';
       if (
         !valid(allowed) ||
         !valid(automatedTurns) ||
-        (allowed === undefined && automatedTurns === undefined)
+        (allowed === undefined && automatedTurns === undefined && workerSessionCap === undefined)
       ) {
         throw new RemoteHubError(
           'invalid_request',
           'allowed or automatedTurns must be true or false.',
         );
+      }
+      let cap: number | null | undefined;
+      if (workerSessionCap !== undefined) {
+        try {
+          cap = normalizeWorkerSessionCap(workerSessionCap);
+        } catch (err) {
+          throw new RemoteHubError('invalid_request', (err as Error).message);
+        }
       }
       const hub = service.list().find((h) => h.id === id);
       if (!hub) throw new RemoteHubError('unknown_hub', 'No remote Hub with that id.');
@@ -1153,6 +1247,16 @@ export function withRunnerOps(
           );
         }
         runner.setAutomatedTurnsAllowed(hub.url, automatedTurns);
+      }
+      if (cap !== undefined) {
+        const status = runner.status(hub.url);
+        if (cap !== null && !(status.allowed && status.automatedTurns)) {
+          throw new RemoteHubError(
+            'invalid_request',
+            'Allow automated turns from this Hub before setting how many epic workers run here.',
+          );
+        }
+        runner.setWorkerSessionCap(hub.url, cap);
       }
       return withStatus(hub);
     },

@@ -73,7 +73,11 @@ function nextFrame(ws: WebSocket): Promise<HubToRunnerFrame> {
   });
 }
 
-async function connectRunner(key: string, machineId = 'mac-1'): Promise<WebSocket> {
+async function connectRunner(
+  key: string,
+  machineId = 'mac-1',
+  hello: { workerSessionCap?: number } = {},
+): Promise<WebSocket> {
   const ws = connect([DESKTOP_RUNNER_SUBPROTOCOL, runnerKeyProtocol(key)]);
   await new Promise((resolve) => ws.once('open', resolve));
   expect(ws.protocol).toBe(DESKTOP_RUNNER_SUBPROTOCOL);
@@ -86,6 +90,7 @@ async function connectRunner(key: string, machineId = 'mac-1'): Promise<WebSocke
       machineName: 'Ana Mac',
       appVersion: '1.0.0',
       folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
+      ...hello,
     }),
   );
   expect(await welcome).toMatchObject({ type: 'welcome', userId: KEYS[key] });
@@ -93,6 +98,57 @@ async function connectRunner(key: string, machineId = 'mac-1'): Promise<WebSocke
 }
 
 describe('desktop runner Hub socket', () => {
+  it("keeps the machine's epic worker cap from hello and runner-settings, and ignores bad values", async () => {
+    const settings = vi.fn();
+    registry.on('settings', settings);
+    const ws = await connectRunner(ANA_KEY, 'mac-1', { workerSessionCap: 3 });
+    expect(registry.getRunner('ana', 'mac-1')?.workerSessionCap).toBe(3);
+
+    const settled = async (count: number) =>
+      vi.waitFor(() => expect(settings).toHaveBeenCalledTimes(count));
+    ws.send(encodeFrame({ type: 'runner-settings', automatedTurns: true, workerSessionCap: 1 }));
+    await settled(1);
+    expect(registry.getRunner('ana', 'mac-1')?.workerSessionCap).toBe(1);
+
+    // Out of range: the frame is dropped and the last good value stays.
+    ws.send(
+      JSON.stringify({ type: 'runner-settings', automatedTurns: true, workerSessionCap: 40 }),
+    );
+    ws.send(
+      JSON.stringify({ type: 'runner-settings', automatedTurns: true, workerSessionCap: 'x' }),
+    );
+    ws.send(encodeFrame({ type: 'runner-settings', automatedTurns: false, workerSessionCap: 1 }));
+    await settled(2);
+    expect(registry.getRunner('ana', 'mac-1')).toMatchObject({
+      automatedTurns: false,
+      workerSessionCap: 1,
+    });
+
+    // Absent: the user cleared it, so the Hub default applies again.
+    ws.send(encodeFrame({ type: 'runner-settings', automatedTurns: true }));
+    await settled(3);
+    expect(registry.getRunner('ana', 'mac-1')).not.toHaveProperty('workerSessionCap');
+  });
+
+  it('refuses a hello with an out-of-range worker cap', async () => {
+    const ws = connect([DESKTOP_RUNNER_SUBPROTOCOL, runnerKeyProtocol(ANA_KEY)]);
+    await new Promise((resolve) => ws.once('open', resolve));
+    const closed = new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)));
+    ws.send(
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: 1,
+        machineId: 'mac-1',
+        machineName: 'Ana Mac',
+        appVersion: '1.0.0',
+        folders: [],
+        workerSessionCap: 0,
+      }),
+    );
+    expect(await closed).toBe(DESKTOP_RUNNER_CLOSE.protocolError);
+    expect(registry.getRunner('ana', 'mac-1')).toBeNull();
+  });
+
   it('matches only its own path', () => {
     expect(isDesktopRunnerWebSocketPath('/api/desktop-runner/ws?x=1')).toBe(true);
     expect(isDesktopRunnerWebSocketPath('/api/desktop-runner/ws/')).toBe(true);

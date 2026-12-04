@@ -52,6 +52,7 @@ afterEach(async () => {
 function runnerFor(key: string) {
   const hub: RunnerHub = { id: 'hub-1', url: base, status: 'ok' };
   const timers: Array<() => void> = [];
+  let cap: number | null = null;
   const runner = createDesktopRunner({
     settings: {
       machineId: () => 'mac-1',
@@ -62,6 +63,10 @@ function runnerFor(key: string) {
       automatedTurnsOffUnsent: () => false,
       setAutomatedTurnsOffUnsent: () => {},
       claimFirstAutomatedTurnNotice: () => false,
+      workerSessionCap: () => cap,
+      setWorkerSessionCap: (_url, next) => {
+        cap = next;
+      },
     },
     hubs: () => [hub],
     getKey: () => key,
@@ -90,6 +95,24 @@ describe('desktop runner against the real Hub socket', () => {
     runner.sync();
     await vi.waitFor(() => expect(runner.status(base).state).toBe('connected'));
     expect(registry.getRunner('ana', 'mac-1')).toMatchObject({ machineName: 'Ana Mac' });
+    runner.stopAll();
+  });
+
+  it("reports this machine's epic worker cap in hello and keeps the Hub in step when it changes", async () => {
+    const { runner } = runnerFor(GOOD);
+    runner.setWorkerSessionCap(base, 1);
+    runner.sync();
+    await vi.waitFor(() => expect(runner.status(base).state).toBe('connected'));
+    expect(registry.getRunner('ana', 'mac-1')?.workerSessionCap).toBe(1);
+
+    runner.setWorkerSessionCap(base, 4);
+    await vi.waitFor(() => expect(registry.getRunner('ana', 'mac-1')?.workerSessionCap).toBe(4));
+    // Cleared: the Hub falls back to its own default.
+    runner.setWorkerSessionCap(base, null);
+    await vi.waitFor(() =>
+      expect(registry.getRunner('ana', 'mac-1')).not.toHaveProperty('workerSessionCap'),
+    );
+    expect(runner.status(base).state).toBe('connected');
     runner.stopAll();
   });
 

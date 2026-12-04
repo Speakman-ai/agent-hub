@@ -385,8 +385,12 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         return;
       case 'runner-settings':
         entry.info.automatedTurns = frame.automatedTurns;
+        // The app sends its whole settings each time, so an absent cap means
+        // the user cleared it and the Hub default applies again.
         if (frame.workerSessionCap !== undefined) {
           entry.info.workerSessionCap = frame.workerSessionCap;
+        } else {
+          delete entry.info.workerSessionCap;
         }
         this.emit('settings', { ...entry.info });
         return;

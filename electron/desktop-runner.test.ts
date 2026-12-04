@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -79,8 +79,14 @@ function memorySettings(allowed: string[] = []): DesktopRunnerSettings {
   const automationOff = new Set<string>();
   const unsent = new Set<string>();
   const noticed = new Set<string>();
+  const caps = new Map<string, number>();
   return {
     machineId: () => 'machine-1',
+    workerSessionCap: (url) => caps.get(url) ?? null,
+    setWorkerSessionCap: (url, cap) => {
+      if (cap === null) caps.delete(url);
+      else caps.set(url, cap);
+    },
     isAllowed: (url) => allow.has(url),
     setAllowed: (url, on) => {
       if (on) allow.add(url);
@@ -155,6 +161,7 @@ describe('desktop runner (Electron main)', () => {
     expect(t.runner.status(HUB.url)).toEqual({
       allowed: false,
       automatedTurns: true,
+      workerSessionCap: null,
       state: 'off',
       message: null,
     });
@@ -505,6 +512,62 @@ describe('desktop runner (Electron main)', () => {
       expect(t.deps.settings.automatedTurnsOffUnsent(HUB.url)).toBe(true);
     });
 
+    it('sends the epic worker cap in the hello only when set, and in runner-settings when changed', async () => {
+      const settings = memorySettings([HUB.url]);
+      const t = setup({ settings });
+      t.runner.sync();
+      const socket = await connected(t);
+      expect(socket.sent[0]).not.toHaveProperty('workerSessionCap');
+
+      t.runner.setWorkerSessionCap(HUB.url, 3);
+      // Pushed on the open connection: no reconnect, so running turns are untouched.
+      expect(t.sockets).toHaveLength(1);
+      expect(socket.sent.at(-1)).toEqual({
+        type: 'runner-settings',
+        automatedTurns: true,
+        workerSessionCap: 3,
+      });
+      expect(t.runner.status(HUB.url).workerSessionCap).toBe(3);
+
+      // Every settings frame carries the cap, so the Hub never drops it.
+      t.runner.setAutomatedTurnsAllowed(HUB.url, false);
+      expect(socket.sent.at(-1)).toEqual({
+        type: 'runner-settings',
+        automatedTurns: false,
+        workerSessionCap: 3,
+      });
+      t.runner.setAutomatedTurnsAllowed(HUB.url, true);
+
+      // Cleared: the frame omits it, which puts the Hub back on its default.
+      t.runner.setWorkerSessionCap(HUB.url, null);
+      expect(socket.sent.at(-1)).toEqual({ type: 'runner-settings', automatedTurns: true });
+
+      t.runner.setWorkerSessionCap(HUB.url, 5);
+      socket.drop(1006);
+      t.timers.at(-1)!.fn();
+      const again = await connected(t, 1);
+      expect(again.sent[0]).toMatchObject({ type: 'hello', workerSessionCap: 5 });
+      expect(again.sent.map((f) => f.type)).toEqual(['hello']);
+    });
+
+    it('sends a cap changed between hello and welcome once the Hub welcomes', async () => {
+      const t = setup();
+      t.runner.sync();
+      await vi.waitFor(() => expect(t.sockets.length).toBe(1));
+      const socket = t.sockets[0]!;
+      socket.open();
+      t.runner.setWorkerSessionCap(HUB.url, 4);
+      expect(socket.sent.map((f) => f.type)).toEqual(['hello']);
+      socket.receive({ type: 'welcome', protocolVersion: 1, userId: 'u1' });
+      expect(socket.sent.at(-1)).toEqual({
+        type: 'runner-settings',
+        automatedTurns: true,
+        workerSessionCap: 4,
+      });
+      // The Hub accepts what the app sends.
+      for (const frame of socket.sent) expect(parseRunnerToHubFrame(frame).ok).toBe(true);
+    });
+
     it('sends nothing extra on welcome when the hello was current', async () => {
       const t = setup();
       t.runner.sync();
@@ -773,6 +836,7 @@ describe('desktop runner (Electron main)', () => {
     expect(t.runner.status(HUB.url)).toEqual({
       allowed: true,
       automatedTurns: true,
+      workerSessionCap: null,
       state: 'stopped',
       message: 'Protocol 1 is not supported',
     });
@@ -940,6 +1004,27 @@ describe('desktop runner settings', () => {
     expect(settings.automatedTurnsAllowed('https://hub.example.com')).toBe(true);
   });
 
+  it('leaves the epic worker cap unset by default and stores a clamped value per Hub', () => {
+    const settings = createDesktopRunnerSettings(dir);
+    const hub = 'https://hub.example.com';
+    expect(settings.workerSessionCap(hub)).toBeNull();
+    // Reading it does not write a default.
+    expect(existsSync(path.join(dir, 'desktop-runner.json'))).toBe(false);
+    settings.setWorkerSessionCap(`${hub}/`, 3);
+    expect(createDesktopRunnerSettings(dir).workerSessionCap(hub)).toBe(3);
+    expect(settings.workerSessionCap('https://other.example.com')).toBeNull();
+    settings.setWorkerSessionCap(hub, 99);
+    expect(settings.workerSessionCap(hub)).toBe(32);
+    settings.setWorkerSessionCap(hub, 0);
+    expect(settings.workerSessionCap(hub)).toBe(1);
+    expect(() => settings.setWorkerSessionCap(hub, 'x' as unknown as number)).toThrow(/number/);
+    settings.setWorkerSessionCap(hub, null);
+    expect(settings.workerSessionCap(hub)).toBeNull();
+    expect(JSON.parse(readFileSync(path.join(dir, 'desktop-runner.json'), 'utf8'))).toMatchObject({
+      workerSessionCap: {},
+    });
+  });
+
   it('stores the unsent off and the first-turn notice per Hub', () => {
     const settings = createDesktopRunnerSettings(dir);
     expect(settings.automatedTurnsOffUnsent('https://hub.example.com')).toBe(false);
@@ -990,10 +1075,17 @@ describe('helpers', () => {
     const runner = {
       status: vi.fn(() => {
         order.push('status');
-        return { allowed: true, automatedTurns: true, state: 'connecting' as const, message: null };
+        return {
+          allowed: true,
+          automatedTurns: true,
+          workerSessionCap: null,
+          state: 'connecting' as const,
+          message: null,
+        };
       }),
       setAllowed: vi.fn(),
       setAutomatedTurnsAllowed: vi.fn(),
+      setWorkerSessionCap: vi.fn(),
       sync: vi.fn(() => {
         order.push('sync');
       }),
@@ -1009,6 +1101,7 @@ describe('helpers', () => {
     expect(verified.runner).toEqual({
       allowed: true,
       automatedTurns: true,
+      workerSessionCap: null,
       state: 'connecting',
       message: null,
     });
@@ -1028,11 +1121,13 @@ describe('helpers', () => {
       status: vi.fn(() => ({
         allowed: true,
         automatedTurns: true,
+        workerSessionCap: null,
         state: 'connected' as const,
         message: null,
       })),
       setAllowed: vi.fn(),
       setAutomatedTurnsAllowed: vi.fn(),
+      setWorkerSessionCap: vi.fn(),
       sync: vi.fn(),
     };
     const service = {
@@ -1059,11 +1154,13 @@ describe('helpers', () => {
       status: vi.fn(() => ({
         allowed: false,
         automatedTurns: false,
+        workerSessionCap: null,
         state: 'off' as const,
         message: null,
       })),
       setAllowed: vi.fn(),
       setAutomatedTurnsAllowed: vi.fn(),
+      setWorkerSessionCap: vi.fn(),
       sync: vi.fn(),
     };
     const service = { list: () => [HUB] } as unknown as RemoteHubService;
@@ -1075,6 +1172,47 @@ describe('helpers', () => {
     // Turning it off is always allowed.
     bridge.setRunnerAllowed!({ id: 'hub-1', automatedTurns: false });
     expect(runner.setAutomatedTurnsAllowed).toHaveBeenCalledWith(HUB.url, false);
+  });
+
+  it('validates the epic worker cap and needs automated turns on to set one', () => {
+    let status = {
+      allowed: true,
+      automatedTurns: true,
+      workerSessionCap: null as number | null,
+      state: 'connected' as const,
+      message: null,
+    };
+    const runner = {
+      status: vi.fn(() => status),
+      setAllowed: vi.fn(),
+      setAutomatedTurnsAllowed: vi.fn(),
+      setWorkerSessionCap: vi.fn(),
+      sync: vi.fn(),
+    };
+    const service = { list: () => [HUB] } as unknown as RemoteHubService;
+    const bridge = withRunnerOps(service, runner);
+    bridge.setRunnerAllowed!({ id: 'hub-1', workerSessionCap: 3 });
+    expect(runner.setWorkerSessionCap).toHaveBeenLastCalledWith(HUB.url, 3);
+    bridge.setRunnerAllowed!({ id: 'hub-1', workerSessionCap: 40 });
+    expect(runner.setWorkerSessionCap).toHaveBeenLastCalledWith(HUB.url, 32);
+    bridge.setRunnerAllowed!({ id: 'hub-1', workerSessionCap: -2 });
+    expect(runner.setWorkerSessionCap).toHaveBeenLastCalledWith(HUB.url, 1);
+    bridge.setRunnerAllowed!({ id: 'hub-1', workerSessionCap: 2.6 });
+    expect(runner.setWorkerSessionCap).toHaveBeenLastCalledWith(HUB.url, 3);
+    for (const bad of ['3', Number.NaN, true, {}]) {
+      expect(() => bridge.setRunnerAllowed!({ id: 'hub-1', workerSessionCap: bad })).toThrow(
+        /number/,
+      );
+    }
+    expect(runner.setWorkerSessionCap).toHaveBeenCalledTimes(4);
+
+    status = { ...status, automatedTurns: false };
+    expect(() => bridge.setRunnerAllowed!({ id: 'hub-1', workerSessionCap: 2 })).toThrow(
+      /Allow automated turns/,
+    );
+    // Going back to the Hub default is always allowed.
+    bridge.setRunnerAllowed!({ id: 'hub-1', workerSessionCap: null });
+    expect(runner.setWorkerSessionCap).toHaveBeenLastCalledWith(HUB.url, null);
   });
 });
 

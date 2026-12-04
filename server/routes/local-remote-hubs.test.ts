@@ -107,6 +107,31 @@ describe('local remote hubs routes', () => {
     expect(bad.status).toBe(400);
   });
 
+  it('passes the epic worker cap to main, null for the Hub default, and refuses non-numbers', async () => {
+    const set = await request(makeApp())
+      .put('/api/local/remote-hubs/h1/runner')
+      .send({ workerSessionCap: 3 });
+    expect(set.status).toBe(200);
+    expect(requestMock).toHaveBeenLastCalledWith('setRunnerAllowed', {
+      id: 'h1',
+      workerSessionCap: 3,
+    });
+    const cleared = await request(makeApp())
+      .put('/api/local/remote-hubs/h1/runner')
+      .send({ workerSessionCap: null });
+    expect(cleared.status).toBe(200);
+    expect(requestMock).toHaveBeenLastCalledWith('setRunnerAllowed', {
+      id: 'h1',
+      workerSessionCap: null,
+    });
+    requestMock.mockClear();
+    const bad = await request(makeApp())
+      .put('/api/local/remote-hubs/h1/runner')
+      .send({ workerSessionCap: 'four' });
+    expect(bad.status).toBe(400);
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
   it('refuses outside local mode', async () => {
     delete process.env.AGENT_HUB_MODE;
     const res = await request(makeApp()).get('/api/local/remote-hubs');
