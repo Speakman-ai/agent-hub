@@ -51328,7 +51328,7 @@ paths:
       tags:
         - Local
       summary: Proxy a GET board or wiki request to the linked remote project
-      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      description: Forwards a board, wiki or skill request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff. For a session the cloud Hub runs on this machine, whose id is the cloud id, card and epic creates carry that id instead.
       parameters:
         - schema:
             type: string
@@ -51339,9 +51339,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       responses:
@@ -51380,7 +51380,7 @@ paths:
       tags:
         - Local
       summary: Proxy a POST board or wiki request to the linked remote project
-      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      description: Forwards a board, wiki or skill request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff. For a session the cloud Hub runs on this machine, whose id is the cloud id, card and epic creates carry that id instead.
       parameters:
         - schema:
             type: string
@@ -51391,9 +51391,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       requestBody:
@@ -51438,7 +51438,7 @@ paths:
       tags:
         - Local
       summary: Proxy a PUT board or wiki request to the linked remote project
-      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      description: Forwards a board, wiki or skill request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff. For a session the cloud Hub runs on this machine, whose id is the cloud id, card and epic creates carry that id instead.
       parameters:
         - schema:
             type: string
@@ -51449,9 +51449,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       requestBody:
@@ -51496,7 +51496,7 @@ paths:
       tags:
         - Local
       summary: Proxy a PATCH board or wiki request to the linked remote project
-      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      description: Forwards a board, wiki or skill request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff. For a session the cloud Hub runs on this machine, whose id is the cloud id, card and epic creates carry that id instead.
       parameters:
         - schema:
             type: string
@@ -51507,9 +51507,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       requestBody:
@@ -51554,7 +51554,7 @@ paths:
       tags:
         - Local
       summary: Proxy a DELETE board or wiki request to the linked remote project
-      description: Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.
+      description: Forwards a board, wiki or skill request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff. For a session the cloud Hub runs on this machine, whose id is the cloud id, card and epic creates carry that id instead.
       parameters:
         - schema:
             type: string
@@ -51565,9 +51565,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+            description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           required: true
-          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
+          description: "Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404."
           name: rest
           in: path
       responses:

@@ -225,6 +225,34 @@ describe('desktop runner preview frames', () => {
     expect(parseHubToRunnerFrame(encodeFrame(frame))).toEqual({ ok: true, frame });
   });
 
+  it("carries a turn's workspace access and refuses a malformed one", () => {
+    const base = {
+      type: 'turn',
+      turnId: 't1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      agentId: 'a1',
+      engine: 'claude-code',
+      message: 'hi',
+      systemPrompt: 'sp',
+    };
+    const access = { readOnly: true, blockCodeMutationTools: false, blockGitWrites: true };
+    const parsed = parseHubToRunnerFrame({ ...base, access });
+    expect(parsed.ok && parsed.frame.type === 'turn' && parsed.frame.access).toEqual(access);
+    // Missing flags read as false; absent access means unrestricted.
+    const partial = parseHubToRunnerFrame({ ...base, access: { readOnly: true } });
+    expect(partial.ok && partial.frame.type === 'turn' && partial.frame.access).toEqual({
+      readOnly: true,
+      blockCodeMutationTools: false,
+      blockGitWrites: false,
+    });
+    const none = parseHubToRunnerFrame(base);
+    expect(none.ok && none.frame.type === 'turn' && 'access' in none.frame).toBe(false);
+    expect(parseHubToRunnerFrame({ ...base, access: { readOnly: 'yes' } }).ok).toBe(false);
+    expect(parseHubToRunnerFrame({ ...base, access: [] }).ok).toBe(false);
+    expect(DESKTOP_RUNNER_CAPABILITIES).toContain('turn-access');
+  });
+
   it('canonicalizes local preview origins (port 80 has no port)', () => {
     expect(localPreviewOriginForPort(80)).toBe('http://localhost');
     expect(localPreviewOriginForPort(5173)).toBe('http://localhost:5173');
@@ -378,6 +406,7 @@ describe('screencast and verify frames', () => {
       'session-worktree',
       'session-handoff',
       'session-cleanup',
+      'turn-access',
     ]);
   });
 });

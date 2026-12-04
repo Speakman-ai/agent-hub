@@ -154,9 +154,14 @@ describe('remote board proxy allowlist', () => {
       'wiki',
       'wiki/search',
       'wiki/some-slug',
+      'skills',
+      'skills/my-skill',
     ]) {
       expect(isProxiedRemotePath(ok), ok).toBe(true);
     }
+    expect(isProxiedRemotePath('skills', 'POST')).toBe(true);
+    expect(isProxiedRemotePath('skills/my-skill', 'PUT')).toBe(true);
+    expect(isProxiedRemotePath('skills/%2e%2e', 'PUT')).toBe(false);
     for (const bad of [
       'pulls',
       'wiki-files',
@@ -316,6 +321,23 @@ describe('cards created from a local session', () => {
     // Linked on the remote already: no comment, nothing for a handoff to relink.
     expect(calls()).toHaveLength(2);
     expect(await listRemoteCardsForSession('cloud-s9')).toEqual([]);
+  });
+
+  it('names the cloud session on an epic it creates, so the remote links the epic to it', async () => {
+    setDesktopRunnerSystemPrompt('cloud-s10', 'prompt');
+    clearDesktopRunnerSystemPrompt('cloud-s10');
+    fetchMock.mockResolvedValue(json({ id: 'epic-1' }, 201));
+    await request(makeApp())
+      .post(`${BASE}/board/epics`)
+      .set('X-Agent-Hub-Session-Id', 'cloud-s10')
+      .send({ name: 'Planned locally' });
+    await request(makeApp())
+      .post(`${BASE}/board/epics`)
+      .set('X-Agent-Hub-Session-Id', 'cloud-s10')
+      .send({ name: 'Opted out', sessionId: null });
+    const [created, optedOut] = calls();
+    expect(created.body).toEqual({ name: 'Planned locally', sessionId: 'cloud-s10' });
+    expect(optedOut.body).toEqual({ name: 'Opted out', sessionId: null });
   });
 
   it('records a card created with only the session header', async () => {

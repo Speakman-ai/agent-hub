@@ -35,6 +35,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'session-handoff',
   /** Removes a session's worktree when the Hub archives, deletes or adopts the session. */
   'session-cleanup',
+  /** Applies a turn's `access` (read-only CLI flags, blocked tools, git write block). */
+  'turn-access',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -605,6 +607,22 @@ export interface HubTurnFrame {
   cliSessionId?: string | null;
   /** The project's dev server, so the agent's `preview` start can run it locally. */
   devServer?: LocalDevServerSpec | null;
+  /**
+   * How the turn's CLI may touch the workspace, from the session's mode on
+   * the Hub. Absent means unrestricted. Sent only to runners that list the
+   * `turn-access` capability, since an older app would drop it.
+   */
+  access?: DesktopTurnAccess | null;
+}
+
+/** Per-turn workspace access; the same fields the Hub derives for its own spawns. */
+export interface DesktopTurnAccess {
+  /** Read-only CLI (Claude `--permission-mode plan` and each engine's equivalent). */
+  readOnly: boolean;
+  /** Disable the CLI's native file edit tools while keeping its shell. */
+  blockCodeMutationTools: boolean;
+  /** Refuse every git write through the spawn `git` shim, for this turn's CLI only. */
+  blockGitWrites: boolean;
 }
 
 export interface HubCancelFrame {
@@ -827,6 +845,24 @@ function logTail(o: Obj): string[] {
       ? line.slice(0, PREVIEW_LOG_LINE_MAX_CHARS)
       : line;
   });
+}
+
+function turnAccess(raw: unknown): DesktopTurnAccess {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('access must be an object');
+  }
+  const o = raw as Obj;
+  const flag = (key: keyof DesktopTurnAccess): boolean => {
+    const v = o[key];
+    if (v === undefined) return false;
+    if (typeof v !== 'boolean') throw new FrameError(`access.${key} must be a boolean`);
+    return v;
+  };
+  return {
+    readOnly: flag('readOnly'),
+    blockCodeMutationTools: flag('blockCodeMutationTools'),
+    blockGitWrites: flag('blockGitWrites'),
+  };
 }
 
 function capabilities(o: Obj): DesktopRunnerCapability[] | undefined {
@@ -1292,6 +1328,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         systemPrompt: text(o, 'systemPrompt'),
         cliSessionId: optText(o, 'cliSessionId', 256),
         ...(o.devServer ? { devServer: devServerSpec(o.devServer) } : {}),
+        ...(o.access ? { access: turnAccess(o.access) } : {}),
       };
     case 'cancel':
       return { type: 'cancel', turnId: id(o, 'turnId') };

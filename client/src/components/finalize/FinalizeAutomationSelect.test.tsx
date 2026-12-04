@@ -315,4 +315,24 @@ describe('FinalizeAutomationSelect', () => {
       expect(listbox.className).toMatch(/max-h-\[/);
     });
   });
+
+  it('disables modes a session on a machine cannot use, with the reason', () => {
+    render(
+      <FinalizeAutomationSelect
+        sessionId={sid}
+        session={{ session_mode: 'chat', runner_kind: 'desktop', runner_machine_id: 'mac-1' }}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('finalize-automation-select'));
+    const orchestrate = screen.getByTestId('finalize-automation-option-orchestrate');
+    expect(orchestrate).toBeDisabled();
+    expect(orchestrate).toHaveTextContent(
+      'Orchestrate is not available yet on sessions that run on a machine.',
+    );
+    for (const v of ['scoping', 'consult', 'merge']) {
+      expect(screen.getByTestId(`finalize-automation-option-${v}`)).not.toBeDisabled();
+    }
+    fireEvent.click(orchestrate);
+    expect(api.updateSession).not.toHaveBeenCalled();
+  });
 });

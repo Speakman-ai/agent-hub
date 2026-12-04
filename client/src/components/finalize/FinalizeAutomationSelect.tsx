@@ -11,6 +11,7 @@ import {
 import { sessionWorksInPlace } from '../../utils/sessionDerivedState';
 import { isLocalBundledDeployment } from '../../utils/auth';
 import { sessionControlIcon } from '../../utils/sessionControlIcons';
+import { desktopRunControlBlock } from '@shared/utils/desktopRunModes';
 import {
   sessionActionControlClass,
   sessionActionSubmenuClass,
@@ -80,7 +81,7 @@ export default function FinalizeAutomationSelect({
 
   const handleSelect = useCallback(
     async (nextValue: any) => {
-      if (nextValue === 'design' && !canDesign) {
+      if ((nextValue === 'design' && !canDesign) || desktopRunControlBlock(session, nextValue)) {
         setOpen(false);
         return;
       }
@@ -111,6 +112,7 @@ export default function FinalizeAutomationSelect({
     },
     [
       sessionId,
+      session,
       pending,
       sessionMode,
       canDesign,
@@ -191,7 +193,10 @@ export default function FinalizeAutomationSelect({
           >
             {optionList.map((option: any) => {
               const active = option.value === selectedValue;
-              const optionDisabled = option.value === 'design' && !canDesign;
+              const designBlocked = option.value === 'design' && !canDesign;
+              const desktopBlock = desktopRunControlBlock(session, option.value);
+              const optionDisabled = designBlocked || !!desktopBlock;
+              const disabledReason = desktopBlock ?? 'Needs a session with an isolated worktree';
               return (
                 <li key={option.value}>
                   <button
@@ -200,9 +205,10 @@ export default function FinalizeAutomationSelect({
                     aria-selected={active}
                     disabled={optionDisabled}
                     title={
-                      optionDisabled
+                      desktopBlock ??
+                      (designBlocked
                         ? 'Design mode needs a session with an isolated worktree'
-                        : option.description
+                        : option.description)
                     }
                     data-testid={`finalize-automation-option-${option.value}`}
                     onClick={() => handleSelect(option.value)}
@@ -219,9 +225,7 @@ export default function FinalizeAutomationSelect({
                       <div className="min-w-0 flex-1">
                         <div className="font-medium">{option.label}</div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          {optionDisabled
-                            ? 'Needs a session with an isolated worktree'
-                            : option.description}
+                          {optionDisabled ? disabledReason : option.description}
                         </div>
                       </div>
                     </div>

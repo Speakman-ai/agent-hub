@@ -30,6 +30,7 @@ import { pickAgentForCard, pickLead, pickMainDevAgent } from './routing.js';
 import { agentAcceptsAutonomousTickets } from './agent-autonomy.js';
 import { hasHoldLabel } from './epic-manager-events.js';
 import { canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
+import { isDesktopRunSession } from './desktop-runner/session-runner.js';
 import type {
   Stmts,
   Project,
@@ -2250,12 +2251,20 @@ export function ensureOrchestratedEpicManager(
   const latestPlanning = d.stmts.getLatestEpicPlanningSession?.get(epic.id) as
     | SessionRow
     | undefined;
+  // A session on the owner's machine never becomes the manager: the manager
+  // runs on wake-ups the Hub starts.
   const planningSession =
     requested ??
-    (latestPlanning && latestPlanning.owner_user_id === ownerUserId ? latestPlanning : undefined);
+    (latestPlanning &&
+    latestPlanning.owner_user_id === ownerUserId &&
+    !isDesktopRunSession(latestPlanning)
+      ? latestPlanning
+      : undefined);
   // A named session that cannot run the epic is refused, not swapped for a
   // new manager chat: the caller asked for that session specifically.
-  if (requested && !canRunEpicFromSession(requested)) return null;
+  if (requested && (!canRunEpicFromSession(requested) || isDesktopRunSession(requested))) {
+    return null;
+  }
   if (planningSession && canRunEpicFromSession(planningSession)) {
     // Planning off before the mode write, so the worker-detach trigger sees
     // an Epic mode manager and keeps workers on this chat's rail.

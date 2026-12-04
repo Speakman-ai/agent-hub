@@ -12,14 +12,31 @@
  * through a WebSocket client.
  */
 
+import type { DesktopTurnAccess } from '../../shared/utils/desktopRunnerProtocol.js';
+
 const hubPrompts = new Map<string, string>();
+// The workspace access the Hub derived from the session's mode for the
+// running turn. Held with the prompt so ReAct continuations of the same turn
+// keep it, and cleared with it so a mode change applies from the next turn.
+const hubAccess = new Map<string, DesktopTurnAccess>();
 // Local sessions a cloud Hub has run turns in. Their id is the cloud session
 // id, so the board/wiki proxy may forward it (see remote-board-link.ts).
 const cloudRunSessions = new Set<string>();
 
-export function setDesktopRunnerSystemPrompt(sessionId: string, prompt: string): void {
+export function setDesktopRunnerSystemPrompt(
+  sessionId: string,
+  prompt: string,
+  access: DesktopTurnAccess | null = null,
+): void {
   hubPrompts.set(sessionId, prompt);
+  if (access) hubAccess.set(sessionId, { ...access });
+  else hubAccess.delete(sessionId);
   cloudRunSessions.add(sessionId);
+}
+
+/** The running desktop-run turn's access from its Hub, or undefined (derive it locally). */
+export function desktopRunnerTurnAccessFor(sessionId: string): DesktopTurnAccess | undefined {
+  return hubAccess.get(sessionId);
 }
 
 /** True when `sessionId` is a cloud session id this desktop app has run turns for. */
@@ -33,6 +50,7 @@ export function desktopRunnerSystemPromptFor(sessionId: string): string | undefi
 
 export function clearDesktopRunnerSystemPrompt(sessionId: string): void {
   hubPrompts.delete(sessionId);
+  hubAccess.delete(sessionId);
 }
 
 // The worktree a desktop-run session works in. The local session row keeps

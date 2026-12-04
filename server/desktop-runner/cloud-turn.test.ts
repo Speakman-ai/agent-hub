@@ -6,7 +6,7 @@ import type { ActiveChatProcess } from '../active-chat-process.js';
 
 const target = { kind: 'desktop' as const, machineId: 'mac-1', machineName: 'Alice Mac' };
 
-function setup(opts: { connect?: boolean } = {}) {
+function setup(opts: { connect?: boolean; capabilities?: Array<'turn-access'> } = {}) {
   const registry = new DesktopRunnerRegistry();
   const sent: HubToRunnerFrame[] = [];
   let reg: RunnerRegistration | null = null;
@@ -18,6 +18,7 @@ function setup(opts: { connect?: boolean } = {}) {
         machineName: 'Alice Mac',
         appVersion: '1',
         folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
+        ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
       },
       { send: (f) => (sent.push(f), true), close: () => {} },
     );
@@ -102,6 +103,36 @@ describe('runDesktopRunnerTurn', () => {
     expect(t.activeProcesses.has('s1')).toBe(false);
     expect(t.deps.stmts.deleteActiveTask.run).toHaveBeenCalledWith('s1');
     expect(t.deps.drainQueue).toHaveBeenCalledWith('s1');
+  });
+
+  it("sends the turn's access to an app that applies it", async () => {
+    const t = setup({ capabilities: ['turn-access'] });
+    const access = { readOnly: false, blockCodeMutationTools: true, blockGitWrites: true };
+    const run = runDesktopRunnerTurn(t.deps, { ...t.args, access });
+    await tick();
+    const turn = t.sent.find((f) => f.type === 'turn') as { turnId: string; access?: unknown };
+    expect(turn.access).toEqual(access);
+    t.reg!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: 's1' });
+    await run;
+  });
+
+  it('refuses a restricted turn to an app that would drop the access', async () => {
+    const t = setup();
+    const access = { readOnly: true, blockCodeMutationTools: false, blockGitWrites: true };
+    await runDesktopRunnerTurn(t.deps, { ...t.args, access });
+    expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+    const error = t.broadcasts.find((b) => b.type === 'error');
+    expect(error?.error).toMatch(/^Update the Agent Hub desktop app/);
+  });
+
+  it('still sends an unrestricted turn to an older app, without access', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turn = t.sent.find((f) => f.type === 'turn') as { turnId: string };
+    expect(turn).not.toHaveProperty('access');
+    t.reg!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: 's1' });
+    await run;
   });
 
   it('maps Stop to the turn cancel', async () => {

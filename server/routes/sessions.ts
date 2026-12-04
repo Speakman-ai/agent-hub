@@ -136,10 +136,9 @@ import {
 import { HostWorktreeIo, type SessionWorktreeIo } from '../session-env/worktree-io.js';
 import { closeBrowserSession } from '../browser.js';
 import { checkDesktopRunnerCreate } from '../desktop-runner/session-create.js';
-import {
-  desktopRunAutomationRefusal,
-  desktopRunnerTarget,
-} from '../desktop-runner/session-runner.js';
+import { desktopRunnerTarget } from '../desktop-runner/session-runner.js';
+import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
+import { desktopRunModeChangeRefusal } from '../desktop-runner/turn-access.js';
 import {
   normalizeOrchestrationMetaInput,
   parseOrchestrationMetaJson,
@@ -1937,6 +1936,27 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     res.json(restoredWire);
   });
 
+  /** 400 body when a desktop-run session may not take this mode change, else null. */
+  const desktopModeRefusal = (
+    session: SessionRow,
+    project: Project | null | undefined,
+    nextMode: string | undefined,
+    askMode: boolean | undefined,
+  ): { error: string; message: string } | null => {
+    const target = desktopRunnerTarget(session);
+    if (!target) return null;
+    const owner = getSessionOwner(session.id);
+    const runner = owner ? desktopRunnerRegistry.getRunner(owner, target.machineId) : null;
+    const message = desktopRunModeChangeRefusal({
+      existing: session,
+      nextMode,
+      askMode,
+      workflowProject: isWorkflowProject(project),
+      runnerSupportsTurnAccess: runner ? !!runner.capabilities?.includes('turn-access') : null,
+    });
+    return message ? { error: 'desktop_run_session', message } : null;
+  };
+
   router.patch('/api/sessions/:sessionId', async (req: Request, res: Response) => {
     const parsed = parseBody(PatchSessionRequestSchema, req, res);
     if (!parsed) return;
@@ -1987,18 +2007,11 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (modeGuard) return res.status(400).json(modeGuard);
     }
 
-    // The automation level is allowed: it applies once Finalize hands the
-    // session off to the Hub. Automation itself never starts that hand-off.
-    const desktopTarget = desktopRunnerTarget(existing);
-    if (
-      desktopTarget &&
-      ((nextMode !== undefined && nextMode !== 'chat') || parsed.ask_mode === true)
-    ) {
-      return res.status(400).json({
-        error: 'desktop_run_session',
-        message: desktopRunAutomationRefusal(desktopTarget, 'Review and ship automation'),
-      });
-    }
+    // A desktop-run session takes the modes where the owner still types every
+    // turn. The automation level is allowed too: it applies once Finalize
+    // hands the session off to the Hub, and never starts that hand-off itself.
+    const desktopRefusal = desktopModeRefusal(existing, sessionProject, nextMode, parsed.ask_mode);
+    if (desktopRefusal) return res.status(400).json(desktopRefusal);
 
     if (parsed.finalize_automation !== undefined) {
       const automationGuard = validateFinalizeAutomationForProject(
@@ -2769,6 +2782,8 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     const targetMode = enabled ? 'consult' : isWorkflowProject(sessionProject) ? 'scoping' : 'chat';
     const modeGuard = validateSessionModeForProject(sessionProject, targetMode);
     if (modeGuard) return res.status(400).json(modeGuard);
+    const desktopRefusal = desktopModeRefusal(session, sessionProject, targetMode, false);
+    if (desktopRefusal) return res.status(400).json(desktopRefusal);
     getDb().transaction(() => {
       stmts.updateSessionAskMode.run(0, req.params.sessionId);
       stmts.updateSessionMode.run(targetMode, req.params.sessionId);
@@ -2822,6 +2837,8 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     }
     const modeGuard = validateSessionModeForProject(sessionProject, mode);
     if (modeGuard) return res.status(400).json(modeGuard);
+    const desktopRefusal = desktopModeRefusal(session, sessionProject, mode, undefined);
+    if (desktopRefusal) return res.status(400).json(desktopRefusal);
     const enteringNonShippingMode = !isShippingCompatibleSessionMode(mode);
     const persistMode = getDb().transaction(() => {
       stmts.updateSessionMode.run(mode, req.params.sessionId);

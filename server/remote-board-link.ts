@@ -142,14 +142,17 @@ function remoteProjectPath(target: RemoteTarget, rest: string): string {
 
 const SEGMENT_RE = /^[A-Za-z0-9._~:@!$&'()*+,;=%-]+$/;
 
-const READ_WRITE_ROOTS = new Set(['board', 'wiki']);
+// Project skills live on the remote project too: Skill Builder on a session
+// the cloud Hub runs on this machine saves them there.
+const READ_WRITE_ROOTS = new Set(['board', 'wiki', 'skills']);
 // Project notes and memory are read from local sessions, never written.
 const READ_ONLY_ROOTS = new Set(['notes', 'memory']);
 
 /**
  * Whether a `method` request to `rest` (the path after `/api/projects/<id>/`)
  * may be forwarded: the board and its sub-resources (cards, comments, epics,
- * phases, blockers, card templates) and the wiki for any method; project notes
+ * phases, blockers, card templates), the wiki and project skills for any
+ * method; project notes
  * and memory for reads only. Dot segments are refused so the remote URL
  * cannot climb out of the project.
  */
@@ -509,6 +512,7 @@ export interface RemoteProxyResponse {
 
 const PASSTHROUGH_RESPONSE_HEADERS = ['content-type', 'x-agent-hub-card-deduplicated'];
 const CARD_CREATE_RE = /^board\/cards$/;
+const EPIC_CREATE_RE = /^board\/epics$/;
 const CARD_UPDATE_RE = /^board\/cards\/([^/]+)$/;
 const CARD_ASSIGN_RE = /^board\/cards\/([^/]+)\/assign$/;
 const CARD_SCOPE_RE = /^board\/cards\/([^/]+)(?:\/|$)/;
@@ -572,7 +576,7 @@ export async function proxyRemoteBoardRequest(
     return jsonError(
       404,
       'not_proxied',
-      'Only board and wiki requests, and reads of notes and memory, go to the remote Hub.',
+      'Only board, wiki and skill requests, and reads of notes and memory, go to the remote Hub.',
     );
   }
 
@@ -591,6 +595,16 @@ export async function proxyRemoteBoardRequest(
       !('session_id' in body)
     ) {
       body.session_id = req.localSessionId;
+    }
+    // The session header is not forwarded, so the remote links a new epic to
+    // the Epic mode session that planned it only when the body names it.
+    if (
+      isPlainObject(body) &&
+      method === 'POST' &&
+      EPIC_CREATE_RE.test(req.rest) &&
+      !('sessionId' in body)
+    ) {
+      body.sessionId = req.localSessionId;
     }
     const scope = method !== 'GET' && method !== 'HEAD' ? CARD_SCOPE_RE.exec(req.rest) : null;
     const scopedCardId = scope ? decodeURIComponent(scope[1]) : null;
