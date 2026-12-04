@@ -23,6 +23,13 @@ describe('buildScopingModePreamble', () => {
     expect(out).toContain('split or regroup');
   });
 
+  it('keeps tickets that change the same source files out of one phase', () => {
+    const out = buildScopingModePreamble(base);
+    expect(out).toContain("Name each ticket's main files");
+    expect(out).toContain('put them in different phases or add a blocker between them');
+    expect(out).toContain('`.agent-hub/features.yaml`');
+  });
+
   it('still requires every implementation ticket to belong to a phase', () => {
     const out = buildScopingModePreamble(base);
     expect(out).toContain('Every implementation ticket should belong to a phase');

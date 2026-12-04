@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildEpicManagerPreamble,
   buildEpicModeManagerLead,
   buildOrchestrateModePreamble,
 } from './orchestrate-mode-prompt.js';
@@ -49,5 +50,18 @@ describe('buildOrchestrateModePreamble', () => {
     });
     expect(out).toContain('"mode": "consult"');
     expect(out).not.toContain('"mode": "manual"');
+  });
+});
+
+describe('buildEpicManagerPreamble', () => {
+  it('holds back a ready card that changes the same files as another', () => {
+    const out = buildEpicManagerPreamble({
+      project: { id: 'agent-hub', name: 'agent-hub' },
+      epic: { id: 'e1', name: 'Code Mode' },
+      maxWorkerAttempts: 3,
+      holdLabel: 'hold',
+    });
+    expect(out).toContain('Do not start two ready cards that change the same source files');
+    expect(out).toContain('add a blocker on the other');
   });
 });
