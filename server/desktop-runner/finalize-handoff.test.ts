@@ -371,6 +371,21 @@ describe('desktop Finalize hand-off', () => {
     expect(messages(id).at(-1)!.content).toContain('the branch this work would merge into');
   });
 
+  it("keeps a laptop worker's Finalize wait when the hand-off fails, and clears it once adopted", async () => {
+    const clearWait = vi.spyOn(stmts.setKanbanCardMachineWait, 'run');
+    connectRunner(registry, fx, () => 'dirty');
+    const failed = createDesktopSession();
+    await run(failed, provisionFrom(fx).fn);
+    // The worker stays on the machine, still done and still off the machine's cap.
+    expect(clearWait).not.toHaveBeenCalled();
+
+    registry = new DesktopRunnerRegistry();
+    connectRunner(registry, fx, () => 'push');
+    const adopted = createDesktopSession();
+    await run(adopted, provisionFrom(fx).fn);
+    expect(clearWait).toHaveBeenCalledWith(null, null, 'card-1');
+  });
+
   it('leaves the session desktop-run when the machine refuses (uncommitted changes)', async () => {
     connectRunner(registry, fx, () => 'dirty');
     const id = createDesktopSession();

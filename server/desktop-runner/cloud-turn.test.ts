@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { DesktopRunnerRegistry, type RunnerRegistration } from './registry.js';
 import {
+  desktopTurnNeverRan,
   runDesktopRunnerTurn,
   withAutomation,
   type DesktopTurnArgs,
@@ -98,7 +99,7 @@ describe('runDesktopRunnerTurn', () => {
     });
     t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
     // A clean finish is what lets Finalize automation look at the turn.
-    expect(await run).toBe('completed');
+    expect(await run).toEqual({ status: 'completed' });
 
     const types = t.broadcasts.map((b) => b.type);
     expect(types).toEqual(['stream', 'done']);
@@ -125,7 +126,11 @@ describe('runDesktopRunnerTurn', () => {
   it('refuses a restricted turn to an app that would drop the access', async () => {
     const t = setup();
     const access = { readOnly: true, blockCodeMutationTools: false, blockGitWrites: true };
-    expect(await runDesktopRunnerTurn(t.deps, { ...t.args, access })).toBe('undelivered');
+    expect(await runDesktopRunnerTurn(t.deps, { ...t.args, access })).toEqual({
+      status: 'failed',
+      disconnected: false,
+      delivered: false,
+    });
     expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
     const error = t.broadcasts.find((b) => b.type === 'error');
     expect(error?.error).toMatch(/^Update the Agent Hub desktop app/);
@@ -153,7 +158,7 @@ describe('runDesktopRunnerTurn', () => {
       event: { type: 'error', sessionId: 's1', messageId: 'e1', error: 'API Error' },
     });
     t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
-    expect(await run).toBe('failed');
+    expect(await run).toEqual({ status: 'failed', disconnected: false, delivered: true });
   });
 
   it('maps Stop to the turn cancel', async () => {
@@ -265,6 +270,42 @@ describe('runDesktopRunnerTurn', () => {
       'assistant',
       '⚠️ Error: CLI not logged in',
     ]);
+  });
+
+  it('marks a refused turn undelivered, so a finished worker gets its slot back', async () => {
+    const old = setup();
+    const access = { readOnly: true, blockCodeMutationTools: false, blockGitWrites: true };
+    const outcome = await runDesktopRunnerTurn(old.deps, {
+      ...old.args,
+      access,
+      onUndelivered: vi.fn(),
+    });
+    expect(outcome).toEqual({ status: 'failed', disconnected: false, delivered: false });
+    expect(desktopTurnNeverRan(outcome)).toBe(true);
+  });
+
+  it('marks a turn that failed while running delivered, so its slot stays taken', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    t.reg!.handleFrame({
+      type: 'turn-error',
+      turnId,
+      sessionId: 's1',
+      code: 'failed',
+      message: 'CLI crashed',
+    });
+    const outcome = await run;
+    expect(outcome).toEqual({ status: 'failed', disconnected: false, delivered: true });
+    expect(desktopTurnNeverRan(outcome)).toBe(false);
+  });
+
+  it('never gives the slot back for an offline machine', () => {
+    expect(desktopTurnNeverRan({ status: 'failed', disconnected: true, delivered: false })).toBe(
+      false,
+    );
+    expect(desktopTurnNeverRan({ status: 'completed' })).toBe(false);
   });
 
   it('keeps streamed text in the transcript when the runner disconnects before done', async () => {

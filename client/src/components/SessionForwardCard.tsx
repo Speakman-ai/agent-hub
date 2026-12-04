@@ -31,6 +31,7 @@ import {
 import { createSessionForwardStore } from '@shared/utils/sessionForwardStore';
 import {
   SESSION_FORWARD_TARGET_LABELS,
+  sessionForwardTargetText,
   sessionForwardRunner,
   sessionForwardTargets,
   type SessionForwardTarget,
@@ -248,6 +249,7 @@ function SessionForwardCard({
   // A card for one of the epic's kanban cards starts at the epic's level, not Default build.
   const epicMode = orchestrateLaunch.useEpicWorkerMode(sessionId, forward.cardId);
   const managesEpic = orchestrateLaunch.useManagesEpic(sessionId);
+  const epicRunTarget = orchestrateLaunch.useEpicRunTarget(sessionId);
   useEffect(() => {
     if (managesEpic) orchestrateLaunch.refreshEpicCard(sessionId, forward.cardId);
   }, [managesEpic, sessionId, forward.cardId]);
@@ -558,7 +560,7 @@ function SessionForwardCard({
                 </select>
               ) : (
                 <span data-testid="session-forward-target" className="py-1.5 text-sm text-gray-300">
-                  {SESSION_FORWARD_TARGET_LABELS[target]}
+                  {sessionForwardTargetText(target, forward.cardId, epicRunTarget)}
                 </span>
               )}
             </label>

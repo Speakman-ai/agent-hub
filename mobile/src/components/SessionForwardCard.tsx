@@ -46,7 +46,7 @@ import {
   useOrchestrateSessionActive,
 } from '../context/orchestrateLaunchSettings';
 import {
-  SESSION_FORWARD_TARGET_LABELS,
+  sessionForwardTargetText,
   sessionForwardTargets,
 } from '@shared/utils/sessionForwardTarget';
 
@@ -183,6 +183,7 @@ export default function SessionForwardCard({
   // A card for one of the epic's kanban cards starts at the epic's level, not Default build.
   const epicMode = orchestrateLaunch.useEpicWorkerMode(sessionId, forward.cardId);
   const managesEpic = orchestrateLaunch.useManagesEpic(sessionId);
+  const epicRunTarget = orchestrateLaunch.useEpicRunTarget(sessionId);
   useEffect(() => {
     if (managesEpic) orchestrateLaunch.refreshEpicCard(sessionId, forward.cardId);
   }, [managesEpic, sessionId, forward.cardId]);
@@ -470,9 +471,9 @@ export default function SessionForwardCard({
             : null}
           {!menuOpen ? <Text style={styles.note}>{selected?.description}</Text> : null}
           <Text style={styles.section}>Runs on</Text>
-          {/* A phone cannot run a local session, so the choice is Cloud only. */}
+          {/* A phone cannot run a local session: Cloud, or the epic's target for a card. */}
           <Text testID="session-forward-target" style={styles.note}>
-            {SESSION_FORWARD_TARGET_LABELS[mobileTargets.defaultTarget]}
+            {sessionForwardTargetText(mobileTargets.defaultTarget, forward.cardId, epicRunTarget)}
           </Text>
           <Pressable
             testID="session-forward"

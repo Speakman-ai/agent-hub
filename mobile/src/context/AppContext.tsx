@@ -8,6 +8,7 @@ import {
 import {
   applyDesktopRunnerStatus,
   isDesktopRunnerStatusEvent,
+  publishDesktopRunnerStatus,
 } from '@shared/utils/desktopRunSession';
 import { createUseAiSignInGuide } from '@shared/hooks/useAiSignInGuide';
 import {
@@ -776,6 +777,7 @@ export function AppProvider({ children }: any) {
           break;
         case 'desktop_runner_status':
           if (isDesktopRunnerStatusEvent(data)) {
+            publishDesktopRunnerStatus(data);
             setSessions((prev: any) => applyDesktopRunnerStatus(prev, data));
           }
           break;

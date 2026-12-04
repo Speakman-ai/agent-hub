@@ -1,5 +1,8 @@
 import crypto from 'crypto';
-import { epicAutomationStartedBy } from './desktop-runner/turn-policy.js';
+import {
+  epicAutomationStartedBy,
+  type DesktopTurnSourceKind,
+} from './desktop-runner/turn-policy.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import cron from 'node-cron';
@@ -35,7 +38,24 @@ import {
   desktopRunnerSupportsTurnAccess,
   desktopRunnerTarget,
 } from './desktop-runner/session-runner.js';
-import { desktopRunManagerRefusal } from './desktop-runner/turn-access.js';
+import {
+  desktopRunManagerRefusal,
+  desktopTurnAccess,
+  isRestrictedTurnAccess,
+} from './desktop-runner/turn-access.js';
+import type { DesktopRunnerRegistry } from './desktop-runner/registry.js';
+import type { MachineDispatchCheck } from './desktop-runner/epic-run-target.js';
+import {
+  clearCardMachineWait,
+  clearEpicMachineWait,
+  machineDispatchGate,
+  noteDesktopWorkerTurnEnded,
+  noteDesktopWorkerTurnStarting,
+  desktopWorkerResumeRefusal,
+  recordEpicMachineWait,
+  type DesktopWorkerTurnOutcome,
+} from './epic-machine-dispatch.js';
+import { isWorkflowProject } from './project-mode-guards.js';
 import type {
   Stmts,
   Project,
@@ -431,7 +451,11 @@ export type EpicWorkerEventKind =
   | 'review_disputed'
   | 'error'
   | 'phase_complete'
-  | 'epic_complete';
+  | 'epic_complete'
+  /** Dispatch to the epic's machine waits (offline, not linked, automation off). */
+  | 'machine_wait'
+  /** A worker finished on its machine and waits for someone to press Finalize. */
+  | 'finalize_wait';
 
 export interface EpicWorkerEvent {
   kind: EpicWorkerEventKind;
@@ -512,6 +536,10 @@ interface AutonomousDeps {
   drainIdleSessionQueues?: () => number;
   /** The epic manager threads. Ready cards are only ever handed to these. */
   epicManager?: EpicManagerPort;
+  /** Desktop runners, for epics that run workers on a machine. Tests inject a fake. */
+  desktopRunnerRegistry?: DesktopRunnerRegistry;
+  /** Whether a user is still a member here; defaults to the memberships store. */
+  isUserMember?: (userId: string) => boolean;
 }
 
 // Module-level state
@@ -625,6 +653,68 @@ function epicManagerForEpic(
 function epicManagerForEpicId(epicId: string): EpicManagerPort | undefined {
   const epic = getDeps().stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
   return epicManagerForEpic(epic);
+}
+
+/** The machine check for one of the epic's workers; null when it runs in the cloud. */
+function epicMachineGate(args: {
+  epic: KanbanEpicRow;
+  phaseId: string | null;
+  ownerUserId: string | null;
+  project: Project;
+  spike?: boolean;
+}): MachineDispatchCheck | null {
+  const d = getDeps();
+  const workflowProject = isWorkflowProject(args.project);
+  const needsTurnAccess = isRestrictedTurnAccess(
+    desktopTurnAccess({
+      session: { session_mode: args.spike ? 'scoping' : 'chat', ask_mode: 0 },
+      workflowProject,
+      hasWorktree: true,
+      spikeSession: !!args.spike,
+    }),
+  );
+  return machineDispatchGate(
+    {
+      stmts: d.stmts,
+      ...(d.desktopRunnerRegistry ? { registry: d.desktopRunnerRegistry } : {}),
+      hubCap: d.getConfig().desktopWorkerSessionCap ?? null,
+      ...(d.isUserMember ? { isMember: d.isUserMember } : {}),
+    },
+    {
+      epic: args.epic,
+      phaseId: args.phaseId,
+      ownerUserId: args.ownerUserId,
+      projectId: args.project.id,
+      workflowProject,
+      needsTurnAccess,
+    },
+  );
+}
+
+/**
+ * Say why dispatch to the epic's machine waits: on the epic, on the cards,
+ * and (once per new reason) to the manager. A full machine is routine and
+ * frees itself, so the manager is not woken for it.
+ */
+function noteEpicMachineWait(
+  projectId: string,
+  epic: KanbanEpicRow,
+  cardIds: string[],
+  check: Extract<MachineDispatchCheck, { ok: false }>,
+): void {
+  const d = getDeps();
+  try {
+    const changed = recordEpicMachineWait(d.stmts, epic.id, cardIds, check.reason);
+    if (changed && check.code !== 'machine_full') {
+      epicManagerForEpic(epic)?.noteWorkerEvent(epic.id, {
+        kind: 'machine_wait',
+        detail: check.reason,
+      });
+    }
+    d.broadcast({ type: 'kanban_update', projectId });
+  } catch (err) {
+    console.warn(`[Autonomous] could not record the machine wait for epic ${epic.id}:`, err);
+  }
 }
 
 // Getters for shared state (used by index.ts)
@@ -1450,12 +1540,37 @@ async function runAutonomousLoopInner(
     return;
   }
 
+  // An epic that runs its workers on a machine offers cards only while that
+  // machine can take them; otherwise the cards wait with the reason. Nothing
+  // falls back to the cloud.
+  let readyLimit = offerSlots;
+  const machineGate = epicMachineGate({
+    epic,
+    phaseId: phase?.id ?? null,
+    ownerUserId,
+    project,
+  });
+  if (machineGate && !machineGate.ok) {
+    const waiting = eligible
+      .filter((card) => !manager.isOffered(card.id) && !cardStartRefusal(card, epic, todoColId))
+      .slice(0, offerSlots)
+      .map((card) => card.id);
+    noteEpicMachineWait(projectId, epic, waiting, machineGate);
+    console.log(`[Autonomous] ${scopeLabel}: ${machineGate.reason}`);
+    return;
+  }
+  if (machineGate?.ok) {
+    if (clearEpicMachineWait(d.stmts, epic.id)) d.broadcast({ type: 'kanban_update', projectId });
+    readyLimit = Math.min(offerSlots, Math.max(0, machineGate.room - outstanding));
+    if (readyLimit === 0) return;
+  }
+
   // Label-based routing: route to the first specialist whose id/role/name
   // matches a card label, falling back to the project lead. The pick is a
   // suggestion the manager may override when it writes the forward card.
   const ready: ReadyCardOffer[] = [];
   for (const card of eligible) {
-    if (ready.length >= offerSlots) break;
+    if (ready.length >= readyLimit) break;
     if (manager.isOffered(card.id)) continue;
     const refusal = cardStartRefusal(card, epic, todoColId);
     if (refusal) {
@@ -1534,6 +1649,7 @@ export interface SpawnEpicWorkerArgs {
 }
 
 export type SpawnEpicWorkerRefusal =
+  | 'machine_wait'
   | 'not_found'
   | 'paused'
   | 'ineligible'
@@ -1667,10 +1783,27 @@ function startWorkerForCard(
   // move, or a new blocker that landed after the offer refuses the start.
   let refusal: { code: SpawnEpicWorkerRefusal; error: string } | null = null;
   let claimedRow: KanbanCardRow | undefined;
+  // The epic's machine, when its workers run on one. Checked inside the claim
+  // so two starts cannot both take a machine's last worker slot.
+  let machine: { machineId: string; machineName: string } | null = null;
+  let machineRefusal: Extract<MachineDispatchCheck, { ok: false }> | null = null;
   const claimSlot = db.transaction((cardId: string): 'claimed' | 'cap' | 'epic_cap' | 'refused' => {
     const fresh = d.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
     refusal = cardStartRefusal(fresh, epic, todoColId);
     if (refusal) return 'refused';
+    const gate = epicMachineGate({
+      epic,
+      phaseId: fresh?.phase_id ?? null,
+      ownerUserId,
+      project,
+      spike: !!fresh && isSpikeCard(fresh),
+    });
+    if (gate && !gate.ok) {
+      machineRefusal = gate;
+      refusal = { code: 'machine_wait', error: gate.reason };
+      return 'refused';
+    }
+    machine = gate?.ok ? { machineId: gate.machineId, machineName: gate.machineName } : null;
     claimedRow = fresh;
     const scopeCardsNow = (
       phase
@@ -1707,7 +1840,13 @@ function startWorkerForCard(
   if (claimResult === 'refused' && refusal) {
     const { code, error } = refusal as { code: SpawnEpicWorkerRefusal; error: string };
     if (code === 'retry_cap') manager?.noteRetryCapRefusal(epic.id, card.id);
+    if (machineRefusal) noteEpicMachineWait(projectId, epic, [card.id], machineRefusal);
     return refuse(code, error);
+  }
+  const workerMachine = machine as { machineId: string; machineName: string } | null;
+  if (workerMachine) {
+    clearCardMachineWait(d.stmts, card.id);
+    clearEpicMachineWait(d.stmts, epic.id);
   }
   // The worker and the stamps below use the row as claimed, not as queued:
   // a title or description edited while earlier turns started must not be
@@ -1786,12 +1925,20 @@ function startWorkerForCard(
     const projRow = d.findProject(projectId);
     spikeAssign = isSpikeCard(card);
     // Spikes get a worktree so they can try code; ship routes refuse them.
-    const wt = defaultSessionUseWorktreeFlag(projRow);
+    // A worker on a machine gets its own worktree there, not on the Hub.
+    const wt = workerMachine ? 0 : defaultSessionUseWorktreeFlag(projRow);
     linkedSpecItem = spikeAssign ? getSpecItemForSpikeCard(d.stmts, card.id) : null;
     if (spikeAssign && card.epic_id) {
       linkedSpecItem = ensureSpecItemForSpikeCard(d.stmts, card) ?? linkedSpecItem;
     }
     d.stmts.createSession.run(sessionId, agent.id, card.title, engine, model, wt, 0, 1);
+    if (workerMachine) {
+      d.stmts.setSessionDesktopRunner.run(
+        workerMachine.machineId,
+        workerMachine.machineName,
+        sessionId,
+      );
+    }
     if (spikeAssign) {
       d.stmts.updateSessionMode.run('scoping', sessionId);
       d.stmts.updateSessionSpikeCard.run(card.id, sessionId);
@@ -1870,6 +2017,7 @@ function startWorkerForCard(
     linkedSpecItem,
     managerPrompt: args.prompt?.trim() || null,
     fromManager: !!manager,
+    onMachine: !!workerMachine,
     rollbackCard,
   });
   return {
@@ -1940,6 +2088,8 @@ async function startEpicWorkerTurn(args: {
   managerPrompt: string | null;
   /** Started from the epic manager's forward card. */
   fromManager: boolean;
+  /** The worker runs on a desktop machine, which sets up its own worktree. */
+  onMachine?: boolean;
   rollbackCard: (err: unknown) => void;
 }): Promise<void> {
   const d = getDeps();
@@ -2000,7 +2150,7 @@ async function startEpicWorkerTurn(args: {
       if (devHubKey) extraEnv.DEV_HUB_API_KEY = devHubKey;
     }
 
-    if (d.prepareSessionEnv) await d.prepareSessionEnv(sessionId);
+    if (d.prepareSessionEnv && !args.onMachine) await d.prepareSessionEnv(sessionId);
 
     d.handleChat(null, {
       type: 'chat',
@@ -2083,6 +2233,131 @@ function pauseEpicManagerIfIdle(epicId: string): void {
   const phases = (d.stmts.getKanbanPhasesByEpic?.all(epicId) as KanbanPhaseRow[] | undefined) ?? [];
   if (phases.some((p) => p.autonomous_running)) return;
   d.epicManager.pause(epicId);
+}
+
+/**
+ * Why a turn may not start on this desktop-run session now: an epic worker
+ * that finished and gave its machine slot back waits while the machine is at
+ * its worker cap. Null when the turn may run.
+ */
+export function desktopWorkerTurnRefusal(
+  sessionId: string,
+  source: DesktopTurnSourceKind | null,
+): string | null {
+  const d = getDeps();
+  try {
+    return desktopWorkerResumeRefusal(
+      {
+        stmts: d.stmts,
+        ...(d.desktopRunnerRegistry ? { registry: d.desktopRunnerRegistry } : {}),
+        hubCap: d.getConfig().desktopWorkerSessionCap ?? null,
+      },
+      sessionId,
+      source,
+    );
+  } catch (err) {
+    console.warn(`[Autonomous] could not check the machine cap for ${sessionId}:`, err);
+    return null;
+  }
+}
+
+/** A turn is starting on a desktop-run session: its worker card stops waiting. */
+export function noteDesktopWorkerTurnStart(
+  sessionId: string,
+  source: DesktopTurnSourceKind | null,
+): { refused: string } | { restore: (() => void) | null } {
+  const d = getDeps();
+  try {
+    const reserved = noteDesktopWorkerTurnStarting(
+      {
+        stmts: d.stmts,
+        ...(d.desktopRunnerRegistry ? { registry: d.desktopRunnerRegistry } : {}),
+        hubCap: d.getConfig().desktopWorkerSessionCap ?? null,
+      },
+      sessionId,
+      source,
+    );
+    if (!reserved.ok) return { refused: reserved.reason };
+    const { card, restore } = reserved;
+    if (!card) return { restore: null };
+    const board = d.stmts.getKanbanBoardById?.get(card.board_id) as
+      | { project_id?: string }
+      | undefined;
+    const announce = () => {
+      if (board?.project_id) d.broadcast({ type: 'kanban_update', projectId: board.project_id });
+    };
+    announce();
+    return {
+      restore: restore
+        ? () => {
+            restore();
+            announce();
+          }
+        : null,
+    };
+  } catch (err) {
+    console.warn(`[Autonomous] could not reserve the machine slot for ${sessionId}:`, err);
+    return { restore: null };
+  }
+}
+
+/**
+ * A turn ended on a desktop-run session. An epic worker's card says what it
+ * waits for next (a Finalize press, or its machine after a disconnect), the
+ * manager hears about a new Finalize wait, and the machine's worker slot may
+ * be free for the next card.
+ */
+export function noteDesktopWorkerTurnOutcome(
+  sessionId: string,
+  outcome: DesktopWorkerTurnOutcome,
+  source: DesktopTurnSourceKind | null,
+): void {
+  const d = getDeps();
+  let noted: ReturnType<typeof noteDesktopWorkerTurnEnded> = null;
+  try {
+    noted = noteDesktopWorkerTurnEnded(d.stmts, sessionId, outcome, source);
+  } catch (err) {
+    console.warn(`[Autonomous] could not note the machine worker turn for ${sessionId}:`, err);
+  }
+  if (!noted) return;
+  const { card, wait } = noted;
+  const epic = card.epic_id
+    ? (d.stmts.getKanbanEpic.get(card.epic_id) as KanbanEpicRow | undefined)
+    : undefined;
+  const board = epic
+    ? (d.stmts.getKanbanBoardById?.get(epic.board_id) as { project_id?: string } | undefined)
+    : undefined;
+  if (board?.project_id) d.broadcast({ type: 'kanban_update', projectId: board.project_id });
+  if (epic && wait && wait !== card.machine_wait) {
+    epicManagerForEpic(epic)?.noteWorkerEvent(epic.id, {
+      kind: outcome.status === 'completed' ? 'finalize_wait' : 'machine_wait',
+      cardId: card.id,
+      sessionId,
+      detail: wait,
+    });
+  }
+  if (autonomousProjects.size > 0) tryAutonomousDispatch();
+}
+
+/**
+ * Resume dispatch to machines without anyone pressing anything: a machine
+ * that connects, links a folder, or changes its settings may let waiting
+ * cards start. Returns a function that stops listening.
+ */
+export function resumeEpicDispatchOnRunnerChanges(
+  registry: Pick<DesktopRunnerRegistry, 'on' | 'off'>,
+): () => void {
+  const onChange = () => {
+    if (autonomousProjects.size > 0) tryAutonomousDispatch();
+  };
+  registry.on('connect', onChange);
+  registry.on('folders', onChange);
+  registry.on('settings', onChange);
+  return () => {
+    registry.off('connect', onChange);
+    registry.off('folders', onChange);
+    registry.off('settings', onChange);
+  };
 }
 
 export function tryAutonomousDispatch(): void {

@@ -2775,6 +2775,10 @@ components:
           type: string
           nullable: true
           description: Legacy marker written by older Hub versions when a card lost its working session. Restoring the session clears it.
+        machine_wait:
+          type: string
+          nullable: true
+          description: "Why the card waits on its epic's machine: dispatch to an offline or full machine, a worker whose machine went offline mid-turn, or a worker done on its machine that waits for someone to press Finalize. Null otherwise."
         assign_model:
           type: string
           nullable: true
@@ -2914,6 +2918,21 @@ components:
           type: string
           nullable: true
           description: "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list."
+        run_target_machine_id:
+          type: string
+          nullable: true
+          description: Desktop machine the epic's worker sessions run on. Null runs them in the cloud (the default). Set with PUT .../epics/{epicId}/run-target.
+        run_target_machine_name:
+          type: string
+          nullable: true
+        run_target_user_id:
+          type: string
+          nullable: true
+          description: Whose machine the target is; workers run there only for this person.
+        run_target_wait:
+          type: string
+          nullable: true
+          description: Why dispatch to the target machine is waiting right now (offline, no linked folder, automated turns off, at its worker limit), or null.
         position:
           type: integer
         created_at:
@@ -6763,6 +6782,77 @@ components:
             - true
       required:
         - ok
+    KnownDesktopMachine:
+      type: object
+      properties:
+        machineId:
+          type: string
+        machineName:
+          type: string
+        online:
+          type: boolean
+        linked:
+          type: boolean
+          nullable: true
+          description: A folder on the machine is linked to the project. Null while it is offline.
+      required:
+        - machineId
+        - machineName
+        - online
+        - linked
+      description: "One of the caller's desktop machines for the project: connected now, or used for a desktop-run session before."
+    EpicRunTargetView:
+      type: object
+      properties:
+        target:
+          $ref: "#/components/schemas/EpicRunTarget"
+        wait:
+          type: string
+          nullable: true
+          description: Why dispatch to the epic's machine is waiting right now, or null.
+        machines:
+          type: array
+          items:
+            $ref: "#/components/schemas/KnownDesktopMachine"
+          description: The caller's machines the epic could run its workers on.
+        canSetMachine:
+          type: boolean
+          description: "The caller may pick one of their machines: they started the epic, or nobody has yet."
+      required:
+        - target
+        - wait
+        - machines
+        - canSetMachine
+    EpicRunTarget:
+      oneOf:
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - cloud
+          required:
+            - kind
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - desktop
+            machineId:
+              type: string
+            machineName:
+              type: string
+              nullable: true
+            userId:
+              type: string
+              description: Whose machine it is.
+          required:
+            - kind
+            - machineId
+            - machineName
+            - userId
+      description: "Where the epic's worker sessions run: the cloud, or a desktop machine."
     EscalationsErrorResponse:
       type: object
       properties:
@@ -23430,7 +23520,7 @@ components:
           required:
             - kind
             - machineId
-          description: "Run the new session on this desktop machine instead of the cloud: the caller's own connected machine with a folder linked to the project. The prompt is the caller's first message there. Not for a forward that starts an epic card's worker."
+          description: "Run the new session on this desktop machine instead of the cloud: the caller's own connected machine with a folder linked to the project. The prompt is the caller's first message there. A forward that starts an epic card's worker runs where the epic's run target says; a `runner` on it must name that machine."
         idempotencyKey:
           type: string
           minLength: 1
@@ -23491,6 +23581,29 @@ components:
         - agentId
         - importedMessages
         - reused
+    SetEpicRunTargetRequest:
+      oneOf:
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - cloud
+          required:
+            - kind
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - desktop
+            machineId:
+              type: string
+              minLength: 1
+              maxLength: 200
+          required:
+            - kind
+            - machineId
     FindingCheckSettingsRequest:
       type: object
       properties:
@@ -35232,7 +35345,7 @@ paths:
                 required:
                   - error
         "409":
-          description: Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or the forward starts the worker for an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).
+          description: Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or names a place other than the epic run target for the worker of an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_machine_wait` while the epic machine cannot take it, `epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).
           content:
             application/json:
               schema:
@@ -37708,6 +37821,101 @@ paths:
                   - error
                   - previewStatus
                   - message
+  /api/projects/{projectId}/board/epics/{epicId}/run-target:
+    get:
+      tags:
+        - Board
+      summary: Where an epic's workers run, and the caller's machines to choose from
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: epicId
+          in: path
+      responses:
+        "200":
+          description: The current target and choices.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicRunTargetView"
+        "404":
+          description: Feature not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+    put:
+      tags:
+        - Board
+      summary: Set where an epic's workers run
+      description: Cloud is the default and anyone who can edit the epic may choose it. A desktop target must be one of the signed-in caller's own machines, and only the person who started the epic (or anyone, before it was started) may set it. Workers already running stay where they are; cards dispatched afterwards follow the new target. Phases use the epic's target.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: epicId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetEpicRunTargetRequest"
+      responses:
+        "200":
+          description: The target after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicRunTargetView"
+        "400":
+          description: Invalid body, or the machine is not one of the caller’s for this project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: No signed-in user for a desktop target, or someone other than the epic’s starter asked for one.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Feature not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/escalations:
     get:
       tags:
@@ -55735,6 +55943,33 @@ paths:
                         - push
                         - merge
                     description: "When this chat manages an epic: the level each of the epic's kanban cards starts its worker at, keyed by card id, from the card's phase (or the epic) Auto Merge setting and the project's auto-merge. Default build does not apply to these workers. Null for any other chat."
+                  epicRunTarget:
+                    anyOf:
+                      - type: object
+                        properties:
+                          kind:
+                            type: string
+                            enum:
+                              - cloud
+                        required:
+                          - kind
+                      - type: object
+                        properties:
+                          kind:
+                            type: string
+                            enum:
+                              - desktop
+                          machineId:
+                            type: string
+                          machineName:
+                            type: string
+                            nullable: true
+                        required:
+                          - kind
+                          - machineId
+                          - machineName
+                      - nullable: true
+                    description: "When this chat manages an epic: where the epic's workers run (its run target), which every forward card for one of its cards follows. Absent for any other chat."
                 required:
                   - settings
                   - launched

@@ -53,6 +53,7 @@ import {
 } from '@shared/utils/prematureDoneMove';
 import { cardMetaModel, priorityMeta, toggleLabelCsv } from '../utils/kanbanCard';
 import { cardOriginLabel, cardOriginDeepLink } from '@shared/utils/captureCard';
+import { cardMachineWait } from '@shared/utils/epicRunTarget';
 import { getServerBaseUrl } from '../utils/config';
 import { buildCardActions, cardCopyPayload } from '../utils/kanbanCardActions';
 import { shortDate } from '../utils/time';
@@ -1103,6 +1104,10 @@ export default function KanbanScreen({ route, navigation }: any) {
   const renderCard = useCallback(
     ({ item: card }: any) => {
       const meta = cardMetaModel(card, { board, epics });
+      const machineWait = cardMachineWait(
+        card,
+        columns.find((c: any) => c.id === card.column_id)?.name ?? null,
+      );
       const dateLabel = shortDate(card.created_at);
       const hasFooter = meta.epic || meta.labels.length > 0 || dateLabel || meta.initials;
       return (
@@ -1148,6 +1153,11 @@ export default function KanbanScreen({ route, navigation }: any) {
               </Text>
             )}
           </View>
+          {machineWait ? (
+            <Text style={styles.machineWait} testID="card-machine-wait" numberOfLines={2}>
+              {machineWait}
+            </Text>
+          ) : null}
 
           {/* Title */}
           <Text style={styles.cardTitle} testID="card-title">
@@ -1196,7 +1206,7 @@ export default function KanbanScreen({ route, navigation }: any) {
         </TouchableOpacity>
       );
     },
-    [board, epics, handleOpenDetail, handleLongPressCard],
+    [board, epics, columns, handleOpenDetail, handleLongPressCard],
   );
   if (loading) {
     return (
@@ -2549,6 +2559,7 @@ const styles = StyleSheet.create({
   prChip: { fontSize: 11, color: colors.gray500 },
   reviewGlyph: { fontSize: 11, fontWeight: '500' },
   orphanedBadge: { fontSize: 11 },
+  machineWait: { fontSize: 11, color: colors.amber400, marginTop: 4 },
   // Footer
   cardFooter: {
     flexDirection: 'row',

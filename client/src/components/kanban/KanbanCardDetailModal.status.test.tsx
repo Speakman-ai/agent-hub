@@ -123,3 +123,29 @@ describe('<KanbanCardDetailModal /> — status selector', () => {
     expect(screen.queryByTestId('card-status-select')).toBeNull();
   });
 });
+
+describe('<KanbanCardDetailModal /> — machine wait', () => {
+  afterEach(() => cleanup());
+
+  const waiting = (columnId: string) =>
+    buildDetail({
+      selectedCard: {
+        id: 'card-1',
+        title: 'A card',
+        epic_id: 'epic-9',
+        blockers: [],
+        column_id: columnId,
+        machine_wait: 'Work done on Ana Mac, waiting for Finalize.',
+      },
+    });
+
+  it('shows why an open card waits on its machine', () => {
+    render(<KanbanCardDetailModal detail={waiting('col-todo') as any} agents={[]} />);
+    expect(screen.getByTestId('machine-wait-banner').textContent).toMatch(/Work done on Ana Mac/);
+  });
+
+  it('hides a wait left on a card that reached Done', () => {
+    render(<KanbanCardDetailModal detail={waiting('col-done') as any} agents={[]} />);
+    expect(screen.queryByTestId('machine-wait-banner')).toBeNull();
+  });
+});

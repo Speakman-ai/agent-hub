@@ -62,6 +62,27 @@ export interface OrchestrateLaunchSnapshot {
   pending?: Array<{ dispatchKey: string; remainingMs: number; waiting?: string }>;
   /** Per kanban card, the level the chat's epic starts its worker at; null outside an epic. */
   epicWorkerModes?: Record<string, string> | null;
+  /** Where the chat's epic runs its workers; null outside an epic. */
+  epicRunTarget?: EpicWorkerRunTarget | null;
+}
+
+/** Where an epic's workers run, as the forward card shows it. */
+export type EpicWorkerRunTarget =
+  | { kind: 'cloud' }
+  | { kind: 'desktop'; machineId: string; machineName: string | null };
+
+function epicRunTargetFrom(raw: unknown): EpicWorkerRunTarget | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const v = raw as Record<string, unknown>;
+  if (v.kind === 'cloud') return { kind: 'cloud' };
+  if (v.kind === 'desktop' && typeof v.machineId === 'string' && v.machineId) {
+    return {
+      kind: 'desktop',
+      machineId: v.machineId,
+      machineName: typeof v.machineName === 'string' ? v.machineName : null,
+    };
+  }
+  return null;
 }
 
 export interface OrchestrateLaunchApi {
@@ -111,6 +132,8 @@ export function createOrchestrateLaunchClient(deps: {
   const settings = new Map<string, OrchestrateLaunchSettingsView>();
   // Per chat that manages an epic: card id to the level its worker starts at.
   const epicModes = new Map<string, Map<string, SessionForwardMode>>();
+  // Per chat that manages an epic: where the epic's workers run.
+  const epicTargets = new Map<string, EpicWorkerRunTarget>();
   const epicCardsRequested = new Set<string>();
   const started = new Map<string, ServerStartedForward>();
   const cancelled = new Set<string>();
@@ -215,6 +238,9 @@ export function createOrchestrateLaunchClient(deps: {
       const modes = epicModesFrom(snapshot.epicWorkerModes);
       if (modes) epicModes.set(sessionId, modes);
       else epicModes.delete(sessionId);
+      const target = epicRunTargetFrom(snapshot.epicRunTarget);
+      if (target) epicTargets.set(sessionId, target);
+      else epicTargets.delete(sessionId);
       notify(epicKey(sessionId));
       for (const { dispatchKey, ...record } of snapshot.launched ?? []) {
         markStarted(dispatchKey, record);
@@ -360,6 +386,16 @@ export function createOrchestrateLaunchClient(deps: {
     },
     getEpicWorkerMode: epicModeFor,
 
+    /** Where the chat's epic runs its workers, or null when unknown or no epic. */
+    useEpicRunTarget(sessionId: string | null | undefined): EpicWorkerRunTarget | null {
+      const key = sessionId ? epicKey(sessionId) : null;
+      return useSyncExternalStore(
+        (listener) => subscribe(key, listener),
+        () => (sessionId ? (epicTargets.get(sessionId) ?? null) : null),
+        () => null,
+      );
+    },
+
     /**
      * A forward card for a kanban card the chat's epic levels do not list yet
      * (added after the last load): reload once so it shows the epic's level.
@@ -434,6 +470,7 @@ export function createOrchestrateLaunchClient(deps: {
       orchestrating.clear();
       settings.clear();
       epicModes.clear();
+      epicTargets.clear();
       epicCardsRequested.clear();
       started.clear();
       cancelled.clear();

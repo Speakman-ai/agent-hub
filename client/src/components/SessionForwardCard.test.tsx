@@ -941,6 +941,25 @@ describe('SessionForwardCard', () => {
       });
     });
 
+    it.each([
+      [{ kind: 'cloud' }, "Cloud (epic's target)"],
+      [{ kind: 'desktop', machineId: 'mac-1', machineName: 'Ana Mac' }, "Ana Mac (epic's target)"],
+    ])('names where the epic runs the worker (%o)', async (epicRunTarget, label) => {
+      getOrchestrateLaunch.mockResolvedValue({
+        settings: { mode: 'manual', autoStart: false, configured: true, revision: 3 },
+        launched: [],
+        cancelled: [],
+        pending: [],
+        epicWorkerModes: { 'card-7': 'merge' },
+        epicRunTarget,
+      });
+      await act(async () => {
+        await orchestrateLaunch.load('chat-1');
+      });
+      render(<SessionForwardCard {...props} />);
+      expect(screen.getByTestId('session-forward-target').textContent).toBe(label);
+    });
+
     it("counts down at the epic's level, not the chat's Default build", async () => {
       await loadEpicChat('manual');
       serverCountdown(CARD_KEY, 10_000);

@@ -168,12 +168,18 @@ export interface RunnerHelloFrame {
    * and Finalize automation) for this Hub. Absent means allowed.
    */
   automatedTurns?: boolean;
+  /**
+   * How many epic worker sessions this machine runs at once for this Hub.
+   * Absent uses the Hub's default.
+   */
+  workerSessionCap?: number;
 }
 
 /** Sent when the machine's settings for this Hub change while connected. */
 export interface RunnerSettingsFrame {
   type: 'runner-settings';
   automatedTurns: boolean;
+  workerSessionCap?: number;
 }
 
 /** Sent when folders are linked or unlinked while connected. */
@@ -1267,6 +1273,13 @@ function finalizeGitState(raw: unknown): FinalizeGitState {
   return state;
 }
 
+/** Optional `workerSessionCap`: a whole number from 1 to 32. */
+function workerSessionCap(o: Obj): { workerSessionCap?: number } {
+  return o.workerSessionCap === undefined
+    ? {}
+    : { workerSessionCap: int(o, 'workerSessionCap', 1, 32) };
+}
+
 function bool(o: Obj, key: string): boolean {
   const v = o[key];
   if (typeof v !== 'boolean') throw new FrameError(`${key} must be a boolean`);
@@ -1483,10 +1496,15 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         folders: folders(o),
         ...(caps ? { capabilities: caps } : {}),
         ...(o.automatedTurns !== undefined ? { automatedTurns: bool(o, 'automatedTurns') } : {}),
+        ...workerSessionCap(o),
       };
     }
     case 'runner-settings':
-      return { type: 'runner-settings', automatedTurns: bool(o, 'automatedTurns') };
+      return {
+        type: 'runner-settings',
+        automatedTurns: bool(o, 'automatedTurns'),
+        ...workerSessionCap(o),
+      };
     case 'folders':
       return { type: 'folders', folders: folders(o) };
     case 'event': {

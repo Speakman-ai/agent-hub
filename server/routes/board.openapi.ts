@@ -208,6 +208,10 @@ export const KanbanCardComponent = registerComponent(
         description:
           'Legacy marker written by older Hub versions when a card lost its working session. Restoring the session clears it.',
       }),
+      machine_wait: z.string().nullable().optional().openapi({
+        description:
+          "Why the card waits on its epic's machine: dispatch to an offline or full machine, a worker whose machine went offline mid-turn, or a worker done on its machine that waits for someone to press Finalize. Null otherwise.",
+      }),
       assign_model: z.string().nullable().optional(),
       assign_engine: z.string().nullable().optional().openapi({
         description:
@@ -286,6 +290,18 @@ export const KanbanEpicComponent = registerComponent(
       manager_waiting_for_machine: z.string().nullable().optional().openapi({
         description:
           "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list.",
+      }),
+      run_target_machine_id: z.string().nullable().optional().openapi({
+        description:
+          "Desktop machine the epic's worker sessions run on. Null runs them in the cloud (the default). Set with PUT .../epics/{epicId}/run-target.",
+      }),
+      run_target_machine_name: z.string().nullable().optional(),
+      run_target_user_id: z.string().nullable().optional().openapi({
+        description: 'Whose machine the target is; workers run there only for this person.',
+      }),
+      run_target_wait: z.string().nullable().optional().openapi({
+        description:
+          'Why dispatch to the target machine is waiting right now (offline, no linked folder, automated turns off, at its worker limit), or null.',
       }),
       position: z.number().int(),
       created_at: z.string(),

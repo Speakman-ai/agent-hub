@@ -28,6 +28,7 @@ import {
   resolveOrchestrateForwardAgent,
 } from '../background-agent-session.js';
 import { checkDesktopRunForward } from '../desktop-runner/forward-target.js';
+import { epicRunTarget, runTargetMachineLabel } from '../desktop-runner/epic-run-target.js';
 import { isWorkflowProject } from '../project-mode-guards.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { formatHubChatRefToken } from '../../shared/utils/hubChatRefTokens.js';
@@ -81,7 +82,7 @@ export const DispatchSessionRequestSchema = z
       .optional()
       .openapi({
         description:
-          "Run the new session on this desktop machine instead of the cloud: the caller's own connected machine with a folder linked to the project. The prompt is the caller's first message there. Not for a forward that starts an epic card's worker.",
+          "Run the new session on this desktop machine instead of the cloud: the caller's own connected machine with a folder linked to the project. The prompt is the caller's first message there. A forward that starts an epic card's worker runs where the epic's run target says; a `runner` on it must name that machine.",
       }),
     idempotencyKey: z.string().trim().min(1).max(MAX_IDEMPOTENCY_KEY_CHARS).optional().openapi({
       description:
@@ -160,7 +161,7 @@ registerPath({
     404: { description: 'Project not found or not visible.', content: errorContent },
     409: {
       description:
-        'Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or the forward starts the worker for an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
+        'Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or names a place other than the epic run target for the worker of an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_machine_wait` while the epic machine cannot take it, `epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
       content: errorContent,
     },
     422: {
@@ -424,9 +425,21 @@ export function dispatchProjectSession(
     if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
     return reply(409, { error: epicTarget.error, code: 'epic_forward_invalid' });
   }
+  // An epic card's worker runs where the epic's run target says. A `runner`
+  // on its forward may only repeat that machine; it never picks another place.
+  if (epicTarget.kind === 'card' && body.runner) {
+    const target = epicRunTarget(epicTarget.epic);
+    if (!target || target.machineId !== body.runner.machineId) {
+      if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
+      return reply(409, {
+        error: `This epic's workers run ${target ? `on ${runTargetMachineLabel(target)}` : 'in the cloud'}. Change the epic's run target to start them somewhere else.`,
+        code: 'desktop_runner_unavailable',
+      });
+    }
+  }
   // Session forward to the person's own machine.
   let desktopRunner: { machineId: string; machineName: string } | null = null;
-  if (body.runner) {
+  if (body.runner && epicTarget.kind !== 'card') {
     const agent = pickBackgroundSessionAgent(project, sessionAgentId);
     const control = isBackgroundSessionMode(body.mode)
       ? body.mode
@@ -439,7 +452,6 @@ export function dispatchProjectSession(
       agentRole: agent?.role ?? null,
       sessionMode: resolveBackgroundSessionControl(control, project).sessionMode,
       workflowProject: isWorkflowProject(project),
-      epicCard: epicTarget.kind === 'card',
     });
     if (!check.ok) {
       if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);

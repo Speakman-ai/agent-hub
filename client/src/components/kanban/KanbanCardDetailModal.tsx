@@ -6,10 +6,12 @@ import {
   AlertTriangle,
   PlayCircle,
   Plus,
+  Laptop,
 } from 'lucide-react';
 import { api } from '../../utils/api';
 import { cardOriginAppLink, cardOriginDeepLink, cardOriginLabel } from '@shared/utils/captureCard';
 import { hasUnresolvedBlockers } from '../../utils/blockers';
+import { cardMachineWait } from '@shared/utils/epicRunTarget';
 import { MarkdownContent } from '../MarkdownRenderer';
 import ReplayPlayerModal from '../ReplayPlayerModal';
 import LinkedTodosPanel from './LinkedTodosPanel';
@@ -95,6 +97,10 @@ export default function KanbanCardDetailModal({
     projectId,
     columns = [],
   } = detail;
+  const selectedMachineWait = cardMachineWait(
+    selectedCard,
+    columns.find((c: any) => c.id === selectedCard?.column_id)?.name ?? null,
+  );
 
   return (
     <>
@@ -152,6 +158,15 @@ export default function KanbanCardDetailModal({
                     {selectedCard.blockers.filter((b: any) => !b.done).length} unresolved card(s).
                     Starting work may cause issues.
                   </span>
+                </div>
+              )}
+              {selectedMachineWait && (
+                <div
+                  className="mx-6 mt-4 flex items-start gap-2 rounded-lg border border-amber-800 bg-amber-900/20 px-3 py-2 text-sm text-amber-200"
+                  data-testid="machine-wait-banner"
+                >
+                  <Laptop size={14} className="mt-0.5 flex-shrink-0" />
+                  <span>{selectedMachineWait}</span>
                 </div>
               )}
               <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-6 p-6">

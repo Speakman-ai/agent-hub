@@ -4415,6 +4415,17 @@ export const api = {
     fetchJSON(`/projects/${projectId}/board/epics/${epicId}`, { method: 'DELETE' }),
   getEpicPulls: (projectId: any, epicId: any) =>
     fetchJSON(`/projects/${projectId}/board/epics/${epicId}/pulls`),
+  getEpicRunTarget: (projectId: string, epicId: string) =>
+    fetchJSON(`/projects/${projectId}/board/epics/${epicId}/run-target`),
+  setEpicRunTarget: (
+    projectId: string,
+    epicId: string,
+    target: { kind: 'cloud' } | { kind: 'desktop'; machineId: string },
+  ) =>
+    fetchJSON(`/projects/${projectId}/board/epics/${epicId}/run-target`, {
+      method: 'PUT',
+      body: JSON.stringify(target),
+    }),
   assignEpicLeadToCards: (projectId: any, epicId: any) =>
     fetchJSON(`/projects/${projectId}/board/epics/${epicId}/assign-lead-to-cards`, {
       method: 'POST',

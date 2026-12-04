@@ -27,8 +27,6 @@ export interface DesktopRunForwardInput {
   /** The `session_mode` the forward's control resolves to. */
   sessionMode: string;
   workflowProject: boolean;
-  /** The forward starts an epic card's worker, which always runs in the cloud. */
-  epicCard: boolean;
 }
 
 export type DesktopRunForwardResult =
@@ -46,9 +44,6 @@ export function checkDesktopRunForward(
   input: DesktopRunForwardInput,
   registry: DesktopRunnerRegistry = desktopRunnerRegistry,
 ): DesktopRunForwardResult {
-  if (input.epicCard) {
-    return refuse(409, "An epic card's worker starts in the cloud. Forward it to Cloud.");
-  }
   if (!input.callerUserId || input.callerUserId !== input.ownerUserId) {
     return refuse(403, 'Only you can start a session on your own machine.');
   }

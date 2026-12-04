@@ -157,5 +157,30 @@ describe('orchestrate launch routes', () => {
     const res = await app().get('/api/sessions/orch/orchestrate-launch');
     expect(res.body.settings.mode).toBe('manual');
     expect(res.body.epicWorkerModes).toEqual({ c1: 'merge', c2: 'push' });
+    expect(res.body.epicRunTarget).toEqual({ kind: 'cloud' });
+  });
+
+  it("reports the epic's machine as where its workers run", async () => {
+    epicStmts = {
+      getEpicByManagerSession: {
+        get: () => ({
+          id: 'e1',
+          board_id: 'b1',
+          autonomous: 1,
+          run_target_machine_id: 'mac-1',
+          run_target_machine_name: 'Ana Mac',
+          run_target_user_id: 'u1',
+        }),
+      },
+      getKanbanBoardById: { get: () => ({ id: 'b1', project_id: 'shop' }) },
+      getKanbanCardsByEpic: { all: () => [] },
+      getKanbanPhase: { get: () => undefined },
+    };
+    const res = await app().get('/api/sessions/orch/orchestrate-launch');
+    expect(res.body.epicRunTarget).toEqual({
+      kind: 'desktop',
+      machineId: 'mac-1',
+      machineName: 'Ana Mac',
+    });
   });
 });

@@ -1245,6 +1245,10 @@ export interface KanbanCardRow {
   /** Legacy ISO timestamp written when older Hub versions flagged a card whose
    *  working session was archived. Restoring the session clears the marker. */
   orphaned_at?: string | null;
+  /** Why the card waits on its epic's machine (offline, full, or waiting for Finalize). */
+  machine_wait?: string | null;
+  /** `dispatch`, `disconnected` or `finalize`; only a finalize wait frees the machine slot. */
+  machine_wait_kind?: string | null;
   /** Per-card auto-merge preference captured at assign / support-ticket-convert
    *  time. 1 = force auto-merge ("Auto Merge"), 0 = explicitly off ("Build and
    *  Push"), NULL/absent = no explicit preference (fall back to the project's
@@ -1407,6 +1411,13 @@ export interface KanbanEpicRow {
   manager_state?: EpicManagerState;
   /** The offline machine the manager runs on and waits for; only on the board's epic list. */
   manager_waiting_for_machine?: string | null;
+  /** Desktop machine the epic's workers run on; null runs them in the cloud. */
+  run_target_machine_id?: string | null;
+  run_target_machine_name?: string | null;
+  /** Who set the machine target; workers run there only for this user. */
+  run_target_user_id?: string | null;
+  /** Why dispatch to the target machine is waiting right now, or null. */
+  run_target_wait?: string | null;
   position: number;
   created_at: string;
   updated_at: string;
@@ -2822,6 +2833,12 @@ export interface Stmts {
   setEpicAutonomousEnabledBy: Stmt;
   setEpicManagerSession: Stmt;
   getEpicByManagerSession: Stmt;
+  setEpicRunTarget: Stmt;
+  setEpicRunTargetWait: Stmt;
+  setKanbanCardMachineWait: Stmt;
+  clearKanbanCardMachineWaitsForEpic: Stmt;
+  listDesktopMachinesSeenByUser: Stmt;
+  listActiveDesktopWorkersOnMachine: Stmt;
   setEpicAutonomousSendIt: Stmt;
   setKanbanEpicAssignedUser: Stmt;
   getKanbanCardTemplates: Stmt;
@@ -4676,6 +4693,13 @@ export interface AppConfig {
    * config.json: `lessonEvalDailyCap`. Default 10.
    */
   lessonEvalDailyCap?: number;
+  /**
+   * Epic worker sessions one desktop machine runs at once, across every epic,
+   * when the desktop app reports no cap of its own. Env:
+   * `AGENT_HUB_DESKTOP_WORKER_SESSION_CAP`; config.json:
+   * `desktopWorkerSessionCap`. Default 2.
+   */
+  desktopWorkerSessionCap?: number;
   /**
    * Phase-1 async-DB instrumentation. When `enabled` is true at boot, every
    * prepared statement is wrapped to time its `run`/`get`/`all` calls

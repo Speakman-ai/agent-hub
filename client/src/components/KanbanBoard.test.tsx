@@ -2439,3 +2439,37 @@ describe('KanbanBoard focusCardId deep link', () => {
     await waitFor(() => expect(screen.getByTestId('card-detail-modal')).toBeInTheDocument());
   });
 });
+
+describe('KanbanBoard machine wait badge', () => {
+  beforeEach(() => {
+    (api.getBoard as any).mockReset();
+    (api.get as any).mockReset();
+    (api.get as any).mockResolvedValue([]);
+  });
+
+  it('marks a waiting open card and hides the wait once the card is Done', async () => {
+    (api.getBoard as any).mockResolvedValueOnce(
+      makeBoard([
+        {
+          id: 1,
+          title: 'Waiting card',
+          column_id: 'col-todo',
+          position: 0,
+          machine_wait: 'Waiting for Ana Mac: it is offline.',
+        },
+        {
+          id: 2,
+          title: 'Finished card',
+          column_id: 'col-done',
+          position: 0,
+          machine_wait: 'Work done on Ana Mac, waiting for Finalize.',
+        },
+      ]),
+    );
+    render(<KanbanBoard projectId="p1" project={{ name: 'P' }} refreshKey={0} />);
+    await waitFor(() => expect(screen.getByText('Finished card')).toBeInTheDocument());
+    const badges = screen.getAllByTestId('card-machine-wait-badge');
+    expect(badges).toHaveLength(1);
+    expect(badges[0].getAttribute('title')).toBe('Waiting for Ana Mac: it is offline.');
+  });
+});

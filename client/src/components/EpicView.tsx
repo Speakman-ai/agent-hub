@@ -20,6 +20,7 @@ import { maybePromptAssignLeadToEpicCards } from '../utils/epicLeadUserCards';
 import EpicDetailsPanel, { EMPTY_EPIC_FORM } from './EpicDetailsPanel';
 import FeatureBranchPanel from './FeatureBranchPanel';
 import EpicPullsSection from './EpicPullsSection';
+import EpicRunTargetSection from './EpicRunTargetSection';
 import EpicCreateDialog from './epic-scope/EpicCreateDialog';
 import EpicManageListView from './epic-scope/EpicManageListView';
 import EpicBoardView from './epic-scope/EpicBoardView';
@@ -1240,6 +1241,8 @@ export default function EpicView({
                   ) : null}
                 </SectionCard>
               </div>
+
+              <EpicRunTargetSection projectId={projectId} epicId={epicId} epic={epic} />
 
               <EpicPullsSection projectId={projectId} epicId={epicId} onOpenPull={onOpenPull} />
 

@@ -2411,6 +2411,17 @@ export const api = {
     fetchJSON(`/projects/${projectId}/board/epics/${epicId}`, { method: 'DELETE' }),
   getEpicPulls: (projectId: any, epicId: any) =>
     fetchJSON(`/projects/${projectId}/board/epics/${epicId}/pulls`),
+  getEpicRunTarget: (projectId: string, epicId: string) =>
+    fetchJSON(`/projects/${projectId}/board/epics/${epicId}/run-target`),
+  setEpicRunTarget: (
+    projectId: string,
+    epicId: string,
+    target: { kind: 'cloud' } | { kind: 'desktop'; machineId: string },
+  ) =>
+    fetchJSON(`/projects/${projectId}/board/epics/${epicId}/run-target`, {
+      method: 'PUT',
+      body: JSON.stringify(target),
+    }),
   scopeEpic: (projectId: any, epicId: any, data: { agentId?: string } = {}) =>
     fetchJSON(`/projects/${projectId}/board/epics/${epicId}/scope`, {
       method: 'POST',

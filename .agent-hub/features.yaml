@@ -143,11 +143,14 @@ features:
     proof:
       - The epic shows in "All epics" and is found by "Search epics…"
       - Opening it lists its phases and linked cards
+      - With the desktop app connected, the epic page shows "Workers run on" with Cloud and your machines
     paths:
       - client/src/components/EpicView.tsx
       - client/src/components/Epic*.tsx
       - client/src/components/epic-scope/**
       - server/epic-*.ts
+      - server/routes/epic-run-target*.ts
+      - server/desktop-runner/epic-run-target*.ts
 
   - id: project-wiki
     name: Project wiki

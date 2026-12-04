@@ -728,8 +728,13 @@ export async function runDesktopFinalizeHandoff(
         null,
       );
       stmts.touchSession.run(session.id);
+      // The Hub has the work now: the card no longer waits for a Finalize
+      // press. Kept until here so a failed hand-off leaves the worker's
+      // reminder and its released machine slot as they were.
+      stmts.setKanbanCardMachineWait?.run(null, null, args.card.id);
     })();
     adopted = true;
+    if (args.card.machine_wait) deps.broadcast({ type: 'kanban_update', projectId: project.id });
     // Only now: a hand-off that failed anywhere above leaves the laptop alone.
     (opts.queueCleanup ?? queueDesktopWorktreeCleanup)(beforeFlip, 'handoff', {
       pushedSha: headSha,

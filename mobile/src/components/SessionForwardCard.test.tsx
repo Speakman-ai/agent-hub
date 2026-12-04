@@ -610,6 +610,24 @@ describe('SessionForwardCard (mobile)', () => {
     });
   });
 
+  it("names the epic's machine as where an epic card's worker runs", async () => {
+    getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'manual', autoStart: false, revision: 2 },
+      epicWorkerModes: { 'card-7': 'merge' },
+      epicRunTarget: { kind: 'desktop', machineId: 'mac-1', machineName: 'Ana Mac' },
+    });
+    await act(async () => {
+      await orchestrateLaunch.load('chat-1');
+    });
+    const renderer = await mount({
+      sessionId: 'chat-1',
+      messageId: 'm-1',
+      forward: { ...forward, cardId: 'card-7' },
+    });
+    expect(byId(renderer, 'session-forward-target').props.children).toBe("Ana Mac (epic's target)");
+    renderer.unmount();
+  });
+
   it("shows and starts an epic card at the epic's level, not Default build", async () => {
     dispatchSession.mockResolvedValue({
       sessionId: 'sess-1',

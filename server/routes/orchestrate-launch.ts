@@ -14,6 +14,8 @@ import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { sessionForwardDispatchKey } from '../../shared/utils/sessionForwardDispatchKey.js';
 import type { OrchestrateLaunchStore } from '../orchestrate-launch-store.js';
 import { epicWorkerLevelsForManager } from '../epic-worker-level.js';
+import { epicRunTarget } from '../desktop-runner/epic-run-target.js';
+import type { KanbanEpicRow } from '../types.js';
 import {
   ORCHESTRATE_AUTO_START_CANCELLED_EVENT,
   ORCHESTRATE_LAUNCH_UPDATED_EVENT,
@@ -87,6 +89,21 @@ const OrchestrateLaunchResponse = z.object({
     description:
       "When this chat manages an epic: the level each of the epic's kanban cards starts its worker at, keyed by card id, from the card's phase (or the epic) Auto Merge setting and the project's auto-merge. Default build does not apply to these workers. Null for any other chat.",
   }),
+  epicRunTarget: z
+    .union([
+      z.object({ kind: z.literal('cloud') }),
+      z.object({
+        kind: z.literal('desktop'),
+        machineId: z.string(),
+        machineName: z.string().nullable(),
+      }),
+    ])
+    .nullable()
+    .optional()
+    .openapi({
+      description:
+        "When this chat manages an epic: where the epic's workers run (its run target), which every forward card for one of its cards follows. Absent for any other chat.",
+    }),
 });
 
 export const UpdateOrchestrateLaunchBody = z
@@ -172,6 +189,18 @@ export default function createOrchestrateLaunchRoutes(deps: OrchestrateLaunchRou
     deps;
   const router = Router();
 
+  /** The run target of the epic this chat manages; omitted when it manages none. */
+  const epicRunTargetField = (sessionId: string) => {
+    const epic = stmts.getEpicByManagerSession?.get(sessionId) as KanbanEpicRow | undefined;
+    if (!epic) return {};
+    const target = epicRunTarget(epic);
+    return {
+      epicRunTarget: target
+        ? { kind: 'desktop' as const, machineId: target.machineId, machineName: target.machineName }
+        : { kind: 'cloud' as const },
+    };
+  };
+
   const requireContext = (
     req: Request,
     res: Response,
@@ -201,6 +230,7 @@ export default function createOrchestrateLaunchRoutes(deps: OrchestrateLaunchRou
       cancelled: ctx.store.listCancelled(ctx.session.id),
       pending: getOrchestrateAutoStarter()?.pendingCountdowns(ctx.session.id) ?? [],
       epicWorkerModes: epicWorkerLevelsForManager(stmts, ctx.session.id, findProject),
+      ...epicRunTargetField(ctx.session.id),
     });
   });
 
