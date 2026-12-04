@@ -240,6 +240,21 @@ describe('createEditorOnDemandReview', () => {
     expect(h.refresh).toHaveBeenCalledWith('s1');
   });
 
+  it('sends the picked engine and the keep choice, and maps the engines offered', async () => {
+    const h = harness([
+      jsonResponse(202, {
+        review: { ...summary(), status: 'failed', engineChoices: ['claude-code', 'BAD ID'] },
+        alreadyRunning: false,
+      }),
+    ]);
+    const result = await h.review.start(TARGET, { engine: 'claude-code', rememberEngine: true });
+    expect(JSON.parse(String(h.calls[0].init.body))).toEqual({
+      engine: 'claude-code',
+      rememberEngine: true,
+    });
+    expect(result.ok && result.value.review.engineChoices).toEqual(['claude-code']);
+  });
+
   it('returns the running review when one is already running', async () => {
     const h = harness([jsonResponse(202, { review: summary(), alreadyRunning: true })]);
     const result = await h.review.start(TARGET);

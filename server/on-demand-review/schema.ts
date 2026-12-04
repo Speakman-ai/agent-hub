@@ -44,3 +44,24 @@ export const ON_DEMAND_REVIEW_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS on_demand_review_findings_review
     ON on_demand_review_findings(review_id, position);
 `;
+
+/**
+ * Columns added after the table shipped: the engine the review ran with, and
+ * when that engine could not start, the engines that can (a JSON list).
+ */
+export function migrateOnDemandReviewColumns(db: {
+  prepare(sql: string): { all(): unknown[]; run(): unknown };
+}): void {
+  const have = new Set(
+    (db.prepare('PRAGMA table_info(on_demand_reviews)').all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  for (const [name, type] of [
+    ['engine', 'TEXT'],
+    ['engine_choices', 'TEXT'],
+  ] as const) {
+    if (!have.has(name))
+      db.prepare(`ALTER TABLE on_demand_reviews ADD COLUMN ${name} ${type}`).run();
+  }
+}

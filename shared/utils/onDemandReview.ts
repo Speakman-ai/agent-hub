@@ -41,6 +41,13 @@ export interface OnDemandReviewSummary {
   changedFileCount: number | null;
   partial: boolean;
   changesInProgress: boolean;
+  /** The engine the review ran with; absent or null on older reviews. */
+  engine?: string | null;
+  /**
+   * Set when the review's engine could not start where it runs: the engines
+   * that can, offered as Review with another engine. May be empty.
+   */
+  engineChoices?: string[] | null;
   findings: OnDemandFinding[];
 }
 
@@ -121,10 +128,54 @@ export function onDemandResultSummary(
     case 'cancelled':
       return 'Cancelled';
     case 'failed':
-      return review.message ? `Failed: ${review.message}` : 'Failed';
+      // The reason is shown on its own line; repeating it here showed it twice.
+      return 'Failed';
     default:
       return '';
   }
+}
+
+/** Whether the reviewer actually read the changes (so diff notes apply). */
+export function onDemandReviewRan(
+  review: Pick<OnDemandReviewSummary, 'status'> | null | undefined,
+): boolean {
+  return review?.status === 'approved' || review?.status === 'changes_requested';
+}
+
+/**
+ * The notes under a review's result line: the reason it stopped, then notes
+ * about the diff, which only apply when the reviewer read it.
+ */
+export function onDemandReviewNotes(
+  review: Pick<
+    OnDemandReviewSummary,
+    'status' | 'message' | 'partial' | 'changesInProgress' | 'baseNote'
+  >,
+): string[] {
+  const ran = onDemandReviewRan(review);
+  return [
+    review.status === 'failed' || review.status === 'cancelled' || review.status === 'no_changes'
+      ? review.message
+      : null,
+    ran && review.partial
+      ? 'Part of the diff was too large to include; the reviewer covered what fit.'
+      : null,
+    ran && review.changesInProgress
+      ? 'The agent was working while this ran, so some changes may have been mid-edit.'
+      : null,
+    ran ? review.baseNote : null,
+  ].filter((n): n is string => !!n);
+}
+
+/**
+ * Engines to offer as Review with another engine, or null when the review
+ * did not fail on its engine. An empty list means none can start there.
+ */
+export function onDemandEngineChoices(
+  review: Pick<OnDemandReviewSummary, 'status' | 'engineChoices'> | null | undefined,
+): string[] | null {
+  if (!review || review.status !== 'failed' || !Array.isArray(review.engineChoices)) return null;
+  return review.engineChoices.filter((e) => typeof e === 'string');
 }
 
 /** `0:42`, `12:05`, `1:05:03`. */

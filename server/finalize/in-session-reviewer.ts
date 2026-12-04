@@ -28,6 +28,7 @@
  * push-gate flow is unchanged.
  */
 
+import { engineStartFailureMessage } from '../../shared/utils/engineStartFailure.js';
 import type { ChildProcess } from 'child_process';
 import { spawn } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
@@ -96,6 +97,7 @@ import { withAutomation } from '../desktop-runner/cloud-turn.js';
 import {
   collectDesktopReviewDiff,
   DesktopReviewError,
+  noteReviewEngineFailure,
   prepareDesktopReview,
   runDesktopReviewerTurn,
   type DesktopReviewerDeps,
@@ -294,6 +296,8 @@ export async function runReviewerTurn(
      * the run, or who set the Finalize level. Defaults to the level's setter.
      */
     actingForUserId?: string | null;
+    /** A Finalize machine review: an engine the person picked, and whether the machine keeps it. */
+    reviewerEngine?: { engine: string; remember: boolean } | null;
     /** An on-demand review: see {@link OnDemandReviewerOptions}. */
     onDemand?: OnDemandReviewerOptions;
   },
@@ -449,6 +453,8 @@ export async function runReviewerTurn(
             : finalizeAutomationActingFor(session, null),
         runId,
         signal: args.signal,
+        engine: args.reviewerEngine?.engine ?? null,
+        rememberEngine: args.reviewerEngine?.remember === true,
       });
       const baseBranch = args.baseBranch?.trim() || session.pr_base_branch?.trim() || null;
       if (!baseBranch) {
@@ -505,6 +511,13 @@ export async function runReviewerTurn(
       // Honor the Reviewer page's per-user model dropdown for the session owner.
       agentId: reviewer.id,
     });
+    // An engine the person picked for this review, or saved for the machine,
+    // replaces the reviewer's, with that engine's default model.
+    const engineChoice = desktopReview?.engine ?? onDemand?.engine ?? null;
+    if (engineChoice && engineChoice !== engine) {
+      engine = normalizeSessionMultiEngine(engineChoice);
+      model = resolveEffectiveModel(config, engine, { ownerUserId: roomOwnerId });
+    }
 
     // Use session worktree by default; fall back to the runId-attached
     // worktree path (passed in by the orchestrator) when the session row
@@ -611,6 +624,21 @@ export async function runReviewerTurn(
         try {
           rawText = await runOnMachine(desktopReview, userPrompt);
         } catch (err) {
+          // Finalize's stop note offers the engines that can run it (desktop-finalize.ts).
+          if (!onDemand && err instanceof DesktopReviewError && err.engineFailure) {
+            noteReviewEngineFailure(runId, err.engineFailure);
+            throw new DesktopReviewError(
+              err.code,
+              engineStartFailureMessage({
+                engine: err.engineFailure.engine,
+                kind: err.engineFailure.kind,
+                machine: machineLabel(desktopReview.target),
+                purpose: 'finalize',
+                ref: err.engineFailure.ref,
+              }),
+              err.engineFailure,
+            );
+          }
           if (args.signal?.aborted || err instanceof DesktopReviewError) throw err;
           if (err instanceof Error && err.message === 'cancelled') throw err;
           throw reviewerGiveUpError(err);
@@ -980,6 +1008,8 @@ export interface OnDemandReviewerOptions {
   baseNote?: string | null;
   /** For a desktop-run session: the machine review the caller prepared. */
   desktop?: PreparedDesktopReview | null;
+  /** An engine the person picked for this review (a session on this server). */
+  engine?: string | null;
 }
 
 function reviewerMessageMetadata(

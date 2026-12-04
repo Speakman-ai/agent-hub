@@ -1,3 +1,4 @@
+import { engineLabel, MACHINE_REVIEW_ENGINES } from '@shared/utils/engineStartFailure';
 import {
   useCallback,
   useEffect,
@@ -361,6 +362,22 @@ export default function RemoteHubsSection({
     }
   }
 
+  async function setReviewerEngine(hub: RemoteHubWire, engine: string | null) {
+    setBusy(hub.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.setRemoteHubReviewerEngine(hub.id, engine);
+      setData((prev) =>
+        prev ? { ...prev, hubs: prev.hubs.map((h) => (h.id === hub.id ? res.hub : h)) } : prev,
+      );
+    } catch (err) {
+      setError(errorMessage(err, 'Could not change the review engine for this Hub'));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function setRunnerAllowed(hub: RemoteHubWire, allowed: boolean) {
     setBusy(hub.id);
     setError(null);
@@ -537,6 +554,28 @@ export default function RemoteHubsSection({
                       }
                       onSave={(cap) => void setWorkerSessionCap(hub, cap)}
                     />
+                    <label
+                      className={`flex items-center gap-2 pl-5 pt-1 text-xs ${hub.runner.allowed ? 'text-gray-300' : 'text-gray-600'}`}
+                    >
+                      Review with
+                      <select
+                        value={hub.runner.reviewerEngine ?? ''}
+                        disabled={busy !== null || !hub.runner.allowed}
+                        onChange={(e) => void setReviewerEngine(hub, e.target.value || null)}
+                        data-testid={`remote-hub-reviewer-engine-${hub.id}`}
+                        className="rounded border border-gray-700 bg-gray-900 px-2 py-0.5 text-xs text-gray-200 disabled:opacity-50"
+                      >
+                        <option value="">The reviewer agent&apos;s engine</option>
+                        {MACHINE_REVIEW_ENGINES.map((engine) => (
+                          <option key={engine} value={engine}>
+                            {engineLabel(engine)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="pl-10 text-[11px] text-gray-500">
+                      Reviews of sessions on this computer run with this engine.
+                    </div>
                   </div>
                 )}
               </div>

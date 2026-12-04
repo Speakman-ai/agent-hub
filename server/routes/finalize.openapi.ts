@@ -8,6 +8,7 @@
  * own every write to `finalize_runs` and `reviewer_threads`.
  */
 
+import { MACHINE_REVIEW_ENGINES } from '../../shared/utils/engineStartFailure.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { METRIC_NAMES } from '../finalize/metrics.js';
 import { FINDING_REPLY_OUTCOMES } from '../finalize/finding-replies.js';
@@ -362,6 +363,14 @@ const StartFinalizeRunRequest = registerComponent(
       machineId: z.string().max(128).optional().openapi({
         description:
           "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise).",
+      }),
+      reviewerEngine: z.enum(MACHINE_REVIEW_ENGINES).optional().openapi({
+        description:
+          "Desktop-run sessions only: run this Finalize review on the machine with this engine instead of the reviewer agent's (Review with another engine).",
+      }),
+      rememberReviewerEngine: z.boolean().optional().openapi({
+        description:
+          "With `reviewerEngine`: also save it as the machine's reviewer engine for this Hub.",
       }),
     })
     .openapi({

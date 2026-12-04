@@ -4,6 +4,8 @@
  * session local. The runner is a fake registry; the orchestrator is a stub
  * except where the machine rebase phase is exercised on its own.
  */
+import { noteReviewEngineFailure } from './desktop-reviewer.js';
+import { parseFinalizeReviewEngineChoice } from '../../shared/utils/engineStartFailure.js';
 import '../test/setup.js';
 import { v4 as uuidv4 } from 'uuid';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -84,6 +86,7 @@ function run(
     mode?: 'full' | 'review';
     automated?: boolean;
     automationGate?: () => string | null;
+    reviewerEngine?: { engine: string; remember: boolean };
   } = {},
 ) {
   const handoff = vi.fn().mockResolvedValue(undefined);
@@ -101,6 +104,7 @@ function run(
       pushTarget: 'hub',
       mode: over.mode ?? 'full',
       triggerSource: over.automated ? 'agent_block' : 'ui_button',
+      ...(over.reviewerEngine ? { reviewerEngine: over.reviewerEngine } : {}),
       ...(over.automated
         ? {
             automated: true,
@@ -232,6 +236,45 @@ describe('where each level stops', () => {
     const { promise, handoff } = run(session, fake.registry, { runFinalize: runFinalize as never });
     expect(await promise).toMatchObject({ kind: 'handed_off' });
     expect(handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes a picked review engine to the run, and offers the usable ones when the engine could not start', async () => {
+    const session = createSession('review');
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const runFinalize = vi.fn(async (_d: OrchestratorDeps, o: OrchestratorOptions) => {
+      expect(o.reviewerEngine).toEqual({ engine: 'codex-cli', remember: false });
+      o.onRunCreated?.('local-run-engine');
+      noteReviewEngineFailure('local-run-engine', {
+        engine: 'codex-cli',
+        kind: 'broken_install',
+        usableEngines: ['claude-code'],
+      });
+      return {
+        kind: 'failed',
+        runId: 'local-run-engine',
+        failureReason: 'review_failed',
+        detail: 'reviewer agent failed: Codex could not start on Laptop.',
+      } as OrchestratorOutcome;
+    });
+    const { promise } = run(session, fake.registry, {
+      runFinalize: runFinalize as never,
+      reviewerEngine: { engine: 'codex-cli', remember: false },
+    });
+    expect(await promise).toMatchObject({ kind: 'failed' });
+    const note = (
+      getDb()
+        .prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY rowid')
+        .all(session.id) as MessageRow[]
+    ).at(-1)!;
+    expect(note.content.split('Codex could not start').length - 1).toBe(1);
+    expect(parseFinalizeReviewEngineChoice(note.metadata)).toEqual({
+      projectId: expect.any(String),
+      sessionId: session.id,
+      cardId: expect.any(String),
+      machine: 'Laptop',
+      engine: 'codex-cli',
+      engineChoices: ['claude-code'],
+    });
   });
 
   it('does not hand off when Stop lands after approval', async () => {

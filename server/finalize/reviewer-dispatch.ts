@@ -342,6 +342,8 @@ export type RunReviewerOnLocalDiff = (args: {
   baseBranch?: string | null;
   /** Who a desktop-run review acts for (who started the run or set the Finalize level). */
   actingForUserId?: string | null;
+  /** An engine the person picked for this run's machine review, and whether to keep it for the machine. */
+  reviewerEngine?: { engine: string; remember: boolean } | null;
 }) => Promise<ReviewerRunResult>;
 
 export interface ReviewerDispatchDeps {
@@ -410,6 +412,8 @@ export interface ReviewerDispatchOptions {
   baseBranch?: string;
   /** Who a desktop-run review acts for; see `finalizeAutomationActingFor`. */
   actingForUserId?: string | null;
+  /** An engine the person picked for this run's machine review, and whether to keep it for the machine. */
+  reviewerEngine?: { engine: string; remember: boolean } | null;
   /** Env to inject so git commands respect any per-session credentials. */
   env?: NodeJS.ProcessEnv;
   /** The kanban card the run is anchored to. */
@@ -560,6 +564,7 @@ export async function runReviewerDispatch(
       signal: opts.signal,
       ...(opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
       ...(opts.actingForUserId !== undefined ? { actingForUserId: opts.actingForUserId } : {}),
+      ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

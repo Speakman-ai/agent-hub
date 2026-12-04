@@ -11,6 +11,11 @@
  * runnerKeyProtocol(key)]`), not the URL, so the personal key never lands in
  * proxy access logs. The Hub echoes only `DESKTOP_RUNNER_SUBPROTOCOL`.
  */
+import {
+  isEngineStartFailureKind,
+  isMachineReviewEngine,
+  type EngineStartFailure,
+} from './engineStartFailure.js';
 
 /**
  * Bump when a frame changes incompatibly. Both ends refuse other versions.
@@ -227,6 +232,8 @@ export interface RunnerHelloFrame {
    * Absent uses the Hub's default.
    */
   workerSessionCap?: number;
+  /** The engine the owner chose for reviews on this machine; absent: the reviewer agent's. */
+  reviewerEngine?: string;
 }
 
 /** Sent when the machine's settings for this Hub change while connected. */
@@ -234,6 +241,7 @@ export interface RunnerSettingsFrame {
   type: 'runner-settings';
   automatedTurns: boolean;
   workerSessionCap?: number;
+  reviewerEngine?: string;
 }
 
 /** Sent when folders are linked or unlinked while connected. */
@@ -278,6 +286,11 @@ export interface RunnerTurnErrorFrame {
   sessionId: string;
   code: TurnErrorCode;
   message: string;
+  /**
+   * With `engine_unavailable`: which engine could not start and why, and the
+   * engines that can. The raw output stays in the machine's log.
+   */
+  engineFailure?: EngineStartFailure;
 }
 
 export interface PtyDataFrame {
@@ -732,6 +745,11 @@ export interface ReviewTurnSpec {
   reviewCorpus: string | null;
   /** Directive pinned at the tail of the combined prompt. */
   tailReminder: string;
+  /**
+   * The owner picked this turn's engine and asked to keep it as the
+   * machine's reviewer engine for this Hub. The desktop app saves it.
+   */
+  rememberEngine?: boolean;
 }
 
 /** The Hub asks the machine for the review diff of a session against the base branch. */
@@ -1294,6 +1312,30 @@ function reviewTurnSpec(raw: unknown): ReviewTurnSpec {
     userPrompt: text(o, 'userPrompt'),
     reviewCorpus: optText(o, 'reviewCorpus', MAX_TEXT),
     tailReminder: text(o, 'tailReminder', 16_000),
+    ...(o.rememberEngine === true ? { rememberEngine: true } : {}),
+  };
+}
+
+/** A reviewer engine the machine reports; an unknown one from a newer app is dropped. */
+function reviewerEngine(o: Obj): { reviewerEngine?: string } {
+  return isMachineReviewEngine(o.reviewerEngine) ? { reviewerEngine: o.reviewerEngine } : {};
+}
+
+function engineFailure(raw: unknown): { engineFailure?: EngineStartFailure } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const o = raw as Obj;
+  if (typeof o.engine !== 'string' || !/^[a-z0-9-]{1,40}$/.test(o.engine)) return {};
+  if (!isEngineStartFailureKind(o.kind)) return {};
+  const usable = Array.isArray(o.usableEngines)
+    ? o.usableEngines.filter((e): e is string => isMachineReviewEngine(e)).slice(0, 8)
+    : undefined;
+  return {
+    engineFailure: {
+      engine: o.engine,
+      kind: o.kind,
+      ...(typeof o.ref === 'string' && /^[a-f0-9]{4,32}$/.test(o.ref) ? { ref: o.ref } : {}),
+      ...(usable ? { usableEngines: usable } : {}),
+    },
   };
 }
 
@@ -1590,6 +1632,7 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         ...(caps ? { capabilities: caps } : {}),
         ...(o.automatedTurns !== undefined ? { automatedTurns: bool(o, 'automatedTurns') } : {}),
         ...workerSessionCap(o),
+        ...reviewerEngine(o),
       };
     }
     case 'runner-settings':
@@ -1597,6 +1640,7 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         type: 'runner-settings',
         automatedTurns: bool(o, 'automatedTurns'),
         ...workerSessionCap(o),
+        ...reviewerEngine(o),
       };
     case 'folders':
       return { type: 'folders', folders: folders(o) };
@@ -1629,6 +1673,7 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         sessionId: id(o, 'sessionId'),
         code,
         message: text(o, 'message', 4096),
+        ...(code === 'engine_unavailable' ? engineFailure(o.engineFailure) : {}),
       };
     }
     case 'pty-exit':

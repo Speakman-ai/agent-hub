@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+(vi as any).mock('../utils/api', () => ({
+  api: { startOnDemandReview: vi.fn(async () => ({ review: {}, alreadyRunning: false })) },
+}));
+
+import { api } from '../utils/api';
 import OnDemandReviewBlock from './OnDemandReviewBlock';
 
 const metadata = JSON.stringify({
@@ -43,5 +49,38 @@ describe('<OnDemandReviewBlock />', () => {
   it('renders nothing for other metadata', () => {
     const { container } = render(<OnDemandReviewBlock message={{ metadata: '{"kind":"x"}' }} />);
     expect(container.textContent).toBe('');
+  });
+
+  it('shows an engine failure once, without the diff notes, and offers the engines that can start', async () => {
+    const failed = JSON.stringify({
+      kind: 'on_demand_review',
+      review: {
+        ...JSON.parse(metadata).review,
+        status: 'failed',
+        verdict: null,
+        partial: true,
+        message:
+          'Codex could not start on Ryans-MBP. Its install looks incomplete. Reinstall the Codex CLI on that computer, or review with another engine.',
+        ranOn: 'Ryans-MBP',
+        engine: 'codex-cli',
+        engineChoices: ['claude-code', 'cursor-agent'],
+        findings: [],
+      },
+    });
+    const { container } = render(<OnDemandReviewBlock message={{ metadata: failed }} />);
+    expect(screen.getByTestId('on-demand-review-summary').textContent).toBe('Failed');
+    expect(container.textContent!.split('Codex could not start').length - 1).toBe(1);
+    expect(container.textContent).not.toMatch(/too large|against main/);
+    expect(screen.getByTestId('on-demand-review-engine-claude-code').textContent).toBe(
+      'Claude Code',
+    );
+    fireEvent.click(screen.getByTestId('on-demand-review-remember-engine'));
+    fireEvent.click(screen.getByTestId('on-demand-review-engine-claude-code'));
+    await waitFor(() =>
+      expect(api.startOnDemandReview).toHaveBeenCalledWith('s1', {
+        engine: 'claude-code',
+        rememberEngine: true,
+      }),
+    );
   });
 });

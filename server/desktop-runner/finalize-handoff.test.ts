@@ -571,6 +571,7 @@ describe('desktop Finalize on the machine first', () => {
     extra: {
       mode?: 'full' | 'review' | 'checks';
       provision?: (id: string) => Promise<string>;
+      reviewerEngine?: { engine: string; remember: boolean };
     } = {},
     startFinalize = vi.fn().mockResolvedValue({ ok: true, runId: 'hub-run', status: 'queued' }),
   ) {
@@ -588,6 +589,7 @@ describe('desktop Finalize on the machine first', () => {
         userId: USER,
         clientMachineId: MACHINE,
         mode: extra.mode,
+        ...(extra.reviewerEngine ? { reviewerEngine: extra.reviewerEngine } : {}),
       },
       {
         registry,
@@ -601,6 +603,18 @@ describe('desktop Finalize on the machine first', () => {
       },
     );
   }
+
+  it('passes the engine picked with Review with another engine to the machine run', async () => {
+    connectRunner(registry, fx, () => 'push', LOCAL);
+    const id = createDesktopSession();
+    const runLocal = vi.fn().mockResolvedValue({ kind: 'approved_local' });
+    startWith(id, runLocal, { reviewerEngine: { engine: 'claude-code', remember: true } });
+    await vi.waitFor(() => expect(runLocal).toHaveBeenCalled());
+    expect(runLocal.mock.calls[0][1]).toMatchObject({
+      reviewerEngine: { engine: 'claude-code', remember: true },
+    });
+    await vi.waitFor(() => expect(desktopFinalizeInFlight(id)).toBe(false));
+  });
 
   it('starts Finalize on the machine without handing off when the app can run it', async () => {
     connectRunner(registry, fx, () => 'push', LOCAL);

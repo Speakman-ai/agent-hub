@@ -75,6 +75,8 @@ import {
 import { latestLocalApprovalFor } from './local-approval.js';
 import type { CancelSignal } from './fix-dispatch.js';
 import { setFinalizeRunPhaseDetail, waitingForMachine } from './machine-wait.js';
+import { takeReviewEngineFailure } from './desktop-reviewer.js';
+import { FINALIZE_REVIEW_ENGINE_KIND } from '../../shared/utils/engineStartFailure.js';
 
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
 /** How many times a rebase conflict goes to the session agent before the run fails. */
@@ -116,6 +118,8 @@ export interface DesktopFinalizeArgs {
   triggerSource: 'ui_button' | 'agent_block';
   /** Started by Finalize automation at the end of a turn, not by a person. */
   automated?: boolean;
+  /** An engine the person picked for this run's review, and whether the machine keeps it. */
+  reviewerEngine?: { engine: string; remember: boolean } | null;
   /**
    * For automation: why it may no longer act (null when it may), read from
    * the live session and machine before every machine step and the hand-off.
@@ -745,6 +749,7 @@ async function runDesktopFinalizeExclusive(
       attempt,
       signal,
       runner: { machineId: target.machineId, machineName: machine },
+      ...(args.reviewerEngine ? { reviewerEngine: args.reviewerEngine } : {}),
       onRunCreated: (runId) => {
         registeredRunId = runId;
         machineGit.bindRun(runId);
@@ -769,8 +774,23 @@ async function runDesktopFinalizeExclusive(
                 ? `Finalize is already running (${outcome.status}).`
                 : 'The run ended without an approval.';
       if (outcome.kind !== 'reused') {
+        // The review's engine could not start there: offer the ones that can.
+        const engineFailure = runId ? takeReviewEngineFailure(runId) : null;
         postNote(deps, session.id, stoppedNote(machine, reason), {
           desktopFinalize: { runId, stoppedBeforeHandoff: true },
+          ...(engineFailure
+            ? {
+                kind: FINALIZE_REVIEW_ENGINE_KIND,
+                reviewEngine: {
+                  projectId: project.id,
+                  sessionId: session.id,
+                  cardId: card.id ?? null,
+                  machine,
+                  engine: engineFailure.engine,
+                  engineChoices: engineFailure.usableEngines ?? [],
+                },
+              }
+            : {}),
         });
       }
       return { kind: 'failed', runId, reason };

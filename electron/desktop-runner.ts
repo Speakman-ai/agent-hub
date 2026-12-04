@@ -35,6 +35,11 @@ import {
   type RunnerFolder,
   type RunnerToHubFrame,
 } from '../shared/utils/desktopRunnerProtocol.js';
+import {
+  isMachineReviewEngine,
+  MACHINE_REVIEW_ENGINES,
+  type MachineReviewEngine,
+} from '../shared/utils/engineStartFailure.js';
 import { createAutomatedTurnTracker, type AutomatedTurn } from './automated-turns.js';
 import { normalizeRemoteBase } from './remote-connection-probe.js';
 import {
@@ -63,6 +68,8 @@ interface SettingsFile {
   automatedTurnNoticeShown?: Record<string, boolean>;
   /** Normalized Hub URL -> epic workers this machine runs at once. Absent uses the Hub default. */
   workerSessionCap?: Record<string, number>;
+  /** Normalized Hub URL -> engine reviews run with here. Absent: the reviewer agent's. */
+  reviewerEngine?: Record<string, string>;
 }
 
 export const WORKER_SESSION_CAP_MIN = 1;
@@ -95,6 +102,16 @@ export interface DesktopRunnerSettings {
   /** Epic workers this machine runs at once for the Hub; null uses the Hub default. */
   workerSessionCap(hubUrl: string): number | null;
   setWorkerSessionCap(hubUrl: string, cap: number | null): void;
+  /** The engine reviews from the Hub run with here; null uses the reviewer agent's. */
+  reviewerEngine(hubUrl: string): MachineReviewEngine | null;
+  setReviewerEngine(hubUrl: string, engine: string | null): void;
+}
+
+/** A reviewer engine from user input, or null for "the reviewer agent's". Throws on others. */
+export function normalizeReviewerEngine(raw: unknown): MachineReviewEngine | null {
+  if (raw === null) return null;
+  if (isMachineReviewEngine(raw)) return raw;
+  throw new Error(`reviewerEngine must be one of ${MACHINE_REVIEW_ENGINES.join(', ')}, or null.`);
 }
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -203,6 +220,21 @@ export function createDesktopRunnerSettings(
       else caps[base] = value;
       write({ ...current, workerSessionCap: caps });
     },
+    reviewerEngine(hubUrl) {
+      const base = normalizeRemoteBase(hubUrl);
+      const v = base ? read().reviewerEngine?.[base] : undefined;
+      return isMachineReviewEngine(v) ? v : null;
+    },
+    setReviewerEngine(hubUrl, engine) {
+      const base = normalizeRemoteBase(hubUrl);
+      if (!base) throw new Error('Not a Hub URL.');
+      const value = normalizeReviewerEngine(engine);
+      const current = read();
+      const engines = { ...(current.reviewerEngine ?? {}) };
+      if (value === null) delete engines[base];
+      else engines[base] = value;
+      write({ ...current, reviewerEngine: engines });
+    },
   };
 }
 
@@ -239,6 +271,8 @@ export interface RunnerStatus {
   workerSessionCap: number | null;
   /** The Hub's default from its last `welcome`; null before one or from an older Hub. */
   hubWorkerSessionCap: number | null;
+  /** The engine reviews from this Hub run with here; null uses the reviewer agent's. */
+  reviewerEngine: string | null;
   state: RunnerState;
   message: string | null;
 }
@@ -378,6 +412,8 @@ interface Connection {
   helloAutomatedTurns: boolean | null;
   /** The worker cap the current socket's hello carried. */
   helloWorkerSessionCap: number | null;
+  /** The reviewer engine the hello reported. */
+  helloReviewerEngine: string | null;
 }
 
 export function createDesktopRunner(deps: DesktopRunnerDeps) {
@@ -410,10 +446,12 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   /** Every setting the Hub keeps per machine; the Hub replaces them all on each frame. */
   function runnerSettingsFrame(hubUrl: string): RunnerToHubFrame {
     const cap = deps.settings.workerSessionCap(hubUrl);
+    const reviewerEngine = deps.settings.reviewerEngine(hubUrl);
     return {
       type: 'runner-settings',
       automatedTurns: deps.settings.automatedTurnsAllowed(hubUrl),
       ...(cap !== null ? { workerSessionCap: cap } : {}),
+      ...(reviewerEngine ? { reviewerEngine } : {}),
     };
   }
 
@@ -465,7 +503,8 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         }
         if (
           deps.settings.automatedTurnsAllowed(conn.hub.url) !== conn.helloAutomatedTurns ||
-          deps.settings.workerSessionCap(conn.hub.url) !== conn.helloWorkerSessionCap
+          deps.settings.workerSessionCap(conn.hub.url) !== conn.helloWorkerSessionCap ||
+          deps.settings.reviewerEngine(conn.hub.url) !== conn.helloReviewerEngine
         ) {
           send(conn, runnerSettingsFrame(conn.hub.url));
         }
@@ -477,6 +516,20 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       case 'pong':
         return;
       case 'turn':
+        // The owner picked this review's engine and asked to keep it for this machine.
+        if (frame.review?.rememberEngine && isMachineReviewEngine(frame.engine)) {
+          try {
+            if (deps.settings.reviewerEngine(conn.hub.url) !== frame.engine) {
+              deps.settings.setReviewerEngine(conn.hub.url, frame.engine);
+              send(conn, runnerSettingsFrame(conn.hub.url));
+              notify();
+            }
+          } catch (err) {
+            logger.warn(
+              `[desktop-runner] could not save the reviewer engine: ${(err as Error).message}`,
+            );
+          }
+        }
         // The machine's own switch wins over whatever the Hub believes.
         if (frame.automation && !deps.settings.automatedTurnsAllowed(conn.hub.url)) {
           send(conn, {
@@ -766,6 +819,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     conn.welcomed = false;
     conn.helloAutomatedTurns = null;
     conn.helloWorkerSessionCap = null;
+    conn.helloReviewerEngine = null;
     socket.addEventListener('open', () => {
       const automatedTurns =
         deps.settings.automatedTurnsAllowed(conn.hub.url) &&
@@ -773,6 +827,8 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       const workerSessionCap = deps.settings.workerSessionCap(conn.hub.url);
       conn.helloAutomatedTurns = automatedTurns;
       conn.helloWorkerSessionCap = workerSessionCap;
+      const reviewerEngine = deps.settings.reviewerEngine(conn.hub.url);
+      conn.helloReviewerEngine = reviewerEngine;
       send(conn, {
         type: 'hello',
         protocolVersion: DESKTOP_RUNNER_PROTOCOL_VERSION,
@@ -789,6 +845,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         ),
         automatedTurns,
         ...(workerSessionCap !== null ? { workerSessionCap } : {}),
+        ...(reviewerEngine ? { reviewerEngine } : {}),
       });
     });
     socket.addEventListener('message', (ev) => {
@@ -928,6 +985,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         welcomed: false,
         helloAutomatedTurns: null,
         helloWorkerSessionCap: null,
+        helloReviewerEngine: null,
       };
       connections.set(url, conn);
       void open(conn);
@@ -1052,6 +1110,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     const automatedTurns = deps.settings.automatedTurnsAllowed(base);
     const workerSessionCap = deps.settings.workerSessionCap(base);
     const hubWorkerSessionCap = hubDefaultCaps.get(base) ?? null;
+    const reviewerEngine = deps.settings.reviewerEngine(base);
     const conn = connections.get(base);
     if (!conn) {
       const reason = allowed ? stopped.get(base) : undefined;
@@ -1061,6 +1120,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
           automatedTurns,
           workerSessionCap,
           hubWorkerSessionCap,
+          reviewerEngine,
           state: 'stopped',
           message: reason,
         };
@@ -1070,6 +1130,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         automatedTurns,
         workerSessionCap,
         hubWorkerSessionCap,
+        reviewerEngine,
         state: 'off',
         message: allowed ? 'Signed out of this Hub.' : null,
       };
@@ -1079,6 +1140,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       automatedTurns,
       workerSessionCap,
       hubWorkerSessionCap,
+      reviewerEngine,
       state: conn.state,
       message: conn.message,
     };
@@ -1125,6 +1187,14 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     notify();
   }
 
+  function setReviewerEngine(hubUrl: string, engine: string | null) {
+    deps.settings.setReviewerEngine(hubUrl, engine);
+    const base = normalizeRemoteBase(hubUrl) ?? hubUrl;
+    const conn = connections.get(base);
+    if (conn?.welcomed) send(conn, runnerSettingsFrame(base));
+    notify();
+  }
+
   /**
    * Stop an automated turn here: the local server gets the same cancel the
    * Hub's Stop sends, and its `turn-done` tells the Hub it was stopped here.
@@ -1160,6 +1230,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     setAllowed,
     setAutomatedTurnsAllowed,
     setWorkerSessionCap,
+    setReviewerEngine,
     stopAutomatedTurn,
     automatedTurns: (): AutomatedTurn[] => automated.list(),
     automatedTurn: (hubUrl: string, turnId: string) => automated.get(hubUrl, turnId),
@@ -1202,7 +1273,12 @@ export function withRunnerOps(
   service: RemoteHubService,
   runner: Pick<
     DesktopRunner,
-    'status' | 'setAllowed' | 'sync' | 'setAutomatedTurnsAllowed' | 'setWorkerSessionCap'
+    | 'status'
+    | 'setAllowed'
+    | 'sync'
+    | 'setAutomatedTurnsAllowed'
+    | 'setWorkerSessionCap'
+    | 'setReviewerEngine'
   >,
 ): RemoteHubBridgeService {
   const withStatus = <T extends { url: string }>(hub: T) => ({
@@ -1235,12 +1311,15 @@ export function withRunnerOps(
     verify: thenSync(service.verify, withStatus),
     // The removed Hub has no runner any more; its row disappears.
     remove: thenSync(service.remove),
-    setRunnerAllowed: ({ id, allowed, automatedTurns, workerSessionCap }) => {
+    setRunnerAllowed: ({ id, allowed, automatedTurns, workerSessionCap, reviewerEngine }) => {
       const valid = (v: unknown) => v === undefined || typeof v === 'boolean';
       if (
         !valid(allowed) ||
         !valid(automatedTurns) ||
-        (allowed === undefined && automatedTurns === undefined && workerSessionCap === undefined)
+        (allowed === undefined &&
+          automatedTurns === undefined &&
+          workerSessionCap === undefined &&
+          reviewerEngine === undefined)
       ) {
         throw new RemoteHubError(
           'invalid_request',
@@ -1255,8 +1334,17 @@ export function withRunnerOps(
           throw new RemoteHubError('invalid_request', (err as Error).message);
         }
       }
+      let engine: string | null | undefined;
+      if (reviewerEngine !== undefined) {
+        try {
+          engine = normalizeReviewerEngine(reviewerEngine);
+        } catch (err) {
+          throw new RemoteHubError('invalid_request', (err as Error).message);
+        }
+      }
       const hub = service.list().find((h) => h.id === id);
       if (!hub) throw new RemoteHubError('unknown_hub', 'No remote Hub with that id.');
+      if (engine !== undefined) runner.setReviewerEngine(hub.url, engine);
       if (typeof allowed === 'boolean') runner.setAllowed(hub.url, allowed);
       if (typeof automatedTurns === 'boolean') {
         if (automatedTurns && !runner.status(hub.url).allowed) {

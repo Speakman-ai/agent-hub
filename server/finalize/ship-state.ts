@@ -179,6 +179,8 @@ export interface FinalizeShipStateOnDemandReview {
   findingCount: number;
   partial: boolean;
   changesInProgress: boolean;
+  /** Set when its engine could not start: the engines that can (may be empty). */
+  engineChoices: string[] | null;
 }
 
 export interface FinalizeShipState {
@@ -712,6 +714,7 @@ function buildOnDemand(
       findingCount: latest.findings.length,
       partial: latest.partial,
       changesInProgress: latest.changesInProgress,
+      engineChoices: latest.status === 'failed' ? latest.engineChoices : null,
     },
     findings,
   };

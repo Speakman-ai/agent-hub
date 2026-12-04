@@ -301,6 +301,27 @@ describe('runDesktopRunnerTurn', () => {
     expect(desktopTurnNeverRan(outcome)).toBe(false);
   });
 
+  it("names the machine once when the session's engine cannot start there", async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    t.reg!.handleFrame({
+      type: 'turn-error',
+      turnId,
+      sessionId: 's1',
+      code: 'engine_unavailable',
+      message: 'Codex could not start on this computer.',
+      engineFailure: { engine: 'codex-cli', kind: 'broken_install', ref: 'ab12cd34' },
+    });
+    await run;
+    const errors = t.broadcasts.filter((b) => b.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0]!.error)).toContain(
+      'Codex could not start on Alice Mac. Its install looks incomplete. Reinstall the Codex CLI on that computer, or switch this session to another engine.',
+    );
+  });
+
   it('never gives the slot back for an offline machine', () => {
     expect(desktopTurnNeverRan({ status: 'failed', disconnected: true, delivered: false })).toBe(
       false,

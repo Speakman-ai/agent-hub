@@ -23,6 +23,18 @@ export const REVIEW_CHANGES_COMMANDS = {
 const NOT_CONNECTED = 'Agent Hub: this editor is not connected to an Agent Hub session.';
 const SHOW_FINDINGS = 'Show findings';
 const CANCEL = 'Cancel review';
+const OTHER_ENGINE = 'Review with another engine';
+
+const ENGINE_LABELS: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  'codex-cli': 'Codex',
+  'cursor-agent': 'Cursor',
+  'grok-cli': 'Grok',
+};
+
+export function engineName(engine: string): string {
+  return ENGINE_LABELS[engine] ?? engine;
+}
 
 /** `m:ss`, or `h:mm:ss` past an hour. */
 export function elapsedText(ms: number): string {
@@ -109,11 +121,42 @@ export function registerReviewChanges(
       review.status === 'failed'
         ? vscode.window.showWarningMessage
         : vscode.window.showInformationMessage;
-    const actions = review.findingCount > 0 ? [SHOW_FINDINGS] : [];
+    const choices = review.status === 'failed' ? (review.engineChoices ?? null) : null;
+    const actions = [
+      ...(review.findingCount > 0 ? [SHOW_FINDINGS] : []),
+      ...(choices?.length ? [OTHER_ENGINE] : []),
+    ];
     const picked = await show(`Agent Hub: ${text}`, ...actions);
     if (picked === SHOW_FINDINGS) {
       await vscode.commands.executeCommand(REVIEW_COMMANDS.showFindings);
+    } else if (picked === OTHER_ENGINE && choices) {
+      await reviewWithOtherEngine(choices, review.ranOn);
     }
+  }
+
+  /**
+   * The person picks the engine, and whether to keep it for this machine.
+   * The review never switches engine on its own.
+   */
+  async function reviewWithOtherEngine(choices: string[], machine: string | null): Promise<void> {
+    const engine = await vscode.window.showQuickPick(
+      choices.map((id) => ({ label: engineName(id), id })),
+      { placeHolder: 'Review with which engine?' },
+    );
+    if (!engine) return;
+    let rememberEngine = false;
+    if (machine) {
+      const keep = await vscode.window.showQuickPick(
+        [
+          { label: 'Just this review', keep: false },
+          { label: `Use ${engine.label} for every review on ${machine}`, keep: true },
+        ],
+        { placeHolder: `Run this review with ${engine.label}` },
+      );
+      if (!keep) return;
+      rememberEngine = keep.keep;
+    }
+    await reviewChanges({ engine: engine.id, rememberEngine });
   }
 
   function onState(): void {
@@ -132,7 +175,9 @@ export function registerReviewChanges(
     if (!reply.ok) void vscode.window.showInformationMessage(`Agent Hub: ${reply.message}`);
   }
 
-  async function reviewChanges(): Promise<void> {
+  async function reviewChanges(
+    opts: { engine?: string; rememberEngine?: boolean } = {},
+  ): Promise<void> {
     if (!send) {
       void vscode.window.showWarningMessage(NOT_CONNECTED);
       return;
@@ -145,7 +190,11 @@ export function registerReviewChanges(
       if (picked === CANCEL) await cancel();
       return;
     }
-    const reply = await send({ type: 'startReview' });
+    const reply = await send(
+      opts.engine
+        ? { type: 'startReview', engine: opts.engine, rememberEngine: opts.rememberEngine === true }
+        : { type: 'startReview' },
+    );
     if (!reply.ok) {
       void vscode.window.showWarningMessage(`Agent Hub: ${reply.message}`);
       return;

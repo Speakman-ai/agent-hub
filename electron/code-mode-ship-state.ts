@@ -312,6 +312,16 @@ function mapOnDemandReview(raw: unknown): ShipOnDemandReview | null {
     findingCount: count !== null && count >= 0 ? count : 0,
     partial: r.partial === true,
     changesInProgress: r.changesInProgress === true,
+    ...withEngineChoices(r.engineChoices),
+  };
+}
+/** Engine ids for Review with another engine; nothing when absent or malformed. */
+function withEngineChoices(raw: unknown): { engineChoices?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  return {
+    engineChoices: raw
+      .filter((e): e is string => typeof e === 'string' && /^[a-z0-9-]{1,40}$/.test(e))
+      .slice(0, 8),
   };
 }
 

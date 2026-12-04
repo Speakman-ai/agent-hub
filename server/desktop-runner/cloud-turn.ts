@@ -14,6 +14,10 @@
  * normal cancel path works unchanged. A runner that is offline when the turn
  * is sent leaves an error message in the session; there is no spawn fallback.
  */
+import {
+  engineStartFailureMessage,
+  sanitizeFailureText,
+} from '../../shared/utils/engineStartFailure.js';
 import { v4 as uuidv4 } from 'uuid';
 import { wrapGuestChatProcess, type ActiveChatProcess } from '../active-chat-process.js';
 import type { BroadcastFn } from '../types.js';
@@ -144,8 +148,20 @@ export function withAutomation(raw: unknown, automation: TurnAutomation | null):
   });
 }
 
-function errorText(err: unknown): string {
-  if (err instanceof DesktopRunnerTurnError) return err.message;
+function errorText(err: unknown, machine: string): string {
+  if (err instanceof DesktopRunnerTurnError) {
+    // The session's engine could not start there: say which machine, once.
+    if (err.code === 'engine_unavailable' && err.engineFailure) {
+      return engineStartFailureMessage({
+        engine: err.engineFailure.engine,
+        kind: err.engineFailure.kind,
+        machine,
+        purpose: 'turn',
+        ref: err.engineFailure.ref,
+      });
+    }
+    return sanitizeFailureText(err.message, 600) || 'The turn failed.';
+  }
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -201,7 +217,9 @@ export async function runDesktopRunnerTurn(
       deps.stmts.touchSession.run(sessionId);
     } catch (err) {
       // A duplicate id means the row is already stored.
-      logger.warn(`[desktop-runner] could not store message ${id}: ${errorText(err)}`);
+      logger.warn(
+        `[desktop-runner] could not store message ${id}: ${errorText(err, machineLabel(target))}`,
+      );
     }
   };
 
@@ -307,9 +325,10 @@ export async function runDesktopRunnerTurn(
       args.onUndelivered(
         offline
           ? { code: 'offline', reason: `${machineLabel(target)} went offline as the run started.` }
-          : { code: 'send_failed', reason: errorText(err) },
+          : { code: 'send_failed', reason: errorText(err, machineLabel(target)) },
       );
-    } else fail(offline ? desktopRunnerOfflineMessage(target) : errorText(err));
+    } else
+      fail(offline ? desktopRunnerOfflineMessage(target) : errorText(err, machineLabel(target)));
     deps.recomputeState(sessionId);
     return { status: 'failed', disconnected: offline, delivered: false };
   }
@@ -327,7 +346,9 @@ export async function runDesktopRunnerTurn(
       args.model,
     );
   } catch (err) {
-    logger.warn(`[desktop-runner] active task for ${sessionId}: ${errorText(err)}`);
+    logger.warn(
+      `[desktop-runner] active task for ${sessionId}: ${errorText(err, machineLabel(target))}`,
+    );
   }
   deps.recomputeState(sessionId);
 
@@ -363,8 +384,8 @@ export async function runDesktopRunnerTurn(
     outcome = { status: 'failed', disconnected, delivered: true };
     fail(
       disconnected
-        ? `${machineLabel(target)} disconnected before the turn finished. ${errorText(err)}`
-        : errorText(err),
+        ? `${machineLabel(target)} disconnected before the turn finished. ${errorText(err, machineLabel(target))}`
+        : errorText(err, machineLabel(target)),
     );
   } finally {
     if (deps.activeProcesses.get(sessionId) === handle) deps.activeProcesses.delete(sessionId);

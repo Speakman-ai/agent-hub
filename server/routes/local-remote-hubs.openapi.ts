@@ -2,6 +2,7 @@
  * Zod schemas + OpenAPI registrations for `server/routes/local-remote-hubs.ts`.
  */
 
+import { MACHINE_REVIEW_ENGINES } from '../../shared/utils/engineStartFailure.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 
 const ErrorResponse = registerComponent(
@@ -62,6 +63,10 @@ export const RemoteHubSchema = registerComponent(
             description:
               "The Hub's default for that cap, from its last welcome. Null before the first one or from a Hub that does not send it.",
           }),
+          reviewerEngine: z.string().nullable().optional().openapi({
+            description:
+              "The engine reviews from this Hub run with on this computer. Null uses the reviewer agent's engine.",
+          }),
           state: z.enum(['off', 'connecting', 'connected', 'retrying', 'stopped']),
           message: z.string().nullable(),
         })
@@ -114,11 +119,18 @@ export const SetRemoteHubRunnerBody = z
       description:
         'How many epic worker sessions this computer runs at once for this Hub, rounded and clamped to 1 to 32. Null goes back to the Hub default. Setting a number needs automated turns allowed. Workers already running are not stopped when it is lowered.',
     }),
+    reviewerEngine: z.enum(MACHINE_REVIEW_ENGINES).nullable().optional().openapi({
+      description:
+        "The engine reviews from this Hub run with on this computer (on-demand reviews and Finalize reviews). Null goes back to the reviewer agent's engine.",
+    }),
   })
   .refine(
     (b) =>
-      b.allowed !== undefined || b.automatedTurns !== undefined || b.workerSessionCap !== undefined,
-    { message: 'allowed, automatedTurns or workerSessionCap is required' },
+      b.allowed !== undefined ||
+      b.automatedTurns !== undefined ||
+      b.workerSessionCap !== undefined ||
+      b.reviewerEngine !== undefined,
+    { message: 'allowed, automatedTurns, workerSessionCap or reviewerEngine is required' },
   )
   .openapi({ description: 'Body for PUT /api/local/remote-hubs/{hubId}/runner.' });
 
@@ -291,7 +303,7 @@ registerPath({
   summary:
     'Allow or stop local sessions and automated turns from a remote Hub on this machine, and set its epic worker limit',
   description:
-    "Local sessions are off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login. `automatedTurns` (on by default) lets automation the user started on that Hub run turns here; turning it off takes effect at once without reconnecting. `workerSessionCap` sets how many epic worker sessions the Hub runs here at once; the Hub uses it for the next card it dispatches.",
+    "Local sessions are off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login. `automatedTurns` (on by default) lets automation the user started on that Hub run turns here; turning it off takes effect at once without reconnecting. `workerSessionCap` sets how many epic worker sessions the Hub runs here at once; the Hub uses it for the next card it dispatches. `reviewerEngine` sets the engine reviews from that Hub run with here.",
   request: {
     params: HubIdParams,
     body: { content: { 'application/json': { schema: SetRemoteHubRunnerBody } } },

@@ -13,6 +13,16 @@
  * session id, so the board/wiki proxy and the terminal key off the same id.
  */
 import { randomUUID } from 'node:crypto';
+import {
+  classifyEngineStartFailure,
+  engineStartFailureMessage,
+  MACHINE_REVIEW_ENGINES,
+  sanitizeFailureText,
+  type EngineStartFailure,
+  type EngineStartFailureKind,
+} from '../../shared/utils/engineStartFailure.js';
+import { failureRef, type EnginePreflight } from './engine-preflight.js';
+import { classifyEngineFailure } from '../engine-failover.js';
 import { createTurnSnapshotter, type TurnSnapshotMessage } from './turn-snapshot.js';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -175,6 +185,8 @@ export class ReviewTurnError extends Error {
   constructor(
     readonly code: 'engine_unavailable' | 'fetch_failed' | 'failed',
     message: string,
+    /** With `engine_unavailable`: why the engine could not start, and the raw output for the log. */
+    readonly engineStart: { kind: EngineStartFailureKind; detail: string } | null = null,
   ) {
     super(message);
     this.name = 'ReviewTurnError';
@@ -296,6 +308,13 @@ export interface LocalRunnerHostDeps {
    * review turns are refused.
    */
   runReviewTurn?: (args: LocalReviewTurnArgs) => Promise<string>;
+  /**
+   * Checks that an engine CLI starts on this machine before a turn or review
+   * uses it. Absent: no check, and failures are reported as they come.
+   */
+  enginePreflight?: EnginePreflight;
+  /** Engines a review may be offered with when the reviewer's cannot start. */
+  reviewEngines?: readonly string[];
   /** Fetch `origin/<baseBranch>` in `folder` and diff the branch against it. */
   collectReviewDiff?: (args: {
     folder: string;
@@ -474,7 +493,15 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   /** Strip local paths from the free-text fields of a frame bound for the Hub. */
   const redactFrame = (frame: RunnerToHubFrame): RunnerToHubFrame => {
     switch (frame.type) {
-      case 'turn-error':
+      case 'turn-error': {
+        // The one place a failure leaves this machine: a short line, never a
+        // stack, spawn arguments, env or paths. The full text goes to the log.
+        const message = sanitizeFailureText(redact(frame.message), 600) || 'The turn failed.';
+        if (message !== frame.message) {
+          logger.warn(`[desktop-runner] turn ${frame.turnId} failed: ${frame.message}`);
+        }
+        return { ...frame, message };
+      }
       case 'pty-error':
         return { ...frame, message: redact(frame.message) };
       case 'preview-status':
@@ -497,6 +524,78 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   };
 
   const preview: LocalPreviewManager | null = deps.createPreview?.(out) ?? null;
+
+  /**
+   * The turn-error for an engine that could not start: one readable message,
+   * the raw detail in this machine's log under a ref, and for a review the
+   * engines that can run it instead.
+   */
+  async function engineStartFailure(
+    engine: string,
+    kind: EngineStartFailureKind,
+    detail: string,
+    purpose: 'review' | 'turn',
+  ): Promise<{ message: string; engineFailure: EngineStartFailure }> {
+    const ref = failureRef();
+    logger.warn(`[desktop-runner] ${engine} could not start (${kind}, ref ${ref}): ${detail}`);
+    deps.enginePreflight?.invalidate(engine);
+    let usableEngines: string[] | undefined;
+    if (purpose === 'review' && deps.enginePreflight) {
+      const candidates = (deps.reviewEngines ?? MACHINE_REVIEW_ENGINES).filter(
+        (e) => e !== engine && deps.isKnownEngine(e),
+      );
+      try {
+        usableEngines = await deps.enginePreflight.usable(candidates);
+      } catch {
+        usableEngines = [];
+      }
+    }
+    return {
+      message: engineStartFailureMessage({ engine, kind, machine: null, purpose, ref }),
+      engineFailure: { engine, kind, ref, ...(usableEngines ? { usableEngines } : {}) },
+    };
+  }
+
+  /** Null when the engine starts here (or there is no check). */
+  async function preflightFailure(
+    engine: string,
+    purpose: 'review' | 'turn',
+  ): Promise<{ message: string; engineFailure: EngineStartFailure } | null> {
+    if (!deps.enginePreflight) return null;
+    let result;
+    try {
+      result = await deps.enginePreflight.check(engine);
+    } catch (err) {
+      logger.warn(`[desktop-runner] engine check for ${engine} threw: ${(err as Error)?.message}`);
+      return null;
+    }
+    return result.ok ? null : engineStartFailure(engine, result.kind, result.detail, purpose);
+  }
+
+  /**
+   * A real run (review or session turn) failed with output that looks like
+   * an engine failure: confirm it before saying so. A failing re-check
+   * confirms it; a sign-in failure from the run stands even when the check
+   * passes (it cannot see a rejected key). Without a check, only a sign-in
+   * failure or a spawn error on the engine's own path counts. Null: an
+   * ordinary failure, logged here.
+   */
+  async function confirmRunFailure(
+    engine: string,
+    looksLike: EngineStartFailureKind,
+    detail: string,
+    purpose: 'review' | 'turn',
+    label: string,
+  ): Promise<{ message: string; engineFailure: EngineStartFailure } | null> {
+    deps.enginePreflight?.invalidate(engine);
+    const recheck = deps.enginePreflight ? await preflightFailure(engine, purpose) : null;
+    if (recheck) return recheck;
+    const trustRun =
+      looksLike === 'not_signed_in' || (!deps.enginePreflight && looksLike === 'not_installed');
+    if (trustRun) return engineStartFailure(engine, looksLike, detail, purpose);
+    logger.warn(`[desktop-runner] ${label}: ${engine} failed but starts fine here: ${detail}`);
+    return null;
+  }
 
   /** The linked project, and the session row for `sessionId` under it (created when missing). */
   function ensureSession(
@@ -1087,6 +1186,19 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       if (!state.detached) out(hub.hubUrl, f);
     };
     try {
+      const unavailable = deps.enginePreflight
+        ? await preflightFailure(frame.engine, 'review')
+        : null;
+      if (unavailable) {
+        relay({
+          type: 'turn-error',
+          turnId,
+          sessionId,
+          code: 'engine_unavailable',
+          ...unavailable,
+        });
+        return;
+      }
       const resolved = await reviewFolder(hub, sessionId, frame.remoteProjectId);
       if (!resolved.ok) {
         throw new HostError(
@@ -1133,6 +1245,35 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     } catch (err) {
       if (state.cancelled) {
         relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
+        return;
+      }
+      if (err instanceof ReviewTurnError && err.engineStart) {
+        const unavailable = await confirmRunFailure(
+          frame.engine,
+          err.engineStart.kind,
+          err.engineStart.detail,
+          'review',
+          `review ${turnId}`,
+        );
+        if (unavailable) {
+          relay({
+            type: 'turn-error',
+            turnId,
+            sessionId,
+            code: 'engine_unavailable',
+            ...unavailable,
+          });
+          return;
+        }
+        // Not an engine failure after all: report the run's own reason, not
+        // the install or sign-in hint it was first read as.
+        relay({
+          type: 'turn-error',
+          turnId,
+          sessionId,
+          code: 'failed',
+          message: err.engineStart.detail || 'The review failed.',
+        });
         return;
       }
       const code: HostError['code'] =
@@ -1217,6 +1358,24 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       if (!state.detached) out(hub.hubUrl, f);
     };
     try {
+      // Only awaited when there is a check, so a turn without one starts as before.
+      const unavailable = deps.enginePreflight
+        ? await preflightFailure(frame.engine, 'turn')
+        : null;
+      if (unavailable) {
+        relay({
+          type: 'turn-error',
+          turnId,
+          sessionId,
+          code: 'engine_unavailable',
+          ...unavailable,
+        });
+        return;
+      }
+      if (deps.enginePreflight && (state.cancelled || state.detached)) {
+        relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
+        return;
+      }
       const { folder, note } =
         knownFolder(project, sessionId) ??
         (await resolveFolder(project, sessionId, agentId, reuseOnly));
@@ -1235,14 +1394,63 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       await snapshotTurn('start', sessionId, turnId, folder);
       snapshotted = true;
       deps.setSystemPrompt(sessionId, localSystemPrompt(frame, folder), frame.access ?? null);
+      // An error that looks like the engine failing to start or sign in is
+      // held until the turn ends and confirmed, so the Hub never shows the
+      // CLI's raw output for it.
+      let heldError: { event: Record<string, unknown>; looksLike: EngineStartFailureKind } | null =
+        null;
       untap = deps.addBroadcastTap((data) => {
         if (data.sessionId !== sessionId) return;
         // The Hub knows the cloud agent, not the local one it was mapped to.
         const event = data.agentId === agentId ? { ...data, agentId: frame.agentId } : data;
+        if (data.type === 'error' && typeof data.error === 'string') {
+          const looksLike =
+            classifyEngineStartFailure({ text: data.error }) ??
+            (classifyEngineFailure(data.error) === 'engine-auth' ? 'not_signed_in' : null);
+          if (looksLike) {
+            heldError ??= { event, looksLike };
+            return;
+          }
+        }
         relay({ type: 'event', turnId, sessionId, event });
       });
       await deps.handleChat({ type: 'chat', agentId, sessionId, content: frame.message });
       await waitIdle(sessionId);
+      const held = heldError as {
+        event: Record<string, unknown>;
+        looksLike: EngineStartFailureKind;
+      } | null;
+      if (held && !state.cancelled) {
+        const raw = String(held.event.error);
+        const unavailable = await confirmRunFailure(
+          frame.engine,
+          held.looksLike,
+          raw,
+          'turn',
+          `turn ${turnId}`,
+        );
+        if (unavailable) {
+          await endSnapshot();
+          relay({
+            type: 'turn-error',
+            turnId,
+            sessionId,
+            code: 'engine_unavailable',
+            ...unavailable,
+          });
+          return;
+        }
+        // An ordinary failure: pass it on as one plain line.
+        relay({
+          type: 'event',
+          turnId,
+          sessionId,
+          event: {
+            ...held.event,
+            error: sanitizeFailureText(redact(raw), 600) || 'The turn failed.',
+          },
+        });
+      }
       // The agent may have switched branches; the Hub shows (and hands off) what is checked out.
       if (!state.detached && deps.prepareWorktree) {
         await reportWorkspace(hub.hubUrl, sessionId, folder);

@@ -67,6 +67,16 @@ export function mapReviewSummary(raw: unknown): ShipOnDemandReview | null {
     findingCount: findings,
     partial: r.partial === true,
     changesInProgress: r.changesInProgress === true,
+    ...withEngineChoices(r.engineChoices),
+  };
+}
+/** Engine ids for Review with another engine; nothing when absent or malformed. */
+function withEngineChoices(raw: unknown): { engineChoices?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  return {
+    engineChoices: raw
+      .filter((e): e is string => typeof e === 'string' && /^[a-z0-9-]{1,40}$/.test(e))
+      .slice(0, 8),
   };
 }
 
@@ -78,6 +88,7 @@ export function createEditorOnDemandReview(deps: EditorReviewDeps) {
   async function post(
     target: EditorBridgeTarget,
     path: string,
+    body: Record<string, unknown> = {},
   ): Promise<
     | { ok: true; body: Record<string, unknown> }
     | { ok: false; status: number | null; message: string; hubError?: string }
@@ -94,7 +105,7 @@ export function createEditorOnDemandReview(deps: EditorReviewDeps) {
           'Content-Type': 'application/json',
           'X-API-Key': deps.getKey(target.hubUrl),
         },
-        body: '{}',
+        body: JSON.stringify(body),
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -149,8 +160,15 @@ export function createEditorOnDemandReview(deps: EditorReviewDeps) {
     return { ok: true, value: { review, alreadyRunning } };
   }
 
-  async function start(target: EditorBridgeTarget): Promise<EditorReviewResult> {
-    const res = await post(target, '');
+  async function start(
+    target: EditorBridgeTarget,
+    opts: { engine?: string; rememberEngine?: boolean } = {},
+  ): Promise<EditorReviewResult> {
+    const res = await post(
+      target,
+      '',
+      opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {},
+    );
     if (!res.ok) {
       return {
         ok: false,

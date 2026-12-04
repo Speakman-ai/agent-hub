@@ -42,7 +42,24 @@ export interface OnDemandReviewSummary {
   partial: boolean;
   /** The session agent was working while the review read the changes. */
   changesInProgress: boolean;
+  /** The engine the review ran with; null on reviews from before it was kept. */
+  engine: string | null;
+  /**
+   * Set when the engine could not start where the review runs: the engines
+   * that can, for Review with another engine (may be empty).
+   */
+  engineChoices: string[] | null;
   findings: OnDemandFindingSummary[];
+}
+
+function engineChoices(raw: string | null | undefined): string[] | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return Array.isArray(v) ? v.filter((e): e is string => typeof e === 'string') : null;
+  } catch {
+    return null;
+  }
 }
 
 export function summarizeOnDemandReview(
@@ -64,6 +81,8 @@ export function summarizeOnDemandReview(
     changedFileCount: row.changed_file_count,
     partial: row.partial === 1,
     changesInProgress: row.changes_in_progress === 1,
+    engine: row.engine ?? null,
+    engineChoices: engineChoices(row.engine_choices),
     findings: findings.map((f) => ({
       id: f.id,
       path: f.file_path || null,

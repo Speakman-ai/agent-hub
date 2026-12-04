@@ -61,6 +61,7 @@ import { ensureKanbanCardForSession } from '../finalize/ensure-kanban-card.js';
 import { triggerFinalizeRun } from '../finalize/trigger-run.js';
 import { desktopRunnerTarget } from '../desktop-runner/session-runner.js';
 import { startDesktopFinalizeHandoff } from '../desktop-runner/finalize-handoff.js';
+import { isMachineReviewEngine } from '../../shared/utils/engineStartFailure.js';
 import {
   isSpikeSession,
   SPIKE_SESSION_SHIP_ERROR,
@@ -358,6 +359,16 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     },
   );
 
+  /** Review with another engine, from a Finalize note: a review engine, or null. */
+  const parseReviewerEngineFromBody = (
+    body: unknown,
+  ): { engine: string; remember: boolean } | null => {
+    const b = (body ?? {}) as { reviewerEngine?: unknown; rememberReviewerEngine?: unknown };
+    return isMachineReviewEngine(b.reviewerEngine)
+      ? { engine: b.reviewerEngine, remember: b.rememberReviewerEngine === true }
+      : null;
+  };
+
   /**
    * A desktop-run session's code is on its owner's machine: Finalize reviews
    * it there and moves it to the Hub after approval (or hands off first for
@@ -379,6 +390,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       userId: areq.authViaApiKey ? null : (areq.authUserId ?? null),
       clientMachineId: typeof rawMachine === 'string' ? rawMachine : null,
       mode: parseFinalizeModeFromBody(req.body),
+      reviewerEngine: parseReviewerEngineFromBody(req.body),
     });
     if (!started.ok) {
       return { status: started.status, body: { error: started.error, message: started.message } };
