@@ -138,29 +138,49 @@ function fire(wc: FakeWebContents, event: string, ...args: unknown[]) {
 beforeEach(() => openExternal.mockClear());
 
 describe('Code mode panel for a local-server session', () => {
-  it('never loads a Hub page or registers the panel, and shows the placeholder', async () => {
-    const { handle, panel, panels, win } = open({ hub: 'local', hubUrl: 'http://localhost:3051' });
-    await handle.loadEditor('http://127.0.0.1:4000/?folder=x');
-    expect(panel.webContents.loads).toEqual([]);
-    expect(panels.hubFor(panel.webContents.id)).toBeNull();
-    expect(win.children).not.toContain(panel);
-    fire(win.webContents, 'did-finish-load');
-    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toMatchObject({
-      state: 'unavailable',
-    });
+  const LOCAL = 'http://localhost:3051';
+  const SELECTION = { path: 'a.ts', startLine: 1, endLine: 1, languageId: 'ts', text: 'x' };
 
+  it("loads the local server's panel route, Chat first, and registers the panel as local", () => {
+    const { panel, panels } = open({ hub: 'local', hubUrl: LOCAL });
+    expect(panel.webContents.loads).toEqual([`${LOCAL}/panel/proj/session/s-1`]);
+    expect(panels.hubFor(panel.webContents.id)).toBe(LOCAL);
+    expect(panels.sessionFor(panel.webContents.id)).toBe('s-1');
+    expect(panels.kindFor(panel.webContents.id)).toBe('local');
+  });
+
+  it('keeps the panel on the local origin; a remote Hub link opens in the browser', () => {
+    const { panel } = open({ hub: 'local', hubUrl: LOCAL });
+    let prevented = false;
+    for (const l of panel.webContents.listeners('will-navigate') as Listener[]) {
+      l({ preventDefault: () => (prevented = true) }, 'https://hub.example.com/panel/x');
+    }
+    expect(prevented).toBe(true);
+    expect(openExternal).toHaveBeenCalledWith('https://hub.example.com/panel/x');
+  });
+
+  it('goes offline while the local server is down, and reloads the same page once it is back', () => {
+    const { handle, panel, win } = open({ hub: 'local', hubUrl: LOCAL });
+    fire(panel.webContents, 'did-finish-load');
     handle.focusPanelTab('board');
-    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.panelRetry, {});
-    expect(panel.webContents.loads).toEqual([]);
-    expect(
-      handle.insertIntoComposer({
-        path: 'a.ts',
-        startLine: 1,
-        endLine: 1,
-        languageId: 'ts',
-        text: 'x',
-      }),
-    ).toMatchObject({ ok: false });
+    fire(panel.webContents, 'did-fail-load', -102, 'ERR_CONNECTION_REFUSED', LOCAL, true);
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toMatchObject({
+      state: 'offline',
+      host: 'localhost:3051',
+    });
+    expect(win.children).not.toContain(panel);
+    expect(handle.insertIntoComposer(SELECTION)).toMatchObject({ ok: false });
+
+    const loads = panel.webContents.loads.length;
+    handle.retryPanelIfOffline();
+    expect(panel.webContents.loads.slice(loads)).toEqual([`${LOCAL}/panel/proj/session/s-1/board`]);
+    fire(panel.webContents, 'did-finish-load');
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toEqual({ state: 'ready' });
+    expect(handle.insertIntoComposer(SELECTION)).toEqual({ ok: true });
+
+    // Nothing to do when the panel is up.
+    handle.retryPanelIfOffline();
+    expect(panel.webContents.loads.slice(loads)).toHaveLength(1);
   });
 });
 

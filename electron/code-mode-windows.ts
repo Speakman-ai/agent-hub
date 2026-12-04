@@ -69,6 +69,8 @@ export interface CodeModeWindowHandle {
    * until a loading panel finishes; refused while the panel is offline.
    */
   insertIntoComposer(selection: EditorSelection): { ok: true } | { ok: false; message: string };
+  /** Reload the panel when it shows the offline state; a no-op otherwise. */
+  retryPanelIfOffline(): void;
   close(): void;
 }
 
@@ -142,6 +144,7 @@ export function codeModeWindowKey(hubUrl: string, sessionId: string): string {
 interface Entry {
   key: string;
   sessionId: string;
+  hub: CodeModeHub;
   folder: string;
   win: CodeModeWindowHandle;
   /** Revoked when the window closes. */
@@ -280,6 +283,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     const entry: Entry = {
       key,
       sessionId: target.sessionId,
+      hub: target.hub ?? 'remote',
       folder: resolved.folder,
       win,
       bridge:
@@ -433,6 +437,16 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return sent.ok ? sent : { ok: false, error: 'no-panel', message: sent.message };
   }
 
+  /**
+   * The local server came back after a restart: reload the panels of local
+   * sessions that went offline while it was down, so nobody has to press Retry.
+   */
+  function retryOfflinePanels(hub: CodeModeHub): void {
+    for (const entry of windows.values()) {
+      if (entry.hub === hub && isLive(entry)) entry.win.retryPanelIfOffline();
+    }
+  }
+
   /** The worktree of the session's open window; null when it has none. */
   function folderOf(sessionId: string): string | null {
     return liveEntry(sessionId)?.folder ?? null;
@@ -446,6 +460,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     focusPanelTab,
     openFile,
     sendSelection,
+    retryOfflinePanels,
     /** Session ids with an open window; a worktree removal waits while one is open. */
     sessions: () => [...windows.values()].filter(isLive).map((e) => e.sessionId),
   };

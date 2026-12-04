@@ -12,8 +12,11 @@ import {
   panelShowsTab,
 } from './code-mode-panel.js';
 import { isAllowedBridgeOrigin } from './local-session-bridge.js';
+import { remoteAuthHeaders } from './remote-auth-scope.js';
 
 const HUB = 'https://hub.example.com';
+const LOCAL = 'http://localhost:3051';
+const LOCAL_ORIGINS = [LOCAL, 'http://127.0.0.1:3051'];
 
 describe('panel URL', () => {
   it('opens the Chat tab on the session by default', () => {
@@ -40,6 +43,26 @@ describe('panel URL', () => {
 
   it('refuses a non-http Hub URL', () => {
     expect(buildCodeModePanelUrl('file:///etc', { projectId: 'p', sessionId: 's' })).toBeNull();
+  });
+
+  it('builds the local server panel URL, with and without a base path', () => {
+    expect(buildCodeModePanelUrl(LOCAL, { projectId: 'proj', sessionId: 's-1' })).toBe(
+      'http://localhost:3051/panel/proj/session/s-1',
+    );
+    expect(
+      buildCodeModePanelUrl('http://127.0.0.1:3051/hub/', {
+        projectId: 'proj',
+        sessionId: 's-1',
+        tab: 'epic',
+      }),
+    ).toBe('http://127.0.0.1:3051/hub/panel/proj/session/s-1/epic');
+  });
+
+  it('keeps a local panel on the local server origin', () => {
+    expect(isPanelUrlOnHub('http://localhost:3051/panel/p/session/s/wiki', LOCAL)).toBe(true);
+    expect(isPanelUrlOnHub('http://localhost:3050/', LOCAL)).toBe(false);
+    expect(isPanelUrlOnHub('http://127.0.0.1:3051/', LOCAL)).toBe(false);
+    expect(isPanelUrlOnHub(HUB, LOCAL)).toBe(false);
   });
 
   it('stays on the Hub origin only', () => {
@@ -84,6 +107,18 @@ describe('panel preload gate', () => {
     ).toBe(false);
   });
 
+  it('never gives a local panel the bridge or the machine id', () => {
+    const permissive = () => true;
+    expect(
+      panelAwareBridgeAllowed({
+        senderOrigin: LOCAL,
+        panelHubUrl: LOCAL,
+        panelKind: 'local',
+        isAllowedBridgeOrigin: permissive,
+      }),
+    ).toBe(false);
+  });
+
   it('leaves the main window on the normal gate', () => {
     expect(
       panelAwareBridgeAllowed({
@@ -102,6 +137,10 @@ describe('panel preload gate', () => {
     expect(reg.sessionFor(8)).toBeNull();
     expect(reg.hubFor(8)).toBeNull();
     expect(reg.hubFor(undefined)).toBeNull();
+    expect(reg.kindFor(7)).toBe('remote');
+    reg.register(9, LOCAL, 's-2', 'local');
+    expect(reg.kindFor(9)).toBe('local');
+    expect(reg.kindFor(8)).toBeNull();
     reg.unregister(7);
     expect(reg.hubFor(7)).toBeNull();
   });
@@ -149,6 +188,46 @@ describe('Code mode panel API gate', () => {
   it('refuses a panel registered without a session', () => {
     expect(allow(HUB, HUB, null)).toBe(false);
   });
+
+  describe('local panel', () => {
+    const isLocalOrigin = (origin: string | null | undefined) =>
+      !!origin && LOCAL_ORIGINS.includes(origin);
+    const allowLocal = (
+      senderOrigin: string,
+      panelHubUrl: string | null,
+      panelKind: 'local' | 'remote' | null = 'local',
+    ) =>
+      codeModePanelApiAllowed({
+        senderOrigin,
+        panelHubUrl,
+        panelSessionId: panelHubUrl ? 's-1' : null,
+        panelKind,
+        isAllowedBridgeOrigin: gate,
+        isLocalOrigin,
+      });
+
+    it('gives the API to a local panel on the local server origin', () => {
+      expect(allowLocal(LOCAL, LOCAL)).toBe(true);
+    });
+
+    it('refuses a local panel that navigated elsewhere', () => {
+      expect(allowLocal(HUB, LOCAL)).toBe(false);
+      expect(allowLocal('http://127.0.0.1:3051', LOCAL)).toBe(false);
+      expect(allowLocal('https://evil.example', LOCAL)).toBe(false);
+    });
+
+    it('refuses a panel registered as local on an origin that is not the local server', () => {
+      expect(allowLocal(HUB, HUB)).toBe(false);
+    });
+
+    it('refuses the main window on the local UI', () => {
+      expect(allowLocal(LOCAL, null, null)).toBe(false);
+    });
+
+    it('refuses a remote panel on the local origin', () => {
+      expect(allowLocal(LOCAL, LOCAL, 'remote')).toBe(false);
+    });
+  });
 });
 
 describe('panel connection and sign-in', () => {
@@ -167,6 +246,63 @@ describe('panel connection and sign-in', () => {
     });
     expect(panelMayWriteAuth(conn, HUB)).toBe(false);
     expect(panelMayWriteAuth({ mode: 'local', remoteUrl: '', apiKey: '' }, HUB)).toBe(false);
+  });
+});
+
+describe('local panel connection and credentials', () => {
+  const remoteA = { mode: 'remote', remoteUrl: HUB, apiKey: 'hub-a-key' };
+  const localConn = { mode: 'local', remoteUrl: '', apiKey: '' };
+  const hubAJwt = { token: 'hub-a-jwt', origin: HUB };
+
+  it('gives a local panel same-origin local mode while the app is on remote Hub A', () => {
+    expect(panelConnectionConfig(remoteA, LOCAL, 'local')).toEqual(localConn);
+    expect(panelConnectionConfig(localConn, LOCAL, 'local')).toEqual(localConn);
+  });
+
+  it('never lets a local panel write the sign-in slot', () => {
+    expect(panelMayWriteAuth(remoteA, LOCAL, 'local')).toBe(false);
+    expect(panelMayWriteAuth(localConn, LOCAL, 'local')).toBe(false);
+    // Even a connection that names the local origin as its remote.
+    expect(
+      panelMayWriteAuth({ mode: 'remote', remoteUrl: LOCAL, apiKey: '' }, LOCAL, 'local'),
+    ).toBe(false);
+  });
+
+  it('app on remote Hub A, panel on local: local requests carry no Hub A JWT or key', () => {
+    for (const url of [
+      `${LOCAL}/panel/proj/session/s-1`,
+      `${LOCAL}/api/sessions/s-1/messages`,
+      'ws://localhost:3051/ws',
+      'http://127.0.0.1:3051/api/agents',
+    ]) {
+      expect(
+        remoteAuthHeaders({ connection: remoteA, authRecord: hubAJwt, requestUrl: url }),
+      ).toEqual({});
+      expect(remoteAuthHeaders({ connection: remoteA, authRecord: null, requestUrl: url })).toEqual(
+        {},
+      );
+    }
+    // Hub A's own panel still gets its sign-in.
+    expect(
+      remoteAuthHeaders({ connection: remoteA, authRecord: hubAJwt, requestUrl: `${HUB}/api/x` }),
+    ).toEqual({ Authorization: 'Bearer hub-a-jwt' });
+  });
+
+  it('app in local mode, panel on remote Hub A: nothing local goes to Hub A', () => {
+    const localJwt = { token: 'local-jwt', origin: LOCAL };
+    expect(
+      remoteAuthHeaders({
+        connection: localConn,
+        authRecord: localJwt,
+        requestUrl: `${HUB}/api/x`,
+      }),
+    ).toEqual({});
+    expect(panelConnectionConfig(localConn, HUB)).toEqual({
+      mode: 'remote',
+      remoteUrl: HUB,
+      apiKey: '',
+    });
+    expect(panelMayWriteAuth(localConn, HUB)).toBe(false);
   });
 });
 

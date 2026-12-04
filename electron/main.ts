@@ -681,6 +681,7 @@ function serverGone(proc: ChildProcess | null, how: string) {
 function onServerRestarted() {
   desktopRunner.sync();
   void desktopRunner.refreshFolders();
+  codeModeWindows.retryOfflinePanels('local');
   if (mainWindow && !mainWindow.isDestroyed() && !isDev && !isRemoteMode()) {
     mainWindow.loadURL(`http://localhost:${localServerPort()}`);
   }
@@ -804,7 +805,9 @@ function createWindow() {
 ipcMain.on('get-connection-config', (event) => {
   const panelHub = codeModePanels.hubFor(event.sender.id);
   const config = readConnectionConfig();
-  event.returnValue = panelHub ? panelConnectionConfig(config, panelHub) : config;
+  event.returnValue = panelHub
+    ? panelConnectionConfig(config, panelHub, codeModePanels.kindFor(event.sender.id) ?? 'remote')
+    : config;
 });
 
 ipcMain.on('save-connection-config', (event, config) => {
@@ -817,7 +820,8 @@ ipcMain.on('save-connection-config', (event, config) => {
 // load. Passing `null` clears the token (logout).
 ipcMain.on('save-auth-token', (event, record) => {
   const panelHub = codeModePanels.hubFor(event.sender.id);
-  if (!panelHub || panelMayWriteAuth(readConnectionConfig(), panelHub)) {
+  const panelKind = codeModePanels.kindFor(event.sender.id) ?? 'remote';
+  if (!panelHub || panelMayWriteAuth(readConnectionConfig(), panelHub, panelKind)) {
     writeAuthToken(authRecordFromIpc(event, record));
   }
   event.returnValue = true;
@@ -1108,6 +1112,7 @@ function senderMayUseBridge(event: {
   return panelAwareBridgeAllowed({
     senderOrigin: event.senderFrame?.origin,
     panelHubUrl: codeModePanels.hubFor(event.sender.id),
+    panelKind: codeModePanels.kindFor(event.sender.id),
     isAllowedBridgeOrigin: (origin) =>
       isAllowedBridgeOrigin(origin, {
         remoteBases: configuredRemoteBases(),
@@ -1116,7 +1121,7 @@ function senderMayUseBridge(event: {
   });
 }
 
-/** The Code mode panel API gate: a registered panel on its own session's Hub. */
+/** The Code mode panel API gate: a registered panel on its own session's Hub (remote or local). */
 function panelApiSession(event: {
   sender: { id: number };
   senderFrame?: { origin?: string } | null;
@@ -1126,11 +1131,13 @@ function panelApiSession(event: {
     senderOrigin: event.senderFrame?.origin,
     panelHubUrl: codeModePanels.hubFor(event.sender.id),
     panelSessionId: sessionId,
+    panelKind: codeModePanels.kindFor(event.sender.id),
     isAllowedBridgeOrigin: (origin) =>
       isAllowedBridgeOrigin(origin, {
         remoteBases: configuredRemoteBases(),
         localOrigins: localUiOrigins(),
       }),
+    isLocalOrigin: (origin) => !!origin && isLocalUiHub(origin),
   });
   return allowed ? sessionId : null;
 }
