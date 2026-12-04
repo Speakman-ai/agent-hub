@@ -2124,6 +2124,13 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN runner_machine_id TEXT');
     db.exec('ALTER TABLE finalize_runs ADD COLUMN runner_machine_name TEXT');
   }
+  // phase_detail: JSON FinalizePhaseDetail (shared/utils/finalizePhaseDetail.ts),
+  // e.g. a local step waiting for the session's offline machine. NULL: none.
+  try {
+    db.prepare('SELECT phase_detail FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN phase_detail TEXT');
+  }
   // local_approval_run_id: on a Hub run started by a desktop hand-off, the
   // machine run whose reviewer approval it may reuse for the same head.
   try {
@@ -8425,7 +8432,7 @@ function initDb(dataDir: string): void {
         LIMIT 1`,
     ),
     getActiveFinalizeRuns: db.prepare(
-      `SELECT id, session_id, phase, status
+      `SELECT id, session_id, phase, status, phase_detail
          FROM finalize_runs
         WHERE session_id IS NOT NULL
           AND status NOT IN ${FINALIZE_TERMINAL_STATUSES_SQL}
@@ -8563,6 +8570,9 @@ function initDb(dataDir: string): void {
     ),
     // Terminal-state write. Sets status + ended_at + (optional)
     // failure_reason. Used by rebase phase on `rebase_aborted` / `timeout`.
+    updateFinalizeRunPhaseDetail: db.prepare(
+      `UPDATE finalize_runs SET phase_detail = ? WHERE id = ?`,
+    ),
     failFinalizeRun: db.prepare(
       `UPDATE finalize_runs
           SET status = ?,

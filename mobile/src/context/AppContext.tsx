@@ -1235,6 +1235,8 @@ export function AppProvider({ children }: any) {
               runId: data.run_id,
               status: data.status,
               phase: data.phase ?? null,
+              // Only events about a waiting machine carry it; undefined leaves it alone.
+              phaseDetail: 'phase_detail' in data ? data.phase_detail : undefined,
               bump: Date.now(),
             });
           }

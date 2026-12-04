@@ -73,6 +73,7 @@ import {
 } from './automation.js';
 import { latestLocalApprovalFor } from './local-approval.js';
 import type { CancelSignal } from './fix-dispatch.js';
+import { setFinalizeRunPhaseDetail, waitingForMachine } from './machine-wait.js';
 
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
 /** How many times a rebase conflict goes to the session agent before the run fails. */
@@ -247,6 +248,12 @@ export function createMachineGit(
   let waitNoted = false;
   // Set once preflight accepts the branch; every later step must find it.
   let expectedBranch: string | null = null;
+  // Set once the run row exists. Preflight runs before it, so its wait has
+  // only the session note.
+  let runId: string | null = null;
+  const report = (detail: Parameters<typeof setFinalizeRunPhaseDetail>[2]): void => {
+    if (runId) setFinalizeRunPhaseDetail(deps, runId, detail);
+  };
   const machineGit = async function machineGit(
     op: 'status' | 'rebase',
   ): Promise<DesktopRunnerFinalizeGitOutcome> {
@@ -261,6 +268,7 @@ export function createMachineGit(
           `Finalize is waiting for ${machine} to reconnect. It continues when the desktop app is back.`,
         );
       }
+      report(waitingForMachine(machine, new Date(Date.now() + holdMs)));
       const back = await waitForMachine(
         registry,
         args.ownerUserId,
@@ -268,8 +276,12 @@ export function createMachineGit(
         holdMs,
         args.signal,
       );
-      if (args.signal?.aborted) return CANCELLED;
+      if (args.signal?.aborted) {
+        report(null);
+        return CANCELLED;
+      }
       if (!back) {
+        report({ kind: 'machine_hold_expired', machine });
         return {
           ok: false,
           code: 'offline',
@@ -278,6 +290,7 @@ export function createMachineGit(
             : `${machine} did not reconnect in time.`,
         };
       }
+      report(null);
     }
     const blocked = args.automationGate?.();
     if (blocked) {
@@ -304,6 +317,10 @@ export function createMachineGit(
     /** Pin the session branch for every later step of this run. */
     lockBranch(branch: string) {
       expectedBranch = branch;
+    },
+    /** Report later waits for the machine on this run. */
+    bindRun(id: string) {
+      runId = id;
     },
   });
 }
@@ -714,6 +731,7 @@ export async function runDesktopFinalize(
       runner: { machineId: target.machineId, machineName: machine },
       onRunCreated: (runId) => {
         registeredRunId = runId;
+        machineGit.bindRun(runId);
         registerFinalizeRunAbort(runId, abort);
       },
     };

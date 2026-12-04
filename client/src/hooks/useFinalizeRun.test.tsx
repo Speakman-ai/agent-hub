@@ -861,6 +861,23 @@ describe('useFinalizeRun — helpers', () => {
     expect(describeRunPhase(null)).toBe('idle');
   });
 
+  it('describeRunPhase names the machine a local step waits for, and why it gave up', () => {
+    const waiting = JSON.stringify({
+      kind: 'waiting_for_machine',
+      machine: 'Ryans-MBP',
+      since: '2026-12-04T10:00:00.000Z',
+      expiresAt: null,
+    });
+    expect(describeRunPhase('reviewing', 'review', waiting)).toBe(
+      'Waiting for Ryans-MBP to reconnect',
+    );
+    expect(describeRunPhase('reviewing', 'review', null)).toBe('reviewing');
+    expect(describeRunPhase('failed', 'review', waiting)).toBe('failed');
+    expect(
+      describeRunPhase('failed', 'review', { kind: 'machine_hold_expired', machine: 'Ryans-MBP' }),
+    ).toBe('Ryans-MBP did not reconnect in time');
+  });
+
   it('formatDuration handles seconds / minutes / hours and edge cases', () => {
     expect(formatDuration(null)).toBe('—');
     expect(formatDuration(NaN)).toBe('—');

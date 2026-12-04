@@ -128,7 +128,7 @@ function RunHeader({
   wallSeconds,
   onJumpToSession,
 }: any) {
-  const label = describeRunPhase(status, phase);
+  const label = describeRunPhase(status, phase, run?.phase_detail);
   const tone = headerToneFor(status, isPaused);
   const Icon = headerIconFor(status, isPaused);
   // Map the two known trigger sources to a friendly label; pass anything

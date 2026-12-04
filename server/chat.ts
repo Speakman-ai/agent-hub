@@ -346,6 +346,7 @@ import {
 import { recomputeSessionState } from './session-state.js';
 import { clearOwnActiveTaskAfterDisplacedClose } from './displaced-turn-cleanup.js';
 import { billSessionTurnDurationIfTaggedToFinalize } from './finalize/budget.js';
+import { heldFinalizeTurnPhaseDetail } from './finalize/machine-wait.js';
 import {
   notifyFinalizeSessionTurnEnd,
   notifyFinalizeSessionSpawnFailed,
@@ -3194,6 +3195,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             const machine = machineLabelOf(desktopTarget);
             if (held.ok) {
               console.info(`[desktop-runner] held ${source.kind} turn for ${sessionId}`);
+              heldFinalizeTurnPhaseDetail({ stmts: stmts!, broadcast }).held(
+                source,
+                machine,
+                held.heldTurn.expiresAt,
+              );
               persistCloseCardGateSystemMessage(sessionId, decision.message, {
                 kind: 'desktop_turn_held',
                 source: source.kind,
@@ -3259,6 +3265,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: blocked }));
           // Automation has nobody watching a socket: say it in the session.
           else if (refusal && desktopSource && decision.action === 'refuse') {
+            if (decision.code === 'automation_off') {
+              heldFinalizeTurnPhaseDetail({ stmts: stmts!, broadcast }).automationOff(
+                desktopSource,
+                machineLabelOf(desktopTarget),
+              );
+            }
             persistCloseCardGateSystemMessage(sessionId, refusal, {
               kind: 'desktop_turn_refused',
               code: decision.code,

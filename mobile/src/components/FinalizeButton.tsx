@@ -109,6 +109,10 @@ export default function FinalizeButton({
       id: lastFinalizeRunEvent.runId || prev?.id,
       status: lastFinalizeRunEvent.status || prev?.status,
       phase: lastFinalizeRunEvent.phase ?? prev?.phase ?? null,
+      phase_detail:
+        lastFinalizeRunEvent.phaseDetail !== undefined
+          ? lastFinalizeRunEvent.phaseDetail
+          : (prev?.phase_detail ?? null),
     }));
     setLoadedOnce(true);
   }, [lastFinalizeRunEvent, sessionId]);
@@ -265,7 +269,7 @@ export default function FinalizeButton({
     const label =
       optimisticPending && !blocked
         ? 'Running: queued'
-        : `Running: ${describeRunPhase(status, phase)}`;
+        : `Running: ${describeRunPhase(status, phase, run?.phase_detail)}`;
     return (
       <View style={[styles.container, compact && styles.containerCompact]}>
         {!compact && (

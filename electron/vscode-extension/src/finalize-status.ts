@@ -238,7 +238,12 @@ function statusFor(
       detail = 'fixing review changes';
     }
     const failing = counts.failed > 0 || changes || phase === 'fixing';
-    if (run.ranOn && run.active) detail += ` on ${literal(oneLine(run.ranOn, 80))}`;
+    if (run.phaseDetail && run.active) {
+      // Names the machine already: `review: Waiting for Ana Mac to reconnect`.
+      detail += `: ${literal(oneLine(run.phaseDetail, 120))}`;
+    } else if (run.ranOn && run.active) {
+      detail += ` on ${literal(oneLine(run.ranOn, 80))}`;
+    }
     return {
       text: `$(sync~spin) Finalize: ${detail}`,
       tooltip: `Agent Hub: Finalize at ${level}, ${detail}. Click to follow it in the panel.`,

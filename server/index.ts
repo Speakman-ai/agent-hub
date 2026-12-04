@@ -269,6 +269,7 @@ import createPerUserMuseAuthRoutes from './routes/per-user-muse-auth.js';
 import createWorkflowRoutes from './routes/workflows.js';
 import { failStuckWorkflowRunsOnBoot } from './workflow-runner.js';
 import { failStuckFinalizeRunsOnBoot } from './finalize/boot-recovery.js';
+import { heldFinalizeTurnPhaseDetail } from './finalize/machine-wait.js';
 import { rerunInterruptedCiOnBoot } from './git-host/push-ci-boot-rerun.js';
 import {
   retriggerInterruptedFinalizeRunsOnBoot,
@@ -3080,12 +3081,15 @@ attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
       },
     });
   };
+  // A held Finalize fix turn: the run says it waits for the machine.
+  const heldFinalizeDetail = heldFinalizeTurnPhaseDetail({ stmts: stmts!, broadcast });
   attachHeldTurnDelivery({
     store: heldTurns,
     registry: desktopRunnerRegistry,
     deliver: async (turn) => {
       const session = stmts!.getSession.get(turn.sessionId) as SessionRow | undefined;
       if (!session || session.deleted_at || !handleChat) return;
+      heldFinalizeDetail.delivered(turn.source);
       await handleChat(null, {
         ...(turn.payload as unknown as ChatMessage),
         sessionId: turn.sessionId,
@@ -3097,6 +3101,7 @@ attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
       if (!session || session.deleted_at) return;
       const target = desktopRunnerTarget(session);
       const machine = target ? machineLabel(target) : 'the machine';
+      heldFinalizeDetail.automationOff(turn.source, target ? machine : 'its machine');
       noteInSession(
         turn.sessionId,
         `${desktopTurnSourceLabel(turn.source.kind)} did not run: automated turns are turned off in the desktop app on ${machine}.`,
@@ -3113,6 +3118,7 @@ attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
       if (!session || session.deleted_at) return;
       const target = desktopRunnerTarget(session);
       const machine = target ? machineLabel(target) : 'The machine';
+      heldFinalizeDetail.expired(turn.source, target ? machine : 'The machine');
       const minutes = Math.round(heldTurns.ttlMs / 60_000);
       noteInSession(
         turn.sessionId,

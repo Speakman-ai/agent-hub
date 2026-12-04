@@ -74,7 +74,7 @@ export default function CardBadge({ sessionId, prefetchedRun }: any) {
       ? run.mode === 'checks'
         ? 'checks passed'
         : 'review approved'
-      : describeRunPhase(status, phase);
+      : describeRunPhase(status, phase, run.phase_detail);
   const Icon = pickIcon(status, isPaused);
   const tone = pickTone(status, isPaused);
 

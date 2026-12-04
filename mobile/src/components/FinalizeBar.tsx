@@ -384,7 +384,7 @@ export default function FinalizeBar({
 
       {/* Live status line while a run is active */}
       {showFinalize && !workflowProject && !shipControlsHidden && btn.inFlight && (
-        <Text style={styles.statusLine}>{describeRunPhase(status, phase)}…</Text>
+        <Text style={styles.statusLine}>{describeRunPhase(status, phase, run?.phase_detail)}…</Text>
       )}
 
       {showFinalize && inheritedLabel ? (

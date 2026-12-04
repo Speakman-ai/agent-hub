@@ -39,6 +39,7 @@ import type {
   TurnAutomation,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import type { ReviewerCancelSignal } from './reviewer-dispatch.js';
+import { waitingForMachine, type ReportFinalizePhaseDetail } from './machine-wait.js';
 import {
   claimSessionProcessSlot,
   releaseSessionProcessSlot,
@@ -83,6 +84,8 @@ export interface DesktopReviewerDeps {
   holdMs?: number;
   /** How long the machine may take to compute the diff. */
   diffTimeoutMs?: number;
+  /** Show on the Finalize run that the review waits for the machine, and why it stopped. */
+  reportPhaseDetail?: ReportFinalizePhaseDetail;
 }
 
 /** A desktop-run session cleared to review on its machine. */
@@ -156,9 +159,16 @@ export async function prepareDesktopReview(
   const { sessionId, ownerUserId, target } = args;
   const holdMs = deps.holdMs ?? DESKTOP_REVIEW_HOLD_MS_DEFAULT;
   const deadline = Date.now() + holdMs;
+  const machine = machineLabel(target);
+  const report: ReportFinalizePhaseDetail = (runId, detail) =>
+    deps.reportPhaseDetail?.(runId, detail);
   let noted = false;
+  let waiting = false;
   for (;;) {
-    if (isCancelled(args.signal)) throw new DesktopReviewError('cancelled', 'cancelled');
+    if (isCancelled(args.signal)) {
+      if (waiting) report(args.runId, null);
+      throw new DesktopReviewError('cancelled', 'cancelled');
+    }
     const decision = decideDesktopTurn({
       target,
       ownerUserId,
@@ -169,6 +179,10 @@ export async function prepareDesktopReview(
       runner: desktopRunnerState(ownerUserId, target, registry),
     });
     if (decision.action === 'refuse') {
+      report(
+        args.runId,
+        decision.code === 'automation_off' ? { kind: 'machine_automation_off', machine } : null,
+      );
       deps.postNote(sessionId, decision.message);
       throw new DesktopReviewError(decision.code, decision.message);
     }
@@ -177,21 +191,34 @@ export async function prepareDesktopReview(
         deps.postNote(sessionId, decision.message);
         noted = true;
       }
+      if (!waiting) {
+        report(args.runId, waitingForMachine(machine, new Date(deadline)));
+        waiting = true;
+      }
       const left = deadline - Date.now();
-      const connected =
-        left > 0 &&
-        (await waitForMachine(registry, ownerUserId!, target.machineId, left, args.signal));
+      let connected: boolean;
+      try {
+        connected =
+          left > 0 &&
+          (await waitForMachine(registry, ownerUserId!, target.machineId, left, args.signal));
+      } catch (err) {
+        report(args.runId, null);
+        throw err;
+      }
       if (!connected) {
-        const message = `The review did not run: ${machineLabel(target)} did not reconnect in time.`;
+        const message = `The review did not run: ${machine} did not reconnect in time.`;
+        report(args.runId, { kind: 'machine_hold_expired', machine });
         deps.postNote(sessionId, message);
         throw new DesktopReviewError('hold_expired', message);
       }
+      report(args.runId, null);
+      waiting = false;
       continue;
     }
     // Allowed means the owner is known and acting for themselves.
     const owner = ownerUserId!;
     if (!registry.supports(owner, target.machineId, 'review-turn')) {
-      const message = `The desktop app on ${machineLabel(target)} is too old to run reviews. Update it and start Finalize again.`;
+      const message = `The desktop app on ${machine} is too old to run reviews. Update it and start Finalize again.`;
       deps.postNote(sessionId, message);
       throw new DesktopReviewError('unsupported', message);
     }

@@ -297,7 +297,7 @@ export default function FinalizeButton({
   let phaseLabel = inFlight
     ? optimisticBlock && !isFinalizeInFlight(status)
       ? 'queued'
-      : describeRunPhase(status, phase)
+      : describeRunPhase(status, phase, run?.phase_detail)
     : null;
   if (inFlight && runningStep && status === 'running') {
     phaseLabel = `${phaseLabel}: ${runningStep.name}`;

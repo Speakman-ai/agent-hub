@@ -15,6 +15,7 @@
  * source of truth for the disabled-button gate — letting it drift would
  * silently re-enable the button mid-run.
  */
+import { describeFinalizePhaseDetail } from '@shared/utils/finalizePhaseDetail';
 /** Terminal status codes — see `FinalizeRunStatus` in server/types.ts. */
 const TERMINAL_STATUSES = new Set([
   'pushed',
@@ -51,8 +52,11 @@ export function isFinalizeBlocked(status: any) {
  * sees "running checks" rather than the generic "running" once the
  * orchestrator entered the step-runner phase.
  */
-export function describeRunPhase(status: any, phase: any) {
+export function describeRunPhase(status: any, phase: any, phaseDetail?: unknown) {
   if (!status) return 'idle';
+  // The run's `phase_detail`, e.g. a local step waiting for the session's machine.
+  const detail = describeFinalizePhaseDetail(phaseDetail, status);
+  if (detail) return detail;
   switch (status) {
     case 'queued':
       return 'queued';

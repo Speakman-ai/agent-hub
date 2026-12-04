@@ -37,8 +37,16 @@ describe('finalizeSnapshotEventFromRow', () => {
       session_id: 'sess-1',
       phase: 'tasks',
       status: 'running',
+      phase_detail: null,
       snapshot: true,
     });
+  });
+
+  it('carries what the phase waits on, parsed', () => {
+    const detail = { kind: 'machine_hold_expired', machine: 'Ana Mac' };
+    expect(
+      finalizeSnapshotEventFromRow(row({ phase_detail: JSON.stringify(detail) }))?.phase_detail,
+    ).toEqual(detail);
   });
 
   it('preserves the parked ready_to_push state (non-terminal, button must reflect it)', () => {

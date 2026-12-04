@@ -34,6 +34,10 @@
  */
 
 import type { FinalizeRunPhase, FinalizeRunStatus } from '../types.js';
+import {
+  parseFinalizePhaseDetail,
+  type FinalizePhaseDetail,
+} from '../../shared/utils/finalizePhaseDetail.js';
 
 /**
  * The minimal `finalize_runs` row shape the snapshot builder consumes. A
@@ -45,6 +49,8 @@ export interface FinalizeSnapshotRunRow {
   session_id: string | null;
   phase: FinalizeRunPhase | null;
   status: FinalizeRunStatus;
+  /** JSON FinalizePhaseDetail; absent on rows read without the column. */
+  phase_detail?: string | null;
 }
 
 /**
@@ -61,6 +67,8 @@ export interface FinalizeSnapshotEvent {
   session_id: string;
   phase: FinalizeRunPhase | null;
   status: FinalizeRunStatus;
+  /** What the phase waits on (a machine), as on the live event; null when nothing. */
+  phase_detail: FinalizePhaseDetail | null;
   /**
    * Marks this as a connect-replay rather than a live transition. The client
    * ignores it (it reads run_id/session_id/phase/status), but it keeps the
@@ -96,6 +104,7 @@ export function finalizeSnapshotEventFromRow(
     session_id: row.session_id,
     phase: row.phase ?? null,
     status: row.status,
+    phase_detail: parseFinalizePhaseDetail(row.phase_detail),
     snapshot: true,
   };
 }

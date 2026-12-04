@@ -1,3 +1,4 @@
+import { describeFinalizePhaseDetail } from '@shared/utils/finalizePhaseDetail';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../utils/api';
 
@@ -338,6 +339,8 @@ export function useFinalizeRun({
           ...prev,
           phase: detail.phase ?? prev.phase,
           status: detail.status ?? prev.status,
+          // Present on events about a waiting machine; older events leave it alone.
+          ...('phase_detail' in detail ? { phase_detail: detail.phase_detail } : {}),
         };
       });
       const signal = abortRef.current?.signal;
@@ -602,10 +605,13 @@ export function isReadyToPush(status: any) {
 /**
  * Short human label for a phase + status pair. Used by both the card
  * badge and the run-level header in the checks panel so the two always
- * agree on wording.
+ * agree on wording. `phaseDetail` (the run's `phase_detail`) wins while it
+ * says something, e.g. that a local step waits for the session's machine.
  */
-export function describeRunPhase(status: any, phase?: any) {
+export function describeRunPhase(status: any, phase?: any, phaseDetail?: unknown) {
   if (!status) return 'idle';
+  const detail = describeFinalizePhaseDetail(phaseDetail, status);
+  if (detail) return detail;
   switch (status) {
     case 'queued':
       return 'queued';
