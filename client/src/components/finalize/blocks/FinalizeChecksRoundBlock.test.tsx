@@ -8,6 +8,24 @@ import FinalizeChecksRoundBlock from './FinalizeChecksRoundBlock';
 }));
 
 describe('FinalizeChecksRoundBlock', () => {
+  it('says the checks ran on the Hub for a session handed off from a machine', () => {
+    render(
+      <FinalizeChecksRoundBlock
+        projectId="proj-1"
+        message={{
+          metadata: JSON.stringify({
+            kind: 'finalize_checks_round',
+            runId: 'run-1',
+            round: 1,
+            steps: [{ index: 1, name: 'lint', state: 'passed', exitCode: 0 }],
+            ranOn: { hub: true },
+          }),
+        }}
+      />,
+    );
+    expect(screen.getByTestId('finalize-ran-on')).toHaveTextContent('On the Hub');
+  });
+
   it('renders step rows and opens log modal', async () => {
     render(
       <FinalizeChecksRoundBlock

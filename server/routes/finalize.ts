@@ -356,8 +356,9 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
   );
 
   /**
-   * A desktop-run session's code is on its owner's machine: Finalize first
-   * moves the session to the Hub. Null for every other session.
+   * A desktop-run session's code is on its owner's machine: Finalize reviews
+   * it there and moves it to the Hub after approval (or hands off first for
+   * an app too old for that). Null for every other session.
    */
   const desktopHandoff = (
     req: Request,
@@ -374,6 +375,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       session,
       userId: areq.authViaApiKey ? null : (areq.authUserId ?? null),
       clientMachineId: typeof rawMachine === 'string' ? rawMachine : null,
+      mode: parseFinalizeModeFromBody(req.body),
     });
     if (!started.ok) {
       return { status: started.status, body: { error: started.error, message: started.message } };
@@ -383,7 +385,8 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       body: {
         ok: true,
         run_id: null,
-        status: 'handing_off',
+        // `finalizing_local`: rebase and review run on the machine first.
+        status: started.local ? 'finalizing_local' : 'handing_off',
         message: started.message,
         card_id: card.id,
       },
@@ -651,6 +654,14 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
           .json({ error: 'no_session', message: 'Linked session was not found.' });
       }
 
+      // A machine run is the review half of Finalize; its branch is pushed by
+      // the hand-off, and only after the Hub ran checks.
+      if (run.runner_machine_id || desktopRunnerTarget(session)) {
+        return res.status(409).json({
+          error: 'desktop_run_session',
+          message: `This session runs on ${run.runner_machine_name ?? 'its machine'}. Press Finalize to hand it to the Hub for checks and push.`,
+        });
+      }
       const force = req.body?.force === true;
       const outcome = await runFinalizePush({ deps, project, run, card, session, force });
       if (!outcome.ok) {

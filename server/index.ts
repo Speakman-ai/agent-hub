@@ -375,6 +375,7 @@ import {
   collectLocalReviewDiff,
   createLocalReviewTurnRunner,
 } from './desktop-runner/local-review-turn.js';
+import { runLocalFinalizeGit } from './desktop-runner/local-finalize-git.js';
 import {
   createLocalTurnSnapshots,
   type LocalTurnSnapshots,
@@ -3343,6 +3344,8 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     setSessionWorktree: setDesktopRunnerWorktree,
     // Finalize reviews of desktop-run sessions: the diff and the reviewer CLI run here.
     collectReviewDiff: (args) => collectLocalReviewDiff(args),
+    // Finalize's rebase of a desktop-run session runs here, in its worktree.
+    finalizeGit: (args) => runLocalFinalizeGit(args),
     runReviewTurn: createLocalReviewTurnRunner({
       getConfig: () => config,
       bins: () => ({

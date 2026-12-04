@@ -138,6 +138,7 @@ import {
   postInfraTerminalMessage,
   resolveRetryGenerationCap,
 } from './infra-retry.js';
+import { findReusableLocalApproval } from './local-approval.js';
 import {
   recordFixDispatchCount,
   recordReviewerVerdict,
@@ -160,6 +161,8 @@ import {
   type FinalizeRebaseResultArgs,
   writeFinalizeRunStartedTimeline,
   writeFinalizeRunTerminalTimeline,
+  writeFinalizeReviewRoundTimeline,
+  type FinalizeRanOn,
   writeFinalizeTimelineMessage,
   type TimelineMessageDeps,
 } from './timeline-message.js';
@@ -506,6 +509,7 @@ export interface OrchestratorDeps {
       Pick<
         Stmts,
         | 'setFinalizeRunTestSelection'
+        | 'setFinalizeRunRunner'
         | ReviewHistoryStmtKey
         // Lesson crediting at the terminal outcome write (see lesson-credit.ts).
         | 'listFinalizeReviewFindingsForRun'
@@ -739,6 +743,24 @@ export interface OrchestratorOptions {
    */
   stallNotifyAfterMs?: number;
   stallAfterMs?: number;
+  /**
+   * The machine a desktop-run session's steps run on. Set, the run is the
+   * machine half of Finalize: `runRebasePhase`, `resolveHeadSha` and the
+   * reviewer reach the machine, nothing reads a Hub worktree, and no CI
+   * config is resolved (checks run on the Hub after the hand-off).
+   */
+  runner?: FinalizeRunRunner | null;
+  /**
+   * A Hub run started by a desktop hand-off: the machine run whose reviewer
+   * approval this run may reuse. See `local-approval.ts` for when it applies.
+   */
+  localApprovalRunId?: string | null;
+}
+
+/** Where a run's steps run when not on the Hub. */
+export interface FinalizeRunRunner {
+  machineId: string;
+  machineName: string;
 }
 
 /**
@@ -831,6 +853,14 @@ export async function runFinalize(
         'from better-sqlite3 at the production call-site.',
     );
   }
+
+  // Desktop-run sessions: each timeline step says whether it ran on the
+  // machine or on the Hub. Hub sessions leave it out.
+  const ranOn: FinalizeRanOn | null = opts.runner
+    ? { machine: opts.runner.machineName }
+    : opts.localApprovalRunId
+      ? { hub: true }
+      : null;
 
   const spawnEnv: NodeJS.ProcessEnv = { ...(opts.env ?? process.env) };
   mergeProjectSecretsSpawnEnv(spawnEnv, {
@@ -1077,6 +1107,23 @@ export async function runFinalize(
       log(`[finalize-trace] ${formatTraceFields({ event, run: runId, mode, ...fields })}`);
     };
 
+    if (opts.runner || opts.localApprovalRunId) {
+      try {
+        deps.stmts.setFinalizeRunRunner?.run(
+          opts.runner?.machineId ?? null,
+          opts.runner?.machineName ?? null,
+          opts.localApprovalRunId ?? null,
+          runId,
+        );
+      } catch (err) {
+        log(
+          `[finalize-orchestrator] runner write failed for run=${runId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
     // Pre-cancel: caller already aborted before we wired anything up.
     if (opts.signal?.aborted) {
       return cancelTerminal(deps, runId, log);
@@ -1167,7 +1214,7 @@ export async function runFinalize(
       );
     }
 
-    writeFinalizeRunStartedTimeline(orchestratorTimelineDeps(deps), {
+    writeFinalizeRunStartedTimeline(orchestratorTimelineDeps(deps, ranOn), {
       sessionId,
       runId,
       triggerSource: opts.triggerSource,
@@ -1408,13 +1455,19 @@ export async function runFinalize(
       // subscribers see the running total. The rebase phase wrote the DB
       // directly; we read back + broadcast.
       broadcastActiveSeconds(deps, runId);
+      // Stop pressed during the rebase (including a conflict-fix turn): the run
+      // ends cancelled, not as a rebase failure.
+      if (opts.signal?.aborted) {
+        trace('cancelled', { round: loopCount, at: 'rebase' });
+        return cancelTerminal(deps, runId, log);
+      }
       if (rebaseOutcome.kind === 'failed') {
         trace('rebase', {
           round: loopCount,
           result: 'failed',
           failureReason: rebaseOutcome.failureReason,
         });
-        writeFinalizeRebaseResultTimeline(orchestratorTimelineDeps(deps), {
+        writeFinalizeRebaseResultTimeline(orchestratorTimelineDeps(deps, ranOn), {
           sessionId,
           runId,
           round: loopCount,
@@ -1463,7 +1516,7 @@ export async function runFinalize(
             detail: 'rebase skipped — base branch unavailable or unsafe',
           });
         }
-        writeFinalizeRebaseResultTimeline(orchestratorTimelineDeps(deps), {
+        writeFinalizeRebaseResultTimeline(orchestratorTimelineDeps(deps, ranOn), {
           sessionId,
           runId,
           round: loopCount,
@@ -1531,14 +1584,17 @@ export async function runFinalize(
       // post-rebase HEAD and the base ref (NOT the base tip, which may have
       // advanced since the rebase ran). Best-effort — an unresolvable base
       // leaves the column null and the drift check fails open.
-      baseValidatedAgainst = await resolveBaseSha({
-        worktreePath,
-        baseBranch: opts.baseBranch,
-        headSha: headValidatedAgainst,
-        env: spawnEnv,
-        onWarn: (message) =>
-          log(`[finalize-orchestrator] base baseline degraded for run=${runId}: ${message}`),
-      });
+      // A machine run has no Hub worktree to read the base from.
+      baseValidatedAgainst = opts.runner
+        ? null
+        : await resolveBaseSha({
+            worktreePath,
+            baseBranch: opts.baseBranch,
+            headSha: headValidatedAgainst,
+            env: spawnEnv,
+            onWarn: (message) =>
+              log(`[finalize-orchestrator] base baseline degraded for run=${runId}: ${message}`),
+          });
       try {
         deps.stmts.updateFinalizeRunValidatedBaseSha?.run(baseValidatedAgainst, runId);
       } catch (err) {
@@ -1560,7 +1616,7 @@ export async function runFinalize(
         fullRerunNote: pendingFullRerunNote,
       };
       const rebaseMessageId = writeFinalizeRebaseResultTimeline(
-        orchestratorTimelineDeps(deps),
+        orchestratorTimelineDeps(deps, ranOn),
         rebaseArgs,
       );
       if (rebaseMessageId) roundRebaseMessage = { id: rebaseMessageId, args: rebaseArgs };
@@ -1763,18 +1819,21 @@ export async function runFinalize(
       let ciSource: CiConfigSource;
       let ciShadowed = false;
       try {
-        const resolved = await resolveCiConfig(
-          {
-            loadCommitted: loadCi,
-            readServerConfig: (scope) =>
-              getServerCiConfig(
-                deps.stmts,
-                opts.project.id,
-                scope === 'personal' ? opts.triggeredByUserId : null,
-              )?.yaml_text ?? null,
-          },
-          { committedPath: ciConfigPath, hasUser: Boolean(opts.triggeredByUserId) },
-        );
+        // A machine run reviews only; checks run on the Hub after the hand-off.
+        const resolved = opts.runner
+          ? { parseResult: null, source: 'none' as const, shadowed: false }
+          : await resolveCiConfig(
+              {
+                loadCommitted: loadCi,
+                readServerConfig: (scope) =>
+                  getServerCiConfig(
+                    deps.stmts,
+                    opts.project.id,
+                    scope === 'personal' ? opts.triggeredByUserId : null,
+                  )?.yaml_text ?? null,
+              },
+              { committedPath: ciConfigPath, hasUser: Boolean(opts.triggeredByUserId) },
+            );
         parseResult = resolved.parseResult;
         ciSource = resolved.source;
         ciShadowed = resolved.shadowed;
@@ -1807,11 +1866,13 @@ export async function runFinalize(
         // Loud on purpose: an operator who DELETED a working config needs to
         // see why no checks ran, not silently get a green run.
         trace('ci_absent', { round: loopCount, ciSource, checksSkipped: true });
-        writeFinalizeCiAbsentTimeline(orchestratorTimelineDeps(deps), {
-          sessionId,
-          runId,
-          round: loopCount,
-        });
+        if (!opts.runner) {
+          writeFinalizeCiAbsentTimeline(orchestratorTimelineDeps(deps, ranOn), {
+            sessionId,
+            runId,
+            round: loopCount,
+          });
+        }
       } else {
         checksRequired = checksRequestedByMode;
         if (!parseResult.ok) {
@@ -1917,7 +1978,51 @@ export async function runFinalize(
       // synthesize an `approved` verdict so the combined gate is driven
       // by the checks phase alone. `reviewRequired` is false only for
       // `mode === 'checks'`.
-      if (reviewRequired) {
+      // A Hub run after a desktop hand-off reuses the machine's approval while
+      // the head is exactly the commit it approved; any other head is reviewed.
+      const reusedApproval =
+        reviewRequired && opts.localApprovalRunId
+          ? findReusableLocalApproval(deps.stmts, {
+              approvalRunId: opts.localApprovalRunId,
+              sessionId,
+              projectId: opts.project.id,
+              headSha: headValidatedAgainst,
+            })
+          : null;
+      if (reusedApproval) {
+        lastReviewerOutcome = {
+          kind: 'success',
+          verdict: 'approved',
+          threadCount: 0,
+          activeSecondsBilled: 0,
+        };
+        try {
+          deps.stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
+        } catch (err) {
+          log(
+            `[finalize-orchestrator] reused-approval verdict write failed for run=${runId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+        writeFinalizeReviewRoundTimeline(orchestratorTimelineDeps(deps, ranOn), {
+          sessionId,
+          runId,
+          round: loopCount,
+          verdict: 'approved',
+          threads: [],
+          reusedFrom: {
+            machine: reusedApproval.runner_machine_name ?? reusedApproval.runner_machine_id ?? '',
+            runId: reusedApproval.id,
+          },
+        });
+        trace('reviewer', {
+          round: loopCount,
+          result: 'reused_local_approval',
+          approvalRun: reusedApproval.id,
+          head: headValidatedAgainst,
+        });
+      } else if (reviewRequired) {
         const reviewerTestSelection =
           testSelectionPolicy.mode === 'dynamic' && parsedCi
             ? await reviewerSelectionContextFor(
@@ -1942,6 +2047,7 @@ export async function runFinalize(
               broadcast: deps.broadcast,
               runReviewer: deps.runReviewer,
               transactional: deps.transactional ?? identityTransactional,
+              ranOn,
             },
             {
               runId,
@@ -1965,6 +2071,14 @@ export async function runFinalize(
                 humanFeedback.comments.length > 0 ? humanFeedback.comments : undefined,
               settledDisputes: readSettledDisputes(deps, sessionId, log),
               ...(reviewerTestSelection ? { testSelection: reviewerTestSelection } : {}),
+              // A machine run: the reviewer computes the diff there and acts
+              // for the user who started the run.
+              ...(opts.runner
+                ? {
+                    inputs: MACHINE_DIFF_PLACEHOLDER,
+                    actingForUserId: opts.triggeredByUserId,
+                  }
+                : {}),
             },
           );
         } catch (err) {
@@ -2179,7 +2293,7 @@ export async function runFinalize(
             reuseInstances = undefined;
             if (roundRebaseMessage) {
               annotateFinalizeRebaseFullRerun(
-                { ...orchestratorTimelineDeps(deps), stmts: deps.stmts, log },
+                { ...orchestratorTimelineDeps(deps, ranOn), stmts: deps.stmts, log },
                 {
                   messageId: roundRebaseMessage.id,
                   rebase: roundRebaseMessage.args,
@@ -2191,7 +2305,7 @@ export async function runFinalize(
             reuseInstances = roundJobReuse.keys;
             if (roundRebaseMessage) {
               annotateFinalizeRebaseReusedJobs(
-                { ...orchestratorTimelineDeps(deps), stmts: deps.stmts, log },
+                { ...orchestratorTimelineDeps(deps, ranOn), stmts: deps.stmts, log },
                 {
                   messageId: roundRebaseMessage.id,
                   rebase: roundRebaseMessage.args,
@@ -2262,6 +2376,7 @@ export async function runFinalize(
               stmts: deps.stmts,
               broadcast: deps.broadcast,
               logStore: deps.logStore,
+              ranOn,
             },
             {
               runId,
@@ -2817,13 +2932,11 @@ export async function runFinalize(
         // threaded onto the broadcast so live consumers (the sidebar
         // "ready to push" indicator) can distinguish a real full validation
         // from a single-phase park.
-        const fullyValidated = isBranchFullyValidated(
-          deps,
-          sessionId,
-          mode,
-          gateOutcome.validatedHeadSha,
-          runId,
-        );
+        // A machine run is the review half only: its checks run on the Hub
+        // after the hand-off, so it never announces ready to push.
+        const fullyValidated =
+          !opts.runner &&
+          isBranchFullyValidated(deps, sessionId, mode, gateOutcome.validatedHeadSha, runId);
         trace('ready_to_push', {
           round: loopCount,
           fullyValidated,
@@ -2845,7 +2958,7 @@ export async function runFinalize(
           validated: fullyValidated,
         });
         if (flakeRecovered.length > 0) {
-          writeFinalizeFlakeRecoveredTimeline(orchestratorTimelineDeps(deps), {
+          writeFinalizeFlakeRecoveredTimeline(orchestratorTimelineDeps(deps, ranOn), {
             sessionId,
             runId,
             round: loopCount,
@@ -2860,7 +2973,7 @@ export async function runFinalize(
         }
         if (fullyValidated) {
           lifecycle.onReadyToPush({ runId });
-          writeFinalizeReadyToPushTimeline(orchestratorTimelineDeps(deps), {
+          writeFinalizeReadyToPushTimeline(orchestratorTimelineDeps(deps, ranOn), {
             sessionId,
             runId,
             validatedHeadSha: gateOutcome.validatedHeadSha,
@@ -3295,8 +3408,11 @@ function encodeTraceValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function orchestratorTimelineDeps(deps: OrchestratorDeps): TimelineMessageDeps {
-  return { stmts: deps.stmts, broadcast: deps.broadcast, log: undefined };
+function orchestratorTimelineDeps(
+  deps: OrchestratorDeps,
+  ranOn: FinalizeRanOn | null = null,
+): TimelineMessageDeps {
+  return { stmts: deps.stmts, broadcast: deps.broadcast, log: undefined, ranOn };
 }
 
 function setPhase(
@@ -4253,6 +4369,17 @@ function buildNoProgressNudgeBody(branch: string, dirty: boolean, summary: strin
  * Production callers MUST inject `db.transaction(...)` from
  * `better-sqlite3` — see `reviewer-dispatch.ts` for the contract.
  */
+/**
+ * Review inputs for a machine run. The desktop reviewer replaces every diff
+ * field with what the machine computes; the Hub has no worktree to read.
+ */
+const MACHINE_DIFF_PLACEHOLDER: ReviewerLocalDiffInputs = {
+  baseSha: '',
+  headSha: '',
+  changedFiles: [],
+  unifiedDiff: '',
+};
+
 function identityTransactional<T>(fn: () => T): T {
   return fn();
 }

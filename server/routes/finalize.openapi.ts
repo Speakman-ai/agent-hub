@@ -396,9 +396,9 @@ const StartFinalizeRunPending = registerComponent(
         description:
           'Always `null` on the 202 path — the row was not visible within the synchronous poll window. Clients fall back to the WS event stream or `GET /api/sessions/:sessionId/finalize-runs/latest` to discover the id.',
       }),
-      status: z.enum(['queued', 'handing_off']).openapi({
+      status: z.enum(['queued', 'handing_off', 'finalizing_local']).openapi({
         description:
-          '`queued` when the run started but its row was not yet visible. `handing_off` for a desktop-run session: its machine is pushing the branch, the Hub then takes the session over and starts Finalize, and progress and failures are posted in the session.',
+          '`queued` when the run started but its row was not yet visible. `finalizing_local` for a desktop-run session: rebase, review and review fixes run on its machine, and the session moves to the Hub for checks only after the reviewer approves (at Build and Push or Auto Merge). `handing_off` for a desktop-run session whose desktop app cannot run Finalize on the machine: it pushes the branch, the Hub takes the session over and starts Finalize. Progress and failures are posted in the session.',
       }),
       message: z.string().openapi({
         description: 'Human-readable note explaining the fallback.',
@@ -852,6 +852,14 @@ const ShipStateRunSchema = z.object({
   pushedLevel: z.enum(['manual', 'review', 'push', 'merge']).nullable().openapi({
     description:
       'The automation level the run pushed under; null until it pushes. `merge` means the PR merges once its checks pass.',
+  }),
+  ranOn: z.string().nullable().openapi({
+    description:
+      "The machine name when the run's steps ran on the session's machine (a desktop-run session's rebase, review and review fixes); null when they ran on the Hub.",
+  }),
+  handingOff: z.boolean().openapi({
+    description:
+      'True while an approved machine run (`ranOn` set, `ready_to_push`) is being handed to the Hub. False when no hand-off is running: the run stopped at approval, or a hand-off failed and Finalize can be pressed again.',
   }),
   prMerge: z
     .object({

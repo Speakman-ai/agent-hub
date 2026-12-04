@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react';
-import { parseFinalizeChecksRoundMetadata } from '../../../utils/finalizeTimeline';
+import {
+  finalizeRanOnLabel,
+  parseFinalizeChecksRoundMetadata,
+} from '../../../utils/finalizeTimeline';
 import { checksRoundAnchorId } from '@shared/utils/sessionTimeline';
 import { relativeTime } from '../../../utils/time';
 import FinalizeStepLogModal from '../FinalizeStepLogModal';
@@ -18,6 +21,7 @@ export default function FinalizeChecksRoundBlock({ message, projectId }: any) {
   const failed = meta.steps.find((s: any) => s.state === 'failed');
   const passed = meta.steps.filter((s: any) => s.state === 'passed').length;
   const notSelected = meta.steps.filter((s: any) => s.state === 'not_selected').length;
+  const ranOn = finalizeRanOnLabel(message.metadata);
 
   return (
     <>
@@ -29,7 +33,17 @@ export default function FinalizeChecksRoundBlock({ message, projectId }: any) {
       >
         <div className="max-w-[95%] sm:max-w-[90%] w-full bg-slate-900/50 border border-slate-700/60 rounded-xl px-4 py-3">
           <header className="flex items-center justify-between gap-2 mb-2">
-            <span className="text-sm font-medium text-slate-200">{roundLabel}</span>
+            <span className="text-sm font-medium text-slate-200">
+              {roundLabel}
+              {ranOn ? (
+                <span
+                  className="ml-2 text-xs font-normal text-slate-400"
+                  data-testid="finalize-ran-on"
+                >
+                  {ranOn}
+                </span>
+              ) : null}
+            </span>
             <span className="text-xs text-slate-500">
               {failed
                 ? `${failed.name} failed`

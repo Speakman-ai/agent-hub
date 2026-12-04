@@ -72,6 +72,7 @@ import { SAFE_ARG_STRLEN_BYTES } from '../spawn-prompt-payload.js';
 import {
   readFinalizeLoopRound,
   writeFinalizeReviewRoundTimeline,
+  type FinalizeRanOn,
   type TimelineMessageDeps,
 } from './timeline-message.js';
 import {
@@ -344,6 +345,8 @@ export type RunReviewerOnLocalDiff = (args: {
 }) => Promise<ReviewerRunResult>;
 
 export interface ReviewerDispatchDeps {
+  /** Where the review ran, stamped on its timeline message (desktop-run sessions only). */
+  ranOn?: FinalizeRanOn | null;
   stmts: Pick<
     Stmts,
     | 'getFinalizeRun'
@@ -784,7 +787,7 @@ function clearReviewerStateForFailedPass(
 }
 
 function reviewerTimelineDeps(deps: ReviewerDispatchDeps): TimelineMessageDeps {
-  return { stmts: deps.stmts, broadcast: deps.broadcast };
+  return { stmts: deps.stmts, broadcast: deps.broadcast, ranOn: deps.ranOn ?? null };
 }
 
 function setPhase(

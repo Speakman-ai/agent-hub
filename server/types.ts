@@ -1840,6 +1840,11 @@ export interface FinalizeRunRow {
   pushed_by_automation?: number | null;
   /** Commit this run published, recorded before the push. NULL if it never pushed. */
   pushed_head_sha?: string | null;
+  /** The machine this run's steps ran on (a desktop-run session's local review); null: the Hub. */
+  runner_machine_id?: string | null;
+  runner_machine_name?: string | null;
+  /** A Hub run after a desktop hand-off: the machine run whose approval it may reuse. */
+  local_approval_run_id?: string | null;
 }
 
 /**
@@ -3082,6 +3087,7 @@ export interface Stmts {
    * bound and the timing / verdict columns left at their defaults.
    */
   insertFinalizeRun: Stmt;
+  setFinalizeRunRunner: Stmt;
   /**
    * Promote a finalize run to its terminal `pushed` state and write
    * `ended_at` in one atomic update. Called by the push step (§9) after

@@ -461,6 +461,31 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         if (!forward(unavailable)) unavailable();
         return;
       }
+      case 'finalize-git': {
+        const refuse = (code: 'not_linked' | 'local_server_unavailable', message: string) =>
+          send(conn, {
+            type: 'finalize-git-result',
+            requestId: frame.requestId,
+            sessionId: frame.sessionId,
+            ok: false,
+            code,
+            message,
+          });
+        if (!linked(conn, frame.remoteProjectId)) {
+          refuse(
+            'not_linked',
+            `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
+          );
+          return;
+        }
+        const unavailable = () =>
+          refuse(
+            'local_server_unavailable',
+            'The Agent Hub desktop app is not running its local server.',
+          );
+        if (!forward(unavailable)) unavailable();
+        return;
+      }
       case 'worktree-cleanup': {
         const answer = (outcome: 'not_linked' | 'failed' | 'busy', message: string) =>
           send(conn, {
@@ -573,7 +598,9 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         capabilities: DESKTOP_RUNNER_CAPABILITIES.filter(
           (c) =>
             (c !== 'preview-screencast' || !!deps.screencast) &&
-            (c !== 'session-handoff' || !!deps.pushBranch),
+            (c !== 'session-handoff' || !!deps.pushBranch) &&
+            // Local Finalize ends in the hand-off push, which main runs.
+            (c !== 'finalize-local' || !!deps.pushBranch),
         ),
         automatedTurns: deps.settings.automatedTurnsAllowed(conn.hub.url),
       });

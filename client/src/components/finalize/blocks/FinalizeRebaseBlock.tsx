@@ -1,6 +1,7 @@
 import { GitMerge, CheckCircle2, XCircle } from 'lucide-react';
 import {
   describeFinalizeRebaseReloop,
+  finalizeRanOnLabel,
   parseFinalizeRebaseMetadata,
 } from '../../../utils/finalizeTimeline';
 import { shortSha } from '../../../utils/prMessage';
@@ -12,6 +13,7 @@ export default function FinalizeRebaseBlock({ message }: any) {
 
   const roundLabel = meta.round > 0 ? `Rebase · round ${meta.round}` : 'Rebase';
   const reloopNote = describeFinalizeRebaseReloop(meta);
+  const ranOn = finalizeRanOnLabel(message.metadata);
   const Icon = meta.ok ? CheckCircle2 : XCircle;
   const tone = meta.ok ? 'text-emerald-300' : 'text-red-300';
   const border = meta.ok
@@ -28,6 +30,14 @@ export default function FinalizeRebaseBlock({ message }: any) {
               <Icon className="inline w-3.5 h-3.5 mr-1 -mt-0.5" />
               {roundLabel} — {meta.ok ? 'completed' : 'failed'}
               {meta.conflict ? ' (conflicts resolved)' : ''}
+              {ranOn ? (
+                <span
+                  className="ml-2 text-xs font-normal text-slate-400"
+                  data-testid="finalize-ran-on"
+                >
+                  {ranOn}
+                </span>
+              ) : null}
             </p>
             {meta.headSha ? (
               <p className="text-xs text-slate-400 mt-0.5">

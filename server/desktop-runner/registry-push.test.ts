@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { HubToRunnerFrame } from '../../shared/utils/desktopRunnerProtocol.js';
+import type {
+  DesktopRunnerCapability,
+  HubToRunnerFrame,
+} from '../../shared/utils/desktopRunnerProtocol.js';
 import { DesktopRunnerRegistry } from './registry.js';
 
 const SHA = 'c'.repeat(40);
 
 function connect(
   registry: DesktopRunnerRegistry,
-  capabilities: Array<'session-handoff'> = ['session-handoff'],
+  capabilities: DesktopRunnerCapability[] = ['session-handoff'],
 ) {
   const sent: HubToRunnerFrame[] = [];
   const reg = registry.register(
@@ -92,5 +95,45 @@ describe('requestPush', () => {
       ok: false,
       code: 'timeout',
     });
+  });
+});
+
+describe('requestFinalizeGit', () => {
+  const gitReq = {
+    sessionId: 's1',
+    remoteProjectId: 'p1',
+    op: 'rebase' as const,
+    baseBranch: 'main',
+  };
+
+  it('sends the step and resolves with the state the machine reports', async () => {
+    const registry = new DesktopRunnerRegistry();
+    const { reg, sent } = connect(registry, ['finalize-local']);
+    const pending = registry.requestFinalizeGit('u1', 'm1', gitReq);
+    const frame = sent[0] as Extract<HubToRunnerFrame, { type: 'finalize-git' }>;
+    expect(frame).toMatchObject({ type: 'finalize-git', ...gitReq });
+    const state = { branch: 'feat/x', headSha: SHA, dirtyFiles: [], rebase: 'rebased' as const };
+    reg.handleFrame({
+      type: 'finalize-git-result',
+      requestId: frame.requestId,
+      sessionId: 's1',
+      ok: true,
+      state,
+    });
+    await expect(pending).resolves.toEqual({ ok: true, state });
+  });
+
+  it('answers unsupported for an app without finalize-local, and disconnected on a drop', async () => {
+    const registry = new DesktopRunnerRegistry();
+    connect(registry, ['session-handoff']);
+    await expect(registry.requestFinalizeGit('u1', 'm1', gitReq)).resolves.toMatchObject({
+      ok: false,
+      code: 'unsupported',
+    });
+    const registry2 = new DesktopRunnerRegistry();
+    const { reg } = connect(registry2, ['finalize-local']);
+    const pending = registry2.requestFinalizeGit('u1', 'm1', gitReq);
+    reg.unregister();
+    await expect(pending).resolves.toMatchObject({ ok: false, code: 'disconnected' });
   });
 });

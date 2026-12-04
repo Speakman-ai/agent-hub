@@ -238,3 +238,50 @@ describe('renderTimelineSystemMessage', () => {
     ).toBeUndefined();
   });
 });
+
+describe('where a Finalize step ran', () => {
+  it('labels machine steps and a Hub review that reused the machine approval', () => {
+    const rebase = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_rebase_result',
+          runId: 'r1',
+          round: 1,
+          ok: true,
+          headSha: 'a'.repeat(40),
+          ranOn: { machine: 'Ana Mac' },
+        }),
+      ),
+    );
+    expect(allText(rebase)).toContain('On Ana Mac');
+    const review = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_review_round',
+          runId: 'r2',
+          round: 1,
+          verdict: 'approved',
+          threads: [],
+          reusedFrom: { machine: 'Ana Mac', runId: 'r1' },
+          ranOn: { hub: true },
+        }),
+      ),
+    );
+    const text = allText(review);
+    expect(text).toContain('On the Hub');
+    const checks = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_checks_round',
+          runId: 'r2',
+          round: 1,
+          steps: [],
+          ranOn: { hub: true },
+        }),
+      ),
+    );
+    expect(allText(checks)).toContain('On the Hub');
+    expect(text).toContain('Approved on');
+    expect(text).toContain('so the Hub did not review it');
+  });
+});

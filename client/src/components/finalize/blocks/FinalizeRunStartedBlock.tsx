@@ -1,5 +1,8 @@
 import { GitMerge } from 'lucide-react';
-import { parseFinalizeRunStartedMetadata } from '../../../utils/finalizeTimeline';
+import {
+  finalizeRanOnLabel,
+  parseFinalizeRunStartedMetadata,
+} from '../../../utils/finalizeTimeline';
 import { shortSha } from '../../../utils/prMessage';
 import { relativeTime } from '../../../utils/time';
 
@@ -17,6 +20,7 @@ function describeTriggerSource(source: any) {
 export default function FinalizeRunStartedBlock({ message }: any) {
   const meta = parseFinalizeRunStartedMetadata(message.metadata);
   if (!meta) return null;
+  const ranOn = finalizeRanOnLabel(message.metadata);
 
   return (
     <div className="flex justify-center mb-4" data-testid="finalize-run-started-block">
@@ -24,7 +28,17 @@ export default function FinalizeRunStartedBlock({ message }: any) {
         <div className="flex items-center gap-2">
           <GitMerge className="w-4 h-4 text-indigo-400 shrink-0" />
           <div>
-            <p className="text-sm font-medium text-indigo-200">Runner started</p>
+            <p className="text-sm font-medium text-indigo-200">
+              Runner started
+              {ranOn ? (
+                <span
+                  className="ml-2 text-xs font-normal text-indigo-300/80"
+                  data-testid="finalize-ran-on"
+                >
+                  {ranOn}
+                </span>
+              ) : null}
+            </p>
             <p className="text-xs text-indigo-200/70 mt-0.5">
               Trigger: {describeTriggerSource(meta.triggerSource)}
               {meta.headSha ? (

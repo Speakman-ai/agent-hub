@@ -20,6 +20,9 @@ import type {
   PushTarget,
   PtyDataFrame,
   ReviewDiffErrorCode,
+  FinalizeGitErrorCode,
+  FinalizeGitOp,
+  FinalizeGitState,
   ReviewDiffPayload,
   RunnerFolder,
   RunnerPreviewStatusFrame,
@@ -138,12 +141,35 @@ interface PendingReviewDiff {
   resolve(outcome: DesktopRunnerReviewDiffOutcome): void;
 }
 
+/** The machine's answer to a Finalize git step, or why there was none. */
+export type DesktopRunnerFinalizeGitOutcome =
+  | { ok: true; state: FinalizeGitState }
+  | {
+      ok: false;
+      code:
+        | FinalizeGitErrorCode
+        | 'offline'
+        | 'unsupported'
+        | 'disconnected'
+        | 'timeout'
+        | 'cancelled';
+      message: string;
+      /** The worktree state, when the machine could read it (e.g. `dirty`). */
+      state?: FinalizeGitState;
+    };
+
+interface PendingFinalizeGit {
+  sessionId: string;
+  resolve(outcome: DesktopRunnerFinalizeGitOutcome): void;
+}
+
 interface Entry {
   info: DesktopRunnerInfo;
   transport: RunnerTransport;
   turns: Map<string, PendingTurn>;
   pushes: Map<string, PendingPush>;
   reviewDiffs: Map<string, PendingReviewDiff>;
+  finalizeGits: Map<string, PendingFinalizeGit>;
 }
 
 /** Minimal unbounded async queue backing a turn's event stream. */
@@ -240,6 +266,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       turns: new Map(),
       pushes: new Map(),
       reviewDiffs: new Map(),
+      finalizeGits: new Map(),
     };
     machines.set(info.machineId, entry);
     this.emit('connect', { ...entry.info });
@@ -290,6 +317,14 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       });
     }
     entry.reviewDiffs.clear();
+    for (const git of entry.finalizeGits.values()) {
+      git.resolve({
+        ok: false,
+        code: 'disconnected',
+        message: `${entry.info.machineName} disconnected before the Finalize step finished.`,
+      });
+    }
+    entry.finalizeGits.clear();
     this.emit('disconnect', { ...entry.info });
   }
 
@@ -372,6 +407,22 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
                 ok: false,
                 code: frame.code ?? 'failed',
                 message: frame.message || 'The push failed.',
+              },
+        );
+        return;
+      }
+      case 'finalize-git-result': {
+        const pending = entry.finalizeGits.get(frame.requestId);
+        if (!pending || pending.sessionId !== frame.sessionId) return;
+        entry.finalizeGits.delete(frame.requestId);
+        pending.resolve(
+          frame.ok && frame.state
+            ? { ok: true, state: frame.state }
+            : {
+                ok: false,
+                code: frame.code ?? 'failed',
+                message: frame.message || 'The Finalize step failed.',
+                ...(frame.state ? { state: frame.state } : {}),
               },
         );
         return;
@@ -648,6 +699,74 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
           message: 'Could not reach the machine.',
         });
         entry.reviewDiffs.delete(requestId);
+      }
+    });
+  }
+
+  /**
+   * Ask `machineId` to read (`status`) or rebase (`rebase`) a session's
+   * worktree for Finalize. Never throws, like {@link requestReviewDiff}.
+   */
+  requestFinalizeGit(
+    userId: string,
+    machineId: string,
+    req: {
+      sessionId: string;
+      remoteProjectId: string;
+      op: FinalizeGitOp;
+      baseBranch: string;
+      expectedBranch?: string | null;
+    },
+    timeoutMs = 10 * 60_000,
+  ): Promise<DesktopRunnerFinalizeGitOutcome> {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) {
+      return Promise.resolve({
+        ok: false,
+        code: 'offline',
+        message: `Machine ${machineId} is not connected.`,
+      });
+    }
+    if (!entry.info.capabilities?.includes('finalize-local')) {
+      return Promise.resolve({
+        ok: false,
+        code: 'unsupported',
+        message: `The desktop app on ${entry.info.machineName} is too old to run Finalize steps. Update it and try again.`,
+      });
+    }
+    if (!entry.info.folders.some((f) => f.remoteProjectId === req.remoteProjectId)) {
+      return Promise.resolve({
+        ok: false,
+        code: 'not_linked',
+        message: `${entry.info.machineName} has no folder linked to ${req.remoteProjectId}.`,
+      });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!entry.finalizeGits.delete(requestId)) return;
+        resolve({
+          ok: false,
+          code: 'timeout',
+          message: `${entry.info.machineName} did not finish the Finalize step in time.`,
+        });
+      }, timeoutMs);
+      timer.unref?.();
+      entry.finalizeGits.set(requestId, {
+        sessionId: req.sessionId,
+        resolve: (outcome) => {
+          clearTimeout(timer);
+          resolve(outcome);
+        },
+      });
+      const sent = entry.transport.send({ type: 'finalize-git', requestId, ...req });
+      if (!sent) {
+        entry.finalizeGits.get(requestId)?.resolve({
+          ok: false,
+          code: 'disconnected',
+          message: 'Could not reach the machine.',
+        });
+        entry.finalizeGits.delete(requestId);
       }
     });
   }
