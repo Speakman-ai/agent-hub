@@ -26,6 +26,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
+  DesktopRunnerPreviewExclusions,
   LocalDevServerSpec,
   LocalPreviewServerStatus,
   RunnerPreviewStatusFrame,
@@ -38,6 +39,8 @@ import {
   detectPlatform,
   detectSession,
   isPathUnder,
+  NO_EXCLUSIONS,
+  type DetectExclusions,
   type DetectPlatform,
   type KnownProcesses,
   type SessionDetection,
@@ -66,7 +69,16 @@ export interface LocalPreviewManagerDeps {
     folder: string,
     rootPids: ReadonlySet<number>,
     known: KnownProcesses,
+    exclusions: DetectExclusions,
   ): Promise<SessionDetection>;
+  /**
+   * Whether the server on a loopback port answers like the Code mode editor.
+   * A backstop for detection: a port that does is never the preview. Asked
+   * once per listening process and port.
+   */
+  isEditorPort?: (port: number) => Promise<boolean>;
+  /** This local server's pid; its descendants stay the session's, it does not. */
+  hostPid?: number;
   devServers: DevServerHost;
   send(hubUrl: string, frame: RunnerPreviewStatusFrame): void;
   /**
@@ -161,6 +173,38 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
   const sessions = new Map<string, SessionState>();
   let timer: unknown = null;
   let polling = false;
+  let exclusions: DetectExclusions = { ...NO_EXCLUSIONS, hostPid: deps.hostPid ?? null };
+  /** Editor-probe verdicts by `pid:start:port`, so each listener is asked once. */
+  const editorVerdicts = new Map<string, Promise<boolean>>();
+  const MAX_VERDICTS = 512;
+
+  function probeEditor(key: string, port: number): Promise<boolean> {
+    let verdict = editorVerdicts.get(key);
+    if (!verdict) {
+      if (editorVerdicts.size >= MAX_VERDICTS) editorVerdicts.clear();
+      const probe = deps.isEditorPort!;
+      verdict = probe(port).catch(() => false);
+      editorVerdicts.set(key, verdict);
+    }
+    return verdict;
+  }
+
+  /** Drop listeners that answer like the editor, whatever detection said. */
+  async function withoutEditorPorts(found: SessionDetection): Promise<SessionDetection> {
+    if (!deps.isEditorPort || found.listeners.length === 0) return found;
+    const verdicts = await Promise.all(
+      found.listeners.map((l) => probeEditor(`${l.pid}:${l.start ?? ''}:${l.port}`, l.port)),
+    );
+    const editor = found.listeners.filter((_, i) => verdicts[i]);
+    if (editor.length === 0) return found;
+    const ports = new Set(editor.map((l) => l.port));
+    const pids = new Set(editor.map((l) => l.pid));
+    return {
+      ports: found.ports.filter((p) => !ports.has(p)),
+      owned: new Map([...found.owned].filter(([pid]) => !pids.has(pid))),
+      listeners: found.listeners.filter((l) => !ports.has(l.port)),
+    };
+  }
 
   function active(s: SessionState): boolean {
     return s.holds > 0 || s.leaseUntil > now() || s.shellId !== null;
@@ -266,7 +310,9 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
     const seq = ++s.detectSeq;
     let found: SessionDetection;
     try {
-      found = await deps.detect(s.folder, liveRoots(s), s.owned);
+      found = await withoutEditorPorts(
+        await deps.detect(s.folder, liveRoots(s), s.owned, exclusions),
+      );
     } catch {
       return;
     }
@@ -460,6 +506,17 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
       }
       report(s);
     },
+    /**
+     * Main's latest exclusions (Code mode editors, the desktop app). Every
+     * session that is polled or still reports ports detects again now, so a
+     * preview already showing an editor port drops it without anyone acting.
+     */
+    setExclusions(next: DesktopRunnerPreviewExclusions) {
+      exclusions = { ...next, hostPid: deps.hostPid ?? null };
+      for (const s of sessions.values()) {
+        if (active(s) || s.ports.length > 0) void refresh(s);
+      }
+    },
     /** Detect now and return the result (the agent's preview tool). */
     async refresh(sessionId: string): Promise<LocalPreviewSnapshot | null> {
       const s = sessions.get(sessionId);
@@ -550,7 +607,7 @@ export function getLocalPreviewContext(): LocalPreviewContext | null {
  */
 export function nodeLocalPreviewDeps(): Pick<
   LocalPreviewManagerDeps,
-  'platform' | 'detect'
+  'platform' | 'detect' | 'isEditorPort' | 'hostPid'
 > | null {
   const platform = detectPlatform();
   if (!platform) return null;
@@ -565,7 +622,9 @@ export function nodeLocalPreviewDeps(): Pick<
     });
   return {
     platform,
-    detect: (folder, rootPids, known) =>
+    hostPid: process.pid,
+    isEditorPort: (port) => probeCodeServer(port),
+    detect: (folder, rootPids, known, exclusions) =>
       detectSession(
         {
           platform,
@@ -578,6 +637,43 @@ export function nodeLocalPreviewDeps(): Pick<
         folder,
         rootPids,
         known,
+        exclusions,
       ),
   };
+}
+
+/**
+ * Whether a `/healthz` body is code-server's: `{"status":"alive"|"expired",
+ * "lastHeartbeat":<ms>}`. That route answers without the login cookie.
+ */
+export function isCodeServerHealthBody(body: string): boolean {
+  try {
+    const v = JSON.parse(body) as unknown;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+    const r = v as Record<string, unknown>;
+    return (r.status === 'alive' || r.status === 'expired') && typeof r.lastHeartbeat === 'number';
+  } catch {
+    return false;
+  }
+}
+
+const EDITOR_PROBE_TIMEOUT_MS = 500;
+
+/** Ask a loopback port whether it is code-server. False on any error or timeout. */
+export async function probeCodeServer(
+  port: number,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = EDITOR_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  try {
+    const res = await fetchImpl(`http://127.0.0.1:${port}/healthz`, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status !== 200) return false;
+    if (!(res.headers.get('content-type') ?? '').includes('json')) return false;
+    return isCodeServerHealthBody((await res.text()).slice(0, 1024));
+  } catch {
+    return false;
+  }
 }

@@ -584,6 +584,43 @@ describe('shutdown', () => {
   });
 });
 
+describe('editor processes for local preview', () => {
+  it('reports each editor from spawn, while still starting, until its tree is gone', async () => {
+    const onProcessesChange = vi.fn();
+    healthy = false;
+    const rt = runtime({ onProcessesChange, healthTimeoutMs: 5_000 });
+    const folder = workFolder();
+    const started = rt.startCodeServer({ folder });
+    // Spawned but not healthy yet: already excluded from the preview.
+    await vi.waitFor(() => expect(rt.processes()).toHaveLength(1));
+    const [proc] = rt.processes();
+    expect(proc.pid).toBe(children[0].pid);
+    expect(onProcessesChange).toHaveBeenCalledTimes(1);
+    healthy = true;
+    const instance = await started;
+    expect(rt.processes()).toEqual([
+      { pid: instance.pid, port: instance.port, folder: instance.folder },
+    ]);
+
+    // A descendant outliving the wrapper keeps the entry until the tree is gone.
+    children[0].descendant = 'ignoresTerm';
+    onProcessesChange.mockClear();
+    await rt.stopCodeServer(folder);
+    expect(rt.processes()).toEqual([]);
+    expect(onProcessesChange).toHaveBeenCalled();
+    expect(rt.rootDir).toBe(path.join(tmp, 'code-server'));
+  });
+
+  it('a listener error never breaks a start', async () => {
+    const rt = runtime({
+      onProcessesChange: () => {
+        throw new Error('boom');
+      },
+    });
+    await expect(rt.startCodeServer({ folder: workFolder() })).resolves.toBeTruthy();
+  });
+});
+
 describe('codeServerEnv', () => {
   it('strips overrides case-insensitively and sets the hashed password', () => {
     const env = codeServerEnv(

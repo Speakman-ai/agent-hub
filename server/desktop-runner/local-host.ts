@@ -26,6 +26,7 @@ import {
   DESKTOP_RUNNER_IPC_OUT,
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
+  parsePreviewExclusionsMessage,
   DESKTOP_RUNNER_IPC_PUSH,
   DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT,
   parseHubToRunnerFrame,
@@ -1911,6 +1912,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     if (closed.type === DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT) {
       const id = (raw as { id?: unknown }).id;
       if (typeof id === 'string') snapshotter.resolve(id);
+      return true;
+    }
+    const exclusions = parsePreviewExclusionsMessage(raw);
+    if (exclusions) {
+      preview?.setExclusions(exclusions);
       return true;
     }
     if (closed.type === DESKTOP_RUNNER_IPC_PREVIEW_RESULT) {

@@ -9,6 +9,7 @@ import {
   LOCAL_PREVIEW_WINDOWS_START_UNAVAILABLE,
   type DevServerHost,
 } from './local-preview.js';
+import type { SessionDetection } from './port-detect.js';
 
 const SPEC: LocalDevServerSpec = {
   startCommand: 'npm run dev',
@@ -57,6 +58,7 @@ function setup(detected: number[][] = [[]], rootPids: number[] = []) {
     async (_folder: string, _roots: ReadonlySet<number>, _known: ReadonlyMap<number, string>) => ({
       ports: detected[Math.min(call++, detected.length - 1)],
       owned: new Map([[4242, 'start-a']]),
+      listeners: [],
     }),
   );
   const { host, end } = fakeHost();
@@ -236,7 +238,7 @@ describe('local preview manager', () => {
   });
 
   it('applies only the newest of overlapping detections', async () => {
-    const resolvers: Array<(v: { ports: number[]; owned: Map<number, string> }) => void> = [];
+    const resolvers: Array<(v: SessionDetection) => void> = [];
     const m = createLocalPreviewManager({
       platform: 'linux',
       detect: () => new Promise((r) => resolvers.push(r)),
@@ -247,9 +249,9 @@ describe('local preview manager', () => {
     });
     m.watch('s1', 'https://hub', '/w/app');
     const second = m.refresh('s1');
-    resolvers[1]({ ports: [], owned: new Map() });
+    resolvers[1]({ ports: [], owned: new Map(), listeners: [] });
     await second;
-    resolvers[0]({ ports: [3000], owned: new Map() });
+    resolvers[0]({ ports: [3000], owned: new Map(), listeners: [] });
     await flush();
     expect(m.snapshot('s1')?.ports).toEqual([]);
   });
@@ -259,7 +261,7 @@ describe('local preview manager', () => {
     const sent: RunnerPreviewStatusFrame[] = [];
     const m = createLocalPreviewManager({
       platform: 'win32',
-      detect: async () => ({ ports: [], owned: new Map() }),
+      detect: async () => ({ ports: [], owned: new Map(), listeners: [] }),
       devServers: host,
       send: (_hub, f) => sent.push(f),
       setInterval: () => 1,

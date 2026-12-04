@@ -16,6 +16,10 @@
  *   `Win32_Process`. Windows does not expose another process's cwd, so a
  *   process started from a terminal outside the runner matches only by path.
  *
+ * Some listeners in the folder are not the session's app and are always
+ * left out (see `DetectExclusions`): the Code mode editor, whose code-server
+ * runs with the worktree as its cwd, and the desktop app's own processes.
+ *
  * The parsers are pure so each platform's output is tested from fixtures.
  */
 import path from 'node:path';
@@ -177,6 +181,21 @@ export function parsePsProcesses(text: string): {
   return { parents, starts };
 }
 
+/** `ps -axo pid=,command=` output: pid to full command line. */
+export function parsePsCommands(text: string): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const line of text.split('\n')) {
+    const m = /^\s*(\d+)\s+(\S.*?)\s*$/.exec(line);
+    if (m) out.set(Number(m[1]), m[2]);
+  }
+  return out;
+}
+
+/** A `/proc/<pid>/cmdline` (NUL-separated argv) as one space-joined line. */
+export function parseProcCmdline(raw: string): string {
+  return raw.replace(/\0+$/, '').split('\0').join(' ');
+}
+
 // ── Windows ─────────────────────────────────────────────────────────────────
 
 function windowsLocalPort(address: string): number | null {
@@ -231,26 +250,29 @@ function parseCsvLine(line: string): string[] {
 }
 
 /**
- * `Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath |
- * ConvertTo-Csv -NoTypeInformation` output.
+ * `Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,
+ * CreationDate,CommandLine | ConvertTo-Csv -NoTypeInformation` output.
  */
 export function parseWin32ProcessCsv(text: string): {
   parents: Map<number, number>;
   exes: Map<number, string>;
   starts: Map<number, string>;
+  cmdlines: Map<number, string>;
 } {
   const parents = new Map<number, number>();
   const exes = new Map<number, string>();
   const starts = new Map<number, string>();
+  const cmdlines = new Map<number, string>();
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   const header = lines.shift();
-  if (!header) return { parents, exes, starts };
+  if (!header) return { parents, exes, starts, cmdlines };
   const cols = parseCsvLine(header).map((c) => c.trim().toLowerCase());
   const iPid = cols.indexOf('processid');
   const iPpid = cols.indexOf('parentprocessid');
   const iExe = cols.indexOf('executablepath');
   const iStart = cols.indexOf('creationdate');
-  if (iPid < 0) return { parents, exes, starts };
+  const iCmd = cols.indexOf('commandline');
+  if (iPid < 0) return { parents, exes, starts, cmdlines };
   for (const line of lines) {
     const row = parseCsvLine(line);
     const pid = Number(row[iPid]);
@@ -261,8 +283,10 @@ export function parseWin32ProcessCsv(text: string): {
     if (exe) exes.set(pid, exe);
     const start = iStart >= 0 ? row[iStart] : '';
     if (start) starts.set(pid, start);
+    const cmd = iCmd >= 0 ? row[iCmd] : '';
+    if (cmd) cmdlines.set(pid, cmd);
   }
-  return { parents, exes, starts };
+  return { parents, exes, starts, cmdlines };
 }
 
 // ── selection ───────────────────────────────────────────────────────────────
@@ -296,6 +320,8 @@ export interface SessionProcessInfo {
   parents?: Map<number, number>;
   /** pid to a start-time token; with the pid it names one process across pid reuse. */
   starts?: Map<number, string>;
+  /** pid to command line; read only when there is an editor to tell apart. */
+  cmdlines?: Map<number, string>;
 }
 
 /**
@@ -362,6 +388,194 @@ export function selectSessionPorts(
   return [...ports].sort((a, b) => a - b);
 }
 
+/**
+ * Listeners that are never the session's app, even when they sit in its
+ * folder. Electron main sends the editor and app parts over the fork IPC
+ * channel; the local server adds its own pid.
+ */
+export interface DetectExclusions {
+  /** Running Code mode editors: the code-server wrapper's pid and its listening port. */
+  editors: ReadonlyArray<{ pid: number; port: number; folder?: string }>;
+  /** Desktop app processes (Electron main). They and their helpers are app infrastructure. */
+  appPids: ReadonlyArray<number>;
+  /**
+   * The bundled local server. It is excluded itself, but its descendants are
+   * the session's terminals, agent CLIs and background shells.
+   */
+  hostPid?: number | null;
+  /** Ports the desktop app listens on (the local server's HTTP port). */
+  appPorts: ReadonlyArray<number>;
+  /** Where the editor is installed (code-server, its bundled node and its extensions). */
+  editorDirs: ReadonlyArray<string>;
+}
+
+export const NO_EXCLUSIONS: DetectExclusions = {
+  editors: [],
+  appPids: [],
+  hostPid: null,
+  appPorts: [],
+  editorDirs: [],
+};
+
+/**
+ * Whether exclusions need command lines: to find an editor's pty host, and
+ * for the install-dir check, which must keep working after the last editor
+ * closes (an orphaned language server outlives it).
+ */
+export function needsCommandLines(ex: DetectExclusions): boolean {
+  return ex.editors.length > 0 || ex.editorDirs.length > 0;
+}
+
+/**
+ * VS Code's server forks its terminal process with this argument; every
+ * integrated terminal shell is a child of it.
+ */
+export function isPtyHostCommand(cmd: string | undefined): boolean {
+  return !!cmd && /(^|\s)--type=ptyHost(\s|$)/.test(cmd);
+}
+
+/**
+ * Whether a command line runs a program from under `dir` or passes it a path
+ * under `dir` (a script or jar run by an outside interpreter, like
+ * `/usr/bin/java -jar <dir>/extensions/x/server.jar`). A path counts only at
+ * the start of an argument (after a space, quote or `=`).
+ */
+export function isCommandUnder(cmd: string, dir: string, platform: DetectPlatform): boolean {
+  if (!cmd || !dir) return false;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const fold = (v: string) => (platform === 'linux' ? v : v.toLowerCase());
+  const c = fold(cmd.trim());
+  const needle = fold(p.normalize(dir)).replace(/[\\/]+$/, '') + p.sep;
+  for (let i = c.indexOf(needle); i >= 0; i = c.indexOf(needle, i + 1)) {
+    if (i === 0 || /[\s"'=]/.test(c[i - 1])) return true;
+  }
+  return false;
+}
+
+/**
+ * Pids whose listeners are the editor's or the desktop app's, never the
+ * session's app.
+ *
+ * The Code mode editor is code-server 4.x started from Electron main with the
+ * worktree as cwd. Its tree, from the pid main holds:
+ *
+ *   wrapper `<install>/lib/node <install> ...`
+ *     server `<install>/lib/node <install>/out/node/entry` (owns the port)
+ *       extension host `... bootstrap-fork --type=extensionHost`
+ *         language servers and other extension processes
+ *       file watcher `... --type=fileWatcher`
+ *       pty host `... bootstrap-fork --type=ptyHost`
+ *         integrated terminal shells, and whatever the user or agent runs there
+ *
+ * So walking up from a listener: reaching the pty host first means a program
+ * run in an editor terminal (a real dev server, kept); reaching the editor's
+ * pid first means editor infrastructure (excluded). The same holds for the
+ * app: the local server's descendants are the session's processes, Electron
+ * main's other descendants are app helpers. A program launched by a debugger
+ * from the extension host counts as editor infrastructure.
+ *
+ * Second line, for trees whose parents are unreadable: a listener whose
+ * executable or command line is under the editor's install dir is excluded,
+ * unless the walk already proved it runs in a terminal.
+ */
+export function excludedPidMatcher(
+  ex: DetectExclusions,
+  info: SessionProcessInfo,
+  platform: DetectPlatform,
+): (pid: number) => boolean {
+  const editorRoots = new Set(ex.editors.map((e) => e.pid).filter((pid) => pid > 1));
+  const appRoots = new Set(ex.appPids.filter((pid) => pid > 1));
+  const host = ex.hostPid && ex.hostPid > 1 ? ex.hostPid : null;
+  const underEditorDir = (pid: number) => {
+    const exe = info.exes?.get(pid);
+    const cmd = info.cmdlines?.get(pid);
+    return ex.editorDirs.some(
+      (dir) =>
+        (!!exe && isPathUnder(exe, dir, platform)) || (!!cmd && isCommandUnder(cmd, dir, platform)),
+    );
+  };
+  const memo = new Map<number, boolean>();
+  const classify = (pid: number): boolean => {
+    if (pid === host || appRoots.has(pid) || editorRoots.has(pid)) return true;
+    let cur: number | undefined = info.parents?.get(pid);
+    for (let depth = 0; cur !== undefined && cur > 1 && depth < 64; depth += 1) {
+      if (cur === host) return false;
+      if (isPtyHostCommand(info.cmdlines?.get(cur))) return false;
+      if (editorRoots.has(cur) || appRoots.has(cur)) return true;
+      const next: number | undefined = info.parents?.get(cur);
+      if (next === cur) break;
+      cur = next;
+    }
+    return underEditorDir(pid);
+  };
+  return (pid: number) => {
+    let v = memo.get(pid);
+    if (v === undefined) {
+      v = classify(pid);
+      memo.set(pid, v);
+    }
+    return v;
+  };
+}
+
+/** Descendants of `roots` (any depth) in a pid to parent map. */
+function descendantsOf(roots: ReadonlySet<number>, parents: Map<number, number>): number[] {
+  const out: number[] = [];
+  for (const pid of parents.keys()) {
+    let cur: number | undefined = parents.get(pid);
+    for (let depth = 0; cur !== undefined && cur > 1 && depth < 64; depth += 1) {
+      if (roots.has(cur)) {
+        out.push(pid);
+        break;
+      }
+      const next: number | undefined = parents.get(cur);
+      if (next === cur) break;
+      cur = next;
+    }
+  }
+  return out;
+}
+
+/** Editors opened on the session folder (or inside it). */
+function sessionEditors(
+  ex: DetectExclusions,
+  folder: string,
+  platform: DetectPlatform,
+): Set<number> {
+  return new Set(
+    ex.editors
+      .filter((e) => !!e.folder && isPathUnder(e.folder, folder, platform))
+      .map((e) => e.pid),
+  );
+}
+
+/**
+ * Pty hosts of the editors opened on the session folder. Everything run in
+ * those editors' integrated terminals is the session's, like its own
+ * terminal: they are extra session roots. Windows exposes no cwd, so without
+ * this a dev server run there with a global node.exe would not match at all.
+ */
+export function editorTerminalRoots(
+  ex: DetectExclusions,
+  folder: string,
+  parents: Map<number, number>,
+  cmdlines: Map<number, string>,
+  platform: DetectPlatform,
+): number[] {
+  const editors = sessionEditors(ex, folder, platform);
+  if (editors.size === 0) return [];
+  return descendantsOf(editors, parents).filter((pid) => isPtyHostCommand(cmdlines.get(pid)));
+}
+
+function withRoots(rootPids: ReadonlySet<number>, extra: number[]): ReadonlySet<number> {
+  return extra.length ? new Set([...rootPids, ...extra]) : rootPids;
+}
+
+/** Ports never reported: every editor's port and the app's own ports. */
+export function excludedPorts(ex: DetectExclusions): Set<number> {
+  return new Set([...ex.editors.map((e) => e.port), ...ex.appPorts]);
+}
+
 export interface SessionDetection {
   ports: number[];
   /**
@@ -370,20 +584,31 @@ export interface SessionDetection {
    * after the terminal or CLI that launched it exits.
    */
   owned: Map<number, string>;
+  /** Each reported port's listening process and its start token, when known. */
+  listeners: Array<{ pid: number; port: number; start: string | null }>;
 }
 
 function detection(
   listeners: Listener[],
   matches: (pid: number) => boolean,
   starts: Map<number, string>,
+  excluded: (pid: number) => boolean,
+  ex: DetectExclusions,
 ): SessionDetection {
   const owned = new Map<number, string>();
-  const mine = listeners.filter((l) => matches(l.pid));
+  const skipPorts = excludedPorts(ex);
+  const mine = listeners.filter(
+    (l) => !skipPorts.has(l.port) && matches(l.pid) && !excluded(l.pid),
+  );
   for (const l of mine) {
     const start = starts.get(l.pid);
     if (start) owned.set(l.pid, start);
   }
-  return { ports: selectSessionPorts(mine, () => true), owned };
+  return {
+    ports: selectSessionPorts(mine, () => true),
+    owned,
+    listeners: mine.map((l) => ({ pid: l.pid, port: l.port, start: starts.get(l.pid) ?? null })),
+  };
 }
 
 // ── platform readers ────────────────────────────────────────────────────────
@@ -407,19 +632,47 @@ async function settle<T>(p: Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-const NONE: SessionDetection = { ports: [], owned: new Map() };
+function none(): SessionDetection {
+  return { ports: [], owned: new Map(), listeners: [] };
+}
+
+/** Read `/proc/<pid>/cmdline` for each pid and its ancestors, once each. */
+async function readLinuxCmdlines(
+  deps: PortDetectDeps,
+  pids: number[],
+  parents: Map<number, number>,
+): Promise<Map<number, string>> {
+  const want = new Set<number>();
+  for (const pid of pids) {
+    let cur: number | undefined = pid;
+    for (let depth = 0; cur !== undefined && cur > 1 && depth < 64; depth += 1) {
+      if (want.has(cur)) break;
+      want.add(cur);
+      cur = parents.get(cur);
+    }
+  }
+  const out = new Map<number, string>();
+  await Promise.all(
+    [...want].map(async (pid) => {
+      const raw = await settle(deps.readFile(`/proc/${pid}/cmdline`), '');
+      if (raw) out.set(pid, parseProcCmdline(raw));
+    }),
+  );
+  return out;
+}
 
 async function detectLinux(
   deps: PortDetectDeps,
   folder: string,
   rootPids: ReadonlySet<number>,
   known: KnownProcesses,
+  ex: DetectExclusions,
 ): Promise<SessionDetection> {
   const sockets = [
     ...parseProcNetTcp(await settle(deps.readFile('/proc/net/tcp'), '')),
     ...parseProcNetTcp(await settle(deps.readFile('/proc/net/tcp6'), '')),
   ];
-  if (sockets.length === 0) return NONE;
+  if (sockets.length === 0) return none();
   const portByInode = new Map(sockets.map((s) => [s.inode, s.port]));
   const pids = (await settle(deps.readdir('/proc'), [] as string[]))
     .filter((n) => /^\d+$/.test(n))
@@ -438,11 +691,24 @@ async function detectLinux(
       if (start) starts.set(pid, start);
     }),
   );
-  const matches = sessionPidMatcher(folder, rootPids, { cwds, parents, starts }, 'linux', known);
+  const editorTree = descendantsOf(sessionEditors(ex, folder, 'linux'), parents);
+  const treeCmdlines = editorTree.length
+    ? await readLinuxCmdlines(deps, editorTree, new Map())
+    : new Map<number, string>();
+  const roots = withRoots(
+    rootPids,
+    editorTerminalRoots(ex, folder, parents, treeCmdlines, 'linux'),
+  );
+  const matches = sessionPidMatcher(folder, roots, { cwds, parents, starts }, 'linux', known);
+  const matched = pids.filter(matches);
+  const cmdlines = needsCommandLines(ex)
+    ? new Map([...treeCmdlines, ...(await readLinuxCmdlines(deps, matched, parents))])
+    : new Map<number, string>();
+  const excluded = excludedPidMatcher(ex, { parents, cmdlines }, 'linux');
   const listeners: Listener[] = [];
   // Only scan the fds of matching processes; reading every fd on the machine
   // each poll would be wasteful.
-  for (const pid of pids.filter(matches)) {
+  for (const pid of matched.filter((p) => !excluded(p))) {
     const fds = await settle(deps.readdir(`/proc/${pid}/fd`), [] as string[]);
     for (const fd of fds) {
       const inode = socketInodeFromFdLink(await settle(deps.readlink(`/proc/${pid}/fd/${fd}`), ''));
@@ -450,7 +716,7 @@ async function detectLinux(
       if (port !== undefined) listeners.push({ pid, port });
     }
   }
-  return detection(listeners, () => true, starts);
+  return detection(listeners, () => true, starts, excluded, ex);
 }
 
 async function detectDarwin(
@@ -458,12 +724,13 @@ async function detectDarwin(
   folder: string,
   rootPids: ReadonlySet<number>,
   known: KnownProcesses,
+  ex: DetectExclusions,
 ): Promise<SessionDetection> {
   // lsof exits 1 when nothing matches; treat that as no listeners.
   const listeners = parseLsofListeners(
     await settle(deps.exec('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpn']), ''),
   );
-  if (listeners.length === 0) return NONE;
+  if (listeners.length === 0) return none();
   const pids = [...new Set(listeners.map((l) => l.pid))];
   const cwds = parseLsofCwd(
     await settle(deps.exec('lsof', ['-a', '-p', pids.join(','), '-d', 'cwd', '-Fpn']), ''),
@@ -471,25 +738,37 @@ async function detectDarwin(
   const { parents, starts } = parsePsProcesses(
     await settle(deps.exec('ps', ['-axo', 'pid=,ppid=,lstart=']), ''),
   );
+  const cmdlines = needsCommandLines(ex)
+    ? parsePsCommands(await settle(deps.exec('ps', ['-axo', 'pid=,command=']), ''))
+    : new Map<number, string>();
   return detection(
     listeners,
-    sessionPidMatcher(folder, rootPids, { cwds, parents, starts }, 'darwin', known),
+    sessionPidMatcher(
+      folder,
+      withRoots(rootPids, editorTerminalRoots(ex, folder, parents, cmdlines, 'darwin')),
+      { cwds, parents, starts },
+      'darwin',
+      known,
+    ),
     starts,
+    excludedPidMatcher(ex, { parents, cmdlines }, 'darwin'),
+    ex,
   );
 }
 
 const WIN32_PROCESS_QUERY =
-  'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate | ConvertTo-Csv -NoTypeInformation';
+  'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate,CommandLine | ConvertTo-Csv -NoTypeInformation';
 
 async function detectWin32(
   deps: PortDetectDeps,
   folder: string,
   rootPids: ReadonlySet<number>,
   known: KnownProcesses,
+  ex: DetectExclusions,
 ): Promise<SessionDetection> {
   const listeners = parseNetstatListeners(await settle(deps.exec('netstat', ['-ano']), ''));
-  if (listeners.length === 0) return NONE;
-  const { parents, exes, starts } = parseWin32ProcessCsv(
+  if (listeners.length === 0) return none();
+  const { parents, exes, starts, cmdlines } = parseWin32ProcessCsv(
     await settle(
       deps.exec('powershell.exe', [
         '-NoProfile',
@@ -502,32 +781,42 @@ async function detectWin32(
   );
   return detection(
     listeners,
-    sessionPidMatcher(folder, rootPids, { exes, parents, starts }, 'win32', known),
+    sessionPidMatcher(
+      folder,
+      withRoots(rootPids, editorTerminalRoots(ex, folder, parents, cmdlines, 'win32')),
+      { exes, parents, starts },
+      'win32',
+      known,
+    ),
     starts,
+    excludedPidMatcher(ex, { exes, parents, cmdlines }, 'win32'),
+    ex,
   );
 }
 
 /**
  * The session's listening ports, plus the identities of the processes that
  * own them. `rootPids` are live processes the session runs right now;
- * `known` is the previous poll's `owned`. Never throws.
+ * `known` is the previous poll's `owned`; `exclusions` are listeners that
+ * are never the session's app. Never throws.
  */
 export async function detectSession(
   deps: PortDetectDeps,
   folder: string,
   rootPids: ReadonlySet<number> = new Set(),
   known: KnownProcesses = new Map(),
+  exclusions: DetectExclusions = NO_EXCLUSIONS,
 ): Promise<SessionDetection> {
   const real = await settle(deps.realpath(folder), folder);
   switch (deps.platform) {
     case 'linux':
-      return detectLinux(deps, real, rootPids, known);
+      return detectLinux(deps, real, rootPids, known, exclusions);
     case 'darwin':
-      return detectDarwin(deps, real, rootPids, known);
+      return detectDarwin(deps, real, rootPids, known, exclusions);
     case 'win32':
-      return detectWin32(deps, real, rootPids, known);
+      return detectWin32(deps, real, rootPids, known, exclusions);
     default:
-      return NONE;
+      return none();
   }
 }
 
@@ -537,8 +826,9 @@ export async function detectSessionPorts(
   folder: string,
   rootPids: ReadonlySet<number> = new Set(),
   known: KnownProcesses = new Map(),
+  exclusions: DetectExclusions = NO_EXCLUSIONS,
 ): Promise<number[]> {
-  return (await detectSession(deps, folder, rootPids, known)).ports;
+  return (await detectSession(deps, folder, rootPids, known, exclusions)).ports;
 }
 
 export function detectPlatform(

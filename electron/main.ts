@@ -168,6 +168,7 @@ import {
   panelMayWriteAuth,
 } from './code-mode-panel.js';
 import { urlOrigin } from './remote-auth-scope.js';
+import { buildPreviewExclusionsMessage } from './preview-exclusions.js';
 import { parseFileOpenRequest } from './code-mode-worktree-path.js';
 import {
   createRefSearch,
@@ -410,7 +411,22 @@ const codeServerRuntime = createCodeServerRuntime({
   ...(bundledEditorExtension ? { extension: bundledEditorExtension } : {}),
   arch: resolveEffectiveArch(process.arch, app.runningUnderARM64Translation),
   log: (message) => console.log(message),
+  onProcessesChange: () => sendPreviewExclusions(),
 });
+
+/** Tell the local server which listeners are the editor's or the app's, never a preview. */
+function sendPreviewExclusions(): void {
+  if (!serverProcess?.connected) return;
+  const port = localServerPort();
+  serverProcess.send(
+    buildPreviewExclusionsMessage({
+      editors: codeServerRuntime.processes(),
+      mainPid: process.pid,
+      serverPort: Number.isInteger(port) && port ? port : null,
+      editorRootDir: codeServerRuntime.rootDir,
+    }),
+  );
+}
 
 // File > Import Editor Settings…, also offered once when the first Code
 // mode window opens on this machine.
@@ -940,6 +956,7 @@ function launchServerProcess() {
     onReady: (port) => {
       const wasRestart = serverSupervisor.state() === 'restarting';
       serverSupervisor.markReady(port);
+      sendPreviewExclusions();
       firstBoot?.resolve();
       firstBoot = null;
       if (wasRestart) onServerRestarted();
