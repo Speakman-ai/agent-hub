@@ -297,6 +297,11 @@ export function OnDemandReviewAction({
           Reviewing{review.baseBranch ? ` against ${review.baseBranch}` : ''}{' '}
           {formatElapsed(tick - review.startedAt)}
         </Text>
+        {review.message ? (
+          <Text style={styles.retryWait} numberOfLines={2} testID="on-demand-review-retry-wait">
+            {review.message}
+          </Text>
+        ) : null}
         <TouchableOpacity
           testID="on-demand-review-cancel"
           accessibilityRole="button"
@@ -379,5 +384,6 @@ const styles = StyleSheet.create({
   buttonDone: { opacity: 0.6 },
   buttonText: { color: colors.gray300, fontSize: 12 },
   progress: { color: colors.sky300, fontSize: 12 },
+  retryWait: { color: colors.amber400, fontSize: 12, flexShrink: 1 },
   result: { color: colors.gray400, fontSize: 12, flexShrink: 1 },
 });

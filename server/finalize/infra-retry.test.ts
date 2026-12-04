@@ -245,7 +245,17 @@ describe('classifyFailureReason', () => {
       'spot_reclaimed',
       'hub_unavailable',
       'runner_lost',
+      'reviewer_model_unavailable',
     ]);
+  });
+
+  it('reviewer_model_unavailable is infra with the conservative generation cap', () => {
+    expect(classifyFailureReason('reviewer_model_unavailable')).toBe('infra');
+    expect(resolveRetryGenerationCap('reviewer_model_unavailable')).toBe(
+      MAX_INFRA_RETRY_GENERATIONS,
+    );
+    // A stalled reviewer (every engine dead) still parks for a person.
+    expect(classifyFailureReason('review_stalled')).toBe('ci');
   });
 
   it('runner_workspace_unwritable classifies as infra (unwritable CI workspace, retryable) but is not a reclaim', () => {

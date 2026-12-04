@@ -373,6 +373,19 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
       });
     }
 
+    // Checked before any mutation so a rejected fallback leaves the row as it was.
+    if (parsed.reviewFallback) {
+      const engines = Object.keys(deps.config.engineValidModels);
+      if (!engines.includes(parsed.reviewFallback.engine.trim())) {
+        return res.status(400).json({
+          error: `Invalid reviewFallback.engine. Must be one of: ${engines.join(', ')}`,
+        });
+      }
+      if (!parsed.reviewFallback.model.trim()) {
+        return res.status(400).json({ error: 'reviewFallback.model is required' });
+      }
+    }
+
     // The "Dev" flag is derived from role for locked agents (default Dev roles
     // dev/lead are always on; out-of-band roles docs/reviewer always
     // off). Reject a contradictory `isDev` with a 400 — checked BEFORE any
@@ -431,6 +444,16 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
         agent.heartbeat,
         resolveHeartbeatUpdateOwner(req as AuthenticatedRequest, agent, parsed.heartbeat),
       );
+    }
+    if (parsed.reviewFallback !== undefined) {
+      if (parsed.reviewFallback === null) {
+        delete (agent as Record<string, unknown>).reviewFallback;
+      } else {
+        agent.reviewFallback = {
+          engine: parsed.reviewFallback.engine.trim(),
+          model: parsed.reviewFallback.model.trim(),
+        };
+      }
     }
     // Model picks are per-user (`/api/auth/me/agent-model-overrides`); ignore
     // any `model` field here so a settings save can't rewrite the shared row.

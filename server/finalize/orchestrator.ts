@@ -4019,7 +4019,8 @@ function outcomeFromFailed(
           // auth with no failover) is not a code failure — mirror the
           // `infra_error` status the reviewer-dispatch terminate wrote so the
           // broadcast payload matches the durable row.
-          failureReason === 'review_stalled'
+          failureReason === 'review_stalled' ||
+          failureReason === 'reviewer_model_unavailable'
         ? 'infra_error'
         : 'failed';
   // Tell the user, in the session timeline, that the reviewer step could not

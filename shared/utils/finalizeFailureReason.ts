@@ -24,6 +24,8 @@ const FINALIZE_FAILURE_REASON_DESCRIPTIONS = {
     'The in-hub reviewer requested changes that were not resolved before the run ended.',
   review_stalled:
     'The reviewer step could not complete for an infrastructure reason (engine timeout, or every review engine was out of quota / failed to authenticate) — not a problem with your code. Re-run Finalize once a review engine is available again.',
+  reviewer_model_unavailable:
+    "The reviewer's model was unavailable (at capacity, overloaded or rate limited) on every retry. This is not a problem with your code; Finalize runs again automatically when it can, or run it again later.",
   review_not_converging:
     'Review is not converging: the reviewer kept requesting changes round after round, so the run was handed back for a human to look at the root cause instead of burning the whole time budget.',
   review_disputed:

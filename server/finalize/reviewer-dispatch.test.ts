@@ -65,6 +65,8 @@ import {
   type ReviewerRunResult,
 } from './reviewer-dispatch.js';
 import { ReviewerInfraStallError } from './reviewer-infra-stall.js';
+import { ReviewerModelUnavailableError } from './reviewer-provider-error.js';
+import { classifyFailureReason } from './infra-retry.js';
 
 interface FakeStmts {
   getFinalizeRun: { get: ReturnType<typeof vi.fn> };
@@ -2633,5 +2635,42 @@ describe('runReviewerDispatch — test selection fields', () => {
     });
     if (outcome.kind !== 'success') throw new Error('unreachable');
     expect('selection' in outcome).toBe(false);
+  });
+});
+
+describe('runReviewerDispatch: reviewer model unavailable', () => {
+  it('ends as reviewer_model_unavailable (infra_error, retryable infra), not review_failed', async () => {
+    const store: ThreadStoreState = { rows: [] };
+    const runner = vi.fn<ReviewerDispatchDeps['runReviewer']>().mockRejectedValue(
+      new ReviewerModelUnavailableError({
+        engine: 'codex-cli',
+        model: 'gpt-6-astra',
+        cause: 'capacity',
+        attempts: 4,
+        lastErrorText: 'Selected model is at capacity. Please try a different model.',
+      }),
+    );
+    const broadcast = vi.fn();
+    const { deps, stmts } = makeDeps(store, runner, broadcast);
+
+    const outcome = await runReviewerDispatch(deps, {
+      runId: 'run-unavailable',
+      worktreePath: '/tmp/wt',
+      inputs: fakeInputs,
+      card: fakeCard,
+      project: fakeProject,
+    });
+
+    if (outcome.kind !== 'failed') throw new Error('unreachable');
+    expect(outcome.failureReason).toBe('reviewer_model_unavailable');
+    expect(outcome.detail).toContain(
+      "the reviewer's model was unavailable: gpt-6-astra on codex-cli",
+    );
+    expect(stmts.failFinalizeRun.run).toHaveBeenCalledWith(
+      'infra_error',
+      'reviewer_model_unavailable',
+      'run-unavailable',
+    );
+    expect(classifyFailureReason(outcome.failureReason)).toBe('infra');
   });
 });

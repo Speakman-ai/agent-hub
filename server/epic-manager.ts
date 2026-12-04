@@ -55,7 +55,10 @@ import {
 } from './epic-manager-events.js';
 import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
 import { formatEpicSpecDecisionsForContext, loadChosenSpecItemsForEpic } from './epic-spec.js';
-import { finalizeReviewEngineOffer } from '../shared/utils/finalizePhaseDetail.js';
+import {
+  describeFinalizePhaseDetail,
+  finalizeReviewEngineOffer,
+} from '../shared/utils/finalizePhaseDetail.js';
 import { engineLabel } from '../shared/utils/engineStartFailure.js';
 import { isColumnCancelled, isColumnDone } from './kanban-blockers.js';
 import { formatHubChatRefToken } from '../shared/utils/hubChatRefTokens.js';
@@ -676,6 +679,11 @@ export class EpicManager implements EpicManagerPort {
             ? ` Engines that can start there: ${offer.engineChoices.map(engineLabel).join(', ')}. Review with another engine is offered on the failed run.`
             : ''
         }`;
+      } else if (run?.phase_detail) {
+        // Say why when the run recorded it, e.g. the reviewer's model was
+        // unavailable (infrastructure, not the change).
+        const why = describeFinalizePhaseDetail(run.phase_detail, run.status);
+        if (why) reason = `${reason}: ${why}`;
       }
       event = { kind: 'finalize_failed', sessionId, detail: reason };
     } else if (type === SESSION_NEEDS_INPUT_EVENT) {

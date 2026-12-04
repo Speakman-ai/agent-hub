@@ -1093,6 +1093,32 @@ describe('Agents', () => {
       expect(row.model).toBe('claude-sonnet-4-6');
     });
 
+    it('sets, validates and clears the reviewer fallback model', async () => {
+      const agent = await createAgent();
+      const fallback = { engine: 'codex-cli', model: 'gpt-5.5' };
+      const res = await request
+        .patch(`/api/agents/${agent.id}`)
+        .send({ reviewFallback: fallback })
+        .expect(200);
+      expect(res.body.reviewFallback).toEqual(fallback);
+
+      const bad = await request
+        .patch(`/api/agents/${agent.id}`)
+        .send({ name: 'Should not apply', reviewFallback: { engine: 'nope', model: 'x' } })
+        .expect(400);
+      expect(bad.body.error).toMatch(/reviewFallback\.engine/);
+      const list = await request.get('/api/agents').expect(200);
+      const row = list.body.find((a: { id: string }) => a.id === agent.id);
+      expect(row.reviewFallback).toEqual(fallback);
+      expect(row.name).not.toBe('Should not apply');
+
+      const cleared = await request
+        .patch(`/api/agents/${agent.id}`)
+        .send({ reviewFallback: null })
+        .expect(200);
+      expect(cleared.body.reviewFallback).toBeUndefined();
+    });
+
     it('still applies other fields when model is absent', async () => {
       const agent = await createAgent({ model: 'claude-sonnet-4-6' });
       const res = await request

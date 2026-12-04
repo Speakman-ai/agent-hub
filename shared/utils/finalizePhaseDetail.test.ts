@@ -103,3 +103,56 @@ describe('review_engine_unavailable', () => {
     );
   });
 });
+
+describe('reviewer provider details', () => {
+  const wait = {
+    kind: 'review_retry_wait',
+    engine: 'codex-cli',
+    model: 'gpt-6-astra',
+    cause: 'capacity',
+    attempt: 2,
+    maxAttempts: 4,
+    retryAt: '2026-12-04T21:56:00.000Z',
+    nextEngine: null,
+    nextModel: null,
+  };
+
+  it('parses a retry wait without a machine', () => {
+    expect(parseFinalizePhaseDetail(JSON.stringify(wait))).toEqual(wait);
+    expect(parseFinalizePhaseDetail({ ...wait, cause: 'later_cause' })).toBeNull();
+    expect(parseFinalizePhaseDetail({ ...wait, attempt: 0 })).toBeNull();
+  });
+
+  it('says the review waits to retry, and why, while the run works', () => {
+    expect(describeFinalizePhaseDetail(wait, 'reviewing')).toBe(
+      'Reviewer model gpt-6-astra (Codex) is at capacity. Waiting to retry (attempt 2 of 4)',
+    );
+    expect(
+      describeFinalizePhaseDetail(
+        { ...wait, nextEngine: 'claude-code', nextModel: 'claude-opus-4-8' },
+        'reviewing',
+      ),
+    ).toContain('with the fallback model claude-opus-4-8 (Claude Code)');
+  });
+
+  it('drops a retry wait once the run ended (a Hub restart settles it as infra_error)', () => {
+    expect(describeFinalizePhaseDetail(wait, 'infra_error')).toBeNull();
+    expect(describeFinalizePhaseDetail(wait, 'cancelled')).toBeNull();
+  });
+
+  it('says the model was unavailable and the change was not rejected', () => {
+    const gone = {
+      kind: 'review_model_unavailable',
+      engine: 'codex-cli',
+      model: 'gpt-6-astra',
+      cause: 'capacity',
+      attempts: 4,
+    };
+    expect(parseFinalizePhaseDetail(gone)).toEqual(gone);
+    const text = describeFinalizePhaseDetail(gone, 'infra_error');
+    expect(text).toBe(
+      'Reviewer model gpt-6-astra (Codex) was unavailable (at capacity) after 4 attempts. The change was not rejected; Finalize can run again later',
+    );
+    expect(text).not.toMatch(/[–—]/);
+  });
+});

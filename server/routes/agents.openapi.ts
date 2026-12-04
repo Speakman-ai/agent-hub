@@ -230,6 +230,17 @@ export const UpdateAgentRequestSchema = z.object({
   reviewer: z.string().optional(),
   role: z.string().optional(),
   canReview: z.boolean().optional(),
+  reviewFallback: z
+    .object({
+      engine: z.string().min(1, 'reviewFallback.engine is required'),
+      model: z.string().min(1, 'reviewFallback.model is required'),
+    })
+    .nullable()
+    .optional()
+    .openapi({
+      description:
+        "Reviewer agents only: engine and model a review switches to after the reviewer's own model keeps failing on a passing provider error (at capacity, overloaded, rate limited). `null` clears it; unset, a review never switches model on its own.",
+    }),
   isDev: z.boolean({ error: 'isDev must be a boolean' }).optional().openapi({
     description:
       'Accept autonomously-dispatched kanban tickets. Sending a value that contradicts a locked role (dev/lead → must be true; docs/reviewer → must be false) is rejected with 400; a matching value is a no-op.',

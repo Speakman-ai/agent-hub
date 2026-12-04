@@ -82,6 +82,7 @@ export function buildInSessionReviewerDeps(routeDeps: RouteDeps): InSessionRevie
     getGrokBin: routeDeps.getGrokBin ?? (() => 'grok'),
     getConfig: () => routeDeps.config,
     activeProcesses: routeDeps.activeProcesses,
+    reportPhaseDetail: createFinalizePhaseDetailReporter(routeDeps),
     desktop: {
       registry: desktopRunnerRegistry,
       postNote: (sessionId, body) => postSessionSystemNote(routeDeps, sessionId, body),

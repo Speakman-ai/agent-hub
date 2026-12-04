@@ -70,6 +70,18 @@ describe('<OnDemandReviewButton />', () => {
     expect(screen.getByTestId('on-demand-review-cancel')).toBeTruthy();
   });
 
+  it('shows why a running review waits to retry', async () => {
+    const wait =
+      'Reviewer model gpt-6-astra (Codex) is at capacity. Waiting to retry (attempt 2 of 2)';
+    vi.spyOn(api, 'getOnDemandReview').mockResolvedValue({
+      review: review({ message: wait }),
+      history: [],
+      running: true,
+    } as never);
+    renderButton();
+    expect((await screen.findByTestId('on-demand-review-retry-wait')).textContent).toBe(wait);
+  });
+
   it('starts a review, shows elapsed time and Cancel, then the result', async () => {
     const get = vi
       .spyOn(api, 'getOnDemandReview')

@@ -83,6 +83,7 @@ import {
 } from './review-verdict-block.js';
 import { recordReviewRound, type ReviewHistoryWriteStmts } from './review-history.js';
 import { isReviewerInfraStallError, reviewerStallCauseLabel } from './reviewer-infra-stall.js';
+import { isReviewerModelUnavailableError } from './reviewer-provider-error.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -300,6 +301,8 @@ export interface ReviewerRunResult {
   activeSecondsBilled?: number;
   /** Test-selection fields from the verdict block (see `parseReviewerSelectionFields`). */
   selection?: ReviewerSelection;
+  /** The engine and model that produced the verdict; `fallback` when the configured fallback did. */
+  reviewedBy?: { engine: string; model: string; fallback: boolean };
 }
 
 /**
@@ -458,7 +461,12 @@ export type ReviewerDispatchOutcome =
     }
   | {
       kind: 'failed';
-      failureReason: 'review_failed' | 'review_stalled' | 'no_worktree' | 'no_diff_inputs';
+      failureReason:
+        | 'review_failed'
+        | 'review_stalled'
+        | 'reviewer_model_unavailable'
+        | 'no_worktree'
+        | 'no_diff_inputs';
       detail: string;
       activeSecondsBilled: number;
     };
@@ -573,6 +581,19 @@ export async function runReviewerDispatch(
     // engine) is NOT a code problem — park it as `review_stalled` (infra_error)
     // so it is not mistaken for the agent failing to converge. A genuine
     // reviewer failure (unparseable verdict, real bug) stays `review_failed`.
+    // Every attempt hit a passing provider error (capacity, overload, rate
+    // limit): infrastructure, retried later as a new run like other infra.
+    if (isReviewerModelUnavailableError(err)) {
+      return terminate(
+        stmts,
+        broadcast,
+        opts.runId,
+        opts.sessionId ?? null,
+        'reviewer_model_unavailable',
+        msg,
+        0,
+      );
+    }
     if (isReviewerInfraStallError(err)) {
       // Friendly, single-prefixed cause for the user-facing stall notice —
       // `reviewerStallCauseLabel` renders the trigger in plain English (the
@@ -818,7 +839,12 @@ function terminate(
   broadcast: BroadcastFn,
   runId: string,
   sessionId: string | null,
-  reason: 'review_failed' | 'review_stalled' | 'no_worktree' | 'no_diff_inputs',
+  reason:
+    | 'review_failed'
+    | 'review_stalled'
+    | 'reviewer_model_unavailable'
+    | 'no_worktree'
+    | 'no_diff_inputs',
   detail: string,
   billedSeconds: number,
 ): ReviewerDispatchOutcome {
@@ -826,7 +852,10 @@ function terminate(
   // dead with no failover), not a code failure — surface it as `infra_error`
   // so the UI and the human read it as "not your change". Every other reason
   // here is a genuine dispatch failure → `failed`.
-  const status: FinalizeRunStatus = reason === 'review_stalled' ? 'infra_error' : 'failed';
+  const status: FinalizeRunStatus =
+    reason === 'review_stalled' || reason === 'reviewer_model_unavailable'
+      ? 'infra_error'
+      : 'failed';
   stmts.failFinalizeRun.run(status, reason, runId);
   // Emit a terminal phase event so any subscriber that received the
   // earlier `{ status: 'reviewing' }` event sees the corresponding
