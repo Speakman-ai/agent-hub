@@ -5,6 +5,7 @@ import {
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import {
   createLocalTurnSnapshots,
+  createRoomTurnSnapshot,
   createTurnSnapshotter,
   type SnapshotTurnFn,
   type TurnSnapshotMessage,
@@ -144,5 +145,99 @@ describe('createLocalTurnSnapshots', () => {
     await a.end();
     await b.end();
     expect(calls).toEqual(['a:start:t1', 'b:start:t2', 'a:end:t1', 'b:end:t2']);
+  });
+});
+
+describe('createRoomTurnSnapshot', () => {
+  function room(snapshot?: SnapshotTurnFn) {
+    const calls: string[] = [];
+    const local = createLocalTurnSnapshots(
+      snapshot ??
+        (async (phase, s, t, f) => {
+          calls.push(`${phase}:${s}:${t}:${f}`);
+        }),
+    );
+    const begin = vi.fn((folder: string) => local.begin('sess', 'room-turn', folder));
+    const warn = vi.fn();
+    return { calls, local, begin, warn, r: createRoomTurnSnapshot(begin, { logger: { warn } }) };
+  }
+
+  it('takes one pair from the first hold to the last release after close', async () => {
+    const { calls, begin, r, local } = room();
+    const executor = await r.hold('/w');
+    const advisor = await r.hold('/w');
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(['start:sess:room-turn:/w']);
+    await advisor!.release();
+    await r.close();
+    // The executor's CLI still runs after the round loop is done.
+    expect(calls).toHaveLength(1);
+    await executor!.release();
+    expect(calls).toEqual(['start:sess:room-turn:/w', 'end:sess:room-turn:/w']);
+    expect(local.openSessions()).toEqual([]);
+  });
+
+  it('ends at close when every participant has already stopped', async () => {
+    const { calls, r } = room();
+    await (await r.hold('/w'))!.release();
+    expect(calls).toHaveLength(1);
+    await r.close();
+    expect(calls.map((c) => c.split(':')[0])).toEqual(['start', 'end']);
+  });
+
+  it('ends once even when a participant releases twice', async () => {
+    const { calls, r } = room();
+    const a = await r.hold('/w');
+    const b = await r.hold('/w');
+    await a!.release();
+    await a!.release();
+    await r.close();
+    expect(calls).toHaveLength(1);
+    await b!.release();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not end while a hold waits for the start snapshot', async () => {
+    let answerStart!: () => void;
+    const phases: string[] = [];
+    const { r } = room(async (phase) => {
+      phases.push(phase);
+      if (phase === 'start') await new Promise<void>((res) => (answerStart = res));
+    });
+    const pending = r.hold('/w');
+    const closed = r.close();
+    await new Promise((res) => setImmediate(res));
+    answerStart();
+    const hold = await pending;
+    await closed;
+    expect(phases).toEqual(['start']);
+    await hold!.release();
+    expect(phases).toEqual(['start', 'end']);
+  });
+
+  it('leaves a participant in another folder out of the pair', async () => {
+    const { calls, r, warn } = room();
+    const executor = await r.hold('/worktree');
+    expect(await r.hold('/elsewhere')).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    await r.close();
+    await executor!.release();
+    expect(calls.map((c) => c.split(':').pop())).toEqual(['/worktree', '/worktree']);
+  });
+
+  it('sends nothing when the server takes no snapshots', async () => {
+    const begin = vi.fn(() => null);
+    const r = createRoomTurnSnapshot(begin);
+    expect(await r.hold('/w')).toBeNull();
+    await r.close();
+    expect(begin).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing for a round where no participant spawned', async () => {
+    const { calls, begin, r } = room();
+    await r.close();
+    expect(begin).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(await r.hold('/w')).toBeNull();
   });
 });

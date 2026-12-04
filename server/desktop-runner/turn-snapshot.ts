@@ -168,3 +168,82 @@ export function createLocalTurnSnapshots(
 }
 
 export type LocalTurnSnapshots = ReturnType<typeof createLocalTurnSnapshots>;
+
+/** A room participant's share of the room turn's snapshot pair. */
+export interface RoomTurnSnapshotHold {
+  /** The participant's CLI stopped. Only the first call does anything. */
+  release(): Promise<void>;
+}
+
+export interface RoomTurnSnapshot {
+  /**
+   * Call before a participant's CLI spawns in `folder`. The first hold takes
+   * the start snapshot; later ones wait for it. Null when nothing is taken
+   * (no snapshots on this server, a different folder, or the room is closed).
+   */
+  hold(folder: string): Promise<RoomTurnSnapshotHold | null>;
+  /** The round is over. The end snapshot waits for every held CLI to stop. */
+  close(): Promise<void>;
+}
+
+/**
+ * One snapshot pair around a whole multi-agent room turn, from the first
+ * participant's spawn to the last participant's exit. Participants share the
+ * session folder and the executor's CLI can still run while the next advisor
+ * reviews, so per-participant pairs would overlap on one folder and each list
+ * would show the others' edits.
+ */
+export function createRoomTurnSnapshot(
+  begin: (folder: string) => Promise<LocalTurnSnapshot> | null,
+  opts: { logger?: { warn: (m: string) => void } } = {},
+): RoomTurnSnapshot {
+  const logger = opts.logger ?? { warn: (m: string) => console.warn(m) };
+  let folder: string | null = null;
+  let started: Promise<LocalTurnSnapshot | null> | null = null;
+  let holds = 0;
+  let closed = false;
+  let ended: Promise<void> | null = null;
+
+  const endIfIdle = (): Promise<void> => {
+    if (closed && holds === 0 && started) {
+      const s = started;
+      ended ??= s.then((snap) => snap?.end());
+    }
+    return ended ?? Promise.resolve();
+  };
+
+  return {
+    async hold(f) {
+      if (closed) return null;
+      if (folder === null) {
+        folder = f;
+        const begun = begin(f);
+        started = begun ? begun : Promise.resolve(null);
+      } else if (f !== folder) {
+        logger.warn(
+          `[desktop-runner] room participant runs in ${f}, not ${folder}; not snapshotted`,
+        );
+        return null;
+      }
+      // Counted before the start settles so a close meanwhile cannot end early.
+      holds++;
+      const snap = await started;
+      let released = false;
+      const release = () => {
+        if (released) return Promise.resolve();
+        released = true;
+        holds--;
+        return endIfIdle();
+      };
+      if (!snap) {
+        void release();
+        return null;
+      }
+      return { release };
+    },
+    close() {
+      closed = true;
+      return endIfIdle();
+    },
+  };
+}

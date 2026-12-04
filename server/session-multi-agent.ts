@@ -37,6 +37,11 @@ import type {
 import { findAgent } from './project-model.js';
 import { createCursorChatBounded } from './cursor-create-chat.js';
 import { warmCursorAuthForSpawn } from './cursor-auth-warm.js';
+import {
+  createRoomTurnSnapshot,
+  type LocalTurnSnapshot,
+  type RoomTurnSnapshot,
+} from './desktop-runner/turn-snapshot.js';
 
 interface MultiAgentDeps {
   stmts: Stmts;
@@ -51,6 +56,15 @@ interface MultiAgentDeps {
   getConfig: () => AppConfig;
   getMaxQueueSize: () => number;
   runExecutorTurn: (ws: WebSocketLike | null, msg: InternalMultiAgentMsg) => Promise<void>;
+  /**
+   * Desktop app's bundled server only: snapshot the room turn's folder for
+   * Code mode's Agent changes view. Absent or null everywhere else.
+   */
+  beginLocalTurnSnapshot?: (
+    sessionId: string,
+    turnId: string,
+    folder: string,
+  ) => Promise<LocalTurnSnapshot> | null;
 }
 
 interface RoundState {
@@ -359,6 +373,11 @@ export async function handleMultiAgentChat(
 
   d.broadcast({ type: 'session_round_start', sessionId, agentCount: plan.length });
 
+  const roomTurnId = uuidv4();
+  const roomSnapshot = createRoomTurnSnapshot(
+    (folder) => d.beginLocalTurnSnapshot?.(sessionId, roomTurnId, folder) ?? null,
+  );
+
   try {
     let prevAdvisorFailed = false;
     for (let i = 0; i < plan.length; i++) {
@@ -402,12 +421,20 @@ export async function handleMultiAgentChat(
           _multiAgentInternal: true,
           _skipUserMessagePersist: true,
           _advisorFeedback: turn.advisorFeedback,
+          _roomTurnSnapshot: roomSnapshot,
         });
         continue;
       }
 
       // Advisor turn (read-only)
-      prevAdvisorFailed = !(await runAdvisorTurn(ws, session, primary, turn.agent, roundState));
+      prevAdvisorFailed = !(await runAdvisorTurn(
+        ws,
+        session,
+        primary,
+        turn.agent,
+        roundState,
+        roomSnapshot,
+      ));
     }
   } catch (err: unknown) {
     // Advisor spawn used to throw EngineAuthRequiredError out of this round
@@ -417,6 +444,8 @@ export async function handleMultiAgentChat(
     console.error(`[multi-agent] round failed session=${sessionId}: ${errMsg}`);
     d.broadcast({ type: 'error', sessionId, error: errMsg });
   } finally {
+    // Ends now if every participant's CLI has stopped, else when the last one does.
+    await roomSnapshot.close();
     if (worktreeRoundLockHeld) {
       releaseSessionWorktreeLock(sessionId, 'multi-agent-round');
     }
@@ -507,6 +536,7 @@ async function runAdvisorTurn(
   primary: EnrichedAgent,
   advisor: PlannedAgent,
   roundState: RoundState,
+  roomSnapshot: RoomTurnSnapshot | null = null,
 ): Promise<boolean> {
   const d = getDeps();
   const S = d.stmts;
@@ -568,7 +598,9 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
   });
 
   // Advisors may belong to another project; always run against the session workspace.
-  const cwd = session.worktree_path || primary.cwd || process.env.HOME || '/';
+  // Re-read: the round's first executor turn may have just created the worktree.
+  const current = (S.getSession.get(sessionId) as SessionRow | undefined) ?? session;
+  const cwd = current.worktree_path || primary.cwd || process.env.HOME || '/';
   let spawnEnv: NodeJS.ProcessEnv;
   try {
     spawnEnv = {
@@ -681,12 +713,22 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
       let spawnErrored = false;
 
       const childStdin: 'ignore' | 'pipe' = stdinPrompt !== null ? 'pipe' : 'ignore';
-      const proc = spawn(bin, args, {
-        cwd,
-        env: extraEnv ? { ...spawnEnv, ...extraEnv } : spawnEnv,
-        stdio: [childStdin, 'pipe', 'pipe'],
-        detached: true,
-      }) as ChildProcess;
+      const snapshotHold = roomSnapshot ? await roomSnapshot.hold(cwd) : null;
+      let proc: ChildProcess;
+      try {
+        proc = spawn(bin, args, {
+          cwd,
+          env: extraEnv ? { ...spawnEnv, ...extraEnv } : spawnEnv,
+          stdio: [childStdin, 'pipe', 'pipe'],
+          detached: true,
+        }) as ChildProcess;
+      } catch (err) {
+        void snapshotHold?.release();
+        throw err;
+      }
+      // `close` follows `error` too, but release on both so neither path is missed.
+      proc.once('close', () => void snapshotHold?.release());
+      proc.once('error', () => void snapshotHold?.release());
 
       roundState.proc = proc;
       trackChild(proc);
