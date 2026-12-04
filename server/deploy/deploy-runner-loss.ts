@@ -36,6 +36,7 @@
  */
 import type { RunnerJobLossProbe } from '../finalize/runner-queue.js';
 import { detailIsSpotReclaim } from '../finalize/spot-interruption.js';
+import { detailIsReturnedBeforeStart } from '../finalize/runner-job-return.js';
 
 /**
  * Why the runner went away. Mirrors the evidence, not a guess: `lease_expired`
@@ -112,12 +113,6 @@ export function deployRunnerUndeliveredBackoffMs(retry: number, baseMs: number):
   );
 }
 
-/**
- * The agent's hand-back text when it claimed a job while shutting down
- * (`AGENT_SHUTDOWN_DETAIL` in `runner-agent.ts`).
- */
-const RETURNED_BEFORE_START_PATTERN = /before the job started/i;
-
 /** The subset of a step outcome that carries loss evidence. */
 export interface DeployStepLossInput {
   /** The step's reported exit code; -1 when it never reported one. */
@@ -181,7 +176,7 @@ export function isUndeliveredDeployRunnerLoss(
 ): boolean {
   // Delivery evidence from the backend beats the message text.
   if (input.stepDispatched !== undefined) return !input.stepDispatched;
-  return RETURNED_BEFORE_START_PATTERN.test(loss.detail);
+  return detailIsReturnedBeforeStart(loss.detail);
 }
 
 /** One-line operator-facing summary of a loss, used in the step error column. */

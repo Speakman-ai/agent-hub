@@ -18,13 +18,22 @@ import { getOrgsDb } from '../orgs.js';
 import {
   appendRunnerJobLog,
   claimRunnerJob,
+  claimedRunnerJobAttempts,
   heartbeatRunnerJob,
+  probeRunnerJobLoss,
+  requeueReturnedRunnerJob,
   markRunnerJobRunning,
   markRunnerJobSpotInterruption,
   reportRunnerJob,
   setRunnerEnvironmentEndpoint,
 } from './runner-queue.js';
 import { getJobChannel, removeJobChannel } from './runner-job-channel.js';
+import {
+  detailIsReturnedBeforeStart,
+  requeuedNote,
+  resolveMaxReturnsBeforeStart,
+  returnedTooOftenDetail,
+} from './runner-job-return.js';
 import {
   armHubTaskProtection,
   clearHubTaskProtection,
@@ -196,6 +205,48 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
     return true;
   }
 
+  /**
+   * A job this agent claimed comes back before any step reached it (a stopping
+   * agent returned it, or its claim connection closed before the reply). Put
+   * it back in the queue while under the return bound and free the agent.
+   * Returns null when requeued, else the detail for the lost-job path: the
+   * bound message once it is used up, or '' when the job no longer qualifies
+   * (a step was delivered, not kind `job`, channel gone).
+   */
+  function handBackBeforeStart(jobId: string, agentId: string): string | null {
+    const channel = getJobChannel(jobId);
+    const claims = claimedRunnerJobAttempts(jobId, agentId);
+    if (claims === null || !channel?.canRequeue) return '';
+    const max = resolveMaxReturnsBeforeStart();
+    if (claims > max) return returnedTooOftenDetail(claims);
+    if (!requeueReturnedRunnerJob({ jobId, agentId })) return '';
+    channel.requeue(requeuedNote(claims, max));
+    markAgentIdle(agentId);
+    void clearHubTaskProtection(agentTaskArn(agentId), taskProtectionCfg);
+    return null;
+  }
+
+  /** Mark the job lost, fail its channel and free the agent. */
+  function failLostJob(jobId: string, agentId: string, detail: string): void {
+    // A loss after the agent saw a Spot interruption notice is a reclaim, not a
+    // crash, whatever the agent's own error text says.
+    const spot = probeRunnerJobLoss(jobId, Date.now())?.spotInterrupted === true;
+    const message = `runner agent lost — ${detail}`;
+    getJobChannel(jobId)?.fail(new Error(spot ? spotReclaimDetail(message) : message));
+    reportRunnerJob({ jobId, state: 'lost', detail, now: Date.now() });
+    removeJobChannel(jobId);
+    markAgentIdle(agentId);
+    void clearHubTaskProtection(agentTaskArn(agentId), taskProtectionCfg);
+  }
+
+  function markAgentIdle(agentId: string): void {
+    getOrgsDb()
+      .prepare(
+        "UPDATE runner_agents SET state='idle', current_job_id=NULL, last_seen_at=? WHERE id=?",
+      )
+      .run(Date.now(), agentId);
+  }
+
   function touchAgent(agentId: string): void {
     getOrgsDb()
       .prepare('UPDATE runner_agents SET last_seen_at=? WHERE id=?')
@@ -297,8 +348,16 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
       const agent = req.agent!;
       const orgId = agent.orgScope === 'shared' ? null : agent.orgScope;
       touchAgent(agent.agentId);
+      // A task killed mid long-poll (scale-in, Spot) closes the connection.
+      // Stop claiming for it, and put back a job claimed just before the close
+      // was seen, instead of leaving it leased to a dead agent until reaped.
+      let agentGone = false;
+      res.on('close', () => {
+        if (!res.writableEnded) agentGone = true;
+      });
       const deadline = Date.now() + claimWaitMs;
       for (;;) {
+        if (agentGone) return;
         const job = claimRunnerJob({
           agentId: agent.agentId,
           orgId,
@@ -325,6 +384,17 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
           await armHubTaskProtection(agentTaskArn(agent.agentId), taskProtectionCfg, {
             force: true,
           });
+          if (agentGone) {
+            const lostDetail = handBackBeforeStart(job.id, agent.agentId);
+            if (lostDetail !== null) {
+              failLostJob(
+                job.id,
+                agent.agentId,
+                lostDetail || 'runner agent disconnected before it received the claimed job',
+              );
+            }
+            return;
+          }
           // Attach as soon as a live agent owns the job — do NOT wait for the first
           // directive poll. The agent still materializes the worktree + starts DinD
           // *after* claim; if acquire only resolved on that first poll, a hung
@@ -788,23 +858,30 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
   // fresh agent) and mark the queue row terminal, instead of leaving the shard
   // orphaned until the lease reaper notices the missing heartbeat. Idempotent and
   // safe if the channel is already gone (Hub restart) or the row already terminal.
+  // Exception: a job a stopping agent hands back before any step reached it goes
+  // back in the queue for another runner (up to a bound; see runner-job-return.ts).
   router.post('/api/runners/jobs/:jobId/error', requireAgent, (req: RunnerReq, res: Response) => {
     const jobId = req.params.jobId as string;
     if (!authorizeJob(req.agent!, jobId, res)) return;
-    const detailRaw = (req.body as { detail?: unknown } | undefined)?.detail;
-    const detail =
+    const agentId = req.agent!.agentId;
+    const body = req.body as { detail?: unknown; returnedBeforeStart?: unknown } | undefined;
+    const detailRaw = body?.detail;
+    let detail =
       typeof detailRaw === 'string' && detailRaw.trim()
         ? detailRaw.slice(0, 2000)
         : 'runner agent reported a job error';
-    getJobChannel(jobId)?.fail(new Error(`runner agent lost — ${detail}`));
-    reportRunnerJob({ jobId, state: 'lost', detail, now: Date.now() });
-    removeJobChannel(jobId);
-    getOrgsDb()
-      .prepare(
-        "UPDATE runner_agents SET state='idle', current_job_id=NULL, last_seen_at=? WHERE id=?",
-      )
-      .run(Date.now(), req.agent!.agentId);
-    void clearHubTaskProtection(agentTaskArn(req.agent!.agentId), taskProtectionCfg);
+    // A stopping agent handing back a job it never started. Agents without the
+    // structured flag send only the detail text.
+    const returned = body?.returnedBeforeStart === true || detailIsReturnedBeforeStart(detail);
+    if (returned) {
+      const lostDetail = handBackBeforeStart(jobId, agentId);
+      if (lostDetail === null) {
+        res.status(204).end();
+        return;
+      }
+      if (lostDetail) detail = lostDetail;
+    }
+    failLostJob(jobId, agentId, detail);
     res.status(204).end();
   });
 

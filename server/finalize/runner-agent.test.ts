@@ -10,6 +10,7 @@ import {
   runAgentClaimLoop,
   installShutdownSignals,
   AGENT_SHUTDOWN_DETAIL,
+  stopIsSpotDriven,
   runAgentJob,
   runClaimedJobWithRecovery,
   runExecStepChild,
@@ -170,6 +171,80 @@ describe('runAgentJob', () => {
     await vi.waitFor(() => expect(hbCalls.some((s) => s === true)).toBe(true));
     releaseStep();
     await jobP;
+  });
+
+  for (const [label, spotDriven] of [
+    ['a Spot-driven SIGTERM reports the running job as reclaimed', true],
+    ['a plain SIGTERM leaves the running job alone', false],
+  ] as const) {
+    it(label, async () => {
+      const hbCalls: Array<boolean | undefined> = [];
+      let releaseStep!: () => void;
+      const stepGate = new Promise<void>((r) => {
+        releaseStep = r;
+      });
+      const { transport, docker } = fakes(
+        [{ type: 'run_step', stepIndex: 0, run: 'slow', env: {} }, { type: 'finish' }],
+        () => 0,
+      );
+      transport.heartbeat = async (_j, spot) => {
+        hbCalls.push(spot);
+      };
+      let stepStarted!: () => void;
+      const started = new Promise<void>((r) => {
+        stepStarted = r;
+      });
+      docker.execStep = async () => {
+        stepStarted();
+        await stepGate;
+        return 0;
+      };
+      const ctl = new AbortController();
+      const checkStopIsSpot = vi.fn(async () => spotDriven);
+      const jobP = runAgentJob({
+        jobId: 'j',
+        spec: wire(),
+        workspaceDir: '/ws',
+        ...noChown,
+        transport,
+        docker,
+        heartbeatMs: 60_000,
+        spotProbeMs: 60_000,
+        checkSpot: async () => false,
+        shutdown: ctl.signal,
+        checkStopIsSpot,
+      });
+      await started;
+      ctl.abort();
+      await vi.waitFor(() => expect(checkStopIsSpot).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setImmediate(r));
+      expect(hbCalls.includes(true)).toBe(spotDriven);
+      releaseStep();
+      await jobP;
+    });
+  }
+
+  it('stopIsSpotDriven counts a rebalance recommendation and swallows probe errors', async () => {
+    expect(
+      await stopIsSpotDriven(
+        async () => false,
+        async () => true,
+      ),
+    ).toBe(true);
+    expect(
+      await stopIsSpotDriven(
+        async () => true,
+        async () => false,
+      ),
+    ).toBe(true);
+    expect(
+      await stopIsSpotDriven(
+        async () => {
+          throw new Error('imds down');
+        },
+        async () => false,
+      ),
+    ).toBe(false);
   });
 
   it('reports a spot reclaim out-of-band even when the heartbeat cadence is slow', async () => {
@@ -1111,9 +1186,9 @@ describe('runAgentClaimLoop shutdown (SIGTERM)', () => {
     // only found out when the lease expired five minutes on.
     const ctl = new AbortController();
     const { transport } = fakes([], () => 0);
-    const errors: Array<{ jobId: string; detail: string }> = [];
-    transport.reportError = vi.fn(async (jobId: string, detail: string) => {
-      errors.push({ jobId, detail });
+    const errors: Array<{ jobId: string; detail: string; opts?: unknown }> = [];
+    transport.reportError = vi.fn(async (jobId: string, detail: string, opts?: unknown) => {
+      errors.push({ jobId, detail, opts });
     });
     transport.claim = vi.fn(async () => {
       ctl.abort();
@@ -1128,7 +1203,10 @@ describe('runAgentClaimLoop shutdown (SIGTERM)', () => {
     });
     expect(runJob).not.toHaveBeenCalled();
     expect(transport.claim).toHaveBeenCalledTimes(1);
-    expect(errors).toEqual([{ jobId: 'env-job', detail: AGENT_SHUTDOWN_DETAIL }]);
+    // The structured flag tells the Hub to requeue it rather than fail the run.
+    expect(errors).toEqual([
+      { jobId: 'env-job', detail: AGENT_SHUTDOWN_DETAIL, opts: { returnedBeforeStart: true } },
+    ]);
   });
 
   it('finishes the running job, then exits without another claim', async () => {

@@ -18,6 +18,7 @@ import {
   reportRunnerJob,
 } from './runner-queue.js';
 import { reconcileFleetCapacity } from './runner-fleet-scaler.js';
+import { reclaimTimeoutDetail } from './runner-job-return.js';
 import type { JobClaimSpec, RunnerBackend, RunnerLease } from './runner-backend.js';
 import type { RepoVisibility, RunnerResourceProfileName } from './runner-resource-profile.js';
 import type { SpawnStepArgs } from './step-runner.js';
@@ -221,6 +222,22 @@ export function createRemoteRunnerBackend(opts?: {
       // budget so acquisition cannot keep a checks row queued longer than the
       // Finalize run itself.
       const timeoutMs = effectiveAcquireTimeoutMs(acquireTimeoutMs, spec.acquireTimeoutMs);
+      // A job a stopping runner hands back before it started waits in the queue
+      // again under the same limit, never past the run budget acquire was given.
+      const runBudgetMs = spec.acquireTimeoutMs;
+      channel.reclaimWindow = {
+        timeoutMs,
+        deadlineAt:
+          typeof runBudgetMs === 'number' && Number.isFinite(runBudgetMs) && runBudgetMs > 0
+            ? enqueuedAt + runBudgetMs
+            : null,
+        onTimeout: (returns, waitedMs) => {
+          const detail = reclaimTimeoutDetail(spec.jobId, waitedMs, returns);
+          reportRunnerJob({ jobId: queueJobId, state: 'lost', detail, now: now() });
+          getJobChannel(queueJobId)?.fail(new Error(`runner agent lost — ${detail}`));
+          removeJobChannel(queueJobId);
+        },
+      };
       // `ready` resolves on claim-time attach, REJECTS if the channel failed
       // before any attach. Map that rejection to a distinct "lost before attach"
       // detail so the loss surfaces immediately rather than after `timeoutMs`.
