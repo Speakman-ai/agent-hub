@@ -217,10 +217,10 @@ describe('electron-builder packaging supports auto-update', () => {
     expect(pkg.devDependencies?.['electron-updater']).toBeUndefined();
   });
 
-  it('publishes to the generic feed the app pins, so app-update.yml and latest-mac.yml are written', async () => {
-    const { updateFeedUrl } = await import('./update-feed.mjs');
+  it('publishes a generic feed so app-update.yml is written, with the placeholder URL the release scripts replace', async () => {
+    const { UNCONFIGURED_FEED_URL } = await import('./update-feed.mjs');
     expect(pkg.build?.publish?.provider).toBe('generic');
-    expect(pkg.build?.publish?.url).toBe(updateFeedUrl({}));
+    expect(pkg.build?.publish?.url).toBe(UNCONFIGURED_FEED_URL);
   });
 
   it('keeps the zip target the macOS updater needs', () => {

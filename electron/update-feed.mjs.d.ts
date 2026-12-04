@@ -1,4 +1,4 @@
-export const DEFAULT_BUCKET: string;
+export const UNCONFIGURED_FEED_URL: string;
 export const DEFAULT_REGION: string;
 export const UPDATE_FEED_PREFIX: string;
 export const UPDATE_FEED_PLATFORMS: readonly string[];

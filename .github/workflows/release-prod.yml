@@ -147,6 +147,10 @@ jobs:
     runs-on: macos-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      # Bucket the release scripts upload to and the app's update feed. No
+      # default: the scripts stop when it is unset.
+      AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
+      AGENT_HUB_RELEASE_REGION: ${{ vars.AGENT_HUB_RELEASE_REGION || vars.AWS_REGION || 'us-east-2' }}
       TAG: ${{ needs.release.outputs.tag }}
     steps:
       - name: Checkout release tag
@@ -236,12 +240,12 @@ jobs:
           {
             echo "## 🍎 macOS DMGs uploaded"
             echo ""
-            echo "- Bucket: \`s3://agent-hub-prod-releases/${TAG}/\`"
+            echo "- Bucket: \`s3://${AGENT_HUB_RELEASE_BUCKET}/${TAG}/\`"
             echo "- Artifacts: \`Agent Hub-*-arm64.dmg\`, \`Agent Hub-*.dmg\`"
             echo ""
             if [ -n "${HAS_MAC_CERT}" ]; then
               echo "- Signing: Developer ID, notarized"
-              echo "- Update feed: \`s3://agent-hub-prod-releases/desktop/stable/latest-mac.yml\` now offers ${TAG} to installed apps (zips under \`${TAG}/\`)"
+              echo "- Update feed: \`s3://${AGENT_HUB_RELEASE_BUCKET}/desktop/stable/latest-mac.yml\` now offers ${TAG} to installed apps (zips under \`${TAG}/\`)"
             else
               echo "- Update feed: not published (ad-hoc builds cannot auto-update)"
               echo "- Signing: ad-hoc. Set the \`MAC_CSC_LINK\`, \`MAC_CSC_KEY_PASSWORD\`, \`APPLE_API_KEY_P8\`, \`APPLE_API_KEY_ID\` and \`APPLE_API_ISSUER\` secrets for Developer ID signing + notarization."
@@ -269,6 +273,10 @@ jobs:
     env:
       TAG: ${{ needs.release.outputs.tag }}
       VERSION: ${{ needs.release.outputs.version }}
+      # Bucket the release scripts upload to and the app's update feed. No
+      # default: the scripts stop when it is unset.
+      AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
+      AGENT_HUB_RELEASE_REGION: ${{ vars.AGENT_HUB_RELEASE_REGION || vars.AWS_REGION || 'us-east-2' }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4

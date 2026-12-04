@@ -1,53 +1,59 @@
-# AWS OIDC Setup for GitHub Actions Deploys
+# AWS OIDC Setup for GitHub Actions Releases
 
-This doc walks through the one-time AWS + GitHub configuration required by the
-`deploy-dev.yml` and `release-prod.yml` workflows. Everything below is applied
-manually in the AWS console (or via Terraform/CLI — the JSON policies are
-paste-ready).
+GitHub Actions reaches AWS **without long-lived access keys**: workflows use
+GitHub's OIDC identity provider to assume IAM roles scoped to this repository.
+This page covers the release upload role, `agent-hub-github-actions-deploy`,
+and the release bucket it writes to. Both live in the prod account (us-east-2)
+and are managed by Terraform in `ops/terraform/release-bucket.tf`, applied by
+the `terraform-apply` job of `release-all.yml`.
 
-## Overview
+## Release bucket
 
-Both workflows authenticate to AWS **without long-lived access keys** by using
-GitHub's OIDC identity provider to assume an IAM role scoped to this repo.
-The role can do exactly four things:
+The bucket is named `agent-hub-releases-<ACCOUNT_ID>`. The name embeds the
+account id, so it is not committed anywhere in the repo: it comes from the
+`AGENT_HUB_RELEASE_BUCKET` GitHub Variable, which the release jobs upload to and
+the Terraform job passes in as `release_bucket_name`.
 
-1. `ec2:DescribeInstances` (to resolve instance IDs by Name tag)
-2. `ssm:SendCommand` against the three Agent Hub EC2 instances, using only the
-   `AWS-RunShellScript` document
-3. `ssm:GetCommandInvocation` + `ssm:ListCommandInvocations` to poll command
-   status
-4. `s3:PutObject` / `s3:PutObjectAcl` / `s3:AbortMultipartUpload` against
-   `arn:aws:s3:::agent-hub-prod-releases/*` (used by the `build-mac` job in
-   `release-prod.yml` to upload DMGs)
+| Prefix         | Contents                                                                                              | Access      |
+| -------------- | ----------------------------------------------------------------------------------------------------- | ----------- |
+| `v<version>/`  | macOS DMGs and update zips, Windows installer, Linux AppImage and deb, blockmaps                      | public read |
+| `desktop/`     | the electron-updater feed under `desktop/stable/`: `latest-mac.yml`, `latest.yml`, `latest-linux.yml` | public read |
+| `code-server/` | our code-server editor builds, checksums and `manifest.json`                                          | public read |
+| anything else  | (nothing is written elsewhere)                                                                        | private     |
 
-No other AWS permissions are granted. No IAM user credentials are ever issued.
+Settings, as Terraform defines them:
 
-## Step 1 — Register GitHub as an OIDC provider
+- SSE-S3 (`AES256`) default encryption, bucket keys off.
+- Object ownership `BucketOwnerEnforced`, so ACLs are disabled.
+- Public access block: `BlockPublicAcls` and `IgnorePublicAcls` on;
+  `BlockPublicPolicy` and `RestrictPublicBuckets` off, which the public-read
+  bucket policy needs.
+- Bucket policy: `PublicReadReleaseArtifacts` allows anonymous `s3:GetObject`
+  on `v*`, `desktop/*` and `code-server/*`; `DenyInsecureTransport` denies
+  every request without TLS.
 
-One per AWS account. If another repo in this account already set this up, skip.
+Installed desktop apps read the update feed and the installers over public
+HTTPS without credentials. Before building, the release scripts write
+`desktop/stable/.publish-check` and fetch it over public HTTPS; if either step
+fails, the job stops and the error names the missing permission or bucket
+policy. The feed files are always written last.
 
-1. IAM → **Identity providers → Add provider**
-2. Provider type: **OpenID Connect**
-3. Provider URL: `https://token.actions.githubusercontent.com`
-4. Audience: `sts.amazonaws.com`
-5. Thumbprint: `6938fd4d98bab03faadb97b34396831e3780aea1`
+**Releases published before the move to this account stay where they were**,
+in the bucket `agent-hub-prod-releases` in the previous AWS account. They were
+not copied, and this account cannot read that bucket. Desktop apps installed
+from those releases check the old feed for updates until they are reinstalled
+from a release in the new bucket.
 
-(GitHub's docs note that AWS now validates the JWT against the IdP's live
-certificates, making the thumbprint effectively a belt-and-suspenders value.
-Keep it anyway.)
+## The upload role
 
-## Step 2 — Create the deploy IAM role
-
-Create a new role (suggested name: `agent-hub-github-actions-deploy`) with
-**Web identity** as the trusted entity, selecting the OIDC provider from step 1
-and audience `sts.amazonaws.com`.
-
-Replace the trust policy with the JSON below. This pins the trust to the
-`Speakman-ai/agent-hub` repo, and only to the `main` branch or to any tag
-matching `v*` (so tag-based prod deploys work while feature branches can't
-assume the role).
+`agent-hub-github-actions-deploy` is assumed by `release-all.yml` (`build-mac`),
+`desktop-installers.yml` (Windows and Linux), `release-prod.yml` (`build-mac`)
+and `editor-build.yml`.
 
 ### Trust policy
+
+Only this repository's `main` branch and tags may assume it. Max session
+duration is 6 hours, enough for the longest editor build.
 
 ```json
 {
@@ -66,7 +72,7 @@ assume the role).
         "StringLike": {
           "token.actions.githubusercontent.com:sub": [
             "repo:Speakman-ai/agent-hub:ref:refs/heads/main",
-            "repo:Speakman-ai/agent-hub:ref:refs/tags/v*"
+            "repo:Speakman-ai/agent-hub:ref:refs/tags/*"
           ]
         }
       }
@@ -75,84 +81,59 @@ assume the role).
 }
 ```
 
-Replace `<ACCOUNT_ID>` with the 12-digit AWS account number.
+The OIDC provider is the account's `token.actions.githubusercontent.com`
+provider (`aws_iam_openid_connect_provider.github` in `ops/terraform/github-oidc.tf`).
 
-> **Note on `refs/tags/v*`:** No workflow in this repo currently runs from a
-> tag ref — `release-prod.yml` is `workflow_dispatch` against `main`, so every
-> OIDC `sub` claim today is `refs/heads/main`. The tag clause is forward-compat
-> for a future workflow triggered by `on: push: tags: ['v*']`. Leaving it in
-> now avoids having to coordinate an IAM policy change with that future work.
-
-### Permissions policy
-
-Attach an inline policy (suggested name: `agent-hub-deploy`) with the JSON
-below. Replace `<ACCOUNT_ID>` and fill in the three instance IDs once the
-instances exist.
+### Permissions (inline policy `release-bucket-upload`)
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "DescribeInstances",
+      "Sid": "ListReleaseBucket",
       "Effect": "Allow",
-      "Action": "ec2:DescribeInstances",
-      "Resource": "*"
-    },
-    {
-      "Sid": "SendCommandToAgentHubInstances",
-      "Effect": "Allow",
-      "Action": "ssm:SendCommand",
-      "Resource": [
-        "arn:aws:ec2:us-east-2:<ACCOUNT_ID>:instance/<I-AGENT-HUB-SERVER>",
-        "arn:aws:ec2:us-east-2:<ACCOUNT_ID>:instance/<I-AGENT-HUB-PROD>",
-        "arn:aws:ec2:us-east-2:<ACCOUNT_ID>:instance/<I-AGENT-HUB-PROD-2>",
-        "arn:aws:ssm:us-east-2::document/AWS-RunShellScript"
-      ]
-    },
-    {
-      "Sid": "ReadCommandResults",
-      "Effect": "Allow",
-      "Action": [
-        "ssm:GetCommandInvocation",
-        "ssm:ListCommandInvocations"
-      ],
-      "Resource": "*"
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::agent-hub-releases-<ACCOUNT_ID>"
     },
     {
       "Sid": "UploadReleaseArtifacts",
       "Effect": "Allow",
-      "Action": [
-        "s3:PutObject",
-        "s3:AbortMultipartUpload"
-      ],
-      "Resource": "arn:aws:s3:::agent-hub-prod-releases/*"
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::agent-hub-releases-<ACCOUNT_ID>/*"
     }
   ]
 }
 ```
 
-Note: `ssm:GetCommandInvocation` does not support resource-level scoping and
-requires `Resource: "*"`. Combined with the instance-scoped `ssm:SendCommand`,
-this is safe — the role can only read invocations it was allowed to start.
+`s3:ListBucket` is needed: `editor-build.yml` lists the revision's prefix to
+refuse republishing, and without it S3 answers a missing key with `403` instead
+of `404`. There is no `s3:DeleteObject`, so a release job cannot remove an
+earlier release, and no access to any other bucket.
 
-The `UploadReleaseArtifacts` statement is scoped to objects under the
-`agent-hub-prod-releases` bucket only; the role cannot list buckets, create
-buckets, or write to any other location. This is consumed by the `build-mac`
-job in `release-prod.yml` which runs `electron/release-mac.mjs` to build and
-upload DMGs.
+The role has **no EC2 or SSM permissions**. The manual pm2 rollout workflows
+that resolve instances and run `ssm:SendCommand` with `AWS_DEPLOY_ROLE_ARN`
+(`deploy-dev.yml`, `deploy-prod-2.yml` and the `deploy-prod-1` job of
+`release-prod.yml`) cannot deploy with it. The ECR rollout
+(`ecr-publish-rollout-docker-dev.yml`) uses its own role,
+`agent-hub-ci-ecr-push`, defined in `ops/terraform/github-oidc.tf` and
+`ops/terraform/iam-ci-ssm-deploy.tf`.
 
-The same statement covers the desktop update feed. For a Developer ID signed
-build, `release-mac.mjs` also uploads the update zips and blockmaps under
-`v<version>/`, then writes `desktop/stable/latest-mac.yml` last. Installed apps
-read that feed without credentials, so the bucket policy must allow public
-`s3:GetObject` on `arn:aws:s3:::agent-hub-prod-releases/desktop/*` as it does
-for the `v*/` DMG keys. Before building, the script writes
-`desktop/stable/.publish-check` and fetches it over public HTTPS; if either
-step fails, the job stops and the error names the missing permission or bucket
-policy. Ad hoc signed builds never write the feed.
+### Checking Terraform against the GitHub Variables
 
-## Step 3 — Ensure instances are SSM-managed
+`terraform output` in `ops/terraform` prints:
+
+| Output                           | Must equal GitHub Variable |
+| -------------------------------- | -------------------------- |
+| `release_bucket_name`            | `AGENT_HUB_RELEASE_BUCKET` |
+| `release_deploy_role_arn`        | `AWS_DEPLOY_ROLE_ARN`      |
+| `release_bucket_public_base_url` | `VITE_RELEASE_BUCKET_BASE` |
+
+The Terraform job passes `AWS_DEPLOY_ROLE_ARN` in as
+`expected_release_deploy_role_arn`; a check prints a warning in the plan when
+it names another role.
+
+## pm2 hosts: SSM-managed instances
 
 Each of the three EC2 instances must:
 
@@ -176,29 +157,32 @@ aws ssm describe-instance-information \
 
 All three should show `PingStatus=Online`.
 
-## Step 4 — Configure GitHub repo variables & secrets
+## GitHub repo variables and secrets
 
 Settings → Secrets and variables → Actions.
 
 ### Repository variables (plaintext)
 
-| Name | Value | Required | Notes |
-|------|-------|----------|-------|
-| `AWS_DEPLOY_ROLE_ARN` | `arn:aws:iam::<ACCOUNT_ID>:role/agent-hub-github-actions-deploy` | yes | The role from step 2. |
-| `AWS_REGION` | `us-east-2` | optional (defaults to `us-east-2`) | Override if instances move regions. |
-| `DEPLOY_PATH` | `/home/agenthub/agent-hub` | optional (defaults to `/home/agenthub/agent-hub`) | Absolute path to the checkout on each EC2 instance. Set to `/home/ubuntu/agent-hub` or whatever applies if different. |
+| Name                       | Value                                                                | Required                                          | Notes                                                                                                                                            |
+| -------------------------- | -------------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AWS_DEPLOY_ROLE_ARN`      | `arn:aws:iam::<ACCOUNT_ID>:role/agent-hub-github-actions-deploy`     | yes                                               | The release upload role (`release_deploy_role_arn` output).                                                                                      |
+| `AGENT_HUB_RELEASE_BUCKET` | `agent-hub-releases-<ACCOUNT_ID>`                                    | yes                                               | Release bucket (`release_bucket_name` output). The release scripts have no default and stop when it is unset; the Terraform job requires it too. |
+| `AGENT_HUB_RELEASE_REGION` | `us-east-2`                                                          | optional (defaults to `us-east-2`)                | Region of the release bucket.                                                                                                                    |
+| `VITE_RELEASE_BUCKET_BASE` | `https://agent-hub-releases-<ACCOUNT_ID>.s3.us-east-2.amazonaws.com` | optional                                          | Built into the web client by the image build (`ecr-publish-rollout-docker-dev.yml`) for the Hub's desktop download link. Unset hides the link.   |
+| `AWS_REGION`               | `us-east-2`                                                          | optional (defaults to `us-east-2`)                | Override if instances move regions.                                                                                                              |
+| `DEPLOY_PATH`              | `/home/agenthub/agent-hub`                                           | optional (defaults to `/home/agenthub/agent-hub`) | Absolute path to the checkout on each EC2 instance. Set to `/home/ubuntu/agent-hub` or whatever applies if different.                            |
 
 ### Repository secrets
 
-| Name | Required | Notes |
-|------|----------|-------|
-| `RELEASE_PAT` | yes (for release-prod.yml) | A **fine-grained personal access token** (or GitHub App installation token) scoped to `Speakman-ai/agent-hub` with `Contents: Read and write` permission. Used by the `release` job to push the version-bump commit + tag and to call `gh release create`. We require a PAT (instead of the default `GITHUB_TOKEN`) for two reasons: (1) `GITHUB_TOKEN` pushes cannot bypass branch protection on `main`, which blocks the version-bump commit; and (2) commits pushed with `GITHUB_TOKEN` do not re-trigger workflows, so CI would never run against the `chore(release): vX.Y.Z` commit. A known side effect of using a PAT is that the bump commit *does* re-trigger CI, which in turn would fire `deploy-dev.yml` via `workflow_run`. To prevent every prod release from also force-deploying dev, `deploy-dev.yml` explicitly skips commits whose message starts with `chore(release):`. |
+| Name          | Required                   | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RELEASE_PAT` | yes (for release-prod.yml) | A **fine-grained personal access token** (or GitHub App installation token) scoped to `Speakman-ai/agent-hub` with `Contents: Read and write` permission. Used by the `release` job to push the version-bump commit + tag and to call `gh release create`. We require a PAT (instead of the default `GITHUB_TOKEN`) for two reasons: (1) `GITHUB_TOKEN` pushes cannot bypass branch protection on `main`, which blocks the version-bump commit; and (2) commits pushed with `GITHUB_TOKEN` do not re-trigger workflows, so CI would never run against the `chore(release): vX.Y.Z` commit. A known side effect of using a PAT is that the bump commit _does_ re-trigger CI, which in turn would fire `deploy-dev.yml` via `workflow_run`. To prevent every prod release from also force-deploying dev, `deploy-dev.yml` explicitly skips commits whose message starts with `chore(release):`. |
 
 **We picked a PAT over a GitHub App** for initial simplicity. When we add more
 automated repo mutations, migrate to a GitHub App (e.g. `actions/create-github-app-token@v1`)
 and remove `RELEASE_PAT`.
 
-## Step 5 — First-deploy smoke test
+## First-deploy smoke test
 
 1. In GitHub, run **Release & Deploy Prod** with `bump=patch` (or push a dummy
    commit to `main` to kick off **Deploy Dev** via the `workflow_run` trigger).

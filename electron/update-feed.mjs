@@ -10,8 +10,15 @@
  * bucket from the environment it is launched in).
  */
 
-/** Default destination bucket when `AGENT_HUB_RELEASE_BUCKET` is unset. */
-export const DEFAULT_BUCKET = 'agent-hub-prod-releases';
+/**
+ * Feed URL in package.json for builds that are not made by the release
+ * scripts (`npm run electron:build`). The release bucket name embeds the AWS
+ * account id, which stays out of the repo, so there is no default bucket: the
+ * release scripts write the real feed into app-update.yml from
+ * `AGENT_HUB_RELEASE_BUCKET`. `.invalid` never resolves, and the app treats
+ * this URL as having no feed.
+ */
+export const UNCONFIGURED_FEED_URL = 'https://release-bucket-not-configured.invalid/desktop/stable';
 /** Default region when `AGENT_HUB_RELEASE_REGION` is unset. */
 export const DEFAULT_REGION = 'us-east-2';
 
@@ -29,11 +36,20 @@ export const UPDATE_FEED_PREFIX = 'desktop/stable';
  */
 export const UPDATE_FEED_PLATFORMS = ['darwin', 'win32', 'linux'];
 
-/** Resolve the S3 release bucket from env, falling back to the reference bucket. */
+/**
+ * The S3 release bucket from `AGENT_HUB_RELEASE_BUCKET`. Throws when it is
+ * unset: publishing to a guessed bucket would upload nowhere useful, or to a
+ * bucket in another account.
+ */
 export function resolveBucket(env = process.env) {
   const raw =
     typeof env.AGENT_HUB_RELEASE_BUCKET === 'string' ? env.AGENT_HUB_RELEASE_BUCKET.trim() : '';
-  return raw || DEFAULT_BUCKET;
+  if (!raw) {
+    throw new Error(
+      'AGENT_HUB_RELEASE_BUCKET is not set. Set it to the release bucket name (in CI, the AGENT_HUB_RELEASE_BUCKET GitHub Variable; see docs/deployment/OIDC-SETUP.md).',
+    );
+  }
+  return raw;
 }
 
 /** Resolve the S3 release region from env, falling back to the reference region. */

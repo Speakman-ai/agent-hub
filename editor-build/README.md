@@ -166,10 +166,24 @@ one top directory holding upstream's release layout (`lib/node` or
 tag and commit and our patches.
 
 Bucket and region come from the `AGENT_HUB_RELEASE_BUCKET` and
-`AGENT_HUB_RELEASE_REGION` repository variables, defaulting to the desktop
-release bucket. Credentials are the same OIDC role as `release-prod.yml`
-(`AWS_DEPLOY_ROLE_ARN`), which needs `s3:ListBucket` and `s3:PutObject` on the
-`code-server/` prefix.
+`AGENT_HUB_RELEASE_REGION` repository variables. The bucket is the desktop
+release bucket, `agent-hub-releases-<ACCOUNT_ID>` in us-east-2, managed by
+Terraform in `ops/terraform/release-bucket.tf`. There is no default bucket (the
+name embeds the account id): `publish.sh`, `editor-build.mjs manifest` and the
+workflow's prefix check stop when the variable is unset. Builds are public
+under `code-server/`; the bucket policy allows anonymous `s3:GetObject` there,
+as on `v*` and `desktop/*`, and nowhere else.
+
+Credentials are the release upload role (`AWS_DEPLOY_ROLE_ARN`,
+`agent-hub-github-actions-deploy`), which has `s3:ListBucket` and
+`s3:GetBucketLocation` on the bucket and `s3:PutObject`, `s3:GetObject` and
+`s3:AbortMultipartUpload` on its objects, and nothing else. Its trust and
+permissions are listed in `docs/deployment/OIDC-SETUP.md`.
+
+Builds published before the move to the current AWS account remain in the
+old bucket, `agent-hub-prod-releases`, in the previous account. They were not
+copied and this account cannot read them; the first build in the new bucket is
+the revision `electron/code-server-release.ts` should point at.
 
 To point the app at a published build:
 

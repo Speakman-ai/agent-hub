@@ -39,6 +39,11 @@ agent_hub_image_uri = "public.ecr.aws/h9t4v7h0/agent-hub:main"
 manage_github_oidc_role             = true
 create_github_oidc_provider         = true
 enable_ci_ssm_deploy_after_ecr_push = true
+
+# Release bucket + upload role (release-bucket.tf). release_bucket_name embeds
+# the account id → overlay (TF_VAR_release_bucket_name from the
+# AGENT_HUB_RELEASE_BUCKET GitHub Variable).
+manage_release_bucket = true
 # Deploy instance id is a non-secret identifier → overlay
 # (CI_SSM_DEPLOY_INSTANCE_ID GitHub Variable / secrets.tfvars).
 ci_ssm_deploy_instance_ids = []

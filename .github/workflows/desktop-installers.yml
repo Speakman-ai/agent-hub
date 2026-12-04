@@ -27,6 +27,10 @@ jobs:
     runs-on: windows-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      # Bucket the release scripts upload to and the app's update feed. No
+      # default: the scripts stop when it is unset.
+      AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
+      AGENT_HUB_RELEASE_REGION: ${{ vars.AGENT_HUB_RELEASE_REGION || vars.AWS_REGION || 'us-east-2' }}
       TAG: ${{ inputs.tag }}
     defaults:
       run:
@@ -101,7 +105,7 @@ jobs:
           {
             echo "## Windows installer uploaded"
             echo ""
-            echo "- Bucket: \`s3://agent-hub-prod-releases/${TAG}/\`"
+            echo "- Bucket: \`s3://${AGENT_HUB_RELEASE_BUCKET}/${TAG}/\`"
             echo "- Artifact: \`Agent Hub-*-x64-setup.exe\`"
             if [ -n "${SIGNED}" ]; then
               echo "- Update feed: \`desktop/stable/latest.yml\` now offers ${TAG}"
@@ -117,6 +121,10 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      # Bucket the release scripts upload to and the app's update feed. No
+      # default: the scripts stop when it is unset.
+      AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
+      AGENT_HUB_RELEASE_REGION: ${{ vars.AGENT_HUB_RELEASE_REGION || vars.AWS_REGION || 'us-east-2' }}
       TAG: ${{ inputs.tag }}
     steps:
       - name: Checkout release tag
@@ -177,7 +185,7 @@ jobs:
           {
             echo "## Linux packages uploaded"
             echo ""
-            echo "- Bucket: \`s3://agent-hub-prod-releases/${TAG}/\`"
+            echo "- Bucket: \`s3://${AGENT_HUB_RELEASE_BUCKET}/${TAG}/\`"
             echo "- Artifacts: \`Agent Hub-*-x86_64.AppImage\`, \`Agent Hub-*-amd64.deb\`"
             echo "- Update feed: \`desktop/stable/latest-linux.yml\` now offers ${TAG} to AppImage installs (deb installs update through the package manager)"
           } >> "$GITHUB_STEP_SUMMARY"

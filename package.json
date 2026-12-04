@@ -95,7 +95,7 @@
     "afterPack": "./electron/after-pack.mjs",
     "publish": {
       "provider": "generic",
-      "url": "https://agent-hub-prod-releases.s3.us-east-2.amazonaws.com/desktop/stable"
+      "url": "https://release-bucket-not-configured.invalid/desktop/stable"
     },
     "files": [
       "electron/**/*",
