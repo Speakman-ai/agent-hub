@@ -55,7 +55,9 @@ export type EditorBridgeRequest =
   /** Put a file back the way it was at the start of a turn. */
   | { type: 'discardFile'; turnId: string; path: string }
   /** Run `git init` in the folder of a session that is not a git repository (the user confirmed). */
-  | { type: 'initRepo' };
+  | { type: 'initRepo' }
+  /** The session's current ship state; main also pushes it on every change. */
+  | { type: 'shipState' };
 
 export type TurnChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed';
 export const TURN_CHANGE_STATUSES: readonly TurnChangeStatus[] = [
@@ -117,7 +119,9 @@ export type EditorBridgeEventBody =
   /** A turn finished; `turn` lists what changed in the worktree during it. */
   | { type: 'turnChanges'; turn: TurnChangesSummary }
   /** A turn pushed earlier is no longer kept (its snapshot was dropped); forget it. */
-  | { type: 'turnRemoved'; turnId: string };
+  | { type: 'turnRemoved'; turnId: string }
+  /** The session's ship state changed (or the extension reconnected); replaces the last one. */
+  | { type: 'shipState'; state: ShipState };
 
 /** Each pushed event carries an id the extension acks with `{ type: 'ack', id }`. */
 export type EditorBridgeEvent = EditorBridgeEventBody & { id: string };
@@ -150,6 +154,7 @@ export type EditorBridgeResponse =
       context?: EditorSessionContext;
       turns?: TurnChangesSummary[];
       file?: TurnFileContent;
+      shipState?: ShipState;
     }
   | { ok: false; error: EditorBridgeErrorCode; message: string };
 
@@ -175,6 +180,8 @@ export function parseEditorBridgeRequest(
       return { ok: true, value: { type: 'turns' } };
     case 'initRepo':
       return { ok: true, value: { type: 'initRepo' } };
+    case 'shipState':
+      return { ok: true, value: { type: 'shipState' } };
     case 'turnFile':
     case 'discardFile': {
       if (typeof r.turnId !== 'string' || !TURN_ID_RE.test(r.turnId)) {
@@ -285,10 +292,263 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
     const turn = parseTurnChangesSummary(r.turn);
     return turn ? { type: 'turnChanges', id: r.id, turn } : null;
   }
+  if (r.type === 'shipState') {
+    const state = parseShipState(r.state);
+    return state ? { type: 'shipState', id: r.id, state } : null;
+  }
   if (r.type !== 'openFile') return null;
   if (typeof r.path !== 'string' || !r.path || r.path.length > MAX_PATH_LENGTH) return null;
   if (!isLine(r.line) || !isLine(r.column)) return null;
   return { type: 'openFile', id: r.id, path: r.path, line: r.line, column: r.column };
+}
+
+// ── Ship state ──────────────────────────────────────────────────────────────
+//
+// The session's Finalize state as main follows it on the session's Hub. Paths
+// are worktree-relative with `/` separators and were checked by main to be
+// inside the session folder; an item whose path did not map has no location.
+// No Hub credential and no absolute path from another machine is in here.
+
+/** Bump when a change would make an older extension misread the state. */
+export const SHIP_STATE_VERSION = 1;
+
+export const SHIP_JOB_STATUSES = [
+  'queued',
+  'running',
+  'passed',
+  'failed',
+  'skipped',
+  'not_selected',
+] as const;
+export type ShipJobStatus = (typeof SHIP_JOB_STATUSES)[number];
+
+export const SHIP_FAILURE_KINDS = ['test', 'lint', 'typecheck', 'other'] as const;
+export type ShipFailureKind = (typeof SHIP_FAILURE_KINDS)[number];
+
+export const SHIP_FINDING_STATUSES = ['open', 'disputed', 'settled'] as const;
+export type ShipFindingStatus = (typeof SHIP_FINDING_STATUSES)[number];
+
+export const SHIP_RUN_OUTCOMES = ['passed', 'failed', 'cancelled', 'disputed'] as const;
+export type ShipRunOutcome = (typeof SHIP_RUN_OUTCOMES)[number];
+
+export interface ShipRun {
+  id: string;
+  /** The Hub's run status (`queued`, `reviewing`, `running`, `ready_to_push`, `pushed`, …). */
+  status: string;
+  /** `rebase`, `review`, `tasks`, `dispatching`, `push`; null before the first phase. */
+  phase: string | null;
+  /** The session's Finalize automation level: `manual`, `review`, `push` or `merge`. */
+  level: string;
+  /** ISO 8601. */
+  startedAt: string;
+  finishedAt: string | null;
+  /** True while the run is working; false once it ended or waits at `ready_to_push`. */
+  active: boolean;
+  /** Null while the run is active. */
+  outcome: ShipRunOutcome | null;
+  failureReason: string | null;
+  prUrl: string | null;
+}
+
+export interface ShipJob {
+  name: string;
+  /** Matrix shard key; empty for a job without a matrix. */
+  shard: string;
+  status: ShipJobStatus;
+  durationMs: number | null;
+  /** The Finalize step whose output explains the job, for opening its log on the Hub. */
+  logStepIndex: number | null;
+}
+
+export interface ShipLocation {
+  path: string;
+  line?: number;
+  column?: number;
+  endLine?: number;
+}
+
+export interface ShipFailure {
+  /** Null when the run failed outside a job (rebase, push). */
+  job: string | null;
+  shard: string | null;
+  kind: ShipFailureKind;
+  message: string;
+  /** The failed testcase; absent for a job-level failure. */
+  test?: string;
+  location?: ShipLocation;
+}
+
+export interface ShipFinding {
+  id: string;
+  /** 1 to 10; null when the reviewer gave none. */
+  severity: number | null;
+  body: string;
+  status: ShipFindingStatus;
+  round: number | null;
+  location?: ShipLocation;
+}
+
+export interface ShipState {
+  version: typeof SHIP_STATE_VERSION;
+  sessionId: string;
+  /** False while main cannot reach the Hub; the rest is the last state it saw. */
+  hubReachable: boolean;
+  /** Null when the session has never run Finalize. */
+  run: ShipRun | null;
+  jobs: ShipJob[];
+  failures: ShipFailure[];
+  findings: ShipFinding[];
+}
+
+const SHIP_TEXT_MAX = 64 * 1024;
+const SHIP_ITEMS_MAX = 500;
+
+function text(value: unknown, max = SHIP_TEXT_MAX): string | null {
+  return typeof value === 'string' && value.length <= max ? value : null;
+}
+
+function optText(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  const t = text(value, 2048);
+  return t === null ? undefined : t;
+}
+
+function oneOf<T extends string>(list: readonly T[], value: unknown): T | null {
+  return list.includes(value as T) ? (value as T) : null;
+}
+
+function nonNegInt(value: unknown): number | null | undefined {
+  if (value === null) return null;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** A location from main; anything that is not a worktree-relative path is dropped. */
+export function parseShipLocation(raw: unknown): ShipLocation | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.path !== 'string' || !isRelativeWorktreePath(r.path)) return undefined;
+  const loc: ShipLocation = { path: r.path };
+  if (isLine(r.line)) loc.line = r.line;
+  if (isLine(r.column)) loc.column = r.column;
+  if (isLine(r.endLine) && loc.line !== undefined && r.endLine >= loc.line) loc.endLine = r.endLine;
+  return loc;
+}
+
+function parseShipRun(raw: unknown): ShipRun | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const id = text(r.id, 128);
+  const status = text(r.status, 64);
+  const level = text(r.level, 32);
+  const startedAt = text(r.startedAt, 64);
+  const phase = optText(r.phase);
+  const finishedAt = optText(r.finishedAt);
+  const failureReason = optText(r.failureReason);
+  const prUrl = optText(r.prUrl);
+  if (!id || !status || level === null || !startedAt || typeof r.active !== 'boolean') {
+    return undefined;
+  }
+  if (phase === undefined || finishedAt === undefined || failureReason === undefined) {
+    return undefined;
+  }
+  if (prUrl === undefined) return undefined;
+  const outcome = r.outcome === null ? null : oneOf(SHIP_RUN_OUTCOMES, r.outcome);
+  if (r.outcome !== null && outcome === null) return undefined;
+  return {
+    id,
+    status,
+    phase,
+    level,
+    startedAt,
+    finishedAt,
+    active: r.active,
+    outcome,
+    failureReason,
+    prUrl,
+  };
+}
+
+function parseShipJob(raw: unknown): ShipJob | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const name = text(r.name, 256);
+  const shard = text(r.shard, 256);
+  const status = oneOf(SHIP_JOB_STATUSES, r.status);
+  const durationMs = nonNegInt(r.durationMs);
+  const logStepIndex = nonNegInt(r.logStepIndex);
+  if (!name || shard === null || !status || durationMs === undefined) return null;
+  if (logStepIndex === undefined) return null;
+  return { name, shard, status, durationMs, logStepIndex };
+}
+
+function parseShipFailure(raw: unknown): ShipFailure | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const job = optText(r.job);
+  const shard = optText(r.shard);
+  const kind = oneOf(SHIP_FAILURE_KINDS, r.kind);
+  const message = text(r.message);
+  if (job === undefined || shard === undefined || !kind || message === null) return null;
+  const failure: ShipFailure = { job, shard, kind, message };
+  const test = text(r.test, 1024);
+  if (test) failure.test = test;
+  const location = parseShipLocation(r.location);
+  if (location) failure.location = location;
+  return failure;
+}
+
+function parseShipFinding(raw: unknown): ShipFinding | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = text(r.id, 128);
+  const body = text(r.body);
+  const status = oneOf(SHIP_FINDING_STATUSES, r.status);
+  const severity = nonNegInt(r.severity);
+  const round = nonNegInt(r.round);
+  if (!id || body === null || !status || severity === undefined || round === undefined) {
+    return null;
+  }
+  const finding: ShipFinding = { id, severity, body, status, round };
+  const location = parseShipLocation(r.location);
+  if (location) finding.location = location;
+  return finding;
+}
+
+function parseList<T>(raw: unknown, parse: (item: unknown) => T | null): T[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .slice(0, SHIP_ITEMS_MAX)
+    .map(parse)
+    .filter((item): item is T => item !== null);
+}
+
+/**
+ * Validates a ship state from main. A different version is refused, so an
+ * extension never guesses at fields it does not know; items that do not
+ * parse are dropped.
+ */
+export function parseShipState(raw: unknown): ShipState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (r.version !== SHIP_STATE_VERSION) return null;
+  const sessionId = text(r.sessionId, 128);
+  if (!sessionId || typeof r.hubReachable !== 'boolean') return null;
+  const run = parseShipRun(r.run);
+  if (run === undefined) return null;
+  const jobs = parseList(r.jobs, parseShipJob);
+  const failures = parseList(r.failures, parseShipFailure);
+  const findings = parseList(r.findings, parseShipFinding);
+  if (!jobs || !failures || !findings) return null;
+  return {
+    version: SHIP_STATE_VERSION,
+    sessionId,
+    hubReachable: r.hubReachable,
+    run,
+    jobs,
+    failures,
+    findings,
+  };
 }
 
 /** Bytes a message takes on the wire, for the size check before sending. */

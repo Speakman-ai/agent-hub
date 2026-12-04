@@ -44,6 +44,8 @@ export const mockState = {
   quickPickAnswer: undefined as unknown,
   /** Workspace settings `workspace.getConfiguration().get` reads. */
   settings: new Map<string, unknown>(),
+  /** Lines written to output channels, by channel name. */
+  output: new Map<string, string[]>(),
 };
 
 export interface MockTreeView {
@@ -64,6 +66,7 @@ export function resetVscodeMock(): void {
   mockState.windowStateListeners.length = 0;
   mockState.workspaceFolders = undefined;
   mockState.settings.clear();
+  mockState.output.clear();
   mockState.activeTextEditor = undefined;
   mockState.missingFiles.clear();
   mockState.shown.length = 0;
@@ -251,6 +254,15 @@ export const window = {
       mockState.answers.shift(),
   ),
   showQuickPick: vi.fn(async (_items: unknown[], _opts?: unknown) => mockState.quickPickAnswer),
+  createOutputChannel: vi.fn((name: string) => {
+    const lines = mockState.output.get(name) ?? [];
+    mockState.output.set(name, lines);
+    return {
+      name,
+      appendLine: (line: string) => lines.push(line),
+      dispose: () => {},
+    };
+  }),
   createTreeView: vi.fn((id: string, opts: { treeDataProvider: MockTreeView['provider'] }) => {
     const view: MockTreeView = {
       id,

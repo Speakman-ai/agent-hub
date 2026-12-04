@@ -143,6 +143,18 @@ describe('Code mode windows', () => {
     ]);
   });
 
+  it('follows the session ship state while its window is open, and stops on close', async () => {
+    const shipState = { start: vi.fn(), stop: vi.fn() };
+    const h = setup({ shipState });
+    await h.manager.open(TARGET);
+    await h.manager.open(TARGET);
+    expect(shipState.start).toHaveBeenCalledTimes(1);
+    expect(shipState.start).toHaveBeenCalledWith(TARGET);
+    expect(shipState.stop).not.toHaveBeenCalled();
+    h.windows[0].close();
+    expect(shipState.stop).toHaveBeenCalledWith('s-1');
+  });
+
   it('toggles the panel only in the focused Code mode window', async () => {
     const h = setup();
     await h.manager.open(TARGET);

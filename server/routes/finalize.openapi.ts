@@ -794,6 +794,118 @@ const FinalizeShipGateResponseSchema = registerComponent(
     }),
 );
 
+const ShipStateRunSchema = z.object({
+  id: z.string(),
+  status: z.enum(FINALIZE_RUN_STATUSES),
+  phase: z.enum(FINALIZE_RUN_PHASES).nullable(),
+  mode: z.enum(['full', 'checks', 'review']),
+  level: z.enum(['manual', 'review', 'push', 'merge']).openapi({
+    description: "The session's Finalize automation level.",
+  }),
+  headSha: z.string(),
+  startedAt: z.number().int().openapi({ description: 'Unix millis.' }),
+  endedAt: z.number().int().nullable().openapi({ description: 'Unix millis; null while running.' }),
+  active: z.boolean().openapi({
+    description:
+      'True while the run is still working. False once it ended or parked at `ready_to_push`.',
+  }),
+  failureReason: z.string().nullable(),
+  reviewerVerdict: ReviewerVerdictEnum.nullable(),
+  prUrl: z.string().nullable(),
+});
+
+const ShipStateJobSchema = z.object({
+  jobId: z.string(),
+  matrixKey: z.string().openapi({ description: 'Matrix shard key; empty for non-matrix jobs.' }),
+  state: z.enum(['queued', 'running', 'passed', 'failed', 'skipped', 'not_selected']),
+  exitCode: z.number().int().nullable(),
+  startedAt: z.number().int().nullable(),
+  endedAt: z.number().int().nullable(),
+  logStepIndex: z.number().int().nullable().openapi({
+    description:
+      'Step whose output explains the job (its first failed step, else its last), for the step output route.',
+  }),
+});
+
+const ShipStateFailureSchema = z.object({
+  jobId: z.string().nullable().openapi({ description: 'Null when the run failed outside a job.' }),
+  matrixKey: z.string().nullable(),
+  kind: z.enum(['test', 'lint', 'typecheck', 'other']).openapi({
+    description:
+      '`test` for a failed testcase; for a job-level failure, guessed from the job and step names.',
+  }),
+  message: z.string(),
+  stepIndex: z.number().int().nullable(),
+  testName: z.string().nullable().openapi({
+    description:
+      "Failed testcase from the job instance's JUnit reports; null for a job-level failure (the instance wrote no JUnit, or the run failed outside a job).",
+  }),
+  path: z.string().nullable().openapi({
+    description:
+      'Repo-relative test file and line from the JUnit report, when it names them. Lint and typecheck failures carry none: the Hub does not store their locations.',
+  }),
+  line: z.number().int().nullable(),
+  column: z.number().int().nullable(),
+});
+
+const ShipStateFindingSchema = z.object({
+  id: z.string(),
+  severity: z.number().int().nullable().openapi({ description: '1 to 10; null when unscored.' }),
+  body: z.string(),
+  status: z.enum(['open', 'disputed', 'settled']).openapi({
+    description:
+      '`disputed`: the agent disputed it, the reviewer upheld it, and no ruling is in yet. `settled`: a ruling sided with the agent.',
+  }),
+  path: z.string().nullable().openapi({
+    description:
+      'Repo-relative file. An absolute path outside the run worktree is passed through unchanged.',
+  }),
+  line: z.number().int().nullable(),
+  endLine: z.number().int().nullable(),
+  round: z.number().int().nullable().openapi({ description: 'Review pass the finding came from.' }),
+});
+
+export const FinalizeShipStateResponseSchema = registerComponent(
+  'FinalizeShipStateResponse',
+  z
+    .object({
+      run: ShipStateRunSchema.nullable().openapi({
+        description: '`null` when the session has never run Finalize.',
+      }),
+      jobs: z.array(ShipStateJobSchema),
+      failures: z.array(ShipStateFailureSchema).openapi({
+        description:
+          'One per failed testcase of a failed job instance, one per failed instance with no JUnit failures, or one for a run that failed outside a job.',
+      }),
+      findings: z.array(ShipStateFindingSchema).openapi({
+        description: "Reviewer findings from the latest run's latest review pass.",
+      }),
+    })
+    .openapi({
+      description:
+        "The session's latest Finalize run, its jobs, failures and reviewer findings, read from stored rows.",
+    }),
+);
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/finalize-ship-state',
+  tags: ['Finalize'],
+  summary: 'Finalize ship state for a session',
+  description:
+    'One snapshot of the latest run for clients that follow it by polling, such as the desktop Code mode editor. Never 404s for a readable session with no runs: `run` is null.',
+  request: {
+    params: z.object({ sessionId: z.string() }),
+  },
+  responses: {
+    200: {
+      description: 'Ship state for the session.',
+      content: jsonContent(FinalizeShipStateResponseSchema),
+    },
+    404: errorResponse('Session not found or not readable.'),
+  },
+});
+
 registerPath({
   method: 'get',
   path: '/api/sessions/{sessionId}/finalize-ship-gate',

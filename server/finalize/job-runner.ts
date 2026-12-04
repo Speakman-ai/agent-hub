@@ -11,7 +11,9 @@ import {
   FINALIZE_JUNIT_DIR_ENV,
   junitDirForInstance,
   testFilesFromJunit,
+  failedTestsFromJunit,
   type InstanceJunitReport,
+  type JunitFailedTest,
 } from './test-inventory.js';
 import { randomUUID } from 'crypto';
 import { rm } from 'fs/promises';
@@ -138,6 +140,12 @@ export interface JobRunnerOptions {
    * session Finalize runs leave it unset, so they pay nothing.
    */
   onJunitReport?: (report: InstanceJunitReport) => void;
+  /**
+   * When set, a failed or timed-out instance's JUnit XML is read back and its
+   * failed testcases reported here (an empty list when it wrote none). Not
+   * called for passing, cancelled or infra-errored instances.
+   */
+  onFailedTests?: (report: { jobId: string; matrixKey: string; tests: JunitFailedTest[] }) => void;
   /**
    * Runner startup phase timings for a job instance, in ms. Called once when
    * the runner is ready for its first step (Hub phases + the backend's own +
@@ -979,6 +987,28 @@ async function runJobInstance(
       }
     };
     try {
+      const failed =
+        (res?.status === 'failure' || res?.status === 'timeout') && !opts.signal?.aborted;
+      if (opts.onFailedTests && failed) {
+        const collection = await collectJunitFiles({
+          spawnStep,
+          cwd: worktreePath,
+          env: mergedEnv,
+        });
+        try {
+          opts.onFailedTests({
+            jobId: instance.jobId,
+            matrixKey: instance.matrixKey,
+            tests: failedTestsFromJunit(collection.files, { workspaceRoots: [worktreePath] }),
+          });
+        } catch (err) {
+          console.warn(
+            `[finalize-job-runner] ${instance.jobId}/${instance.matrixKey} failed-test report failed: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
       // Only a passing instance is known to have run its whole test set: a
       // failed one may have bailed early, so its report is partial.
       if (opts.onJunitReport && res?.status === 'success' && !opts.signal?.aborted) {

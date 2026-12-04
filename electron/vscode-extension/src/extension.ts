@@ -2,8 +2,9 @@
  * Agent Hub extension for the Code mode editor. Shows the session's linked
  * card and branch in the status bar, sends panel commands and selections to
  * the Code mode window over the editor bridge, opens files the panel asks
- * for over the bridge's events stream, and lists what each agent turn
- * changed in the Agent changes view.
+ * for over the bridge's events stream, lists what each agent turn
+ * changed in the Agent changes view, and keeps the session's Finalize ship
+ * state (logged to the Agent Hub output channel).
  */
 import * as vscode from 'vscode';
 import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
@@ -12,6 +13,11 @@ import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from '.
 import { watchBranch, type BranchWatch } from './branch.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { buildSelection } from './selection.js';
+import {
+  createShipStateStore,
+  describeShipStateChange,
+  type ShipStateStore,
+} from './ship-state.js';
 import { statusText, statusTooltip, type StatusCard } from './status.js';
 
 export const COMMANDS = {
@@ -56,7 +62,10 @@ export async function openFileAt(event: Extract<EditorBridgeEvent, { type: 'open
   }
 }
 
-export function activate(context: vscode.ExtensionContext, options: ActivateOptions = {}): void {
+export function activate(
+  context: vscode.ExtensionContext,
+  options: ActivateOptions = {},
+): { shipState: ShipStateStore } {
   const config = bridgeConfigFromSettings(
     options.setting ?? ((key) => vscode.workspace.getConfiguration().get(key)),
   );
@@ -142,6 +151,17 @@ export function activate(context: vscode.ExtensionContext, options: ActivateOpti
 
   const changes = registerAgentChanges(context, send, folder);
 
+  const output = vscode.window.createOutputChannel('Agent Hub');
+  const shipState = createShipStateStore();
+  const shipStateLog = shipState.onDidChange((next, previous) => {
+    for (const line of describeShipStateChange(previous, next)) output.appendLine(line);
+  });
+  async function refreshShipState(): Promise<void> {
+    if (!send) return;
+    const reply = await send({ type: 'shipState' });
+    if (reply.ok && reply.shipState) shipState.set(reply.shipState);
+  }
+
   const connect =
     options.connectEvents !== undefined
       ? options.connectEvents
@@ -154,6 +174,7 @@ export function activate(context: vscode.ExtensionContext, options: ActivateOpti
     if (event.type === 'openFile') void openFileAt(event);
     else if (event.type === 'turnChanges') changes.onTurnChanges(event.turn);
     else if (event.type === 'turnRemoved') changes.onTurnRemoved(event.turnId);
+    else if (event.type === 'shipState') shipState.set(event.state);
   });
 
   const timer = setInterval(() => void refreshContext(), CONTEXT_REFRESH_MS);
@@ -169,8 +190,12 @@ export function activate(context: vscode.ExtensionContext, options: ActivateOpti
     { dispose: () => clearInterval(timer) },
     { dispose: () => watch?.dispose() },
     { dispose: () => events?.dispose() },
+    shipStateLog,
+    output,
   );
   void refreshContext();
+  void refreshShipState();
+  return { shipState };
 }
 
 export function deactivate(): void {}

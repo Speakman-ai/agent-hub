@@ -29,6 +29,7 @@ import {
   type EditorPanelTab,
   type EditorSelection,
   type EditorSessionContext,
+  type ShipState,
   type TurnChangesSummary,
   type TurnFileContent,
 } from './code-mode-editor-protocol.js';
@@ -66,6 +67,13 @@ export interface EditorBridgeDeps {
     discard(sessionId: string, turnId: string, path: string): Promise<TurnRequestResult<null>>;
     /** `git init` in the session's folder, for a folder that is not a repository. */
     initRepo?(sessionId: string): Promise<TurnRequestResult<null>>;
+  };
+  /** The session's Finalize state, as main follows it on the session's Hub. */
+  shipState?: {
+    /** Null when there is no state yet (the Hub has not answered). */
+    current(sessionId: string): Promise<ShipState | null>;
+    /** The extension opened its event stream (it started or reconnected). */
+    replay(sessionId: string): void;
   };
   log?: (message: string) => void;
   newToken?: () => string;
@@ -245,6 +253,8 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     req.on('close', drop);
     res.on('close', drop);
     flush(token);
+    const sessionId = registrations.get(token)?.sessionId;
+    if (sessionId) deps.shipState?.replay(sessionId);
   }
 
   /** Handle one message; exported through the bridge for tests. */
@@ -302,6 +312,14 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
             ? { ok: true, file: result.value as TurnFileContent }
             : { ok: true };
       return { status: 200, body };
+    }
+    if (msg.type === 'shipState') {
+      if (!deps.shipState) return fail(503, 'unavailable', 'Ship state is not available.');
+      const state = await deps.shipState.current(target.sessionId);
+      if (!state) {
+        return fail(503, 'unavailable', 'The Hub has not answered for this session yet.');
+      }
+      return { status: 200, body: { ok: true, shipState: state } };
     }
     if (msg.type === 'sendSelection') {
       if (!deps.sendSelection) return fail(503, 'unavailable', 'The panel cannot take selections.');

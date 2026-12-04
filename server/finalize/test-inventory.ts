@@ -451,6 +451,19 @@ interface XmlElement {
   name: string;
   attrs: Record<string, string>;
   children: XmlElement[];
+  /** Text and CDATA inside a `<failure>` or `<error>` element, clipped; unset elsewhere. */
+  text?: string;
+}
+
+/** Elements whose text is kept: the stack trace of a failed testcase. */
+const TEXT_ELEMENTS = new Set(['failure', 'error']);
+const MAX_ELEMENT_TEXT = 16 * 1024;
+
+function appendText(el: XmlElement | undefined, text: string): void {
+  if (!el || !TEXT_ELEMENTS.has(el.name) || !text) return;
+  const have = el.text ?? '';
+  if (have.length >= MAX_ELEMENT_TEXT) return;
+  el.text = (have + text).slice(0, MAX_ELEMENT_TEXT);
 }
 
 const XML_TAG =
@@ -478,6 +491,7 @@ export function parseXmlElements(xml: string): { root: XmlElement } | { error: s
     const text = src.slice(i, lt < 0 ? src.length : lt);
     const bad = textOk(text);
     if (bad) return { error: bad };
+    appendText(stack[stack.length - 1], decodeEntities(text));
     if (lt < 0) break;
     const skip = (open: string, close: string): number | null => {
       if (!src.startsWith(open, lt)) return null;
@@ -491,8 +505,9 @@ export function parseXmlElements(xml: string): { root: XmlElement } | { error: s
       (src.startsWith('<!DOCTYPE', lt) ? skip('<!DOCTYPE', '>') : null);
     if (skipped !== null) {
       if (skipped < 0) return { error: 'unterminated comment, CDATA or declaration' };
-      if (src.startsWith('<![CDATA[', lt) && stack.length === 0) {
-        return { error: 'CDATA outside the root element' };
+      if (src.startsWith('<![CDATA[', lt)) {
+        if (stack.length === 0) return { error: 'CDATA outside the root element' };
+        appendText(stack[stack.length - 1], src.slice(lt + 9, skipped - 3));
       }
       i = skipped;
       continue;
@@ -622,6 +637,130 @@ export function analyzeJunitReport(xml: string, opts: ParseJunitOptions = {}): J
  *     tests" (the reporter may be off or misconfigured on this shard).
  *   - `incomplete`: reports exist but can't be trusted in full.
  */
+// ── Failed testcases ────────────────────────────────────────────────────────
+
+/** One failed or errored testcase from a failed instance's JUnit reports. */
+export interface JunitFailedTest {
+  name: string;
+  /** Repo-relative test file, attributed the same way the inventory does; null when unknown. */
+  file: string | null;
+  /** From the testcase's `line` attribute, else the first `<file>:<line>` in the failure text. */
+  line: number | null;
+  column: number | null;
+  message: string;
+}
+
+/** Per instance: more failed cases than this are dropped. */
+export const JUNIT_FAILED_TESTS_MAX = 200;
+export const JUNIT_FAILED_TEST_MESSAGE_MAX = 2_000;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function locationInText(
+  text: string,
+  file: string,
+): { line: number; column: number | null } | null {
+  const re = new RegExp(`(?:^|[\\s(/'"])${escapeRegExp(file)}:(\\d+)(?::(\\d+))?`);
+  const m = re.exec(text);
+  if (!m) return null;
+  const line = Number(m[1]);
+  if (!Number.isInteger(line) || line < 1) return null;
+  const column = m[2] ? Number(m[2]) : null;
+  return { line, column: column && column >= 1 ? column : null };
+}
+
+function failureMessage(failure: XmlElement): string {
+  const fromText = (failure.text ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean);
+  const raw = failure.attrs.message?.trim() || fromText || failure.attrs.type || 'failed';
+  return raw.length > JUNIT_FAILED_TEST_MESSAGE_MAX
+    ? `${raw.slice(0, JUNIT_FAILED_TEST_MESSAGE_MAX)}…`
+    : raw;
+}
+
+function failedTestsInReport(xml: string, opts: ParseJunitOptions): JunitFailedTest[] {
+  const parsed = parseXmlElements(xml);
+  if ('error' in parsed) return [];
+  const { root } = parsed;
+  if (root.name !== 'testsuites' && root.name !== 'testsuite') return [];
+  const roots = [...(opts.workspaceRoots ?? []), FINALIZE_RUNNER_WORKSPACE];
+  const norm = (raw: string | null | undefined): string | null =>
+    raw ? normalizePath(raw, roots, opts.pathRoot) : null;
+  const rootSuiteFile = mochaRootSuiteFile(root);
+  const out: JunitFailedTest[] = [];
+  const visit = (el: XmlElement, suites: XmlElement[]): void => {
+    if (el.name === 'testcase') {
+      const failure = el.children.find((c) => c.name === 'failure' || c.name === 'error');
+      if (!failure) return;
+      const explicit = el.attrs.file ?? [...suites].reverse().find((x) => x.attrs.file)?.attrs.file;
+      const shape = shapeOf(suites);
+      let file: string | null = null;
+      if (explicit !== undefined) file = norm(explicit);
+      else {
+        file = norm(pathFromName(el.attrs.classname, shape));
+        for (const x of [...suites].reverse()) file ??= norm(pathFromName(x.attrs.name, shape));
+        file ??= norm(rootSuiteFile);
+      }
+      const attrLine = Number(el.attrs.line);
+      // A stack frame names the file as the test runner saw it: relative to the
+      // report's own directory when a path-root sidecar applies, so try that form too.
+      const root = opts.pathRoot?.replace(/\/+$/, '');
+      const unrooted =
+        file && root && file.startsWith(`${root}/`) ? file.slice(root.length + 1) : null;
+      const text = failure.text ?? '';
+      const fromText = file
+        ? (locationInText(text, file) ?? (unrooted ? locationInText(text, unrooted) : null))
+        : null;
+      const line =
+        Number.isInteger(attrLine) && attrLine >= 1 ? attrLine : (fromText?.line ?? null);
+      const name = (el.attrs.name || el.attrs.classname || 'unnamed test').trim();
+      out.push({
+        name: name.length > 500 ? `${name.slice(0, 500)}…` : name,
+        file,
+        line,
+        column: line !== null && fromText && fromText.line === line ? fromText.column : null,
+        message: failureMessage(failure),
+      });
+      return;
+    }
+    const inner = el.name === 'testsuite' ? [...suites, el] : suites;
+    for (const child of el.children) visit(child, inner);
+  };
+  visit(root, []);
+  return out;
+}
+
+/**
+ * Failed and errored testcases across a failed instance's JUnit reports, with
+ * the same `.path-root` sidecar handling as {@link testFilesFromJunit}. Reports
+ * that do not parse are skipped: a failed instance may have bailed mid-write.
+ */
+export function failedTestsFromJunit(
+  files: JunitFile[],
+  opts: ParseJunitOptions = {},
+): JunitFailedTest[] {
+  const pathRoots = new Map<string, string>();
+  const reports: JunitFile[] = [];
+  for (const f of files) {
+    if (f.name.endsWith(JUNIT_PATH_ROOT_SUFFIX)) {
+      pathRoots.set(f.name.slice(0, -JUNIT_PATH_ROOT_SUFFIX.length), f.xml);
+    } else reports.push(f);
+  }
+  const out: JunitFailedTest[] = [];
+  for (const f of reports) {
+    const rawRoot = pathRoots.get(f.name);
+    const pathRoot = rawRoot === undefined ? opts.pathRoot : parsePathRoot(rawRoot);
+    if (pathRoot === null) continue;
+    out.push(...failedTestsInReport(f.xml, { ...opts, pathRoot }));
+    if (out.length >= JUNIT_FAILED_TESTS_MAX) break;
+  }
+  return out.slice(0, JUNIT_FAILED_TESTS_MAX);
+}
+
 export type InstanceJunitStatus = 'reported' | 'no_reports' | 'incomplete';
 
 export interface JunitAttribution {
