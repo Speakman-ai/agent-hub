@@ -453,6 +453,36 @@ features:
       - e2e/local/**
       - e2e/playwright.local.config.ts
 
+  - id: desktop-first-run-setup
+    name: First-run setup (desktop app, no Hub)
+    aliases: [first run setup, set up agent hub, desktop setup, onboarding checklist, agent chat readiness, help set up]
+    description: In the desktop app's local UI, first launch with no project and no signed-in Hub shows a setup screen with two paths, Open a folder (local, no account) and Connect to a Hub (Settings, Remote Hubs), and a checklist of what agent chat needs on this computer. The Agent CLI and Signed in rows come from the same engine start check local reviews use (GET /api/desktop-setup/engines, recheck=1 reruns it); each missing piece shows the exact install or sign-in step with Recheck. A CLI with no sign-in status command shows unknown with a Test button that sends one short request only when pressed. Editor AI (a provider key in AI providers for Tab completions and inline edit) is a separate optional row that says it is not needed for agent chat. The import from Cursor or VS Code appears here when an editor is found and shares the shown-once flag with the first Code mode window. The engine picked here is used for new Open Folder projects. Skip is remembered; Help > Set Up Agent Hub reopens it with current status. In a local-server session whose engine does not start or is signed out, the chat shows the same row above a disabled composer.
+    route: /#/chat
+    steps:
+      - Start the desktop app with no projects (or npm run dev:local inside Electron with an empty data dir)
+      - See the setup screen; read the Agent CLI, Signed in, Editor AI and (if Cursor or VS Code is installed) Import rows
+      - Install or sign in to an agent CLI in a terminal, then press Recheck
+      - Click Open a folder, pick a folder
+      - Click Skip for now, then use Help > Set Up Agent Hub to reopen it
+    proof:
+      - With no agent CLI, the Agent CLI row shows install commands and guides for Claude Code, Codex, Cursor and Grok plus the Settings > General path hint, and Open a folder still opens the folder in Code mode
+      - After installing and signing in, Recheck turns Agent CLI and Signed in green and the button reads Done
+      - Opening a session whose engine is not installed shows the Agent CLI row above the composer and the composer is disabled
+      - The Import row appears at most once across setup and the first Code mode window
+      - After Skip, the screen does not return on the next launch; Help > Set Up Agent Hub opens it
+      - On a hosted Hub the endpoint answers 400 requires_local_mode and the screen never shows
+    paths:
+      - shared/utils/desktopSetup.ts
+      - server/routes/desktop-setup.ts
+      - server/routes/desktop-setup.openapi.ts
+      - server/desktop-runner/engine-preflight.ts
+      - client/src/components/DesktopSetup.tsx
+      - client/src/components/AgentChatReadiness.tsx
+      - client/src/utils/desktopSetup.ts
+      - electron/desktop-setup-channels.ts
+      - electron/editor-import-window.ts
+      - electron/app-menu.ts
+
   - id: remote-hubs
     name: Remote Hubs (local desktop app sign-in)
     aliases:

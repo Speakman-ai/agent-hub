@@ -90,6 +90,42 @@ describe('probeEngine', () => {
     expect(r.ok).toBe(true);
   });
 
+  it('says how a CLI that started is signed in', async () => {
+    const signedIn = fakeSpawn({});
+    expect(
+      await probeEngine({ engine: 'codex-cli', bins: BINS, env: {}, spawn: signedIn.fn }),
+    ).toEqual({ ok: true, auth: 'signed_in' });
+    const keyed = fakeSpawn({});
+    expect(
+      await probeEngine({
+        engine: 'codex-cli',
+        bins: BINS,
+        env: { OPENAI_API_KEY: 'k' },
+        spawn: keyed.fn,
+      }),
+    ).toEqual({ ok: true, auth: 'api_key' });
+    // Grok has no status command, so sign-in cannot be told cheaply.
+    const grok = fakeSpawn({});
+    expect(await probeEngine({ engine: 'grok-cli', bins: BINS, env: {}, spawn: grok.fn })).toEqual({
+      ok: true,
+      auth: 'unknown',
+    });
+    const unknownCmd = fakeSpawn({
+      '/fake/cursor-agent status': { exit: 2, out: "error: unknown command 'status'" },
+    });
+    expect(
+      await probeEngine({ engine: 'cursor-agent', bins: BINS, env: {}, spawn: unknownCmd.fn }),
+    ).toEqual({ ok: true, auth: 'unknown' });
+  });
+
+  it('keeps the sign-in state on a cached pass', async () => {
+    const { fn, calls } = fakeSpawn({});
+    const pf = createEnginePreflight({ bins: () => BINS, env: () => ({}), spawn: fn });
+    await pf.check('claude-code');
+    expect(await pf.check('claude-code')).toEqual({ ok: true, auth: 'signed_in' });
+    expect(calls).toHaveLength(2);
+  });
+
   it('a hung start fails to start', async () => {
     const { fn } = fakeSpawn({ '/fake/grok --version': { hang: true } });
     const r = await probeEngine({

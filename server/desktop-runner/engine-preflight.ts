@@ -29,8 +29,15 @@ export interface EngineBins {
   grok: string;
 }
 
+/**
+ * How a CLI that started is signed in: its status command said so, an API key
+ * is in its environment, or there is no cheap way to tell (no status command,
+ * or one that timed out or this version does not know).
+ */
+export type EngineAuthState = 'signed_in' | 'api_key' | 'unknown';
+
 export type EnginePreflightResult =
-  | { ok: true }
+  | { ok: true; auth?: EngineAuthState }
   | { ok: false; kind: EngineStartFailureKind; detail: string };
 
 const BIN_KEY: Record<string, keyof EngineBins> = {
@@ -158,15 +165,18 @@ export async function probeEngine(args: {
       }) ?? 'failed_to_start';
     return { ok: false, kind, detail: detailOf(version, `${bin} --version`) };
   }
+  if ((API_KEY_ENV[args.engine] ?? []).some((k) => !!args.env[k])) {
+    return { ok: true, auth: 'api_key' };
+  }
   const authArgs = AUTH_STATUS_ARGS[args.engine];
-  if (!authArgs) return { ok: true };
-  if ((API_KEY_ENV[args.engine] ?? []).some((k) => !!args.env[k])) return { ok: true };
+  if (!authArgs) return { ok: true, auth: 'unknown' };
   const auth = await run(spawnFn, bin, authArgs, args.env, timeoutMs);
-  if (auth.code === 0 || auth.timedOut || auth.errorCode) return { ok: true };
+  if (auth.code === 0) return { ok: true, auth: 'signed_in' };
+  if (auth.timedOut || auth.errorCode) return { ok: true, auth: 'unknown' };
   if (SIGNED_OUT_TEXT.test(auth.output)) {
     return { ok: false, kind: 'not_signed_in', detail: detailOf(auth, authArgs.join(' ')) };
   }
-  return { ok: true };
+  return { ok: true, auth: 'unknown' };
 }
 
 export interface EnginePreflight {
@@ -187,12 +197,12 @@ export function createEnginePreflight(deps: {
 }): EnginePreflight {
   const ttlMs = deps.ttlMs ?? 60_000;
   const now = deps.now ?? (() => Date.now());
-  const passed = new Map<string, number>();
+  const passed = new Map<string, { at: number; result: EnginePreflightResult }>();
   const inflight = new Map<string, Promise<EnginePreflightResult>>();
 
   async function check(engine: string): Promise<EnginePreflightResult> {
-    const at = passed.get(engine);
-    if (at !== undefined && now() - at < ttlMs) return { ok: true };
+    const hit = passed.get(engine);
+    if (hit && now() - hit.at < ttlMs) return hit.result;
     const running = inflight.get(engine);
     if (running) return running;
     const p = (async () => {
@@ -214,7 +224,7 @@ export function createEnginePreflight(deps: {
         timeoutMs: deps.timeoutMs,
       });
     })().then((result) => {
-      if (result.ok) passed.set(engine, now());
+      if (result.ok) passed.set(engine, { at: now(), result });
       else passed.delete(engine);
       return result;
     });

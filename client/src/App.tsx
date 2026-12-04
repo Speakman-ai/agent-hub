@@ -145,6 +145,15 @@ import { localSessionBridge, useLocalSessionLauncher } from './components/LocalS
 import { isOpenFolderAvailable, lastOpenFolderSession } from './utils/openFolderProject';
 import NewProjectAdaptiveFlow from './components/NewProjectAdaptiveFlow';
 import SetupWizard from './components/SetupWizard';
+import DesktopSetup from './components/DesktopSetup';
+import AgentChatReadinessRow, { useAgentChatReadiness } from './components/AgentChatReadiness';
+import { shouldShowDesktopSetupOnLaunch } from '@shared/utils/desktopSetup';
+import {
+  dismissDesktopSetup,
+  hubConnected as desktopHubConnected,
+  isDesktopSetupDismissed,
+  readSetupEngine,
+} from './utils/desktopSetup';
 import LocalUsernameSetup from './components/LocalUsernameSetup';
 import { createUseAiSignInGuide } from '@shared/hooks/useAiSignInGuide';
 import { promoteQueuedMessage } from '@shared/utils/promoteQueuedMessage';
@@ -4494,7 +4503,17 @@ export default function App({ initialView }: any = {}) {
           ) {
             void api.completeSetup().catch(() => {});
           }
-          if (status.firstRun && status.hasAnyAiCredentials !== false) {
+          const desktopSetupFirst =
+            isDesktopLocalUi() &&
+            shouldShowDesktopSetupOnLaunch({
+              localUi: true,
+              hasProjects: !status.firstRun,
+              hubConnected: await desktopHubConnected(),
+              dismissed: isDesktopSetupDismissed(),
+            });
+          if (desktopSetupFirst) {
+            setCurrentView('desktop-setup');
+          } else if (status.firstRun && status.hasAnyAiCredentials !== false) {
             openAdaptiveProjectWizard();
           }
         }
@@ -5490,6 +5509,12 @@ export default function App({ initialView }: any = {}) {
     clientMachineId: clientMachineId(),
     viewerUserId: getAuthRecord()?.user?.id ?? null,
   });
+  // Desktop app local server: turns run on this computer, so say what agent
+  // chat needs (an agent CLI that starts and is signed in) before a send fails.
+  const agentChatReadiness = useAgentChatReadiness(
+    activeSession?.engine || activeAgent?.engine || null,
+    isLocalBundledDeployment() && !!activeSessionId,
+  );
 
   // Panel: the session row names its agent (when the URL does not) and its epic.
   const [panelSession, setPanelSession] = useState<any>(null);
@@ -5901,6 +5926,7 @@ export default function App({ initialView }: any = {}) {
       void openLocalSessionHere(agentId, session, { created });
     },
     lastSession: (project) => lastOpenFolderSession(project, (agentId) => api.getSessions(agentId)),
+    defaultEngine: readSetupEngine,
     beforeNavigate: () => setSidebarOpen(false),
     showToast,
   });
@@ -10017,6 +10043,10 @@ export default function App({ initialView }: any = {}) {
                             </button>
                           </div>
                         )}
+                        <AgentChatReadinessRow
+                          state={agentChatReadiness}
+                          onOpenSettings={(view) => setCurrentView(view)}
+                        />
                         {activeSessionId && <SessionApprovalBanner sessionId={activeSessionId} />}
                         <MessageInput
                           ref={messageInputRef}
@@ -10027,7 +10057,7 @@ export default function App({ initialView }: any = {}) {
                             connected,
                             workspaceEnsureFailed: !!activeSessionWorkspaceEnsureError,
                           })}
-                          disabledReason={activeDesktopComposer.block}
+                          disabledReason={activeDesktopComposer.block ?? agentChatReadiness.block}
                           statusNote={activeDesktopComposer.note}
                           isProcessing={isProcessing}
                           queueLength={(messageQueues[activeSessionId] || []).length}
@@ -10369,6 +10399,26 @@ export default function App({ initialView }: any = {}) {
           ) : (
             <SetupWizard onComplete={handleSetupComplete} />
           ))}
+
+        {/* First-run setup in the desktop app's local UI; Help > Set Up Agent Hub reopens it. */}
+        {currentView === 'desktop-setup' && (
+          <DesktopSetup
+            onOpenFolder={(engine) => {
+              dismissDesktopSetup();
+              setCurrentView('chat');
+              void openFolder({ engine });
+            }}
+            onConnectHub={() => {
+              dismissDesktopSetup();
+              setCurrentView('settings:remote-hubs');
+            }}
+            onOpenSettings={(view) => setCurrentView(view)}
+            onClose={() => {
+              dismissDesktopSetup();
+              setCurrentView('chat');
+            }}
+          />
+        )}
 
         {/* Import existing project — full-screen wizard (draft survives
             Back / Close / Esc). Two view keys mount the same component:

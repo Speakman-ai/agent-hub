@@ -6,7 +6,9 @@ import {
   OPEN_FOLDER_CHANNEL,
   OPEN_RECENT_FOLDER_CHANNEL,
   TOGGLE_HUB_PANEL_ACCELERATOR,
+  SET_UP_MENU_LABEL,
   fileMenuTemplate,
+  helpMenuTemplate,
   viewModeMenuItems,
 } from './app-menu.js';
 
@@ -145,5 +147,24 @@ describe('View > Toggle Agent Hub Panel', () => {
     expect(toggle?.accelerator).toBe(TOGGLE_HUB_PANEL_ACCELERATOR);
     toggle?.click?.();
     expect(onToggleHubPanel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Help menu', () => {
+  it('reopens first-run setup beside Check for Updates', () => {
+    const onSetUp = vi.fn();
+    const onCheckForUpdates = vi.fn();
+    const menu = helpMenuTemplate({ onSetUp, onCheckForUpdates });
+    expect(menu.role).toBe('help');
+    const items = menu.submenu as Array<{ label?: string; click?: () => void }>;
+    expect(items.map((i) => i.label)).toEqual([SET_UP_MENU_LABEL, 'Check for Updates…']);
+    items[0].click?.();
+    expect(onSetUp).toHaveBeenCalledTimes(1);
+    expect(onCheckForUpdates).not.toHaveBeenCalled();
+  });
+
+  it('main opens the desktop-setup view from Help', () => {
+    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    expect(main).toMatch(/onSetUp: \(\) => void openSettingsView\('desktop-setup'\)/);
   });
 });
