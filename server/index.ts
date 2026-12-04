@@ -3297,6 +3297,10 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     addBroadcastTap,
     setSystemPrompt: setDesktopRunnerSystemPrompt,
     clearSystemPrompt: clearDesktopRunnerSystemPrompt,
+    skillPaths: {
+      defaultSkillsDir: DEFAULT_SKILLS_DIR,
+      cacheRoot: path.join(config.dataDir, 'runner-skill-files'),
+    },
     // Electron main snapshots each turn's folder for Code mode's Agent changes view.
     snapshotTurns: true,
     // Each session gets its own worktree of the linked repo, like a Hub session.

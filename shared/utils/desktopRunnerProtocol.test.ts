@@ -452,6 +452,7 @@ describe('screencast and verify frames', () => {
       'session-handoff',
       'session-cleanup',
       'turn-access',
+      'skill-paths',
     ]);
   });
 });

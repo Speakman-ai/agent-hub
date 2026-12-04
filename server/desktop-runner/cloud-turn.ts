@@ -28,6 +28,7 @@ import {
   type DesktopRunnerRegistry,
   type DesktopRunnerTurn,
 } from './registry.js';
+import { placeholderRunnerSkillPaths, type HubSkillRoots } from './skill-paths.js';
 import {
   desktopRunnerOfflineMessage,
   machineLabel,
@@ -74,6 +75,11 @@ export interface DesktopTurnArgs {
   access?: DesktopTurnAccess | null;
   /** What started the turn when automation did; sent to the machine and stored on replies. */
   automation?: TurnAutomation | null;
+  /**
+   * Where skill files live on the Hub. When the machine resolves skill paths,
+   * the prompt's skill listings are rewritten to roots it maps locally.
+   */
+  skillRoots?: HubSkillRoots;
 }
 
 /** Local events that describe local state the cloud keeps for itself. */
@@ -236,6 +242,11 @@ export async function runDesktopRunnerTurn(
     deps.recomputeState(sessionId);
     return;
   }
+  // An app too old to resolve placeholders keeps the Hub paths it always got.
+  const skillPaths =
+    args.skillRoots && deps.registry.supports(args.ownerUserId, target.machineId, 'skill-paths')
+      ? placeholderRunnerSkillPaths(args.systemPrompt, args.skillRoots)
+      : null;
 
   let turn: DesktopRunnerTurn;
   try {
@@ -247,11 +258,12 @@ export async function runDesktopRunnerTurn(
       engine: args.engine,
       model: args.model,
       message: args.message,
-      systemPrompt: args.systemPrompt,
+      systemPrompt: skillPaths?.systemPrompt ?? args.systemPrompt,
       cliSessionId: args.cliSessionId,
       ...(args.devServer ? { devServer: args.devServer } : {}),
       ...(args.access ? { access: args.access } : {}),
       ...(args.automation ? { automation: args.automation } : {}),
+      ...(skillPaths?.skillFiles.length ? { skillFiles: skillPaths.skillFiles } : {}),
     });
   } catch (err) {
     const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';
