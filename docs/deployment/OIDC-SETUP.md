@@ -142,6 +142,16 @@ buckets, or write to any other location. This is consumed by the `build-mac`
 job in `release-prod.yml` which runs `electron/release-mac.mjs` to build and
 upload DMGs.
 
+The same statement covers the desktop update feed. For a Developer ID signed
+build, `release-mac.mjs` also uploads the update zips and blockmaps under
+`v<version>/`, then writes `desktop/stable/latest-mac.yml` last. Installed apps
+read that feed without credentials, so the bucket policy must allow public
+`s3:GetObject` on `arn:aws:s3:::agent-hub-prod-releases/desktop/*` as it does
+for the `v*/` DMG keys. Before building, the script writes
+`desktop/stable/.publish-check` and fetches it over public HTTPS; if either
+step fails, the job stops and the error names the missing permission or bucket
+policy. Ad hoc signed builds never write the feed.
+
 ## Step 3 — Ensure instances are SSM-managed
 
 Each of the three EC2 instances must:

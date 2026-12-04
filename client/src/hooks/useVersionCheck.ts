@@ -23,6 +23,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useClientBuildVersion } from './useClientBuildVersion';
 import { compareSemver, buildDmgDownloadUrl } from '../utils/version';
+import { useAppUpdates } from './useAppUpdates';
+import { selfUpdating } from '../utils/appUpdatesBridge';
 
 const DISMISS_STORAGE_KEY = 'update-dismissed-version';
 
@@ -77,11 +79,15 @@ export function useVersionCheck({ serverVersion }: any = {}) {
   const normalizedServer =
     typeof serverVersion === 'string' && serverVersion.trim() ? serverVersion.trim() : null;
 
+  // An install that updates itself downloads and offers the update on its
+  // own; pointing at the DMG as well would only send people to re-install.
+  const autoUpdates = selfUpdating(useAppUpdates().snapshot);
+
   const isNewer = useMemo(() => {
-    if (!isElectron) return false;
+    if (!isElectron || autoUpdates) return false;
     if (!normalizedServer || !clientVersion) return false;
     return compareSemver(clientVersion, normalizedServer) < 0;
-  }, [isElectron, normalizedServer, clientVersion]);
+  }, [isElectron, autoUpdates, normalizedServer, clientVersion]);
 
   const downloadUrl = useMemo(
     () =>

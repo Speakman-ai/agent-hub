@@ -94,3 +94,18 @@ export function openRecentItems(recent: RecentFoldersMenu): MenuItemConstructorO
   );
   return items;
 }
+
+/** Help menu. Check for Updates runs an update check now and reports the result. */
+export function helpMenuTemplate(handlers: {
+  onCheckForUpdates: () => void;
+}): MenuItemConstructorOptions {
+  return {
+    role: 'help',
+    submenu: [
+      {
+        label: 'Check for Updates…',
+        click: () => handlers.onCheckForUpdates(),
+      },
+    ],
+  };
+}

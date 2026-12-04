@@ -111,6 +111,8 @@ export type EditorBridgeRequest =
   | { type: 'cancelReview' }
   /** The answer to a `refQuery` event, matched by `searchId`. */
   | { type: 'refAnswer'; answer: RefAnswer }
+  /** The answer to an `unsavedQuery` event, matched by `queryId`. */
+  | { type: 'unsavedAnswer'; answer: UnsavedAnswer }
   /** Open the desktop app's Settings on AI providers, where editor AI keys are entered. */
   | { type: 'openAiProviders' }
   /** Whether a provider is set up for each editor AI purpose; makes no model request. */
@@ -323,6 +325,8 @@ export type EditorBridgeEventBody =
   | { type: 'automatedTurn'; state: AutomatedTurnState | null }
   /** A question for the extension; it answers with a `refAnswer` request carrying `searchId`. */
   | { type: 'refQuery'; query: RefQuery }
+  /** Which files are unsaved (after saving them all, with `save`); answered with `unsavedAnswer`. */
+  | { type: 'unsavedQuery'; query: UnsavedQuery }
   /** AI provider settings changed in the desktop app (or the extension reconnected). */
   | { type: 'aiProviders'; state: AiProvidersReady };
 
@@ -580,6 +584,12 @@ export function parseEditorBridgeRequest(
         ? { ok: true, value: { type: 'refAnswer', answer } }
         : { ok: false, message: 'answer must be a reference search answer.' };
     }
+    case 'unsavedAnswer': {
+      const answer = parseUnsavedAnswer(r.answer);
+      return answer
+        ? { ok: true, value: { type: 'unsavedAnswer', answer } }
+        : { ok: false, message: 'answer must be an unsaved files answer.' };
+    }
     case 'reviewedFile': {
       if (typeof r.commit !== 'string' || !COMMIT_RE.test(r.commit)) {
         return { ok: false, message: 'commit must be a commit sha.' };
@@ -702,6 +712,10 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (r.type === 'refQuery') {
     const query = parseRefQuery(r.query);
     return query ? { type: 'refQuery', id: r.id, query } : null;
+  }
+  if (r.type === 'unsavedQuery') {
+    const query = parseUnsavedQuery(r.query);
+    return query ? { type: 'unsavedQuery', id: r.id, query } : null;
   }
   if (r.type !== 'openFile') return null;
   if (typeof r.path !== 'string' || !r.path || r.path.length > MAX_PATH_LENGTH) return null;
@@ -1579,4 +1593,65 @@ export function parseRefAnswer(raw: unknown): RefAnswer | null {
     active: r.active == null ? null : parseActiveEditorRef(r.active),
     symbols: r.symbols === true,
   };
+}
+
+// ── Unsaved files ───────────────────────────────────────────────────────────
+//
+// Before the desktop app restarts to install an update it asks each Code mode
+// editor which files are unsaved, and may ask it to save them all first. Main
+// pushes an `unsavedQuery` event; the extension answers with `unsavedAnswer`
+// carrying the same `queryId`. Names are for a dialog only.
+
+/** Most file names one answer carries. */
+export const UNSAVED_FILES_MAX = 100;
+const UNSAVED_NAME_MAX = 512;
+const QUERY_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export interface UnsavedQuery {
+  queryId: string;
+  /** Save every unsaved file first, then report what is still unsaved. */
+  save: boolean;
+}
+
+export interface UnsavedAnswer {
+  queryId: string;
+  /** Worktree-relative paths, or the editor's title for files outside it. */
+  files: string[];
+}
+
+export function parseUnsavedQuery(raw: unknown): UnsavedQuery | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.queryId !== 'string' || !QUERY_ID_RE.test(r.queryId)) return null;
+  if (typeof r.save !== 'boolean') return null;
+  return { queryId: r.queryId, save: r.save };
+}
+
+/**
+ * A dialog-safe label for one unsaved file. Never drops an entry: an odd name
+ * (a newline in a file name, say) still means a dirty file, so it is cleaned
+ * up rather than removed, and a non-text entry gets a placeholder.
+ */
+function unsavedFileLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '(unnamed file)';
+  const clean = [...raw]
+    .map((ch) => {
+      const code = ch.charCodeAt(0);
+      return code < 32 || code === 127 ? ' ' : ch;
+    })
+    .join('')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+  if (!clean) return '(unnamed file)';
+  return clean.length > UNSAVED_NAME_MAX ? `${clean.slice(0, UNSAVED_NAME_MAX - 3)}...` : clean;
+}
+
+/** Validates an answer; every entry is kept as a label, at most UNSAVED_FILES_MAX. */
+export function parseUnsavedAnswer(raw: unknown): UnsavedAnswer | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.queryId !== 'string' || !QUERY_ID_RE.test(r.queryId)) return null;
+  if (!Array.isArray(r.files)) return null;
+  const files = r.files.slice(0, UNSAVED_FILES_MAX).map(unsavedFileLabel);
+  return { queryId: r.queryId, files };
 }

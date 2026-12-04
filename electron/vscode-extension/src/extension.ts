@@ -37,6 +37,7 @@ import { INLINE_EDIT_COMMANDS, registerInlineEdit } from './inline-edit.js';
 import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes.js';
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { registerRefSearch } from './ref-search.js';
+import { registerUnsavedFiles } from './unsaved-files.js';
 import { streamAi } from './ai-client.js';
 import { registerAiGuard, type AiGuard } from './ai-guard.js';
 import type { GitApiLike } from './git-ignore.js';
@@ -251,6 +252,7 @@ export function activate(
   registerInlineEdit(context, { stream: aiStream, send, folder, guard: aiGuard });
   const epic = registerEpicProgress(context, send);
   const refSearch = registerRefSearch(context, { send, folder });
+  const unsaved = registerUnsavedFiles({ send, folder });
 
   const output = vscode.window.createOutputChannel('Agent Hub');
   const shipState = createShipStateStore();
@@ -283,6 +285,7 @@ export function activate(
     else if (event.type === 'shipState') shipState.set(event.state);
     else if (event.type === 'epicProgress') epic.onState(event.state);
     else if (event.type === 'refQuery') void refSearch.onQuery(event.query);
+    else if (event.type === 'unsavedQuery') void unsaved.onQuery(event.query);
     else if (event.type === 'aiProviders') aiGuard.setProviders(event.state);
     else if (event.type === 'automatedTurn') {
       automated = event.state;

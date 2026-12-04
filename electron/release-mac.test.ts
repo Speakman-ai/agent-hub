@@ -28,7 +28,17 @@ import {
   REGION,
   AWS_PROFILE,
   PRODUCT_NAME,
+  zipFilenames,
+  releaseNoteLine,
+  rewriteUpdateInfo,
+  releaseUploadPlan,
+  publishRelease,
+  preflightUpdateFeed,
+  publicObjectUrl,
+  FEED_PREFLIGHT_KEY,
 } from './release-mac.mjs';
+import { parse as parseYaml } from 'yaml';
+import { updateFeedUrl } from './update-feed.mjs';
 
 describe('release-mac helpers', () => {
   describe('constants', () => {
@@ -267,6 +277,18 @@ describe('release-mac helpers', () => {
       expect(args).not.toContain('-c.forceCodeSigning=true');
     });
 
+    it('builds the update zips only for Developer ID builds', () => {
+      expect(electronBuilderArgs('developer-id')).toContain('zip');
+      expect(electronBuilderArgs('adhoc')).not.toContain('zip');
+    });
+
+    it('points app-update.yml at the pinned feed URL', () => {
+      expect(electronBuilderArgs('adhoc', 'https://b.s3.r.amazonaws.com/desktop/stable')).toContain(
+        '-c.publish.url=https://b.s3.r.amazonaws.com/desktop/stable',
+      );
+      expect(electronBuilderArgs('developer-id')).toContain(`-c.publish.url=${updateFeedUrl({})}`);
+    });
+
     it('leaves identity to the certificate and forces signing in developer-id mode', () => {
       const args = electronBuilderArgs('developer-id');
       expect(args).toContain('-c.forceCodeSigning=true');
@@ -473,5 +495,224 @@ describe('release-mac helpers', () => {
         's3://agent-hub-prod-releases/v1.3.1/Agent Hub-1.3.1.dmg',
       );
     });
+  });
+});
+
+describe('update feed publishing', () => {
+  const version = '2.31.297';
+  const zips = zipFilenames('Agent Hub', version);
+  const feedYaml = [
+    `version: ${version}`,
+    'files:',
+    `  - url: ${zips.x64}`,
+    '    sha512: x64sha',
+    '    size: 10',
+    `  - url: ${zips.arm64}`,
+    '    sha512: armsha',
+    '    size: 11',
+    `path: ${zips.x64}`,
+    'sha512: x64sha',
+    "releaseDate: '2026-12-04T00:00:00.000Z'",
+    '',
+  ].join('\n');
+
+  it('names the zips the way electron-builder does', () => {
+    expect(zipFilenames('Agent Hub', '1.2.3')).toEqual({
+      arm64: 'Agent Hub-1.2.3-arm64-mac.zip',
+      x64: 'Agent Hub-1.2.3-mac.zip',
+    });
+  });
+
+  it('points the feed at the versioned zips and adds the note', () => {
+    const out = parseYaml(
+      rewriteUpdateInfo(feedYaml, {
+        version,
+        zips: [zips.arm64, zips.x64],
+        note: 'Faster startup',
+      }),
+    );
+    expect(out.files.map((f: { url: string }) => f.url)).toEqual([
+      `../../v${version}/Agent%20Hub-${version}-mac.zip`,
+      `../../v${version}/Agent%20Hub-${version}-arm64-mac.zip`,
+    ]);
+    expect(out.path).toBe(`../../v${version}/Agent%20Hub-${version}-mac.zip`);
+    expect(out.releaseNotes).toBe('Faster startup');
+    // Resolved from the feed base, the url lands next to the DMGs.
+    const base = new URL(`${updateFeedUrl({})}/`);
+    expect(new URL(out.files[1].url, base).pathname).toBe(
+      `/v${version}/Agent%20Hub-${version}-arm64-mac.zip`,
+    );
+  });
+
+  it('keeps only the zips when electron-builder also lists both DMGs', () => {
+    const withDmgs = [
+      `version: ${version}`,
+      'files:',
+      `  - url: ${zips.x64}`,
+      '    sha512: x64sha',
+      `  - url: ${zips.arm64}`,
+      '    sha512: armsha',
+      `  - url: Agent Hub-${version}.dmg`,
+      '    sha512: x64dmg',
+      `  - url: Agent Hub-${version}-arm64.dmg`,
+      '    sha512: armdmg',
+      `path: Agent Hub-${version}.dmg`,
+      'sha512: x64dmg',
+      '',
+    ].join('\n');
+    const out = parseYaml(rewriteUpdateInfo(withDmgs, { version, zips: [zips.arm64, zips.x64] }));
+    expect(out.files.map((f: { url: string }) => f.url)).toEqual([
+      `../../v${version}/Agent%20Hub-${version}-mac.zip`,
+      `../../v${version}/Agent%20Hub-${version}-arm64-mac.zip`,
+    ]);
+    expect(out.path).toBe(`../../v${version}/Agent%20Hub-${version}-mac.zip`);
+    expect(out.sha512).toBe('x64sha');
+    expect(() =>
+      rewriteUpdateInfo(withDmgs.replace(`url: ${zips.arm64}`, 'url: other.dmg'), {
+        version,
+        zips: [zips.arm64, zips.x64],
+      }),
+    ).toThrow(/expected/);
+  });
+
+  it('refuses a feed for another version or with missing zips or checksums', () => {
+    expect(() => rewriteUpdateInfo(feedYaml, { version: '9.9.9', zips: [zips.x64] })).toThrow(
+      /expected 9\.9\.9/,
+    );
+    expect(() =>
+      rewriteUpdateInfo(feedYaml, { version, zips: [zips.arm64, zips.x64, 'other.zip'] }),
+    ).toThrow(/expected/);
+    expect(() =>
+      rewriteUpdateInfo(feedYaml.replace('sha512: armsha', 'sha512: ""'), {
+        version,
+        zips: [zips.arm64, zips.x64],
+      }),
+    ).toThrow(/sha512/);
+  });
+
+  it('takes the first bullet of the release notes as the prompt line', () => {
+    expect(
+      releaseNoteLine(
+        '## v2.31.297\n\n- Add **auto-update** to the [desktop app](https://x) (abc1234)\n- Other',
+      ),
+    ).toBe('Add auto-update to the desktop app');
+    expect(releaseNoteLine('## Only a heading\n')).toBeNull();
+    expect(releaseNoteLine(`- ${'a'.repeat(400)}`)!.length).toBeLessThanOrEqual(200);
+  });
+
+  it('plans the feed file last, and only for Developer ID builds', () => {
+    const plan = releaseUploadPlan({ version, signingMode: 'developer-id' });
+    expect(plan.map((p) => p.key)).toEqual([
+      `v${version}/Agent Hub-${version}-arm64.dmg`,
+      `v${version}/Agent Hub-${version}.dmg`,
+      `v${version}/${zips.arm64}`,
+      `v${version}/${zips.arm64}.blockmap`,
+      `v${version}/${zips.x64}`,
+      `v${version}/${zips.x64}.blockmap`,
+      'desktop/stable/latest-mac.yml',
+    ]);
+    expect(plan.at(-1)!.feed).toBe(true);
+    expect(plan.at(-1)!.args).toContain('no-cache, max-age=0');
+
+    const adhoc = releaseUploadPlan({ version, signingMode: 'adhoc' });
+    expect(adhoc.map((p) => p.file)).toEqual([
+      `Agent Hub-${version}-arm64.dmg`,
+      `Agent Hub-${version}.dmg`,
+    ]);
+    expect(adhoc.some((p) => p.feed || p.key.startsWith('desktop/'))).toBe(false);
+  });
+
+  function fakeDeps(headStatus: (url: string) => number = () => 200) {
+    const events: string[] = [];
+    return {
+      events,
+      deps: {
+        releaseDir: '/rel',
+        bucket: 'bkt',
+        baseUrl: 'https://bkt.s3.us-east-2.amazonaws.com',
+        profile: null,
+        exists: () => true,
+        sizeOf: () => 5,
+        log: () => {},
+        upload: (args: string[]) => {
+          events.push(`put ${args[3]}`);
+        },
+        head: async (url: string) => {
+          events.push(`head ${url}`);
+          return { status: headStatus(url), size: 5 };
+        },
+      },
+    };
+  }
+
+  it('uploads and verifies every artifact before writing the feed', async () => {
+    const { events, deps } = fakeDeps();
+    await publishRelease({
+      ...deps,
+      plan: releaseUploadPlan({ version, signingMode: 'developer-id' }),
+    });
+    const feedPut = events.indexOf('put s3://bkt/desktop/stable/latest-mac.yml');
+    expect(feedPut).toBe(events.length - 2);
+    const artifactHeads = events.filter((e) => e.startsWith('head') && e.includes(`/v${version}/`));
+    expect(artifactHeads).toHaveLength(6);
+    expect(events.slice(0, feedPut).filter((e) => e.startsWith('head'))).toHaveLength(6);
+    expect(events.at(-1)).toBe(
+      `head ${publicObjectUrl(deps.baseUrl, 'desktop/stable/latest-mac.yml')}`,
+    );
+  });
+
+  it('never writes the feed when an artifact is not publicly readable', async () => {
+    const { events, deps } = fakeDeps((url) => (url.endsWith('.blockmap') ? 403 : 200));
+    await expect(
+      publishRelease({
+        ...deps,
+        plan: releaseUploadPlan({ version, signingMode: 'developer-id' }),
+      }),
+    ).rejects.toThrow(/403/);
+    expect(events.some((e) => e.includes('latest-mac.yml'))).toBe(false);
+  });
+
+  it('refuses to start when an artifact is missing', async () => {
+    const { events, deps } = fakeDeps();
+    await expect(
+      publishRelease({
+        ...deps,
+        exists: (p: string) => !p.endsWith('.blockmap'),
+        plan: releaseUploadPlan({ version, signingMode: 'developer-id' }),
+      }),
+    ).rejects.toThrow(/missing/);
+    expect(events).toEqual([]);
+  });
+
+  it('ad-hoc releases upload the DMGs and no metadata', async () => {
+    const { events, deps } = fakeDeps();
+    await publishRelease({ ...deps, plan: releaseUploadPlan({ version, signingMode: 'adhoc' }) });
+    expect(events.filter((e) => e.startsWith('put'))).toEqual([
+      `put s3://bkt/v${version}/Agent Hub-${version}-arm64.dmg`,
+      `put s3://bkt/v${version}/Agent Hub-${version}.dmg`,
+    ]);
+  });
+
+  it('preflight names the missing permission or bucket policy', async () => {
+    const { deps } = fakeDeps();
+    await expect(
+      preflightUpdateFeed({
+        ...deps,
+        probeFile: '/tmp/x',
+        upload: () => {
+          throw new Error('aws exited with 1');
+        },
+      }),
+    ).rejects.toThrow(/s3:PutObject on arn:aws:s3:::bkt\/desktop\/stable\/\*/);
+    await expect(
+      preflightUpdateFeed({
+        ...deps,
+        probeFile: '/tmp/x',
+        head: async () => ({ status: 403, size: null }),
+      }),
+    ).rejects.toThrow(/public s3:GetObject/);
+    const ok = fakeDeps();
+    await preflightUpdateFeed({ ...ok.deps, probeFile: '/tmp/x' });
+    expect(ok.events[0]).toBe(`put s3://bkt/${FEED_PREFLIGHT_KEY}`);
   });
 });

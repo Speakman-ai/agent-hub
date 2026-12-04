@@ -30,6 +30,8 @@ export const mockState = {
   /** Paths openTextDocument refuses, as VS Code does for a missing file. */
   missingFiles: new Set<string>(),
   shown: [] as Array<{ path: string; selection: Range; revealed: Range | null }>,
+  /** Notebooks open in the editor; `isDirty` marks unsaved notebook edits. */
+  notebookDocuments: [] as Array<{ uri: Uri; isDirty: boolean }>,
   /** Documents open in the editor; `isDirty` marks unsaved edits. */
   textDocuments: [] as Array<{ uri: Uri; isDirty: boolean; getText?: () => string }>,
   /** Built-in commands run (`vscode.diff`, `setContext`, view focus). */
@@ -193,6 +195,7 @@ export function resetVscodeMock(): void {
   mockState.missingFiles.clear();
   mockState.shown.length = 0;
   mockState.textDocuments.length = 0;
+  mockState.notebookDocuments.length = 0;
   mockState.executed.length = 0;
   mockState.treeViews.length = 0;
   mockState.contentProviders.clear();
@@ -948,6 +951,17 @@ export const workspace = {
   get textDocuments() {
     return mockState.textDocuments;
   },
+  get notebookDocuments() {
+    return mockState.notebookDocuments;
+  },
+  /** Marks every titled document and notebook saved, like the editor's Save All. */
+  saveAll: vi.fn(async (includeUntitled?: boolean) => {
+    for (const doc of [...mockState.textDocuments, ...mockState.notebookDocuments]) {
+      if (doc.uri.scheme === 'untitled' && !includeUntitled) continue;
+      doc.isDirty = false;
+    }
+    return true;
+  }),
   onDidChangeTextDocument: vi.fn((listener: Listener<unknown>) => {
     mockState.editListeners.push(listener);
     return onTextDocument(listener);

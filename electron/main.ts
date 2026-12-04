@@ -8,6 +8,7 @@
 
 import {
   app,
+  autoUpdater as nativeAutoUpdater,
   BrowserWindow,
   dialog,
   ipcMain,
@@ -64,8 +65,34 @@ import {
   OPEN_FOLDER_CHANNEL,
   OPEN_RECENT_FOLDER_CHANNEL,
   fileMenuTemplate,
+  helpMenuTemplate,
   viewModeMenuItems,
 } from './app-menu.js';
+import {
+  createAppUpdater,
+  createUpdateSettings,
+  macAppBundlePath,
+  parseCodesignDetails,
+  resolvePackagedFeedUrl,
+  resolveUpdateSkip,
+  type MacSignature,
+  type UpdateState,
+  type UpdaterLike,
+} from './app-updater.js';
+import {
+  installFailedDialog,
+  manualCheckDialog,
+  quitWithTurnsDialog,
+  readyDialog,
+  runningTurnsDialog,
+  saveFailedDialog,
+  unreachableEditorsDialog,
+  unsavedDialog,
+  type UpdateDialog,
+} from './app-update-dialogs.js';
+import { UPDATE_FEED_PLATFORMS, updateFeedUrl } from './update-feed.mjs';
+import { createUpdateQuitGuard, createUpdateRestart, type RunningTurn } from './update-restart.js';
+import { createUnsavedFilesQuery } from './code-mode-unsaved-files.js';
 import { RECENT_FOLDERS_ADD_CHANNEL, createRecentFolders } from './recent-folders.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
 import { safeStorageCipher } from './key-cipher.js';
@@ -517,6 +544,7 @@ const editorBridge = createEditorBridge({
   ai: aiModelGateway,
   // Read at call time: the search is created right below.
   refAnswer: (sessionId, answer) => codeModeRefSearch.answer(sessionId, answer),
+  unsavedAnswer: (sessionId, answer) => codeModeUnsavedFiles.answer(sessionId, answer),
   openAiProviders: async () => (await openSettingsView('settings:ai-providers')) !== 'none',
   aiProviders: () => aiProviderGateway.readiness(),
   focusPanelTab: (sessionId, tab, target) => codeModeWindows.focusPanelTab(sessionId, tab, target),
@@ -582,6 +610,12 @@ aiProviderStore.onChange(() => {
 // The panel composer's `@` picker searches the worktree through the editor.
 const codeModeRefSearch = createRefSearch({
   hasWindow: (sessionId) => codeModeWindows.folderOf(sessionId) !== null,
+  connected: (sessionId) => editorBridge.connected(sessionId),
+  push: (sessionId, event) => editorBridge.push(sessionId, event),
+});
+
+// Asked before restarting to install an update, so unsaved editor files are not lost.
+const codeModeUnsavedFiles = createUnsavedFilesQuery({
   connected: (sessionId) => editorBridge.connected(sessionId),
   push: (sessionId, event) => editorBridge.push(sessionId, event),
 });
@@ -1873,6 +1907,193 @@ const notifHandlers = createNotificationHandlers(() => mainWindow);
 ipcMain.on('show-notification', notifHandlers.handleShowNotification);
 ipcMain.on('get-notification-support', notifHandlers.handleGetSupport);
 
+// Auto-update
+
+const APP_UPDATES_CHANGED_CHANNEL = 'app-updates:changed';
+// Set once the update restart has stopped code-server; before-quit then lets
+// electron-updater's quit through without holding it again.
+let installingUpdate = false;
+
+async function showUpdateDialog(d: UpdateDialog): Promise<number> {
+  const parent = BrowserWindow.getFocusedWindow() ?? mainWindow;
+  const options = { ...d, noLink: true };
+  const { response } =
+    parent && !parent.isDestroyed()
+      ? await dialog.showMessageBox(parent, options)
+      : await dialog.showMessageBox(options);
+  return response;
+}
+
+/** Turns running in the bundled server: the owner's and automated ones. */
+async function listRunningTurns(): Promise<RunningTurn[]> {
+  if (!serverProcess) return [];
+  const res = await fetch(`${localServerApiBase()}/local/running-turns`, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const body = (await res.json()) as { turns?: RunningTurn[] };
+  return Array.isArray(body.turns) ? body.turns : [];
+}
+
+function macSignature(): Promise<MacSignature> {
+  const bundle = macAppBundlePath(app.getPath('exe'));
+  if (!bundle) return Promise.resolve('other');
+  return new Promise((resolve) => {
+    execFile(
+      '/usr/bin/codesign',
+      ['-dv', '--verbose=2', bundle],
+      { timeout: 10_000 },
+      (err, stdout, stderr) => resolve(parseCodesignDetails(`${stderr}\n${stdout}`, !err)),
+    );
+  });
+}
+
+const updateRestart = createUpdateRestart({
+  editorSessions: () => codeModeWindows.sessions(),
+  unsavedFiles: (sessionId, save) => codeModeUnsavedFiles.query(sessionId, save),
+  runningTurns: listRunningTurns,
+  ask: {
+    unsaved: async (editors) =>
+      (await showUpdateDialog(unsavedDialog(editors))) === 0 ? 'save' : 'cancel',
+    unreachable: async (count) =>
+      (await showUpdateDialog(unreachableEditorsDialog(count))) === 0 ? 'restart' : 'cancel',
+    saveFailed: async (editors) => {
+      await showUpdateDialog(saveFailedDialog(editors));
+    },
+    turns: async (turns) => {
+      const choice = await showUpdateDialog(runningTurnsDialog(turns));
+      return choice === 0 ? 'wait' : choice === 1 ? 'now' : 'cancel';
+    },
+  },
+  // On macOS Squirrel stages the update after electron-updater reports the
+  // download; the guard waits for that before its checks, so nothing is
+  // stopped for an update that cannot install.
+  installable: () => appUpdater.waitUntilInstallable(),
+  notInstallable: async (message) => {
+    await showUpdateDialog(installFailedDialog(message));
+  },
+  install: async () => {
+    // From here on the app is shutting down. Disconnect from Hubs first so no
+    // new turn lands on this machine while code-server stops; the Hub holds
+    // them and delivers after the app reconnects on relaunch.
+    desktopRunner.stopAll();
+    // The same clean stop the quit path does, done first so the quit that
+    // installs is not held back by a before-quit handler.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      codeServerRuntime.stopAll().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 12_000);
+      }),
+    ]);
+    clearTimeout(timer);
+    installingUpdate = true;
+    console.log('[updater] restarting to install the update');
+    appUpdater.install();
+  },
+  onWaiting: (waiting) => appUpdater.setWaitingForTurns(waiting),
+  log: (line) => console.log(line),
+});
+
+const appUpdater = createAppUpdater({
+  currentVersion: app.getVersion(),
+  // The bucket the release was built for, not whatever this launch's environment says.
+  feedUrl: resolvePackagedFeedUrl(process.resourcesPath, updateFeedUrl({})),
+  skip: () =>
+    resolveUpdateSkip({
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      env: process.env,
+      feedPlatforms: UPDATE_FEED_PLATFORMS,
+      macSignature,
+      inApplicationsFolder: () => app.isInApplicationsFolder(),
+    }),
+  loadUpdater: async () => {
+    const mod = await import('electron-updater');
+    const updater = (mod.default ?? mod).autoUpdater;
+    // Our own log lines cover checks and failures, one line each.
+    updater.logger = null;
+    return updater as unknown as UpdaterLike;
+  },
+  settings: createUpdateSettings(path.join(USER_DATA, 'app-updates.json')),
+  prompt: async ({ version, note }) =>
+    (await showUpdateDialog(readyDialog(version, note))) === 0 ? 'restart' : 'later',
+  restart: async () => {
+    await updateRestart.restart();
+  },
+  native:
+    process.platform === 'darwin'
+      ? {
+          on: (event, listener) =>
+            event === 'error'
+              ? nativeAutoUpdater.on('error', listener as (error: Error) => void)
+              : nativeAutoUpdater.on('update-downloaded', listener as () => void),
+        }
+      : undefined,
+  onState: (state) => {
+    // An install that failed after the restart began leaves the app running:
+    // let later quits go through the normal guards again.
+    if (installingUpdate && state.status === 'error') {
+      installingUpdate = false;
+      console.log('[updater] install failed; the app keeps running');
+    }
+    broadcastAppUpdates();
+  },
+  log: (line) => console.log(line),
+});
+
+function appUpdatesSnapshot(): { version: string; automatic: boolean; state: UpdateState } {
+  return {
+    version: app.getVersion(),
+    automatic: appUpdater.automatic(),
+    state: appUpdater.state(),
+  };
+}
+
+function broadcastAppUpdates(): void {
+  const snapshot = appUpdatesSnapshot();
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(APP_UPDATES_CHANGED_CHANNEL, snapshot);
+  }
+}
+
+async function checkForUpdatesFromMenu(): Promise<void> {
+  const state = await appUpdater.checkNow();
+  const d = manualCheckDialog(state, app.getVersion());
+  if (d) await showUpdateDialog(d);
+}
+
+ipcMain.handle('app-updates:get', () => appUpdatesSnapshot());
+ipcMain.handle('app-updates:check', async () => {
+  await appUpdater.checkNow();
+  return appUpdatesSnapshot();
+});
+// Changing the setting or restarting the app is for the app's own settings page only.
+ipcMain.handle('app-updates:set-automatic', (event, on) => {
+  if (!senderIsLocalUi(event) || typeof on !== 'boolean') return appUpdatesSnapshot();
+  appUpdater.setAutomatic(on);
+  // Every open settings page shows the setting; tell them all.
+  broadcastAppUpdates();
+  return appUpdatesSnapshot();
+});
+ipcMain.handle('app-updates:restart', async (event) => {
+  if (!senderIsLocalUi(event)) return false;
+  return appUpdater.restartNow();
+});
+ipcMain.handle('app-updates:cancel-wait', (event) => {
+  if (!senderIsLocalUi(event)) return false;
+  updateRestart.cancelWait();
+  return true;
+});
+
+const holdQuitForStagedUpdate = createUpdateQuitGuard({
+  staged: () => appUpdater.staged(),
+  runningTurns: listRunningTurns,
+  confirmQuit: async (turns) => (await showUpdateDialog(quitWithTurnsDialog(turns))) === 0,
+  quit: () => app.quit(),
+});
+
 // App menu
 
 function buildMenu() {
@@ -1957,6 +2178,7 @@ function buildMenu() {
       label: 'Window',
       submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }],
     },
+    helpMenuTemplate({ onCheckForUpdates: () => void checkForUpdatesFromMenu() }),
   ];
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -1988,6 +2210,7 @@ app.whenReady().then(async () => {
   }, DESKTOP_RUNNER_FOLDER_REFRESH_MS).unref();
 
   createWindow();
+  void appUpdater.start();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -2017,7 +2240,12 @@ const holdQuitForCodeServers = createCodeServerQuitGuard({
 app.on('before-quit', (event) => {
   // Counters are written a moment after each request; keep the last ones.
   aiUsageStore.flush();
-  if (!holdQuitForCodeServers(event)) return;
+  if (!installingUpdate) {
+    // A staged update installs on this quit; ask first when turns are running.
+    if (!holdQuitForStagedUpdate(event)) return;
+    if (!holdQuitForCodeServers(event)) return;
+  }
+  appUpdater.dispose();
   desktopRunner.stopAll();
   automationIndicator?.dispose();
   previewScreencaster.stopAll();

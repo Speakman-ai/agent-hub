@@ -3,6 +3,7 @@ import ProjectIcon from './ProjectIcon';
 import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
 import DesktopUpdateCard, { type DesktopUpdateInfo } from './DesktopUpdateCard';
+import AppUpdatesCard from './AppUpdatesCard';
 import { useState, useEffect, useRef, useMemo, Component } from 'react';
 import ProjectWorkInPlaceToggle from './ProjectWorkInPlaceToggle';
 import ProjectRemoteLinkSection from './ProjectRemoteLinkSection';
@@ -913,6 +914,8 @@ export function GeneralSection({
           </div>
         )}
       </div>
+
+      {isElectron() && <AppUpdatesCard />}
 
       {desktopUpdate && <DesktopUpdateCard {...desktopUpdate} />}
 

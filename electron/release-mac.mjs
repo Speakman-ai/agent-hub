@@ -14,36 +14,36 @@
  *   - Agent Hub-<version>-arm64.dmg
  *   - Agent Hub-<version>.dmg   (Intel x64)
  *
+ * Developer ID builds also upload the update zips (with their blockmaps) and,
+ * last, the update feed `s3://<bucket>/desktop/stable/latest-mac.yml` that
+ * installed apps read. Ad-hoc builds never touch the feed: Squirrel.Mac cannot
+ * install an update whose signature does not match the running app.
+ *
  * The destination bucket/region are env-configurable so a fork can publish to
  * its own infra without editing this script: set `AGENT_HUB_RELEASE_BUCKET` /
  * `AGENT_HUB_RELEASE_REGION`. They fall back to the reference release bucket.
  */
-import { readFileSync, existsSync, writeFileSync, mkdtempSync, rmSync } from 'fs';
+import { readFileSync, existsSync, writeFileSync, mkdtempSync, rmSync, statSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { tmpdir } from 'os';
 import { resolve, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import {
+  DEFAULT_BUCKET,
+  DEFAULT_REGION,
+  UPDATE_FEED_PREFIX,
+  releaseBucketBaseUrl,
+  resolveBucket,
+  resolveRegion,
+  updateFeedUrl,
+} from './update-feed.mjs';
+
+export { DEFAULT_BUCKET, DEFAULT_REGION, UPDATE_FEED_PREFIX, resolveBucket, resolveRegion };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
-
-/** Default destination bucket when `AGENT_HUB_RELEASE_BUCKET` is unset. */
-export const DEFAULT_BUCKET = 'agent-hub-prod-releases';
-/** Default region when `AGENT_HUB_RELEASE_REGION` is unset. */
-export const DEFAULT_REGION = 'us-east-2';
-
-/** Resolve the S3 release bucket from env, falling back to the reference bucket. */
-export function resolveBucket(env = process.env) {
-  const raw = typeof env.AGENT_HUB_RELEASE_BUCKET === 'string' ? env.AGENT_HUB_RELEASE_BUCKET.trim() : '';
-  return raw || DEFAULT_BUCKET;
-}
-
-/** Resolve the S3 release region from env, falling back to the reference region. */
-export function resolveRegion(env = process.env) {
-  const raw = typeof env.AGENT_HUB_RELEASE_REGION === 'string' ? env.AGENT_HUB_RELEASE_REGION.trim() : '';
-  return raw || DEFAULT_REGION;
-}
 
 export const BUCKET = resolveBucket();
 export const REGION = resolveRegion();
@@ -74,6 +74,20 @@ export function dmgFilenames(productName, version) {
     x64: `${productName}-${version}.dmg`,
   };
 }
+
+/**
+ * electron-builder's default macOS zip names (`${productName}-${version}-${arch}-mac.zip`,
+ * arch omitted for the default x64). The updater downloads these, not the DMGs.
+ */
+export function zipFilenames(productName, version) {
+  return {
+    arm64: `${productName}-${version}-arm64-mac.zip`,
+    x64: `${productName}-${version}-mac.zip`,
+  };
+}
+
+/** The feed file electron-updater's generic provider reads on macOS. */
+export const MAC_FEED_FILE = 'latest-mac.yml';
 
 /** Build the S3 object key for a release artifact. */
 export function s3Key(version, filename) {
@@ -116,8 +130,8 @@ export function resolveAwsProfile(env = process.env) {
  * @param {string | null} profile
  * @returns {string[]}
  */
-export function awsCpArgs(src, dst, profile) {
-  const args = ['s3', 'cp', src, dst];
+export function awsCpArgs(src, dst, profile, extra = []) {
+  const args = ['s3', 'cp', src, dst, ...extra];
   if (profile) {
     args.push('--profile', profile);
   }
@@ -188,18 +202,26 @@ export function resolveMacSigningMode(env = process.env) {
  * signing so a broken certificate fails the build instead of silently
  * producing an unsigned DMG.
  *
+ * Only Developer ID builds produce the update zips: the feed advertises signed,
+ * notarized releases only.
+ *
  * @param {'developer-id' | 'adhoc'} signingMode
+ * @param {string} [feedUrl]
  * @returns {string[]}
  */
-export function electronBuilderArgs(signingMode = 'adhoc') {
+export function electronBuilderArgs(signingMode = 'adhoc', feedUrl = updateFeedUrl()) {
   const args = [
     'electron-builder',
     '--mac',
     'dmg',
+    ...(signingMode === 'developer-id' ? ['zip'] : []),
     '--arm64',
     '--x64',
     '--publish',
     'never',
+    // Written into the app's app-update.yml and used for latest-mac.yml. The
+    // app pins the same URL in code; this keeps a fork's bucket consistent.
+    `-c.publish.url=${feedUrl}`,
   ];
   if (signingMode === 'developer-id') {
     args.push('-c.forceCodeSigning=true');
@@ -499,15 +521,265 @@ function installCrossPlatformEsbuildForServer() {
   run('npm', ['install', '--no-save', '--force', spec], { cwd: serverDir });
 }
 
+// ── Update feed publishing ─────────────────────────────────────────────────
+
+/** Most characters of the "what is new" line shown in the app's update prompt. */
+export const RELEASE_NOTE_MAX = 200;
+
+/**
+ * One short "what is new" line from release notes markdown: the first bullet
+ * or sentence, without markdown, links or a trailing commit hash. Null when
+ * there is nothing to say.
+ *
+ * @param {string | null | undefined} markdown
+ * @returns {string | null}
+ */
+export function releaseNoteLine(markdown) {
+  for (const raw of String(markdown ?? '').split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line.startsWith('<!--') || /^[-*_]{3,}$/.test(line)) {
+      continue;
+    }
+    const text = line
+      .replace(/^[-*+]\s+/, '')
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[`*_]/g, '')
+      .replace(/\s*\((?:[0-9a-f]{7,40}|#\d+)\)\s*$/i, '')
+      .trim();
+    if (!text) continue;
+    return text.length > RELEASE_NOTE_MAX ? `${text.slice(0, RELEASE_NOTE_MAX - 3).trimEnd()}...` : text;
+  }
+  return null;
+}
+
+/**
+ * Turn the `latest-mac.yml` electron-builder wrote into the published feed.
+ *
+ * electron-builder names each zip by bare filename, relative to the feed. The
+ * zips live under `v<version>/` next to the DMGs instead, so each url becomes
+ * `../../v<version>/<name>` (relative to `desktop/stable/`). Keeping the
+ * version in the path also lets electron-updater find the previous release's
+ * blockmap for a differential download, which it derives by swapping the
+ * version in the url.
+ *
+ * Throws unless the file is for `version` and lists exactly the expected zips
+ * with a sha512 each, so a feed never advertises a file that was not built.
+ *
+ * @param {string} text
+ * @param {{ version: string, zips: string[], note?: string | null }} opts
+ * @returns {string}
+ */
+export function rewriteUpdateInfo(text, { version, zips, note }) {
+  const info = parseYaml(text);
+  if (!info || typeof info !== 'object') throw new Error(`${MAC_FEED_FILE} is empty`);
+  if (info.version !== version) {
+    throw new Error(`${MAC_FEED_FILE} is for ${info.version}, expected ${version}`);
+  }
+  // electron-builder also lists the DMGs; the macOS updater only installs
+  // zips, and the DMG entries would point at files the feed does not serve.
+  const all = Array.isArray(info.files) ? info.files : [];
+  const files = all.filter((f) => typeof f?.url === 'string' && f.url.toLowerCase().endsWith('.zip'));
+  const names = files.map((f) => f.url);
+  const missing = zips.filter((z) => !names.includes(z));
+  const extra = names.filter((n) => !zips.includes(n));
+  if (missing.length || extra.length) {
+    throw new Error(
+      `${MAC_FEED_FILE} lists zips ${JSON.stringify(names)}, expected ${JSON.stringify(zips)}`,
+    );
+  }
+  for (const f of files) {
+    if (typeof f.sha512 !== 'string' || !f.sha512) {
+      throw new Error(`${MAC_FEED_FILE} has no sha512 for ${f.url}`);
+    }
+  }
+  const remote = (name) => `../../v${version}/${encodeURIComponent(name)}`;
+  const out = {
+    ...info,
+    files: files.map((f) => ({ ...f, url: remote(f.url) })),
+  };
+  // The legacy top-level path/sha512 must name a zip too.
+  const legacy = files.find((f) => f.url === info.path) ?? files[0];
+  out.path = remote(legacy.url);
+  out.sha512 = legacy.sha512;
+  if (note) out.releaseNotes = note;
+  else delete out.releaseNotes;
+  return stringifyYaml(out);
+}
+
+/**
+ * Every object a release uploads, in upload order. The feed file, when there
+ * is one, is last: it is the commit point, so a half-uploaded release is
+ * never advertised.
+ *
+ * @param {{ version: string, signingMode: 'developer-id' | 'adhoc', productName?: string }} opts
+ * @returns {{ file: string, key: string, args?: string[], feed?: true }[]}
+ */
+export function releaseUploadPlan({ version, signingMode, productName = PRODUCT_NAME }) {
+  const dmgs = dmgFilenames(productName, version);
+  const plan = [dmgs.arm64, dmgs.x64].map((file) => ({ file, key: s3Key(version, file) }));
+  if (signingMode !== 'developer-id') return plan;
+  const zips = zipFilenames(productName, version);
+  for (const zip of [zips.arm64, zips.x64]) {
+    plan.push({ file: zip, key: s3Key(version, zip) });
+    plan.push({ file: `${zip}.blockmap`, key: s3Key(version, `${zip}.blockmap`) });
+  }
+  plan.push({
+    file: MAC_FEED_FILE,
+    key: `${UPDATE_FEED_PREFIX}/${MAC_FEED_FILE}`,
+    args: ['--content-type', 'text/yaml', '--cache-control', 'no-cache, max-age=0'],
+    feed: true,
+  });
+  return plan;
+}
+
+/** Public https URL of an object key. */
+export function publicObjectUrl(baseUrl, key) {
+  return `${baseUrl}/${key.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+/**
+ * Upload a release in plan order. Each artifact is checked over public HTTPS
+ * (status 200 and the local byte size) before the feed is written, which is
+ * what installed apps will fetch; the feed is checked the same way after.
+ *
+ * @param {{
+ *   plan: ReturnType<typeof releaseUploadPlan>,
+ *   releaseDir: string,
+ *   bucket: string,
+ *   baseUrl: string,
+ *   profile: string | null,
+ *   upload: (args: string[]) => void,
+ *   head: (url: string) => Promise<{ status: number, size: number | null }>,
+ *   sizeOf: (path: string) => number,
+ *   exists?: (path: string) => boolean,
+ *   log?: (line: string) => void,
+ * }} deps
+ */
+export async function publishRelease(deps) {
+  const log = deps.log ?? console.log;
+  const exists = deps.exists ?? existsSync;
+  for (const item of deps.plan) {
+    const src = join(deps.releaseDir, item.file);
+    if (!exists(src)) throw new Error(`Release artifact missing: ${src}`);
+  }
+  const verify = async (item) => {
+    const url = publicObjectUrl(deps.baseUrl, item.key);
+    const expected = deps.sizeOf(join(deps.releaseDir, item.file));
+    const res = await deps.head(url);
+    if (res.status !== 200) {
+      throw new Error(
+        `Uploaded ${item.key} but ${url} answered ${res.status}. The update feed needs ` +
+          'release objects to be publicly readable.',
+      );
+    }
+    if (res.size !== null && res.size !== expected) {
+      throw new Error(`${url} is ${res.size} bytes, expected ${expected}`);
+    }
+  };
+  const artifacts = deps.plan.filter((i) => !i.feed);
+  const feed = deps.plan.filter((i) => i.feed);
+  for (const item of artifacts) {
+    deps.upload(
+      awsCpArgs(join(deps.releaseDir, item.file), s3Uri(deps.bucket, item.key), deps.profile, item.args),
+    );
+  }
+  for (const item of artifacts) await verify(item);
+  for (const item of feed) {
+    deps.upload(
+      awsCpArgs(join(deps.releaseDir, item.file), s3Uri(deps.bucket, item.key), deps.profile, item.args),
+    );
+    await verify(item);
+    log(`Update feed now offers this release: ${publicObjectUrl(deps.baseUrl, item.key)}`);
+  }
+}
+
+/** Key the preflight writes to prove the role can publish the feed. */
+export const FEED_PREFLIGHT_KEY = `${UPDATE_FEED_PREFIX}/.publish-check`;
+
+/**
+ * Before a long build, prove the feed can be published: the deploy role can
+ * write under the feed prefix and the object is publicly readable. Fails with
+ * what to fix instead of after twenty minutes of building.
+ *
+ * @param {{
+ *   bucket: string,
+ *   baseUrl: string,
+ *   profile: string | null,
+ *   probeFile: string,
+ *   upload: (args: string[]) => void,
+ *   head: (url: string) => Promise<{ status: number, size: number | null }>,
+ * }} deps
+ */
+export async function preflightUpdateFeed(deps) {
+  try {
+    deps.upload(awsCpArgs(deps.probeFile, s3Uri(deps.bucket, FEED_PREFLIGHT_KEY), deps.profile));
+  } catch (err) {
+    throw new Error(
+      `Cannot write s3://${deps.bucket}/${UPDATE_FEED_PREFIX}/. The release role needs ` +
+        `s3:PutObject on arn:aws:s3:::${deps.bucket}/${UPDATE_FEED_PREFIX}/*. ` +
+        `(${err instanceof Error ? err.message : String(err)})`,
+    );
+  }
+  const url = publicObjectUrl(deps.baseUrl, FEED_PREFLIGHT_KEY);
+  const res = await deps.head(url);
+  if (res.status !== 200) {
+    throw new Error(
+      `${url} answered ${res.status}. Installed apps read the update feed without ` +
+        `credentials, so the bucket policy must allow public s3:GetObject on ` +
+        `arn:aws:s3:::${deps.bucket}/${UPDATE_FEED_PREFIX}/*.`,
+    );
+  }
+}
+
+/** HEAD a public URL; status 0 when unreachable. */
+async function headPublic(url) {
+  try {
+    const res = await fetch(url, { method: 'HEAD', redirect: 'manual', cache: 'no-store' });
+    const len = res.headers.get('content-length');
+    return { status: res.status, size: len === null ? null : Number(len) };
+  } catch {
+    return { status: 0, size: null };
+  }
+}
+
+function readNotesFile(env = process.env) {
+  const path = typeof env.AGENT_HUB_RELEASE_NOTES_FILE === 'string' ? env.AGENT_HUB_RELEASE_NOTES_FILE.trim() : '';
+  if (!path || !existsSync(path)) return null;
+  return releaseNoteLine(readFileSync(path, 'utf8'));
+}
+
 export async function main() {
   requireMac();
   const signingMode = resolveMacSigningMode();
   const version = readVersion();
-  const { arm64, x64 } = dmgFilenames(PRODUCT_NAME, version);
+  const baseUrl = releaseBucketBaseUrl();
+  const profile = resolveAwsProfile();
+  const upload = (args) => run('aws', args);
 
   console.log(
     `Releasing ${PRODUCT_NAME} v${version} → s3://${BUCKET}/v${version}/`
   );
+  if (profile) {
+    console.log(`  (using AWS profile: ${profile})`);
+  } else {
+    console.log('  (using ambient AWS env credentials — no --profile flag)');
+  }
+
+  if (signingMode === 'developer-id') {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-hub-feed-check-'));
+    try {
+      const probeFile = join(dir, 'publish-check.txt');
+      writeFileSync(probeFile, `${version}\n`);
+      await preflightUpdateFeed({ bucket: BUCKET, baseUrl, profile, probeFile, upload, head: headPublic });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } else {
+    console.log(
+      '\nAd-hoc signed build: not publishing update metadata. Installed apps only ' +
+        'auto-update to Developer ID signed, notarized releases.'
+    );
+  }
 
   // 1. Build the React client and the bundled editor extension
   run('npm', ['run', 'build']);
@@ -518,30 +790,44 @@ export async function main() {
   //    The other macOS arch is needed so tsx works inside that arch's DMG.
   installCrossPlatformEsbuildForServer();
 
-  // 3. Build and sign both DMGs in one electron-builder invocation
+  // 3. Build and sign both DMGs (and update zips) in one electron-builder invocation
   console.log(`\nmacOS signing mode: ${signingMode}`);
   const keychain =
     signingMode === 'developer-id' && envSet(process.env, 'CSC_LINK')
       ? prepareSigningKeychain()
       : null;
   try {
-    run('npx', electronBuilderArgs(signingMode), { env: keychain?.env });
+    run('npx', electronBuilderArgs(signingMode, updateFeedUrl()), { env: keychain?.env });
   } finally {
     keychain?.cleanup();
   }
 
-  // 4. Upload each DMG to S3
-  const profile = resolveAwsProfile();
-  if (profile) {
-    console.log(`  (using AWS profile: ${profile})`);
-  } else {
-    console.log('  (using ambient AWS env credentials — no --profile flag)');
+  // 4. Rewrite the feed to point at the versioned zips
+  const releaseDir = resolve(ROOT, 'release');
+  if (signingMode === 'developer-id') {
+    const feedPath = join(releaseDir, MAC_FEED_FILE);
+    const zips = zipFilenames(PRODUCT_NAME, version);
+    writeFileSync(
+      feedPath,
+      rewriteUpdateInfo(readFileSync(feedPath, 'utf8'), {
+        version,
+        zips: [zips.arm64, zips.x64],
+        note: readNotesFile(),
+      }),
+    );
   }
-  for (const filename of [arm64, x64]) {
-    const src = resolve(ROOT, 'release', filename);
-    const dst = s3Uri(BUCKET, s3Key(version, filename));
-    run('aws', awsCpArgs(src, dst, profile));
-  }
+
+  // 5. Upload, verify, then publish the feed last
+  await publishRelease({
+    plan: releaseUploadPlan({ version, signingMode }),
+    releaseDir,
+    bucket: BUCKET,
+    baseUrl,
+    profile,
+    upload,
+    head: headPublic,
+    sizeOf: (p) => statSync(p).size,
+  });
 
   console.log(
     `\n✓ Uploaded v${version} artifacts to s3://${BUCKET}/v${version}/`

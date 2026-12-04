@@ -300,6 +300,23 @@ describe('local desktop runner host', () => {
     expect(t.deps.handleChat).not.toHaveBeenCalled();
   });
 
+  it('lists a running Hub turn as busy until it ends, for the update restart guard', async () => {
+    let release!: () => void;
+    const t = makeDeps();
+    t.deps.handleChat = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const host = createLocalRunnerHost(t.deps);
+    expect(host.busySessionIds()).toEqual([]);
+    host.handleMessage(inbound(turn()));
+    await vi.waitFor(() => expect(host.busySessionIds()).toEqual(['cloud-s1']));
+    release();
+    await vi.waitFor(() => expect(host.busySessionIds()).toEqual([]));
+  });
+
   it('cancel kills the turn and reports it as cancelled', async () => {
     let release!: () => void;
     const t = makeDeps();

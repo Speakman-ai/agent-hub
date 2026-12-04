@@ -238,6 +238,18 @@ jobs:
             echo "APPLE_API_KEY=${key_path}" >> "$GITHUB_ENV"
           fi
 
+      - name: Read release notes for the update prompt
+        # One line of these notes shows in the desktop app's update prompt.
+        # Optional: a failure here only drops that line.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes_path="${RUNNER_TEMP}/release-notes.md"
+          gh release view "${TAG}" --repo "${{ github.repository }}" --json body -q .body > "${notes_path}"
+          echo "AGENT_HUB_RELEASE_NOTES_FILE=${notes_path}" >> "$GITHUB_ENV"
+
       - name: Build DMGs and upload to S3
         # Signing: with MAC_CSC_LINK (base64 Developer ID Application .p12) and
         # the App Store Connect API key secrets set, the DMGs are Developer ID
@@ -264,7 +276,9 @@ jobs:
             echo ""
             if [ -n "${HAS_MAC_CERT}" ]; then
               echo "- Signing: Developer ID, notarized"
+              echo "- Update feed: \`s3://agent-hub-prod-releases/desktop/stable/latest-mac.yml\` now offers ${TAG} to installed apps (zips under \`${TAG}/\`)"
             else
+              echo "- Update feed: not published (ad-hoc builds cannot auto-update)"
               echo "- Signing: ad-hoc. Set the \`MAC_CSC_LINK\`, \`MAC_CSC_KEY_PASSWORD\`, \`APPLE_API_KEY_P8\`, \`APPLE_API_KEY_ID\` and \`APPLE_API_ISSUER\` secrets for Developer ID signing + notarization."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

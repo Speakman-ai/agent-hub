@@ -46,6 +46,7 @@ import {
   type TurnChangesSummary,
   type TurnFileContent,
   type TurnFileMoment,
+  type UnsavedAnswer,
 } from './code-mode-editor-protocol.js';
 import {
   EDITOR_BRIDGE_AI_MAX_BODY_BYTES,
@@ -167,6 +168,8 @@ export interface EditorBridgeDeps {
   aiProviders?(): AiProvidersReady;
   /** The extension's answer to a `refQuery` event; false when no search waits for it. */
   refAnswer?(sessionId: string, answer: RefAnswer): boolean;
+  /** The extension's answer to an `unsavedQuery` event; false when no query waits for it. */
+  unsavedAnswer?(sessionId: string, answer: UnsavedAnswer): boolean;
   log?: (message: string) => void;
   newToken?: () => string;
   holdMs?: number;
@@ -386,6 +389,10 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     if (msg.type === 'refAnswer') {
       // A late or superseded answer is fine: the picker has moved on.
       deps.refAnswer?.(target.sessionId, msg.answer);
+      return { status: 200, body: { ok: true } };
+    }
+    if (msg.type === 'unsavedAnswer') {
+      deps.unsavedAnswer?.(target.sessionId, msg.answer);
       return { status: 200, body: { ok: true } };
     }
     if (msg.type === 'context') {

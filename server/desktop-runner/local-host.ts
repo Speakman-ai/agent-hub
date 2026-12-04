@@ -2267,6 +2267,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
 
   return {
     handleMessage,
+    /** Sessions with a Hub turn running here, from setup to the end (reviews too). */
+    busySessionIds: (): string[] => [...busySessions],
     drivePreview,
     /** Ask main for a turn snapshot (Code mode's Agent changes view); local chat turns use it too. */
     snapshotTurn,

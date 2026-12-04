@@ -478,6 +478,35 @@ features:
       - server/routes/local-remote-hubs.openapi.ts
       - client/src/components/RemoteHubsSection.tsx
 
+  - id: desktop-auto-update
+    name: Desktop app auto-update
+    aliases: [auto update, check for updates, app updates, electron-updater, update feed, restart to update]
+    description: The installed desktop app (macOS, Developer ID signed, in Applications) checks the release feed pinned in electron/update-feed.mjs (s3 desktop/stable/latest-mac.yml) about 90 seconds after launch and every 4 hours plus or minus 30 minutes, downloads a newer version in the background with electron-updater, then asks Restart now or Later (Later offers it again after a day and installs on the next quit). Help, Check for Updates and Settings, General, App updates run a check on demand. Restart asks Code mode editors to save unsaved files and offers to wait for agent turns running on this machine (GET /api/local/running-turns); a normal quit with an update staged asks before stopping a running turn. Development runs, ad hoc or unsigned builds (checked with codesign), AGENT_HUB_DISABLE_AUTO_UPDATE=1, apps outside Applications and platforms without a feed skip with one log line and no dialogs. Older versions are never installed. The release script publishes the zips and blockmaps under v<version>/ and writes the feed file last, only for Developer ID builds.
+    route: /#/settings
+    steps:
+      - Install the previous Developer ID signed release into Applications and launch it
+      - Wait for the update prompt, or use Help, Check for Updates
+      - Choose Restart now, or Later and then quit and relaunch
+      - Open Settings, General and look at App updates; toggle Automatic updates
+    proof:
+      - The prompt names the new version (and a what is new line when the release has one); after the restart Settings, General shows the new version
+      - Help, Check for Updates on the current version says Agent Hub is up to date
+      - With an unsaved file in a Code mode window, Restart now shows the save prompt; with a turn running it offers Restart when finished
+      - An ad hoc build explains in App updates why it cannot update itself, and the log has one "[updater] skipped" line
+      - The Developer ID release job summary says the update feed now offers the tag; the ad hoc one says the feed was not published
+    paths:
+      - electron/app-updater.ts
+      - electron/update-restart.ts
+      - electron/update-feed.mjs
+      - electron/app-update-dialogs.ts
+      - electron/code-mode-unsaved-files.ts
+      - electron/vscode-extension/src/unsaved-files.ts
+      - electron/release-mac.mjs
+      - server/routes/local-running-turns.ts
+      - client/src/components/AppUpdatesCard.tsx
+      - client/src/hooks/useAppUpdates.ts
+      - client/src/utils/appUpdatesBridge.ts
+
   - id: ai-providers
     name: AI providers (bring-your-own-key for the Code mode editor)
     aliases: [ai providers, byok, provider api keys, editor ai keys, openai compatible endpoint]

@@ -74,6 +74,7 @@
   },
   "dependencies": {
     "better-sqlite3": "^12.11.1",
+    "electron-updater": "^6.8.12",
     "jsonc-parser": "^3.3.1"
   },
   "build": {
@@ -83,6 +84,10 @@
       "output": "release"
     },
     "afterPack": "./electron/after-pack.mjs",
+    "publish": {
+      "provider": "generic",
+      "url": "https://agent-hub-prod-releases.s3.us-east-2.amazonaws.com/desktop/stable"
+    },
     "files": [
       "electron/**/*",
       "server/**/*",
