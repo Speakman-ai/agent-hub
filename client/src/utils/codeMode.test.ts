@@ -4,6 +4,7 @@ import {
   isDesktopLocalUi,
   localSessionWorktreePending,
   openLocalSessionInCodeMode,
+  openPressedLocalForward,
   opensLocalSessionsInCodeMode,
   routeNewLocalSession,
 } from './codeMode';
@@ -153,5 +154,49 @@ describe('localSessionWorktreePending', () => {
     expect(localSessionWorktreePending({ ...pending, sidebar_parent_id: 'p' })).toBe(false);
     expect(localSessionWorktreePending({ ...pending, runner_kind: 'desktop' })).toBe(false);
     expect(localSessionWorktreePending(null)).toBe(false);
+  });
+});
+
+describe('openPressedLocalForward', () => {
+  const STARTED = { agentId: 'ada', sessionId: 's-9', projectId: 'acme', machineId: 'mac-1' };
+  const SESSION_9 = {
+    id: 's-9',
+    project_id: 'acme',
+    runner_kind: 'desktop',
+    runner_machine_id: 'mac-1',
+  };
+
+  it('opens the forwarded session through the New local session path', async () => {
+    (window as any).electronAPI = { openCodeMode: vi.fn() };
+    const d = deps();
+    const result = openPressedLocalForward(STARTED, (_agentId, session) =>
+      routeNewLocalSession(session, d),
+    );
+    await expect(result).resolves.toBe('code-mode');
+    expect(d.openCodeMode).toHaveBeenCalledWith(SESSION_9);
+    expect(d.showInSidebar).toHaveBeenCalledWith(SESSION_9);
+    expect(d.openChat).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the chat view with the reason when the editor cannot start', async () => {
+    (window as any).electronAPI = { openCodeMode: vi.fn() };
+    const d = deps({ openCodeMode: vi.fn(async () => 'Could not download the code editor') });
+    const openLocal = vi.fn((_agentId: string, session: any) => routeNewLocalSession(session, d));
+    await expect(openPressedLocalForward(STARTED, openLocal)).resolves.toBe('chat');
+    expect(openLocal).toHaveBeenCalledWith('ada', SESSION_9);
+    expect(d.openChat).toHaveBeenCalledWith(SESSION_9, 'Could not download the code editor');
+  });
+
+  it('does nothing in a plain browser', () => {
+    const openLocal = vi.fn();
+    expect(openPressedLocalForward(STARTED, openLocal)).toBeNull();
+    expect(openLocal).not.toHaveBeenCalled();
+  });
+
+  it('does nothing in an older desktop app without the Code mode bridge', () => {
+    (window as any).electronAPI = { desktopRunnerMachineId: 'mac-1' };
+    const openLocal = vi.fn();
+    expect(openPressedLocalForward(STARTED, openLocal)).toBeNull();
+    expect(openLocal).not.toHaveBeenCalled();
   });
 });

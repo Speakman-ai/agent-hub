@@ -152,3 +152,32 @@ export async function routeNewLocalSession<S extends CodeModeSession>(
   deps.openChat(session, error);
   return 'chat';
 }
+
+/** A desktop-run session a person started on this machine by pressing a Session forward card. */
+export interface PressedLocalForward {
+  agentId: string;
+  sessionId: string;
+  projectId: string;
+  machineId: string;
+}
+
+/**
+ * Opens a session started by a Session forward press with Runs on: This
+ * computer the way New local session does: its Code mode window, or the chat
+ * view with the reason when the editor cannot start. Outside a desktop app
+ * with Code mode it does nothing, so the person stays in the current chat.
+ * Only a press reaches this; forwards the server starts on its own never do.
+ */
+export function openPressedLocalForward(
+  started: PressedLocalForward,
+  openLocalSession: (agentId: string, session: CodeModeSession) => Promise<'code-mode' | 'chat'>,
+): Promise<'code-mode' | 'chat'> | null {
+  const session: CodeModeSession = {
+    id: started.sessionId,
+    project_id: started.projectId,
+    runner_kind: 'desktop',
+    runner_machine_id: started.machineId,
+  };
+  if (!opensLocalSessionsInCodeMode(session)) return null;
+  return openLocalSession(started.agentId, session);
+}

@@ -47,6 +47,7 @@ import { getServerBase } from '../utils/connection';
 import { isWorkflowProject } from '../utils/projectMode';
 import { orchestrateLaunch, useOrchestrateSessionActive } from '../utils/orchestrateLaunchSettings';
 import { clientMachineId } from '../utils/clientMachine';
+import type { PressedLocalForward } from '../utils/codeMode';
 import { currentHubUrl, localSessionBridge } from './LocalSessionAction';
 
 interface ForwardRecord {
@@ -70,6 +71,22 @@ export const SessionForwardDockContext = createContext(false);
 
 /** The machine the chat showing the cards runs on; null for cloud sessions. */
 export const SessionForwardSourceMachineContext = createContext<string | null>(null);
+
+type PressedHereHandler = (started: PressedLocalForward) => void;
+let pressedHereHandler: PressedHereHandler | null = null;
+
+/**
+ * Called after a person presses Session forward with Runs on: This computer
+ * and the session starts, so the desktop app can open it in Code mode. Never
+ * called for a card the server started on its own (Auto start, epic workers).
+ * Returns the unregister function.
+ */
+export function setSessionForwardPressedHereHandler(handler: PressedHereHandler): () => void {
+  pressedHereHandler = handler;
+  return () => {
+    if (pressedHereHandler === handler) pressedHereHandler = null;
+  };
+}
 
 /**
  * Whether this desktop app has a folder linked to `projectId`: null outside
@@ -305,6 +322,7 @@ function SessionForwardCard({
         forwardId: forward.forwardId,
         occurrence,
       });
+      const runner = sessionForwardRunner(target, machineId);
       const request = {
         prompt: forward.prompt,
         agentId: forward.agentId,
@@ -312,9 +330,7 @@ function SessionForwardCard({
         mode: ship,
         ...(modeChosen ? { modeChosen: true } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
-        ...(sessionForwardRunner(target, machineId)
-          ? { runner: sessionForwardRunner(target, machineId) }
-          : {}),
+        ...(runner ? { runner } : {}),
       };
       const started = sessionId
         ? await api.dispatchSession(projectId, request, { parentSessionId: sessionId })
@@ -327,6 +343,16 @@ function SessionForwardCard({
       };
       writeForwardRecord(savedKey, next);
       forwardStore.succeed(key, next);
+      // The prompt is already the session's first message; opening the editor
+      // runs beside that turn and never holds it up.
+      if (runner && pressedHereHandler) {
+        pressedHereHandler({
+          agentId: next.agentId,
+          sessionId: next.sessionId,
+          projectId: started.projectId || projectId,
+          machineId: runner.machineId,
+        });
+      }
       return true;
     } catch (err) {
       forwardStore.fail(key, err instanceof Error ? err.message : 'Could not start the session');
