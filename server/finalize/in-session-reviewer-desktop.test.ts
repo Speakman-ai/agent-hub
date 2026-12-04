@@ -200,6 +200,7 @@ function makeDeps(
 ) {
   const messages: Array<{ role: string; content: string; metadata: unknown }> = [];
   const notes: string[] = [];
+  const details: Array<{ runId: string; detail: unknown }> = [];
   const deps = {
     stmts: {
       addSessionAgent: { run: vi.fn() },
@@ -244,11 +245,12 @@ function makeDeps(
             registry: laptop.registry,
             postNote: (_sessionId: string, body: string) => notes.push(body),
             holdMs: opts.holdMs ?? 2_000,
+            reportPhaseDetail: (runId: string, detail: unknown) => details.push({ runId, detail }),
           },
         }
       : {}),
   };
-  return { deps, messages, notes };
+  return { deps, messages, notes, details };
 }
 
 const runArgs = {
@@ -384,6 +386,50 @@ describe('runReviewerTurn on a desktop-run session', () => {
       message: expect.stringContaining('did not reconnect in time'),
     });
     expect(notes).toHaveLength(2);
+  });
+
+  describe('the Finalize run while the review waits for the machine', () => {
+    it('says it waits by name, then clears when the machine reconnects', async () => {
+      const laptop = makeLaptop();
+      const { deps, details } = makeDeps(laptop, { holdMs: 5_000 });
+      const pending = runReviewerTurn(deps as never, runArgs);
+      await vi.waitFor(() => expect(details).toHaveLength(1));
+      expect(details[0]).toEqual({
+        runId: 'run-1',
+        detail: expect.objectContaining({
+          kind: 'waiting_for_machine',
+          machine: 'Ryan MacBook',
+          expiresAt: expect.any(String),
+        }),
+      });
+      laptop.connect();
+      await pending;
+      expect(details.map((d) => d.detail)).toEqual([expect.anything(), null]);
+    });
+
+    it('shows the hold-expired reason when it gives up', async () => {
+      const laptop = makeLaptop();
+      const { deps, details } = makeDeps(laptop, { holdMs: 30 });
+      await expect(runReviewerTurn(deps as never, runArgs)).rejects.toMatchObject({
+        code: 'hold_expired',
+      });
+      expect(details.map((d) => d.detail)).toEqual([
+        expect.objectContaining({ kind: 'waiting_for_machine' }),
+        { kind: 'machine_hold_expired', machine: 'Ryan MacBook' },
+      ]);
+    });
+
+    it('shows that automated turns are off instead of waiting', async () => {
+      const laptop = makeLaptop();
+      laptop.connect({ automatedTurns: false });
+      const { deps, details } = makeDeps(laptop);
+      await expect(runReviewerTurn(deps as never, runArgs)).rejects.toMatchObject({
+        code: 'automation_off',
+      });
+      expect(details).toEqual([
+        { runId: 'run-1', detail: { kind: 'machine_automation_off', machine: 'Ryan MacBook' } },
+      ]);
+    });
   });
 
   it('refuses when automated turns are switched off on the machine', async () => {

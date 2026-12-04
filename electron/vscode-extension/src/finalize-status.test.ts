@@ -214,6 +214,20 @@ describe('Finalize on the machine', () => {
     expect(view.text).toBe('$(sync~spin) Finalize: review on Ana Mac');
   });
 
+  it('says the local review waits for its machine', () => {
+    const view = finalizeStatus(
+      state(
+        run({
+          phase: 'review',
+          status: 'reviewing',
+          ranOn: 'Ana Mac',
+          phaseDetail: 'Waiting for Ana Mac to reconnect',
+        }),
+      ),
+    );
+    expect(view.text).toBe('$(sync~spin) Finalize: review: Waiting for Ana Mac to reconnect');
+  });
+
   it('shows a local approval as approved, unpushed, and offers to continue', () => {
     const view = finalizeStatus(
       state(

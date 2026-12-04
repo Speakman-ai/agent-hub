@@ -258,6 +258,34 @@ describe('ship state protocol', () => {
   });
 });
 
+describe('the run waiting for its machine', () => {
+  it('carries the phase detail to the editor, and an older Hub without it still parses', async () => {
+    const waiting = await mapHubShipState(
+      hubAnswer({
+        run: {
+          ...hubAnswer().run,
+          phase: 'review',
+          status: 'reviewing',
+          ranOn: 'Ana Mac',
+          phaseDetail: 'Waiting for Ana Mac to reconnect',
+        },
+      }),
+      { sessionId: 's1', folder: null },
+    );
+    expect(waiting.run?.phaseDetail).toBe('Waiting for Ana Mac to reconnect');
+    expect(parseShipState(waiting)?.run?.phaseDetail).toBe('Waiting for Ana Mac to reconnect');
+
+    const cleared = await mapHubShipState(
+      hubAnswer({ run: { ...hubAnswer().run, phaseDetail: null } }),
+      { sessionId: 's1', folder: null },
+    );
+    expect(cleared.run).not.toHaveProperty('phaseDetail');
+    const { phaseDetail: _d, ...older } = waiting.run!;
+    expect(parseShipState({ ...waiting, run: older })?.run).not.toHaveProperty('phaseDetail');
+    expect(parseShipState({ ...waiting, run: { ...older, phaseDetail: 7 } })).toBeNull();
+  });
+});
+
 describe('mapHubShipState', () => {
   const pushedAt = Date.UTC(2026, 11, 4, 10, 5, 0);
   const pushed = (run: Record<string, unknown>) =>

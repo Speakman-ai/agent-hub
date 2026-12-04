@@ -634,6 +634,8 @@ export interface ShipRun {
   ranOn: string | null;
   /** True while the Hub is handing an approved machine run off; absent on older Hubs (false). */
   handingOff?: boolean;
+  /** What the current phase waits on (`Waiting for Ana Mac to reconnect`); absent on older Hubs. */
+  phaseDetail?: string;
 }
 
 export interface ShipJob {
@@ -788,6 +790,7 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
   const reviewerVerdict = r.reviewerVerdict === undefined ? null : optText(r.reviewerVerdict);
   const pushedLevel = r.pushedLevel === undefined ? null : optText(r.pushedLevel);
   const ranOn = r.ranOn === undefined ? null : optText(r.ranOn);
+  const phaseDetail = r.phaseDetail === undefined ? null : optText(r.phaseDetail);
   if (!id || !status || level === null || !startedAt || typeof r.active !== 'boolean') {
     return undefined;
   }
@@ -797,7 +800,7 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
   if (prUrl === undefined || reviewerVerdict === undefined || pushedLevel === undefined) {
     return undefined;
   }
-  if (ranOn === undefined) return undefined;
+  if (ranOn === undefined || phaseDetail === undefined) return undefined;
   if (prUrl !== null && !isPlainWebUrl(prUrl)) return undefined;
   const prMerge = parseShipPrMerge(r.prMerge);
   if (prMerge === undefined) return undefined;
@@ -819,6 +822,7 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
     prMerge,
     ranOn,
     ...(r.handingOff === true ? { handingOff: true } : {}),
+    ...(phaseDetail ? { phaseDetail } : {}),
   };
   return run;
 }

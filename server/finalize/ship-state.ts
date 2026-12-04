@@ -49,6 +49,7 @@ import type {
   SessionRow,
   Stmts,
 } from '../types.js';
+import { describeFinalizePhaseDetail } from '../../shared/utils/finalizePhaseDetail.js';
 
 export type ShipFailureKind = 'test' | 'lint' | 'typecheck' | 'other';
 export type ShipFindingStatus = 'open' | 'disputed' | 'settled';
@@ -77,6 +78,11 @@ export interface FinalizeShipStateRun {
   ranOn: string | null;
   /** True while an approved machine run is being handed to the Hub; false once it is not. */
   handingOff: boolean;
+  /**
+   * What the current phase waits on, or why it stopped waiting, as one line
+   * (`Waiting for Ana Mac to reconnect`); null when there is nothing to add.
+   */
+  phaseDetail: string | null;
   /** Merge state of the run's PR; null when the run has no PR. */
   prMerge: FinalizeShipStatePrMerge | null;
 }
@@ -666,6 +672,7 @@ export function buildFinalizeShipState(
         !!run.runner_machine_id &&
         run.status === 'ready_to_push' &&
         (desktopHandoffInFlight(sessionId) || desktopFinalizeInFlight(sessionId)),
+      phaseDetail: describeFinalizePhaseDetail(run.phase_detail, run.status),
       prMerge: buildPrMerge(db, stmts, run, opts),
     },
     jobs,

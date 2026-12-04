@@ -26,6 +26,7 @@ import { recordLogFailures } from './log-failures-store.js';
 import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
 import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
 import { postSessionSystemNote } from './desktop-reviewer.js';
+import { createFinalizePhaseDetailReporter } from './machine-wait.js';
 
 // Stub seams (tests only)
 
@@ -86,6 +87,7 @@ export function buildOrchestratorDeps(
       registry: desktopRunnerRegistry,
       postNote: (sessionId, body) => postSessionSystemNote(routeDeps, sessionId, body),
       holdMs: routeDeps.config.desktopHeldTurnTtlMinutes * 60_000,
+      reportPhaseDetail: createFinalizePhaseDetailReporter(routeDeps),
     },
   });
 

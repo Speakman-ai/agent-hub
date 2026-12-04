@@ -732,6 +732,149 @@ describe('started by Finalize automation', () => {
     expect(fake.ops).toEqual(['status', 'rebase']);
   });
 
+  describe('the run while a machine step waits', () => {
+    function rebasingRun(sessionId: string): string {
+      const runId = `run-${uuidv4()}`;
+      stmts.insertFinalizeRun.run(
+        runId,
+        card.id,
+        sessionId,
+        project.id,
+        'feat/x',
+        HEAD,
+        `key-${runId}`,
+        'rebasing',
+        'rebase',
+        'ui_button',
+        `desktop:${MACHINE}`,
+        OWNER,
+        OWNER,
+        `${OWNER}@local`,
+        null,
+        Date.now(),
+        'review',
+      );
+      return runId;
+    }
+
+    function offlineMachine() {
+      let online = true;
+      let onConnect: ((info: { userId: string; machineId: string }) => void) | null = null;
+      const fake = fakeRegistry(() => ({ ok: true, state: state({ rebase: 'rebased' }) }));
+      const registry = {
+        ...fake.registry,
+        getRunner: vi.fn(() => (online ? ({ machineId: MACHINE } as never) : null)),
+        on: vi.fn((_e: string, fn: typeof onConnect) => {
+          onConnect = fn;
+        }),
+      };
+      return {
+        registry,
+        setOnline: (v: boolean) => {
+          online = v;
+        },
+        connect: () => onConnect?.({ userId: OWNER, machineId: MACHINE }),
+        connected: () => onConnect !== null,
+      };
+    }
+
+    const phaseEvents = (broadcast: ReturnType<typeof vi.fn>) =>
+      broadcast.mock.calls
+        .map(([e]) => e as Record<string, unknown>)
+        .filter((e) => e.type === 'finalize_run_phase_changed');
+
+    it('says the rebase waits for the machine, then reads rebasing again', async () => {
+      const session = createSession('merge');
+      const runId = rebasingRun(session.id);
+      const machine = offlineMachine();
+      const broadcast = vi.fn();
+      const machineGit = createMachineGit(
+        { stmts, broadcast } as unknown as RouteDeps,
+        {
+          sessionId: session.id,
+          remoteProjectId: project.id,
+          ownerUserId: OWNER,
+          target: desktopRunnerTarget(session)!,
+          baseBranch: 'main',
+        },
+        { registry: machine.registry as never, holdMs: 60_000 },
+      );
+      machineGit.bindRun(runId);
+      machine.setOnline(false);
+      const rebase = machineGit('rebase');
+      await vi.waitFor(() => expect(machine.connected()).toBe(true));
+      expect(phaseEvents(broadcast)).toEqual([
+        expect.objectContaining({
+          run_id: runId,
+          session_id: session.id,
+          phase: 'rebase',
+          status: 'rebasing',
+          phase_detail: expect.objectContaining({ kind: 'waiting_for_machine', machine: 'Laptop' }),
+        }),
+      ]);
+      expect(
+        JSON.parse((stmts.getFinalizeRun.get(runId) as { phase_detail: string }).phase_detail),
+      ).toMatchObject({ kind: 'waiting_for_machine', machine: 'Laptop' });
+      machine.setOnline(true);
+      machine.connect();
+      expect(await rebase).toMatchObject({ ok: true });
+      expect(phaseEvents(broadcast).at(-1)).toMatchObject({
+        phase: 'rebase',
+        status: 'rebasing',
+        phase_detail: null,
+      });
+      expect(
+        (stmts.getFinalizeRun.get(runId) as { phase_detail: string | null }).phase_detail,
+      ).toBe(null);
+    });
+
+    it('records that the machine did not come back when the hold runs out', async () => {
+      const session = createSession('merge');
+      const runId = rebasingRun(session.id);
+      const machine = offlineMachine();
+      const broadcast = vi.fn();
+      const machineGit = createMachineGit(
+        { stmts, broadcast } as unknown as RouteDeps,
+        {
+          sessionId: session.id,
+          remoteProjectId: project.id,
+          ownerUserId: OWNER,
+          target: desktopRunnerTarget(session)!,
+          baseBranch: 'main',
+        },
+        { registry: machine.registry as never, holdMs: 20 },
+      );
+      machineGit.bindRun(runId);
+      machine.setOnline(false);
+      expect(await machineGit('rebase')).toMatchObject({ ok: false, code: 'offline' });
+      expect(phaseEvents(broadcast).map((e) => e.phase_detail)).toEqual([
+        expect.objectContaining({ kind: 'waiting_for_machine' }),
+        { kind: 'machine_hold_expired', machine: 'Laptop' },
+      ]);
+    });
+
+    it('preflight waits before the run exists, so only the session note says it', async () => {
+      const session = createSession('merge');
+      const machine = offlineMachine();
+      const broadcast = vi.fn();
+      machine.setOnline(false);
+      const machineGit = createMachineGit(
+        { stmts, broadcast } as unknown as RouteDeps,
+        {
+          sessionId: session.id,
+          remoteProjectId: project.id,
+          ownerUserId: OWNER,
+          target: desktopRunnerTarget(session)!,
+          baseBranch: 'main',
+        },
+        { registry: machine.registry as never, holdMs: 20 },
+      );
+      await machineGit('status');
+      expect(phaseEvents(broadcast)).toEqual([]);
+      expect(messages(session.id).at(-1)).toContain('waiting for Laptop to reconnect');
+    });
+  });
+
   it('stops when the machine reconnects with automated turns switched off', async () => {
     const session = createSession('merge');
     let info: { machineId: string; automatedTurns?: boolean } | null = null;

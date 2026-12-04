@@ -1299,6 +1299,10 @@ components:
         pr_url:
           type: string
           nullable: true
+        phase_detail:
+          type: string
+          nullable: true
+          description: Raw JSON of what the current phase waits on (`{kind:'waiting_for_machine',machine,since,expiresAt}`, `{kind:'machine_hold_expired',machine}` or `{kind:'machine_automation_off',machine}`); `null` when nothing. Also sent parsed as `phase_detail` on `finalize_run_phase_changed`.
         test_selection:
           type: string
           nullable: true
@@ -2166,6 +2170,10 @@ components:
             handingOff:
               type: boolean
               description: "True while an approved machine run (`ranOn` set, `ready_to_push`) is being handed to the Hub. False when no hand-off is running: the run stopped at approval, or a hand-off failed and Finalize can be pressed again."
+            phaseDetail:
+              type: string
+              nullable: true
+              description: "One line on what the run's current phase waits for, or why it stopped waiting: `Waiting for <machine> to reconnect` while a local step waits for the session's offline machine, `<machine> did not reconnect in time` or `Automated turns are turned off on <machine>` when it gave up. Null when there is nothing to add."
             prMerge:
               type: object
               nullable: true
@@ -2212,6 +2220,7 @@ components:
             - pushedLevel
             - ranOn
             - handingOff
+            - phaseDetail
             - prMerge
           description: "`null` when the session has never run Finalize."
         jobs:

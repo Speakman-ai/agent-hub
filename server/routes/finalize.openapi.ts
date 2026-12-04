@@ -138,6 +138,10 @@ export const FinalizeRunComponent = registerComponent(
       started_at: z.number().int(),
       ended_at: z.number().int().nullable(),
       pr_url: z.string().nullable(),
+      phase_detail: z.string().nullable().optional().openapi({
+        description:
+          "Raw JSON of what the current phase waits on (`{kind:'waiting_for_machine',machine,since,expiresAt}`, `{kind:'machine_hold_expired',machine}` or `{kind:'machine_automation_off',machine}`); `null` when nothing. Also sent parsed as `phase_detail` on `finalize_run_phase_changed`.",
+      }),
       test_selection: z.string().nullable().optional().openapi({
         description:
           'Raw JSON of the dynamic test-selection manifest (see `FinalizeTestSelection`); `null` for full-mode runs. Endpoints that parse it expose `testSelection` / `test_selection` as an object.',
@@ -860,6 +864,10 @@ const ShipStateRunSchema = z.object({
   handingOff: z.boolean().openapi({
     description:
       'True while an approved machine run (`ranOn` set, `ready_to_push`) is being handed to the Hub. False when no hand-off is running: the run stopped at approval, or a hand-off failed and Finalize can be pressed again.',
+  }),
+  phaseDetail: z.string().nullable().openapi({
+    description:
+      "One line on what the run's current phase waits for, or why it stopped waiting: `Waiting for <machine> to reconnect` while a local step waits for the session's offline machine, `<machine> did not reconnect in time` or `Automated turns are turned off on <machine>` when it gave up. Null when there is nothing to add.",
   }),
   prMerge: z
     .object({

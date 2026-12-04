@@ -74,6 +74,23 @@ describe('isFinalizeBlocked', () => {
   });
 });
 describe('describeRunPhase', () => {
+  it('names the machine a local step waits for, with the same words as web', () => {
+    const waiting = JSON.stringify({
+      kind: 'waiting_for_machine',
+      machine: 'Ryans-MBP',
+      since: '2026-12-04T10:00:00.000Z',
+      expiresAt: null,
+    });
+    expect(describeRunPhase('rebasing', 'rebase', waiting)).toBe(
+      'Waiting for Ryans-MBP to reconnect',
+    );
+    expect(
+      describeRunPhase('failed', 'review', {
+        kind: 'machine_automation_off',
+        machine: 'Ryans-MBP',
+      }),
+    ).toBe('Automated turns are turned off on Ryans-MBP');
+  });
   it('returns "idle" when status is falsy', () => {
     expect(describeRunPhase(null, null)).toBe('idle');
     expect(describeRunPhase(undefined, undefined)).toBe('idle');

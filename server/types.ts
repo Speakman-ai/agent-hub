@@ -1844,7 +1844,11 @@ export interface FinalizeRunRow {
   runner_machine_id?: string | null;
   runner_machine_name?: string | null;
   /** A Hub run after a desktop hand-off: the machine run whose approval it may reuse. */
-  local_approval_run_id?: string | null;
+  local_approval_run_id?: string | null; /**
+   * JSON FinalizePhaseDetail (`shared/utils/finalizePhaseDetail.ts`): what the
+   * current phase waits on, e.g. the session's offline machine. NULL: nothing.
+   */
+  phase_detail?: string | null;
 }
 
 /**
@@ -3220,6 +3224,7 @@ export interface Stmts {
    */
   getFinalizePushPeerForSessionHead: Stmt;
   updateFinalizeRunPhase: Stmt;
+  updateFinalizeRunPhaseDetail: Stmt;
   updateFinalizeRunActiveSeconds: Stmt;
   failFinalizeRun: Stmt;
   updateFinalizeRunReviewerVerdict: Stmt;
