@@ -4,7 +4,8 @@
  * the Code mode window over the editor bridge, opens files the panel asks
  * for over the bridge's events stream, lists what each agent turn
  * changed in the Agent changes view, and keeps the session's Finalize ship
- * state (logged to the Agent Hub output channel).
+ * state (logged to the Agent Hub output channel). `Agent Hub: Finalize`
+ * starts or cancels a run; a second status bar item follows it.
  */
 import * as vscode from 'vscode';
 import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
@@ -12,6 +13,7 @@ import { CHANGES_COMMANDS, registerAgentChanges } from './agent-changes.js';
 import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
+import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
 import { buildSelection } from './selection.js';
 import {
   createShipStateStore,
@@ -25,6 +27,7 @@ export const COMMANDS = {
   openEpic: 'agentHub.openEpic',
   openBoard: 'agentHub.openBoard',
   sendSelection: 'agentHub.sendSelection',
+  finalize: FINALIZE_COMMAND,
   ...CHANGES_COMMANDS,
 } as const;
 
@@ -156,6 +159,7 @@ export function activate(
   const shipStateLog = shipState.onDidChange((next, previous) => {
     for (const line of describeShipStateChange(previous, next)) output.appendLine(line);
   });
+  registerFinalize(context, { send, shipState, focusChat: () => focus('chat') });
   async function refreshShipState(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'shipState' });

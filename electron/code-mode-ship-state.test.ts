@@ -163,6 +163,62 @@ describe('ship state protocol', () => {
     expect(parsed?.findings[0].location).toEqual({ path: 'src/a.ts', line: 4 });
   });
 
+  it('keeps only a plain web PR link, and the pushed level and verdict', async () => {
+    const answer = (prUrl: string) =>
+      hubAnswer({
+        run: {
+          ...hubAnswer().run,
+          status: 'pushed',
+          active: false,
+          endedAt: Date.UTC(2026, 11, 4, 10, 5, 0),
+          prUrl,
+          pushedLevel: 'merge',
+        },
+      });
+    const ok = await mapHubShipState(answer('https://github.com/o/r/pull/12'), {
+      sessionId: 's1',
+      folder: null,
+    });
+    expect(ok.run).toMatchObject({
+      prUrl: 'https://github.com/o/r/pull/12',
+      pushedLevel: 'merge',
+      reviewerVerdict: 'changes_requested',
+      outcome: 'passed',
+    });
+    for (const bad of ['https://user:tok@hub.example.com/pulls/3', 'javascript:alert(1)', 'x']) {
+      const state = await mapHubShipState(answer(bad), { sessionId: 's1', folder: null });
+      expect(state.run?.prUrl).toBeNull();
+    }
+    const run = ok.run!;
+    expect(parseShipState({ ...valid, run })?.run).toEqual(run);
+    // A link with credentials is refused on the extension side too.
+    expect(
+      parseShipState({ ...valid, run: { ...run, prUrl: 'https://a:b@h.example.com/p/1' } }),
+    ).toBeNull();
+    // An older main without the new fields still parses.
+    const { reviewerVerdict: _v, pushedLevel: _p, ...older } = run;
+    expect(parseShipState({ ...valid, run: older })?.run).toMatchObject({
+      reviewerVerdict: null,
+      pushedLevel: null,
+    });
+  });
+
+  it('parses the Finalize start and cancel requests', () => {
+    expect(parseEditorBridgeRequest({ type: 'startFinalize', level: 'merge' })).toEqual({
+      ok: true,
+      value: { type: 'startFinalize', level: 'merge' },
+    });
+    expect(parseEditorBridgeRequest({ type: 'startFinalize', level: 'yolo' })).toEqual({
+      ok: false,
+      message: 'level must be one of manual, review, push, merge.',
+    });
+    expect(parseEditorBridgeRequest({ type: 'startFinalize' }).ok).toBe(false);
+    expect(parseEditorBridgeRequest({ type: 'cancelFinalize', runId: 'ignored' })).toEqual({
+      ok: true,
+      value: { type: 'cancelFinalize' },
+    });
+  });
+
   it('parses the shipState request and event', () => {
     expect(parseEditorBridgeRequest({ type: 'shipState' })).toEqual({
       ok: true,
@@ -198,6 +254,8 @@ describe('mapHubShipState', () => {
         outcome: null,
         failureReason: null,
         prUrl: null,
+        reviewerVerdict: 'changes_requested',
+        pushedLevel: null,
       },
       jobs: [
         { name: 'unit-tests', shard: '1/2', status: 'failed', durationMs: 3_500, logStepIndex: 1 },
@@ -515,6 +573,32 @@ describe('ship state followers', () => {
     h.followers.stop('s1');
     await vi.advanceTimersByTimeAsync(SHIP_STATE_POLL.idleMaxMs * 4);
     expect(h.fetchShipState).toHaveBeenCalledTimes(2);
+  });
+
+  it('refresh polls now, after a poll already running, and returns the fresh state', async () => {
+    const h = harness([idle(), idle(), hubAnswer()]);
+    expect(await h.followers.refresh('s1')).toBeNull();
+    h.followers.start(TARGET);
+    // The start poll is in flight; refresh waits for it, then polls again.
+    const fresh = await h.followers.refresh('s1');
+    expect(h.fetchShipState).toHaveBeenCalledTimes(2);
+    expect(fresh?.run?.active).toBe(false);
+    const started = await h.followers.refresh('s1');
+    expect(h.fetchShipState).toHaveBeenCalledTimes(3);
+    expect(started?.run?.active).toBe(true);
+    h.followers.stop('s1');
+  });
+
+  it('refresh returns null instead of the last state when the Hub does not answer', async () => {
+    const h = harness([hubAnswer(), new Error('connect ECONNREFUSED'), hubAnswer()]);
+    h.followers.start(TARGET);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await h.followers.current('s1')).not.toBeNull();
+    expect(await h.followers.refresh('s1')).toBeNull();
+    // The follower still holds the last state, marked unreachable, for the extension.
+    expect((await h.followers.current('s1'))?.hubReachable).toBe(false);
+    expect((await h.followers.refresh('s1'))?.hubReachable).toBe(true);
+    h.followers.stop('s1');
   });
 
   it('backs off while idle and pushes again only on change', async () => {

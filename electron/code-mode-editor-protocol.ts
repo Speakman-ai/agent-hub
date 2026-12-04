@@ -57,7 +57,56 @@ export type EditorBridgeRequest =
   /** Run `git init` in the folder of a session that is not a git repository (the user confirmed). */
   | { type: 'initRepo' }
   /** The session's current ship state; main also pushes it on every change. */
-  | { type: 'shipState' };
+  | { type: 'shipState' }
+  /** Start Finalize for the session at `level` (the session's level is set to it first). */
+  | { type: 'startFinalize'; level: FinalizeLevel }
+  /** Cancel the session's Finalize run that is in progress. */
+  | { type: 'cancelFinalize' };
+
+/** The session's Finalize automation levels, in the order the Hub lists them. */
+export const FINALIZE_LEVELS = ['manual', 'review', 'push', 'merge'] as const;
+export type FinalizeLevel = (typeof FINALIZE_LEVELS)[number];
+
+/** The labels and descriptions the Hub's level picker shows. */
+export const FINALIZE_LEVEL_OPTIONS: ReadonlyArray<{
+  level: FinalizeLevel;
+  label: string;
+  description: string;
+}> = [
+  { level: 'manual', label: 'Build', description: 'Review and checks run; you push.' },
+  {
+    level: 'review',
+    label: 'Build and Review',
+    description: 'Tests and a review run after every turn; you push.',
+  },
+  {
+    level: 'push',
+    label: 'Build and Push',
+    description: 'Review, checks, then push and open a pull request. No merge.',
+  },
+  {
+    level: 'merge',
+    label: 'Auto Merge',
+    description: 'Review, checks, push, and merge when everything passes.',
+  },
+];
+
+export function isFinalizeLevel(value: unknown): value is FinalizeLevel {
+  return FINALIZE_LEVELS.includes(value as FinalizeLevel);
+}
+
+export function finalizeLevelLabel(level: string | null | undefined): string {
+  return FINALIZE_LEVEL_OPTIONS.find((o) => o.level === level)?.label ?? 'Build';
+}
+
+/** What the Hub said when it accepted a start or cancel. */
+export interface FinalizeAccepted {
+  /** The Hub's status for the run (`queued`, `handing_off`, `cancelled`, …). */
+  status: string;
+  runId: string | null;
+  /** The Hub's own message, when it sent one. */
+  message: string | null;
+}
 
 export type TurnChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed';
 export const TURN_CHANGE_STATUSES: readonly TurnChangeStatus[] = [
@@ -135,6 +184,8 @@ export interface EditorSessionContext {
   sessionId: string;
   card: { id: string; shortId: string; title: string } | null;
   epicId: string | null;
+  /** The session's Finalize automation level; null when the Hub did not say. */
+  finalizeLevel?: FinalizeLevel | null;
 }
 
 export type EditorBridgeErrorCode =
@@ -146,6 +197,12 @@ export type EditorBridgeErrorCode =
   | 'no-turn'
   /** The session's folder is not a git repository, so turns are not tracked. */
   | 'not-git'
+  /** The Hub refused; `message` is the Hub's reason, word for word. */
+  | 'refused'
+  /** Cancel was asked for, but no Finalize run is in progress. */
+  | 'no-run'
+  /** Start was asked for while a Finalize run is in progress; nothing was changed. */
+  | 'run-in-progress'
   | 'unavailable';
 
 export type EditorBridgeResponse =
@@ -155,8 +212,15 @@ export type EditorBridgeResponse =
       turns?: TurnChangesSummary[];
       file?: TurnFileContent;
       shipState?: ShipState;
+      finalize?: FinalizeAccepted;
     }
-  | { ok: false; error: EditorBridgeErrorCode; message: string };
+  | {
+      ok: false;
+      error: EditorBridgeErrorCode;
+      message: string;
+      /** For `refused`: the Hub's error code (`in_flight`, `desktop_runner_offline`, …). */
+      hubError?: string;
+    };
 
 export function parseEditorBridgeRequest(
   raw: unknown,
@@ -182,6 +246,13 @@ export function parseEditorBridgeRequest(
       return { ok: true, value: { type: 'initRepo' } };
     case 'shipState':
       return { ok: true, value: { type: 'shipState' } };
+    case 'startFinalize':
+      if (!isFinalizeLevel(r.level)) {
+        return { ok: false, message: `level must be one of ${FINALIZE_LEVELS.join(', ')}.` };
+      }
+      return { ok: true, value: { type: 'startFinalize', level: r.level } };
+    case 'cancelFinalize':
+      return { ok: true, value: { type: 'cancelFinalize' } };
     case 'turnFile':
     case 'discardFile': {
       if (typeof r.turnId !== 'string' || !TURN_ID_RE.test(r.turnId)) {
@@ -347,7 +418,12 @@ export interface ShipRun {
   /** Null while the run is active. */
   outcome: ShipRunOutcome | null;
   failureReason: string | null;
+  /** A plain http(s) web URL, never one carrying credentials. */
   prUrl: string | null;
+  /** `approved` or `changes_requested`; null before the reviewer answered. */
+  reviewerVerdict: string | null;
+  /** The level the run pushed under (`merge`: the PR merges once its checks pass); null until it pushes. */
+  pushedLevel: string | null;
 }
 
 export interface ShipJob {
@@ -446,13 +522,19 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
   const finishedAt = optText(r.finishedAt);
   const failureReason = optText(r.failureReason);
   const prUrl = optText(r.prUrl);
+  // Older mains did not send these; missing reads as null.
+  const reviewerVerdict = r.reviewerVerdict === undefined ? null : optText(r.reviewerVerdict);
+  const pushedLevel = r.pushedLevel === undefined ? null : optText(r.pushedLevel);
   if (!id || !status || level === null || !startedAt || typeof r.active !== 'boolean') {
     return undefined;
   }
   if (phase === undefined || finishedAt === undefined || failureReason === undefined) {
     return undefined;
   }
-  if (prUrl === undefined) return undefined;
+  if (prUrl === undefined || reviewerVerdict === undefined || pushedLevel === undefined) {
+    return undefined;
+  }
+  if (prUrl !== null && !isPlainWebUrl(prUrl)) return undefined;
   const outcome = r.outcome === null ? null : oneOf(SHIP_RUN_OUTCOMES, r.outcome);
   if (r.outcome !== null && outcome === null) return undefined;
   return {
@@ -466,7 +548,35 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
     outcome,
     failureReason,
     prUrl,
+    reviewerVerdict,
+    pushedLevel,
   };
+}
+
+/** A run parked at ready_to_push under Push or Auto Merge, about to push on its own. */
+export function shipRunAwaitingAutoPush(run: ShipRun): boolean {
+  return run.status === 'ready_to_push' && (run.level === 'push' || run.level === 'merge');
+}
+
+/**
+ * The run is still going somewhere: working, or about to push. Everything that
+ * asks "is a run in progress" (the status bar, notifications, the Finalize
+ * command, cancel) uses this one rule.
+ */
+export function shipRunInProgress(run: ShipRun): boolean {
+  return run.active || shipRunAwaitingAutoPush(run);
+}
+
+/** An http(s) URL with no user name or password in it. */
+export function isPlainWebUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+    );
+  } catch {
+    return false;
+  }
 }
 
 function parseShipJob(raw: unknown): ShipJob | null {

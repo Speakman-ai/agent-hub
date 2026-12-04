@@ -812,6 +812,10 @@ const ShipStateRunSchema = z.object({
   failureReason: z.string().nullable(),
   reviewerVerdict: ReviewerVerdictEnum.nullable(),
   prUrl: z.string().nullable(),
+  pushedLevel: z.enum(['manual', 'review', 'push', 'merge']).nullable().openapi({
+    description:
+      'The automation level the run pushed under; null until it pushes. `merge` means the PR merges once its checks pass.',
+  }),
 });
 
 const ShipStateJobSchema = z.object({

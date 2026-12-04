@@ -31,9 +31,16 @@ export function bridgeConfigFromSettings(get: (key: string) => unknown): BridgeC
 
 export type BridgeSend = (msg: EditorBridgeRequest) => Promise<EditorBridgeResponse>;
 
+/** Starting Finalize can take several Hub calls (level, start); give it longer. */
+const SLOW_MESSAGES = new Set<EditorBridgeRequest['type']>(['startFinalize', 'cancelFinalize']);
+export const SLOW_MESSAGE_TIMEOUT_MS = 60_000;
+
 export function createBridgeClient(config: BridgeConfig, timeoutMs = 10_000): BridgeSend {
   return (msg) =>
     new Promise((resolve) => {
+      const timeout = SLOW_MESSAGES.has(msg.type)
+        ? Math.max(timeoutMs, SLOW_MESSAGE_TIMEOUT_MS)
+        : timeoutMs;
       const body = JSON.stringify(msg);
       const unavailable = (message: string): void =>
         resolve({ ok: false, error: 'unavailable', message });
@@ -43,7 +50,7 @@ export function createBridgeClient(config: BridgeConfig, timeoutMs = 10_000): Br
           port: config.port,
           path: EDITOR_BRIDGE_PATH,
           method: 'POST',
-          timeout: timeoutMs,
+          timeout,
           headers: {
             Authorization: `Bearer ${config.token}`,
             'Content-Type': 'application/json',

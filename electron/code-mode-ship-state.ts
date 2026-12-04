@@ -20,6 +20,7 @@
  */
 import { resolveWorktreePath, type WorktreePathResult } from './code-mode-worktree-path.js';
 import {
+  isPlainWebUrl,
   isRelativeWorktreePath,
   SHIP_FAILURE_KINDS,
   SHIP_FINDING_STATUSES,
@@ -117,6 +118,12 @@ function outcomeOf(status: string, active: boolean): ShipRunOutcome | null {
   return 'failed';
 }
 
+/** Only a plain http(s) link reaches the extension: no credentials, no other scheme. */
+function webUrl(value: unknown): string | null {
+  const url = str(value, 2048);
+  return url && isPlainWebUrl(url) ? url : null;
+}
+
 function mapRun(raw: unknown): ShipRun | null {
   if (raw === null || raw === undefined) return null;
   const r = rec(raw);
@@ -135,7 +142,9 @@ function mapRun(raw: unknown): ShipRun | null {
     active,
     outcome: outcomeOf(status, active),
     failureReason: str(r.failureReason, 2048),
-    prUrl: str(r.prUrl, 2048),
+    prUrl: webUrl(r.prUrl),
+    reviewerVerdict: str(r.reviewerVerdict, 64),
+    pushedLevel: str(r.pushedLevel, 32),
   };
 }
 
@@ -421,6 +430,8 @@ interface Follower {
   reachable: boolean;
   idleDelay: number;
   offlineDelay: number;
+  /** Counts answers from the Hub that became `state`, so refresh can tell a fresh one from the last one. */
+  answers: number;
 }
 
 export function createShipStateFollowers(deps: ShipStateFollowersDeps) {
@@ -504,6 +515,7 @@ export function createShipStateFollowers(deps: ShipStateFollowersDeps) {
     if (f.stopped) return;
     const changed = JSON.stringify(state) !== JSON.stringify(f.state);
     f.state = state;
+    f.answers++;
     sendLatest(f);
     if (state.run?.active) {
       f.idleDelay = poll.idleMinMs;
@@ -548,6 +560,7 @@ export function createShipStateFollowers(deps: ShipStateFollowersDeps) {
       reachable: true,
       idleDelay: poll.idleMinMs,
       offlineDelay: poll.offlineMinMs,
+      answers: 0,
     };
     followers.set(target.sessionId, f);
     void runPoll(f);
@@ -574,6 +587,23 @@ export function createShipStateFollowers(deps: ShipStateFollowersDeps) {
     return f.state;
   }
 
+  /**
+   * Poll now and return the state the Hub just answered. A poll already
+   * running may predate the caller's change, so this waits for it and polls
+   * again. Null when this poll got no answer (the Hub is unreachable, or the
+   * session is not followed): the last state seen is not returned in its
+   * place, because callers decide on it before changing the session.
+   */
+  async function refresh(sessionId: string): Promise<ShipState | null> {
+    const f = followers.get(sessionId);
+    if (!f) return null;
+    if (f.inFlight) await f.inFlight;
+    f.idleDelay = poll.idleMinMs;
+    const before = f.answers;
+    await runPoll(f);
+    return f.answers > before && f.state?.hubReachable ? f.state : null;
+  }
+
   /** The extension (re)connected: push the current state again. */
   function replay(sessionId: string): void {
     const f = followers.get(sessionId);
@@ -584,7 +614,15 @@ export function createShipStateFollowers(deps: ShipStateFollowersDeps) {
     for (const id of [...followers.keys()]) stop(id);
   }
 
-  return { start, stop, current, replay, stopAll, sessions: () => [...followers.keys()] };
+  return {
+    start,
+    stop,
+    current,
+    refresh,
+    replay,
+    stopAll,
+    sessions: () => [...followers.keys()],
+  };
 }
 
 export type ShipStateFollowers = ReturnType<typeof createShipStateFollowers>;

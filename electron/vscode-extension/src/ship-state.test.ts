@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type * as vscode from 'vscode';
-import { mockState, resetVscodeMock } from '../test/vscode-mock.js';
+import { memento, mockState, resetVscodeMock } from '../test/vscode-mock.js';
 import { activate } from './extension.js';
 import { createShipStateStore, describeShipStateChange } from './ship-state.js';
 import type { BridgeSend } from './bridge-client.js';
@@ -27,6 +27,8 @@ const BASE: ShipState = {
     outcome: null,
     failureReason: null,
     prUrl: null,
+    reviewerVerdict: null,
+    pushedLevel: null,
   },
   jobs: [{ name: 'unit', shard: '1/2', status: 'running', durationMs: null, logStepIndex: 0 }],
   failures: [],
@@ -129,14 +131,17 @@ describe('extension ship state', () => {
       msg.type === 'shipState' ? { ok: true, shipState: BASE } : { ok: true },
     );
     mockState.workspaceFolders = [{ uri: { fsPath: '/work/s1' } }];
-    const api = activate({ subscriptions: [] } as unknown as vscode.ExtensionContext, {
-      send,
-      watchBranch: () => ({ current: () => 'main', dispose: () => {} }),
-      connectEvents: (onEvent) => {
-        pushEvent = onEvent;
-        return { dispose: () => {} };
+    const api = activate(
+      { subscriptions: [], workspaceState: memento() } as unknown as vscode.ExtensionContext,
+      {
+        send,
+        watchBranch: () => ({ current: () => 'main', dispose: () => {} }),
+        connectEvents: (onEvent) => {
+          pushEvent = onEvent;
+          return { dispose: () => {} };
+        },
       },
-    });
+    );
     await vi.waitFor(() => expect(api.shipState.current()).toEqual(BASE));
     expect(send).toHaveBeenCalledWith({ type: 'shipState' });
     pushEvent!({ type: 'shipState', id: 'e7', state: FINISHED });

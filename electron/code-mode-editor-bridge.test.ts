@@ -233,7 +233,7 @@ describe('createHubSessionContextLoader', () => {
           linkedCard: { id: '22890ff9-06b2-451d-ba33-f30142fa8e3a', title: 'Extension' },
         });
       }
-      return Response.json({ id: 's1', linked_epic_id: 'epic-9' });
+      return Response.json({ id: 's1', linked_epic_id: 'epic-9', finalize_automation: 'push' });
     });
     const load = createHubSessionContextLoader({
       getKey: () => 'ahub_key',
@@ -243,6 +243,7 @@ describe('createHubSessionContextLoader', () => {
       sessionId: 's1',
       card: { id: '22890ff9-06b2-451d-ba33-f30142fa8e3a', shortId: '22890ff9', title: 'Extension' },
       epicId: 'epic-9',
+      finalizeLevel: 'push',
     });
     expect(fetchMock).toHaveBeenCalledWith(
       'https://hub.example.com/prefix/api/sessions/s1/summary',
@@ -261,7 +262,12 @@ describe('createHubSessionContextLoader', () => {
       getKey: () => 'k',
       fetch: fetchMock as unknown as typeof fetch,
     });
-    expect(await load(TARGET)).toEqual({ sessionId: 's1', card: null, epicId: null });
+    expect(await load(TARGET)).toEqual({
+      sessionId: 's1',
+      card: null,
+      epicId: null,
+      finalizeLevel: null,
+    });
   });
 
   it('fails on an HTTP error', async () => {
