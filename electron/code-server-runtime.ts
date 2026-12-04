@@ -113,6 +113,17 @@ export interface CodeServerRuntimeOptions {
   /** The bundled Agent Hub extension, installed into the extensions dir before a server starts. */
   extension?: BundledExtension;
   log?: (message: string) => void;
+  /** Called whenever `processes()` may have changed: a server spawned or its tree is gone. */
+  onProcessesChange?: () => void;
+}
+
+/** One editor's process tree as local preview must see it. */
+export interface CodeServerProcess {
+  /** The wrapper's pid; the server, extension host and pty host descend from it. */
+  pid: number;
+  port: number;
+  /** Real path of the folder it is open on. */
+  folder: string;
 }
 
 export interface BundledExtension {
@@ -146,6 +157,14 @@ export interface CodeServerRuntime {
   stopAll(): Promise<void>;
   /** Running servers, for tests and diagnostics. */
   list(): CodeServerInstance[];
+  /**
+   * Every editor whose process tree may still be running, from spawn (before
+   * it is healthy) until the tree is gone, so the preview never takes it for
+   * the session's app.
+   */
+  processes(): CodeServerProcess[];
+  /** Where every editor version, its node and its extensions live. */
+  rootDir: string;
 }
 
 const LOOPBACK = '127.0.0.1';
@@ -461,6 +480,8 @@ interface Entry {
   folder: string;
   promise: Promise<CodeServerInstance>;
   child: ChildProcess | null;
+  /** Set right before spawn. */
+  port: number | null;
   instance: CodeServerInstance | null;
   wrapperExited: boolean;
   /** Set by a stop; launch checks it before every step that could spawn. */
@@ -508,6 +529,13 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
   const stopGraceMs = options.stopGraceMs ?? 5_000;
   const stopPollMs = options.stopPollMs ?? 100;
   const log = options.log ?? (() => {});
+  const processesChanged = () => {
+    try {
+      options.onProcessesChange?.();
+    } catch {
+      // A listener error must not break a start or stop.
+    }
+  };
   const rootDir = options.rootDir;
   const installDir = path.join(rootDir, CODE_SERVER_VERSION);
   const nodePath = path.join(installDir, 'lib', platform === 'win32' ? 'node.exe' : 'node');
@@ -927,6 +955,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     // last one and spawn, so a stop can't land in between and miss the child.
     let child: ChildProcess;
     try {
+      entry.port = port;
       child = spawn(installed.nodePath, ['--require', preloadPath, ...argv], {
         cwd: entry.folder,
         env,
@@ -940,6 +969,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
       });
     }
     entry.child = child;
+    if (child.pid != null) processesChanged();
 
     let tail = '';
     const capture = (chunk: Buffer | string) => {
@@ -1036,6 +1066,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
       folder: real,
       promise: Promise.resolve(null as unknown as CodeServerInstance),
       child: null,
+      port: null,
       instance: null,
       wrapperExited: false,
       stopping: false,
@@ -1064,6 +1095,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     if (entries.get(entry.key) === entry) entries.delete(entry.key);
     if (!treeAlive(entry)) {
       live.delete(entry);
+      if (entry.child?.pid != null) processesChanged();
       entry.stopped = Promise.resolve();
       return entry.stopped;
     }
@@ -1074,6 +1106,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
         await waitTreeGone(entry, stopGraceMs);
       }
       live.delete(entry);
+      processesChanged();
     })();
     return entry.stopped;
   }
@@ -1098,6 +1131,14 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     return [...entries.values()].flatMap((e) => (e.instance ? [e.instance] : []));
   }
 
+  function processes(): CodeServerProcess[] {
+    return [...live].flatMap((e) =>
+      e.child?.pid != null && e.port != null
+        ? [{ pid: e.child.pid, port: e.port, folder: e.folder }]
+        : [],
+    );
+  }
+
   return {
     ensureCodeServer,
     startCodeServer,
@@ -1105,5 +1146,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     prepareProfile: prepareShared,
     stopAll,
     list,
+    processes,
+    rootDir,
   };
 }

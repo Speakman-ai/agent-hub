@@ -102,6 +102,58 @@ export const DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT =
 export const DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL =
   'agenthub:desktop-runner:turn-snapshot-cancel';
 
+/**
+ * Main to server: processes and ports local preview must never report as a
+ * session's app, sent whenever they change. `editors` are the running Code
+ * mode editors (code-server wrapper pid and port), `appPids` the desktop
+ * app's own processes, `appPorts` ports it listens on, and `editorDirs`
+ * where the editor and its extensions are installed.
+ */
+export const DESKTOP_RUNNER_IPC_PREVIEW_EXCLUSIONS = 'agenthub:desktop-runner:preview-exclusions';
+
+export interface DesktopRunnerPreviewExclusions {
+  /** `folder` is the real path the editor is open on; its terminals belong to that folder's sessions. */
+  editors: Array<{ pid: number; port: number; folder?: string }>;
+  appPids: number[];
+  appPorts: number[];
+  editorDirs: string[];
+}
+
+const MAX_EXCLUSION_ITEMS = 256;
+
+function exclusionPid(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v > 1;
+}
+
+function exclusionPort(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 65535;
+}
+
+/** The exclusions in a preview-exclusions IPC message; invalid entries are dropped. Null when it is not one. */
+export function parsePreviewExclusionsMessage(raw: unknown): DesktopRunnerPreviewExclusions | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const msg = raw as Record<string, unknown>;
+  if (msg.type !== DESKTOP_RUNNER_IPC_PREVIEW_EXCLUSIONS) return null;
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v.slice(0, MAX_EXCLUSION_ITEMS) : []);
+  const editors = list(msg.editors).flatMap((e) => {
+    const r = e && typeof e === 'object' ? (e as Record<string, unknown>) : {};
+    if (!exclusionPid(r.pid) || !exclusionPort(r.port)) return [];
+    const folder =
+      typeof r.folder === 'string' && r.folder.length > 1 && r.folder.length < 4096
+        ? { folder: r.folder }
+        : {};
+    return [{ pid: r.pid, port: r.port, ...folder }];
+  });
+  return {
+    editors,
+    appPids: list(msg.appPids).filter(exclusionPid),
+    appPorts: list(msg.appPorts).filter(exclusionPort),
+    editorDirs: list(msg.editorDirs).filter(
+      (d): d is string => typeof d === 'string' && d.length > 1 && d.length < 4096,
+    ),
+  };
+}
+
 export interface DesktopRunnerTurnSnapshotRequest {
   type: typeof DESKTOP_RUNNER_IPC_TURN_SNAPSHOT;
   id: string;

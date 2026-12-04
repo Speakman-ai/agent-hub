@@ -294,7 +294,11 @@ describe('detectSessionPorts', () => {
     });
     // Seen while its launcher (9100) was a live root: owned with its identity.
     const first = await detectSession(deps, 'C:\\w\\app', new Set([9100]));
-    expect(first).toEqual({ ports: [3000], owned: new Map([[9200, '20261202180000']]) });
+    expect(first).toEqual({
+      ports: [3000],
+      owned: new Map([[9200, '20261202180000']]),
+      listeners: [{ pid: 9200, port: 3000, start: '20261202180000' }],
+    });
     // Launcher gone: the same process is still the session's.
     expect(await detectSessionPorts(deps, 'C:\\w\\app', new Set(), first.owned)).toEqual([3000]);
     // The OS reused pid 9200 for an unrelated process: not the session's.

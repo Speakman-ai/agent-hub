@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
+  DESKTOP_RUNNER_IPC_PREVIEW_EXCLUSIONS,
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
   type RunnerToHubFrame,
@@ -19,6 +20,7 @@ function setup() {
     stop: vi.fn(),
     hold: vi.fn(() => () => {}),
     setSpec: vi.fn(),
+    setExclusions: vi.fn(),
     hubUrlOf: vi.fn((): string | null => HUB),
     folderOf: vi.fn((): string | null => '/w/app'),
   };
@@ -68,6 +70,25 @@ function setup() {
 }
 
 describe('local runner host preview', () => {
+  it("hands main's editor and app exclusions to the preview manager", () => {
+    const t = setup();
+    expect(
+      t.host.handleMessage({
+        type: DESKTOP_RUNNER_IPC_PREVIEW_EXCLUSIONS,
+        editors: [{ pid: 200, port: 60166 }],
+        appPids: [100],
+        appPorts: [3051],
+        editorDirs: ['/data/code-server'],
+      }),
+    ).toBe(true);
+    expect(t.manager.setExclusions).toHaveBeenCalledWith({
+      editors: [{ pid: 200, port: 60166 }],
+      appPids: [100],
+      appPorts: [3051],
+      editorDirs: ['/data/code-server'],
+    });
+  });
+
   it('watches and starts in the linked folder', () => {
     const t = setup();
     t.inbound({ type: 'preview-watch', sessionId: 's1', remoteProjectId: 'cloud-proj' });
