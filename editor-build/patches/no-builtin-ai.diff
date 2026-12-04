@@ -1,0 +1,69 @@
+Never offer the built-in AI features
+
+Code mode's editor AI is bring-your-own-key through the Agent Hub extension,
+and the agent lives in the Agent Hub panel. The built-in chat and Copilot
+setup must not be offered. The chat.disableAIFeatures setting hides them, but
+the command palette entry "Chat: Use AI Features with Copilot for free..."
+turns that setting back off, and so do other setup prompts.
+
+VS Code already has a path for builds that cannot run Copilot: on the web
+without a remote it sets the chatSetupHidden context key and returns before
+creating the chat entitlement context. Without that context the chat setup
+contribution registers nothing: no setup commands (including the one above),
+no sign-in title bar entry, no setup agents, no URL handler, and the chat
+view, walkthrough steps and status entries stay hidden behind
+chatSetupHidden. This takes that path on every web build, which is every
+code-server build, and keeps the key set when the account policy gate later
+calls setForceHidden(false).
+
+It also makes chat.disableAIFeatures default to true, so code that reads the
+setting directly (agent host, Codex status entry, cloud sessions) sees the
+features off without Agent Hub's managed settings.
+
+The inline completions API is untouched: extensions that register an
+InlineCompletionItemProvider keep working. The setup actions are still
+compiled but never registered, so their labels remain in the bundle; the
+removed-strings check verifies this gate on the patched sources instead.
+
+To check: search the command palette for Copilot and for Chat setup; set
+"chat.disableAIFeatures": false in user settings and reload; no chat view,
+setup prompt or Copilot status item appears.
+
+Index: code-server/lib/vscode/src/vs/workbench/services/chat/common/chatEntitlementService.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/services/chat/common/chatEntitlementService.ts
++++ code-server/lib/vscode/src/vs/workbench/services/chat/common/chatEntitlementService.ts
+@@ -450,8 +450,9 @@
+ 		);
+ 		this.sentimentObs = observableFromEvent(this.onDidChangeSentiment, () => this.sentiment);
+ 
+-		if ((isWeb && !environmentService.remoteAuthority && !environmentService.isSessionsWindow)) {
+-			ChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(true); // hide copilot UI on web if unsupported
++		if (isWeb) {
++			// Agent Hub: the built-in AI features are never offered in this build.
++			ChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(true);
+ 			return;
+ 		}
+ 
+@@ -730,7 +731,7 @@
+ 		} else {
+ 			// No ChatEntitlementContext (e.g. no defaultChatAgent in product.json).
+ 			// Set the context key directly as a fallback.
+-			ChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(hidden);
++			ChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(isWeb || hidden);
+ 		}
+ 	}
+ 
+Index: code-server/lib/vscode/src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts
++++ code-server/lib/vscode/src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts
+@@ -2379,7 +2379,7 @@
+ 		[ChatAIDisabledSettingId]: {
+ 			type: 'boolean',
+ 			description: nls.localize('chat.disableAIFeatures', "Disable and hide built-in AI features provided by GitHub Copilot, including chat and inline suggestions."),
+-			default: false,
++			default: true,
+ 			scope: ConfigurationScope.WINDOW,
+ 		},
+ 		[ChatConfiguration.CopilotCliCommandEnabled]: {

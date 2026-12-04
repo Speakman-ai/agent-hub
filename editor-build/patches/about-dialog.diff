@@ -1,0 +1,79 @@
+Name Agent Hub and our build in Help > About
+
+The web About dialog comes from code-server's integration.diff, which puts
+"code-server: v<version>" on the first detail line. No flag or setting
+changes it.
+
+This makes the first line "Agent Hub: <build>", where <build> is the Agent
+Hub build version (4.146.0-ah2 and so on). build-vscode.sh writes it into
+product.json as agentHubBuild from the AGENT_HUB_BUILD environment variable,
+which the editor-build workflow sets; a local build without it shows the
+code-server version instead. The second line credits code-server and VS Code
+with their versions as the open source the editor is built on. Commit, date
+and browser stay as before. The title is nameLong (see product-name.diff).
+
+To check: Help > About reads "Agent Hub: 4.146.0-ah<n>" and then "Built on
+the open source code-server v4.146.0 and VS Code <version>".
+
+Index: code-server/ci/build/build-vscode.sh
+===================================================================
+--- code-server.orig/ci/build/build-vscode.sh
++++ code-server/ci/build/build-vscode.sh
+@@ -80,6 +80,7 @@
+     "enableTelemetry": true,
+     "quality": "stable",
+     "codeServerVersion": "$VERSION",
++    "agentHubBuild": "${AGENT_HUB_BUILD:-}",
+     "nameShort": "Agent Hub",
+     "nameLong": "Agent Hub",
+     "applicationName": "code-server",
+Index: code-server/lib/vscode/src/vs/base/common/product.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/base/common/product.ts
++++ code-server/lib/vscode/src/vs/base/common/product.ts
+@@ -98,6 +98,7 @@
+ 
+ export interface IProductConfiguration {
+ 	readonly codeServerVersion?: string
++	readonly agentHubBuild?: string
+ 	readonly rootEndpoint?: string
+ 	readonly updateEndpoint?: string
+ 	readonly logoutEndpoint?: string
+Index: code-server/lib/vscode/src/vs/server/node/webClientServer.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/server/node/webClientServer.ts
++++ code-server/lib/vscode/src/vs/server/node/webClientServer.ts
+@@ -410,6 +410,7 @@
+ 		const appName = this._environmentService.args['app-name'];
+ 		const productConfiguration: Partial<Mutable<IProductConfiguration>> = {
+ 			codeServerVersion: this._productService.codeServerVersion,
++			agentHubBuild: this._productService.agentHubBuild,
+ 			nameShort: appName,
+ 			nameLong: appName,
+ 			rootEndpoint: rootBase,
+Index: code-server/lib/vscode/src/vs/workbench/browser/parts/dialogs/dialog.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/browser/parts/dialogs/dialog.ts
++++ code-server/lib/vscode/src/vs/workbench/browser/parts/dialogs/dialog.ts
+@@ -54,12 +54,15 @@
+ 
+ export function createBrowserAboutDialogDetails(productService: IProductService): { title: string; details: string; detailsToCopy: string } {
+ 	const detailString = (useAgo: boolean): string => {
+-		return localize('aboutCodeServerDetail',
+-			"code-server: {0}",
+-			productService.codeServerVersion ? `v${productService.codeServerVersion}` : 'Unknown'
+-		) + '\n' + localize('aboutDetail',
+-			"Code: {0}\nCommit: {1}\nDate: {2}\nBrowser: {3}",
+-			productService.version || 'Unknown',
++		return localize('aboutAgentHubDetail',
++			"Agent Hub: {0}",
++			productService.agentHubBuild || productService.codeServerVersion || 'Unknown'
++		) + '\n' + localize('aboutAgentHubBuiltOn',
++			"Built on the open source code-server {0} and VS Code {1}",
++			productService.codeServerVersion ? `v${productService.codeServerVersion}` : 'Unknown',
++			productService.version || 'Unknown'
++		) + '\n' + localize('aboutAgentHubBuildDetail',
++			"Commit: {0}\nDate: {1}\nBrowser: {2}",
+ 			productService.commit || 'Unknown',
+ 			productService.date ? `${productService.date}${useAgo ? ' (' + fromNow(new Date(productService.date), true) + ')' : ''}` : 'Unknown',
+ 			navigator.userAgent

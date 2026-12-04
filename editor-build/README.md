@@ -11,7 +11,48 @@ upstream.json        upstream repository, tag, commit SHA, our build revision
 patches/series       our quilt series, applied after upstream's
 patches/*.diff       our patches
 scripts/             fetch, apply, package, publish, manifest (run locally on Linux or macOS)
+scripts/removed.mjs  what the patches remove, and the checks that keep it removed
 ```
+
+## The patches
+
+In series order. Each has a header saying what it removes, why, and how to see
+it; `validate` refuses a patch without one, or one that touches more than four
+files. "Upstream neighbour" is the code-server patch that already changes the
+same spot: when ours stops applying after a bump, read that one's new version
+first.
+
+| Patch                       | Removes                                                                                                                                                                                                                                        | Files                                                                                                                      | Upstream neighbour                                          | When it stops applying                                                                                                                                                                                                                                                                          |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `product-name.diff`         | code-server as the product name: "Sign out of code-server" in the application menu, the name in the insecure-context warning, nameShort/nameLong in product.json                                                                               | `ci/build/build-vscode.sh`, `workbench/browser/client.ts`                                                                  | `logout.diff`, `integration.diff`, `app-name.diff`          | Re-point the two messages at `productService.nameShort` and the two product.json names at Agent Hub. Leave `applicationName`, `dataFolderName` and the win32/darwin/linux ids alone: they name storage paths and registered ids.                                                                |
+| `about-dialog.diff`         | "code-server: v4.x" in Help > About; the dialog reads "Agent Hub: <build>" and credits code-server and VS Code on the next line                                                                                                                | `build-vscode.sh`, `base/common/product.ts`, `server/node/webClientServer.ts`, `workbench/browser/parts/dialogs/dialog.ts` | `integration.diff` (adds `createBrowserAboutDialogDetails`) | Find where the web About details are built and keep `agentHubBuild` flowing from product.json through `webClientServer.ts` next to `codeServerVersion`.                                                                                                                                         |
+| `no-builtin-ai.diff`        | Every built-in chat and Copilot entry point: setup commands ("Chat: Use AI Features with Copilot for free..."), sign-in title bar entry, setup agents, chat view, walkthrough steps, status entries; `chat.disableAIFeatures` defaults to true | `services/chat/common/chatEntitlementService.ts`, `contrib/chat/browser/chat.shared.contribution.ts`                       | `copilot.diff` (builds the extension)                       | Find the early return that hides chat on unsupported web builds (sets `chatSetupHidden`, skips the entitlement context) and make it unconditional on web; keep `setForceHidden` from clearing it. Inline completions are separate (`editor/contrib/inlineCompletions`) and must stay untouched. |
+| `no-copilot-extension.diff` | The built-in Copilot Chat extension (`extensions/copilot`) from the build and the server package                                                                                                                                               | `build-vscode.sh`, `lib/vscode/build/gulpfile.reh.ts`                                                                      | `copilot.diff`                                              | Drop whatever build step compiles `extensions/copilot`, filter it out of the reh-web extension list, and keep the ripgrep shim step from failing on its absence.                                                                                                                                |
+| `no-web-walkthrough.diff`   | The "Get Started with VS Code for the Web" walkthrough (`SetupWeb`)                                                                                                                                                                            | `welcomeGettingStarted/common/gettingStartedContent.ts`                                                                    | `getting-started.diff`                                      | Delete the `SetupWeb` entry again (`quilt push -f`, remove the block, `quilt refresh`).                                                                                                                                                                                                         |
+| `no-accounts-entry.diff`    | The Accounts icon in the activity bar and title bar, and the "Accounts" toggles that bring it back                                                                                                                                             | `workbench/browser/parts/globalCompositeBar.ts`                                                                            | none                                                        | Make `isAccountsActionVisible` return false and drop the "Accounts" toggle actions from both context menus.                                                                                                                                                                                     |
+
+VS Code paths above are under `lib/vscode/src/vs/` unless shown in full.
+
+### Keeping removed UI removed
+
+`scripts/removed.mjs` holds the checks, and every patch is named by at least
+one of them:
+
+- `check-source <code-server-dir>` runs at the end of `apply.sh`, so in the
+  Finalize apply check and in every build job. It checks per-file rules (the
+  old code is gone, our code is there) and searches all non-test VS Code
+  sources for the removed strings.
+- `check-release <release-dir>` runs in the workflow after `pnpm run release`
+  and before packaging. It searches the bundles, NLS message files, product.json
+  and built-in extension manifests and bundles for the removed strings (source
+  maps, licenses, third-party notices and node_modules are skipped), fails if
+  `extensions/copilot` shipped, and checks that product.json names Agent Hub and
+  carries this build's version (`AGENT_HUB_BUILD`, set by the workflow; set it
+  yourself when packaging locally).
+
+Not every removal can be found by a string: the Copilot setup actions are still
+compiled but never registered, and "Accounts" and "Sign out of {0}" are used
+elsewhere. Those are covered by the source rules.
 
 ## The pin
 
@@ -92,7 +133,8 @@ pushes to `main` that change `upstream.json` or `patches/`:
 2. **linux** (`ubuntu-22.04`, amd64 and cross-compiled arm64), **macos**
    (`macos-15-intel`, `macos-latest`), **windows** (`windows-2022`): the same
    runners and build steps as upstream's release workflow at the pinned tag,
-   then `package.sh` writes the tarball, its `.sha256` and a record.
+   then `check-release` on the built release, then `package.sh` writes the
+   tarball, its `.sha256` and a record.
 3. **publish**: once every target built, checks the checksums, writes
    `manifest.json`, uploads tarballs, checksums and `SHA256SUMS`, then the
    manifest last. Every upload is a conditional PUT (`If-None-Match: *`), so an
@@ -137,5 +179,6 @@ changes and it would need signing and notarizing.
 The `editor-build` job in `.agent-hub/ci.yaml` runs `scripts/ci-apply-check.sh`.
 When a change touches `editor-build/`, it fetches the pin (cached under
 `/finalize-cache/editor-build/`), applies both series with `git apply`, and
-fails on any reject. It does not build. Otherwise it prints that it skipped.
+fails on any reject, then runs `check-source` on the patched tree. It does not
+build. Otherwise it prints that it skipped.
 Set `EDITOR_BUILD_CHECK_ALL=1` to force it.

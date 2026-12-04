@@ -1,0 +1,48 @@
+Remove the Accounts entry from the activity bar
+
+The Accounts icon sits above Manage in the activity bar (and in the title
+bar when the activity bar is moved there). Its visibility is a per-profile
+storage key, workbench.activity.showAccounts, that defaults to true; no
+setting reaches it, and a fresh browser profile brings it back. Code mode
+has no accounts to manage in the editor: editor AI keys live in the desktop
+app and Copilot is gone (no-builtin-ai.diff).
+
+This makes isAccountsActionVisible always false, which both the activity
+bar and the title bar read, and drops the "Accounts" toggle from their
+context menus, so the stored preference can neither show it nor be flipped.
+The authentication service is untouched: an extension that asks for a
+session with createIfNone still gets the sign-in dialog; a silent request
+no longer leaves a badge anywhere, which is acceptable here. Account
+commands stay in the command palette.
+
+To check: the activity bar shows only Manage at the bottom; right-click the
+activity bar and the title bar: no "Accounts" entry.
+
+Index: code-server/lib/vscode/src/vs/workbench/browser/parts/globalCompositeBar.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/browser/parts/globalCompositeBar.ts
++++ code-server/lib/vscode/src/vs/workbench/browser/parts/globalCompositeBar.ts
+@@ -143,7 +143,7 @@
+ 	}
+ 
+ 	getContextMenuActions(): IAction[] {
+-		return [toAction({ id: 'toggleAccountsVisibility', label: localize('accounts', "Accounts"), checked: this.accountsVisibilityPreference, run: () => this.accountsVisibilityPreference = !this.accountsVisibilityPreference })];
++		return []; // Agent Hub: the Accounts entry cannot be shown
+ 	}
+ 
+ 	private toggleAccountsActivity() {
+@@ -854,13 +854,12 @@
+ 	}
+ 	return [
+ 		...currentElementContextMenuActions,
+-		toAction({ id: 'toggle.hideAccounts', label: localize('accounts', "Accounts"), checked: isAccountsActionVisible(storageService), run: () => setAccountsActionVisible(storageService, !isAccountsActionVisible(storageService)) }),
+ 		toAction({ id: 'toggle.hideManage', label: localize('manage', "Manage"), checked: true, enabled: false, run: () => { throw new Error('"Manage" can not be hidden'); } })
+ 	];
+ }
+ 
+ export function isAccountsActionVisible(storageService: IStorageService): boolean {
+-	return storageService.getBoolean(AccountsActivityActionViewItem.ACCOUNTS_VISIBILITY_PREFERENCE_KEY, StorageScope.PROFILE, true);
++	return false; // Agent Hub: no Accounts entry, whatever the stored preference says
+ }
+ 
+ function setAccountsActionVisible(storageService: IStorageService, visible: boolean) {

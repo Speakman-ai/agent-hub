@@ -36,7 +36,11 @@ const PIN_JSON = JSON.stringify({
 });
 const pin = parsePin(PIN_JSON);
 const PATCH = [
-  'Description',
+  'Remove a thing',
+  '',
+  'Why it goes.',
+  '',
+  'To check: look for it.',
   '',
   'Index: code-server/ci/build/build-vscode.sh',
   '===================================================================',
@@ -307,9 +311,11 @@ describe('manifest', () => {
     for (const r of records()) writeFileSync(join(recDir, `${r.target}.json`), JSON.stringify(r));
     const manifestPath = join(work, 'manifest.json');
     const env = { AGENT_HUB_RELEASE_BUCKET: 'my-bucket', AGENT_HUB_RELEASE_REGION: 'eu-west-1' };
-    expect(
-      (await run(['manifest', recDir, manifestPath], { dir: REPO_EDITOR_BUILD, env })).code,
-    ).toBe(0);
+    // The records are named for the fixture pin, not whatever revision is committed.
+    const dir = join(work, 'editor-build');
+    cpSync(REPO_EDITOR_BUILD, dir, { recursive: true });
+    writeFileSync(join(dir, 'upstream.json'), PIN_JSON);
+    expect((await run(['manifest', recDir, manifestPath], { dir, env })).code).toBe(0);
     const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
     expect(m.assets['linux-arm64'].url).toMatch(
       /^https:\/\/my-bucket\.s3\.eu-west-1\.amazonaws\.com\/code-server\//,
@@ -340,8 +346,9 @@ describe('stage', () => {
     writeFileSync(join(cs, 'patches', 'series'), 'integration.diff\n');
     const r = await run(['stage', cs], { dir });
     expect(r.code).toBe(0);
+    const ours = parseSeries(readFileSync(join(dir, 'patches', 'series'), 'utf8'));
     expect(readFileSync(join(cs, 'patches', 'series'), 'utf8')).toBe(
-      'integration.diff\nagent-hub/product-name.diff\n',
+      `integration.diff\n${ours.map((n) => `agent-hub/${n}\n`).join('')}`,
     );
     expect(readFileSync(join(cs, 'patches', 'agent-hub', 'product-name.diff'), 'utf8')).toBe(
       readFileSync(join(dir, 'patches', 'product-name.diff'), 'utf8'),

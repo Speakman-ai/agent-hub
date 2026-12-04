@@ -1,0 +1,56 @@
+Do not ship the built-in Copilot extension
+
+VS Code now carries GitHub Copilot Chat as a built-in extension
+(extensions/copilot), and build-vscode.sh compiles it and the server package
+ships it. Disabled, it is still listed under built-in extensions and its own
+commands, views and walkthrough come back as soon as something enables it.
+
+This drops the compile-copilot-extension-full-build step from
+build-vscode.sh, leaves extensions/copilot out of the server package, and
+makes the ripgrep shim step skip a missing Copilot extension instead of
+failing. The Copilot runtime packages the agent host depends on are left
+alone: nothing in Code mode starts the agent host with the AI features off
+(no-builtin-ai.diff), and removing them reaches much further into the build.
+Third-party inline completion extensions do not depend on this extension.
+
+To check: the release has no lib/vscode/extensions/copilot, and the
+Extensions view's built-in list has no GitHub Copilot Chat.
+
+Index: code-server/ci/build/build-vscode.sh
+===================================================================
+--- code-server.orig/ci/build/build-vscode.sh
++++ code-server/ci/build/build-vscode.sh
+@@ -119,9 +119,6 @@
+ EOF
+   ) > product.json
+ 
+-
+-  VSCODE_QUALITY=stable pnpm run gulp compile-copilot-extension-full-build
+-
+   pnpm run gulp core-ci
+   pnpm run gulp "vscode-reh-web-$VSCODE_TARGET${MINIFY:+-min}-ci"
+ 
+Index: code-server/lib/vscode/build/gulpfile.reh.ts
+===================================================================
+--- code-server.orig/lib/vscode/build/gulpfile.reh.ts
++++ code-server/lib/vscode/build/gulpfile.reh.ts
+@@ -292,7 +292,8 @@
+ 				const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, extensionPath)).toString());
+ 				return !isUIExtension(manifest);
+ 			}).map((extensionPath) => path.basename(path.dirname(extensionPath)))
+-			.filter(name => name !== 'vscode-api-tests' && name !== 'vscode-test-resolver'); // Do not ship the test extensions
++			.filter(name => name !== 'vscode-api-tests' && name !== 'vscode-test-resolver') // Do not ship the test extensions
++			.filter(name => name !== 'copilot'); // Agent Hub: do not ship the built-in Copilot extension
+ 		const builtInExtensions: Array<{ name: string; platforms?: string[]; clientOnly?: boolean }> = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'product.json'), 'utf8')).builtInExtensions;
+ 		const marketplaceExtensions = builtInExtensions
+ 			.filter(entry => !entry.platforms || new Set(entry.platforms).has(platform))
+@@ -525,6 +526,9 @@
+ 		const nodeModulesDir = path.join(outputDir, 'node_modules');
+ 
+ 		const builtInCopilotExtensionDir = path.join(outputDir, 'extensions', 'copilot');
++		if (!fs.existsSync(builtInCopilotExtensionDir)) {
++			return; // Agent Hub: the built-in Copilot extension is not shipped
++		}
+ 		prepareBuiltInCopilotRipgrepShim(platform, arch, builtInCopilotExtensionDir, nodeModulesDir);
+ 	};
+ }
