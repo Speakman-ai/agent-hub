@@ -1,4 +1,4 @@
-import { canOpenCodeMode } from '@shared/utils/desktopRunSession';
+import { canOpenCodeModeHere } from '@shared/utils/desktopRunSession';
 import type { PanelTab } from '@shared/utils/panelRoute';
 import { currentHubUrl } from '../components/LocalSessionAction';
 import { clientMachineId } from './clientMachine';
@@ -8,18 +8,38 @@ interface CodeModeSession {
   project_id?: string | null;
   runner_kind?: string | null;
   runner_machine_id?: string | null;
+  worktree_path?: string | null;
+}
+
+/**
+ * This window is the desktop app's own local UI, talking to its bundled
+ * server: the preload says so, and the API this page uses is on its own origin.
+ */
+export function isDesktopLocalUi(): boolean {
+  if (typeof window === 'undefined' || window.electronAPI?.codeModeLocalUi !== true) return false;
+  try {
+    return new URL(currentHubUrl()).origin === window.location.origin;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Whether this window can open the session in Code mode: the desktop app on a
- * Hub page it trusts (it exposes the bridge only there), for a desktop-run
- * session on this machine.
+ * Hub page it trusts, for a desktop-run session on this machine, or the app's
+ * local UI, for a local-server session with a worktree.
  */
 export function codeModeAvailable(session: CodeModeSession | null | undefined): boolean {
   if (typeof window === 'undefined' || typeof window.electronAPI?.openCodeMode !== 'function') {
     return false;
   }
-  return !!session?.id && canOpenCodeMode(session, clientMachineId());
+  return (
+    !!session?.id &&
+    canOpenCodeModeHere(session, {
+      clientMachineId: clientMachineId(),
+      localUi: isDesktopLocalUi(),
+    })
+  );
 }
 
 /** Open (or focus) the session's Code mode window; resolves with the error text on failure. */
@@ -45,9 +65,16 @@ export async function openCodeMode(
   }
 }
 
-/** Whether a new local session should open in Code mode instead of the chat view. */
+/**
+ * Whether a new desktop-run session started from a remote Hub page should
+ * open in Code mode instead of the chat view. Not on the local UI.
+ */
 export function opensLocalSessionsInCodeMode(): boolean {
-  return typeof window !== 'undefined' && typeof window.electronAPI?.openCodeMode === 'function';
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.electronAPI?.openCodeMode === 'function' &&
+    window.electronAPI?.codeModeLocalUi !== true
+  );
 }
 
 /** Open a new local session in Code mode, editor up and the panel on its chat. */

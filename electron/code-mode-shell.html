@@ -135,7 +135,7 @@
       <aside id="panel" data-testid="code-mode-panel" aria-live="polite">
         <div id="panel-loading">Loading Agent Hub</div>
         <div id="panel-offline" hidden>
-          <h2>Agent Hub is offline</h2>
+          <h2 id="panel-offline-title">Agent Hub is offline</h2>
           <p id="panel-offline-detail"></p>
           <button id="panel-retry" type="button">Retry</button>
         </div>
@@ -153,6 +153,7 @@
         const panelLoading = document.getElementById('panel-loading');
         const panelOffline = document.getElementById('panel-offline');
         const panelOfflineDetail = document.getElementById('panel-offline-detail');
+        const panelOfflineTitle = document.getElementById('panel-offline-title');
         const panelRetry = document.getElementById('panel-retry');
 
         const mb = (n) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
@@ -214,10 +215,15 @@
         });
         api.onPanel((panel) => {
           const offline = panel.state === 'offline';
-          panelOffline.hidden = !offline;
-          panelLoading.hidden = offline;
+          const unavailable = panel.state === 'unavailable';
+          panelOffline.hidden = !offline && !unavailable;
+          panelLoading.hidden = offline || unavailable;
+          panelRetry.hidden = unavailable;
+          panelOfflineTitle.textContent = unavailable ? 'Agent Hub panel' : 'Agent Hub is offline';
           if (offline) {
             panelOfflineDetail.textContent = `Could not reach ${panel.host}. ${panel.message || ''} The editor keeps working.`;
+          } else if (unavailable) {
+            panelOfflineDetail.textContent = panel.message || '';
           }
         });
         panelRetry.addEventListener('click', () => {

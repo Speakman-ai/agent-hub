@@ -6,6 +6,7 @@ import {
 } from './code-server-runtime.js';
 import {
   CODE_MODE_FOLDER_ATTEMPTS,
+  codeModeWindowKey,
   createCodeModeWindows,
   type CodeModeStatus,
   type CodeModeWindowHandle,
@@ -15,6 +16,7 @@ import type { EditorSelection } from './code-mode-editor-protocol.js';
 
 const TARGET = { sessionId: 's-1', hubUrl: 'https://hub.example.com', projectId: 'proj' };
 const FOLDER = '/work/proj/session-s-1';
+const owner = (sessionId: string) => codeModeWindowKey(TARGET.hubUrl, sessionId);
 
 function instance(folder = FOLDER): CodeServerInstance {
   return {
@@ -131,6 +133,7 @@ describe('Code mode windows', () => {
         title: 'session-s-1 (Code mode)',
         hubUrl: TARGET.hubUrl,
         projectId: 'proj',
+        hub: 'remote',
       },
     ]);
   });
@@ -235,7 +238,7 @@ describe('Code mode windows', () => {
     await h.manager.open(TARGET);
     await vi.waitFor(() => expect(h.windows[0].statuses.at(-1)).toEqual({ state: 'ready' }));
     h.windows[0].close();
-    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER, 's-1');
+    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER, owner('s-1'));
     expect(h.manager.sessions()).toEqual([]);
     await h.manager.open(TARGET);
     expect(h.windows).toHaveLength(2);
@@ -249,7 +252,7 @@ describe('Code mode windows', () => {
     );
     await h.manager.open(TARGET);
     h.windows[0].close();
-    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER, 's-1');
+    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER, owner('s-1'));
     release(instance());
     await new Promise((r) => setTimeout(r, 0));
     expect(h.windows[0].setCookie).not.toHaveBeenCalled();
@@ -638,12 +641,12 @@ describe('two sessions on the same folder', () => {
     expect(starts).toEqual([
       expect.objectContaining({
         folder: FOLDER,
-        owner: 's-1',
+        owner: owner('s-1'),
         env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok-s-1' },
       }),
       expect.objectContaining({
         folder: FOLDER,
-        owner: 's-2',
+        owner: owner('s-2'),
         env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok-s-2' },
       }),
     ]);
@@ -651,7 +654,53 @@ describe('two sessions on the same folder', () => {
     windows[0].close();
     expect(regs.get('s-1')!.revoke).toHaveBeenCalledTimes(1);
     expect(regs.get('s-2')!.revoke).not.toHaveBeenCalled();
-    expect(runtime.stopCodeServer.mock.calls).toEqual([[FOLDER, 's-1']]);
+    expect(runtime.stopCodeServer.mock.calls).toEqual([[FOLDER, owner('s-1')]]);
     expect(manager.sessions()).toEqual(['s-2']);
+  });
+});
+
+describe('windows across Hubs', () => {
+  const LOCAL = {
+    sessionId: 's-1',
+    hubUrl: 'http://localhost:3051',
+    projectId: 'proj',
+    hub: 'local' as const,
+  };
+
+  it('keeps one window per Hub origin and session id', async () => {
+    const h = setup();
+    h.resolveFolder
+      .mockResolvedValueOnce({ ok: true, folder: FOLDER })
+      .mockResolvedValueOnce({ ok: true, folder: '/local/ws/session-s-1' });
+    await h.manager.open(TARGET);
+    await h.manager.open(LOCAL);
+    expect(h.windows).toHaveLength(2);
+    expect(h.created.map((c) => c.hub)).toEqual(['remote', 'local']);
+    // A second open from each Hub focuses its own window.
+    await h.manager.open(LOCAL);
+    await h.manager.open({ ...TARGET, hubUrl: 'https://HUB.example.com/' });
+    expect(h.windows).toHaveLength(2);
+    expect(h.windows[0].focused).toBe(2);
+    expect(h.windows[1].focused).toBe(2);
+  });
+
+  it('stops only the closed window server', async () => {
+    const h = setup();
+    h.resolveFolder
+      .mockResolvedValueOnce({ ok: true, folder: FOLDER })
+      .mockResolvedValueOnce({ ok: true, folder: '/local/ws/session-s-1' });
+    await h.manager.open(TARGET);
+    await h.manager.open(LOCAL);
+    h.windows[1].close();
+    expect(h.runtime.stopCodeServer.mock.calls).toEqual([
+      ['/local/ws/session-s-1', codeModeWindowKey(LOCAL.hubUrl, 's-1')],
+    ]);
+    expect(h.manager.sessions()).toEqual(['s-1']);
+  });
+
+  it('passes the local hub kind to the folder lookup', async () => {
+    const h = setup();
+    await h.manager.open(LOCAL);
+    expect(h.resolveFolder).toHaveBeenCalledWith(expect.objectContaining({ hub: 'local' }));
   });
 });

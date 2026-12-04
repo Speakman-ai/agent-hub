@@ -62,6 +62,13 @@ export const DESKTOP_RUNNER_IPC_PUSH = 'agenthub:desktop-runner:push';
  * leaves this machine.
  */
 export const DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER = 'agenthub:desktop-runner:code-mode-folder';
+/**
+ * Main to server: the folder Code mode opens for a session on this local
+ * server (`{ type, id, sessionId }`): its worktree, when it has one on disk.
+ * Answered with the same result message as the desktop-run lookup.
+ */
+export const DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER =
+  'agenthub:desktop-runner:local-code-mode-folder';
 /** Server to main: `{ type, id, ok: true, folder }` or `{ type, id, ok: false, error }`. */
 export const DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT =
   'agenthub:desktop-runner:code-mode-folder-result';

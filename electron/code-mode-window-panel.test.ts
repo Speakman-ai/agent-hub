@@ -112,14 +112,15 @@ const { createCodeModePanelRegistry, CODE_MODE_INSERT_CHANNEL } =
 
 const HUB = 'https://example.com/hub';
 
-function open() {
+function open(opts: { hub?: 'remote' | 'local'; hubUrl?: string } = {}) {
   FakeView.all = [];
   const panels = createCodeModePanelRegistry();
   const handle = createCodeModeWindow({
     sessionId: 's-1',
     title: 'repo (Code mode)',
-    hubUrl: HUB,
+    hubUrl: opts.hubUrl ?? HUB,
     projectId: 'proj',
+    hub: opts.hub ?? 'remote',
     shellHtml: '/shell.html',
     shellPreload: '/shell-preload.cjs',
     panelPreload: '/preload.cjs',
@@ -135,6 +136,33 @@ function fire(wc: FakeWebContents, event: string, ...args: unknown[]) {
 }
 
 beforeEach(() => openExternal.mockClear());
+
+describe('Code mode panel for a local-server session', () => {
+  it('never loads a Hub page or registers the panel, and shows the placeholder', async () => {
+    const { handle, panel, panels, win } = open({ hub: 'local', hubUrl: 'http://localhost:3051' });
+    await handle.loadEditor('http://127.0.0.1:4000/?folder=x');
+    expect(panel.webContents.loads).toEqual([]);
+    expect(panels.hubFor(panel.webContents.id)).toBeNull();
+    expect(win.children).not.toContain(panel);
+    fire(win.webContents, 'did-finish-load');
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.panel)).toMatchObject({
+      state: 'unavailable',
+    });
+
+    handle.focusPanelTab('board');
+    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.panelRetry, {});
+    expect(panel.webContents.loads).toEqual([]);
+    expect(
+      handle.insertIntoComposer({
+        path: 'a.ts',
+        startLine: 1,
+        endLine: 1,
+        languageId: 'ts',
+        text: 'x',
+      }),
+    ).toMatchObject({ ok: false });
+  });
+});
 
 describe('Code mode panel view', () => {
   it("loads the session's panel route on its Hub, Chat first", () => {

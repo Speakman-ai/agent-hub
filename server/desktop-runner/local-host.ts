@@ -19,6 +19,7 @@ import path from 'node:path';
 import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+  DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_OUT,
@@ -64,6 +65,7 @@ import {
   type RemoveLocalWorktreeArgs,
   type RemoveLocalWorktreeResult,
 } from './local-worktree.js';
+import { localCodeModeFolder } from './local-code-mode-folder.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -130,6 +132,7 @@ export interface HostSessionRow {
   model?: string | null;
   engine_session_id?: string | null;
   deleted_at?: string | null;
+  worktree_path?: string | null;
 }
 
 export interface HostPtySession {
@@ -189,6 +192,8 @@ export interface LocalRunnerHostDeps {
    * mode's Agent changes view. The CLI starts only after the start snapshot.
    */
   snapshotTurns?: boolean;
+  /** Whether a path is a directory; tests stub it. Defaults to a stat. */
+  isDirectory?: (dir: string) => boolean;
   /** How long a turn waits for main's snapshot before going on without it (default 15 s). */
   turnSnapshotTimeoutMs?: number;
   /**
@@ -1291,6 +1296,23 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
+  /** Code mode for a session of this local server: its worktree, never a desktop-run folder. */
+  function localSessionFolder(raw: Record<string, unknown>): void {
+    const id = typeof raw.id === 'string' ? raw.id : null;
+    if (!id) return;
+    const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : '';
+    const result = sessionId
+      ? localCodeModeFolder(deps.getSession(sessionId), {
+          ...(deps.isDirectory ? { isDirectory: deps.isDirectory } : {}),
+        })
+      : { ok: false as const, error: 'Malformed Code mode request.' };
+    try {
+      deps.send({ type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT, id, ...result });
+    } catch (err) {
+      logger.warn(`[desktop-runner] code mode reply failed: ${(err as Error)?.message ?? err}`);
+    }
+  }
+
   // Removals waiting for the Hub to say whether to proceed, by cleanup id.
   const pendingConfirms = new Map<
     string,
@@ -1493,6 +1515,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
     if (closed.type === DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER) {
       void codeModeFolder(raw as Record<string, unknown>);
+      return true;
+    }
+    if (closed.type === DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER) {
+      localSessionFolder(raw as Record<string, unknown>);
       return true;
     }
     if (closed.type === DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT) {
