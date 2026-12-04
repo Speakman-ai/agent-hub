@@ -73,8 +73,19 @@ export const USAGE = `usage: editor-build.mjs <command> [args]
                                   open bump card (AGENT_HUB_URL, AGENT_HUB_BUMP_API_KEY, AGENT_HUB_BUMP_PROJECT)
 `;
 
-const DEFAULT_BUCKET = 'agent-hub-prod-releases';
+// No default bucket: its name embeds the AWS account id, which stays out of
+// the repo. CI sets AGENT_HUB_RELEASE_BUCKET from the GitHub Variable.
 const DEFAULT_REGION = 'us-east-2';
+
+function releaseBucket(env) {
+  const bucket = env.AGENT_HUB_RELEASE_BUCKET?.trim();
+  if (!bucket) {
+    throw new EditorBuildError(
+      'AGENT_HUB_RELEASE_BUCKET is not set. Set it to the release bucket name (in CI, the AGENT_HUB_RELEASE_BUCKET GitHub Variable).',
+    );
+  }
+  return bucket;
+}
 
 function loadPin(dir) {
   return parsePin(readFileSync(join(dir, 'upstream.json'), 'utf8'));
@@ -261,7 +272,7 @@ export async function main(argv, io = {}) {
           .filter((f) => f.endsWith('.json'))
           .sort()
           .map((f) => JSON.parse(readFileSync(join(args[0], f), 'utf8')));
-        const bucket = env.AGENT_HUB_RELEASE_BUCKET?.trim() || DEFAULT_BUCKET;
+        const bucket = releaseBucket(env);
         const region = env.AGENT_HUB_RELEASE_REGION?.trim() || DEFAULT_REGION;
         const manifest = buildManifest(pin, records, publicBaseUrl(bucket, region));
         writeFileSync(args[1], `${JSON.stringify(manifest, null, 2)}\n`);

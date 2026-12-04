@@ -5,13 +5,14 @@
 #
 #   editor-build/scripts/publish.sh <file>...
 #
-# Bucket and region: AGENT_HUB_RELEASE_BUCKET / AGENT_HUB_RELEASE_REGION,
-# defaulting to the desktop release bucket.
+# Bucket and region: AGENT_HUB_RELEASE_BUCKET (required, no default) and
+# AGENT_HUB_RELEASE_REGION (default us-east-2).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 eval "$(node "$here/editor-build.mjs" env)"
-bucket="${AGENT_HUB_RELEASE_BUCKET:-agent-hub-prod-releases}"
+bucket="${AGENT_HUB_RELEASE_BUCKET:-}"
+[ -n "$bucket" ] || { echo "editor-build: AGENT_HUB_RELEASE_BUCKET is not set. Set it to the release bucket name (in CI, the AGENT_HUB_RELEASE_BUCKET GitHub Variable)." >&2; exit 2; }
 region="${AGENT_HUB_RELEASE_REGION:-us-east-2}"
 [ "$#" -gt 0 ] || { echo "usage: publish.sh <file>..." >&2; exit 2; }
 

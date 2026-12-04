@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -13,6 +13,10 @@ import {
 import { releaseBucketBaseUrl } from './update-feed.mjs';
 
 describe('release listing', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('expects every platform installer, named like the build scripts name them', () => {
     expect(expectedInstallers('1.2.3').map((i) => i.file)).toEqual([
       'Agent Hub-1.2.3-arm64.dmg',
@@ -47,6 +51,7 @@ describe('release listing', () => {
   });
 
   it('checks each installer over public HTTPS and rewrites the notes file', async () => {
+    vi.stubEnv('AGENT_HUB_RELEASE_BUCKET', 'releases-test');
     const dir = mkdtempSync(path.join(tmpdir(), 'listing-'));
     const notes = path.join(dir, 'notes.md');
     writeFileSync(notes, '- fix things (abc1234)\n');
@@ -56,10 +61,21 @@ describe('release listing', () => {
       return { status: url.endsWith('.deb') ? 200 : 403, size: null };
     });
     expect(asked).toHaveLength(5);
+    expect(releaseBucketBaseUrl()).toBe('https://releases-test.s3.us-east-2.amazonaws.com');
     expect(asked.every((u) => u.startsWith(`${releaseBucketBaseUrl()}/v1.2.3/`))).toBe(true);
     const out = readFileSync(notes, 'utf8');
     expect(out.startsWith('- fix things (abc1234)\n\n')).toBe(true);
     expect(out).toContain('Agent%20Hub-1.2.3-amd64.deb)');
     expect(out).toContain('macOS, Intel (.dmg): not published');
+  });
+
+  it('refuses to run without AGENT_HUB_RELEASE_BUCKET', async () => {
+    vi.stubEnv('AGENT_HUB_RELEASE_BUCKET', '');
+    const dir = mkdtempSync(path.join(tmpdir(), 'listing-'));
+    const notes = path.join(dir, 'notes.md');
+    writeFileSync(notes, '');
+    await expect(
+      main(['--version', '1.2.3', '--notes', notes], async () => ({ status: 200, size: null })),
+    ).rejects.toThrow(/AGENT_HUB_RELEASE_BUCKET is not set/);
   });
 });

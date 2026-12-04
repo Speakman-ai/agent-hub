@@ -243,7 +243,7 @@ describe('notice', () => {
 });
 
 describe('manifest', () => {
-  const base = publicBaseUrl('agent-hub-prod-releases', 'us-east-2');
+  const base = publicBaseUrl('releases-test', 'us-east-2');
 
   it('maps every target to its app key with a bucket URL', () => {
     const m = buildManifest(pin, records(), base);
@@ -257,7 +257,7 @@ describe('manifest', () => {
     ]);
     expect(m.assets['darwin-arm64']).toEqual({
       name: 'code-server-4.146.0-ah1-macos-arm64.tar.gz',
-      url: 'https://agent-hub-prod-releases.s3.us-east-2.amazonaws.com/code-server/4.146.0-ah1/code-server-4.146.0-ah1-macos-arm64.tar.gz',
+      url: 'https://releases-test.s3.us-east-2.amazonaws.com/code-server/4.146.0-ah1/code-server-4.146.0-ah1-macos-arm64.tar.gz',
       sha256: sha('a'),
       size: 1000,
     });
@@ -290,7 +290,7 @@ describe('manifest', () => {
       [
         "  'win32-x64': {",
         "    name: 'code-server-4.146.0-ah1-windows-amd64.tar.gz',",
-        "    url: 'https://agent-hub-prod-releases.s3.us-east-2.amazonaws.com/code-server/4.146.0-ah1/code-server-4.146.0-ah1-windows-amd64.tar.gz',",
+        "    url: 'https://releases-test.s3.us-east-2.amazonaws.com/code-server/4.146.0-ah1/code-server-4.146.0-ah1-windows-amd64.tar.gz',",
         `    sha256: '${sha('e')}',`,
         '    size: 1004,',
         '  },',
@@ -323,6 +323,19 @@ describe('manifest', () => {
     const r = await run(['release-ts', manifestPath], { dir: REPO_EDITOR_BUILD });
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("'darwin-x64': {");
+  });
+
+  it('manifest refuses to guess a bucket when AGENT_HUB_RELEASE_BUCKET is unset', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'editor-build-'));
+    const recDir = join(work, 'records');
+    mkdirSync(recDir);
+    for (const r of records()) writeFileSync(join(recDir, `${r.target}.json`), JSON.stringify(r));
+    const dir = join(work, 'editor-build');
+    cpSync(REPO_EDITOR_BUILD, dir, { recursive: true });
+    writeFileSync(join(dir, 'upstream.json'), PIN_JSON);
+    const r = await run(['manifest', recDir, join(work, 'manifest.json')], { dir, env: {} });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('AGENT_HUB_RELEASE_BUCKET is not set');
   });
 
   it('release-ts refuses an incomplete manifest', async () => {

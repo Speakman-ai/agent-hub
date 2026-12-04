@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { isProbeableInstallerUrl, probeInstallerUrl } from './release-asset-probe.js';
 
 const DMG =
-  'https://agent-hub-prod-releases.s3.us-east-2.amazonaws.com/v2.31.185/Agent%20Hub-2.31.185-arm64.dmg';
+  'https://releases-test.s3.us-east-2.amazonaws.com/v2.31.185/Agent%20Hub-2.31.185-arm64.dmg';
 
 describe('isProbeableInstallerUrl', () => {
   it('accepts versioned DMG keys on public S3 endpoints', () => {

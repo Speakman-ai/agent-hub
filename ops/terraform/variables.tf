@@ -691,3 +691,28 @@ variable "replay_mask_all_enforced" {
   default     = true
   description = "Default mask-all policy for continuous replay when a project has no explicit override. Set false for staging/test environments that need readable replay content. Injected as AGENT_HUB_REPLAY_MASK_ALL_ENFORCED."
 }
+
+# ── Release bucket + upload role (release-bucket.tf) ─────────────────────────
+variable "manage_release_bucket" {
+  type        = bool
+  default     = false
+  description = "Manage the public-read release bucket (desktop installers, update feed, code-server builds) and the GitHub Actions role that uploads to it. Enable in exactly one workspace per account. Needs manage_github_oidc_role = true for the OIDC provider ARN."
+}
+
+variable "release_bucket_name" {
+  type        = string
+  default     = ""
+  description = "Release bucket name. Embeds the account id, so it is not committed: CI passes the AGENT_HUB_RELEASE_BUCKET GitHub Variable (the bucket the release jobs upload to). Required when manage_release_bucket = true."
+}
+
+variable "release_deploy_role_name" {
+  type        = string
+  default     = "agent-hub-github-actions-deploy"
+  description = "Name of the IAM role the release workflows assume through AWS_DEPLOY_ROLE_ARN."
+}
+
+variable "expected_release_deploy_role_arn" {
+  type        = string
+  default     = ""
+  description = "The AWS_DEPLOY_ROLE_ARN GitHub Variable, passed in by CI so a check warns when it names a different role than the one Terraform manages. Empty skips the check."
+}

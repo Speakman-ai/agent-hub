@@ -192,6 +192,10 @@ jobs:
     runs-on: macos-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      # Bucket the release scripts upload to and the app's update feed. No
+      # default: the scripts stop when it is unset.
+      AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
+      AGENT_HUB_RELEASE_REGION: ${{ vars.AGENT_HUB_RELEASE_REGION || vars.AWS_REGION || 'us-east-2' }}
       TAG: ${{ needs.release.outputs.tag }}
     steps:
       - name: Checkout release tag
@@ -275,12 +279,12 @@ jobs:
           {
             echo "## 🍎 macOS DMGs uploaded"
             echo ""
-            echo "- Bucket: \`s3://agent-hub-prod-releases/${TAG}/\`"
+            echo "- Bucket: \`s3://${AGENT_HUB_RELEASE_BUCKET}/${TAG}/\`"
             echo "- Artifacts: \`Agent Hub-*-arm64.dmg\`, \`Agent Hub-*.dmg\`"
             echo ""
             if [ -n "${HAS_MAC_CERT}" ]; then
               echo "- Signing: Developer ID, notarized"
-              echo "- Update feed: \`s3://agent-hub-prod-releases/desktop/stable/latest-mac.yml\` now offers ${TAG} to installed apps (zips under \`${TAG}/\`)"
+              echo "- Update feed: \`s3://${AGENT_HUB_RELEASE_BUCKET}/desktop/stable/latest-mac.yml\` now offers ${TAG} to installed apps (zips under \`${TAG}/\`)"
             else
               echo "- Update feed: not published (ad-hoc builds cannot auto-update)"
               echo "- Signing: ad-hoc. Set the \`MAC_CSC_LINK\`, \`MAC_CSC_KEY_PASSWORD\`, \`APPLE_API_KEY_P8\`, \`APPLE_API_KEY_ID\` and \`APPLE_API_ISSUER\` secrets for Developer ID signing + notarization."
@@ -308,6 +312,10 @@ jobs:
     env:
       TAG: ${{ needs.release.outputs.tag }}
       VERSION: ${{ needs.release.outputs.version }}
+      # Bucket the release scripts upload to and the app's update feed. No
+      # default: the scripts stop when it is unset.
+      AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
+      AGENT_HUB_RELEASE_REGION: ${{ vars.AGENT_HUB_RELEASE_REGION || vars.AWS_REGION || 'us-east-2' }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
@@ -388,7 +396,8 @@ jobs:
   #                                  account-specific identifiers are NOT in it.
   #   - var    PUBLIC_FQDN, BASE_DOMAIN, ROOT_DELEGATION_ZONE_ID,
   #                                  ROOT_DELEGATION_ROLE_ARN, HUB_DATA_KMS_KEY_ARN,
-  #                                  ARTIFACTS_BUCKET_NAME — account-specific
+  #                                  ARTIFACTS_BUCKET_NAME,
+  #                                  AGENT_HUB_RELEASE_BUCKET — account-specific
   #                                  identifiers injected as TF_VAR_*. Required:
   #                                  the apply fails-fast before plan if any is
   #                                  empty. ALB_ACCESS_LOGS_BUCKET is optional.
@@ -529,6 +538,8 @@ jobs:
           FINALIZE_RUNNER_AMI_ID: ${{ vars.FINALIZE_RUNNER_AMI_ID }}
           FINALIZE_CACHE_BUCKET_NAME: ${{ vars.FINALIZE_CACHE_BUCKET_NAME }}
           FINALIZE_WORKTREE_BUCKET_NAME: ${{ vars.FINALIZE_WORKTREE_BUCKET_NAME }}
+          AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
         run: |
           set -euo pipefail
           append_tf_var() {
@@ -543,7 +554,7 @@ jobs:
           require_tf_var() {
             local name="$1" var="$2" value="${3:-}"
             if [ -z "$value" ]; then
-              echo "::error::Required GitHub Variable ${var} is unset. Set the prod env identifiers (PUBLIC_FQDN, BASE_DOMAIN, ROOT_DELEGATION_ZONE_ID, ROOT_DELEGATION_ROLE_ARN, HUB_DATA_KMS_KEY_ARN, ARTIFACTS_BUCKET_NAME) before releasing — they moved out of prod.tfvars." >&2
+              echo "::error::Required GitHub Variable ${var} is unset. Set the prod env identifiers (PUBLIC_FQDN, BASE_DOMAIN, ROOT_DELEGATION_ZONE_ID, ROOT_DELEGATION_ROLE_ARN, HUB_DATA_KMS_KEY_ARN, ARTIFACTS_BUCKET_NAME, AGENT_HUB_RELEASE_BUCKET) before releasing — they moved out of prod.tfvars." >&2
               exit 1
             fi
             append_tf_var "$name" "$value"
@@ -555,6 +566,11 @@ jobs:
           require_tf_var TF_VAR_root_delegation_role_arn ROOT_DELEGATION_ROLE_ARN "${ROOT_DELEGATION_ROLE_ARN}"
           require_tf_var TF_VAR_hub_data_kms_key_arn HUB_DATA_KMS_KEY_ARN "${HUB_DATA_KMS_KEY_ARN}"
           require_tf_var TF_VAR_artifacts_bucket_name ARTIFACTS_BUCKET_NAME "${ARTIFACTS_BUCKET_NAME}"
+          # The bucket the release jobs upload to is the bucket Terraform
+          # manages (release-bucket.tf), so both read the same Variable.
+          require_tf_var TF_VAR_release_bucket_name AGENT_HUB_RELEASE_BUCKET "${AGENT_HUB_RELEASE_BUCKET}"
+          # Optional — when set, a check warns if it names another role.
+          append_tf_var TF_VAR_expected_release_deploy_role_arn "${AWS_DEPLOY_ROLE_ARN}"
           # Optional — empty disables ALB access logging (no access_logs block).
           append_tf_var TF_VAR_alb_access_logs_bucket "${ALB_ACCESS_LOGS_BUCKET}"
           # Optional — AMI has a bake/SSM fallback (resolved below); the deploy

@@ -21,6 +21,7 @@ export type UpdateSkipReason =
   | 'development'
   | 'disabled-by-env'
   | 'no-feed'
+  | 'no-feed-url'
   | 'unsigned'
   | 'adhoc'
   | 'not-developer-id'
@@ -36,6 +37,8 @@ const SKIP_MESSAGES: Record<UpdateSkipReason, string> = {
   development: 'Updates are off in development builds.',
   'disabled-by-env': `Updates are turned off on this computer (${UPDATE_DISABLE_ENV}).`,
   'no-feed': 'Automatic updates are not available for this platform yet.',
+  'no-feed-url':
+    'This build has no update feed, so it cannot update itself. Install a release build.',
   unsigned: 'This build is not code signed, so it cannot update itself.',
   adhoc: 'This build is ad hoc signed, so it cannot update itself. Install a signed release.',
   'not-developer-id':
@@ -108,6 +111,8 @@ export interface UpdateSkipInputs {
   platform: NodeJS.Platform;
   env: Record<string, string | undefined>;
   feedPlatforms: readonly string[];
+  /** The packaged feed URL, or null when the build has none (see resolvePackagedFeedUrl). */
+  feedUrl?: string | null;
   /** macOS only: how the running app is signed. */
   macSignature?: () => Promise<MacSignature>;
   /** macOS only: Squirrel.Mac cannot replace an app on a read-only volume or translocated path. */
@@ -128,6 +133,7 @@ export async function resolveUpdateSkip(i: UpdateSkipInputs): Promise<UpdateSkip
   if (!i.isPackaged) return 'development';
   if (envFlag(i.env[UPDATE_DISABLE_ENV])) return 'disabled-by-env';
   if (!i.feedPlatforms.includes(i.platform)) return 'no-feed';
+  if (i.feedUrl === null) return 'no-feed-url';
   if (i.platform === 'darwin') {
     const signature = i.macSignature ? await i.macSignature() : 'other';
     if (signature === 'unsigned') return 'unsigned';
@@ -217,17 +223,23 @@ export function readPackagedPublishers(
   }
 }
 
-/** The packaged build's feed, else the default feed (never the launch environment). */
+/**
+ * The packaged build's feed, or null when it has none: no app-update.yml, or
+ * the placeholder URL a build gets when it was not made by the release scripts
+ * (the launch environment is never consulted).
+ */
 export function resolvePackagedFeedUrl(
   resourcesPath: string,
-  fallback: string,
+  unconfiguredUrl: string,
   read: (file: string) => string = (file) => fs.readFileSync(file, 'utf8'),
-): string {
+): string | null {
+  let url: string | null;
   try {
-    return feedUrlFromAppUpdateYml(read(path.join(resourcesPath, 'app-update.yml'))) ?? fallback;
+    url = feedUrlFromAppUpdateYml(read(path.join(resourcesPath, 'app-update.yml')));
   } catch {
-    return fallback;
+    return null;
   }
+  return url && url !== unconfiguredUrl.replace(/\/+$/, '') ? url : null;
 }
 
 // ── Schedule ────────────────────────────────────────────────────────────────

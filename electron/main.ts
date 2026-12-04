@@ -94,7 +94,7 @@ import {
   unsavedDialog,
   type UpdateDialog,
 } from './app-update-dialogs.js';
-import { UPDATE_FEED_PLATFORMS, updateFeedUrl } from './update-feed.mjs';
+import { UNCONFIGURED_FEED_URL, UPDATE_FEED_PLATFORMS } from './update-feed.mjs';
 import { createUpdateQuitGuard, createUpdateRestart, type RunningTurn } from './update-restart.js';
 import { createUnsavedFilesQuery } from './code-mode-unsaved-files.js';
 import { DESKTOP_SETUP_CHANNELS } from './desktop-setup-channels.js';
@@ -2035,16 +2035,19 @@ const updateRestart = createUpdateRestart({
   log: (line) => console.log(line),
 });
 
+// The bucket the release was built for, not whatever this launch's environment says.
+const packagedFeedUrl = resolvePackagedFeedUrl(process.resourcesPath, UNCONFIGURED_FEED_URL);
+
 const appUpdater = createAppUpdater({
   currentVersion: app.getVersion(),
-  // The bucket the release was built for, not whatever this launch's environment says.
-  feedUrl: resolvePackagedFeedUrl(process.resourcesPath, updateFeedUrl({})),
+  feedUrl: packagedFeedUrl ?? '',
   skip: () =>
     resolveUpdateSkip({
       isPackaged: app.isPackaged,
       platform: process.platform,
       env: process.env,
       feedPlatforms: UPDATE_FEED_PLATFORMS,
+      feedUrl: packagedFeedUrl,
       macSignature,
       inApplicationsFolder: () => app.isInApplicationsFolder(),
       windowsPublishers: () => readPackagedPublishers(process.resourcesPath),

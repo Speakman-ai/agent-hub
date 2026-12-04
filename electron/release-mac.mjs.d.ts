@@ -1,5 +1,3 @@
-export const BUCKET: string;
-export const REGION: string;
 export const AWS_PROFILE: string;
 export const PRODUCT_NAME: string;
 export function readVersion(pkgPath?: string): string;
@@ -20,7 +18,6 @@ export type MacSigningMode = 'developer-id' | 'adhoc';
 export function hasNotarizeCredentials(env?: NodeJS.ProcessEnv): boolean;
 export function resolveMacSigningMode(env?: NodeJS.ProcessEnv): MacSigningMode;
 export function electronBuilderArgs(signingMode?: MacSigningMode, feedUrl?: string): string[];
-export const DEFAULT_BUCKET: string;
 export const DEFAULT_REGION: string;
 export const UPDATE_FEED_PREFIX: string;
 export const MAC_FEED_FILE: string;

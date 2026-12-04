@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { writeFileSync, mkdtempSync, mkdirSync, readdirSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -22,10 +22,7 @@ import {
   prepareSigningKeychain,
   resolveBucket,
   resolveRegion,
-  DEFAULT_BUCKET,
   DEFAULT_REGION,
-  BUCKET,
-  REGION,
   AWS_PROFILE,
   PRODUCT_NAME,
   zipFilenames,
@@ -40,11 +37,20 @@ import {
 import { parse as parseYaml } from 'yaml';
 import { updateFeedUrl } from './update-feed.mjs';
 
+const RELEASE_ENV = { AGENT_HUB_RELEASE_BUCKET: 'releases-test' };
+
+// The release scripts read the bucket from the environment, as in CI.
+beforeEach(() => {
+  vi.stubEnv('AGENT_HUB_RELEASE_BUCKET', RELEASE_ENV.AGENT_HUB_RELEASE_BUCKET);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe('release-mac helpers', () => {
   describe('constants', () => {
-    it('defaults to the reference release bucket in us-east-2', () => {
-      expect(BUCKET).toBe('agent-hub-prod-releases');
-      expect(REGION).toBe('us-east-2');
+    it('defaults the region to us-east-2', () => {
+      expect(DEFAULT_REGION).toBe('us-east-2');
     });
 
     it('uses the default AWS profile', () => {
@@ -53,8 +59,8 @@ describe('release-mac helpers', () => {
   });
 
   describe('resolveBucket / resolveRegion', () => {
-    it('falls back to the reference bucket/region when env is unset', () => {
-      expect(resolveBucket({})).toBe(DEFAULT_BUCKET);
+    it('has no default bucket: an unset AGENT_HUB_RELEASE_BUCKET is an error', () => {
+      expect(() => resolveBucket({})).toThrow(/AGENT_HUB_RELEASE_BUCKET is not set/);
       expect(resolveRegion({})).toBe(DEFAULT_REGION);
     });
 
@@ -66,7 +72,9 @@ describe('release-mac helpers', () => {
     });
 
     it('treats a blank env value as unset', () => {
-      expect(resolveBucket({ AGENT_HUB_RELEASE_BUCKET: '   ' })).toBe(DEFAULT_BUCKET);
+      expect(() => resolveBucket({ AGENT_HUB_RELEASE_BUCKET: '   ' })).toThrow(
+        /AGENT_HUB_RELEASE_BUCKET is not set/,
+      );
       expect(resolveRegion({ AGENT_HUB_RELEASE_REGION: '' })).toBe(DEFAULT_REGION);
     });
 
@@ -99,9 +107,7 @@ describe('release-mac helpers', () => {
 
   describe('s3Uri', () => {
     it('builds an s3:// URI from bucket + key', () => {
-      expect(s3Uri('agent-hub-prod-releases', 'v1.3.1/foo.dmg')).toBe(
-        's3://agent-hub-prod-releases/v1.3.1/foo.dmg',
-      );
+      expect(s3Uri('releases-test', 'v1.3.1/foo.dmg')).toBe('s3://releases-test/v1.3.1/foo.dmg');
     });
   });
 
@@ -286,7 +292,11 @@ describe('release-mac helpers', () => {
       expect(electronBuilderArgs('adhoc', 'https://b.s3.r.amazonaws.com/desktop/stable')).toContain(
         '-c.publish.url=https://b.s3.r.amazonaws.com/desktop/stable',
       );
-      expect(electronBuilderArgs('developer-id')).toContain(`-c.publish.url=${updateFeedUrl({})}`);
+      expect(electronBuilderArgs('developer-id', updateFeedUrl(RELEASE_ENV))).toContain(
+        '-c.publish.url=https://releases-test.s3.us-east-2.amazonaws.com/desktop/stable',
+      );
+      vi.stubEnv('AGENT_HUB_RELEASE_BUCKET', '');
+      expect(() => electronBuilderArgs('developer-id')).toThrow(/AGENT_HUB_RELEASE_BUCKET/);
     });
 
     it('leaves identity to the certificate and forces signing in developer-id mode', () => {
@@ -484,15 +494,15 @@ describe('release-mac helpers', () => {
   describe('round-trip — filename → upload destination', () => {
     it('produces a full s3:// URI for the arm64 DMG at v1.3.1', () => {
       const { arm64 } = dmgFilenames(PRODUCT_NAME, '1.3.1');
-      expect(s3Uri(BUCKET, s3Key('1.3.1', arm64))).toBe(
-        's3://agent-hub-prod-releases/v1.3.1/Agent Hub-1.3.1-arm64.dmg',
+      expect(s3Uri('releases-test', s3Key('1.3.1', arm64))).toBe(
+        's3://releases-test/v1.3.1/Agent Hub-1.3.1-arm64.dmg',
       );
     });
 
     it('produces a full s3:// URI for the x64 DMG at v1.3.1', () => {
       const { x64 } = dmgFilenames(PRODUCT_NAME, '1.3.1');
-      expect(s3Uri(BUCKET, s3Key('1.3.1', x64))).toBe(
-        's3://agent-hub-prod-releases/v1.3.1/Agent Hub-1.3.1.dmg',
+      expect(s3Uri('releases-test', s3Key('1.3.1', x64))).toBe(
+        's3://releases-test/v1.3.1/Agent Hub-1.3.1.dmg',
       );
     });
   });
@@ -538,7 +548,7 @@ describe('update feed publishing', () => {
     expect(out.path).toBe(`../../v${version}/Agent%20Hub-${version}-mac.zip`);
     expect(out.releaseNotes).toBe('Faster startup');
     // Resolved from the feed base, the url lands next to the DMGs.
-    const base = new URL(`${updateFeedUrl({})}/`);
+    const base = new URL(`${updateFeedUrl(RELEASE_ENV)}/`);
     expect(new URL(out.files[1].url, base).pathname).toBe(
       `/v${version}/Agent%20Hub-${version}-arm64-mac.zip`,
     );

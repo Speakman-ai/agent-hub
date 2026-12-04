@@ -29,7 +29,7 @@ import {
   type UpdateState,
   type UpdaterLike,
 } from './app-updater.js';
-import { UPDATE_FEED_PLATFORMS, updateFeedUrl } from './update-feed.mjs';
+import { UNCONFIGURED_FEED_URL, UPDATE_FEED_PLATFORMS, updateFeedUrl } from './update-feed.mjs';
 
 // ── Fakes ───────────────────────────────────────────────────────────────────
 
@@ -204,6 +204,13 @@ describe('resolveUpdateSkip', () => {
     );
   });
 
+  it('skips a build that has no packaged feed URL', async () => {
+    expect(await resolveUpdateSkip({ ...base, feedUrl: null })).toBe('no-feed-url');
+    expect(
+      await resolveUpdateSkip({ ...base, feedUrl: 'https://b.test/desktop/stable' }),
+    ).toBeNull();
+  });
+
   it('publishes a feed for macOS, Windows and Linux', () => {
     expect([...UPDATE_FEED_PLATFORMS].sort()).toEqual(['darwin', 'linux', 'win32']);
   });
@@ -343,23 +350,30 @@ describe('packaged feed URL', () => {
   ].join('\n');
 
   it('uses the bucket the release was built for, whatever the launch environment says', () => {
-    expect(resolvePackagedFeedUrl('/res', 'https://default/desktop/stable', () => yml)).toBe(
+    expect(resolvePackagedFeedUrl('/res', UNCONFIGURED_FEED_URL, () => yml)).toBe(
       'https://fork-releases.s3.eu-west-1.amazonaws.com/desktop/stable',
     );
   });
 
-  it('falls back to the default feed without a usable app-update.yml', () => {
-    const fallback = updateFeedUrl({});
+  it('has no feed without a usable app-update.yml', () => {
     expect(
-      resolvePackagedFeedUrl('/res', fallback, () => {
+      resolvePackagedFeedUrl('/res', UNCONFIGURED_FEED_URL, () => {
         throw new Error('ENOENT');
       }),
-    ).toBe(fallback);
+    ).toBeNull();
+    expect(
+      resolvePackagedFeedUrl('/res', UNCONFIGURED_FEED_URL, () => 'provider: github\nowner: x\n'),
+    ).toBeNull();
     expect(feedUrlFromAppUpdateYml('provider: github\nowner: x\n')).toBeNull();
     expect(feedUrlFromAppUpdateYml('provider: generic\nurl: http://insecure/feed\n')).toBeNull();
     expect(
       feedUrlFromAppUpdateYml("provider: generic\nurl: 'https://b.test/desktop/stable/'\n"),
     ).toBe('https://b.test/desktop/stable');
+  });
+
+  it('treats the placeholder feed of a non-release build as no feed', () => {
+    const placeholder = `provider: generic\nurl: ${UNCONFIGURED_FEED_URL}\n`;
+    expect(resolvePackagedFeedUrl('/res', UNCONFIGURED_FEED_URL, () => placeholder)).toBeNull();
   });
 });
 
@@ -425,9 +439,10 @@ describe('check schedule', () => {
     expect(t.updater.allowDowngrade).toBe(false);
     expect(t.updater.autoDownload).toBe(true);
     expect(t.updater.autoInstallOnAppQuit).toBe(true);
-    expect(updateFeedUrl({})).toBe(
-      'https://agent-hub-prod-releases.s3.us-east-2.amazonaws.com/desktop/stable',
+    expect(updateFeedUrl({ AGENT_HUB_RELEASE_BUCKET: 'releases-test' })).toBe(
+      'https://releases-test.s3.us-east-2.amazonaws.com/desktop/stable',
     );
+    expect(() => updateFeedUrl({})).toThrow(/AGENT_HUB_RELEASE_BUCKET is not set/);
   });
 
   it('schedules nothing with automatic updates off, but a manual check still runs', async () => {

@@ -63,10 +63,14 @@ jobs:
       - name: Refuse a revision that is already published
         run: |
           set -euo pipefail
+          if [ -z "${AGENT_HUB_RELEASE_BUCKET}" ]; then
+            echo "::error::GitHub Variable AGENT_HUB_RELEASE_BUCKET is unset. Set it to the release bucket (the release_bucket_name Terraform output)." >&2
+            exit 1
+          fi
           eval "$(node editor-build/scripts/editor-build.mjs env)"
           count="$(aws s3api list-objects-v2 \
             --region "${AGENT_HUB_RELEASE_REGION:-us-east-2}" \
-            --bucket "${AGENT_HUB_RELEASE_BUCKET:-agent-hub-prod-releases}" \
+            --bucket "${AGENT_HUB_RELEASE_BUCKET}" \
             --prefix "$RELEASE_PREFIX" --max-keys 1 --query KeyCount --output text)"
           node editor-build/scripts/editor-build.mjs check-prefix "${count:-0}"
 

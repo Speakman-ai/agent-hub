@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -136,8 +136,12 @@ describe('electron-builder argv', () => {
     ]);
   });
 
-  it('defaults to the feed the app pins', () => {
+  it('defaults to the feed of AGENT_HUB_RELEASE_BUCKET and refuses without it', () => {
+    vi.stubEnv('AGENT_HUB_RELEASE_BUCKET', 'releases-test');
     expect(linuxBuilderArgs()).toContain(`-c.publish.url=${updateFeedUrl()}`);
+    vi.stubEnv('AGENT_HUB_RELEASE_BUCKET', '');
+    expect(() => linuxBuilderArgs()).toThrow(/AGENT_HUB_RELEASE_BUCKET is not set/);
+    vi.unstubAllEnvs();
   });
 });
 

@@ -20,8 +20,8 @@
  * install an update whose signature does not match the running app.
  *
  * The destination bucket/region are env-configurable so a fork can publish to
- * its own infra without editing this script: set `AGENT_HUB_RELEASE_BUCKET` /
- * `AGENT_HUB_RELEASE_REGION`. They fall back to the reference release bucket.
+ * its own infra without editing this script: set `AGENT_HUB_RELEASE_BUCKET`
+ * (required, no default) and `AGENT_HUB_RELEASE_REGION` (defaults to us-east-2).
  */
 import { readFileSync, existsSync, writeFileSync, mkdtempSync, rmSync, statSync } from 'fs';
 import { spawnSync } from 'child_process';
@@ -30,7 +30,6 @@ import { tmpdir } from 'os';
 import { resolve, join } from 'path';
 import { fileURLToPath } from 'url';
 import {
-  DEFAULT_BUCKET,
   DEFAULT_REGION,
   UPDATE_FEED_PREFIX,
   releaseBucketBaseUrl,
@@ -62,7 +61,7 @@ import {
   s3Uri,
 } from './release-shared.mjs';
 
-export { DEFAULT_BUCKET, DEFAULT_REGION, UPDATE_FEED_PREFIX, resolveBucket, resolveRegion };
+export { DEFAULT_REGION, UPDATE_FEED_PREFIX, resolveBucket, resolveRegion };
 export {
   AWS_PROFILE,
   FEED_PREFLIGHT_KEY,
@@ -78,9 +77,6 @@ export {
   s3Key,
   s3Uri,
 };
-
-export const BUCKET = resolveBucket();
-export const REGION = resolveRegion();
 
 /**
  * Compute the default electron-builder DMG filenames for a given version.
@@ -506,11 +502,12 @@ export async function main() {
   requireMac();
   const signingMode = resolveMacSigningMode();
   const version = readVersion();
+  const bucket = resolveBucket();
   const baseUrl = releaseBucketBaseUrl();
   const profile = resolveAwsProfile();
   const upload = (args) => run('aws', args);
 
-  console.log(`Releasing ${PRODUCT_NAME} v${version} → s3://${BUCKET}/v${version}/`);
+  console.log(`Releasing ${PRODUCT_NAME} v${version} → s3://${bucket}/v${version}/`);
   if (profile) {
     console.log(`  (using AWS profile: ${profile})`);
   } else {
@@ -523,7 +520,7 @@ export async function main() {
       const probeFile = join(dir, 'publish-check.txt');
       writeFileSync(probeFile, `${version}\n`);
       await preflightUpdateFeed({
-        bucket: BUCKET,
+        bucket,
         baseUrl,
         profile,
         probeFile,
@@ -580,7 +577,7 @@ export async function main() {
   await publishRelease({
     plan: releaseUploadPlan({ version, signingMode }),
     releaseDir,
-    bucket: BUCKET,
+    bucket,
     baseUrl,
     profile,
     upload,
@@ -588,7 +585,7 @@ export async function main() {
     sizeOf: (p) => statSync(p).size,
   });
 
-  console.log(`\n✓ Uploaded v${version} artifacts to s3://${BUCKET}/v${version}/`);
+  console.log(`\n✓ Uploaded v${version} artifacts to s3://${bucket}/v${version}/`);
 }
 
 // Run when invoked directly (not imported in tests)
