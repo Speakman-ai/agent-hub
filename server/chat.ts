@@ -16,6 +16,7 @@ import {
   desktopTurnRefusal,
 } from './desktop-runner/session-runner.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
+import type { LocalTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
 import { organizationSessionCwd } from './organization-sessions.js';
 import { agentComputerDenial, sessionDesktopComputerIdentity } from './session-computer-access.js';
@@ -719,6 +720,16 @@ export interface ChatHandlerDeps {
     githubRepo?: string | null,
     hostedBarePath?: string | null,
   ) => Promise<string>;
+  /**
+   * Desktop app's bundled server only: ask Electron main to snapshot the
+   * turn's folder before the CLI starts, for Code mode's Agent changes view.
+   * Returns null (or is absent) everywhere else, so a cloud Hub never waits.
+   */
+  beginLocalTurnSnapshot?: (
+    sessionId: string,
+    turnId: string,
+    folder: string,
+  ) => Promise<LocalTurnSnapshot> | null;
   /**
    * Ensure the session's SessionEnv is started, which runs project session
    * startup hooks. Optional in tests.
@@ -2692,6 +2703,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     resolveSlashSkill,
     createCursorChat: _createCursorChat,
     ensureWorktree,
+    beginLocalTurnSnapshot,
     ensureSessionEnv,
     drainQueue,
     getDevServerRuntime,
@@ -5433,14 +5445,27 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // prefix). Every other engine leaves stdin closed so an over-eager CLI
       // never blocks on a read that will never come.
       const childStdin: 'ignore' | 'pipe' = stdinPrompt !== null ? 'pipe' : 'ignore';
-      const proc = spawn(bin, args, {
-        cwd: effectiveCwd,
-        env: spawnEnv,
-        stdio: [childStdin, 'pipe', 'pipe'],
-        // Run as its own process-group leader so killProcessGroup(proc) reaches
-        // grandchildren (bash → npm → vitest workers) on cancel/shutdown.
-        detached: true,
-      });
+      // Desktop-run turns are snapshotted by the runner host around the whole
+      // turn; this covers the session's own local turns.
+      const beginningSnapshot =
+        desktopRunnerSystemPromptFor(sessionId) === undefined
+          ? (beginLocalTurnSnapshot?.(sessionId, assistantMsgId, effectiveCwd) ?? null)
+          : null;
+      const turnSnapshot = beginningSnapshot ? await beginningSnapshot : null;
+      let proc: ReturnType<typeof spawn>;
+      try {
+        proc = spawn(bin, args, {
+          cwd: effectiveCwd,
+          env: spawnEnv,
+          stdio: [childStdin, 'pipe', 'pipe'],
+          // Run as its own process-group leader so killProcessGroup(proc) reaches
+          // grandchildren (bash → npm → vitest workers) on cancel/shutdown.
+          detached: true,
+        });
+      } catch (err) {
+        void turnSnapshot?.end();
+        throw err;
+      }
       if (stdinPrompt !== null) {
         // EPIPE-safe: the child may die (quota error, cancel, timeout)
         // before draining a multi-hundred-KB prompt. See child-stdin.ts.
@@ -5877,6 +5902,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       cliIo.onClose(async (code: number | null, signal: NodeJS.Signals | null) => {
         handleParsedEvents(parser.flush());
         await codexEventHandler?.drain();
+        // Every way the CLI stops (done, error, cancel, replaced, failed spawn)
+        // closes it, so the end snapshot lands here, before the turn is reported over.
+        await turnSnapshot?.end();
         const stillCurrent = activeProcesses.get(sessionId) === activeHandle;
         if (stillCurrent) {
           activeProcesses.delete(sessionId);
