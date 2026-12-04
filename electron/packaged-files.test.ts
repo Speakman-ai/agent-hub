@@ -189,7 +189,9 @@ describe('electron-builder packaging ships the bundled editor extension', () => 
     const release = readFileSync(path.join(ROOT, 'electron', 'release-mac.mjs'), 'utf8');
     const buildAt = release.indexOf("run('npm', ['run', 'build:vscode-extension'])");
     expect(buildAt).toBeGreaterThan(-1);
-    expect(buildAt).toBeLessThan(release.indexOf('electronBuilderArgs(signingMode)'));
+    expect(buildAt).toBeLessThan(
+      release.indexOf('electronBuilderArgs(signingMode, updateFeedUrl())'),
+    );
   });
 
   it('main.ts loads the extension from the dist dir the build writes', () => {
@@ -199,5 +201,33 @@ describe('electron-builder packaging ships the bundled editor extension', () => 
 
   it('typechecks the extension in npm run typecheck', () => {
     expect(pkg.scripts.typecheck).toContain('npm run typecheck:vscode-extension');
+  });
+});
+
+describe('electron-builder packaging supports auto-update', () => {
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    build?: { publish?: { provider?: string; url?: string }; mac?: { target?: string[] } };
+  };
+
+  it('ships electron-updater as a runtime dependency', () => {
+    // devDependencies are not packaged; the updater must be a dependency.
+    expect(pkg.dependencies?.['electron-updater']).toBeTruthy();
+    expect(pkg.devDependencies?.['electron-updater']).toBeUndefined();
+  });
+
+  it('publishes to the generic feed the app pins, so app-update.yml and latest-mac.yml are written', async () => {
+    const { updateFeedUrl } = await import('./update-feed.mjs');
+    expect(pkg.build?.publish?.provider).toBe('generic');
+    expect(pkg.build?.publish?.url).toBe(updateFeedUrl({}));
+  });
+
+  it('keeps the zip target the macOS updater needs', () => {
+    expect(pkg.build?.mac?.target).toContain('zip');
+  });
+
+  it('ships the feed module the updater imports', () => {
+    expect(readBuildConfig().files).toContain('electron/**/*');
   });
 });

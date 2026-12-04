@@ -442,6 +442,7 @@ import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
 import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
+import createLocalRunningTurnsRoutes from './routes/local-running-turns.js';
 import {
   getLiveViewDesktopRuntime,
   registerContainerDesktopRuntimeOnBoot,
@@ -3026,6 +3027,17 @@ app.use(createLocalRemoteProxyRoutes(routeDeps));
 app.use(createLocalCloudFinalizeRoutes(routeDeps));
 setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
 app.use(createDesktopRuntimeRoutes());
+app.use(
+  createLocalRunningTurnsRoutes({
+    // Desktop-runner turns count from setup on, and reviews run outside activeProcesses.
+    runningSessionIds: () =>
+      new Set([...activeProcesses.keys(), ...(localRunnerHost?.busySessionIds() ?? [])]),
+    sessionName: (id) => {
+      const row = stmts!.getSession.get(id) as SessionRow | undefined;
+      return row?.name?.trim() || null;
+    },
+  }),
+);
 // PR-env settings/provisioning routes and the `pr_env_config` DB row
 // were removed as part of the "Strip PR Environments" epic (88367984).
 // Worktree previews (per-session, host-side) are the supported preview

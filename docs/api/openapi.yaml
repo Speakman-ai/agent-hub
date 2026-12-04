@@ -13438,6 +13438,26 @@ components:
         - error
         - code
       description: Error envelope.
+    LocalRunningTurns:
+      type: object
+      properties:
+        turns:
+          type: array
+          items:
+            type: object
+            properties:
+              sessionId:
+                type: string
+              name:
+                type: string
+                nullable: true
+                description: Session name, when it has one.
+            required:
+              - sessionId
+              - name
+      required:
+        - turns
+      description: Agent turns running on this desktop app right now.
     LogIngestBatch:
       type: object
       properties:
@@ -52230,6 +52250,21 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RemoteProxyErrorResponse"
+  /api/local/running-turns:
+    get:
+      tags:
+        - Desktop
+      summary: List agent turns running in the desktop app (local mode only)
+      description: The desktop app reads this before restarting to install an update, so it can offer to wait for running turns instead of stopping them. Includes turns typed by the owner and automated ones. 400 outside local mode.
+      responses:
+        "200":
+          description: Running turns, oldest session id first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalRunningTurns"
+        "400":
+          description: Not the bundled desktop server.
   /api/otel/v1/logs:
     post:
       tags:

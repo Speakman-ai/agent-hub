@@ -65,6 +65,46 @@ describe('useVersionCheck', () => {
     expect(result!.current.clientVersion).toBe('1.4.2');
   });
 
+  it('does not point at the DMG when the app updates itself', async () => {
+    const snapshot = { version: '1.4.2', automatic: true, state: { status: 'idle' } };
+    window.electronAPI = {
+      isElectron: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      appUpdates: {
+        get: vi.fn(async () => snapshot),
+        check: vi.fn(async () => snapshot),
+        onChange: vi.fn(() => () => {}),
+      },
+    } as any;
+    stubClientVersion('1.4.2');
+    const { result } = renderHook(() => useVersionCheck({ serverVersion: '1.5.0' }));
+    await waitFor(() => expect(result!.current.updateAvailable).toBe(false));
+    expect(result!.current.showUpdateHint).toBe(false);
+  });
+
+  it('still points at the DMG when auto-update is off for this build', async () => {
+    const snapshot = {
+      version: '1.4.2',
+      automatic: true,
+      state: { status: 'disabled', reason: 'adhoc', message: 'ad hoc' },
+    };
+    window.electronAPI = {
+      isElectron: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      appUpdates: {
+        get: vi.fn(async () => snapshot),
+        check: vi.fn(async () => snapshot),
+        onChange: vi.fn(() => () => {}),
+      },
+    } as any;
+    stubClientVersion('1.4.2');
+    const { result } = renderHook(() => useVersionCheck({ serverVersion: '1.5.0' }));
+    await waitFor(() => expect(window.electronAPI!.appUpdates!.get).toHaveBeenCalled());
+    expect(result!.current.updateAvailable).toBe(true);
+  });
+
   it('returns a darwin arm64 download URL for Apple Silicon desktops when a bucket is configured', () => {
     vi.stubEnv('VITE_RELEASE_BUCKET_BASE', 'https://releases.example.test');
     stubElectron({ platform: 'darwin', arch: 'arm64' });

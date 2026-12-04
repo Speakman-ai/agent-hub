@@ -60,6 +60,10 @@ interface ElectronAPI {
   codeMode?: import('./utils/fileRef').CodeModePanelApi;
   /** Desktop only: focus the most recent Code mode window; false when none is open. */
   focusCodeMode?: () => Promise<boolean>;
+  /** Desktop only: auto-update state and an on-demand check. */
+  appUpdates?: import('./utils/appUpdatesBridge').AppUpdatesBridge;
+  /** Desktop local UI only: the automatic updates setting and restart to install. */
+  appUpdateControls?: import('./utils/appUpdatesBridge').AppUpdateControls;
   /** Desktop local UI only: bring-your-own-key AI provider settings (keys stay in main). */
   aiProviders?: import('./utils/aiProvidersBridge').AiProvidersBridge;
   /** Desktop local UI only: record a folder for File > Open Recent; false when refused. */

@@ -52,6 +52,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
 
   /**
+   * Desktop auto-update: the running version, whether automatic checks are on,
+   * and the update state. `check()` runs a check now. Changing the setting and
+   * restarting live in `appUpdateControls`, on the app's own pages only.
+   */
+  appUpdates: {
+    get: () => ipcRenderer.invoke('app-updates:get'),
+    check: () => ipcRenderer.invoke('app-updates:check'),
+    onChange: (callback) => {
+      const handler = (_event, snapshot) => callback(snapshot);
+      ipcRenderer.on('app-updates:changed', handler);
+      return () => ipcRenderer.removeListener('app-updates:changed', handler);
+    },
+  },
+
+  /**
    * Fetch `/api/health` JSON from an absolute http(s) URL in the main process
    * (avoids renderer CORS when comparing the desktop bundle to a canonical hub).
    */
@@ -210,6 +225,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
           const handler = () => callback();
           ipcRenderer.on('menu:code-mode', handler);
           return () => ipcRenderer.removeListener('menu:code-mode', handler);
+        },
+        // Settings > General, desktop updates.
+        appUpdateControls: {
+          setAutomatic: (on) => ipcRenderer.invoke('app-updates:set-automatic', on),
+          restart: () => ipcRenderer.invoke('app-updates:restart'),
+          cancelWait: () => ipcRenderer.invoke('app-updates:cancel-wait'),
         },
       }
     : {}),
