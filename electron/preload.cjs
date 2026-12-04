@@ -192,6 +192,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
         openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload),
         // Record a folder opened with Open Folder for File > Open Recent.
         addRecentFolder: (folder) => ipcRenderer.invoke('recent-folders:add', folder),
+        // Settings > AI providers. Main never returns a key, only a masked prefix.
+        aiProviders: {
+          list: () => ipcRenderer.invoke('ai-providers:list'),
+          save: (payload) => ipcRenderer.invoke('ai-providers:save', payload),
+          remove: (provider) => ipcRenderer.invoke('ai-providers:delete', { provider }),
+          test: (payload) => ipcRenderer.invoke('ai-providers:test', payload),
+          models: (provider) => ipcRenderer.invoke('ai-providers:models', { provider }),
+          setModels: (payload) => ipcRenderer.invoke('ai-providers:set-models', payload),
+          setDefaults: (payload) => ipcRenderer.invoke('ai-providers:set-defaults', payload),
+        },
         focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
         onCodeModeRequest: (callback) => {
           const handler = () => callback();

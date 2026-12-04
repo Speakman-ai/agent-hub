@@ -475,6 +475,32 @@ features:
       - server/routes/local-remote-hubs.openapi.ts
       - client/src/components/RemoteHubsSection.tsx
 
+  - id: ai-providers
+    name: AI providers (bring-your-own-key for the Code mode editor)
+    aliases: [ai providers, byok, provider api keys, editor ai keys, openai compatible endpoint]
+    description: Desktop app local UI only. Settings, AI providers holds API keys for Anthropic, OpenAI, Google Gemini and one custom OpenAI-compatible endpoint (base URL plus optional key), used by Tab completions and inline edit in the Code mode editor. Keys are encrypted with Electron safeStorage in the main process and never returned to the page (only a masked prefix), never sent to a Hub. Each provider has Save, Test (lists models from the provider) and Delete, plus a model per purpose; two selectors pick the provider for completions and for inline edit. Without secure storage the section says so and refuses to save.
+    route: /#/settings
+    steps:
+      - Run the desktop app (Electron, local mode) and open Settings, AI providers
+      - Paste a key for one provider and click Save, then Test
+      - Pick models for Tab completions and Inline edit, and choose the defaults at the top
+      - For a local model server, enter http://127.0.0.1:<port>/v1 in the custom row and click Save, then Test
+      - Click Delete on a saved provider
+    proof:
+      - After Save the row shows "Saved key <prefix>..." and the key field is empty; restarting the app still shows it
+      - Test reports "Connected. N models available." or the provider's error in plain words (rejected key, no access, rate limited, network)
+      - ai-provider-keys.json in the data dir holds only ciphertext; ai-providers.json holds no key
+      - On a remote Hub page or a Code mode panel window.electronAPI.aiProviders is absent and the tab is hidden
+      - A plain http URL to a non-loopback host, or one with a user name and password, is refused
+    paths:
+      - electron/key-cipher.ts
+      - electron/ai-provider-store.ts
+      - electron/ai-provider-auth.ts
+      - electron/ai-provider-ipc.ts
+      - shared/utils/aiProviders.ts
+      - client/src/components/AiProvidersSection.tsx
+      - client/src/utils/aiProvidersBridge.ts
+
   - id: desktop-automated-turns
     name: Automated turns on this computer (switch and indicator)
     aliases:

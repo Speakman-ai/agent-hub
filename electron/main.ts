@@ -68,6 +68,10 @@ import {
 } from './app-menu.js';
 import { RECENT_FOLDERS_ADD_CHANNEL, createRecentFolders } from './recent-folders.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
+import { safeStorageCipher } from './key-cipher.js';
+import { createAiProviderStore } from './ai-provider-store.js';
+import { createAiProviderGateway } from './ai-provider-auth.js';
+import { registerAiProviderIpc } from './ai-provider-ipc.js';
 import { pushSessionBranch } from './session-branch-push.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
 import {
@@ -293,18 +297,12 @@ function installMediaPermissionHandler() {
   );
 }
 
+const keyCipher = safeStorageCipher(safeStorage, process.platform);
+
 // Personal keys the local server uses to call remote Hubs. The server asks
 // for them over the fork IPC channel; it never reads these files.
 const remoteHubService = createRemoteHubService({
-  keystore: createRemoteHubKeystore(USER_DATA, {
-    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-    encryptString: (plain) => safeStorage.encryptString(plain),
-    decryptString: (encrypted) => safeStorage.decryptString(encrypted),
-    // Only Linux exposes the backend; elsewhere the OS keychain is always used.
-    ...(process.platform === 'linux'
-      ? { getSelectedStorageBackend: () => safeStorage.getSelectedStorageBackend() }
-      : {}),
-  }),
+  keystore: createRemoteHubKeystore(USER_DATA, keyCipher),
   reuseSources: () => ({
     connection: readConnectionConfig(),
     authRecord: readAuthToken(),
@@ -1555,6 +1553,17 @@ ipcMain.on(CODE_MODE_LOCAL_UI_CHANNEL, (event) => {
   } catch {
     event.returnValue = false;
   }
+});
+
+// Settings > AI providers: bring-your-own-key for the editor's AI features.
+// Keys stay in main; only the local UI may manage them.
+const aiProviderStore = createAiProviderStore(USER_DATA, keyCipher);
+const aiProviderGateway = createAiProviderGateway({ store: aiProviderStore });
+registerAiProviderIpc({
+  ipcMain,
+  isAllowedSender: senderIsLocalUi,
+  store: aiProviderStore,
+  gateway: aiProviderGateway,
 });
 
 // The preload exposes prepareLocalSession only when this answers true for the
