@@ -180,6 +180,30 @@ export function desktopRunnerSupportsTurnAccess(
   return info ? !!info.capabilities?.includes('turn-access') : null;
 }
 
+/**
+ * The policy's answer for an automated turn on a desktop-run session, with
+ * the machine's label. Null for sessions the Hub runs. For callers that act
+ * on the answer themselves (pollers skip instead of holding).
+ */
+export function desktopAutomationCheck(
+  row: Partial<RunnerRow> | null | undefined,
+  ownerUserId: string | null,
+  source: DesktopTurnSource,
+  registry: DesktopRunnerRegistry = desktopRunnerRegistry,
+): { decision: DesktopTurnDecision; machine: string } | null {
+  const target = desktopRunnerTarget(row);
+  if (!target) return null;
+  return {
+    decision: decideDesktopTurn({
+      target,
+      ownerUserId,
+      actor: { kind: 'automation', source },
+      runner: desktopRunnerState(ownerUserId, target, registry),
+    }),
+    machine: machineLabel(target),
+  };
+}
+
 /** WebSocket event telling a user's clients that one of their machines came or went. */
 export const DESKTOP_RUNNER_STATUS_EVENT = 'desktop_runner_status';
 

@@ -6,10 +6,11 @@ import {
   EMPTY_POLLER_BANNER,
   pollerBannerReducer,
   pollerBannerSummary,
+  pollerMachineLine,
   SESSION_POLLER_REFRESH_MS,
   type SessionPoller,
 } from '@shared/utils/sessionPoller';
-import { SESSION_POLLER_WS_EVENT } from '../utils/sessionPollers';
+import { SESSION_POLLER_WS_EVENT, SESSION_POLLERS_RELOAD_EVENT } from '../utils/sessionPollers';
 
 /**
  * Running pollers for the open session, pinned above the transcript so the
@@ -54,9 +55,11 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string }
     };
     window.addEventListener('focus', load);
     window.addEventListener('online', load);
+    window.addEventListener(SESSION_POLLERS_RELOAD_EVENT, load);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener(SESSION_POLLERS_RELOAD_EVENT, load);
       window.removeEventListener('focus', load);
       window.removeEventListener('online', load);
       document.removeEventListener('visibilitychange', onVisible);
@@ -108,6 +111,13 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string }
               <span className="font-medium">Poller running:</span> {p.task}
             </div>
             <div className="truncate text-xs text-sky-100/70">{pollerBannerSummary(p)}</div>
+            {pollerMachineLine(p) && (
+              <div
+                className={`truncate text-xs ${p.machine?.online === false ? 'text-amber-200' : 'text-sky-100/70'}`}
+              >
+                {pollerMachineLine(p)}
+              </div>
+            )}
           </div>
           <button
             type="button"

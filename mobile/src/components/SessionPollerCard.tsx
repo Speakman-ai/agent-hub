@@ -23,6 +23,8 @@ import {
   SESSION_POLLER_REFRESH_MS,
   parsePollerAnchor,
   planPollerSchedule,
+  pollerMachineLine,
+  pollerSkipLine,
   pollerStartDurationMinutes,
   shouldReconcilePoller,
   type PollerProposal,
@@ -203,6 +205,17 @@ export default function SessionPollerCard({
                 : ` · ${POLLER_RUNS_UNTIL_STOPPED}`
               : ''}
           </Text>
+          {pollerMachineLine(poller) ? (
+            <Text
+              style={isActive && poller.machine?.online === false ? styles.warn : styles.meta}
+              testID="poller-machine-line"
+            >
+              {pollerMachineLine(poller)}
+            </Text>
+          ) : null}
+          {isActive && pollerSkipLine(poller) ? (
+            <Text style={styles.warn}>{pollerSkipLine(poller)}</Text>
+          ) : null}
           {isActive && isUnboundedPoller(poller) ? (
             <Text style={styles.meta}>
               Reminds you every {POLLER_REMINDER_EVERY_RUNS} runs that it is still running.
@@ -327,6 +340,7 @@ const styles = StyleSheet.create({
   body: { padding: 12, gap: 10 },
   task: { color: colors.white, fontSize: 14, lineHeight: 19 },
   meta: { color: colors.gray300, fontSize: 12, lineHeight: 17 },
+  warn: { color: colors.amber400, fontSize: 12, lineHeight: 17 },
   row: { flexDirection: 'row', gap: 10 },
   flex: { flex: 1 },
   field: { gap: 4 },

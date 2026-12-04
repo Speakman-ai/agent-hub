@@ -11,7 +11,7 @@ import {
   OPEN_SESSION_EVENT,
   type CorrectionCheckStartedDetail,
 } from '@shared/utils/correctionCheck';
-import { SESSION_POLLER_WS_EVENT } from './utils/sessionPollers';
+import { SESSION_POLLER_WS_EVENT, SESSION_POLLERS_RELOAD_EVENT } from './utils/sessionPollers';
 import OrganizationsPage from './components/OrganizationsPage';
 import OrganizationComputerBar from './components/OrganizationComputerBar';
 import type { OrganizationChatTarget } from './components/OrganizationAgentsPanel';
@@ -2865,6 +2865,7 @@ export default function App({ initialView }: any = {}) {
           break;
         case 'desktop_runner_status':
           if (isDesktopRunnerStatusEvent(data)) {
+            window.dispatchEvent(new Event(SESSION_POLLERS_RELOAD_EVENT));
             setSessions((prev: any) => applyDesktopRunnerStatus(prev, data));
             setSessionsByAgentId((prev: any) => {
               let changed = false;

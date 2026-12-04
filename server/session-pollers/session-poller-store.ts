@@ -12,6 +12,7 @@ import { randomUUID } from 'crypto';
 import {
   POLLER_UNBOUNDED_DURATION,
   type SessionPoller,
+  type SessionPollerMachine,
   type SessionPollerStatus,
 } from '../../shared/utils/sessionPoller.js';
 
@@ -40,6 +41,10 @@ CREATE TABLE IF NOT EXISTS session_pollers (
   last_run_at TEXT,
   finished_at TEXT,
   created_by TEXT,
+  skipped_runs INTEGER NOT NULL DEFAULT 0,
+  last_skipped_at TEXT,
+  last_skip_reason TEXT,
+  skip_notice TEXT,
   UNIQUE(session_id, poller_id)
 );
 CREATE INDEX IF NOT EXISTS idx_session_pollers_status ON session_pollers(status);
@@ -62,6 +67,47 @@ interface SessionPollerRow {
   last_run_at: string | null;
   finished_at: string | null;
   created_by: string | null;
+  skipped_runs: number;
+  last_skipped_at: string | null;
+  last_skip_reason: string | null;
+  skip_notice: string | null;
+}
+
+/** Columns added after the table first shipped, with their definitions. */
+const ADDED_COLUMNS: ReadonlyArray<[string, string]> = [
+  ['created_by', 'TEXT'],
+  ['skipped_runs', 'INTEGER NOT NULL DEFAULT 0'],
+  ['last_skipped_at', 'TEXT'],
+  ['last_skip_reason', 'TEXT'],
+  ['skip_notice', 'TEXT'],
+];
+
+/**
+ * Add missing columns to a table an older server created. When the skip
+ * columns arrive, pollers with no recorded creator are attributed to the
+ * session owner once: they were started on sessions the owner held, and the
+ * desktop turn policy refuses a poller turn whose creator is unknown.
+ */
+export function migrateSessionPollers(db: Database): void {
+  const have = new Set(
+    (db.prepare(`PRAGMA table_info(session_pollers)`).all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  const addingSkips = !have.has('skipped_runs');
+  for (const [name, def] of ADDED_COLUMNS) {
+    if (!have.has(name)) db.exec(`ALTER TABLE session_pollers ADD COLUMN ${name} ${def}`);
+  }
+  if (!addingSkips) return;
+  const hasSessions = db
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'`)
+    .get();
+  if (!hasSessions) return;
+  db.exec(
+    `UPDATE session_pollers SET created_by = (
+       SELECT owner_user_id FROM sessions WHERE sessions.id = session_pollers.session_id
+     ) WHERE created_by IS NULL`,
+  );
 }
 
 function toPoller(row: SessionPollerRow): SessionPoller {
@@ -81,7 +127,19 @@ function toPoller(row: SessionPollerRow): SessionPoller {
     nextRunAt: row.next_run_at,
     lastRunAt: row.last_run_at,
     finishedAt: row.finished_at,
+    skippedRuns: row.skipped_runs ?? 0,
+    lastSkippedAt: row.last_skipped_at ?? null,
+    lastSkipReason: row.last_skip_reason ?? null,
   };
+}
+
+/** The machine a session's runs go to, or null for sessions the Hub runs. */
+export type PollerMachineLookup = (sessionId: string) => SessionPollerMachine | null;
+
+export interface RecordSkipResult {
+  poller: SessionPoller;
+  /** True when this is the first skip for `code` since the last run or a different reason. */
+  newReason: boolean;
 }
 
 export interface CreateSessionPollerInput {
@@ -97,8 +155,27 @@ export interface CreateSessionPollerInput {
 }
 
 export class SessionPollerStore {
+  private machineOf: PollerMachineLookup = () => null;
+
   constructor(private readonly db: Database) {
     db.exec(SESSION_POLLERS_SCHEMA);
+    migrateSessionPollers(db);
+  }
+
+  /** Set at boot: adds `machine` to every poller read from a desktop-run session. */
+  setMachineLookup(fn: PollerMachineLookup): void {
+    this.machineOf = fn;
+  }
+
+  private toPoller(row: SessionPollerRow): SessionPoller {
+    const poller = toPoller(row);
+    let machine: SessionPollerMachine | null = null;
+    try {
+      machine = this.machineOf(row.session_id);
+    } catch {
+      machine = null;
+    }
+    return machine ? { ...poller, machine } : poller;
   }
 
   /**
@@ -145,7 +222,7 @@ export class SessionPollerStore {
     const row = this.db.prepare(`SELECT * FROM session_pollers WHERE id = ?`).get(id) as
       | SessionPollerRow
       | undefined;
-    return row ? toPoller(row) : null;
+    return row ? this.toPoller(row) : null;
   }
 
   /** Who started the poller; null for rows written before this was recorded. */
@@ -160,7 +237,7 @@ export class SessionPollerStore {
     const row = this.db
       .prepare(`SELECT * FROM session_pollers WHERE session_id = ? AND poller_id = ?`)
       .get(sessionId, pollerId) as SessionPollerRow | undefined;
-    return row ? toPoller(row) : null;
+    return row ? this.toPoller(row) : null;
   }
 
   listForSession(sessionId: string): SessionPoller[] {
@@ -168,7 +245,7 @@ export class SessionPollerStore {
       this.db
         .prepare(`SELECT * FROM session_pollers WHERE session_id = ? ORDER BY started_at ASC`)
         .all(sessionId) as SessionPollerRow[]
-    ).map(toPoller);
+    ).map((r) => this.toPoller(r));
   }
 
   listActiveForSession(sessionId: string): SessionPoller[] {
@@ -176,7 +253,7 @@ export class SessionPollerStore {
       this.db
         .prepare(`SELECT * FROM session_pollers WHERE session_id = ? AND status = 'active'`)
         .all(sessionId) as SessionPollerRow[]
-    ).map(toPoller);
+    ).map((r) => this.toPoller(r));
   }
 
   listActive(): SessionPoller[] {
@@ -184,7 +261,7 @@ export class SessionPollerStore {
       this.db
         .prepare(`SELECT * FROM session_pollers WHERE status = 'active' ORDER BY started_at ASC`)
         .all() as SessionPollerRow[]
-    ).map(toPoller);
+    ).map((r) => this.toPoller(r));
   }
 
   /**
@@ -195,17 +272,74 @@ export class SessionPollerStore {
   recordRun(id: string, now: Date = new Date()): SessionPoller | null {
     const poller = this.get(id);
     if (!poller || poller.status !== 'active') return null;
-    const intervalMs = poller.intervalMinutes * 60_000;
-    let next = Date.parse(poller.nextRunAt ?? poller.startedAt);
-    if (!Number.isFinite(next)) next = now.getTime();
-    while (next <= now.getTime()) next += intervalMs;
     this.db
       .prepare(
         `UPDATE session_pollers SET run_count = run_count + 1, last_run_at = ?, next_run_at = ?
          WHERE id = ? AND status = 'active'`,
       )
-      .run(now.toISOString(), new Date(next).toISOString(), id);
+      .run(now.toISOString(), nextRunAfter(poller, now), id);
     return this.get(id);
+  }
+
+  /**
+   * Record a run that fell due but could not go to the session's machine.
+   * It counts as a run and moves the schedule on, so the window ends when it
+   * would have and the check is never delivered late. `code` groups repeats
+   * of the same reason so callers can say it once.
+   */
+  recordSkip(
+    id: string,
+    reason: string,
+    code: string,
+    now: Date = new Date(),
+  ): RecordSkipResult | null {
+    const row = this.db.prepare(`SELECT * FROM session_pollers WHERE id = ?`).get(id) as
+      | SessionPollerRow
+      | undefined;
+    if (!row || row.status !== 'active') return null;
+    const poller = toPoller(row);
+    this.db
+      .prepare(
+        `UPDATE session_pollers SET run_count = run_count + 1, skipped_runs = skipped_runs + 1,
+           last_skipped_at = ?, last_skip_reason = ?, skip_notice = ?, next_run_at = ?
+         WHERE id = ? AND status = 'active'`,
+      )
+      .run(now.toISOString(), reason, code, nextRunAfter(poller, now), id);
+    const updated = this.get(id);
+    return updated ? { poller: updated, newReason: row.skip_notice !== code } : null;
+  }
+
+  /**
+   * End a streak of skips: the run reached the machine. Kept apart from
+   * `recordRun` because a counted run can still turn out undelivered.
+   */
+  clearSkipNotice(id: string): void {
+    this.db.prepare(`UPDATE session_pollers SET skip_notice = NULL WHERE id = ?`).run(id);
+  }
+
+  /**
+   * Turn a run already counted by `recordRun` into a skip: the turn never
+   * reached the machine. `run_count` and the schedule stay as they are.
+   */
+  markRunSkipped(
+    id: string,
+    reason: string,
+    code: string,
+    now: Date = new Date(),
+  ): RecordSkipResult | null {
+    const row = this.db.prepare(`SELECT skip_notice FROM session_pollers WHERE id = ?`).get(id) as
+      | { skip_notice: string | null }
+      | undefined;
+    if (!row) return null;
+    this.db
+      .prepare(
+        `UPDATE session_pollers SET skipped_runs = skipped_runs + 1, last_skipped_at = ?,
+           last_skip_reason = ?, skip_notice = ?
+         WHERE id = ?`,
+      )
+      .run(now.toISOString(), reason, code, id);
+    const updated = this.get(id);
+    return updated ? { poller: updated, newReason: row.skip_notice !== code } : null;
   }
 
   /** Move an active poller to a final state. Returns null when it was not active. */
@@ -231,4 +365,13 @@ export class SessionPollerStore {
       )
       .run(now.toISOString(), sessionId).changes;
   }
+}
+
+/** The next slot on the poller's original cadence after `now`. */
+function nextRunAfter(poller: SessionPoller, now: Date): string {
+  const intervalMs = poller.intervalMinutes * 60_000;
+  let next = Date.parse(poller.nextRunAt ?? poller.startedAt);
+  if (!Number.isFinite(next)) next = now.getTime();
+  while (next <= now.getTime()) next += intervalMs;
+  return new Date(next).toISOString();
 }

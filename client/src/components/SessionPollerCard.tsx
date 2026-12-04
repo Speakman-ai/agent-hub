@@ -12,6 +12,8 @@ import {
   SESSION_POLLER_REFRESH_MS,
   parsePollerAnchor,
   planPollerSchedule,
+  pollerMachineLine,
+  pollerSkipLine,
   pollerStartDurationMinutes,
   shouldReconcilePoller,
   type PollerProposal,
@@ -19,6 +21,7 @@ import {
 } from '@shared/utils/sessionPoller';
 import {
   SESSION_POLLER_WS_EVENT,
+  SESSION_POLLERS_RELOAD_EVENT,
   checkPollerForm,
   formatPollerClock,
 } from '../utils/sessionPollers';
@@ -94,6 +97,8 @@ export default function SessionPollerCard({
 
   useEffect(() => {
     refresh();
+    window.addEventListener(SESSION_POLLERS_RELOAD_EVENT, refresh);
+    return () => window.removeEventListener(SESSION_POLLERS_RELOAD_EVENT, refresh);
   }, [refresh]);
 
   // WS updates are the fast path, but a dropped socket loses them. Re-read
@@ -181,6 +186,8 @@ export default function SessionPollerCard({
   }
 
   const header = poller ? statusLine(poller) : 'Set up a poller';
+  const machineLine = pollerMachineLine(poller);
+  const skipLine = poller?.status === 'active' ? pollerSkipLine(poller) : null;
   const deadlineMissed = schedule.deadlinePassed && !durationEdited && deadline !== null;
   const formUnbounded = check.durationMinutes === 0 && !(deadline && !durationEdited);
   const endsPreview =
@@ -221,6 +228,15 @@ export default function SessionPollerCard({
                 : ` · ${POLLER_RUNS_UNTIL_STOPPED}`
               : ''}
           </p>
+          {machineLine && (
+            <p
+              className={`text-xs ${poller.machine?.online === false && poller.status === 'active' ? 'text-amber-200' : 'text-sky-100/70'}`}
+              data-testid="poller-machine-line"
+            >
+              {machineLine}
+            </p>
+          )}
+          {skipLine && <p className="text-xs text-amber-200/80">{skipLine}</p>}
           {poller.status === 'active' && isUnboundedPoller(poller) && (
             <p className="text-xs text-sky-100/70">
               Reminds you every {POLLER_REMINDER_EVERY_RUNS} runs that it is still running.

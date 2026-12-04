@@ -7,8 +7,13 @@
  * finalizing, or waiting on the user, then fires on the first tick after; the
  * store schedules the following run on the original cadence so a long defer
  * does not cause back-to-back catch-up runs.
+ *
+ * On a desktop-run session the turn policy is asked before dispatch. A run
+ * the machine cannot take (offline, automated turns switched off, or not the
+ * owner's poller) is skipped and recorded, never held for later: a check-in
+ * delivered hours late reports on a moment that has passed.
  */
-import type { DesktopTurnSource } from '../desktop-runner/turn-policy.js';
+import type { DesktopTurnDecision, DesktopTurnSource } from '../desktop-runner/turn-policy.js';
 import {
   expectedPollerRuns,
   formatPollerMinutes,
@@ -58,6 +63,48 @@ export interface PollerChatMessage {
   _sessionPollerRun: true;
   /** The poller and who started it, so a desktop-run session can check it is its owner. */
   _desktopTurnSource: DesktopTurnSource;
+  /**
+   * Called by chat when the session's machine dropped after the policy check,
+   * so the turn was not sent. The run is then recorded as skipped.
+   */
+  _onDesktopSkip?: (skip: PollerSkip) => void;
+}
+
+/** Why a poller run did not go to the session's machine. */
+export interface PollerSkip {
+  code: string;
+  reason: string;
+  machine: string;
+}
+
+/**
+ * The skip a policy decision means for a poller run, or null when it may run.
+ * Used by the scheduler before dispatch and by chat when the policy answers
+ * differently by the time the turn arrives, so both record the same reason.
+ */
+export function pollerSkipFromDecision(
+  decision: DesktopTurnDecision,
+  machine: string,
+): PollerSkip | null {
+  if (decision.action === 'allow') return null;
+  if (decision.action === 'hold') {
+    return { code: 'offline', reason: `${machine} is offline.`, machine };
+  }
+  if (decision.code === 'automation_off') {
+    return {
+      code: decision.code,
+      reason: `automated turns are turned off in the desktop app on ${machine}.`,
+      machine,
+    };
+  }
+  return { code: decision.code, reason: decision.message, machine };
+}
+
+/** The policy's answer for a poller turn on a desktop-run session. */
+export interface PollerDesktopCheck {
+  decision: DesktopTurnDecision;
+  /** The machine's display name, for skip reasons. */
+  machine: string;
 }
 
 export interface SessionPollerSchedulerDeps {
@@ -68,6 +115,14 @@ export interface SessionPollerSchedulerDeps {
   isSessionFinalizing?: (sessionId: string) => boolean;
   isSessionAwaitingUserInput?: (sessionId: string) => boolean;
   dispatchChat: (msg: PollerChatMessage) => Promise<unknown> | unknown;
+  /**
+   * Ask the desktop turn policy whether this run may go to the session's
+   * machine. Null for sessions the Hub runs.
+   */
+  desktopTurnCheck?: (
+    session: PollerSessionLike,
+    source: DesktopTurnSource,
+  ) => PollerDesktopCheck | null;
   /** Text of the newest assistant message, for the per-run notification. */
   getLatestAssistantText?: (sessionId: string) => string | null;
   broadcast: (data: Record<string, unknown>) => void;
@@ -196,10 +251,103 @@ export class SessionPollerScheduler {
       return;
     }
     claimedSessions.add(session.id);
-    this.run(poller, session, now);
+    const source = this.sourceOf(poller);
+    const skip = this.desktopSkip(session, source);
+    if (skip) {
+      this.skip(poller, session, now, skip);
+      return;
+    }
+    this.run(poller, session, now, source);
   }
 
-  private run(poller: SessionPoller, session: PollerSessionLike, now: Date): void {
+  private sourceOf(poller: SessionPoller): DesktopTurnSource {
+    return {
+      kind: 'poller',
+      actingForUserId: this.deps.store.createdBy(poller.id),
+      ref: poller.id,
+    };
+  }
+
+  /** Why the session's machine cannot take this run now, or null when it can (or there is none). */
+  private desktopSkip(session: PollerSessionLike, source: DesktopTurnSource): PollerSkip | null {
+    if (!this.deps.desktopTurnCheck) return null;
+    let check: PollerDesktopCheck | null;
+    try {
+      check = this.deps.desktopTurnCheck(session, source);
+    } catch (err) {
+      this.logger.warn(`[pollers] desktop check failed session=${session.id}: ${errMessage(err)}`);
+      return null;
+    }
+    if (!check) return null;
+    return pollerSkipFromDecision(check.decision, check.machine);
+  }
+
+  private skip(
+    poller: SessionPoller,
+    session: PollerSessionLike,
+    now: Date,
+    skip: PollerSkip,
+  ): void {
+    const recorded = this.deps.store.recordSkip(poller.id, skip.reason, skip.code, now);
+    if (recorded) this.announceSkip(recorded.poller, recorded.newReason, session, skip);
+  }
+
+  private announceSkip(
+    updated: SessionPoller,
+    newReason: boolean,
+    session: PollerSessionLike,
+    skip: PollerSkip,
+  ): void {
+    this.emitUpdate(updated);
+    this.logger.log(
+      `[pollers] skipped session=${session.id} poller=${updated.id} run=${updated.runCount} code=${skip.code}`,
+    );
+    const task = truncate(updated.task, 80);
+    // One session note per streak of the same reason, not one per interval.
+    if (newReason) {
+      const resume =
+        skip.code === 'offline'
+          ? ' Runs that fall due while it is offline are skipped; the next run after it reconnects goes ahead.'
+          : '';
+      try {
+        this.deps.persistSystemMessage?.(
+          session.id,
+          `Poller run ${updated.runCount} skipped: ${skip.reason}${resume}`,
+          { kind: 'session_poller_skipped', pollerId: updated.id, code: skip.code },
+        );
+      } catch (err) {
+        this.logger.warn(`[pollers] system message failed: ${errMessage(err)}`);
+      }
+    }
+    if (skip.code === 'automation_off') {
+      // The switch stays off until the owner flips it: say so once.
+      if (newReason) {
+        this.notify(
+          updated,
+          session,
+          'skipped',
+          `Poller paused: ${task}`,
+          `Automated turns are off in the desktop app on ${skip.machine}. Turn them back on there to resume this poller.`,
+        );
+      }
+    } else if (updated.notifyEachRun) {
+      this.notify(
+        updated,
+        session,
+        'skipped',
+        `Poller run ${updated.runCount} skipped: ${task}`,
+        `Skipped: ${skip.reason}`,
+      );
+    }
+    if (isPollerReminderRun(updated)) this.notifyReminder(updated, session);
+  }
+
+  private run(
+    poller: SessionPoller,
+    session: PollerSessionLike,
+    now: Date,
+    source: DesktopTurnSource,
+  ): void {
     const content = buildPollerRunPrompt(poller, now);
     const updated = this.deps.store.recordRun(poller.id, now);
     if (!updated) return;
@@ -211,9 +359,21 @@ export class SessionPollerScheduler {
     // An unbounded poller never finishes on its own, so nudge the owner now
     // and then that it is still spending turns. Independent of notifyEachRun.
     if (isPollerReminderRun(updated)) this.notifyReminder(updated, session);
+    let skipped: PollerSkip | null = null;
     const settle = (ok: boolean): void => {
       this.inFlight.delete(poller.id);
-      if (ok && updated.notifyEachRun) this.notifyRun(updated, session);
+      if (skipped) {
+        const marked = this.deps.store.markRunSkipped(
+          poller.id,
+          skipped.reason,
+          skipped.code,
+          this.now(),
+        );
+        if (marked) this.announceSkip(marked.poller, marked.newReason, session, skipped);
+      } else if (ok) {
+        this.deps.store.clearSkipNotice(poller.id);
+        if (updated.notifyEachRun) this.notifyRun(updated, session);
+      }
       // Close promptly when that was the last run instead of waiting a tick.
       const current = this.deps.store.get(poller.id);
       if (
@@ -232,10 +392,9 @@ export class SessionPollerScheduler {
           sessionId: session.id,
           content,
           _sessionPollerRun: true,
-          _desktopTurnSource: {
-            kind: 'poller',
-            actingForUserId: this.deps.store.createdBy(poller.id),
-            ref: poller.id,
+          _desktopTurnSource: source,
+          _onDesktopSkip: (skip) => {
+            skipped = skip;
           },
         }),
       ).then(
@@ -300,7 +459,7 @@ export class SessionPollerScheduler {
   private notify(
     poller: SessionPoller,
     session: PollerSessionLike,
-    kind: 'run' | 'complete' | 'reminder',
+    kind: 'run' | 'skipped' | 'complete' | 'reminder',
     title: string,
     body: string,
   ): void {

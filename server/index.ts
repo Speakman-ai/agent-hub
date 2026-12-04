@@ -353,6 +353,7 @@ import { desktopTurnSourceLabel, queuedDesktopTurnSource } from './desktop-runne
 import {
   attachDesktopRunnerStatusBroadcast,
   setDesktopRunnerOwnerLookup,
+  desktopAutomationCheck,
   desktopRunnerState,
   desktopRunnerTarget,
   machineLabel,
@@ -2030,6 +2031,14 @@ const backgroundShellWatcher = new BackgroundShellWatcher({
 // Session pollers: user-confirmed recurring checks ("every 30 min check dev
 // for new tickets until 9am") that wake one session until their window ends.
 const sessionPollerStore = new SessionPollerStore(getDb());
+sessionPollerStore.setMachineLookup((sessionId) => {
+  const target = desktopRunnerTarget(stmts!.getSession.get(sessionId) as SessionRow | undefined);
+  if (!target) return null;
+  return {
+    name: machineLabel(target),
+    online: desktopRunnerState(getSessionOwner(sessionId), target).online,
+  };
+});
 setActivePollerLookup((sessionId) =>
   summarizeActivePollers(sessionPollerStore.listActiveForSession(sessionId)),
 );
@@ -2058,6 +2067,8 @@ const sessionPollerScheduler = new SessionPollerScheduler({
   isSessionAwaitingUserInput: (sessionId) =>
     isPollerBlockedByUserInput(stmts!.getMessages.all(sessionId) as MessageRow[]),
   dispatchChat: (msg) => handleChat!(null, msg as unknown as ChatMessage),
+  desktopTurnCheck: (session, source) =>
+    desktopAutomationCheck(session as SessionRow, getSessionOwner(session.id), source),
   getLatestAssistantText: (sessionId) => {
     const messages = stmts!.getMessages.all(sessionId) as MessageRow[];
     for (let i = messages.length - 1; i >= 0; i--) {

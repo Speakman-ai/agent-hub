@@ -5,9 +5,11 @@ import Database from 'better-sqlite3';
 import { SessionPollerStore } from '../session-pollers/session-poller-store.js';
 
 let ownsSession = true;
+let sessionOwner: string | null = null;
+let authUserId: string | undefined;
 vi.mock('../session-ownership.js', () => ({
   userOwnsSession: () => ownsSession,
-  getSessionOwner: () => null,
+  getSessionOwner: () => sessionOwner,
 }));
 
 const { default: createSessionPollerRoutes } = await import('./session-pollers.js');
@@ -26,6 +28,10 @@ function app() {
   } as unknown as Parameters<typeof createSessionPollerRoutes>[0];
   const a = express();
   a.use(express.json());
+  a.use((req, _res, next) => {
+    (req as { authUserId?: string }).authUserId = authUserId;
+    next();
+  });
   a.use(createSessionPollerRoutes(deps));
   return supertest(a);
 }
@@ -41,6 +47,8 @@ const body = {
 
 beforeEach(() => {
   ownsSession = true;
+  sessionOwner = null;
+  authUserId = undefined;
   store = new SessionPollerStore(new Database(':memory:'));
   broadcast = vi.fn();
   kick = vi.fn();
@@ -126,5 +134,40 @@ describe('session poller routes', () => {
     session = { id: 'sess-2', agent_id: 'agent-1', deleted_at: null };
     const res = await app().post(`/api/sessions/sess-2/pollers/${created.body.poller.id}/stop`);
     expect(res.status).toBe(404);
+  });
+
+  describe('on a desktop-run session', () => {
+    beforeEach(() => {
+      sessionOwner = 'owner-1';
+      session = {
+        id: 'sess-1',
+        agent_id: 'agent-1',
+        deleted_at: null,
+        runner_kind: 'desktop',
+        runner_machine_id: 'mac-1',
+        runner_machine_name: 'Ryan MacBook',
+      };
+    });
+
+    it('lets the owner start a poller and records them as its creator', async () => {
+      authUserId = 'owner-1';
+      const res = await app().post('/api/sessions/sess-1/pollers').send(body);
+      expect(res.status).toBe(201);
+      expect(store.createdBy(res.body.poller.id)).toBe('owner-1');
+      expect(kick).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses anyone else, saying why', async () => {
+      authUserId = 'member-2';
+      const res = await app().post('/api/sessions/sess-1/pollers').send(body);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe(
+        'This session runs on Ryan MacBook. Only its owner can start a poller on it.',
+      );
+      expect(store.listForSession('sess-1')).toHaveLength(0);
+
+      authUserId = undefined;
+      expect((await app().post('/api/sessions/sess-1/pollers').send(body)).status).toBe(403);
+    });
   });
 });

@@ -19,6 +19,8 @@ import {
   pollerStartDurationMinutes,
   shouldReconcilePoller,
   type SessionPoller,
+  pollerMachineLine,
+  pollerSkipLine,
 } from './sessionPoller';
 
 const fence = (body: string) => '```agenthub:poller\n' + body + '\n```';
@@ -405,5 +407,42 @@ describe('run-until-stopped pollers', () => {
     )!;
     const plan = planPollerSchedule(p, { anchor: new Date(), now: new Date() });
     expect(plan.initialDurationMinutes).toBe(0);
+  });
+});
+
+describe('pollerMachineLine', () => {
+  const machine = (online: boolean) => ({ name: 'Ryan MacBook', online });
+
+  it('is null for sessions the Hub runs', () => {
+    expect(pollerMachineLine({ status: 'active' })).toBeNull();
+    expect(pollerMachineLine({ status: 'active', machine: null })).toBeNull();
+    expect(pollerMachineLine(null)).toBeNull();
+  });
+
+  it('names the machine, and says runs are skipped while it is offline', () => {
+    expect(pollerMachineLine({ status: 'active', machine: machine(true) })).toBe(
+      'Runs on Ryan MacBook',
+    );
+    expect(pollerMachineLine({ status: 'active', machine: machine(false) })).toBe(
+      'Runs on Ryan MacBook. It is offline, so runs are skipped until it reconnects.',
+    );
+    expect(pollerMachineLine({ status: 'completed', machine: machine(false) })).toBe(
+      'Runs on Ryan MacBook',
+    );
+  });
+
+  it('has no em or en dashes', () => {
+    expect(pollerMachineLine({ status: 'active', machine: machine(false) })).not.toMatch(/[–—]/);
+  });
+});
+
+describe('pollerSkipLine', () => {
+  it('counts skipped runs with the last reason', () => {
+    expect(pollerSkipLine({ skippedRuns: 0, lastSkipReason: null })).toBeNull();
+    expect(pollerSkipLine({})).toBeNull();
+    expect(pollerSkipLine({ skippedRuns: 1, lastSkipReason: 'Ryan MacBook is offline.' })).toBe(
+      '1 run skipped. Last: Ryan MacBook is offline.',
+    );
+    expect(pollerSkipLine({ skippedRuns: 3, lastSkipReason: null })).toBe('3 runs skipped.');
   });
 });
