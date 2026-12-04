@@ -342,6 +342,7 @@ import createMeBrowserProfilesRoutes from './routes/me-browser-profiles.js';
 import createApprovalsRoutes from './routes/approvals.js';
 import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
 import createDesktopRunnersRoutes from './routes/desktop-runners.js';
+import createEpicRunTargetRoutes from './routes/epic-run-target.js';
 import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import {
@@ -606,6 +607,10 @@ import {
   restoreAutonomousCrons,
   attachEpicManager,
   spawnEpicWorkerForCard,
+  noteDesktopWorkerTurnOutcome,
+  noteDesktopWorkerTurnStart,
+  desktopWorkerTurnRefusal,
+  resumeEpicDispatchOnRunnerChanges,
 } from './autonomous.js';
 import { EpicManager, setEpicManager } from './epic-manager.js';
 import { getSessionOwner, setSessionOwner } from './session-ownership.js';
@@ -2779,6 +2784,9 @@ app.use(createSkillRoutes(routeDeps));
 app.use(createSkillEvalRoutes(routeDeps));
 app.use(createBackgroundAgentRoutes(routeDeps));
 app.use(createSessionDispatchRoutes(routeDeps));
+app.use(
+  createEpicRunTargetRoutes({ ...routeDeps, onTargetChanged: () => tryAutonomousDispatch() }),
+);
 app.use(createOrganizationDispatchRoutes());
 app.use(createBoardRoutes(routeDeps));
 app.use(createConfigRoutes(routeDeps));
@@ -3083,6 +3091,8 @@ attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
   };
   // A held Finalize fix turn: the run says it waits for the machine.
   const heldFinalizeDetail = heldFinalizeTurnPhaseDetail({ stmts: stmts!, broadcast });
+  // Epics that run workers on a machine pick up again when it reconnects.
+  resumeEpicDispatchOnRunnerChanges(desktopRunnerRegistry);
   attachHeldTurnDelivery({
     store: heldTurns,
     registry: desktopRunnerRegistry,
@@ -3405,6 +3415,9 @@ const chatHandler = createChatHandler({
     })),
   autoCommitAndPR,
   tryAutonomousDispatch,
+  noteDesktopWorkerTurn: noteDesktopWorkerTurnOutcome,
+  noteDesktopWorkerTurnStart,
+  desktopWorkerTurnRefusal,
 } as ChatHandlerDeps);
 handleChat = chatHandler.handleChat as (ws: unknown, msg: ChatMessage) => Promise<void>;
 saveErrorMessage = chatHandler.saveErrorMessage;

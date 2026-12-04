@@ -17,7 +17,6 @@ const input = (over: Partial<DesktopRunForwardInput> = {}): DesktopRunForwardInp
   agentRole: 'dev',
   sessionMode: 'chat',
   workflowProject: false,
-  epicCard: false,
   ...over,
 });
 
@@ -44,15 +43,6 @@ describe('checkDesktopRunForward', () => {
       machineName: 'Alice Mac',
     });
     expect(checkDesktopRunForward(input({ sessionMode: 'orchestrate' }), registry).ok).toBe(true);
-  });
-
-  it("sends an epic card's worker to the cloud", () => {
-    connect();
-    expect(checkDesktopRunForward(input({ epicCard: true }), registry)).toMatchObject({
-      ok: false,
-      status: 409,
-      error: "An epic card's worker starts in the cloud. Forward it to Cloud.",
-    });
   });
 
   it('refuses another user, a closed mode, an offline machine and an outdated app', () => {

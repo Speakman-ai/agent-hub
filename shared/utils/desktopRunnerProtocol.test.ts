@@ -39,8 +39,10 @@ describe('desktop runner protocol', () => {
         appVersion: '1.2.3',
         folders: [],
         automatedTurns: false,
+        workerSessionCap: 3,
       },
       { type: 'runner-settings', automatedTurns: true },
+      { type: 'runner-settings', automatedTurns: true, workerSessionCap: 1 },
       {
         type: 'turn-error',
         turnId: 't1',
@@ -115,6 +117,10 @@ describe('desktop runner protocol', () => {
     ).toBe(false);
     expect(parseHubToRunnerFrame({ type: 'cancel', turnId: '../etc' }).ok).toBe(false);
     expect(parseRunnerToHubFrame({ type: 'runner-settings', automatedTurns: 'no' }).ok).toBe(false);
+    expect(
+      parseRunnerToHubFrame({ type: 'runner-settings', automatedTurns: true, workerSessionCap: 0 })
+        .ok,
+    ).toBe(false);
     expect(
       parseHubToRunnerFrame({
         type: 'turn',

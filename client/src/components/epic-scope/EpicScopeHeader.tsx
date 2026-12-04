@@ -1,5 +1,6 @@
-import { MessagesSquare, PauseCircle, WifiOff } from 'lucide-react';
+import { Laptop, MessagesSquare, PauseCircle, WifiOff } from 'lucide-react';
 import { epicManagerWaitLabel } from '@shared/utils/desktopRunSession';
+import { epicRunTargetLabel, epicRunTargetWait } from '@shared/utils/epicRunTarget';
 import { countDoneTickets, columnNameById, specProgress } from '../../utils/epicScopeStats';
 import EpicWorkingBadge from './EpicWorkingBadge';
 
@@ -23,6 +24,8 @@ export default function EpicScopeHeader({
   const ticketProgress = total > 0 ? Math.round((done / total) * 100) : 0;
   const spec = specProgress(specItems);
   const managerWait = epicManagerWaitLabel(epic);
+  const runsOn = epicRunTargetLabel(epic);
+  const dispatchWait = epicRunTargetWait(epic);
 
   return (
     <div
@@ -82,6 +85,24 @@ export default function EpicScopeHeader({
             >
               <WifiOff size={12} />
               {managerWait}
+            </p>
+          ) : null}
+          {runsOn ? (
+            <p
+              data-testid="epic-runs-on"
+              className="mb-1.5 flex items-center gap-1.5 text-[11px] text-gray-400"
+            >
+              <Laptop size={12} />
+              {runsOn}
+            </p>
+          ) : null}
+          {dispatchWait ? (
+            <p
+              data-testid="epic-dispatch-waiting"
+              className="mb-1.5 flex items-center gap-1.5 text-[11px] text-amber-300"
+            >
+              <WifiOff size={12} />
+              {dispatchWait}
             </p>
           ) : null}
           {epic.description ? (

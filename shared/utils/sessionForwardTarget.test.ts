@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { sessionForwardRunner, sessionForwardTargets } from './sessionForwardTarget';
+import {
+  sessionForwardRunner,
+  sessionForwardTargetText,
+  sessionForwardTargets,
+} from './sessionForwardTarget';
 
 describe('sessionForwardTargets', () => {
   it('offers Cloud only outside the desktop app or before the project is linked', () => {
@@ -47,5 +51,22 @@ describe('sessionForwardTargets', () => {
     });
     expect(sessionForwardRunner('cloud', 'mac-1')).toBeUndefined();
     expect(sessionForwardRunner('this-computer', null)).toBeUndefined();
+  });
+});
+
+describe('sessionForwardTargetText', () => {
+  it("says an epic card's worker runs where the epic says", () => {
+    expect(sessionForwardTargetText('cloud', null)).toBe('Cloud');
+    expect(sessionForwardTargetText('cloud', 'card-7')).toBe("The epic's run target");
+    expect(sessionForwardTargetText('cloud', 'card-7', { kind: 'cloud' })).toBe(
+      "Cloud (epic's target)",
+    );
+    expect(
+      sessionForwardTargetText('cloud', 'card-7', {
+        kind: 'desktop',
+        machineId: 'mac-1',
+        machineName: 'Ana Mac',
+      }),
+    ).toBe("Ana Mac (epic's target)");
   });
 });

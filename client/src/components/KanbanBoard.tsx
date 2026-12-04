@@ -1,4 +1,5 @@
 import ProjectIcon from './ProjectIcon';
+import { cardMachineWait } from '@shared/utils/epicRunTarget';
 import { useState, useEffect, useCallback, useRef, useMemo, memo } from 'react';
 import {
   Plus,
@@ -14,6 +15,7 @@ import {
   Check,
   Eye,
   Unlink,
+  Laptop,
   CheckSquare,
   Square,
   Pencil,
@@ -250,7 +252,9 @@ const KanbanCard = memo(function KanbanCard({
   onToggleSelect,
   onToggleHighPriority,
   qaIndicator = null,
+  columnName = null,
 }: any) {
+  const machineWait = cardMachineWait(card, columnName);
   const cardEpic = card.epic_id ? epics.find((e: any) => e.id === card.epic_id) : null;
   const shortLabel = cardShortLabel(board?.card_prefix, card.short_id);
   const cardLabels = card.labels ? card.labels.split(',').filter(Boolean) : [];
@@ -329,6 +333,15 @@ const KanbanCard = memo(function KanbanCard({
               >
                 <Lock size={11} />
                 {card.blockers.filter((b: any) => !b.done).length}
+              </span>
+            )}
+            {machineWait && (
+              <span
+                className="inline-flex items-center gap-0.5 text-[10px] font-medium text-amber-300/90"
+                title={machineWait}
+                data-testid="card-machine-wait-badge"
+              >
+                <Laptop size={11} />
               </span>
             )}
             {card.orphaned_at && (
@@ -475,6 +488,7 @@ const SortableCard = memo(function SortableCard({
   dragDisabled,
   onClearSelection,
   qaIndicator = null,
+  columnName = null,
 }: any) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: card.id,
@@ -517,6 +531,7 @@ const SortableCard = memo(function SortableCard({
         onToggleSelect={onToggleSelect}
         onToggleHighPriority={onToggleHighPriority}
         qaIndicator={qaIndicator}
+        columnName={columnName}
       />
     </div>
   );
@@ -2345,6 +2360,7 @@ export default function KanbanBoard({
                               onClearSelection={clearSelection}
                               onToggleHighPriority={quickToggleHighPriority}
                               qaIndicator={qaIndicatorByCard.get(card.id) ?? null}
+                              columnName={col.name}
                             />
                           ))}
                         </SortableContext>
@@ -2407,6 +2423,9 @@ export default function KanbanBoard({
                     board={board}
                     epics={epics}
                     assignableUsers={assignableUsers}
+                    columnName={
+                      (columns || []).find((c: any) => c.id === activeCard.column_id)?.name ?? null
+                    }
                     overlay
                   />
                 ) : null;

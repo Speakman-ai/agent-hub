@@ -22,6 +22,7 @@ import {
   desktopRunMachineBoundReason,
   desktopRunFinalizeBlock,
   isDesktopRunnerStatusEvent,
+  publishDesktopRunnerStatus,
 } from '@shared/utils/desktopRunSession';
 import {
   bulkEpicCloseConfirmMessage,
@@ -2870,6 +2871,7 @@ export default function App({ initialView }: any = {}) {
           break;
         case 'desktop_runner_status':
           if (isDesktopRunnerStatusEvent(data)) {
+            publishDesktopRunnerStatus(data);
             window.dispatchEvent(new Event(SESSION_POLLERS_RELOAD_EVENT));
             setSessions((prev: any) => applyDesktopRunnerStatus(prev, data));
             setSessionsByAgentId((prev: any) => {

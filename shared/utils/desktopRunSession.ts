@@ -192,3 +192,28 @@ export function epicManagerWaitLabel(
   const machine = epic?.manager_waiting_for_machine?.trim();
   return machine ? `Manager waiting for ${machine}. Updates go out when it reconnects.` : null;
 }
+
+type DesktopRunnerStatusListener = (event: DesktopRunnerStatusEvent) => void;
+const runnerStatusListeners = new Set<DesktopRunnerStatusListener>();
+
+/**
+ * Listen for a machine of the signed-in person coming or going. The web and
+ * mobile socket handlers call `publishDesktopRunnerStatus`; views that list
+ * machines (the epic run-target picker) reload on it. Returns the unsubscribe.
+ */
+export function subscribeDesktopRunnerStatus(listener: DesktopRunnerStatusListener): () => void {
+  runnerStatusListeners.add(listener);
+  return () => {
+    runnerStatusListeners.delete(listener);
+  };
+}
+
+export function publishDesktopRunnerStatus(event: DesktopRunnerStatusEvent): void {
+  for (const listener of [...runnerStatusListeners]) {
+    try {
+      listener(event);
+    } catch {
+      /* one bad listener must not stop the others */
+    }
+  }
+}

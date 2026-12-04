@@ -60,6 +60,7 @@ import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatc
 import { ORCHESTRATE_AUTO_START_MS } from './orchestrate-auto-start.js';
 import { buildEpicCompleteManualTestingSection } from './epic-manual-testing.js';
 import { buildEpicCompleteSpecAuditSection } from './epic-spec-coverage.js';
+import { epicRunTarget, runTargetMachineLabel } from './desktop-runner/epic-run-target.js';
 
 /** Events collected for this long before one wake message goes out. */
 export const EPIC_MANAGER_WAKE_DEBOUNCE_MS = 3_000;
@@ -182,6 +183,8 @@ const EVENT_LABEL: Record<EpicWorkerEventKind, string> = {
   error: 'error',
   phase_complete: 'phase complete',
   epic_complete: 'epic complete',
+  machine_wait: 'waiting for the machine',
+  finalize_wait: 'waiting for Finalize',
 };
 
 // Lower sorts first in the wake message; also decides which of a worker's
@@ -196,6 +199,8 @@ const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
   done: 6,
   cancelled: 7,
   requeued: 8,
+  finalize_wait: 9,
+  machine_wait: 10,
 };
 
 export class EpicManager implements EpicManagerPort {
@@ -1141,6 +1146,14 @@ export class EpicManager implements EpicManagerPort {
         out.push(`- ${EVENT_LABEL[event.kind]}: ${who}${ref}${detail}`);
       }
       if (disputes.length) out.push('', '### Disputed reviews', '', DISPUTE_GUIDE, ...disputes);
+    }
+    const runsOn = epicRunTarget(epic);
+    if (runsOn) {
+      out.push(
+        '',
+        `Workers for this epic run on ${runTargetMachineLabel(runsOn)}, the starter's machine; the epic's run target decides that, not the forward card.`,
+      );
+      if (epic.run_target_wait) out.push('', `**Dispatch is waiting.** ${epic.run_target_wait}`);
     }
     if (ready.length) {
       out.push(

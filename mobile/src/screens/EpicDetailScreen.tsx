@@ -32,6 +32,8 @@ import {
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import LinkedTodosPanel from '../components/LinkedTodosPanel';
 import { epicManagerWaitLabel } from '@shared/utils/desktopRunSession';
+import { epicRunTargetLabel, epicRunTargetWait } from '@shared/utils/epicRunTarget';
+import EpicRunTargetPicker from '../components/EpicRunTargetPicker';
 
 function phaseFormFromRow(phase: any) {
   return {
@@ -111,6 +113,16 @@ export function EpicSummary({
       {epicManagerWaitLabel(epic) ? (
         <Text style={styles.managerWait} testID="epic-manager-waiting">
           {epicManagerWaitLabel(epic)}
+        </Text>
+      ) : null}
+      {epicRunTargetLabel(epic) ? (
+        <Text style={styles.runsOn} testID="epic-runs-on">
+          {epicRunTargetLabel(epic)}
+        </Text>
+      ) : null}
+      {epicRunTargetWait(epic) ? (
+        <Text style={styles.managerWait} testID="epic-dispatch-waiting">
+          {epicRunTargetWait(epic)}
         </Text>
       ) : null}
       {onPausePlanning && epic.manager_state === 'orchestrating' ? (
@@ -851,6 +863,8 @@ export default function EpicDetailScreen({ route, navigation }: any) {
             }}
           />
 
+          <EpicRunTargetPicker projectId={projectId} epic={epic} />
+
           <View style={styles.actionRow}>
             <TouchableOpacity
               style={[styles.scopeBtn, scoping && { opacity: 0.5 }]}
@@ -1065,6 +1079,7 @@ const styles = StyleSheet.create({
   workingBadgeText: { fontSize: 10, fontWeight: '700', color: colors.indigo400 },
   summaryDesc: { fontSize: 13, color: colors.gray400, marginTop: 6, lineHeight: 18 },
   managerWait: { fontSize: 12, color: colors.amber400, marginTop: 6 },
+  runsOn: { fontSize: 12, color: colors.gray400, marginTop: 6 },
   statsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, marginTop: 12 },
   statCell: {},
   statLabel: { fontSize: 10, textTransform: 'uppercase', color: colors.gray600, marginBottom: 2 },

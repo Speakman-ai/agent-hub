@@ -98,3 +98,26 @@ describe('EpicScopeHeader working spinner', () => {
     expect(screen.queryByTestId('epic-working-e1')).toBeNull();
   });
 });
+
+describe('EpicScopeHeader machine target', () => {
+  it('says where workers run and why dispatch waits', () => {
+    render(
+      <EpicScopeHeader
+        epic={{
+          id: 'e1',
+          name: 'Checkout',
+          run_target_machine_id: 'mac-1',
+          run_target_machine_name: 'Ana Mac',
+          run_target_wait: 'Waiting for Ana Mac: it is offline.',
+        }}
+        phases={[]}
+        tickets={[]}
+        columns={[]}
+      />,
+    );
+    expect(screen.getByTestId('epic-runs-on')).toHaveTextContent('Workers run on Ana Mac');
+    expect(screen.getByTestId('epic-dispatch-waiting')).toHaveTextContent(
+      'Waiting for Ana Mac: it is offline.',
+    );
+  });
+});

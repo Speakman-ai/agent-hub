@@ -149,15 +149,29 @@ function errorText(err: unknown): string {
 }
 
 /**
- * How a desktop-run turn ended: `completed` when the machine finished it
+ * How a desktop-run turn ended. `completed` means the machine finished it
  * without an error, which is when Finalize automation may look at it.
+ * `delivered` is false when the machine never got the turn (refused before
+ * sending, or the send itself failed), true when it failed while running.
  */
-export type DesktopTurnOutcome = 'completed' | 'cancelled' | 'failed' | 'undelivered';
+export type DesktopRunnerTurnOutcome =
+  | { status: 'completed' }
+  | { status: 'cancelled' }
+  | { status: 'failed'; disconnected: boolean; delivered: boolean };
+
+/**
+ * Whether the machine never got the turn and is still reachable, so a
+ * finished worker's freed machine slot and Finalize wait can be given back.
+ * A turn that failed while running changed the worker's state, so it is not.
+ */
+export function desktopTurnNeverRan(outcome: DesktopRunnerTurnOutcome): boolean {
+  return outcome.status === 'failed' && !outcome.delivered && !outcome.disconnected;
+}
 
 export async function runDesktopRunnerTurn(
   deps: DesktopTurnDeps,
   args: DesktopTurnArgs,
-): Promise<DesktopTurnOutcome> {
+): Promise<DesktopRunnerTurnOutcome> {
   const { sessionId, target } = args;
   const logger = deps.logger ?? { warn: (m: string) => console.warn(m) };
   const stored = new Set<string>();
@@ -260,7 +274,7 @@ export async function runDesktopRunnerTurn(
       args.onUndelivered({ code: 'update_app', reason: DESKTOP_RUN_UPDATE_APP_REFUSAL });
     } else fail(DESKTOP_RUN_UPDATE_APP_REFUSAL);
     deps.recomputeState(sessionId);
-    return 'undelivered';
+    return { status: 'failed', disconnected: false, delivered: false };
   }
   // An app too old to resolve placeholders keeps the Hub paths it always got.
   const skillPaths =
@@ -296,7 +310,7 @@ export async function runDesktopRunnerTurn(
       );
     } else fail(offline ? desktopRunnerOfflineMessage(target) : errorText(err));
     deps.recomputeState(sessionId);
-    return 'undelivered';
+    return { status: 'failed', disconnected: offline, delivered: false };
   }
 
   const handle = wrapGuestChatProcess(() => turn.cancel());
@@ -316,7 +330,7 @@ export async function runDesktopRunnerTurn(
   }
   deps.recomputeState(sessionId);
 
-  let outcome: DesktopTurnOutcome = 'completed';
+  let outcome: DesktopRunnerTurnOutcome = { status: 'completed' };
   try {
     for await (const event of turn.events) onEvent(event);
     const { cancelled, stoppedOnMachine } = await turn.done;
@@ -337,15 +351,15 @@ export async function runDesktopRunnerTurn(
       });
     }
     if (cancelled) {
-      outcome = 'cancelled';
+      outcome = { status: 'cancelled' };
       deps.broadcast({ type: 'interrupted', sessionId });
-    } else if (errored) outcome = 'failed';
+    } else if (errored) outcome = { status: 'failed', disconnected: false, delivered: true };
   } catch (err) {
-    outcome = 'failed';
     storePartials();
     const disconnected =
       err instanceof DesktopRunnerTurnError &&
       (err.code === 'disconnected' || err.code === 'offline');
+    outcome = { status: 'failed', disconnected, delivered: true };
     fail(
       disconnected
         ? `${machineLabel(target)} disconnected before the turn finished. ${errorText(err)}`

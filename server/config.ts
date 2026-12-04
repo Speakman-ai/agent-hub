@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { assertSafeTestDataDir, isTestContext } from './db-safety.js';
 import type { AppConfig, ProjectMode } from './types.js';
 import { CURSOR_AGENT_HUB_MODEL_ALLOWLIST } from './cursor-agent-allowlist.js';
+import { DEFAULT_DESKTOP_WORKER_SESSION_CAP } from './desktop-runner/epic-run-target.js';
 import {
   resolveSpawnPath,
   refreshShellPath,
@@ -39,6 +40,14 @@ import {
   resolveSkillEvalHistoryLimit,
 } from './skill-eval-history-schema.js';
 import { deriveLocalDockerPreviewSubdomainBase } from './preview/preview-routing-mode.js';
+
+/** Epic workers one desktop machine runs at once when its app reports no cap. */
+export function resolveDesktopWorkerSessionCap(raw: unknown): number {
+  const n = typeof raw === 'string' ? Number(raw.trim()) : raw;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 32
+    ? n
+    : DEFAULT_DESKTOP_WORKER_SESSION_CAP;
+}
 
 export { refreshShellPath, getCachedShellPath };
 
@@ -720,6 +729,9 @@ const config: AppConfig = {
   ),
   lessonEvalDailyCap: resolveLessonEvalDailyCap(
     process.env.AGENT_HUB_LESSON_EVAL_DAILY_CAP ?? fileConfig.lessonEvalDailyCap,
+  ),
+  desktopWorkerSessionCap: resolveDesktopWorkerSessionCap(
+    process.env.AGENT_HUB_DESKTOP_WORKER_SESSION_CAP ?? fileConfig.desktopWorkerSessionCap,
   ),
 
   // DB statement instrumentation (Phase 1 async-DB epic)

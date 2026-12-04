@@ -51,6 +51,8 @@ export interface DesktopRunnerInfo {
   capabilities?: DesktopRunnerCapability[];
   /** The machine's switch for automated turns on this Hub; absent means allowed. */
   automatedTurns?: boolean;
+  /** Epic workers the machine runs at once; absent uses the Hub default. */
+  workerSessionCap?: number;
 }
 
 /** The transport behind one registered runner. */
@@ -376,6 +378,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         return;
       case 'runner-settings':
         entry.info.automatedTurns = frame.automatedTurns;
+        if (frame.workerSessionCap !== undefined) {
+          entry.info.workerSessionCap = frame.workerSessionCap;
+        }
         this.emit('settings', { ...entry.info });
         return;
       case 'event': {

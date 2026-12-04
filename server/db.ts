@@ -3414,6 +3414,31 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE kanban_epics ADD COLUMN manager_session_id TEXT DEFAULT NULL');
   }
+  // Where the epic's workers run: null for the cloud, else a desktop machine
+  // of the person who set it (`run_target_user_id`). `run_target_wait` is why
+  // dispatch to that machine is waiting right now, shown on the epic page.
+  try {
+    db.prepare('SELECT run_target_machine_id FROM kanban_epics LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE kanban_epics ADD COLUMN run_target_machine_id TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE kanban_epics ADD COLUMN run_target_machine_name TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE kanban_epics ADD COLUMN run_target_user_id TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE kanban_epics ADD COLUMN run_target_wait TEXT DEFAULT NULL');
+  }
+  // Why an epic card is waiting on its machine: dispatch to an offline or full
+  // machine, or a worker done there that waits for a Finalize press.
+  try {
+    db.prepare('SELECT machine_wait FROM kanban_cards LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE kanban_cards ADD COLUMN machine_wait TEXT DEFAULT NULL');
+  }
+  // dispatch | disconnected | finalize: only a finalize wait frees the
+  // machine's worker slot, since the worker is done there.
+  try {
+    db.prepare('SELECT machine_wait_kind FROM kanban_cards LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE kanban_cards ADD COLUMN machine_wait_kind TEXT DEFAULT NULL');
+  }
   // Per-card bookkeeping for the manager: when a card was last offered to it
   // (null once claimed or withdrawn), how often, and how many workers it has
   // started for the card (the retry cap).
@@ -7265,6 +7290,42 @@ function initDb(dataDir: string): void {
       `UPDATE kanban_epics SET manager_session_id = ?, updated_at = datetime('now') WHERE id = ?`,
     ),
     getEpicByManagerSession: db.prepare('SELECT * FROM kanban_epics WHERE manager_session_id = ?'),
+    setEpicRunTarget: db.prepare(
+      `UPDATE kanban_epics SET run_target_machine_id = ?, run_target_machine_name = ?, run_target_user_id = ?, run_target_wait = NULL, updated_at = datetime('now') WHERE id = ?`,
+    ),
+    setEpicRunTargetWait: db.prepare(
+      'UPDATE kanban_epics SET run_target_wait = ? WHERE id = ? AND run_target_wait IS NOT ?',
+    ),
+    setKanbanCardMachineWait: db.prepare(
+      'UPDATE kanban_cards SET machine_wait = ?, machine_wait_kind = ? WHERE id = ?',
+    ),
+    // Only cards waiting to be dispatched (no worker assigned yet); a worker's
+    // own wait (Finalize, disconnected) stays until that worker moves on.
+    clearKanbanCardMachineWaitsForEpic: db.prepare(
+      "UPDATE kanban_cards SET machine_wait = NULL, machine_wait_kind = NULL WHERE epic_id = ? AND machine_wait IS NOT NULL AND (assignee IS NULL OR trim(assignee) = '')",
+    ),
+    // Machines a user has run desktop-run sessions on, per agent, so the epic
+    // target picker can offer machines that are offline now.
+    listDesktopMachinesSeenByUser: db.prepare(
+      `SELECT s.runner_machine_id AS machine_id, s.agent_id AS agent_id,
+              MAX(s.runner_machine_name) AS machine_name, MAX(s.updated_at) AS last_seen
+         FROM sessions s
+        WHERE s.runner_kind = 'desktop' AND s.runner_machine_id IS NOT NULL AND s.owner_user_id = ?
+        GROUP BY s.runner_machine_id, s.agent_id ORDER BY last_seen DESC`,
+    ),
+    // Epic workers on a machine whose card is still In Progress and not
+    // waiting for Finalize: the ones the per-machine cap counts. A worker
+    // whose machine dropped mid-turn still counts: it resumes there.
+    listActiveDesktopWorkersOnMachine: db.prepare(
+      `SELECT s.id AS session_id, c.id AS card_id
+         FROM sessions s
+         JOIN kanban_cards c ON c.session_id = s.id
+         JOIN kanban_columns col ON col.id = c.column_id
+        WHERE s.runner_kind = 'desktop' AND s.runner_machine_id = ? AND s.owner_user_id = ?
+          AND s.deleted_at IS NULL AND s.worker_card_id = c.id
+          AND lower(trim(col.name)) = 'in progress'
+          AND (c.machine_wait IS NULL OR c.machine_wait_kind IS NOT 'finalize')`,
+    ),
     getKanbanCardTemplates: db.prepare(
       'SELECT * FROM kanban_card_templates WHERE board_id = ? ORDER BY name ASC, created_at ASC',
     ),

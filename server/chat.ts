@@ -9,7 +9,11 @@ import { getLocalPreviewContext } from './desktop-runner/local-preview.js';
 import { desktopRunPreviewStep } from './desktop-runner/local-preview-react.js';
 import { localDevServerSpecFromConfig } from './desktop-runner/hub-preview.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
-import { runDesktopRunnerTurn } from './desktop-runner/cloud-turn.js';
+import {
+  runDesktopRunnerTurn,
+  type DesktopRunnerTurnOutcome,
+  desktopTurnNeverRan,
+} from './desktop-runner/cloud-turn.js';
 import { desktopTurnAccess } from './desktop-runner/turn-access.js';
 import { DEFAULT_SKILLS_DIR } from './routes/skills.js';
 import {
@@ -21,7 +25,11 @@ import {
 } from './desktop-runner/session-runner.js';
 import { desktopHeldTurnStore, heldTurnPayload } from './desktop-runner/held-turns.js';
 import { encodeDesktopSentFrom, type DesktopSentFrom } from './desktop-runner/queued-messages.js';
-import { desktopTurnSourceLabel, machineLabelOf } from './desktop-runner/turn-policy.js';
+import {
+  desktopTurnSourceLabel,
+  machineLabelOf,
+  type DesktopTurnSourceKind,
+} from './desktop-runner/turn-policy.js';
 import { pollerSkipFromDecision } from './session-pollers/session-poller-scheduler.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
 import type { LocalTurnSnapshot } from './desktop-runner/turn-snapshot.js';
@@ -794,6 +802,27 @@ export interface ChatHandlerDeps {
     options?: { allowFinalizeAutoStart?: boolean },
   ) => Promise<void>;
   tryAutonomousDispatch: () => void;
+  /** A desktop-run turn ended; epic workers on a machine act on how. */
+  // Each worker hook gets what started the turn: Finalize and review turns
+  // neither take nor free a worker's machine slot.
+  noteDesktopWorkerTurn?: (
+    sessionId: string,
+    outcome: DesktopRunnerTurnOutcome,
+    source: DesktopTurnSourceKind | null,
+  ) => void;
+  /**
+   * A desktop-run turn is about to start: an epic worker takes its machine
+   * slot, or is refused while the machine is full.
+   */
+  noteDesktopWorkerTurnStart?: (
+    sessionId: string,
+    source: DesktopTurnSourceKind | null,
+  ) => { refused: string } | { restore: (() => void) | null };
+  /** Why a desktop-run epic worker may not resume now (its machine is full), or null. */
+  desktopWorkerTurnRefusal?: (
+    sessionId: string,
+    source: DesktopTurnSourceKind | null,
+  ) => string | null;
 }
 
 export interface ChatHandlerResult {
@@ -2723,6 +2752,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     renderDesign,
     autoCommitAndPR,
     tryAutonomousDispatch,
+    noteDesktopWorkerTurn,
+    noteDesktopWorkerTurnStart,
+    desktopWorkerTurnRefusal,
   } = deps;
   setOrganizationRevocationHandler((sessionId) => {
     requestReactChainCancel(sessionId);
@@ -3275,6 +3307,25 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               kind: 'desktop_turn_refused',
               code: decision.code,
               source: desktopSource.kind,
+            });
+          }
+          reportUserMessagePersisted(false);
+          return;
+        }
+        const machineFull =
+          desktopWorkerTurnRefusal?.(sessionId, desktopSource?.kind ?? null) ?? null;
+        if (machineFull) {
+          if (msg._desktopTurnSource?.kind === 'poller') {
+            skipPollerTurn('machine_full', machineFull);
+            return;
+          }
+          console.info(`[desktop-runner] refused turn for ${sessionId}: ${machineFull}`);
+          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: machineFull }));
+          else {
+            persistCloseCardGateSystemMessage(sessionId, machineFull, {
+              kind: 'desktop_turn_refused',
+              code: 'machine_full',
+              source: desktopSource?.kind ?? null,
             });
           }
           reportUserMessagePersisted(false);
@@ -4355,6 +4406,20 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           }
           return;
         }
+        const slot = noteDesktopWorkerTurnStart?.(sessionId, desktopSource?.kind ?? null) ?? {
+          restore: null,
+        };
+        if ('refused' in slot) {
+          console.info(`[desktop-runner] refused turn for ${sessionId}: ${slot.refused}`);
+          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: slot.refused }));
+          persistCloseCardGateSystemMessage(sessionId, slot.refused, {
+            kind: 'desktop_turn_refused',
+            code: 'machine_full',
+            source: desktopSource?.kind ?? null,
+          });
+          recomputeSessionState(stmts, sessionId, { agentId, broadcast });
+          return;
+        }
         const desktopOutcome = await runDesktopRunnerTurn(
           {
             registry: desktopRunnerRegistry,
@@ -4415,9 +4480,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               : {}),
           },
         );
+        noteDesktopWorkerTurn?.(sessionId, desktopOutcome, desktopSource?.kind ?? null);
+        // A turn that never ran gives a finished worker's slot back.
+        if (desktopTurnNeverRan(desktopOutcome)) slot.restore?.();
         // The Hub's turn end runs auto-commit, which starts Finalize
         // automation; a machine turn has no Hub worktree, so start it here.
-        if (desktopOutcome === 'completed') {
+        if (desktopOutcome.status === 'completed') {
           void import('./finalize/automation-runner.js')
             .then((m) => m.maybeAutoStartFinalizeForSession(sessionId))
             .catch((err: unknown) => {

@@ -6,7 +6,9 @@
  * This computer is offered only in the desktop app, on a machine that has a
  * folder linked to the target project (the app connects its runner only when
  * local sessions are allowed for the Hub), and never for an epic card's
- * worker, which starts in the cloud. Everywhere else the card shows Cloud only.
+ * worker: that runs where the epic's run target says (the cloud or the epic
+ * starter's machine), shown as `EPIC_CARD_TARGET_LABEL`. Everywhere else the
+ * card shows Cloud only.
  */
 export type SessionForwardTarget = 'this-computer' | 'cloud';
 
@@ -14,6 +16,32 @@ export const SESSION_FORWARD_TARGET_LABELS: Record<SessionForwardTarget, string>
   'this-computer': 'This computer',
   cloud: 'Cloud',
 };
+
+/** "Runs on" for an epic card's worker before the epic's target is known. */
+export const EPIC_CARD_TARGET_LABEL = "The epic's run target";
+
+/** Where an epic runs its workers, as the forward card names it. */
+export type EpicForwardRunTarget =
+  | { kind: 'cloud' }
+  | { kind: 'desktop'; machineId: string; machineName: string | null };
+
+/**
+ * The "Runs on" text when the card offers no choice. A forward for an epic
+ * card names the epic's target: Cloud or the machine, marked as the epic's.
+ */
+export function sessionForwardTargetText(
+  target: SessionForwardTarget,
+  cardId: string | null | undefined,
+  epicTarget?: EpicForwardRunTarget | null,
+): string {
+  if (!cardId) return SESSION_FORWARD_TARGET_LABELS[target];
+  if (!epicTarget) return EPIC_CARD_TARGET_LABEL;
+  const place =
+    epicTarget.kind === 'desktop'
+      ? epicTarget.machineName?.trim() || epicTarget.machineId
+      : SESSION_FORWARD_TARGET_LABELS.cloud;
+  return `${place} (epic's target)`;
+}
 
 export interface SessionForwardTargetInput {
   /** This page's desktop machine id; null outside the desktop app. */
