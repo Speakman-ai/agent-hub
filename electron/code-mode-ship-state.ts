@@ -47,6 +47,8 @@ import {
   type ShipOnDemandStatus,
   type ShipPrMerge,
   type ShipPrMergeState,
+  parseShipReviewEngine,
+  type ShipReviewEngine,
   type ShipRun,
   type ShipRunOutcome,
   type ShipState,
@@ -160,6 +162,11 @@ function mapPrMerge(raw: unknown, hasPr: boolean): ShipPrMerge | null {
   };
 }
 
+function withReviewEngine(raw: unknown): { reviewEngine?: ShipReviewEngine } {
+  const reviewEngine = parseShipReviewEngine(raw);
+  return reviewEngine ? { reviewEngine } : {};
+}
+
 function mapRun(raw: unknown): ShipRun | null {
   if (raw === null || raw === undefined) return null;
   const r = rec(raw);
@@ -184,6 +191,7 @@ function mapRun(raw: unknown): ShipRun | null {
     ranOn: str(r.ranOn, 255),
     ...(r.handingOff === true ? { handingOff: true } : {}),
     ...(str(r.phaseDetail, 255) ? { phaseDetail: str(r.phaseDetail, 255)! } : {}),
+    ...withReviewEngine(r.reviewEngine),
     // A Hub-hosted PR link is a Hub route, not a web URL, so it can be dropped
     // above while the PR still exists.
     prMerge: mapPrMerge(r.prMerge, str(r.prUrl, 2048) !== null),

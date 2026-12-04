@@ -43,6 +43,8 @@ import { desktopRunControlBlock } from '@shared/utils/desktopRunModes';
 import DiscardChangesButton from './DiscardChangesButton';
 import SessionQaControl from './SessionQaControl';
 import { useNavigation } from '@react-navigation/native';
+import { finalizeReviewEngineOffer } from '@shared/utils/finalizePhaseDetail';
+import { FinalizeEngineChoice } from './FinalizeReviewEngine';
 import { readInheritedFailures, inheritedFailuresLabel } from '@shared/utils/inheritedFailures';
 import {
   forcedFullLabel,
@@ -136,6 +138,8 @@ export default function FinalizeBar({
   const forcedFull =
     !btn.inFlight && runPassed && !selectedLabel ? forcedFullLabel(readTestSelection(run)) : null;
   const pushEnabled = canPush({ status, hasChanges }) && !!run?.id;
+  // The machine review could not start the reviewer's engine: offer the ones that can.
+  const engineOffer = btn.inFlight ? null : finalizeReviewEngineOffer(run?.phase_detail, status);
   const pushLabel = 'Push changes';
   const selectedValue = sessionControlValueForProject(project, {
     sessionMode: mode,
@@ -387,6 +391,19 @@ export default function FinalizeBar({
         <Text style={styles.statusLine}>{describeRunPhase(status, phase, run?.phase_detail)}…</Text>
       )}
 
+      {showFinalize && engineOffer && projectId && sessionId ? (
+        <View style={styles.engineOffer} testID="finalize-bar-review-engine">
+          <Text style={styles.engineOfferText}>{engineOffer.message}</Text>
+          <FinalizeEngineChoice
+            projectId={projectId}
+            cardId={cardId ?? null}
+            sessionId={sessionId}
+            machine={engineOffer.machine}
+            engineChoices={engineOffer.engineChoices}
+          />
+        </View>
+      ) : null}
+
       {showFinalize && inheritedLabel ? (
         <Text
           style={styles.statusLine}
@@ -483,6 +500,8 @@ export default function FinalizeBar({
   );
 }
 const styles = StyleSheet.create({
+  engineOffer: { paddingHorizontal: 10, paddingVertical: 6 },
+  engineOfferText: { color: colors.amber400, fontSize: 12 },
   bar: {
     paddingHorizontal: 10,
     paddingVertical: 6,

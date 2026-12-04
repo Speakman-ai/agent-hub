@@ -559,11 +559,11 @@ const editorBridge = createEditorBridge({
   },
   // Read at call time: the followers are created below.
   finalize: {
-    start: (target, level) => editorFinalize.start(target, level),
+    start: (target, level, engine) => editorFinalize.start(target, level, engine ?? null),
     cancel: (target) => editorFinalize.cancel(target),
   },
   onDemandReview: {
-    start: (target) => editorOnDemandReview.start(target),
+    start: (target, opts) => editorOnDemandReview.start(target, opts),
     cancel: (target) => editorOnDemandReview.cancel(target),
   },
   log: (message) => console.log(message),

@@ -88,8 +88,10 @@ features:
       - The Changes pane shows "Verification evidence" above the diff, with each changed feature's proof and result
       - Under each reviewer finding in "Reviewer notes", replies and disputes left from the Code mode editor show with author, time, kind and outcome (waiting for the next review pass, withdrawn, upheld); earlier findings with replies are listed after the current ones
       - Opening a failed formal-verify step's log shows "Rule broken" with the rule in words and the numbered counterexample steps, with "View raw log" to see the full output
+      - When a local session's review cannot start the reviewer's engine on its machine, the Finalize strip shows "Review with another engine" with the engines that can start there; picking one restarts Finalize's review with it
     paths:
       - client/src/components/finalize/**
+      - mobile/src/components/FinalizeReviewEngine.tsx
       - mobile/src/components/FinalizeChecksCard.tsx
       - mobile/src/components/FormalTraceView.tsx
       - server/formal/finalize-trace.ts

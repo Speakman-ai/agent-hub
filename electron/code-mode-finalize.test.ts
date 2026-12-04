@@ -142,6 +142,24 @@ describe('starting Finalize from the editor', () => {
     });
   });
 
+  it('sends the engine picked with Review with another engine, and whether to keep it', async () => {
+    const { finalize, calls } = setup({
+      'GET /api/sessions/desk-1': () => json({ id: 'desk-1', finalize_automation: 'push' }),
+      'POST /api/projects/agent-hub/sessions/desk-1/finalize': () =>
+        json({ ok: true, run_id: null, status: 'finalizing_local', message: 'running' }, 202),
+    });
+    const result = await finalize.start(REMOTE, 'push', { engine: 'claude-code', remember: true });
+    expect(result.ok).toBe(true);
+    expect(calls[1]).toMatchObject({
+      body: {
+        mode: 'full',
+        machineId: 'machine-1',
+        reviewerEngine: 'claude-code',
+        rememberReviewerEngine: true,
+      },
+    });
+  });
+
   it.each([
     [
       'a run already in flight',
@@ -443,7 +461,17 @@ describe('Finalize over the editor bridge', () => {
       status: 200,
       body: { ok: true, finalize: { status: 'queued', runId: 'r1', message: null } },
     });
-    expect(start).toHaveBeenCalledWith(REMOTE, 'review');
+    expect(start).toHaveBeenCalledWith(REMOTE, 'review', null);
+    await bridge.handle('tok', {
+      type: 'startFinalize',
+      level: 'merge',
+      reviewerEngine: 'cursor-agent',
+      rememberReviewerEngine: true,
+    });
+    expect(start).toHaveBeenLastCalledWith(REMOTE, 'merge', {
+      engine: 'cursor-agent',
+      remember: true,
+    });
     await bridge.close();
   });
 

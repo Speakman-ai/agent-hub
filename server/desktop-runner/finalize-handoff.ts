@@ -203,7 +203,16 @@ export function startDesktopFinalizeHandoff(
       message: `This session runs on ${machineLabel(target)}. Only its owner can hand it off to the Hub.`,
     };
   }
-  if (args.clientMachineId !== target.machineId) {
+  // Review with another engine reruns a review that already ran on the
+  // machine, and runs on it again: the owner may pick from any device (the
+  // phone, a browser), as their own automation may start it. Everything else
+  // starts from the desktop app on the machine.
+  const engineRetryOnMachine =
+    !!args.reviewerEngine &&
+    (args.mode ?? 'full') !== 'checks' &&
+    registry.supports(owner, target.machineId, 'finalize-local') &&
+    registry.supports(owner, target.machineId, 'review-turn');
+  if (args.clientMachineId !== target.machineId && !engineRetryOnMachine) {
     return {
       ok: false,
       status: 409,

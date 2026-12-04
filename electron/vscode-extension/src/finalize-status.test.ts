@@ -7,7 +7,9 @@ import {
 import { memento } from '../test/vscode-mock.js';
 import {
   createRunNotifier,
+  engineRetryItems,
   finalizeStatus,
+  finishedNotice,
   MERGED_SHOW_MS,
   jobCounts,
   levelPickItems,
@@ -576,5 +578,55 @@ describe('completion notification', () => {
     expect(
       n.observe(state(finished({ status: 'cancelled', phase: null, outcome: 'cancelled' }))),
     ).toBeNull();
+  });
+});
+
+describe('a machine review whose engine could not start', () => {
+  const offer = {
+    machine: 'Ryans-MBP',
+    engine: 'codex-cli',
+    engineChoices: ['claude-code', 'cursor-agent'],
+    message: 'Codex could not start on Ryans-MBP. Its install looks incomplete.',
+  };
+  const failed = (engineChoices = offer.engineChoices) =>
+    finished({
+      status: 'failed',
+      phase: 'review',
+      outcome: 'failed',
+      ranOn: 'Ryans-MBP',
+      failureReason: 'review_failed',
+      reviewEngine: { ...offer, engineChoices },
+    });
+
+  it('says so on the status bar and lets a click start Finalize, which offers the engines', () => {
+    const view = finalizeStatus(state(failed()));
+    expect(view.text).toBe('$(error) Finalize: review engine cannot start');
+    expect(view.tooltip).toContain('Codex could not start on Ryans-MBP');
+    expect(view.tooltip).toContain('Click to review with another engine.');
+    expect(view.clickStarts).toBe(true);
+  });
+
+  it('says what to install when no engine can start there', () => {
+    expect(finalizeStatus(state(failed([]))).tooltip).toContain(
+      'Install or sign in to Claude Code, Codex, Cursor or Grok there',
+    );
+  });
+
+  it('notifies with the reason and the engine offer', () => {
+    const notice = finishedNotice(failed());
+    expect(notice).toMatchObject({
+      severity: 'error',
+      message:
+        'Agent Hub: Finalize stopped. Codex could not start on Ryans-MBP. Its install looks incomplete.',
+      reviewEngine: { engineChoices: ['claude-code', 'cursor-agent'] },
+    });
+  });
+
+  it('lists the usable engines, then Finalize as before', () => {
+    expect(engineRetryItems(offer).map((i) => [i.label, i.engine])).toEqual([
+      ['Review with Claude Code', 'claude-code'],
+      ['Review with Cursor', 'cursor-agent'],
+      ['Finalize as before', null],
+    ]);
   });
 });

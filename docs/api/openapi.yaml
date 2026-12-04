@@ -1565,7 +1565,7 @@ components:
         machineId:
           type: string
           maxLength: 128
-          description: "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise)."
+          description: "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise). With `reviewerEngine`, on a machine that runs Finalize itself, the session owner may send it from any device: it reruns the review on the machine."
         reviewerEngine:
           type: string
           enum:
@@ -1573,7 +1573,7 @@ components:
             - codex-cli
             - cursor-agent
             - grok-cli
-          description: "Desktop-run sessions only: run this Finalize review on the machine with this engine instead of the reviewer agent's (Review with another engine)."
+          description: "Desktop-run sessions only: run this Finalize review on the machine with this engine instead of the reviewer agent's (Review with another engine). It must be one of the engines the session's latest failed run reported as able to start there (`reviewEngine.engineChoices` in the ship state): 400 `reviewer_engine_not_local` for a session that does not run on a machine, `invalid_reviewer_engine` for an unknown engine, 409 `reviewer_engine_not_offered` for one the machine did not report."
         rememberReviewerEngine:
           type: boolean
           description: "With `reviewerEngine`: also save it as the machine's reviewer engine for this Hub."
@@ -2182,7 +2182,43 @@ components:
             phaseDetail:
               type: string
               nullable: true
-              description: "One line on what the run's current phase waits for, or why it stopped waiting: `Waiting for <machine> to reconnect` while a local step waits for the session's offline machine, `<machine> did not reconnect in time` or `Automated turns are turned off on <machine>` when it gave up. Null when there is nothing to add."
+              description: "One line on what the run's current phase waits for, or why it stopped waiting: `Waiting for <machine> to reconnect` while a local step waits for the session's offline machine, `<machine> did not reconnect in time` or `Automated turns are turned off on <machine>` when it gave up, or the readable reason when the review's engine could not start on the machine. Null when there is nothing to add."
+            reviewEngine:
+              type: object
+              nullable: true
+              properties:
+                machine:
+                  type: string
+                engine:
+                  type: string
+                  description: The engine that could not start.
+                failure:
+                  type: string
+                  enum:
+                    - not_installed
+                    - broken_install
+                    - not_signed_in
+                    - failed_to_start
+                engineChoices:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - claude-code
+                      - codex-cli
+                      - cursor-agent
+                      - grok-cli
+                  description: Engines that passed the start check on the machine; may be empty. Pass one as `reviewerEngine` when starting Finalize again.
+                message:
+                  type: string
+                  description: The readable reason, with no paths or command lines.
+              required:
+                - machine
+                - engine
+                - failure
+                - engineChoices
+                - message
+              description: Set on a failed run whose machine review could not start the reviewer's engine (Review with another engine); null otherwise.
             prMerge:
               type: object
               nullable: true
@@ -2230,6 +2266,7 @@ components:
             - ranOn
             - handingOff
             - phaseDetail
+            - reviewEngine
             - prMerge
           description: "`null` when the session has never run Finalize."
         jobs:

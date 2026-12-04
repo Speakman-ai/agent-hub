@@ -21,19 +21,28 @@ export function OtherEngineChoice({
   sessionId,
   choices,
   machine,
+  onPick,
+  idPrefix = 'on-demand-review',
+  emptyText,
 }: {
   sessionId: string;
   choices: string[];
   /** The machine it runs on (a desktop-run session); null: this computer. */
   machine: string | null;
+  /** Run with the picked engine; defaults to starting an on-demand review. */
+  onPick?: (engine: string, remember: boolean) => Promise<unknown>;
+  /** Prefix of the test ids, so each place that shows the picker is addressable. */
+  idPrefix?: string;
+  /** What to say when no engine can start there. */
+  emptyText?: string;
 }) {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!choices.length) {
     return (
-      <p className="mt-2 text-gray-500" data-testid="on-demand-review-no-engines">
-        No other engine can start on {machine ?? 'this computer'} either.
+      <p className="mt-2 text-gray-500" data-testid={`${idPrefix}-no-engines`}>
+        {emptyText ?? `No other engine can start on ${machine ?? 'this computer'} either.`}
       </p>
     );
   }
@@ -41,7 +50,8 @@ export function OtherEngineChoice({
     setBusy(true);
     setError(null);
     try {
-      await api.startOnDemandReview(sessionId, { engine, rememberEngine: remember });
+      if (onPick) await onPick(engine, remember);
+      else await api.startOnDemandReview(sessionId, { engine, rememberEngine: remember });
     } catch (err) {
       setError((err as Error)?.message || 'Could not start the review.');
     } finally {
@@ -49,7 +59,7 @@ export function OtherEngineChoice({
     }
   }
   return (
-    <div className="mt-2" data-testid="on-demand-review-other-engine">
+    <div className="mt-2" data-testid={`${idPrefix}-other-engine`}>
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-gray-400">Review with another engine:</span>
         {choices.map((engine) => (
@@ -59,7 +69,7 @@ export function OtherEngineChoice({
             disabled={busy}
             onClick={() => void run(engine)}
             className="rounded border border-gray-700 bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-200 hover:bg-gray-700 disabled:opacity-50"
-            data-testid={`on-demand-review-engine-${engine}`}
+            data-testid={`${idPrefix}-engine-${engine}`}
           >
             {engineLabel(engine)}
           </button>
@@ -71,7 +81,7 @@ export function OtherEngineChoice({
             type="checkbox"
             checked={remember}
             onChange={(e) => setRemember(e.target.checked)}
-            data-testid="on-demand-review-remember-engine"
+            data-testid={`${idPrefix}-remember-engine`}
           />
           Use it for every review on {machine}
         </label>

@@ -10,6 +10,7 @@ import {
   shipRunInProgress,
   type FinalizeLevel,
   type ShipJob,
+  type ShipReviewEngine,
   type ShipRun,
   type ShipState,
 } from '../../code-mode-editor-protocol.js';
@@ -303,6 +304,19 @@ function statusFor(
         clickStarts: false,
       };
     default: {
+      if (run.reviewEngine) {
+        const offer = run.reviewEngine;
+        return {
+          text: '$(error) Finalize: review engine cannot start',
+          tooltip: `Agent Hub: ${literal(oneLine(offer.message))} ${
+            offer.engineChoices.length
+              ? 'Click to review with another engine.'
+              : literal(noUsableEngineText(offer.machine))
+          }`,
+          tone: 'error',
+          clickStarts: true,
+        };
+      }
       const phase = failedPhase(run);
       return {
         text: `$(error) Finalize failed: ${phase}`,
@@ -319,6 +333,59 @@ export interface FinalizeNotice {
   message: string;
   /** Plain web link to open from the notification; only on success. */
   prUrl: string | null;
+  /** The machine review could not start its engine: offer Review with another engine. */
+  reviewEngine?: ShipReviewEngine;
+}
+
+const ENGINE_LABELS: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  'codex-cli': 'Codex',
+  'cursor-agent': 'Cursor',
+  'grok-cli': 'Grok',
+};
+
+export function engineLabel(engine: string): string {
+  return ENGINE_LABELS[engine] ?? engine;
+}
+
+/** No engine passed the start check on the machine: say what to do instead of offering a pick. */
+export function noUsableEngineText(machine: string): string {
+  return `No other review engine can start on ${machine} either. Install or sign in to Claude Code, Codex, Cursor or Grok there, then run Finalize again.`;
+}
+
+export interface EngineRetryItem {
+  label: string;
+  description?: string;
+  /** Null: Finalize as before, with the reviewer's own engine. */
+  engine: string | null;
+}
+
+/** What Finalize offers after a machine review could not start its engine. */
+export function engineRetryItems(offer: ShipReviewEngine): EngineRetryItem[] {
+  return [
+    ...offer.engineChoices.map((engine) => ({
+      label: `Review with ${engineLabel(engine)}`,
+      description: `on ${offer.machine}`,
+      engine,
+    })),
+    {
+      label: 'Finalize as before',
+      description: `review with ${engineLabel(offer.engine)} again`,
+      engine: null,
+    },
+  ];
+}
+
+export interface KeepEngineItem {
+  label: string;
+  keep: boolean;
+}
+
+export function keepEngineItems(engine: string, machine: string): KeepEngineItem[] {
+  return [
+    { label: 'Just this Finalize', keep: false },
+    { label: `Use ${engineLabel(engine)} for every review on ${machine}`, keep: true },
+  ];
 }
 
 /** What to tell the user once a run has finished; null for a cancelled run (the user stopped it). */
@@ -375,6 +442,17 @@ export function finishedNotice(run: ShipRun): FinalizeNotice | null {
         prUrl: null,
       };
     case 'failed':
+      if (run.reviewEngine) {
+        const offer = run.reviewEngine;
+        return {
+          severity: 'error',
+          message: `Agent Hub: Finalize stopped. ${oneLine(offer.message)}${
+            offer.engineChoices.length ? '' : ` ${noUsableEngineText(offer.machine)}`
+          }`,
+          prUrl: null,
+          reviewEngine: offer,
+        };
+      }
       return {
         severity: 'error',
         message: `Agent Hub: Finalize failed in ${failedPhase(run)}${reason}`,

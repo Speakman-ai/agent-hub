@@ -8,6 +8,13 @@
  * `phase_detail` on `finalize_run_phase_changed`, and formatted here so web,
  * mobile and the editor word it the same way.
  */
+import {
+  engineStartFailureMessage,
+  isEngineStartFailureKind,
+  isMachineReviewEngine,
+  type EngineStartFailureKind,
+} from './engineStartFailure.js';
+
 export type FinalizePhaseDetail =
   | {
       kind: 'waiting_for_machine';
@@ -20,9 +27,29 @@ export type FinalizePhaseDetail =
   /** The machine did not reconnect before the hold ran out. */
   | { kind: 'machine_hold_expired'; machine: string }
   /** Automated turns are switched off in the desktop app on the machine. */
-  | { kind: 'machine_automation_off'; machine: string };
+  | { kind: 'machine_automation_off'; machine: string }
+  /**
+   * The review's engine could not start on the machine. Kept on the failed
+   * run so every client can offer Review with another engine from it.
+   */
+  | {
+      kind: 'review_engine_unavailable';
+      machine: string;
+      /** The engine that could not start. */
+      engine: string;
+      failure: EngineStartFailureKind;
+      /** Engines that passed the start check on the machine; may be empty. */
+      usableEngines: string[];
+      /** Reference to the detail in the machine's desktop app log. */
+      ref: string | null;
+    };
 
-const KINDS = new Set(['waiting_for_machine', 'machine_hold_expired', 'machine_automation_off']);
+const KINDS = new Set([
+  'waiting_for_machine',
+  'machine_hold_expired',
+  'machine_automation_off',
+  'review_engine_unavailable',
+]);
 
 /** Run statuses after which the run no longer waits for anything. */
 const SETTLED_STATUSES = new Set([
@@ -64,6 +91,24 @@ export function parseFinalizePhaseDetail(raw: unknown): FinalizePhaseDetail | nu
     if (!since) return null;
     return { kind: r.kind, machine, since, expiresAt: str(r.expiresAt, 64) };
   }
+  if (r.kind === 'review_engine_unavailable') {
+    const engine = str(r.engine, 40);
+    if (!engine || !/^[a-z0-9-]+$/.test(engine) || !isEngineStartFailureKind(r.failure)) {
+      return null;
+    }
+    const usable = Array.isArray(r.usableEngines)
+      ? r.usableEngines.filter((e): e is string => isMachineReviewEngine(e) && e !== engine)
+      : [];
+    const ref = str(r.ref, 32);
+    return {
+      kind: r.kind,
+      machine,
+      engine,
+      failure: r.failure,
+      usableEngines: [...new Set(usable)].slice(0, 8),
+      ref: ref && /^[a-f0-9]+$/.test(ref) ? ref : null,
+    };
+  }
   return { kind: r.kind as 'machine_hold_expired' | 'machine_automation_off', machine };
 }
 
@@ -83,5 +128,45 @@ export function describeFinalizePhaseDetail(raw: unknown, status?: string | null
       return `${detail.machine} did not reconnect in time`;
     case 'machine_automation_off':
       return `Automated turns are turned off on ${detail.machine}`;
+    case 'review_engine_unavailable':
+      return engineStartFailureMessage({
+        engine: detail.engine,
+        kind: detail.failure,
+        machine: detail.machine,
+        purpose: 'finalize',
+        ref: detail.ref,
+      });
   }
+}
+
+/** Review with another engine, for a Finalize run whose machine review could not start its engine. */
+export interface FinalizeReviewEngineOffer {
+  machine: string;
+  /** The engine that could not start. */
+  engine: string;
+  failure: EngineStartFailureKind;
+  /** Engines to offer; empty when none passed the start check there. */
+  engineChoices: string[];
+  /** The readable reason, the same on every client. */
+  message: string;
+}
+
+/**
+ * The engine choice a run offers: only once it failed, and only when its
+ * review stopped because the engine could not start on the machine.
+ */
+export function finalizeReviewEngineOffer(
+  raw: unknown,
+  status: string | null | undefined,
+): FinalizeReviewEngineOffer | null {
+  if (status !== 'failed') return null;
+  const detail = parseFinalizePhaseDetail(raw);
+  if (detail?.kind !== 'review_engine_unavailable') return null;
+  return {
+    machine: detail.machine,
+    engine: detail.engine,
+    failure: detail.failure,
+    engineChoices: detail.usableEngines,
+    message: describeFinalizePhaseDetail(detail, status) ?? '',
+  };
 }

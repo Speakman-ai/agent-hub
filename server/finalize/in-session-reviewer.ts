@@ -627,6 +627,18 @@ export async function runReviewerTurn(
           // Finalize's stop note offers the engines that can run it (desktop-finalize.ts).
           if (!onDemand && err instanceof DesktopReviewError && err.engineFailure) {
             noteReviewEngineFailure(runId, err.engineFailure);
+            // Kept on the run, so the timeline, the session strip and the
+            // editor can offer the engines that can start there.
+            desktopDeps?.reportPhaseDetail?.(runId, {
+              kind: 'review_engine_unavailable',
+              machine: machineLabel(desktopReview.target),
+              engine: err.engineFailure.engine,
+              failure: err.engineFailure.kind,
+              usableEngines: (err.engineFailure.usableEngines ?? []).filter(
+                (e) => e !== err.engineFailure?.engine,
+              ),
+              ref: err.engineFailure.ref ?? null,
+            });
             throw new DesktopReviewError(
               err.code,
               engineStartFailureMessage({

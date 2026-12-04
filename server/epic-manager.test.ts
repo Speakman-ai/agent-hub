@@ -831,6 +831,47 @@ describe('EpicManager worker events', () => {
     expect(content).not.toContain('turn finished');
   });
 
+  it('tells the manager to pick an engine on the machine when a worker review could not start its engine', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const a = worker(h, manager);
+    const runId = uuidv4();
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_runs (
+          id, card_id, session_id, project_id, branch, head_sha, idempotency_key, status, phase,
+          trigger_source, triggered_by_user_id, author_name, author_email, started_at,
+          failure_reason, phase_detail
+        ) VALUES (?, ?, ?, 'proj', 'b', 'abc', ?, 'failed', 'review', 'agent_block', 'u', 'T',
+          't@x', 1, 'review_failed', ?)`,
+      )
+      .run(
+        runId,
+        a.card.id,
+        a.sessionId,
+        `idem-${runId}`,
+        JSON.stringify({
+          kind: 'review_engine_unavailable',
+          machine: 'Ryans-MBP',
+          engine: 'codex-cli',
+          failure: 'broken_install',
+          usableEngines: ['claude-code'],
+          ref: null,
+        }),
+      );
+    h.manager.noteBroadcast({
+      type: 'finalize_run_completed',
+      session_id: a.sessionId,
+      run_id: runId,
+      status: 'failed',
+      failure_reason: 'review_failed',
+    });
+    await h.runTimers();
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain('Codex could not start on Ryans-MBP');
+    expect(content).toContain('Engines that can start there: Claude Code');
+  });
+
   it('does not wake when a worker turn ends', async () => {
     const h = setup();
     const manager = await briefed(h);

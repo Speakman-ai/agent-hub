@@ -679,6 +679,41 @@ describe('started by Finalize automation', () => {
     },
   );
 
+  it('never switches engine after a review whose engine could not start; a person picks one', async () => {
+    const session = createSession('merge');
+    const failedId = insertRun(session.id, 'failed');
+    getDb()
+      .prepare('UPDATE finalize_runs SET phase_detail = ? WHERE id = ?')
+      .run(
+        JSON.stringify({
+          kind: 'review_engine_unavailable',
+          machine: 'Laptop',
+          engine: 'codex-cli',
+          failure: 'broken_install',
+          usableEngines: ['claude-code'],
+          ref: null,
+        }),
+        failedId,
+      );
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    // Automation at turn end: the failed run stands, nothing retries or switches.
+    for (let i = 0; i < 2; i++) {
+      const auto = run(session, fake.registry, { automated: true });
+      expect(await auto.promise).toMatchObject({ kind: 'skipped' });
+      expect(auto.runFinalize).not.toHaveBeenCalled();
+    }
+    // The person picks Claude Code: a fresh attempt reviews with it.
+    const picked = run(session, fake.registry, {
+      reviewerEngine: { engine: 'claude-code', remember: true },
+    });
+    await picked.promise;
+    expect(picked.runFinalize).toHaveBeenCalledTimes(1);
+    expect(picked.runFinalize.mock.calls[0][1]).toMatchObject({
+      attempt: 2,
+      reviewerEngine: { engine: 'claude-code', remember: true },
+    });
+  });
+
   it('does not hand off a stored approval below Build and Push', async () => {
     const session = createSession('review');
     const runId = insertRun(session.id, 'queued');

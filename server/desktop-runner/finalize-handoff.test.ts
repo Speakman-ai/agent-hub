@@ -572,6 +572,7 @@ describe('desktop Finalize on the machine first', () => {
       mode?: 'full' | 'review' | 'checks';
       provision?: (id: string) => Promise<string>;
       reviewerEngine?: { engine: string; remember: boolean };
+      clientMachineId?: string | null;
     } = {},
     startFinalize = vi.fn().mockResolvedValue({ ok: true, runId: 'hub-run', status: 'queued' }),
   ) {
@@ -587,7 +588,7 @@ describe('desktop Finalize on the machine first', () => {
         card,
         session: session(sessionId),
         userId: USER,
-        clientMachineId: MACHINE,
+        clientMachineId: extra.clientMachineId === undefined ? MACHINE : extra.clientMachineId,
         mode: extra.mode,
         ...(extra.reviewerEngine ? { reviewerEngine: extra.reviewerEngine } : {}),
       },
@@ -614,6 +615,31 @@ describe('desktop Finalize on the machine first', () => {
       reviewerEngine: { engine: 'claude-code', remember: true },
     });
     await vi.waitFor(() => expect(desktopFinalizeInFlight(id)).toBe(false));
+  });
+
+  it('lets the owner pick a review engine from another device, but nothing else', async () => {
+    connectRunner(registry, fx, () => 'push', LOCAL);
+    const id = createDesktopSession();
+    const runLocal = vi.fn().mockResolvedValue({ kind: 'approved_local' });
+    expect(startWith(id, runLocal, { clientMachineId: null })).toMatchObject({
+      ok: false,
+      error: 'desktop_run_wrong_machine',
+    });
+    expect(
+      startWith(id, runLocal, {
+        clientMachineId: null,
+        mode: 'checks',
+        reviewerEngine: { engine: 'claude-code', remember: false },
+      }),
+    ).toMatchObject({ ok: false, error: 'desktop_run_wrong_machine' });
+    expect(
+      startWith(id, runLocal, {
+        clientMachineId: null,
+        reviewerEngine: { engine: 'claude-code', remember: false },
+      }),
+    ).toMatchObject({ ok: true, local: true });
+    await vi.waitFor(() => expect(desktopFinalizeInFlight(id)).toBe(false));
+    expect(runLocal).toHaveBeenCalledTimes(1);
   });
 
   it('starts Finalize on the machine without handing off when the app can run it', async () => {

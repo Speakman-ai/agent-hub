@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FlaskConical, Loader2, Upload, Square, CheckCircle2 } from 'lucide-react';
+import { FlaskConical, Loader2, Upload, Square, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { finalizeReviewEngineOffer } from '@shared/utils/finalizePhaseDetail';
+import { FinalizeEngineChoice } from './FinalizeReviewEngineBlock';
 import {
   useFinalizeRun,
   isFinalizeInFlight,
@@ -345,6 +347,11 @@ export default function FinalizeButton({
   // GitHub-backed projects still need a connected GitHub account.
   const showPush = !!sessionId && (hosted || githubConnected);
 
+  // The machine review could not start the reviewer's engine: offer the ones
+  // that can, here as well as in the timeline.
+  const engineOffer =
+    !inFlight && !optimisticBlock ? finalizeReviewEngineOffer(run?.phase_detail, status) : null;
+
   // A run whose only failures were already red on the default branch passed
   // without a fix turn; say so and link the breakage card.
   const inheritedLabel = !inFlight && phasePassed(run) ? inheritedFailuresLabel(run) : null;
@@ -435,6 +442,16 @@ export default function FinalizeButton({
           {forcedFull}
         </span>
       ) : null}
+      {engineOffer && projectId && sessionId ? (
+        <ReviewEngineOfferToggle
+          offer={engineOffer}
+          projectId={projectId}
+          cardId={cardId ?? null}
+          sessionId={sessionId}
+          machineId={desktopRun?.machineId ?? null}
+          inline={isMenu}
+        />
+      ) : null}
       {showPush ? (
         <button
           type="button"
@@ -463,5 +480,65 @@ export default function FinalizeButton({
         </button>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Under a failed run whose machine review could not start its engine: the
+ * reason and Review with another engine, opened from a small toggle so the
+ * strip stays one line.
+ */
+function ReviewEngineOfferToggle({
+  offer,
+  projectId,
+  cardId,
+  sessionId,
+  machineId,
+  inline,
+}: {
+  offer: NonNullable<ReturnType<typeof finalizeReviewEngineOffer>>;
+  projectId: string;
+  cardId: string | null;
+  sessionId: string;
+  machineId: string | null;
+  inline: boolean;
+}) {
+  const [open, setOpen] = useState(inline);
+  const panel = (
+    <div
+      data-testid="finalize-strip-review-engine"
+      className={
+        inline
+          ? 'px-3 py-2 text-xs text-gray-300'
+          : 'absolute right-0 top-full z-30 mt-1 w-80 rounded-lg border border-gray-800 bg-gray-900 px-3 py-2 text-xs text-gray-300 shadow-lg'
+      }
+    >
+      <p className="break-words">{offer.message}</p>
+      <FinalizeEngineChoice
+        projectId={projectId}
+        cardId={cardId}
+        sessionId={sessionId}
+        machine={offer.machine}
+        engineChoices={offer.engineChoices}
+        machineId={machineId}
+      />
+    </div>
+  );
+  if (inline) return panel;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        data-testid="finalize-strip-review-engine-toggle"
+        title={offer.message}
+        className="inline-flex items-center gap-1 text-[11px] text-amber-300 hover:text-amber-200"
+      >
+        <AlertTriangle size={12} />
+        {offer.engineChoices.length ? 'Review with another engine' : 'Review engine cannot start'}
+      </button>
+      {open ? panel : null}
+    </>
   );
 }

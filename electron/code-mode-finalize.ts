@@ -28,6 +28,12 @@ export type EditorFinalizeResult =
       hubError?: string;
     };
 
+/** Review with another engine: the engine for the machine review, and whether the machine keeps it. */
+export interface FinalizeReviewEngineChoice {
+  engine: string;
+  remember: boolean;
+}
+
 export interface EditorFinalizeDeps {
   getKey(hubUrl: string): string;
   /** This machine's desktop runner id; null for the bundled local server, which never hands off. */
@@ -154,6 +160,7 @@ export function createEditorFinalize(deps: EditorFinalizeDeps) {
   async function start(
     target: EditorBridgeTarget,
     level: FinalizeLevel,
+    engine: FinalizeReviewEngineChoice | null = null,
   ): Promise<EditorFinalizeResult> {
     const id = target.sessionId;
     const held = starts.get(id);
@@ -178,7 +185,7 @@ export function createEditorFinalize(deps: EditorFinalizeDeps) {
       // The accepted start's run is not visible yet: it is still in progress.
       if (keepAccepted) return IN_PROGRESS;
       if (fresh.run && shipRunInProgress(fresh.run)) return IN_PROGRESS;
-      result = await sendStart(target, level);
+      result = await sendStart(target, level, engine);
       return result;
     } finally {
       if (result.ok)
@@ -195,6 +202,7 @@ export function createEditorFinalize(deps: EditorFinalizeDeps) {
   async function sendStart(
     target: EditorBridgeTarget,
     level: FinalizeLevel,
+    engine: FinalizeReviewEngineChoice | null,
   ): Promise<EditorFinalizeResult> {
     const session = await call(target, 'GET', sessionPath(target));
     if (!session.ok) return session;
@@ -211,7 +219,13 @@ export function createEditorFinalize(deps: EditorFinalizeDeps) {
       `/api/projects/${encodeURIComponent(target.projectId)}/sessions/${encodeURIComponent(
         target.sessionId,
       )}/finalize`,
-      machineId ? { mode: 'full', machineId } : { mode: 'full' },
+      {
+        mode: 'full',
+        ...(machineId ? { machineId } : {}),
+        ...(engine
+          ? { reviewerEngine: engine.engine, rememberReviewerEngine: engine.remember }
+          : {}),
+      },
     );
     if (!started.ok) return started;
     void refreshQuietly(target.sessionId);

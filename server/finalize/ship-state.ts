@@ -56,7 +56,11 @@ import type {
   SessionRow,
   Stmts,
 } from '../types.js';
-import { describeFinalizePhaseDetail } from '../../shared/utils/finalizePhaseDetail.js';
+import {
+  describeFinalizePhaseDetail,
+  finalizeReviewEngineOffer,
+  type FinalizeReviewEngineOffer,
+} from '../../shared/utils/finalizePhaseDetail.js';
 
 export type ShipFailureKind = 'test' | 'lint' | 'typecheck' | 'other';
 export type ShipFindingStatus = 'open' | 'disputed' | 'settled';
@@ -90,6 +94,11 @@ export interface FinalizeShipStateRun {
    * (`Waiting for Ana Mac to reconnect`); null when there is nothing to add.
    */
   phaseDetail: string | null;
+  /**
+   * Set when the run failed because its machine review could not start the
+   * reviewer's engine: Review with another engine offers `engineChoices`.
+   */
+  reviewEngine: FinalizeReviewEngineOffer | null;
   /** Merge state of the run's PR; null when the run has no PR. */
   prMerge: FinalizeShipStatePrMerge | null;
 }
@@ -763,6 +772,7 @@ export function buildFinalizeShipState(
         run.status === 'ready_to_push' &&
         (desktopHandoffInFlight(sessionId) || desktopFinalizeInFlight(sessionId)),
       phaseDetail: describeFinalizePhaseDetail(run.phase_detail, run.status),
+      reviewEngine: finalizeReviewEngineOffer(run.phase_detail, run.status),
       prMerge: buildPrMerge(db, stmts, run, opts),
     },
     jobs,
