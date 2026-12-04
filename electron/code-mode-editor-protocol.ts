@@ -80,7 +80,9 @@ export type EditorBridgeRequest =
   /** Start an on-demand review of the session's current changes (no Finalize, nothing pushed). */
   | { type: 'startReview' }
   /** Cancel the session's on-demand review that is running. */
-  | { type: 'cancelReview' };
+  | { type: 'cancelReview' }
+  /** The answer to a `refQuery` event, matched by `searchId`. */
+  | { type: 'refAnswer'; answer: RefAnswer };
 
 /**
  * What a panel tab opens on: a card on the Board tab, an epic on the Epic
@@ -270,7 +272,9 @@ export type EditorBridgeEventBody =
   /** The session's epic progress changed (or the extension reconnected); replaces the last one. */
   | { type: 'epicProgress'; state: EpicProgress }
   /** An automated turn started or ended on the session here; null when none runs. */
-  | { type: 'automatedTurn'; state: AutomatedTurnState | null };
+  | { type: 'automatedTurn'; state: AutomatedTurnState | null }
+  /** A question for the extension; it answers with a `refAnswer` request carrying `searchId`. */
+  | { type: 'refQuery'; query: RefQuery };
 
 /** An automated turn running on the session on this computer, for the status bar. */
 export interface AutomatedTurnState {
@@ -459,6 +463,12 @@ export function parseEditorBridgeRequest(
           }
         : selection;
     }
+    case 'refAnswer': {
+      const answer = parseRefAnswer(r.answer);
+      return answer
+        ? { ok: true, value: { type: 'refAnswer', answer } }
+        : { ok: false, message: 'answer must be a reference search answer.' };
+    }
     case 'reviewedFile': {
       if (typeof r.commit !== 'string' || !COMMIT_RE.test(r.commit)) {
         return { ok: false, message: 'commit must be a commit sha.' };
@@ -573,6 +583,10 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (r.type === 'automatedTurn') {
     const state = parseAutomatedTurnState(r.state);
     return state === undefined ? null : { type: 'automatedTurn', id: r.id, state };
+  }
+  if (r.type === 'refQuery') {
+    const query = parseRefQuery(r.query);
+    return query ? { type: 'refQuery', id: r.id, query } : null;
   }
   if (r.type !== 'openFile') return null;
   if (typeof r.path !== 'string' || !r.path || r.path.length > MAX_PATH_LENGTH) return null;
@@ -1215,4 +1229,140 @@ export function messageBytes(msg: unknown): number {
 /** First eight characters, the form the Hub shows card ids in. */
 export function shortCardId(id: string): string {
   return id.slice(0, 8);
+}
+
+// ── File and symbol references ──────────────────────────────────────────────
+//
+// The panel composer's `@` picker searches the worktree through the editor.
+// Main pushes a `refQuery` event; the extension answers with a `refAnswer`
+// request carrying the same `searchId`. Paths are worktree-relative with `/`
+// separators, since a picked one ends up in a chat message.
+
+export const REF_SEARCH_KINDS = ['all', 'file', 'symbol'] as const;
+export type RefSearchKind = (typeof REF_SEARCH_KINDS)[number];
+/** Most items one answer carries. */
+export const REF_RESULT_MAX = 50;
+export const REF_QUERY_MAX = 200;
+const REF_NAME_MAX = 256;
+const REF_SYMBOL_KIND_MAX = 32;
+const SEARCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export type RefQuery =
+  /** Files and symbols matching `query`; an empty query lists open and recent files. */
+  | { searchId: string; op: 'search'; query: string; kind: RefSearchKind; limit: number }
+  /** The active editor's file and selection, read when the user picks it. */
+  | { searchId: string; op: 'active' };
+
+export interface RefItem {
+  kind: 'file' | 'symbol';
+  /** File name, or symbol name. */
+  name: string;
+  path: string;
+  /** For symbols: the enclosing container (class, namespace) when the provider names one. */
+  container?: string;
+  /** For symbols: the provider's kind (Function, Class, ...). */
+  symbolKind?: string;
+  /** For symbols: 1-based, inclusive. */
+  startLine?: number;
+  endLine?: number;
+}
+
+/** The active editor: its file, and the selected lines when there is a selection. */
+export interface ActiveEditorRef {
+  path: string;
+  selection: { startLine: number; endLine: number } | null;
+}
+
+export interface RefAnswer {
+  searchId: string;
+  items: RefItem[];
+  /** Null when no worktree file is active in the editor. */
+  active: ActiveEditorRef | null;
+  /** False when no symbol provider answered, so the items are files only. */
+  symbols: boolean;
+}
+
+function parseLineRange(r: Record<string, unknown>): { startLine: number; endLine: number } | null {
+  return isLine(r.startLine) && isLine(r.endLine) && r.endLine >= r.startLine
+    ? { startLine: r.startLine, endLine: r.endLine }
+    : null;
+}
+
+function shortText(value: unknown, max: number): string | null {
+  return typeof value === 'string' && value && value.length <= max && !/[\r\n\0]/.test(value)
+    ? value
+    : null;
+}
+
+export function parseRefQuery(raw: unknown): RefQuery | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.searchId !== 'string' || !SEARCH_ID_RE.test(r.searchId)) return null;
+  if (r.op === 'active') return { searchId: r.searchId, op: 'active' };
+  if (r.op !== 'search') return null;
+  if (typeof r.query !== 'string' || r.query.length > REF_QUERY_MAX) return null;
+  if (!REF_SEARCH_KINDS.includes(r.kind as RefSearchKind)) return null;
+  const limit =
+    typeof r.limit === 'number' && Number.isInteger(r.limit) && r.limit >= 1
+      ? Math.min(r.limit, REF_RESULT_MAX)
+      : REF_RESULT_MAX;
+  return {
+    searchId: r.searchId,
+    op: 'search',
+    query: r.query,
+    kind: r.kind as RefSearchKind,
+    limit,
+  };
+}
+
+/** One result; null when its path is not worktree-relative or a symbol has no range. */
+export function parseRefItem(raw: unknown): RefItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== 'file' && r.kind !== 'symbol') return null;
+  if (typeof r.path !== 'string' || !isRelativeWorktreePath(r.path)) return null;
+  const name = shortText(r.name, REF_NAME_MAX);
+  if (!name) return null;
+  if (r.kind === 'file') return { kind: 'file', name, path: r.path };
+  const range = parseLineRange(r);
+  if (!range) return null;
+  const container = shortText(r.container, REF_NAME_MAX);
+  const symbolKind = shortText(r.symbolKind, REF_SYMBOL_KIND_MAX);
+  return {
+    kind: 'symbol',
+    name,
+    path: r.path,
+    ...(container ? { container } : {}),
+    ...(symbolKind ? { symbolKind } : {}),
+    ...range,
+  };
+}
+
+export function parseActiveEditorRef(raw: unknown): ActiveEditorRef | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.path !== 'string' || !isRelativeWorktreePath(r.path)) return null;
+  const sel =
+    r.selection && typeof r.selection === 'object'
+      ? parseLineRange(r.selection as Record<string, unknown>)
+      : null;
+  return { path: r.path, selection: sel };
+}
+
+/** Validates an answer; items that do not parse are dropped, and at most REF_RESULT_MAX kept. */
+export function parseRefAnswer(raw: unknown): RefAnswer | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.searchId !== 'string' || !SEARCH_ID_RE.test(r.searchId)) return null;
+  if (!Array.isArray(r.items)) return null;
+  const items = r.items
+    .map(parseRefItem)
+    .filter((i): i is RefItem => !!i)
+    .slice(0, REF_RESULT_MAX);
+  return {
+    searchId: r.searchId,
+    items,
+    active: r.active == null ? null : parseActiveEditorRef(r.active),
+    symbols: r.symbols === true,
+  };
 }

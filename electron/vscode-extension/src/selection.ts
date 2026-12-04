@@ -29,20 +29,25 @@ export function worktreeRelative(folder: string, filePath: string): string | nul
   return isRelativeWorktreePath(posix) ? posix : null;
 }
 
+/** 1-based inclusive lines of a 0-based VS Code selection. */
+export function selectedLines(
+  start: { line: number; character: number },
+  end: { line: number; character: number },
+): { startLine: number; endLine: number } {
+  // A selection that ends at the start of a line covers only the lines above it.
+  const endLine = end.line > start.line && end.character === 0 ? end.line - 1 : end.line;
+  return { startLine: start.line + 1, endLine: endLine + 1 };
+}
+
 export function buildSelection(input: SelectionInput): SelectionResult {
   const rel = worktreeRelative(input.folder, input.filePath);
   if (!rel) {
     return { ok: false, message: 'Only files inside the session worktree can be sent.' };
   }
-  // A selection that ends at the start of a line covers only the lines above it.
-  const endLine =
-    input.end.line > input.start.line && input.end.character === 0
-      ? input.end.line - 1
-      : input.end.line;
+  const lines = selectedLines(input.start, input.end);
   const value: EditorSelection = {
     path: rel,
-    startLine: input.start.line + 1,
-    endLine: endLine + 1,
+    ...lines,
     languageId: input.languageId,
     text: input.text,
   };

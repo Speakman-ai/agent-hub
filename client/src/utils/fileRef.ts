@@ -6,6 +6,8 @@
  * the path inside the session worktree and refuses anything outside it.
  */
 
+import type { CodeModeRefSearchApi } from './codeRefs';
+
 export interface FileRef {
   path: string;
   line?: number;
@@ -36,7 +38,7 @@ export function isSendToAgent(value: unknown): boolean {
 export type ComposerInsertFromEditor = EditorSelectionForComposer | AgentPromptForComposer;
 
 /** What the desktop app exposes to a Code mode panel page; absent everywhere else. */
-export interface CodeModePanelApi {
+export interface CodeModePanelApi extends Partial<CodeModeRefSearchApi> {
   openFile(ref: FileRef): Promise<{ ok: true } | { ok: false; error: string }>;
   onInsertIntoComposer(callback: (insert: ComposerInsertFromEditor) => void): () => void;
 }

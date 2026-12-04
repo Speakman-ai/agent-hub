@@ -224,6 +224,18 @@ function codeModePanelApi() {
      */
     openFile: (payload) => ipcRenderer.invoke('code-mode:open-file', payload),
     /**
+     * Search worktree files and symbols through the editor, for the composer's
+     * `@` picker. Paths are worktree-relative.
+     * @param {{ query: string, kind?: 'all' | 'file' | 'symbol', limit?: number }} payload
+     * @returns {Promise<{ items: object[], active: object | null, symbols: boolean, reason?: string } | { error: string }>}
+     */
+    searchRefs: (payload) => ipcRenderer.invoke('code-mode:search-refs', payload),
+    /**
+     * The editor's active file and selected lines, read now.
+     * @returns {Promise<{ items: [], active: { path: string, selection: { startLine: number, endLine: number } | null } | null, symbols: boolean, reason?: string } | { error: string }>}
+     */
+    activeEditorRef: () => ipcRenderer.invoke('code-mode:active-ref'),
+    /**
      * Something from the editor for the composer: a selection
      * callback({ path, startLine, endLine, languageId, text }), or a message
      * for the agent callback({ prompt, selection? }). Returns an unsubscribe.

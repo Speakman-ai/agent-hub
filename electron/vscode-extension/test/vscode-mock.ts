@@ -429,7 +429,17 @@ export const commands = {
   }),
 };
 
+export class CancellationTokenSource {
+  readonly token = { isCancellationRequested: false };
+  cancel(): void {
+    this.token.isCancellationRequested = true;
+  }
+  dispose(): void {}
+}
+
 export const window = {
+  onDidChangeActiveTextEditor: vi.fn((_listener: Listener<unknown>) => disposable()),
+  tabGroups: { all: [] as Array<{ tabs: Array<{ input: unknown }> }> },
   createStatusBarItem: vi.fn((id: string, alignment: number, priority: number) => {
     const item: MockStatusBarItem = {
       id,
@@ -541,6 +551,7 @@ export const env = {
 };
 
 export const workspace = {
+  findFiles: vi.fn(async (..._args: unknown[]): Promise<Uri[]> => []),
   getConfiguration: vi.fn(() => ({ get: (key: string) => mockState.settings.get(key) })),
   get workspaceFolders() {
     return mockState.workspaceFolders;

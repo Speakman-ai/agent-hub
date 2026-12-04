@@ -15,6 +15,7 @@ import { isImeComposing } from '../utils/keyboard';
 import { getHubChatRef, useHubChatRefs } from '../utils/hubChatRefCache';
 import { locateChatMarkdownCode } from '../utils/hubChatMarkdown';
 import { MarkdownContent, markdownComponentsCompact } from './MarkdownRenderer';
+import { CodeRefText } from './CodeRefChips';
 import {
   addComposerMention,
   reconcileComposerMentions,
@@ -472,12 +473,14 @@ export function HubChatPlainTextWithRefs({ text }: { text: string }) {
   const parts: ReactNode[] = [];
   let cursor = 0;
   tokens.forEach((t, i) => {
-    if (t.index > cursor) parts.push(text.slice(cursor, t.index));
+    if (t.index > cursor) {
+      parts.push(<CodeRefText key={`text-${i}`} text={text.slice(cursor, t.index)} />);
+    }
     parts.push(
       <HubChatRefChip key={`ref-${i}`} token={t} resolved={getHubChatRef(t.kind, t.targetId)} />,
     );
     cursor = t.index + t.raw.length;
   });
-  if (cursor < text.length) parts.push(text.slice(cursor));
+  if (cursor < text.length) parts.push(<CodeRefText key="text-end" text={text.slice(cursor)} />);
   return <>{parts}</>;
 }
