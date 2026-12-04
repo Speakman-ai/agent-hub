@@ -4,8 +4,10 @@ import {
   findingLocation,
   formatElapsed,
   isOnDemandReviewEvent,
+  onDemandEngineChoices,
   onDemandResultSummary,
   onDemandReviewAvailability,
+  onDemandReviewNotes,
   parseOnDemandReviewMetadata,
   type OnDemandReviewSummary,
 } from './onDemandReview';
@@ -129,10 +131,35 @@ describe('result text', () => {
       ),
     ).toBe('1 finding');
     expect(onDemandResultSummary(review({ status: 'no_changes' }))).toBe('No changes');
-    expect(onDemandResultSummary(review({ status: 'failed', message: 'boom' }))).toBe(
-      'Failed: boom',
-    );
+    expect(onDemandResultSummary(review({ status: 'failed', message: 'boom' }))).toBe('Failed');
     expect(onDemandResultSummary(review({ status: 'cancelled' }))).toBe('Cancelled');
+  });
+
+  it('shows a failure reason once, and no diff notes for a review that did not run', () => {
+    const failed = review({
+      status: 'failed',
+      message: 'Codex could not start on Ryans-MBP.',
+      partial: true,
+      changesInProgress: true,
+      baseNote: 'base note',
+    });
+    const lines = [onDemandResultSummary(failed), ...onDemandReviewNotes(failed)];
+    expect(lines.filter((l) => l.includes('Codex could not start'))).toHaveLength(1);
+    expect(onDemandReviewNotes(failed)).toEqual(['Codex could not start on Ryans-MBP.']);
+    expect(onDemandReviewNotes(review({ status: 'changes_requested', partial: true }))).toEqual([
+      'Part of the diff was too large to include; the reviewer covered what fit.',
+    ]);
+  });
+
+  it('offers other engines only for a review that failed on its engine', () => {
+    expect(
+      onDemandEngineChoices(review({ status: 'failed', engineChoices: ['claude-code'] })),
+    ).toEqual(['claude-code']);
+    expect(onDemandEngineChoices(review({ status: 'failed', engineChoices: [] }))).toEqual([]);
+    expect(onDemandEngineChoices(review({ status: 'failed' }))).toBeNull();
+    expect(
+      onDemandEngineChoices(review({ status: 'approved', engineChoices: ['claude-code'] })),
+    ).toBeNull();
   });
 
   it('formats elapsed time', () => {

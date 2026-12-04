@@ -9,6 +9,7 @@ import { userCanReadSession, userOwnsSession } from '../session-ownership.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { ON_DEMAND_REVIEW_STATUSES } from '../on-demand-review/store.js';
 import type { OnDemandReviewService } from '../on-demand-review/service.js';
+import { MACHINE_REVIEW_ENGINES } from '../../shared/utils/engineStartFailure.js';
 
 const OnDemandFindingSchema = z.object({
   id: z.string(),
@@ -53,6 +54,13 @@ export const OnDemandReviewSchema = registerComponent(
       changesInProgress: z.boolean().openapi({
         description: 'The session agent was working while the review read the changes.',
       }),
+      engine: z.string().nullable().openapi({
+        description: 'The engine the review ran with; null on older reviews.',
+      }),
+      engineChoices: z.array(z.string()).nullable().openapi({
+        description:
+          'Set when the engine could not start where the review runs: the engines that passed the start check there, for Review with another engine. May be empty.',
+      }),
       findings: z.array(OnDemandFindingSchema),
     })
     .openapi({
@@ -69,6 +77,19 @@ const ErrorSchema = registerComponent(
 const json = <T extends z.ZodTypeAny>(schema: T) => ({ 'application/json': { schema } });
 const params = z.object({ sessionId: z.string() });
 
+const StartBodySchema = z
+  .object({
+    engine: z.enum(MACHINE_REVIEW_ENGINES).optional().openapi({
+      description:
+        "Run this review with this engine instead of the reviewer agent's, with its default model.",
+    }),
+    rememberEngine: z.boolean().optional().openapi({
+      description:
+        "With `engine`, on a desktop-run session: also save it as the machine's reviewer engine for this Hub.",
+    }),
+  })
+  .strict();
+
 registerPath({
   method: 'post',
   path: '/api/sessions/{sessionId}/on-demand-review',
@@ -76,19 +97,23 @@ registerPath({
   summary: "Review the session's current changes now",
   description:
     "Starts a review of the session's current changes against its base branch, uncommitted work included, with the project's reviewer agent on the machine the session runs on. Nothing is committed, pushed or rebased and no Finalize run is created. While one runs, the running one is returned. With no changes it finishes as `no_changes` without running the reviewer. Only for desktop-run sessions and sessions on the desktop app's local server.",
-  request: { params },
+  request: {
+    params,
+    body: { required: false, content: json(StartBodySchema) },
+  },
   responses: {
     202: {
       description: 'Started, or already running (`alreadyRunning`).',
       content: json(z.object({ review: OnDemandReviewSchema, alreadyRunning: z.boolean() })),
     },
+    400: { description: 'The body is not valid (`invalid_body`).', content: json(ErrorSchema) },
     404: {
       description: 'Session not found or not owned by the caller.',
       content: json(ErrorSchema),
     },
     409: {
       description:
-        'Refused: `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`.',
+        'Refused: `invalid_engine`, `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`.',
       content: json(ErrorSchema),
     },
   },
@@ -140,7 +165,19 @@ export default function createOnDemandReviewRoutes(service: OnDemandReviewServic
     const sessionId = req.params.sessionId as string;
     const authReq = req as AuthenticatedRequest;
     if (!userOwnsSession(authReq, sessionId)) return notFound(res);
-    const result = service.start({ sessionId, userId: authReq.authUserId ?? null });
+    const body = StartBodySchema.safeParse(req.body ?? {});
+    if (!body.success) {
+      return res.status(400).json({
+        error: 'invalid_body',
+        message: `engine must be one of ${MACHINE_REVIEW_ENGINES.join(', ')}, and rememberEngine a boolean.`,
+      });
+    }
+    const result = service.start({
+      sessionId,
+      userId: authReq.authUserId ?? null,
+      engine: body.data.engine ?? null,
+      rememberEngine: body.data.rememberEngine === true,
+    });
     if (result.kind === 'refused') {
       if (result.error === 'not_found') return notFound(res);
       return res.status(409).json({ error: result.error, message: result.message });

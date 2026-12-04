@@ -204,6 +204,8 @@ function electronRunner(projectId: string) {
       automatedTurnsOffUnsent: () => false,
       setAutomatedTurnsOffUnsent: () => {},
       claimFirstAutomatedTurnNotice: () => false,
+      reviewerEngine: () => null,
+      setReviewerEngine: () => {},
       workerSessionCap: () => cap,
       setWorkerSessionCap: (_url, next) => {
         cap = next;

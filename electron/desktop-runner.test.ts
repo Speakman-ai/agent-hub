@@ -1,3 +1,4 @@
+import type { MachineReviewEngine } from '../shared/utils/engineStartFailure.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,8 +81,14 @@ function memorySettings(allowed: string[] = []): DesktopRunnerSettings {
   const unsent = new Set<string>();
   const noticed = new Set<string>();
   const caps = new Map<string, number>();
+  const reviewerEngines = new Map<string, MachineReviewEngine>();
   return {
     machineId: () => 'machine-1',
+    reviewerEngine: (url) => reviewerEngines.get(url) ?? null,
+    setReviewerEngine: (url, engine) => {
+      if (engine === null) reviewerEngines.delete(url);
+      else reviewerEngines.set(url, engine as MachineReviewEngine);
+    },
     workerSessionCap: (url) => caps.get(url) ?? null,
     setWorkerSessionCap: (url, cap) => {
       if (cap === null) caps.delete(url);
@@ -163,6 +170,7 @@ describe('desktop runner (Electron main)', () => {
       automatedTurns: true,
       workerSessionCap: null,
       hubWorkerSessionCap: null,
+      reviewerEngine: null,
       state: 'off',
       message: null,
     });
@@ -551,6 +559,44 @@ describe('desktop runner (Electron main)', () => {
       expect(again.sent.map((f) => f.type)).toEqual(['hello']);
     });
 
+    it('saves the engine of a review the owner asked to remember, and tells the Hub', async () => {
+      const t = setup();
+      t.runner.sync();
+      const socket = await connected(t);
+      expect(socket.sent[0]).not.toHaveProperty('reviewerEngine');
+      socket.receive({
+        type: 'turn',
+        turnId: 't1',
+        sessionId: 's1',
+        remoteProjectId: 'proj',
+        agentId: 'rev',
+        engine: 'claude-code',
+        model: null,
+        message: 'review',
+        systemPrompt: 'sys',
+        review: { userPrompt: 'u', reviewCorpus: null, tailReminder: 't', rememberEngine: true },
+      });
+      expect(t.deps.settings.reviewerEngine(HUB.url)).toBe('claude-code');
+      expect(t.runner.status(HUB.url).reviewerEngine).toBe('claude-code');
+      expect(socket.sent.at(-1)).toEqual({
+        type: 'runner-settings',
+        automatedTurns: true,
+        reviewerEngine: 'claude-code',
+      });
+      for (const frame of socket.sent) expect(parseRunnerToHubFrame(frame).ok).toBe(true);
+      // The turn still runs.
+      expect(t.forwarded.at(-1)).toMatchObject({ frame: { type: 'turn', turnId: 't1' } });
+
+      // Changed in settings: pushed on the open connection, and sent in the next hello.
+      t.runner.setReviewerEngine(HUB.url, null);
+      expect(socket.sent.at(-1)).toEqual({ type: 'runner-settings', automatedTurns: true });
+      t.runner.setReviewerEngine(HUB.url, 'codex-cli');
+      socket.drop(1006);
+      t.timers.at(-1)!.fn();
+      const again = await connected(t, 1);
+      expect(again.sent[0]).toMatchObject({ type: 'hello', reviewerEngine: 'codex-cli' });
+    });
+
     it("remembers the Hub's default worker cap from welcome across a reconnect", async () => {
       const t = setup();
       t.runner.sync();
@@ -863,6 +909,7 @@ describe('desktop runner (Electron main)', () => {
       automatedTurns: true,
       workerSessionCap: null,
       hubWorkerSessionCap: null,
+      reviewerEngine: null,
       state: 'stopped',
       message: 'Protocol 1 is not supported',
     });
@@ -1051,6 +1098,18 @@ describe('desktop runner settings', () => {
     });
   });
 
+  it('stores a review engine per Hub and refuses engines a review cannot use', () => {
+    const settings = createDesktopRunnerSettings(dir);
+    const hub = 'https://hub.example.com';
+    expect(settings.reviewerEngine(hub)).toBeNull();
+    settings.setReviewerEngine(`${hub}/`, 'claude-code');
+    expect(createDesktopRunnerSettings(dir).reviewerEngine(hub)).toBe('claude-code');
+    expect(settings.reviewerEngine('https://other.example.com')).toBeNull();
+    expect(() => settings.setReviewerEngine(hub, 'gemini-cli')).toThrow(/reviewerEngine/);
+    settings.setReviewerEngine(hub, null);
+    expect(settings.reviewerEngine(hub)).toBeNull();
+  });
+
   it('stores the unsent off and the first-turn notice per Hub', () => {
     const settings = createDesktopRunnerSettings(dir);
     expect(settings.automatedTurnsOffUnsent('https://hub.example.com')).toBe(false);
@@ -1106,6 +1165,7 @@ describe('helpers', () => {
           automatedTurns: true,
           workerSessionCap: null,
           hubWorkerSessionCap: null,
+          reviewerEngine: null,
           state: 'connecting' as const,
           message: null,
         };
@@ -1113,6 +1173,7 @@ describe('helpers', () => {
       setAllowed: vi.fn(),
       setAutomatedTurnsAllowed: vi.fn(),
       setWorkerSessionCap: vi.fn(),
+      setReviewerEngine: vi.fn(),
       sync: vi.fn(() => {
         order.push('sync');
       }),
@@ -1130,6 +1191,7 @@ describe('helpers', () => {
       automatedTurns: true,
       workerSessionCap: null,
       hubWorkerSessionCap: null,
+      reviewerEngine: null,
       state: 'connecting',
       message: null,
     });
@@ -1151,12 +1213,14 @@ describe('helpers', () => {
         automatedTurns: true,
         workerSessionCap: null,
         hubWorkerSessionCap: null,
+        reviewerEngine: null,
         state: 'connected' as const,
         message: null,
       })),
       setAllowed: vi.fn(),
       setAutomatedTurnsAllowed: vi.fn(),
       setWorkerSessionCap: vi.fn(),
+      setReviewerEngine: vi.fn(),
       sync: vi.fn(),
     };
     const service = {
@@ -1185,12 +1249,14 @@ describe('helpers', () => {
         automatedTurns: false,
         workerSessionCap: null,
         hubWorkerSessionCap: null,
+        reviewerEngine: null,
         state: 'off' as const,
         message: null,
       })),
       setAllowed: vi.fn(),
       setAutomatedTurnsAllowed: vi.fn(),
       setWorkerSessionCap: vi.fn(),
+      setReviewerEngine: vi.fn(),
       sync: vi.fn(),
     };
     const service = { list: () => [HUB] } as unknown as RemoteHubService;
@@ -1210,6 +1276,7 @@ describe('helpers', () => {
       automatedTurns: true,
       workerSessionCap: null as number | null,
       hubWorkerSessionCap: null,
+      reviewerEngine: null,
       state: 'connected' as const,
       message: null,
     };
@@ -1218,6 +1285,7 @@ describe('helpers', () => {
       setAllowed: vi.fn(),
       setAutomatedTurnsAllowed: vi.fn(),
       setWorkerSessionCap: vi.fn(),
+      setReviewerEngine: vi.fn(),
       sync: vi.fn(),
     };
     const service = { list: () => [HUB] } as unknown as RemoteHubService;

@@ -59,6 +59,15 @@ describe('on-demand review routes', () => {
     expect(runs.n).toBe(0);
   });
 
+  it('rejects an engine a review cannot run with', async () => {
+    const sessionId = seedSession();
+    const res = await request
+      .post(`/api/sessions/${sessionId}/on-demand-review`)
+      .send({ engine: 'gemini-cli' })
+      .expect(400);
+    expect(res.body.error).toBe('invalid_body');
+  });
+
   it('404s for an unknown session', async () => {
     await request.post('/api/sessions/nope-missing/on-demand-review').expect(404);
   });

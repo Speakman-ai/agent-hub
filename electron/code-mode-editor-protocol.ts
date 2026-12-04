@@ -82,8 +82,12 @@ export type EditorBridgeRequest =
   | { type: 'reviewedFile'; commit: string; path: string }
   /** Stop the automated turn running on the session on this computer. */
   | { type: 'stopAutomatedTurn' }
-  /** Start an on-demand review of the session's current changes (no Finalize, nothing pushed). */
-  | { type: 'startReview' }
+  /**
+   * Start an on-demand review of the session's current changes (no Finalize,
+   * nothing pushed). `engine` runs it with another engine than the
+   * reviewer's; `rememberEngine` also keeps it as this machine's.
+   */
+  | { type: 'startReview'; engine?: string; rememberEngine?: boolean }
   /** Cancel the session's on-demand review that is running. */
   | { type: 'cancelReview' }
   /** The answer to a `refQuery` event, matched by `searchId`. */
@@ -407,8 +411,16 @@ export function parseEditorBridgeRequest(
       return { ok: true, value: { type: 'shipState' } };
     case 'stopAutomatedTurn':
       return { ok: true, value: { type: 'stopAutomatedTurn' } };
-    case 'startReview':
-      return { ok: true, value: { type: 'startReview' } };
+    case 'startReview': {
+      if (r.engine === undefined) return { ok: true, value: { type: 'startReview' } };
+      if (typeof r.engine !== 'string' || !/^[a-z0-9-]{1,40}$/.test(r.engine)) {
+        return { ok: false, message: 'engine must be an engine id.' };
+      }
+      return {
+        ok: true,
+        value: { type: 'startReview', engine: r.engine, rememberEngine: r.rememberEngine === true },
+      };
+    }
     case 'cancelReview':
       return { ok: true, value: { type: 'cancelReview' } };
     case 'openAiProviders':
@@ -796,6 +808,11 @@ export interface ShipOnDemandReview {
   partial: boolean;
   /** The session agent was working while it read the changes. */
   changesInProgress: boolean;
+  /**
+   * Set when its engine could not start where it runs: the engines that can,
+   * for Review with another engine. May be empty.
+   */
+  engineChoices?: string[] | null;
 }
 
 export interface ShipState {
@@ -1037,6 +1054,17 @@ export function parseShipOnDemandReview(raw: unknown): ShipOnDemandReview | null
     findingCount,
     partial: r.partial === true,
     changesInProgress: r.changesInProgress === true,
+    ...withEngineChoices(r.engineChoices),
+  };
+}
+
+/** Engine ids for Review with another engine; nothing when absent or malformed. */
+function withEngineChoices(raw: unknown): { engineChoices?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  return {
+    engineChoices: raw
+      .filter((e): e is string => typeof e === 'string' && /^[a-z0-9-]{1,40}$/.test(e))
+      .slice(0, 8),
   };
 }
 

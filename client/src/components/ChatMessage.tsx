@@ -1,5 +1,7 @@
 import React, { memo, useState, useMemo } from 'react';
 import OnDemandReviewBlock from './OnDemandReviewBlock';
+import FinalizeReviewEngineBlock from './finalize/FinalizeReviewEngineBlock';
+import { parseFinalizeReviewEngineChoice } from '@shared/utils/engineStartFailure';
 import { parseOnDemandReviewMetadata } from '@shared/utils/onDemandReview';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -433,6 +435,9 @@ function ChatMessage({
     }
     if (parseOnDemandReviewMetadata(message.metadata)) {
       return <OnDemandReviewBlock message={message} onAskAgent={onAskAgent} />;
+    }
+    if (parseFinalizeReviewEngineChoice(message.metadata)) {
+      return <FinalizeReviewEngineBlock message={message} />;
     }
     const finalizeKind = parseFinalizeTimelineKind(message.metadata);
     if (finalizeKind === 'finalize_run_started') {

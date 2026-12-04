@@ -11,13 +11,17 @@ import {
   askToFixOnDemandPrompt,
   findingLocation,
   formatElapsed,
+  onDemandEngineChoices,
   onDemandResultSummary,
   onDemandReviewAvailability,
+  onDemandReviewNotes,
+  onDemandReviewRan,
   parseOnDemandReviewMetadata,
   type OnDemandFinding,
   type OnDemandReviewSession,
   type OnDemandReviewSummary,
 } from '@shared/utils/onDemandReview';
+import { engineLabel } from '@shared/utils/engineStartFailure';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 
@@ -37,6 +41,74 @@ export function onDemandAskAgent(
 }
 
 const POLL_MS = 2000;
+
+/**
+ * Review with another engine, for a review whose engine could not start on
+ * the machine. The person picks each time or keeps the pick for the machine.
+ */
+export function OtherEngineChoice({
+  sessionId,
+  choices,
+  machine,
+}: {
+  sessionId: string;
+  choices: string[];
+  machine: string | null;
+}) {
+  const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!choices.length) {
+    return (
+      <Text style={styles.note} testID="on-demand-review-no-engines">
+        No other engine can start on {machine ?? 'that computer'} either.
+      </Text>
+    );
+  }
+  const run = async (engine: string) => {
+    setBusy(true);
+    try {
+      await api.startOnDemandReview(sessionId, { engine, rememberEngine: remember });
+    } catch (err) {
+      Alert.alert('Review', (err as Error)?.message || 'Could not start the review.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <View testID="on-demand-review-other-engine">
+      <Text style={styles.note}>Review with another engine:</Text>
+      <View style={styles.engineRow}>
+        {choices.map((engine) => (
+          <TouchableOpacity
+            key={engine}
+            testID={`on-demand-review-engine-${engine}`}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            onPress={() => void run(engine)}
+            hitSlop={HIT_SLOP}
+            style={styles.button}
+          >
+            <Text style={styles.buttonText}>{engineLabel(engine)}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      {machine ? (
+        <TouchableOpacity
+          testID="on-demand-review-remember-engine"
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: remember }}
+          onPress={() => setRemember((v) => !v)}
+          hitSlop={HIT_SLOP}
+        >
+          <Text style={styles.note}>
+            {remember ? '[x]' : '[ ]'} Use it for every review on {machine}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
 const HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 };
 
 export function OnDemandReviewBlock({
@@ -78,30 +150,27 @@ export function OnDemandReviewBlock({
       );
     }
   };
-  const notes = [
-    review.status === 'failed' || review.status === 'cancelled' || review.status === 'no_changes'
-      ? review.message
-      : null,
-    review.partial
-      ? 'Part of the diff was too large to include; the reviewer covered what fit.'
-      : null,
-    review.changesInProgress
-      ? 'The agent was working while this ran, so some changes may have been mid-edit.'
-      : null,
-    review.baseNote,
-  ].filter((n): n is string => !!n);
+  const notes = onDemandReviewNotes(review);
+  const choices = onDemandEngineChoices(review);
   return (
     <View style={styles.container} testID="on-demand-review-block">
       <View style={styles.card}>
         <Text style={styles.title}>
           On-demand review: {onDemandResultSummary(review)}
-          {review.baseBranch ? ` against ${review.baseBranch}` : ''}
+          {onDemandReviewRan(review) && review.baseBranch ? ` against ${review.baseBranch}` : ''}
         </Text>
         {notes.map((n) => (
           <Text key={n} style={styles.note}>
             {n}
           </Text>
         ))}
+        {choices ? (
+          <OtherEngineChoice
+            sessionId={review.sessionId}
+            choices={choices}
+            machine={review.ranOn}
+          />
+        ) : null}
         {review.findings.map((f) => (
           <View key={f.id} style={styles.finding} testID="on-demand-review-finding">
             <View style={styles.findingHeader}>
@@ -247,6 +316,7 @@ const styles = StyleSheet.create({
   },
   title: { color: colors.gray200, fontSize: 13, fontWeight: '600' },
   note: { color: colors.gray400, fontSize: 12, marginTop: 4 },
+  engineRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
   finding: { marginTop: 8, borderTopWidth: 1, borderTopColor: colors.gray800, paddingTop: 6 },
   findingHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   location: { color: colors.gray400, fontSize: 11, fontFamily: 'Courier', flex: 1 },

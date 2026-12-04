@@ -156,6 +156,53 @@ describe('Agent Hub: Review changes', () => {
   });
 });
 
+describe('Review with another engine', () => {
+  it('offers the engines that can start, and reruns with the pick saved for the machine', async () => {
+    const h = harness();
+    h.shipState.set(state(review()));
+    mockState.answers.push('Review with another engine');
+    window.showQuickPick
+      .mockImplementationOnce(async (items: unknown[]) => (items as Array<{ id: string }>)[0])
+      .mockImplementationOnce(async (items: unknown[]) => (items as Array<{ keep: boolean }>)[1]);
+    h.shipState.set(
+      state(
+        review({
+          status: 'failed',
+          message:
+            'Codex could not start on laptop. Its install looks incomplete. Reinstall the Codex CLI on that computer, or review with another engine.',
+          engineChoices: ['claude-code'],
+        }),
+      ),
+    );
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      'Agent Hub: On-demand review did not finish: Codex could not start on laptop. Its install looks incomplete. Reinstall the Codex CLI on that computer, or review with another engine.',
+      'Review with another engine',
+    );
+    expect(window.showQuickPick).toHaveBeenNthCalledWith(
+      1,
+      [{ label: 'Claude Code', id: 'claude-code' }],
+      {
+        placeHolder: 'Review with which engine?',
+      },
+    );
+    expect(h.sent).toEqual([{ type: 'startReview', engine: 'claude-code', rememberEngine: true }]);
+    h.dispose();
+  });
+
+  it('offers nothing extra for an ordinary failure', async () => {
+    const h = harness();
+    h.shipState.set(state(review()));
+    h.shipState.set(state(review({ status: 'failed', message: 'boom' })));
+    await flush();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      'Agent Hub: On-demand review did not finish: boom',
+    );
+    h.dispose();
+  });
+});
+
 describe('review status bar item', () => {
   it('shows progress with elapsed time while a review runs, and cancels on click', async () => {
     const h = harness();

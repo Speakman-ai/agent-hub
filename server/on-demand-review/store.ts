@@ -37,6 +37,10 @@ export interface OnDemandReviewRow {
   changed_file_count: number | null;
   partial: number;
   changes_in_progress: number;
+  /** The engine the review ran with. */
+  engine: string | null;
+  /** JSON list: engines that can run it, when `engine` could not start. */
+  engine_choices: string | null;
 }
 
 export interface OnDemandFindingRow {

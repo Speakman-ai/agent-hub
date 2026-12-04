@@ -573,6 +573,7 @@ export interface RemoteHubBridgeExtras {
     allowed?: unknown;
     automatedTurns?: unknown;
     workerSessionCap?: unknown;
+    reviewerEngine?: unknown;
   }): unknown;
 }
 

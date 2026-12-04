@@ -64,6 +64,17 @@ import type {
 } from '../finalize/reviewer-dispatch.js';
 import { ReviewerInfraStallError } from '../finalize/reviewer-infra-stall.js';
 import { classifyEngineFailure } from '../engine-failover.js';
+import {
+  classifyEngineStartFailure,
+  engineLabel,
+  engineStartFailureMessage,
+  isMachineReviewEngine,
+  MACHINE_REVIEW_ENGINES,
+  sanitizeFailureText,
+  type EngineStartFailureKind,
+  type MachineReviewEngine,
+} from '../../shared/utils/engineStartFailure.js';
+import type { EnginePreflight } from '../desktop-runner/engine-preflight.js';
 import { effectiveSessionPrBaseBranch } from '../kanban-pr-base.js';
 import type { ReviewDiffPayload } from '../../shared/utils/desktopRunnerProtocol.js';
 import {
@@ -160,6 +171,11 @@ export interface OnDemandReviewDeps {
   localDefaultBranch?: (folder: string) => Promise<string | null>;
   /** Whether the session agent is running a turn now. */
   sessionBusy?: (sessionId: string) => boolean;
+  /**
+   * Sessions on this server: checks that an engine CLI starts here, so a
+   * broken one is reported before the review runs and others are offered.
+   */
+  enginePreflight?: EnginePreflight;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -174,7 +190,15 @@ export type CancelOnDemandReviewResult =
 
 const SAFE_BRANCH_RE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 
-class OnDemandReviewError extends Error {}
+class OnDemandReviewError extends Error {
+  constructor(
+    message: string,
+    /** Set when the review's engine could not start: the engines that can. */
+    readonly engineChoices: string[] | null = null,
+  ) {
+    super(message);
+  }
+}
 
 function cancelSignal(signal: AbortSignal): ReviewerCancelSignal {
   return {
@@ -217,26 +241,50 @@ export function onDemandResultText(
   }
 }
 
-/** A readable reason for a reviewer that could not run here. */
-function reviewerFailureText(err: unknown, engine: string | null): string {
+/** What a failed reviewer run reported, and the engine failure it looks like (unconfirmed). */
+function readRunFailure(err: unknown): {
+  text: string;
+  code: string | null;
+  looksLike: EngineStartFailureKind | null;
+} {
+  const original = err instanceof ReviewerInfraStallError ? err.originalError : err;
+  const text = original instanceof Error ? original.message : String(original);
+  const code = (original as NodeJS.ErrnoException | null)?.code ?? null;
+  const looksLike =
+    classifyEngineStartFailure({ code, ownSpawn: !!code, text }) ??
+    (classifyEngineFailure(text) === 'engine-auth' ? 'not_signed_in' : null);
+  return { text, code, looksLike };
+}
+
+/**
+ * A readable reason for a reviewer that could not run here. `engineKind` is
+ * an engine failure already confirmed (see `confirmEngineFailure`); output
+ * that only looks like one is never reported as one, so an ordinary error
+ * that mentions a missing file keeps its own reason.
+ */
+function reviewerFailureText(
+  err: unknown,
+  engine: string | null,
+  engineKind: EngineStartFailureKind | null,
+): string {
   if (err instanceof DesktopReviewError) return err.message;
   if (err instanceof OnDemandReviewError || err instanceof WorkingTreeDiffError) {
     return err.message;
   }
-  const original = err instanceof ReviewerInfraStallError ? err.originalError : err;
-  const text = original instanceof Error ? original.message : String(original);
-  const name = engine ?? 'its engine';
-  if ((original as NodeJS.ErrnoException | null)?.code === 'ENOENT' || /\bENOENT\b/.test(text)) {
-    return `The reviewer uses ${name}, which is not installed on this computer. Install its CLI and sign in, then review again.`;
+  if (engineKind && engine) {
+    return engineStartFailureMessage({
+      engine,
+      kind: engineKind,
+      machine: null,
+      purpose: 'review',
+    });
   }
-  const kind = classifyEngineFailure(text);
-  if (kind === 'engine-auth') {
-    return `The reviewer uses ${name}, which is not signed in on this computer. Sign in to it, then review again.`;
-  }
-  if (kind === 'usage-exhausted') {
+  const { text } = readRunFailure(err);
+  if (classifyEngineFailure(text) === 'usage-exhausted') {
+    const name = engine ? engineLabel(engine) : 'its engine';
     return `The reviewer's engine (${name}) is out of usage right now. Try again later.`;
   }
-  return text.split('\n')[0].slice(0, 500);
+  return sanitizeFailureText(text, 500) || 'the reviewer stopped with an error.';
 }
 
 export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
@@ -253,6 +301,40 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
     if (n) log(`[on-demand-review] marked ${n} interrupted review(s) failed`);
   } catch (err) {
     log(`[on-demand-review] could not clear interrupted reviews: ${(err as Error).message}`);
+  }
+
+  /**
+   * Whether a reviewer run failed because its engine cannot start or is not
+   * signed in, confirmed rather than guessed from the output. With the
+   * engine check: a failing re-check confirms it, and a sign-in failure from
+   * the real run stands even when the check passes (it cannot see a
+   * rejected key). Without it: only a spawn error on the engine itself or a
+   * sign-in failure counts. Null: an ordinary failure.
+   */
+  async function confirmEngineFailure(
+    err: unknown,
+    engine: string,
+  ): Promise<EngineStartFailureKind | null> {
+    if (
+      err instanceof DesktopReviewError ||
+      err instanceof OnDemandReviewError ||
+      err instanceof WorkingTreeDiffError
+    ) {
+      return null;
+    }
+    const { text, code, looksLike } = readRunFailure(err);
+    if (!looksLike) return null;
+    log(`[on-demand-review] ${engine} failed while reviewing (looks like ${looksLike}): ${text}`);
+    const preflight = deps.enginePreflight;
+    if (!preflight) {
+      return looksLike === 'not_signed_in' || (code && looksLike === 'not_installed')
+        ? looksLike
+        : null;
+    }
+    preflight.invalidate(engine);
+    const recheck = await preflight.check(engine).catch(() => ({ ok: true as const }));
+    if (!recheck.ok) return recheck.kind;
+    return looksLike === 'not_signed_in' ? looksLike : null;
   }
 
   function broadcast(sessionId: string, reviewId: string): void {
@@ -390,6 +472,9 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
     target: DesktopRunnerTarget | null;
     controller: AbortController;
     reviewerEngine: string | null;
+    /** An engine the person picked for this review. */
+    engine: MachineReviewEngine | null;
+    rememberEngine: boolean;
   }): Promise<void> {
     const { reviewId, session, project, transport, target, controller } = args;
     const sessionId = session.id;
@@ -412,8 +497,30 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
             actingForUserId: owner,
             runId: reviewId,
             signal,
+            engine: args.engine,
+            rememberEngine: args.rememberEngine,
           },
         );
+      }
+      const engine = prepared?.engine ?? args.engine ?? args.reviewerEngine;
+      if (engine) updateOnDemandReview(db, reviewId, { engine });
+      if (transport === 'local' && engine && deps.enginePreflight) {
+        const check = await deps.enginePreflight.check(engine);
+        if (!check.ok) {
+          log(`[on-demand-review] ${engine} could not start here (${check.kind}): ${check.detail}`);
+          const choices = await deps.enginePreflight
+            .usable(MACHINE_REVIEW_ENGINES.filter((e) => e !== engine))
+            .catch(() => []);
+          throw new OnDemandReviewError(
+            engineStartFailureMessage({
+              engine,
+              kind: check.kind,
+              machine: null,
+              purpose: 'review',
+            }),
+            choices,
+          );
+        }
       }
       const folder = transport === 'local' ? localFolder(session, project) : null;
       const baseBranch = await baseBranchFor(session, project, transport, folder);
@@ -456,7 +563,13 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
         signal,
         baseBranch,
         actingForUserId: owner,
-        onDemand: { reviewId, label, baseNote: diff.baseNote ?? null, desktop: prepared },
+        onDemand: {
+          reviewId,
+          label,
+          baseNote: diff.baseNote ?? null,
+          desktop: prepared,
+          engine: transport === 'local' ? args.engine : null,
+        },
       });
       if (cancelled()) throw new OnDemandReviewError('cancelled');
       const busy = busyAtStart || (deps.sessionBusy?.(sessionId) ?? false);
@@ -493,8 +606,26 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
         const reason = entry?.cancelReason ?? 'Cancelled.';
         finishOnDemandReview(db, reviewId, { status: 'cancelled', message: reason, now: now() });
       } else {
-        const message = reviewerFailureText(err, args.reviewerEngine);
+        const effectiveEngine = args.engine ?? args.reviewerEngine;
+        const engineKind = effectiveEngine
+          ? await confirmEngineFailure(err, effectiveEngine)
+          : null;
+        const message = reviewerFailureText(err, effectiveEngine, engineKind);
+        let choices =
+          err instanceof DesktopReviewError && err.engineFailure
+            ? (err.engineFailure.usableEngines ?? [])
+            : err instanceof OnDemandReviewError
+              ? err.engineChoices
+              : null;
+        // A confirmed engine failure on this server: offer the engines that start here.
+        if (!choices && engineKind && effectiveEngine && deps.enginePreflight) {
+          choices = await deps.enginePreflight
+            .usable(MACHINE_REVIEW_ENGINES.filter((e) => e !== effectiveEngine))
+            .catch(() => []);
+        }
         log(`[on-demand-review] session=${sessionId} review=${reviewId} failed: ${message}`);
+        if (choices)
+          updateOnDemandReview(db, reviewId, { engine_choices: JSON.stringify(choices) });
         finishOnDemandReview(db, reviewId, { status: 'failed', message, now: now() });
       }
       const review = readOnDemandReview(db, reviewId);
@@ -524,7 +655,18 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
   function start(args: {
     sessionId: string;
     userId: string | null;
+    /** Run this review with another engine than the reviewer agent's. */
+    engine?: string | null;
+    /** Also save `engine` as the machine's reviewer engine (desktop-run sessions). */
+    rememberEngine?: boolean;
   }): StartOnDemandReviewResult & { done?: Promise<void> } {
+    if (args.engine != null && !isMachineReviewEngine(args.engine)) {
+      return {
+        kind: 'refused',
+        error: 'invalid_engine',
+        message: `A review cannot run with ${engineLabel(String(args.engine))}.`,
+      };
+    }
     const session = deps.stmts.getSession.get(args.sessionId) as SessionRow | undefined;
     if (!session) return { kind: 'refused', error: 'not_found', message: 'Session not found.' };
     const transport = onDemandReviewTransport(session, { localServer: deps.isLocalServer() });
@@ -597,6 +739,8 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
       target,
       controller,
       reviewerEngine: typeof reviewerEngine === 'string' ? reviewerEngine : null,
+      engine: isMachineReviewEngine(args.engine) ? args.engine : null,
+      rememberEngine: transport === 'desktop' && !!args.engine && args.rememberEngine === true,
     }).catch((err: unknown) => {
       log(`[on-demand-review] ${session.id}: ${(err as Error)?.message ?? String(err)}`);
     });

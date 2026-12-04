@@ -183,6 +183,8 @@ export function startDesktopFinalizeHandoff(
     clientMachineId: string | null;
     /** The phases asked for: `review` stays on the machine, `checks` needs the Hub. */
     mode?: FinalizeRunMode;
+    /** Review with another engine: run this review with it, and keep it for the machine if asked. */
+    reviewerEngine?: { engine: string; remember: boolean } | null;
   },
   opts: DesktopHandoffOptions = {},
 ): DesktopHandoffStart {
@@ -279,6 +281,7 @@ export function startDesktopFinalizeHandoff(
         pushTarget,
         mode: mode === 'review' ? 'review' : 'full',
         triggerSource: 'ui_button',
+        ...(args.reviewerEngine ? { reviewerEngine: args.reviewerEngine } : {}),
       },
       opts,
     );
@@ -325,6 +328,7 @@ function launchDesktopFinalize(
     triggerSource: 'ui_button' | 'agent_block';
     /** Set for automation: why it may no longer act, checked before each step. */
     automationGate?: (forPush?: boolean) => string | null;
+    reviewerEngine?: { engine: string; remember: boolean } | null;
   },
   opts: DesktopHandoffOptions,
 ): void {
@@ -342,6 +346,7 @@ function launchDesktopFinalize(
       mode: args.mode,
       triggerSource: args.triggerSource,
       ...(args.automationGate ? { automated: true, automationGate: args.automationGate } : {}),
+      ...(args.reviewerEngine ? { reviewerEngine: args.reviewerEngine } : {}),
     },
     {
       ...(opts.local ?? {}),

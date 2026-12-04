@@ -203,6 +203,7 @@ export function attachDesktopRunnerWebSocket(
             ...(frame.workerSessionCap !== undefined
               ? { workerSessionCap: frame.workerSessionCap }
               : {}),
+            ...(frame.reviewerEngine ? { reviewerEngine: frame.reviewerEngine } : {}),
           },
           transport,
         );

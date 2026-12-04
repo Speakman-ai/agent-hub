@@ -707,6 +707,8 @@ export interface RemoteHubWire {
     workerSessionCap?: number | null;
     /** The Hub's own default for that cap; null or absent when the Hub has not said. */
     hubWorkerSessionCap?: number | null;
+    /** The engine reviews from this Hub run with here; null or absent uses the reviewer agent's. */
+    reviewerEngine?: string | null;
     state: 'off' | 'connecting' | 'connected' | 'retrying' | 'stopped';
     message: string | null;
   };
@@ -1611,6 +1613,11 @@ export const api = {
     fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/runner`, {
       method: 'PUT',
       body: JSON.stringify({ workerSessionCap }),
+    }),
+  setRemoteHubReviewerEngine: (hubId: string, reviewerEngine: string | null) =>
+    fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/runner`, {
+      method: 'PUT',
+      body: JSON.stringify({ reviewerEngine }),
     }),
   removeRemoteHub: (hubId: string) =>
     fetchJSON<{ ok: true; remoteRevoke: RemoteRevokeWire }>(
@@ -3093,10 +3100,21 @@ export const api = {
    * button: rebase + reviewer + checks). `'checks'` / `'review'` are legacy
    * single-phase modes kept for back-compat; the UI only sends `'full'`.
    */
-  startFinalizeRun: (projectId: any, cardId: any, { mode = 'full', machineId }: any = {}) =>
+  startFinalizeRun: (
+    projectId: any,
+    cardId: any,
+    { mode = 'full', machineId, reviewerEngine, rememberReviewerEngine }: any = {},
+  ) =>
     fetchJSON(`/projects/${projectId}/cards/${cardId}/finalize`, {
       method: 'POST',
-      body: JSON.stringify(machineId ? { mode, machineId } : { mode }),
+      body: JSON.stringify({
+        mode,
+        ...(machineId ? { machineId } : {}),
+        // Review with another engine, from a Finalize note.
+        ...(reviewerEngine
+          ? { reviewerEngine, rememberReviewerEngine: !!rememberReviewerEngine }
+          : {}),
+      }),
     }),
   /**
    * Kick off Finalize for an ad-hoc session. Creates a kanban card on first
@@ -3106,13 +3124,19 @@ export const api = {
   startFinalizeRunForSession: (
     projectId: any,
     sessionId: any,
-    { mode = 'full', machineId }: any = {},
+    { mode = 'full', machineId, reviewerEngine, rememberReviewerEngine }: any = {},
   ) =>
     fetchJSON(`/projects/${projectId}/sessions/${sessionId}/finalize`, {
       method: 'POST',
       // A desktop-run session's Finalize hands it to the Hub, which checks the
       // click came from the machine it runs on.
-      body: JSON.stringify(machineId ? { mode, machineId } : { mode }),
+      body: JSON.stringify({
+        mode,
+        ...(machineId ? { machineId } : {}),
+        ...(reviewerEngine
+          ? { reviewerEngine, rememberReviewerEngine: !!rememberReviewerEngine }
+          : {}),
+      }),
     }),
   /** The session's latest on-demand review (a review outside Finalize) and its history. */
   getOnDemandReview: (sessionId: string, opts: { signal?: AbortSignal } = {}) =>
@@ -3122,10 +3146,18 @@ export const api = {
       running: boolean;
     }>(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`, { signal: opts.signal }),
   /** Review the session's current changes on its machine; returns the running review when one runs. */
-  startOnDemandReview: (sessionId: string) =>
+  startOnDemandReview: (
+    sessionId: string,
+    opts: { engine?: string; rememberEngine?: boolean } = {},
+  ) =>
     fetchJSON<{ review: OnDemandReviewSummary; alreadyRunning: boolean }>(
       `/sessions/${encodeURIComponent(sessionId)}/on-demand-review`,
-      { method: 'POST', body: '{}' },
+      {
+        method: 'POST',
+        body: JSON.stringify(
+          opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {},
+        ),
+      },
     ),
   cancelOnDemandReview: (sessionId: string) =>
     fetchJSON<{ review: OnDemandReviewSummary }>(

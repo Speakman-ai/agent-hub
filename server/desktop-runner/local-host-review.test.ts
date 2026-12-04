@@ -17,6 +17,8 @@ import {
 } from './local-host.js';
 import type { HubTurnFrame, ReviewDiffPayload } from '../../shared/utils/desktopRunnerProtocol.js';
 import { LocalFinalizeGitError } from './local-finalize-git.js';
+import type { EnginePreflight } from './engine-preflight.js';
+import { CODEX_LAUNCHER_DUMP } from '../../shared/utils/__fixtures__/codexLauncherDump.js';
 
 const HUB = 'https://hub.example.com';
 const FOLDER = '/Users/ryan/code/agent-hub';
@@ -203,6 +205,272 @@ describe('review turns on the machine', () => {
       type: 'turn-error',
       code: 'engine_unavailable',
       message: expect.stringContaining('claude-code'),
+    });
+  });
+
+  it('checks the reviewer engine starts first, and fails once with a readable message and the usable engines', async () => {
+    const warn = vi.fn();
+    const runReviewTurn = vi.fn();
+    const preflight: EnginePreflight = {
+      check: vi.fn(async (engine: string) =>
+        engine === 'codex-cli'
+          ? { ok: false as const, kind: 'broken_install' as const, detail: CODEX_LAUNCHER_DUMP }
+          : { ok: true as const },
+      ),
+      invalidate: vi.fn(),
+      usable: vi.fn(async (engines: readonly string[]) => engines.filter((e) => e !== 'grok-cli')),
+    };
+    const t = makeDeps({
+      runReviewTurn,
+      enginePreflight: preflight,
+      reviewEngines: ['claude-code', 'codex-cli', 'grok-cli'],
+      isKnownEngine: () => true,
+      logger: { warn },
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(reviewTurn({ engine: 'codex-cli' })));
+    await settled(t.sent);
+    expect(runReviewTurn).not.toHaveBeenCalled();
+    const errors = frames(t.sent).filter((f) => f.type === 'turn-error');
+    expect(errors).toHaveLength(1);
+    const [err] = errors as unknown as Array<{
+      message: string;
+      engineFailure: Record<string, unknown>;
+    }>;
+    expect(err).toMatchObject({
+      code: 'engine_unavailable',
+      engineFailure: {
+        engine: 'codex-cli',
+        kind: 'broken_install',
+        usableEngines: ['claude-code'],
+      },
+    });
+    const ref = err.engineFailure.ref as string;
+    expect(err.message).toBe(
+      `Codex could not start on this computer. Its install looks incomplete. Reinstall the Codex CLI on this computer, or review with another engine. Details are in the desktop app log (ref ${ref}).`,
+    );
+    expect(err.message).not.toMatch(/spawnargs|\/opt\/|PATH|gpt-6-astra|node:internal/);
+    // The full dump went to the desktop app's log under the same ref.
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`ref ${ref}`));
+    expect(warn.mock.calls.flat().join('\n')).toContain('spawnargs');
+  });
+
+  it('re-checks after a run fails like a start failure, and reports the real class', async () => {
+    let calls = 0;
+    const preflight: EnginePreflight = {
+      check: vi.fn(async () =>
+        calls++ === 0
+          ? { ok: true as const }
+          : { ok: false as const, kind: 'not_signed_in' as const, detail: 'Not logged in' },
+      ),
+      invalidate: vi.fn(),
+      usable: vi.fn(async () => ['claude-code']),
+    };
+    const t = makeDeps({
+      enginePreflight: preflight,
+      isKnownEngine: () => true,
+      runReviewTurn: vi.fn(async () => {
+        throw new ReviewTurnError('engine_unavailable', 'x', {
+          kind: 'not_signed_in',
+          detail: 'Not logged in',
+        });
+      }),
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(reviewTurn({ engine: 'codex-cli' })));
+    await settled(t.sent);
+    expect(preflight.invalidate).toHaveBeenCalledWith('codex-cli');
+    expect(frames(t.sent).filter((f) => f.type === 'turn-error')).toEqual([
+      expect.objectContaining({
+        code: 'engine_unavailable',
+        message: expect.stringMatching(/^Codex is not signed in on this computer\./),
+        engineFailure: expect.objectContaining({ kind: 'not_signed_in' }),
+      }),
+    ]);
+  });
+
+  it('keeps a sign-in failure from the real run when the cheap check passes, and offers other engines', async () => {
+    const warn = vi.fn();
+    const preflight: EnginePreflight = {
+      check: vi.fn(async () => ({ ok: true as const })),
+      invalidate: vi.fn(),
+      usable: vi.fn(async () => ['claude-code']),
+    };
+    const t = makeDeps({
+      enginePreflight: preflight,
+      reviewEngines: ['claude-code', 'codex-cli'],
+      isKnownEngine: () => true,
+      logger: { warn },
+      runReviewTurn: vi.fn(async () => {
+        throw new ReviewTurnError('engine_unavailable', 'x', {
+          kind: 'not_signed_in',
+          detail: '401 Unauthorized: invalid api key sk-raw',
+        });
+      }),
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(reviewTurn({ engine: 'codex-cli' })));
+    await settled(t.sent);
+    const errors = frames(t.sent).filter((f) => f.type === 'turn-error');
+    expect(errors).toEqual([
+      expect.objectContaining({
+        code: 'engine_unavailable',
+        message: expect.stringMatching(/^Codex is not signed in on this computer\./),
+        engineFailure: expect.objectContaining({
+          engine: 'codex-cli',
+          kind: 'not_signed_in',
+          usableEngines: ['claude-code'],
+        }),
+      }),
+    ]);
+    expect(JSON.stringify(errors)).not.toContain('sk-raw');
+    expect(warn.mock.calls.flat().join('\n')).toContain('sk-raw');
+  });
+
+  it('reports an install-looking failure as an ordinary one when the engine starts fine', async () => {
+    const warn = vi.fn();
+    const preflight: EnginePreflight = {
+      check: vi.fn(async () => ({ ok: true as const })),
+      invalidate: vi.fn(),
+      usable: vi.fn(async () => []),
+    };
+    const t = makeDeps({
+      enginePreflight: preflight,
+      isKnownEngine: () => true,
+      logger: { warn },
+      runReviewTurn: vi.fn(async () => {
+        throw new ReviewTurnError('engine_unavailable', 'Codex could not start.', {
+          kind: 'broken_install',
+          detail: 'ENOENT: no such file or directory, open /Users/ryan/x',
+        });
+      }),
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(reviewTurn({ engine: 'codex-cli' })));
+    await settled(t.sent);
+    const [err] = frames(t.sent).filter((f) => f.type === 'turn-error') as unknown as Array<
+      Record<string, unknown>
+    >;
+    expect(err).not.toHaveProperty('engineFailure');
+    expect(err).toMatchObject({ code: 'failed' });
+    // The run's own reason, one line and without the local path, not a reinstall hint.
+    expect(err.message).toBe('ENOENT: no such file or directory, open a local file');
+    expect(warn.mock.calls.flat().join('\n')).toContain('starts fine here');
+  });
+
+  it('never sends a raw dump to the Hub: a turn-error is cut to one plain line', async () => {
+    const warn = vi.fn();
+    const t = makeDeps({
+      logger: { warn },
+      runReviewTurn: vi.fn(async () => {
+        throw new Error(CODEX_LAUNCHER_DUMP);
+      }),
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(reviewTurn()));
+    await settled(t.sent);
+    const [err] = frames(t.sent).filter((f) => f.type === 'turn-error') as Array<{
+      message: string;
+    }>;
+    expect(err.message).toBe('Error: spawn a local file ENOENT');
+    expect(warn.mock.calls.flat().join('\n')).toContain('spawnargs');
+  });
+
+  it("checks the session agent's engine before a chat turn", async () => {
+    const preflight: EnginePreflight = {
+      check: vi.fn(async () => ({
+        ok: false as const,
+        kind: 'not_installed' as const,
+        detail: 'spawn ENOENT',
+      })),
+      invalidate: vi.fn(),
+      usable: vi.fn(async () => []),
+    };
+    const t = makeDeps({ enginePreflight: preflight });
+    createLocalRunnerHost(t.deps).handleMessage(
+      inbound(reviewTurn({ review: null, engine: 'codex', automation: null, access: null })),
+    );
+    await settled(t.sent);
+    expect(t.deps.handleChat).not.toHaveBeenCalled();
+    expect(preflight.usable).not.toHaveBeenCalled();
+    expect(frames(t.sent).filter((f) => f.type === 'turn-error')).toEqual([
+      expect.objectContaining({
+        code: 'engine_unavailable',
+        message: expect.stringContaining('or switch this session to another engine'),
+      }),
+    ]);
+  });
+
+  describe('session turns whose engine fails after the check passed', () => {
+    function chatTurn(errorText: string, check: EnginePreflight['check']) {
+      let tap: ((d: Record<string, unknown>) => void) | null = null;
+      const preflight: EnginePreflight = {
+        check: vi.fn(check),
+        invalidate: vi.fn(),
+        usable: vi.fn(async () => []),
+      };
+      const t = makeDeps({
+        enginePreflight: preflight,
+        idlePollMs: 1,
+        idleChecks: 1,
+        addBroadcastTap: (fn) => {
+          tap = fn;
+          return () => {
+            tap = null;
+          };
+        },
+        handleChat: vi.fn(async () => {
+          tap?.({ type: 'error', sessionId: 'cloud-s1', messageId: 'e1', error: errorText });
+        }),
+      });
+      createLocalRunnerHost(t.deps).handleMessage(
+        inbound(reviewTurn({ review: null, engine: 'codex', automation: null, access: null })),
+      );
+      return { t, preflight };
+    }
+
+    it('turns a launcher failure into one engine message, never relaying the raw dump', async () => {
+      let calls = 0;
+      const { t, preflight } = chatTurn(CODEX_LAUNCHER_DUMP, async () =>
+        calls++ === 0
+          ? { ok: true as const }
+          : { ok: false as const, kind: 'broken_install' as const, detail: CODEX_LAUNCHER_DUMP },
+      );
+      await settled(t.sent);
+      expect(preflight.invalidate).toHaveBeenCalledWith('codex');
+      const sent = frames(t.sent);
+      expect(JSON.stringify(sent)).not.toMatch(/spawnargs|\/opt\/|gpt-6-astra/);
+      expect(sent.filter((f) => f.type === 'event')).toEqual([]);
+      expect(sent.filter((f) => f.type === 'turn-error')).toEqual([
+        expect.objectContaining({
+          code: 'engine_unavailable',
+          message: expect.stringContaining('or switch this session to another engine'),
+          engineFailure: expect.objectContaining({ engine: 'codex', kind: 'broken_install' }),
+        }),
+      ]);
+      expect(sent.some((f) => f.type === 'turn-done')).toBe(false);
+    });
+
+    it('keeps a sign-in failure from the real run when the check still passes', async () => {
+      const { t } = chatTurn('Error: 401 Unauthorized: invalid api key', async () => ({
+        ok: true as const,
+      }));
+      await settled(t.sent);
+      expect(frames(t.sent).filter((f) => f.type === 'turn-error')).toEqual([
+        expect.objectContaining({
+          code: 'engine_unavailable',
+          engineFailure: expect.objectContaining({ kind: 'not_signed_in' }),
+        }),
+      ]);
+    });
+
+    it('passes an ordinary failure on as one plain line when the engine starts fine', async () => {
+      const { t } = chatTurn(
+        'ENOENT: no such file or directory, open /Users/ryan/code/agent-hub/x.ts\n    at foo (bar.js:1:1)',
+        async () => ({ ok: true as const }),
+      );
+      await settled(t.sent);
+      const sent = frames(t.sent);
+      expect(sent.some((f) => f.type === 'turn-error')).toBe(false);
+      expect(sent.find((f) => f.type === 'event')).toMatchObject({
+        event: { type: 'error', error: 'ENOENT: no such file or directory, open agent-hub/x.ts' },
+      });
+      expect(sent.at(-1)).toMatchObject({ type: 'turn-done' });
     });
   });
 

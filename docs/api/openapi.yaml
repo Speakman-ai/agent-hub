@@ -1566,6 +1566,17 @@ components:
           type: string
           maxLength: 128
           description: "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise)."
+        reviewerEngine:
+          type: string
+          enum:
+            - claude-code
+            - codex-cli
+            - cursor-agent
+            - grok-cli
+          description: "Desktop-run sessions only: run this Finalize review on the machine with this engine instead of the reviewer agent's (Review with another engine)."
+        rememberReviewerEngine:
+          type: boolean
+          description: "With `reviewerEngine`: also save it as the machine's reviewer engine for this Hub."
       description: Optional `mode` selects which phases run (defaults to `full`). The rest of the run is keyed off the card, its linked session, and the resolved HEAD SHA.
     StartFinalizeRunResponse:
       type: object
@@ -13330,6 +13341,10 @@ components:
               minimum: 1
               maximum: 32
               description: The Hub's default for that cap, from its last welcome. Null before the first one or from a Hub that does not send it.
+            reviewerEngine:
+              type: string
+              nullable: true
+              description: The engine reviews from this Hub run with on this computer. Null uses the reviewer agent's engine.
             state:
               type: string
               enum:
@@ -16050,6 +16065,16 @@ components:
         changesInProgress:
           type: boolean
           description: The session agent was working while the review read the changes.
+        engine:
+          type: string
+          nullable: true
+          description: The engine the review ran with; null on older reviews.
+        engineChoices:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: "Set when the engine could not start where the review runs: the engines that passed the start check there, for Review with another engine. May be empty."
         findings:
           type: array
           items:
@@ -16095,6 +16120,8 @@ components:
         - changedFileCount
         - partial
         - changesInProgress
+        - engine
+        - engineChoices
         - findings
       description: A review of the session's current changes (uncommitted work included) against the base branch, run on the machine the code is on. Not a Finalize run.
     OnDemandReviewError:
@@ -51701,7 +51728,7 @@ paths:
       tags:
         - Local
       summary: Allow or stop local sessions and automated turns from a remote Hub on this machine, and set its epic worker limit
-      description: Local sessions are off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login. `automatedTurns` (on by default) lets automation the user started on that Hub run turns here; turning it off takes effect at once without reconnecting. `workerSessionCap` sets how many epic worker sessions the Hub runs here at once; the Hub uses it for the next card it dispatches.
+      description: Local sessions are off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login. `automatedTurns` (on by default) lets automation the user started on that Hub run turns here; turning it off takes effect at once without reconnecting. `workerSessionCap` sets how many epic worker sessions the Hub runs here at once; the Hub uses it for the next card it dispatches. `reviewerEngine` sets the engine reviews from that Hub run with here.
       parameters:
         - schema:
             type: string
@@ -51723,6 +51750,16 @@ paths:
                   type: number
                   nullable: true
                   description: How many epic worker sessions this computer runs at once for this Hub, rounded and clamped to 1 to 32. Null goes back to the Hub default. Setting a number needs automated turns allowed. Workers already running are not stopped when it is lowered.
+                reviewerEngine:
+                  type: string
+                  nullable: true
+                  enum:
+                    - claude-code
+                    - codex-cli
+                    - cursor-agent
+                    - grok-cli
+                    - null
+                  description: The engine reviews from this Hub run with on this computer (on-demand reviews and Finalize reviews). Null goes back to the reviewer agent's engine.
               description: Body for PUT /api/local/remote-hubs/{hubId}/runner.
       responses:
         "200":
@@ -55908,6 +55945,25 @@ paths:
           required: true
           name: sessionId
           in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                engine:
+                  type: string
+                  enum:
+                    - claude-code
+                    - codex-cli
+                    - cursor-agent
+                    - grok-cli
+                  description: Run this review with this engine instead of the reviewer agent's, with its default model.
+                rememberEngine:
+                  type: boolean
+                  description: "With `engine`, on a desktop-run session: also save it as the machine's reviewer engine for this Hub."
+              additionalProperties: false
       responses:
         "202":
           description: Started, or already running (`alreadyRunning`).
@@ -55923,6 +55979,12 @@ paths:
                 required:
                   - review
                   - alreadyRunning
+        "400":
+          description: The body is not valid (`invalid_body`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
         "404":
           description: Session not found or not owned by the caller.
           content:
@@ -55930,7 +55992,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/OnDemandReviewError"
         "409":
-          description: "Refused: `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`."
+          description: "Refused: `invalid_engine`, `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`."
           content:
             application/json:
               schema:

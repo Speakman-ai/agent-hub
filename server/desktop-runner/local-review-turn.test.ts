@@ -11,6 +11,7 @@ import {
   reviewSpawnEnv,
 } from './local-review-turn.js';
 import { ReviewTurnError } from './local-host.js';
+import { CODEX_LAUNCHER_DUMP } from '../../shared/utils/__fixtures__/codexLauncherDump.js';
 import { BLOCK_GIT_WRITES_ENV } from '../finalize/spawn-ship-guards.js';
 import type { AppConfig } from '../types.js';
 
@@ -176,7 +177,56 @@ describe('createLocalReviewTurnRunner', () => {
     }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ReviewTurnError);
     expect((err as ReviewTurnError).code).toBe('engine_unavailable');
-    expect((err as Error).message).toContain('claude-code, which is not installed');
+    expect((err as Error).message).toBe(
+      'Claude Code is not installed on this computer. Install the Claude Code CLI on this computer, or review with another engine.',
+    );
+    expect((err as ReviewTurnError).engineStart?.kind).toBe('not_installed');
+  });
+
+  it('reads a launcher whose native binary is missing as a broken install, keeping the dump for the log only', async () => {
+    const spawn = () => {
+      const proc = fakeProc();
+      setImmediate(() => {
+        (proc.stderr as EventEmitter).emit('data', Buffer.from(CODEX_LAUNCHER_DUMP));
+        proc.emit('close', 1);
+      });
+      return proc as unknown as ChildProcess;
+    };
+    const err = (await runner(spawn)({
+      ...baseArgs,
+      engine: 'codex-cli',
+      signal: new AbortController().signal,
+      onText: () => {},
+    }).catch((e: unknown) => e)) as ReviewTurnError;
+    expect(err.code).toBe('engine_unavailable');
+    expect(err.engineStart?.kind).toBe('broken_install');
+    expect(err.message).toBe(
+      'Codex could not start on this computer. Its install looks incomplete. Reinstall the Codex CLI on this computer, or review with another engine.',
+    );
+    expect(err.message).not.toMatch(/spawnargs|\/opt\/|gpt-6-astra|PATH/);
+    expect(err.engineStart?.detail).toContain('spawnargs');
+  });
+
+  it('reads a signed-out CLI as not signed in', async () => {
+    const spawn = () => {
+      const proc = fakeProc();
+      setImmediate(() => {
+        (proc.stderr as EventEmitter).emit(
+          'data',
+          Buffer.from('Error: Not logged in. Run codex login.'),
+        );
+        proc.emit('close', 1);
+      });
+      return proc as unknown as ChildProcess;
+    };
+    const err = (await runner(spawn)({
+      ...baseArgs,
+      engine: 'codex-cli',
+      signal: new AbortController().signal,
+      onText: () => {},
+    }).catch((e: unknown) => e)) as ReviewTurnError;
+    expect(err.engineStart?.kind).toBe('not_signed_in');
+    expect(err.message).toMatch(/^Codex is not signed in on this computer\./);
   });
 
   it('kills the CLI when the review is cancelled', async () => {

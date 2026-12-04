@@ -24,6 +24,12 @@
  * retried on a Hub engine.
  */
 import { randomUUID } from 'node:crypto';
+import {
+  engineStartFailureMessage,
+  isMachineReviewEngine,
+  sanitizeFailureText,
+  type EngineStartFailure,
+} from '../../shared/utils/engineStartFailure.js';
 import type { DesktopRunnerTarget } from '../desktop-runner/session-runner.js';
 import { desktopRunnerState, machineLabel } from '../desktop-runner/session-runner.js';
 import {
@@ -47,6 +53,23 @@ import {
   type ActiveChatProcess,
 } from '../active-chat-process.js';
 
+/**
+ * A Finalize machine review that failed because its engine could not start,
+ * by run id, until the machine Finalize posts its stop note with the choice.
+ */
+const reviewEngineFailures = new Map<string, EngineStartFailure>();
+
+export function noteReviewEngineFailure(runId: string, failure: EngineStartFailure): void {
+  if (reviewEngineFailures.size > 200) reviewEngineFailures.clear();
+  reviewEngineFailures.set(runId, failure);
+}
+
+export function takeReviewEngineFailure(runId: string): EngineStartFailure | null {
+  const failure = reviewEngineFailures.get(runId) ?? null;
+  reviewEngineFailures.delete(runId);
+  return failure;
+}
+
 /** Default wait for an offline machine before the review gives up. */
 export const DESKTOP_REVIEW_HOLD_MS_DEFAULT = 4 * 60 * 60_000;
 
@@ -63,13 +86,16 @@ export type DesktopReviewFailureCode =
   | 'cancelled'
   | 'unsupported'
   | 'diff_failed'
-  | 'turn_failed';
+  | 'turn_failed'
+  /** The review's engine could not start on the machine; `engineFailure` says why. */
+  | 'engine_unavailable';
 
 /** A machine review that did not run or did not finish; the message is shown as is. */
 export class DesktopReviewError extends Error {
   constructor(
     readonly code: DesktopReviewFailureCode,
     message: string,
+    readonly engineFailure: EngineStartFailure | null = null,
   ) {
     super(message);
     this.name = 'DesktopReviewError';
@@ -95,6 +121,14 @@ export interface PreparedDesktopReview {
   target: DesktopRunnerTarget;
   remoteProjectId: string;
   automation: TurnAutomation;
+  /**
+   * The engine this review runs with instead of the reviewer agent's: one the
+   * person picked for this review, else the one they saved for this machine.
+   * Null: the reviewer agent's engine.
+   */
+  engine: string | null;
+  /** Ask the machine to save `engine` as its reviewer engine for this Hub. */
+  rememberEngine: boolean;
 }
 
 function isCancelled(signal: ReviewerCancelSignal | undefined): boolean {
@@ -153,6 +187,10 @@ export async function prepareDesktopReview(
     /** The Finalize run, recorded with the turn. */
     runId: string;
     signal?: ReviewerCancelSignal;
+    /** An engine the person picked for this review. */
+    engine?: string | null;
+    /** Save the picked engine as the machine's reviewer engine. */
+    rememberEngine?: boolean;
   },
 ): Promise<PreparedDesktopReview> {
   const { registry } = deps;
@@ -222,12 +260,16 @@ export async function prepareDesktopReview(
       deps.postNote(sessionId, message);
       throw new DesktopReviewError('unsupported', message);
     }
+    const chosen = isMachineReviewEngine(args.engine) ? args.engine : null;
+    const saved = registry.getRunner(owner, target.machineId)?.reviewerEngine ?? null;
     return {
       sessionId,
       ownerUserId: owner,
       target,
       remoteProjectId: args.remoteProjectId,
       automation: { source: 'reviewer', actingForUserId: owner, ref: args.runId },
+      engine: chosen ?? (isMachineReviewEngine(saved) ? saved : null),
+      rememberEngine: !!chosen && args.rememberEngine === true,
     };
   }
 }
@@ -315,6 +357,9 @@ export async function runDesktopReviewerTurn(
         userPrompt: args.userPrompt,
         reviewCorpus: args.reviewCorpus,
         tailReminder: args.tailReminder,
+        ...(prepared.rememberEngine && prepared.engine === args.engine
+          ? { rememberEngine: true }
+          : {}),
       },
     });
   } catch (err) {
@@ -323,7 +368,7 @@ export async function runDesktopReviewerTurn(
       'turn_failed',
       offline
         ? `The review did not run: ${machine} is not connected.`
-        : `The review did not run on ${machine}: ${(err as Error).message}`,
+        : `The review did not run on ${machine}: ${sanitizeFailureText((err as Error).message)}`,
     );
   }
 
@@ -364,13 +409,29 @@ export async function runDesktopReviewerTurn(
     if (cancelled) throw new Error('cancelled');
     if (timedOut) throw new Error(`reviewer turn timed out after ${args.timeoutMs}ms`);
     if (err instanceof DesktopRunnerTurnError) {
+      if (err.code === 'engine_unavailable' && err.engineFailure) {
+        throw new DesktopReviewError(
+          'engine_unavailable',
+          engineStartFailureMessage({
+            engine: err.engineFailure.engine,
+            kind: err.engineFailure.kind,
+            machine,
+            purpose: 'review',
+            ref: err.engineFailure.ref,
+          }),
+          err.engineFailure,
+        );
+      }
       const what =
         err.code === 'disconnected' || err.code === 'offline'
           ? `${machine} disconnected before the review finished.`
           : err.code === 'automation_disabled'
             ? `automated turns are turned off in the desktop app on ${machine}.`
-            : err.message;
-      throw new DesktopReviewError('turn_failed', `The review on ${machine} failed: ${what}`);
+            : sanitizeFailureText(err.message) || 'the reviewer stopped with an error.';
+      throw new DesktopReviewError(
+        err.code === 'engine_unavailable' ? 'engine_unavailable' : 'turn_failed',
+        `The review on ${machine} failed: ${what}`,
+      );
     }
     throw err;
   } finally {

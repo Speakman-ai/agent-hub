@@ -15,7 +15,8 @@ vi.mock('../per-user-cli-spawn.js', () => ({
 }));
 
 import { reviewerTransportFor, runReviewerTurn } from './in-session-reviewer.js';
-import { DesktopReviewError } from './desktop-reviewer.js';
+import { DesktopReviewError, takeReviewEngineFailure } from './desktop-reviewer.js';
+import { CODEX_LAUNCHER_DUMP } from '../../shared/utils/__fixtures__/codexLauncherDump.js';
 import { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
 import type {
   DesktopRunnerCapability,
@@ -92,7 +93,11 @@ const REPLY = `Looks mostly fine.
 interface Laptop {
   registry: DesktopRunnerRegistry;
   frames: HubToRunnerFrame[];
-  connect(opts?: { capabilities?: DesktopRunnerCapability[]; automatedTurns?: boolean }): void;
+  connect(opts?: {
+    capabilities?: DesktopRunnerCapability[];
+    automatedTurns?: boolean;
+    reviewerEngine?: string;
+  }): void;
   /** Send a frame from the app, as its connection would. */
   fromApp(frame: Record<string, unknown>): void;
 }
@@ -118,6 +123,7 @@ function makeLaptop(
         folders: [{ remoteProjectId: 'proj-1', folderName: 'agent-hub' }],
         capabilities: opts.capabilities ?? ['turn-access', 'review-turn'],
         ...(opts.automatedTurns === false ? { automatedTurns: false } : {}),
+        ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
       },
       {
         send: (frame) => {
@@ -477,11 +483,110 @@ describe('runReviewerTurn on a desktop-run session', () => {
     laptop.connect();
     const { deps } = makeDeps(laptop);
     await expect(runReviewerTurn(deps as never, runArgs)).rejects.toMatchObject({
-      code: 'turn_failed',
+      code: 'engine_unavailable',
       message: expect.stringContaining('claude-code, which is not installed'),
     });
     expect(deps.probeAvailability).not.toHaveBeenCalled();
     expect(turnFrames(laptop)).toHaveLength(1);
+  });
+
+  it('names the machine and the engine once when the reviewer engine cannot start there, with no internals', async () => {
+    const laptop = makeLaptop((t, reply) =>
+      reply({
+        type: 'turn-error',
+        turnId: t.turnId,
+        sessionId: t.sessionId,
+        code: 'engine_unavailable',
+        message: 'Codex could not start on this computer.',
+        engineFailure: {
+          engine: 'codex-cli',
+          kind: 'broken_install',
+          ref: 'ab12cd34',
+          usableEngines: ['claude-code'],
+        },
+      }),
+    );
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    const err = (await runReviewerTurn(deps as never, runArgs).catch((e: unknown) => e)) as
+      | DesktopReviewError
+      | undefined;
+    expect(err).toBeInstanceOf(DesktopReviewError);
+    expect(err!.code).toBe('engine_unavailable');
+    expect(err!.message).toBe(
+      'Codex could not start on Ryan MacBook. Its install looks incomplete. Reinstall the Codex CLI on that computer, or run Finalize again with another review engine. Details are in the desktop app log (ref ab12cd34).',
+    );
+    expect(err!.engineFailure?.usableEngines).toEqual(['claude-code']);
+    // Automated Finalize review: no Hub CLI and no other engine was tried.
+    expect(deps.probeAvailability).not.toHaveBeenCalled();
+    expect(turnFrames(laptop)).toHaveLength(1);
+  });
+
+  it('runs a Finalize review with the engine picked for it and asks the machine to keep it', async () => {
+    const laptop = makeLaptop();
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    await runReviewerTurn(
+      deps as never,
+      {
+        ...runArgs,
+        reviewerEngine: { engine: 'codex-cli', remember: true },
+      } as never,
+    ).catch(() => {});
+    const [turn] = turnFrames(laptop);
+    expect(turn!.engine).toBe('codex-cli');
+    expect(turn!.review!.rememberEngine).toBe(true);
+  });
+
+  it('keeps the engine failure of a Finalize review for its stop note', async () => {
+    const laptop = makeLaptop((t, reply) =>
+      reply({
+        type: 'turn-error',
+        turnId: t.turnId,
+        sessionId: t.sessionId,
+        code: 'engine_unavailable',
+        message: 'x',
+        engineFailure: {
+          engine: 'claude-code',
+          kind: 'not_installed',
+          usableEngines: ['codex-cli'],
+        },
+      }),
+    );
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    await runReviewerTurn(deps as never, runArgs).catch(() => {});
+    expect(takeReviewEngineFailure(runArgs.runId)).toMatchObject({
+      engine: 'claude-code',
+      usableEngines: ['codex-cli'],
+    });
+    expect(takeReviewEngineFailure(runArgs.runId)).toBeNull();
+  });
+
+  it('cuts a raw dump from an older app down to one line before it is shown', async () => {
+    const laptop = makeLaptop((t, reply) =>
+      reply({
+        type: 'turn-error',
+        turnId: t.turnId,
+        sessionId: t.sessionId,
+        code: 'failed',
+        message: CODEX_LAUNCHER_DUMP,
+      }),
+    );
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    const err = (await runReviewerTurn(deps as never, runArgs).catch((e: unknown) => e)) as Error;
+    expect(err.message).toBe('The review on Ryan MacBook failed: Error: spawn a local file ENOENT');
+  });
+
+  it("runs with the engine saved for the machine, at that engine's default model", async () => {
+    const laptop = makeLaptop();
+    laptop.connect({ reviewerEngine: 'codex-cli' });
+    const { deps } = makeDeps(laptop);
+    await runReviewerTurn(deps as never, runArgs as never).catch(() => {});
+    const [turn] = turnFrames(laptop);
+    expect(turn!.engine).toBe('codex-cli');
+    expect(turn!.review!.rememberEngine).toBeUndefined();
   });
 
   it('refuses when this Hub has no machine transport wired', async () => {
@@ -535,6 +640,8 @@ describe('runReviewerTurn for an on-demand review', () => {
       target: { kind: 'desktop' as const, machineId: MACHINE, machineName: 'Ryan MacBook' },
       remoteProjectId: 'proj-1',
       automation: { source: 'reviewer' as const, actingForUserId: OWNER, ref: 'odr-1' },
+      engine: null,
+      rememberEngine: false,
     };
     const workingTree = { ...machineDiff, headSha: 'c'.repeat(40) };
 

@@ -144,7 +144,10 @@ export interface EditorBridgeDeps {
   };
   /** On-demand reviews of the session's current changes, on its Hub. */
   onDemandReview?: {
-    start(target: EditorBridgeTarget): Promise<EditorReviewResult>;
+    start(
+      target: EditorBridgeTarget,
+      opts?: { engine?: string; rememberEngine?: boolean },
+    ): Promise<EditorReviewResult>;
     cancel(target: EditorBridgeTarget): Promise<EditorReviewResult>;
   };
   /** The model gateway for editor AI requests; `windowKey` is per window. */
@@ -454,7 +457,12 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       }
       const result =
         msg.type === 'startReview'
-          ? await deps.onDemandReview.start(target)
+          ? msg.engine
+            ? await deps.onDemandReview.start(target, {
+                engine: msg.engine,
+                rememberEngine: msg.rememberEngine === true,
+              })
+            : await deps.onDemandReview.start(target)
           : await deps.onDemandReview.cancel(target);
       if (result.ok) {
         return {

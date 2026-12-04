@@ -2226,10 +2226,13 @@ export const api = {
     fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`),
   startOnDemandReview: (
     sessionId: string,
+    opts: { engine?: string; rememberEngine?: boolean } = {},
   ): Promise<{ review: OnDemandReviewSummary; alreadyRunning: boolean }> =>
     fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`, {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify(
+        opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {},
+      ),
     }),
   cancelOnDemandReview: (sessionId: string): Promise<{ review: OnDemandReviewSummary }> =>
     fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review/cancel`, {

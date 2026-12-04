@@ -1,11 +1,85 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ScanSearch, Wand2 } from 'lucide-react';
 import {
   askToFixOnDemandPrompt,
   findingLocation,
+  onDemandEngineChoices,
   onDemandResultSummary,
+  onDemandReviewNotes,
+  onDemandReviewRan,
   parseOnDemandReviewMetadata,
 } from '@shared/utils/onDemandReview';
+import { engineLabel } from '@shared/utils/engineStartFailure';
+import { api } from '../utils/api';
+
+/**
+ * Review with another engine, for a review whose engine could not start.
+ * The person picks each time, or keeps the pick for the machine; the review
+ * never switches engine on its own.
+ */
+export function OtherEngineChoice({
+  sessionId,
+  choices,
+  machine,
+}: {
+  sessionId: string;
+  choices: string[];
+  /** The machine it runs on (a desktop-run session); null: this computer. */
+  machine: string | null;
+}) {
+  const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!choices.length) {
+    return (
+      <p className="mt-2 text-gray-500" data-testid="on-demand-review-no-engines">
+        No other engine can start on {machine ?? 'this computer'} either.
+      </p>
+    );
+  }
+  async function run(engine: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.startOnDemandReview(sessionId, { engine, rememberEngine: remember });
+    } catch (err) {
+      setError((err as Error)?.message || 'Could not start the review.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="mt-2" data-testid="on-demand-review-other-engine">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-gray-400">Review with another engine:</span>
+        {choices.map((engine) => (
+          <button
+            key={engine}
+            type="button"
+            disabled={busy}
+            onClick={() => void run(engine)}
+            className="rounded border border-gray-700 bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-200 hover:bg-gray-700 disabled:opacity-50"
+            data-testid={`on-demand-review-engine-${engine}`}
+          >
+            {engineLabel(engine)}
+          </button>
+        ))}
+      </div>
+      {machine && (
+        <label className="mt-1 flex items-center gap-1.5 text-[11px] text-gray-400">
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={(e) => setRemember(e.target.checked)}
+            data-testid="on-demand-review-remember-engine"
+          />
+          Use it for every review on {machine}
+        </label>
+      )}
+      {error && <p className="mt-1 text-[11px] text-red-300">{error}</p>}
+    </div>
+  );
+}
 
 /**
  * The result note of an on-demand review in the chat: verdict, notes, and each
@@ -20,18 +94,9 @@ export default function OnDemandReviewBlock({
 }) {
   const review = useMemo(() => parseOnDemandReviewMetadata(message.metadata), [message.metadata]);
   if (!review) return null;
-  const notes = [
-    review.status === 'failed' || review.status === 'cancelled' || review.status === 'no_changes'
-      ? review.message
-      : null,
-    review.partial
-      ? 'Part of the diff was too large to include; the reviewer covered what fit.'
-      : null,
-    review.changesInProgress
-      ? 'The agent was working while this ran, so some changes may have been mid-edit.'
-      : null,
-    review.baseNote,
-  ].filter((n): n is string => !!n);
+  const notes = onDemandReviewNotes(review);
+  const ran = onDemandReviewRan(review);
+  const choices = onDemandEngineChoices(review);
 
   return (
     <div
@@ -55,7 +120,7 @@ export default function OnDemandReviewBlock({
         )}
         <span className="text-gray-400" data-testid="on-demand-review-summary">
           {onDemandResultSummary(review)}
-          {review.baseBranch ? ` against ${review.baseBranch}` : ''}
+          {ran && review.baseBranch ? ` against ${review.baseBranch}` : ''}
         </span>
       </div>
       {notes.map((n) => (
@@ -63,6 +128,9 @@ export default function OnDemandReviewBlock({
           {n}
         </p>
       ))}
+      {choices && (
+        <OtherEngineChoice sessionId={review.sessionId} choices={choices} machine={review.ranOn} />
+      )}
       {review.findings.length > 0 && (
         <ul className="mt-2 space-y-2">
           {review.findings.map((f) => (

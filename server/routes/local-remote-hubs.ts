@@ -199,7 +199,7 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
     if (!parsed.success) {
       res.status(400).json({
         error:
-          'allowed or automatedTurns must be true or false, and workerSessionCap a number or null',
+          'allowed or automatedTurns must be true or false, workerSessionCap a number or null, and reviewerEngine a review engine or null',
         code: 'invalid_request',
       });
       return;
@@ -213,6 +213,9 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
           : {}),
         ...(parsed.data.workerSessionCap !== undefined
           ? { workerSessionCap: parsed.data.workerSessionCap }
+          : {}),
+        ...(parsed.data.reviewerEngine !== undefined
+          ? { reviewerEngine: parsed.data.reviewerEngine }
           : {}),
       });
       changed();

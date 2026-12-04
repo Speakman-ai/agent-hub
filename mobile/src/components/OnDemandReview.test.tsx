@@ -207,3 +207,45 @@ describe('onDemandAskAgent', () => {
     expect(onDemandAskAgent(null, true, send)).toBeUndefined();
   });
 });
+
+describe('<OnDemandReviewBlock /> engine failure', () => {
+  const failed = {
+    metadata: {
+      kind: 'on_demand_review',
+      review: {
+        ...reviewMessage.metadata.review,
+        status: 'failed',
+        verdict: null,
+        partial: true,
+        message: 'Codex could not start on Ryans-MBP. Its install looks incomplete.',
+        ranOn: 'Ryans-MBP',
+        engine: 'codex-cli',
+        engineChoices: ['claude-code'],
+        findings: [],
+      },
+    },
+  };
+
+  const texts = (renderer: any): string =>
+    renderer.root
+      .findAll((n: any) => n.type === 'Text')
+      .map((n: any) => [].concat(n.props.children).join(''))
+      .join('\n');
+
+  it('shows the reason once with no diff notes, and reruns with the picked engine', async () => {
+    startOnDemandReview.mockReset();
+    startOnDemandReview.mockResolvedValue({ review: {}, alreadyRunning: false });
+    const renderer = render(<OnDemandReviewBlock message={failed} />);
+    const all = texts(renderer);
+    expect(all.split('Codex could not start').length - 1).toBe(1);
+    expect(all).not.toMatch(/too large|against main/);
+    act(() => byTestId(renderer, 'on-demand-review-remember-engine')[0].props.onPress());
+    await act(async () => {
+      byTestId(renderer, 'on-demand-review-engine-claude-code')[0].props.onPress();
+    });
+    expect(startOnDemandReview).toHaveBeenCalledWith('s1', {
+      engine: 'claude-code',
+      rememberEngine: true,
+    });
+  });
+});

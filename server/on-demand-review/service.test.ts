@@ -23,6 +23,7 @@ import {
 } from './service.js';
 import { ON_DEMAND_REVIEW_HISTORY, finishOnDemandReview, insertOnDemandReview } from './store.js';
 import type { WorkingTreeReviewDiff } from './working-tree-diff.js';
+import { DesktopReviewError } from '../finalize/desktop-reviewer.js';
 
 const OWNER = 'user-owner';
 
@@ -404,9 +405,158 @@ describe('on-demand review service', () => {
     const sessionId = seedSession();
     const result = service.start({ sessionId, userId: OWNER });
     await (result as { done: Promise<void> }).done;
-    expect(service.latest(sessionId)?.message).toMatch(
-      /uses claude-code, which is not installed on this computer/,
+    expect(service.latest(sessionId)?.message).toBe(
+      'Claude Code is not installed on this computer. Install the Claude Code CLI on this computer, or review with another engine.',
     );
+  });
+
+  it('offers the engines that pass the check when the machine cannot start the reviewer engine, once', async () => {
+    const { registry } = fakeRegistry();
+    const machineFailure = new DesktopReviewError(
+      'engine_unavailable',
+      'Codex could not start on Laptop. Its install looks incomplete. Reinstall the Codex CLI on that computer, or review with another engine.',
+      { engine: 'codex-cli', kind: 'broken_install', ref: 'ab12', usableEngines: ['claude-code'] },
+    );
+    const { service } = setup({
+      isLocalServer: () => false,
+      desktop: { registry, defaultBranch: async () => 'main' },
+      runReviewer: vi.fn(async () => {
+        throw machineFailure;
+      }),
+    });
+    const sessionId = seedSession({ desktop: true });
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    const latest = service.latest(sessionId)!;
+    expect(latest).toMatchObject({
+      status: 'failed',
+      engineChoices: ['claude-code'],
+      message: machineFailure.message,
+    });
+    const note = notes(sessionId).at(-1)!;
+    // The reason appears once, and the too-large note never follows a review that did not run.
+    expect(note.content.split('Codex could not start').length - 1).toBe(1);
+    expect(note.content).not.toMatch(/too large/);
+    expect(note.content).not.toMatch(/spawnargs|\/opt\/|PATH/);
+  });
+
+  it('runs the review with the engine the person picked, and asks the machine to save it', async () => {
+    const { registry } = fakeRegistry();
+    const { service, runReviewer } = setup({
+      isLocalServer: () => false,
+      desktop: { registry, defaultBranch: async () => 'main' },
+    });
+    const sessionId = seedSession({ desktop: true });
+    const result = service.start({
+      sessionId,
+      userId: OWNER,
+      engine: 'claude-code',
+      rememberEngine: true,
+    });
+    await (result as { done: Promise<void> }).done;
+    const prepared = runReviewer.mock.calls[0][0].onDemand.desktop!;
+    expect(prepared).toMatchObject({ engine: 'claude-code', rememberEngine: true });
+    expect(service.latest(sessionId)?.engine).toBe('claude-code');
+  });
+
+  it("uses the machine's saved reviewer engine when no engine is picked, without saving it again", async () => {
+    const { registry } = fakeRegistry();
+    (registry.getRunner as ReturnType<typeof vi.fn>).mockReturnValue({
+      automatedTurns: true,
+      capabilities: ['review-turn', 'review-working-tree'],
+      reviewerEngine: 'cursor-agent',
+    });
+    const { service, runReviewer } = setup({
+      isLocalServer: () => false,
+      desktop: { registry, defaultBranch: async () => 'main' },
+    });
+    const sessionId = seedSession({ desktop: true });
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    expect(runReviewer.mock.calls[0][0].onDemand.desktop).toMatchObject({
+      engine: 'cursor-agent',
+      rememberEngine: false,
+    });
+    expect(service.latest(sessionId)?.engine).toBe('cursor-agent');
+  });
+
+  it('offers other engines when the check passes but the local reviewer is rejected at sign-in', async () => {
+    const enginePreflight = {
+      check: vi.fn(async () => ({ ok: true as const })),
+      invalidate: vi.fn(),
+      usable: vi.fn(async () => ['codex-cli']),
+    };
+    const { service, runReviewer } = setup({
+      enginePreflight,
+      runReviewer: vi.fn(async () => {
+        throw new Error('API Error: 401 {"error":{"message":"invalid x-api-key sk-raw"}}');
+      }),
+    });
+    const sessionId = seedSession();
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    expect(runReviewer).toHaveBeenCalled();
+    expect(enginePreflight.invalidate).toHaveBeenCalledWith('claude-code');
+    const latest = service.latest(sessionId)!;
+    expect(latest).toMatchObject({
+      status: 'failed',
+      engineChoices: ['codex-cli'],
+      message:
+        'Claude Code is not signed in on this computer. Sign in to the Claude Code CLI on this computer, or review with another engine.',
+    });
+    expect(latest.message).not.toContain('sk-raw');
+  });
+
+  it('keeps an ordinary local failure without choices when the engine starts fine', async () => {
+    const enginePreflight = {
+      check: vi.fn(async () => ({ ok: true as const })),
+      invalidate: vi.fn(),
+      usable: vi.fn(async () => ['codex-cli']),
+    };
+    const { service } = setup({
+      enginePreflight,
+      runReviewer: vi.fn(async () => {
+        throw new Error('ENOENT: no such file or directory, open src/missing.ts');
+      }),
+    });
+    const sessionId = seedSession();
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    const latest = service.latest(sessionId)!;
+    expect(latest.engineChoices).toBeNull();
+    // The engine starts fine, so the reason is the run's own, not a reinstall hint.
+    expect(latest.message).toBe('ENOENT: no such file or directory, open src/missing.ts');
+    expect(enginePreflight.usable).not.toHaveBeenCalled();
+  });
+
+  it('refuses an engine a review cannot run with', () => {
+    const { service } = setup();
+    expect(
+      service.start({ sessionId: seedSession(), userId: OWNER, engine: 'gemini-cli' }),
+    ).toMatchObject({ kind: 'refused', error: 'invalid_engine' });
+  });
+
+  it('checks the engine starts on this server first and offers the ones that do', async () => {
+    const enginePreflight = {
+      check: vi.fn(async () => ({
+        ok: false as const,
+        kind: 'broken_install' as const,
+        detail: 'raw',
+      })),
+      invalidate: vi.fn(),
+      usable: vi.fn(async () => ['codex-cli']),
+    };
+    const { service, runReviewer } = setup({ enginePreflight });
+    const sessionId = seedSession();
+    const result = service.start({ sessionId, userId: OWNER });
+    await (result as { done: Promise<void> }).done;
+    expect(runReviewer).not.toHaveBeenCalled();
+    expect(service.latest(sessionId)).toMatchObject({
+      status: 'failed',
+      engineChoices: ['codex-cli'],
+      message:
+        'Claude Code could not start on this computer. Its install looks incomplete. Reinstall the Claude Code CLI on this computer, or review with another engine.',
+    });
   });
 
   it('refuses a project with no reviewer agent', () => {

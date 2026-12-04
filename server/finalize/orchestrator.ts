@@ -755,6 +755,11 @@ export interface OrchestratorOptions {
    * approval this run may reuse. See `local-approval.ts` for when it applies.
    */
   localApprovalRunId?: string | null;
+  /**
+   * A machine run only: an engine the person picked for this review (Review
+   * with another engine), and whether the machine keeps it.
+   */
+  reviewerEngine?: { engine: string; remember: boolean } | null;
 }
 
 /** Where a run's steps run when not on the Hub. */
@@ -2077,6 +2082,7 @@ export async function runFinalize(
                 ? {
                     inputs: MACHINE_DIFF_PLACEHOLDER,
                     actingForUserId: opts.triggeredByUserId,
+                    ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
                   }
                 : {}),
             },

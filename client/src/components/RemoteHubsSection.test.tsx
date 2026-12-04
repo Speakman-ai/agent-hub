@@ -10,6 +10,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
     setRemoteHubRunnerAllowed: vi.fn(),
     setRemoteHubAutomatedTurns: vi.fn(),
     setRemoteHubWorkerSessionCap: vi.fn(),
+    setRemoteHubReviewerEngine: vi.fn(),
   },
 }));
 
@@ -336,5 +337,36 @@ describe('RemoteHubsSection', () => {
     render(<RemoteHubsSection />);
     expect(await screen.findByTestId('remote-hubs-unavailable')).toBeTruthy();
     expect(screen.queryByText('Add Hub')).toBeNull();
+  });
+
+  it("shows this computer's saved review engine and changes it", async () => {
+    const runner = { allowed: true, state: 'connected', message: null, automatedTurns: true };
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ runner: { ...runner, reviewerEngine: 'claude-code' } })],
+      reuseCandidates: [],
+    });
+    mocked.setRemoteHubReviewerEngine.mockImplementation(async (_id, engine) => ({
+      hub: hub({ runner: { ...runner, reviewerEngine: engine } }),
+    }));
+    render(<RemoteHubsSection />);
+    const select = (await screen.findByTestId(
+      'remote-hub-reviewer-engine-h1',
+    )) as HTMLSelectElement;
+    expect(select.value).toBe('claude-code');
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "The reviewer agent's engine",
+      'Claude Code',
+      'Codex',
+      'Cursor',
+      'Grok',
+    ]);
+    fireEvent.change(select, { target: { value: '' } });
+    await waitFor(() => expect(mocked.setRemoteHubReviewerEngine).toHaveBeenCalledWith('h1', null));
+    await waitFor(() =>
+      expect((screen.getByTestId('remote-hub-reviewer-engine-h1') as HTMLSelectElement).value).toBe(
+        '',
+      ),
+    );
   });
 });

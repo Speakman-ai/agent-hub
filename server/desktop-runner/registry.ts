@@ -40,6 +40,7 @@ import type {
   RunnerToHubFrame,
   TurnErrorCode,
 } from '../../shared/utils/desktopRunnerProtocol.js';
+import type { EngineStartFailure } from '../../shared/utils/engineStartFailure.js';
 import { MemoryTurnedOffStore, type DesktopRunnerTurnedOffStore } from './turned-off-store.js';
 
 export interface DesktopRunnerInfo {
@@ -55,6 +56,8 @@ export interface DesktopRunnerInfo {
   automatedTurns?: boolean;
   /** Epic workers the machine runs at once; absent uses the Hub default. */
   workerSessionCap?: number;
+  /** The engine the owner saved for reviews on this machine; absent: the reviewer agent's. */
+  reviewerEngine?: string;
 }
 
 /** The transport behind one registered runner. */
@@ -69,6 +72,8 @@ export class DesktopRunnerTurnError extends Error {
   constructor(
     readonly code: DesktopRunnerTurnErrorCode,
     message: string,
+    /** With `engine_unavailable`: the engine that could not start on the machine. */
+    readonly engineFailure: EngineStartFailure | null = null,
   ) {
     super(message);
     this.name = 'DesktopRunnerTurnError';
@@ -392,6 +397,8 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         } else {
           delete entry.info.workerSessionCap;
         }
+        if (frame.reviewerEngine) entry.info.reviewerEngine = frame.reviewerEngine;
+        else delete entry.info.reviewerEngine;
         this.emit('settings', { ...entry.info });
         return;
       case 'event': {
@@ -410,7 +417,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         const turn = entry.turns.get(frame.turnId);
         if (!turn || turn.sessionId !== frame.sessionId) return;
         entry.turns.delete(frame.turnId);
-        turn.fail(new DesktopRunnerTurnError(frame.code, frame.message));
+        turn.fail(
+          new DesktopRunnerTurnError(frame.code, frame.message, frame.engineFailure ?? null),
+        );
         return;
       }
       case 'pty-data':

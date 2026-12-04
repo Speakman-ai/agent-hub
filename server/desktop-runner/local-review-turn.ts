@@ -10,8 +10,9 @@
  * `createLocalReviewTurnRunner` spawns the reviewer's engine with the local
  * CLI login, in the session worktree, with the reviewer's read-only flags
  * and the git shim's write block. It never resumes a CLI conversation, so
- * the session agent's resume id is not touched. A missing or signed-out CLI
- * fails with a reason naming the engine.
+ * the session agent's resume id is not touched. A missing, broken or
+ * signed-out CLI fails with one readable reason naming the engine; the raw
+ * output is kept for the desktop app's log only.
  */
 import { spawn } from 'node:child_process';
 import type { ReviewDiffPayload } from '../../shared/utils/desktopRunnerProtocol.js';
@@ -19,6 +20,10 @@ import { collectLocalDiffInputs, defaultRunGit } from '../finalize/reviewer-disp
 import { runReviewerCliTurn } from '../finalize/in-session-reviewer.js';
 import { applySessionGitGuards } from '../finalize/spawn-ship-guards.js';
 import { classifyEngineFailure } from '../engine-failover.js';
+import {
+  classifyEngineStartFailure,
+  engineStartFailureMessage,
+} from '../../shared/utils/engineStartFailure.js';
 import type { AppConfig } from '../types.js';
 import { gitFailureReason } from './local-worktree.js';
 import { ReviewTurnError, type LocalReviewTurnArgs } from './local-host.js';
@@ -95,22 +100,27 @@ export function reviewSpawnEnv(base: NodeJS.ProcessEnv, sessionId: string): Node
   return env;
 }
 
+/**
+ * An engine that could not start or is not signed in, as a ReviewTurnError
+ * the host turns into one readable message. The raw output rides along for
+ * the local log only. Null: some other failure.
+ */
 function engineFailure(engine: string, err: unknown): ReviewTurnError | null {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  if (code === 'ENOENT') {
-    return new ReviewTurnError(
-      'engine_unavailable',
-      `The reviewer uses ${engine}, which is not installed on this computer. Install its CLI and sign in, then run the review again.`,
-    );
-  }
+  const e = err as NodeJS.ErrnoException | null;
   const text = err instanceof Error ? err.message : String(err);
-  if (classifyEngineFailure(text) === 'engine-auth') {
-    return new ReviewTurnError(
-      'engine_unavailable',
-      `The reviewer uses ${engine}, which is not signed in on this computer: ${text}`,
-    );
-  }
-  return null;
+  // An error with a code came from spawning the engine's own path; a launcher
+  // that started and then failed reports through its output instead.
+  const kind =
+    classifyEngineStartFailure({ code: e?.code ?? null, ownSpawn: !!e?.code, text }) ??
+    (classifyEngineFailure(text) === 'engine-auth' ? 'not_signed_in' : null);
+  if (!kind) return null;
+  // The run's own message first: it is what is shown if this turns out not to be an engine failure.
+  const detail = err instanceof Error && err.stack ? `${text}\n${err.stack}` : text;
+  return new ReviewTurnError(
+    'engine_unavailable',
+    engineStartFailureMessage({ engine, kind, machine: null, purpose: 'review' }),
+    { kind, detail: e?.code ? `${detail}\n${JSON.stringify(e)}` : detail },
+  );
 }
 
 export function createLocalReviewTurnRunner(deps: LocalReviewTurnDeps) {
@@ -125,7 +135,13 @@ export function createLocalReviewTurnRunner(deps: LocalReviewTurnDeps) {
         engineFailure(args.engine, err) ??
         new ReviewTurnError(
           'engine_unavailable',
-          `The reviewer uses ${args.engine}, which cannot run on this computer: ${(err as Error).message}`,
+          engineStartFailureMessage({
+            engine: args.engine,
+            kind: 'not_signed_in',
+            machine: null,
+            purpose: 'review',
+          }),
+          { kind: 'not_signed_in', detail: String((err as Error)?.stack ?? err) },
         )
       );
     }

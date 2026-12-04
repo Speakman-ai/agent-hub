@@ -401,6 +401,7 @@ import {
   createLocalReviewTurnRunner,
 } from './desktop-runner/local-review-turn.js';
 import { runLocalFinalizeGit } from './desktop-runner/local-finalize-git.js';
+import { createEnginePreflight } from './desktop-runner/engine-preflight.js';
 import {
   createLocalTurnSnapshots,
   type LocalTurnSnapshots,
@@ -2856,6 +2857,20 @@ app.use(createFinalizeParityRoutes(routeDeps));
 app.use(createFinalizeQuarantineRoutes(routeDeps));
 app.use(createFinalizeDisputeRulingRoutes(routeDeps));
 app.use(createFinalizeFindingReplyRoutes());
+// Desktop app only: checks that an engine CLI starts before a machine turn,
+// review or local on-demand review uses it.
+const localEnginePreflight = createEnginePreflight({
+  bins: () => ({
+    claude: CLAUDE_BIN,
+    cursor: CURSOR_BIN,
+    gemini: GEMINI_BIN,
+    codex: CODEX_BIN,
+    grok: GROK_BIN,
+  }),
+  env: (engine) =>
+    resolveSessionCliSpawnEnv({ cfg: config, ownerId: null, credsOwnerId: null, engine }),
+});
+
 app.use(
   createOnDemandReviewRoutes(
     createOnDemandReviewService({
@@ -2874,6 +2889,8 @@ app.use(
       localDefaultBranch: (folder) =>
         resolveFinalizeBaseBranchForCard({ card: null, session: null, worktreePath: folder }),
       sessionBusy: (sessionId) => routeDeps.activeProcesses.has(sessionId),
+      // Only the desktop app's local server reviews sessions on this machine.
+      ...(isLocalBundledServer() ? { enginePreflight: localEnginePreflight } : {}),
     }),
   ),
 );
@@ -3528,6 +3545,8 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     collectReviewDiff: (args) => collectLocalReviewDiff(args),
     // Finalize's rebase of a desktop-run session runs here, in its worktree.
     finalizeGit: (args) => runLocalFinalizeGit(args),
+    // Engine CLIs are checked to start before a turn or review uses them.
+    enginePreflight: localEnginePreflight,
     runReviewTurn: createLocalReviewTurnRunner({
       getConfig: () => config,
       bins: () => ({
