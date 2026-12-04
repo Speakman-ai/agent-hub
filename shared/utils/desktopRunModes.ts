@@ -4,15 +4,21 @@
  * web and mobile pickers all read this, so a mode the picker offers is one the
  * server accepts.
  *
- * Open: modes where every turn is still typed by the owner (chat and its ship
- * levels, Epic mode while planning, Skill Builder, and Consult, which is what
- * ask mode turns into). Closed: modes
- * that need turns the Hub starts (Orchestrate, Epic mode with planning off)
- * and modes the machine cannot run yet.
+ * Open: chat and its ship levels, Epic mode (planning, and running the epic
+ * as its manager), Skill Builder, Consult (what ask mode turns into) and
+ * Orchestrate. Turns the Hub starts for a manager run on the machine as
+ * automation acting for the owner (see the server's turn policy). Closed:
+ * modes the machine cannot run yet.
  */
 import { isDesktopRunSession, type DesktopRunSessionFields } from './desktopRunSession.js';
 
-export const DESKTOP_RUN_OPEN_MODES = ['chat', 'scoping', 'skill-builder', 'consult'] as const;
+export const DESKTOP_RUN_OPEN_MODES = [
+  'chat',
+  'scoping',
+  'skill-builder',
+  'consult',
+  'orchestrate',
+] as const;
 
 const MODE_LABELS: Record<string, string> = {
   design: 'Design',
@@ -32,8 +38,13 @@ function notYet(what: string): string {
   return `${what} is not available yet on sessions that run on a machine.`;
 }
 
-/** Shown when Epic mode would turn planning off, which makes the chat the epic's manager. */
-export const DESKTOP_RUN_EPIC_START_REFUSAL = notYet('Starting the epic from Epic mode');
+/**
+ * Shown when someone other than the owner starts the epic from a session that
+ * runs on a machine: the manager's wake-ups would act for them, and the
+ * machine only takes automation its owner set up.
+ */
+export const DESKTOP_RUN_EPIC_START_OWNER_REFUSAL =
+  "Only this session's owner can start the epic here: the session runs on their machine.";
 
 /** Shown when the desktop app connected for the session is too old to run a read-only turn. */
 export const DESKTOP_RUN_UPDATE_APP_REFUSAL =

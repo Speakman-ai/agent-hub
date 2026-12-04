@@ -18,8 +18,14 @@
  * own turn is running; they wait for it to end. The autonomous tick only
  * nudges an otherwise quiet manager after 30 minutes without output,
  * outcomes, or card changes.
+ *
+ * A manager session that runs on its owner's machine gets its wakes there.
+ * While that machine is offline the queue is kept, not delivered: the wake
+ * is built from the board when the machine reconnects, so the manager acts
+ * on the current state instead of a pile of stale turns. The offer clock
+ * stands still meanwhile, so a closed laptop does not stall cards.
  */
-import { epicAutomationStartedBy } from './desktop-runner/turn-policy.js';
+import { epicManagerActingFor } from './desktop-runner/turn-policy.js';
 import type { Database } from 'better-sqlite3';
 import type {
   BroadcastFn,
@@ -95,6 +101,11 @@ export interface EpicManagerDeps {
   requestReevaluation?: (projectId: string) => void;
   /** Present the session to clients (sidebar row). */
   enrichSession?: (row: SessionRow) => unknown;
+  /**
+   * The machine a manager session runs on, when that machine is offline;
+   * null for Hub sessions and connected machines.
+   */
+  managerMachineWait?: (manager: SessionRow) => string | null;
   debounceMs?: number;
   kickoffDelayMs?: number;
   offerTtlMs?: number;
@@ -189,6 +200,8 @@ const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
 
 export class EpicManager implements EpicManagerPort {
   private readonly wakes = new Map<string, WakeTimer>();
+  /** Epics whose manager waits for its offline machine, with the machine's name. */
+  private readonly machineWaits = new Map<string, string>();
   /** A restart begins a fresh quiet period; persisted outcome wakes still resume immediately. */
   private readonly lastActivity = new Map<string, number>();
   private readonly now: () => number;
@@ -493,6 +506,11 @@ export class EpicManager implements EpicManagerPort {
       this.lastActivity.delete(epic.id);
       return;
     }
+    // Waiting for the manager's machine is not the manager being stuck.
+    if (this.machineWaits.has(epic.id)) {
+      this.noteActivity(epic.id);
+      return;
+    }
     const last = this.lastActivity.get(epic.id);
     if (last === undefined) {
       this.noteActivity(epic.id);
@@ -727,6 +745,7 @@ export class EpicManager implements EpicManagerPort {
   /** Forget everything queued for the epic (it is gone, or its manager is). */
   private discardQueued(epicId: string): void {
     this.lastActivity.delete(epicId);
+    this.machineWaits.delete(epicId);
     this.deps.db.prepare('DELETE FROM epic_manager_wake_queue WHERE epic_id = ?').run(epicId);
     this.clearWakeTimer(epicId);
   }
@@ -770,6 +789,12 @@ export class EpicManager implements EpicManagerPort {
       return;
     }
     wake.waitingForTurn = false;
+    const offlineMachine = this.deps.managerMachineWait?.(manager) ?? null;
+    if (offlineMachine) {
+      this.startMachineWait(epic, manager, offlineMachine);
+      return;
+    }
+    this.endMachineWait(epic);
     const kickoff = rows.some((r) => r.kind === 'kickoff');
     const inactivity =
       rows.some((r) => r.kind === 'inactivity') &&
@@ -845,7 +870,7 @@ export class EpicManager implements EpicManagerPort {
           _epicManagerWake: true,
           _desktopTurnSource: {
             kind: 'epic-manager',
-            actingForUserId: epicAutomationStartedBy(this.deps.stmts, { epicId }),
+            actingForUserId: epicManagerActingFor(this.deps.stmts, epicId),
             ref: epicId,
           },
         }),
@@ -853,6 +878,43 @@ export class EpicManager implements EpicManagerPort {
     } catch (err) {
       failed(err);
     }
+  }
+
+  /** The machine the epic's manager is waiting for, or null. */
+  machineWaitFor(epicId: string): string | null {
+    return this.machineWaits.get(epicId) ?? null;
+  }
+
+  /** A desktop machine connected: deliver what its managers were waiting on. */
+  machineConnected(): void {
+    for (const epicId of this.machineWaits.keys()) this.schedule(epicId, 0);
+  }
+
+  private startMachineWait(epic: KanbanEpicRow, manager: SessionRow, machine: string): void {
+    this.clearWakeTimer(epic.id);
+    this.noteActivity(epic.id);
+    if (this.machineWaits.get(epic.id) === machine) return;
+    this.machineWaits.set(epic.id, machine);
+    try {
+      this.deps.persistSystemMessage(
+        manager.id,
+        `Waiting for ${machine}: this epic's manager runs there and is offline. Updates from the epic are kept and delivered together when it reconnects.`,
+        { kind: 'epic_manager_waiting_for_machine', epicId: epic.id, machine },
+      );
+    } catch (err) {
+      console.error('[epic-manager] machine wait notice failed:', (err as Error).message);
+    }
+    this.broadcastEpicChange(epic);
+  }
+
+  private endMachineWait(epic: KanbanEpicRow): void {
+    if (!this.machineWaits.delete(epic.id)) return;
+    this.broadcastEpicChange(epic);
+  }
+
+  private broadcastEpicChange(epic: KanbanEpicRow): void {
+    const projectId = this.projectIdForEpic(epic);
+    if (projectId) this.deps.broadcast({ type: 'kanban_update', projectId });
   }
 
   /** One line per card (or phase) and kind. */

@@ -1,4 +1,5 @@
-import { MessagesSquare, PauseCircle } from 'lucide-react';
+import { MessagesSquare, PauseCircle, WifiOff } from 'lucide-react';
+import { epicManagerWaitLabel } from '@shared/utils/desktopRunSession';
 import { countDoneTickets, columnNameById, specProgress } from '../../utils/epicScopeStats';
 import EpicWorkingBadge from './EpicWorkingBadge';
 
@@ -21,6 +22,7 @@ export default function EpicScopeHeader({
   const total = tickets.length;
   const ticketProgress = total > 0 ? Math.round((done / total) * 100) : 0;
   const spec = specProgress(specItems);
+  const managerWait = epicManagerWaitLabel(epic);
 
   return (
     <div
@@ -72,6 +74,15 @@ export default function EpicScopeHeader({
               <PauseCircle size={12} />
               {pausingPlanning ? 'Pausing…' : 'Pause (Planning)'}
             </button>
+          ) : null}
+          {managerWait ? (
+            <p
+              data-testid="epic-manager-waiting"
+              className="mb-1.5 flex items-center gap-1.5 text-[11px] text-amber-300"
+            >
+              <WifiOff size={12} />
+              {managerWait}
+            </p>
           ) : null}
           {epic.description ? (
             <p

@@ -11,7 +11,6 @@
  * `turn-access` capability.
  */
 import {
-  DESKTOP_RUN_EPIC_START_REFUSAL,
   DESKTOP_RUN_UPDATE_APP_REFUSAL,
   desktopRunModeRefusal,
 } from '../../shared/utils/desktopRunModes.js';
@@ -65,9 +64,6 @@ export function desktopRunModeChangeRefusal(change: DesktopRunModeChange): strin
   const mode = normalizeSessionMode(nextMode ?? existing.session_mode);
   const closed = desktopRunModeRefusal(mode);
   if (nextMode !== undefined && closed) return closed;
-  // Epic mode with planning off makes the chat the epic's manager, which runs
-  // on wake-ups the Hub starts.
-  if (nextMode === 'scoping' && existing.epic_planning === 0) return DESKTOP_RUN_EPIC_START_REFUSAL;
   const access = desktopTurnAccess({
     session: {
       session_mode: mode,
@@ -80,4 +76,14 @@ export function desktopRunModeChangeRefusal(change: DesktopRunModeChange): strin
     return DESKTOP_RUN_UPDATE_APP_REFUSAL;
   }
   return null;
+}
+
+/**
+ * Why the session's machine cannot run the epic's manager, or null. The
+ * manager's turns are planning turns (no edits, no git writes), so an app
+ * without `turn-access` would run them unrestricted. Null while offline:
+ * each turn checks again when it is sent.
+ */
+export function desktopRunManagerRefusal(runnerSupportsTurnAccess: boolean | null): string | null {
+  return runnerSupportsTurnAccess === false ? DESKTOP_RUN_UPDATE_APP_REFUSAL : null;
 }

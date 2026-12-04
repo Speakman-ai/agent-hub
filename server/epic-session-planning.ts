@@ -8,8 +8,13 @@
  * Electron get the same transition.
  */
 import { answerStartsEpic, canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
-import { DESKTOP_RUN_EPIC_START_REFUSAL } from '../shared/utils/desktopRunModes.js';
-import { isDesktopRunSession } from './desktop-runner/session-runner.js';
+import { DESKTOP_RUN_EPIC_START_OWNER_REFUSAL } from '../shared/utils/desktopRunModes.js';
+import {
+  desktopRunnerSupportsTurnAccess,
+  desktopRunnerTarget,
+} from './desktop-runner/session-runner.js';
+import { desktopRunManagerRefusal } from './desktop-runner/turn-access.js';
+import { getSessionOwner } from './session-ownership.js';
 import { getDb } from './db.js';
 import { getEpicManager } from './epic-manager.js';
 import { pauseEpicDispatch } from './epic-session-close.js';
@@ -92,10 +97,20 @@ export async function setEpicSessionPlanning(
   if (!canRunEpicFromSession(session)) {
     return fail(400, 'Turn on Epic mode in this session first', 'not_epic_mode');
   }
-  // Planning off makes this chat the epic's manager, which runs on wake-ups
-  // the Hub starts; a session on the owner's machine cannot take those yet.
-  if (!planning && isDesktopRunSession(session)) {
-    return fail(400, DESKTOP_RUN_EPIC_START_REFUSAL, 'desktop_run_session');
+  // Planning off makes this chat the epic's manager. On a session that runs
+  // on a machine its wake-ups are automation acting for whoever started the
+  // epic, which the machine only runs for its owner, and as planning turns,
+  // which an app without `turn-access` cannot restrict.
+  const desktopTarget = planning ? null : desktopRunnerTarget(session);
+  if (desktopTarget) {
+    const sessionOwner = getSessionOwner(session.id);
+    if (!sessionOwner || sessionOwner !== ownerUserId) {
+      return fail(400, DESKTOP_RUN_EPIC_START_OWNER_REFUSAL, 'desktop_run_session');
+    }
+    const outdated = desktopRunManagerRefusal(
+      desktopRunnerSupportsTurnAccess(sessionOwner, desktopTarget),
+    );
+    if (outdated) return fail(400, outdated, 'desktop_run_session');
   }
 
   // Another live chat already manages this epic. Handing it over silently

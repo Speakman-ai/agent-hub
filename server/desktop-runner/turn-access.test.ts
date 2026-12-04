@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { desktopRunModeChangeRefusal, desktopTurnAccess } from './turn-access.js';
+import {
+  desktopRunManagerRefusal,
+  desktopRunModeChangeRefusal,
+  desktopTurnAccess,
+} from './turn-access.js';
 
 const chat: { session_mode: string; ask_mode: number; epic_planning: number | null } = {
   session_mode: 'chat',
@@ -56,24 +60,40 @@ describe('desktop-run turn access', () => {
 });
 
 describe('desktop-run mode changes', () => {
-  it('allows Epic mode, Skill Builder, Consult, ask mode and chat', () => {
-    for (const mode of ['scoping', 'skill-builder', 'consult', 'chat']) {
+  it('allows Epic mode, Skill Builder, Consult, Orchestrate, ask mode and chat', () => {
+    for (const mode of ['scoping', 'skill-builder', 'consult', 'chat', 'orchestrate']) {
       expect(refusal(mode), mode).toBeNull();
     }
     expect(refusal(undefined, { askMode: true })).toBeNull();
   });
 
-  it('refuses Orchestrate and Design with the mode named', () => {
-    expect(refusal('orchestrate')).toBe(
-      'Orchestrate is not available yet on sessions that run on a machine.',
-    );
+  it('refuses Design with the mode named', () => {
     expect(refusal('design')).toMatch(/^Design is not available yet/);
   });
 
-  it('refuses Epic mode coming back with planning off', () => {
-    expect(refusal('scoping', { existing: { ...chat, epic_planning: 0 } })).toMatch(
-      /^Starting the epic from Epic mode is not available yet/,
-    );
+  it('allows Epic mode coming back with planning off (the epic manager)', () => {
+    expect(refusal('scoping', { existing: { ...chat, epic_planning: 0 } })).toBeNull();
+  });
+
+  it('refuses Orchestrate and the manager on a connected app without turn-access', () => {
+    expect(refusal('orchestrate', { supports: false })).toMatch(/^Update the Agent Hub/);
+    expect(
+      refusal('scoping', { existing: { ...chat, epic_planning: 0 }, supports: false }),
+    ).toMatch(/^Update the Agent Hub/);
+    expect(desktopRunManagerRefusal(false)).toMatch(/^Update the Agent Hub/);
+    expect(desktopRunManagerRefusal(true)).toBeNull();
+    expect(desktopRunManagerRefusal(null)).toBeNull();
+  });
+
+  it('carries the Hub read-only git guard and edit block to Orchestrate and manager turns', () => {
+    for (const session of [
+      { session_mode: 'orchestrate' },
+      { session_mode: 'scoping', epic_planning: 0 },
+    ]) {
+      expect(
+        desktopTurnAccess({ session, workflowProject: false, hasWorktree: true }),
+      ).toMatchObject({ blockCodeMutationTools: true, blockGitWrites: true });
+    }
   });
 
   it('refuses restricted modes on a connected app without turn-access', () => {

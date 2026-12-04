@@ -137,6 +137,15 @@ describe('SessionForwardCard (mobile)', () => {
     return renderer.root.findAllByProps({ testID }).length > 0;
   }
 
+  it('runs in the cloud: a phone cannot start a session on a computer', async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(<SessionForwardCard forward={forward} />);
+    });
+    expect(byId(renderer, 'session-forward-target').props.children).toBe('Cloud');
+    renderer.unmount();
+  });
+
   it('keeps identical requests in different messages separate and restores each on reload', async () => {
     dispatchSession.mockResolvedValue({
       sessionId: 'sess-1',

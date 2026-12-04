@@ -45,6 +45,16 @@ import {
   orchestrateLaunch,
   useOrchestrateSessionActive,
 } from '../context/orchestrateLaunchSettings';
+import {
+  SESSION_FORWARD_TARGET_LABELS,
+  sessionForwardTargets,
+} from '@shared/utils/sessionForwardTarget';
+
+const mobileTargets = sessionForwardTargets({
+  machineId: null,
+  projectLinked: null,
+  sourceMachineId: null,
+});
 
 interface ForwardRecord {
   sessionId: string;
@@ -459,6 +469,11 @@ export default function SessionForwardCard({
               ))
             : null}
           {!menuOpen ? <Text style={styles.note}>{selected?.description}</Text> : null}
+          <Text style={styles.section}>Runs on</Text>
+          {/* A phone cannot run a local session, so the choice is Cloud only. */}
+          <Text testID="session-forward-target" style={styles.note}>
+            {SESSION_FORWARD_TARGET_LABELS[mobileTargets.defaultTarget]}
+          </Text>
           <Pressable
             testID="session-forward"
             accessibilityRole="button"

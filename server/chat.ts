@@ -3113,6 +3113,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           desktopOwnerId,
           {
             source: msg._desktopTurnSource ?? null,
+            person: ws ? null : (msg._desktopTurnPerson ?? null),
             senderUserId: ownerUserIdForChatSpawn(ws),
             senderMachineId: getWsClientMachineId(ws as unknown as AuthStampedWs | null),
             fromServer: ws === null,

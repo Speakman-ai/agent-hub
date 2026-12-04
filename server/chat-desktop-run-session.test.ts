@@ -10,7 +10,10 @@ import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { ActiveChatProcess } from './active-chat-process.js';
 import { setSessionOwner } from './session-ownership.js';
 import { desktopRunnerRegistry, type RunnerRegistration } from './desktop-runner/registry.js';
-import type { HubToRunnerFrame } from '../shared/utils/desktopRunnerProtocol.js';
+import type {
+  DesktopRunnerCapability,
+  HubToRunnerFrame,
+} from '../shared/utils/desktopRunnerProtocol.js';
 import type { Agent, EnrichedAgent, MessageRow, Project } from './types.js';
 import { getDb } from './db.js';
 import {
@@ -33,7 +36,12 @@ afterEach(() => {
   setDesktopHeldTurnStore(null);
 });
 
-function connectRunner(projectId: string, sent: HubToRunnerFrame[], automatedTurns?: boolean) {
+function connectRunner(
+  projectId: string,
+  sent: HubToRunnerFrame[],
+  automatedTurns?: boolean,
+  capabilities?: DesktopRunnerCapability[],
+) {
   registration = desktopRunnerRegistry.register(
     {
       userId: 'alice',
@@ -42,6 +50,7 @@ function connectRunner(projectId: string, sent: HubToRunnerFrame[], automatedTur
       appVersion: '1',
       folders: [{ remoteProjectId: projectId, folderName: 'proj' }],
       ...(automatedTurns !== undefined ? { automatedTurns } : {}),
+      ...(capabilities ? { capabilities } : {}),
     },
     { send: (f) => (sent.push(f), true), close: () => {} },
   );
@@ -191,6 +200,38 @@ describe('handleChat on a desktop-run session', () => {
     expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
     expect(t.getClaudeBin).not.toHaveBeenCalled();
   });
+
+  it("runs a forwarded session's first prompt as the owner typing on that machine", async () => {
+    const t = setup();
+    const run = t.handleChat(null, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'forwarded work',
+      _desktopTurnPerson: { userId: 'alice', machineId: 'mac-1' },
+    } as never);
+    await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+      timeout: 10_000,
+    });
+    const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+      HubToRunnerFrame,
+      { type: 'turn' }
+    >;
+    expect(turn.automation).toBeUndefined();
+    registration!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: t.sessionId });
+    await run;
+    registration!.unregister();
+
+    const other = setup();
+    await other.handleChat(null, {
+      type: 'chat',
+      agentId: other.agentId,
+      sessionId: other.sessionId,
+      content: 'forwarded by someone else',
+      _desktopTurnPerson: { userId: 'bob', machineId: 'mac-1' },
+    } as never);
+    expect(other.sent.some((f) => f.type === 'turn')).toBe(false);
+  }, 20_000);
 
   it('leaves an offline message when the machine is not connected', async () => {
     const t = setup();
@@ -346,6 +387,82 @@ describe('handleChat on a desktop-run session', () => {
       expect(systemRows(t).map((m) => m.content)).toContain(
         'Waiting for Alice Mac: a session poller will run when it reconnects.',
       );
+    });
+  });
+
+  describe('epic manager wake-ups on a manager session that runs on the machine', () => {
+    const wake = (t: ReturnType<typeof setup>, actingForUserId: string | null) =>
+      t.handleChat(null, {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content: '## Epic manager wake-up',
+        _epicManagerWake: true,
+        _desktopTurnSource: { kind: 'epic-manager', actingForUserId, ref: 'epic-1' },
+      } as never);
+    const managerSession = (t: ReturnType<typeof setup>, mode: 'orchestrate' | 'scoping') => {
+      t.stmts.updateSessionMode.run(mode, t.sessionId);
+      if (mode === 'scoping') t.stmts.setSessionEpicPlanning.run(0, t.sessionId);
+      registration!.unregister();
+      connectRunner(t.projectId, t.sent, undefined, ['turn-access']);
+    };
+
+    for (const mode of ['orchestrate', 'scoping'] as const) {
+      it(`runs the wake on the machine as the owner's epic, read-only (${mode})`, async () => {
+        const t = setup();
+        managerSession(t, mode);
+        const run = wake(t, 'alice');
+        await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+          timeout: 10_000,
+        });
+        const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+          HubToRunnerFrame,
+          { type: 'turn' }
+        >;
+        expect(turn.message).toContain('Epic manager wake-up');
+        expect(turn.automation).toEqual({
+          source: 'epic-manager',
+          actingForUserId: 'alice',
+          ref: 'epic-1',
+        });
+        // The Hub's read-only git guard and edit block go with the turn.
+        expect(turn.access).toMatchObject({ blockCodeMutationTools: true, blockGitWrites: true });
+        registration!.handleFrame({
+          type: 'turn-done',
+          turnId: turn.turnId,
+          sessionId: t.sessionId,
+        });
+        await run;
+        expect(t.getClaudeBin).not.toHaveBeenCalled();
+      }, 20_000);
+    }
+
+    it('refuses a wake for an epic someone else started, saying so in the session', async () => {
+      const t = setup();
+      managerSession(t, 'orchestrate');
+      await wake(t, 'bob');
+      expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+      const rows = (t.stmts.getMessages.all(t.sessionId) as MessageRow[]).filter(
+        (m) => m.role === 'system',
+      );
+      expect(rows.map((m) => m.content)).toEqual([
+        'The epic manager cannot start a turn on this session: it runs on Alice Mac, and someone other than its owner set it up.',
+      ]);
+    });
+
+    it('refuses a wake when the machine turned automated turns off', async () => {
+      const t = setup();
+      t.stmts.updateSessionMode.run('orchestrate', t.sessionId);
+      registration!.unregister();
+      connectRunner(t.projectId, t.sent, false, ['turn-access']);
+      await wake(t, 'alice');
+      expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+      const rows = (t.stmts.getMessages.all(t.sessionId) as MessageRow[]).filter(
+        (m) => m.role === 'system',
+      );
+      expect(rows.map((m) => m.content)).toEqual([
+        'The epic manager did not run: automated turns are turned off in the desktop app on Alice Mac.',
+      ]);
     });
   });
 });

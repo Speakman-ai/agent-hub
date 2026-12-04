@@ -168,6 +168,7 @@ export function decideDesktopTurn(args: {
 interface EpicAutomationStmts {
   getKanbanEpic: { get(id: string): unknown };
   getKanbanPhase?: { get(id: string): unknown };
+  getKanbanPhasesByEpic?: { all(epicId: string): unknown[] };
 }
 
 /**
@@ -190,6 +191,32 @@ export function epicAutomationStartedBy(
   } catch {
     return null;
   }
+}
+
+/**
+ * Who the epic manager's wake-ups act for: whoever pressed Start on a phase
+ * that is running (starting the epic from an Epic mode session records it
+ * there), else whoever started the epic, else the last phase someone started
+ * (a phase that just completed). Null when none is recorded.
+ */
+export function epicManagerActingFor(stmts: EpicAutomationStmts, epicId: string): string | null {
+  type Phase = { autonomous_enabled_by?: unknown; autonomous_running?: unknown };
+  const by = (p: Phase): string | null =>
+    typeof p.autonomous_enabled_by === 'string' && p.autonomous_enabled_by
+      ? p.autonomous_enabled_by
+      : null;
+  let phases: Phase[] = [];
+  try {
+    phases = (stmts.getKanbanPhasesByEpic?.all(epicId) ?? []) as Phase[];
+  } catch {
+    phases = [];
+  }
+  const running = phases.find((p) => Number(p.autonomous_running) === 1 && by(p));
+  if (running) return by(running);
+  const fromEpic = epicAutomationStartedBy(stmts, { epicId });
+  if (fromEpic) return fromEpic;
+  const started = [...phases].reverse().find((p) => by(p));
+  return started ? by(started) : null;
 }
 
 /** The id stored for a Finalize run nobody started by hand. */

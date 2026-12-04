@@ -765,7 +765,15 @@ export default function createWebSocket(
         // AGENT_HUB_URL, LD_PRELOAD).  Only the autonomous-dispatch in-process
         // call site (server/autonomous.ts) — which never goes through WebSocket
         // — is a legitimate producer of extraEnv.
-        const { extraEnv: _drop, ...safeMsg } = msg;
+        // The desktop-run turn sender fields are set only by server code: a
+        // client naming them would pass its message off as automation or as
+        // typed on another machine.
+        const {
+          extraEnv: _drop,
+          _desktopTurnSource: _dropSource,
+          _desktopTurnPerson: _dropPerson,
+          ...safeMsg
+        } = msg;
         void handleChat(ws, safeMsg as unknown as import('./types.js').ChatMessage).catch(
           (err: unknown) => {
             const message = err instanceof Error ? err.message : String(err);

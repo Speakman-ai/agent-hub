@@ -2891,6 +2891,10 @@ components:
             - planning
             - orchestrating
           description: "Manager session state. `none`: no live manager session, so no cards are offered. `planning`: a live manager while neither the epic nor a phase is running. `orchestrating`: a live manager and the epic or one of its phases running. The server never creates a manager. Only on the board's epic list."
+        manager_waiting_for_machine:
+          type: string
+          nullable: true
+          description: "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list."
         position:
           type: integer
         created_at:
@@ -23368,6 +23372,21 @@ components:
             minLength: 1
           maxItems: 20
           description: Skills preloaded into the first turn.
+        runner:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - desktop
+            machineId:
+              type: string
+              minLength: 1
+              maxLength: 200
+          required:
+            - kind
+            - machineId
+          description: "Run the new session on this desktop machine instead of the cloud: the caller's own connected machine with a folder linked to the project. The prompt is the caller's first message there. Not for a forward that starts an epic card's worker."
         idempotencyKey:
           type: string
           minLength: 1
@@ -35117,7 +35136,7 @@ paths:
         "202":
           description: Organization capability request queued behind a busy target (OrganizationDispatch body).
         "400":
-          description: Invalid body, agent or mode.
+          description: Invalid body, agent or mode, or a `runner` mode the machine cannot run (`desktop_runner_unavailable`).
           content:
             application/json:
               schema:
@@ -35143,7 +35162,7 @@ paths:
                 required:
                   - error
         "403":
-          description: Organization capability scope denied or dispatch override forbidden, or the calling Orchestrate session belongs to another user (`parent_session_forbidden`).
+          description: Organization capability scope denied or dispatch override forbidden, the calling Orchestrate session belongs to another user (`parent_session_forbidden`), or `runner` names a machine of someone other than the caller (`desktop_runner_unavailable`).
           content:
             application/json:
               schema:
@@ -35169,7 +35188,7 @@ paths:
                 required:
                   - error
         "409":
-          description: Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).
+          description: Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or the forward starts the worker for an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).
           content:
             application/json:
               schema:

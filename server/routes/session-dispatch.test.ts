@@ -462,3 +462,69 @@ describe('sessionNameFromPrompt', () => {
     });
   });
 });
+
+describe('Session forward to the caller’s machine (runner)', () => {
+  let registrations: Array<{ unregister: () => void }> = [];
+  beforeEach(async () => {
+    for (const r of registrations) r.unregister();
+    const { desktopRunnerRegistry } = await import('../desktop-runner/registry.js');
+    const register = (machineId: string, capabilities: Array<'turn-access'>) =>
+      desktopRunnerRegistry.register(
+        {
+          userId: 'user-1',
+          machineId,
+          machineName: `Alice ${machineId}`,
+          appVersion: '1',
+          folders: [{ remoteProjectId: 'web', folderName: 'web' }],
+          capabilities,
+        },
+        { send: () => true, close: () => {} },
+      );
+    registrations = [register('mac-new', ['turn-access']), register('mac-old', [])];
+  });
+
+  const forward = (auth: Record<string, unknown>, body: Record<string, unknown>) =>
+    request(mount(auth))
+      .post('/api/projects/web/sessions/dispatch')
+      .send({ prompt: 'Split the parser', agentId: 'web-dev', ...body });
+
+  it('starts a desktop-run session on the machine, sent as the caller typing there', async () => {
+    await forward(asUser, { runner: { kind: 'desktop', machineId: 'mac-new' } }).expect(201);
+    const [, , opts] = mocks.dispatch.mock.calls[0]!;
+    expect(opts.desktopRunner).toEqual({
+      machineId: 'mac-new',
+      machineName: 'Alice mac-new',
+      senderUserId: 'user-1',
+    });
+  });
+
+  it('starts a cloud session when no runner is named', async () => {
+    await forward(asUser, {}).expect(201);
+    const [, , opts] = mocks.dispatch.mock.calls[0]!;
+    expect(opts.desktopRunner).toBeUndefined();
+  });
+
+  it('refuses the global key, a machine that is not connected, and an app too old for the mode', async () => {
+    const key = await forward(asGlobalKey, {
+      runner: { kind: 'desktop', machineId: 'mac-new' },
+    }).set('X-Agent-Hub-Session-Id', 'hub-sess');
+    expect(key.status).toBe(403);
+    expect(key.body.code).toBe('desktop_runner_unavailable');
+
+    const gone = await forward(asUser, { runner: { kind: 'desktop', machineId: 'mac-gone' } });
+    expect(gone.status).toBe(409);
+
+    const old = await forward(asUser, {
+      runner: { kind: 'desktop', machineId: 'mac-old' },
+      mode: 'consult',
+    });
+    expect(old.status).toBe(400);
+    expect(old.body.error).toMatch(/^Update the Agent Hub desktop app/);
+    // A build level needs no read-only access, so the older app can take it.
+    await forward(asUser, {
+      runner: { kind: 'desktop', machineId: 'mac-old' },
+      mode: 'push',
+    }).expect(201);
+    expect(mocks.dispatch).toHaveBeenCalledTimes(1);
+  });
+});

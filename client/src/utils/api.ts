@@ -2920,6 +2920,8 @@ export const api = {
       modeChosen?: boolean;
       /** One session per key for this user, across tabs and devices. */
       idempotencyKey?: string;
+      /** Run the session on this desktop machine instead of the cloud. */
+      runner?: { kind: 'desktop'; machineId: string };
     },
     opts?: { parentSessionId?: string | null },
   ) =>

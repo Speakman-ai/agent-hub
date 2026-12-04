@@ -20,9 +20,15 @@ import {
   BACKGROUND_SESSION_MODES,
   type BackgroundSessionMode,
   BackgroundSessionDispatchError,
+  defaultBackgroundSessionModeForProject,
   dispatchBackgroundAgentSession,
+  isBackgroundSessionMode,
+  pickBackgroundSessionAgent,
+  resolveBackgroundSessionControl,
   resolveOrchestrateForwardAgent,
 } from '../background-agent-session.js';
+import { checkDesktopRunForward } from '../desktop-runner/forward-target.js';
+import { isWorkflowProject } from '../project-mode-guards.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { formatHubChatRefToken } from '../../shared/utils/hubChatRefTokens.js';
 import { requestOrganizationDispatch } from '../organization-dispatch.js';
@@ -70,6 +76,13 @@ export const DispatchSessionRequestSchema = z
     skills: z.array(z.string().min(1)).max(20).optional().openapi({
       description: 'Skills preloaded into the first turn.',
     }),
+    runner: z
+      .object({ kind: z.literal('desktop'), machineId: z.string().trim().min(1).max(200) })
+      .optional()
+      .openapi({
+        description:
+          "Run the new session on this desktop machine instead of the cloud: the caller's own connected machine with a folder linked to the project. The prompt is the caller's first message there. Not for a forward that starts an epic card's worker.",
+      }),
     idempotencyKey: z.string().trim().min(1).max(MAX_IDEMPOTENCY_KEY_CHARS).optional().openapi({
       description:
         'At most one session per acting user and key. A repeat with the same project, prompt and agent returns the session the first request started (200); a different payload is refused (409 `idempotency_key_reused`). Session forward cards send one per card so two tabs or devices cannot both start it.',
@@ -133,17 +146,21 @@ registerPath({
       description:
         'Organization capability request queued behind a busy target (OrganizationDispatch body).',
     },
-    400: { description: 'Invalid body, agent or mode.', content: errorContent },
+    400: {
+      description:
+        'Invalid body, agent or mode, or a `runner` mode the machine cannot run (`desktop_runner_unavailable`).',
+      content: errorContent,
+    },
     401: { description: 'No user identity to own the session.', content: errorContent },
     403: {
       description:
-        'Organization capability scope denied or dispatch override forbidden, or the calling Orchestrate session belongs to another user (`parent_session_forbidden`).',
+        'Organization capability scope denied or dispatch override forbidden, the calling Orchestrate session belongs to another user (`parent_session_forbidden`), or `runner` names a machine of someone other than the caller (`desktop_runner_unavailable`).',
       content: errorContent,
     },
     404: { description: 'Project not found or not visible.', content: errorContent },
     409: {
       description:
-        'Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
+        'Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or the forward starts the worker for an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
       content: errorContent,
     },
     422: {
@@ -270,6 +287,7 @@ export default function createSessionDispatchRoutes(
       body: parsed.data,
       ownerUserId,
       callingSession,
+      callerUserId: (req as AuthenticatedRequest).authUserId ?? null,
     });
     res.status(outcome.status).json(outcome.body);
   });
@@ -332,6 +350,8 @@ export function dispatchProjectSession(
     body: DispatchSessionRequest;
     ownerUserId: string;
     callingSession: SessionRow | undefined;
+    /** The signed-in person making the request; needed to run on their machine. */
+    callerUserId?: string | null;
   },
 ): SessionDispatchOutcome {
   const { project, body, ownerUserId, callingSession } = args;
@@ -404,6 +424,29 @@ export function dispatchProjectSession(
     if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
     return reply(409, { error: epicTarget.error, code: 'epic_forward_invalid' });
   }
+  // Session forward to the person's own machine.
+  let desktopRunner: { machineId: string; machineName: string } | null = null;
+  if (body.runner) {
+    const agent = pickBackgroundSessionAgent(project, sessionAgentId);
+    const control = isBackgroundSessionMode(body.mode)
+      ? body.mode
+      : defaultBackgroundSessionModeForProject(project);
+    const check = checkDesktopRunForward({
+      callerUserId: args.callerUserId ?? null,
+      ownerUserId,
+      machineId: body.runner.machineId,
+      projectId: project.id,
+      agentRole: agent?.role ?? null,
+      sessionMode: resolveBackgroundSessionControl(control, project).sessionMode,
+      workflowProject: isWorkflowProject(project),
+      epicCard: epicTarget.kind === 'card',
+    });
+    if (!check.ok) {
+      if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
+      return reply(check.status, { error: check.error, code: check.code });
+    }
+    desktopRunner = { machineId: check.machineId, machineName: check.machineName };
+  }
   try {
     if (epicTarget.kind === 'card') {
       const start = getEpicWorkerStarter();
@@ -474,6 +517,9 @@ export function dispatchProjectSession(
       {
         sessionName: name,
         ...(spawnedFromSessionId ? { spawnedFromSessionId } : {}),
+        ...(desktopRunner
+          ? { desktopRunner: { ...desktopRunner, senderUserId: ownerUserId } }
+          : {}),
       },
     );
     if (idempotencyKey) {

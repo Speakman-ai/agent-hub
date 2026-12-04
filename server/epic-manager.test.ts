@@ -876,6 +876,82 @@ describe('EpicManager worker events', () => {
     expect((h.dispatchChat.mock.calls[0][0] as { sessionId: string }).sessionId).toBe(manager.id);
   });
 
+  it("waits for the manager's offline machine and delivers one current wake on reconnect", async () => {
+    const machine = { offline: null as string | null };
+    const h = setup({ managerMachineWait: () => machine.offline });
+    const manager = await briefed(h);
+    getDb()
+      .prepare('UPDATE kanban_epics SET autonomous_enabled_by = ? WHERE id = ?')
+      .run(OWNER, h.epic().id);
+    const a = worker(h, manager);
+    const b = worker(h, manager);
+    machine.offline = 'Alice MacBook';
+
+    h.manager.noteBroadcast({ type: 'error', sessionId: a.sessionId, error: 'CLI exited 1' });
+    await h.runTimers();
+    h.manager.noteBroadcast({ type: 'error', sessionId: b.sessionId, error: 'CLI exited 2' });
+    await h.runTimers();
+
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    expect(h.manager.machineWaitFor(h.epic().id)).toBe('Alice MacBook');
+    const waits = h.persistSystemMessage.mock.calls.filter(
+      (c) => (c[2] as { kind: string }).kind === 'epic_manager_waiting_for_machine',
+    );
+    expect(waits).toHaveLength(1);
+    expect(waits[0][0]).toBe(manager.id);
+    expect(waits[0][1]).toMatch(/^Waiting for Alice MacBook/);
+    expect(h.broadcast).toHaveBeenCalledWith({ type: 'kanban_update', projectId: h.projectId });
+
+    machine.offline = null;
+    h.manager.machineConnected();
+    await h.runTimers();
+
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    const msg = h.dispatchChat.mock.calls[0][0] as {
+      content: string;
+      _desktopTurnSource: unknown;
+    };
+    expect(msg.content).toContain(`error: \`${a.card.id}\``);
+    expect(msg.content).toContain(`error: \`${b.card.id}\``);
+    expect(msg._desktopTurnSource).toEqual({
+      kind: 'epic-manager',
+      actingForUserId: OWNER,
+      ref: h.epic().id,
+    });
+    expect(h.manager.machineWaitFor(h.epic().id)).toBeNull();
+  });
+
+  it('keeps offers live while the manager waits for its machine', async () => {
+    const machine = { offline: null as string | null };
+    const h = setup({ managerMachineWait: () => machine.offline });
+    await briefed(h);
+    const card = h.card('Ready');
+    machine.offline = 'Alice MacBook';
+    h.manager.offerReady({
+      projectId: h.projectId,
+      epic: h.epic(),
+      phase: null,
+      ready: [{ card, agentId: 'dev-1', phaseId: null }],
+      ownerUserId: OWNER,
+    });
+    await h.runTimers();
+    expect(h.manager.machineWaitFor(h.epic().id)).toBe('Alice MacBook');
+    for (let i = 0; i < 6; i++) {
+      h.now.value += 20 * 60_000;
+      h.manager.offerReady({
+        projectId: h.projectId,
+        epic: h.epic(),
+        phase: null,
+        ready: [{ card, agentId: 'dev-1', phaseId: null }],
+        ownerUserId: OWNER,
+      });
+      await h.runTimers();
+    }
+    expect(h.manager.isOffered(card.id)).toBe(true);
+    expect(h.manager.isHeld(card.id)).toBe(false);
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+  });
+
   it('turns Done and Cancelled moves into events, but not the first look', async () => {
     const h = setup();
     await briefed(h);

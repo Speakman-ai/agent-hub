@@ -376,12 +376,30 @@ describe('starting the epic manager', () => {
     expect(row.p).toBeNull();
   });
 
-  it("refuses to make a session on the owner's machine the epic's manager", async () => {
+  it("makes the owner's session on their machine the epic's manager", async () => {
     const { projectId } = await projectWithDev();
-    const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Machine epic');
+    const { epicId, sessionId } = await scopedEpic(projectId, 'Machine epic');
     getDb()
       .prepare(
-        "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = 'mac-1' WHERE id = ?",
+        "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = 'mac-1', owner_user_id = ? WHERE id = ?",
+      )
+      .run(OPERATOR, sessionId);
+
+    await request
+      .post(`/api/projects/${projectId}/board/epics/${epicId}/session-planning`)
+      .send({ sessionId, planning: false })
+      .expect(200);
+
+    expect(sessionRow(sessionId)).toMatchObject({ session_mode: 'scoping', epic_planning: 0 });
+    expect(epicRow(epicId).manager_session_id).toBe(sessionId);
+  });
+
+  it('refuses to start the epic on a machine for someone other than its owner', async () => {
+    const { projectId } = await projectWithDev();
+    const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Machine epic other');
+    getDb()
+      .prepare(
+        "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = 'mac-1', owner_user_id = 'bob' WHERE id = ?",
       )
       .run(sessionId);
     const phaseBefore = phaseRow(phaseId);
@@ -394,30 +412,30 @@ describe('starting the epic manager', () => {
     expect(res.body).toMatchObject({
       code: 'desktop_run_session',
       error:
-        'Starting the epic from Epic mode is not available yet on sessions that run on a machine.',
+        "Only this session's owner can start the epic here: the session runs on their machine.",
     });
     expect(sessionRow(sessionId)).toMatchObject({ session_mode: 'scoping', epic_planning: 1 });
     expect(epicRow(epicId).manager_session_id).toBeNull();
     expect(phaseRow(phaseId)).toEqual(phaseBefore);
   });
 
-  it('opens a Hub manager chat instead of adopting a planning session on a machine', async () => {
-    const { projectId, agentId } = await projectWithDev();
+  it("adopts the operator's planning session on their machine when the epic is turned on", async () => {
+    const { projectId } = await projectWithDev();
     const { epicId, sessionId } = await scopedEpic(projectId, 'Machine planned epic');
     getDb()
       .prepare(
-        "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = 'mac-1' WHERE id = ?",
+        "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = 'mac-1', owner_user_id = ? WHERE id = ?",
       )
-      .run(sessionId);
+      .run(OPERATOR, sessionId);
 
     await request
       .put(`/api/projects/${projectId}/board/epics/${epicId}`)
       .send({ autonomous: 1 })
       .expect(200);
 
-    const managerId = expectStartedManager(epicId, agentId);
-    expect(managerId).not.toBe(sessionId);
-    expect(sessionRow(sessionId)).toMatchObject({ session_mode: 'scoping', epic_planning: 1 });
+    expect(orchestrateSessions(epicId)).toEqual([]);
+    expect(epicRow(epicId).manager_session_id).toBe(sessionId);
+    expect(sessionRow(sessionId)).toMatchObject({ session_mode: 'scoping', epic_planning: 0 });
   });
 
   it('refuses to start the epic from a chat that left Epic mode', async () => {
