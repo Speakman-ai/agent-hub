@@ -526,6 +526,23 @@ export type ShipFindingStatus = (typeof SHIP_FINDING_STATUSES)[number];
 export const SHIP_RUN_OUTCOMES = ['passed', 'failed', 'cancelled', 'disputed'] as const;
 export type ShipRunOutcome = (typeof SHIP_RUN_OUTCOMES)[number];
 
+export const SHIP_PR_MERGE_STATES = ['pending', 'open', 'merged', 'closed', 'unknown'] as const;
+export type ShipPrMergeState = (typeof SHIP_PR_MERGE_STATES)[number];
+
+export interface ShipPrMerge {
+  /**
+   * `pending` while the Hub's first check of the PR has not answered;
+   * `unknown` when the Hub cannot tell (an older Hub, or a PR it cannot read).
+   */
+  state: ShipPrMergeState;
+  /** The PR number, also for a Hub-hosted PR whose link is not a web URL. */
+  number: number | null;
+  /** ISO 8601 time of the merge or close; null while open or unknown. */
+  at: string | null;
+  /** Why the automated merge did not go through; null when it did not refuse. */
+  refusal: string | null;
+}
+
 export interface ShipRun {
   id: string;
   /** The Hub's run status (`queued`, `reviewing`, `running`, `ready_to_push`, `pushed`, …). */
@@ -548,6 +565,8 @@ export interface ShipRun {
   reviewerVerdict: string | null;
   /** The level the run pushed under (`merge`: the PR merges once its checks pass); null until it pushes. */
   pushedLevel: string | null;
+  /** Merge state of the run's PR; null when the run has no PR. */
+  prMerge: ShipPrMerge | null;
 }
 
 export interface ShipJob {
@@ -656,6 +675,20 @@ export function parseShipLocation(raw: unknown): ShipLocation | undefined {
   return loc;
 }
 
+function parseShipPrMerge(raw: unknown): ShipPrMerge | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const state = oneOf(SHIP_PR_MERGE_STATES, r.state);
+  const number = nonNegInt(r.number);
+  const at = optText(r.at);
+  const refusal = optText(r.refusal);
+  if (!state || number === undefined || at === undefined || refusal === undefined) {
+    return undefined;
+  }
+  return { state, number, at, refusal };
+}
+
 function parseShipRun(raw: unknown): ShipRun | null | undefined {
   if (raw === null) return null;
   if (!raw || typeof raw !== 'object') return undefined;
@@ -681,6 +714,8 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
     return undefined;
   }
   if (prUrl !== null && !isPlainWebUrl(prUrl)) return undefined;
+  const prMerge = parseShipPrMerge(r.prMerge);
+  if (prMerge === undefined) return undefined;
   const outcome = r.outcome === null ? null : oneOf(SHIP_RUN_OUTCOMES, r.outcome);
   if (r.outcome !== null && outcome === null) return undefined;
   const run: ShipRun = {
@@ -696,8 +731,23 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
     prUrl,
     reviewerVerdict,
     pushedLevel,
+    prMerge,
   };
   return run;
+}
+
+/**
+ * A run pushed at Auto Merge whose PR is open, or still being checked, and has
+ * not had its merge refused. Null-merge and `unknown` runs are not waiting:
+ * nothing will tell the editor when they end.
+ */
+export function shipRunAwaitingMerge(run: ShipRun): boolean {
+  return (
+    run.status === 'pushed' &&
+    run.pushedLevel === 'merge' &&
+    (run.prMerge?.state === 'open' || run.prMerge?.state === 'pending') &&
+    !run.prMerge.refusal
+  );
 }
 
 /** A run parked at ready_to_push under Push or Auto Merge, about to push on its own. */

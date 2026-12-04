@@ -149,6 +149,7 @@ export function writePrAwaitingMergeTimeline(
     kind: 'pr_awaiting_merge',
     reason: args.reason.kind,
     prUrl: args.prUrl,
+    ...(args.reason.kind === 'blocked' ? { detail: args.reason.detail } : {}),
   });
   const seen = new Set<string>();
   for (const sessionId of args.sessionIds) {

@@ -29,12 +29,15 @@ import {
 import { FINALIZE_SETTLED_STATUSES } from './terminal-statuses.js';
 import { listFailedTests, type FailedTestRow } from './failed-tests-store.js';
 import { listFindingReplies, type FindingReplyKind } from './finding-replies.js';
+import { parseNativePrUrl } from '../native-pr/url.js';
+import { githubPrObservation, startGithubPrCheck } from './github-pr-state.js';
 import type {
   FinalizeReviewFindingRow,
   FinalizeReviewRoundRow,
   FinalizeRunJobRow,
   FinalizeRunRow,
   FinalizeRunStepRow,
+  PullRequestRow,
   ReviewerThreadRow,
   SessionRow,
   Stmts,
@@ -63,6 +66,24 @@ export interface FinalizeShipStateRun {
    * level resets to manual after a push, so this is what says a merge follows.
    */
   pushedLevel: string | null;
+  /** Merge state of the run's PR; null when the run has no PR. */
+  prMerge: FinalizeShipStatePrMerge | null;
+}
+
+export type ShipPrMergeState = 'pending' | 'open' | 'merged' | 'closed' | 'unknown';
+
+export interface FinalizeShipStatePrMerge {
+  /**
+   * `pending` while the first GitHub check of a followed github.com PR has not
+   * answered; `unknown` when the Hub cannot tell (no GitHub repo or token, or
+   * GitHub refuses to show the PR).
+   */
+  state: ShipPrMergeState;
+  number: number | null;
+  /** Unix millis of the merge or close; null while open or unknown. */
+  at: number | null;
+  /** Why an automated merge did not go through, while the PR is still not merged or closed. */
+  refusal: string | null;
 }
 
 export interface FinalizeShipStateJob {
@@ -129,6 +150,7 @@ type ShipStateStmts = Pick<
   | 'getLatestFinalizeReviewRoundForRun'
   | 'listFinalizeReviewRoundsForRun'
   | 'listFinalizeReviewFindingsForRound'
+  | 'getPullRequestByNumber'
 >;
 
 /** Guesses the failure kind from the job and step names; `other` when nothing matches. */
@@ -395,10 +417,171 @@ function buildFindings(
   });
 }
 
+const REFUSAL_KINDS = new Set(['blocked', 'turn_error']);
+
+/**
+ * Why the automated merge of `prUrl` did not go through, from the latest
+ * "awaiting merge" timeline note posted on the session since the run started.
+ * A later note that is not a refusal (checks pending) clears it.
+ */
+function latestMergeRefusal(
+  db: Database.Database,
+  sessionId: string,
+  prUrl: string,
+  sinceMs: number,
+): string | null {
+  const since = new Date(sinceMs).toISOString().replace('T', ' ').slice(0, 19);
+  const rows = db
+    .prepare(
+      `SELECT content, metadata FROM messages
+        WHERE session_id = ? AND role = 'system' AND created_at >= ?
+          AND metadata LIKE '%"pr_awaiting_merge"%'
+        ORDER BY created_at DESC, rowid DESC LIMIT 20`,
+    )
+    .all(sessionId, since) as Array<{ content: string; metadata: string | null }>;
+  for (const row of rows) {
+    let meta: { kind?: unknown; reason?: unknown; prUrl?: unknown; detail?: unknown };
+    try {
+      meta = JSON.parse(row.metadata ?? '{}') as typeof meta;
+    } catch {
+      continue;
+    }
+    if (meta.kind !== 'pr_awaiting_merge' || meta.prUrl !== prUrl) continue;
+    if (typeof meta.reason !== 'string' || !REFUSAL_KINDS.has(meta.reason)) return null;
+    if (meta.reason === 'turn_error') return "the session's last turn ended in an error";
+    if (typeof meta.detail === 'string' && meta.detail) return meta.detail;
+    // Notes written before the detail was stored carry it only in the text.
+    const quoted = /didn't go through \((.*)\), so the PR waits/s.exec(row.content);
+    return quoted?.[1] || row.content;
+  }
+  return null;
+}
+
+function githubMergedAt(db: Database.Database, projectId: string, prUrl: string): number | null {
+  try {
+    const row = db
+      .prepare('SELECT merged_at FROM github_pr_merges WHERE project_id = ? AND pr_url = ?')
+      .get(projectId, prUrl) as { merged_at: number } | undefined;
+    return row?.merged_at ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The run's PR merge state: a Hub-hosted PR's own row; for a github.com PR,
+ * a merge the Hub recorded, else the last GitHub answer, else `pending` while
+ * the PR is followed (`githubFollowed`) and no check has answered, else
+ * `unknown`.
+ */
+export function buildPrMerge(
+  db: Database.Database,
+  stmts: Pick<Stmts, 'getPullRequestByNumber'>,
+  run: PrMergeRun,
+  opts: { githubFollowed?: boolean; now?: number } = {},
+): FinalizeShipStatePrMerge | null {
+  const prUrl = run.pr_url;
+  if (!prUrl) return null;
+  let state: ShipPrMergeState = 'unknown';
+  let at: number | null = null;
+  const native = parseNativePrUrl(prUrl);
+  const ghNumber = GITHUB_PR_NUMBER.exec(prUrl);
+  const number = native?.number ?? (ghNumber ? Number.parseInt(ghNumber[1], 10) : null);
+  if (native) {
+    const pr = stmts.getPullRequestByNumber.get(native.projectId, native.number) as
+      | PullRequestRow
+      | undefined;
+    if (pr) {
+      state = pr.status;
+      at =
+        pr.status === 'merged'
+          ? (pr.merged_at ?? null)
+          : pr.status === 'closed'
+            ? (pr.closed_at ?? null)
+            : null;
+    }
+  } else if (run.project_id) {
+    // Merged and closed are final. Open and pending are only true while the
+    // PR is still followed (the same rule that keeps the checks running);
+    // past that, nothing would tell the editor when it ends, so it is unknown.
+    const mergedAt = githubMergedAt(db, run.project_id, prUrl);
+    const seen = githubPrObservation(run.project_id, prUrl);
+    const followed = !!opts.githubFollowed && githubPrFollowed(run, opts.now ?? Date.now());
+    if (mergedAt != null) {
+      state = 'merged';
+      at = mergedAt;
+    } else if (seen?.state === 'closed') {
+      state = 'closed';
+      at = seen.at;
+    } else if (followed && seen?.state === 'open') {
+      state = 'open';
+    } else if (followed && !seen) {
+      state = 'pending';
+    }
+  }
+  const refusal =
+    state !== 'merged' && state !== 'closed' && run.session_id
+      ? latestMergeRefusal(db, run.session_id, prUrl, run.started_at)
+      : null;
+  return { state, number, at, refusal };
+}
+
+const GITHUB_PR_NUMBER = /\/pulls?\/(\d+)(?:[/?#]|$)/;
+
+/** How long after an Auto Merge push a github.com PR is followed through GitHub. */
+export const GITHUB_MERGE_WATCH_MS = 24 * 60 * 60_000;
+
+type PrMergeRun = Pick<
+  FinalizeRunRow,
+  'pr_url' | 'project_id' | 'session_id' | 'started_at' | 'status' | 'ended_at'
+> & { pushed_automation_level?: string | null };
+
+/** A github.com PR pushed at Auto Merge, recently enough to follow through GitHub. */
+function githubPrFollowed(run: PrMergeRun, now: number): boolean {
+  return (
+    !!run.pr_url &&
+    !!run.project_id &&
+    !parseNativePrUrl(run.pr_url) &&
+    run.status === 'pushed' &&
+    run.pushed_automation_level === 'merge' &&
+    (run.ended_at == null || now - run.ended_at <= GITHUB_MERGE_WATCH_MS)
+  );
+}
+
+export interface GithubFollow {
+  resolveToken: (githubRepo: string) => Promise<string | null>;
+  fetchImpl?: typeof fetch;
+  now?: number;
+}
+
+/**
+ * For the latest run's followed github.com PR not yet merged, start
+ * a background check of its state (throttled; see github-pr-state.ts). The
+ * ship state reports `pending` until the first answer. Returns the running
+ * check, for tests; callers do not wait on it.
+ */
+export function startShipStateGithubCheck(
+  db: Database.Database,
+  stmts: Pick<Stmts, 'getLatestFinalizeRunForSession'>,
+  sessionId: string,
+  follow: GithubFollow,
+): Promise<void> {
+  const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as FinalizeRunRow | undefined;
+  const now = follow.now ?? Date.now();
+  if (!run || !githubPrFollowed(run, now) || !run.project_id || !run.pr_url) {
+    return Promise.resolve();
+  }
+  // A merge is final. A closed PR can be reopened and merged, so it keeps
+  // being checked (throttled) while it is followed.
+  if (githubMergedAt(db, run.project_id, run.pr_url) != null) return Promise.resolve();
+  return startGithubPrCheck({ projectId: run.project_id, prUrl: run.pr_url, ...follow, now });
+}
+
 export function buildFinalizeShipState(
   db: Database.Database,
   stmts: ShipStateStmts,
   sessionId: string,
+  opts: { githubFollowed?: boolean } = {},
 ): FinalizeShipState {
   const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as FinalizeRunRow | undefined;
   if (!run) return { run: null, jobs: [], failures: [], findings: [] };
@@ -421,6 +604,7 @@ export function buildFinalizeShipState(
       reviewerVerdict: run.reviewer_verdict ?? null,
       prUrl: run.pr_url ?? null,
       pushedLevel: run.pushed_automation_level ?? null,
+      prMerge: buildPrMerge(db, stmts, run, opts),
     },
     jobs,
     failures: withFailedTests(run, buildFailures(run, steps, jobs), listFailedTests(db, run.id)),

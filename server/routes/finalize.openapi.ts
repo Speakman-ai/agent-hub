@@ -816,6 +816,23 @@ const ShipStateRunSchema = z.object({
     description:
       'The automation level the run pushed under; null until it pushes. `merge` means the PR merges once its checks pass.',
   }),
+  prMerge: z
+    .object({
+      state: z.enum(['pending', 'open', 'merged', 'closed', 'unknown']).openapi({
+        description:
+          "A Hub-hosted PR's own status. For a github.com PR pushed at Auto Merge, the Hub reads the PR from GitHub in the background (at most every two minutes, for a day after the push) and keeps a merge it saw: `pending` until the first answer. `unknown` when the Hub cannot tell (no GitHub repo or token, GitHub refuses the PR, or the push is older than a day with no answer).",
+      }),
+      number: z.number().int().nullable(),
+      at: z.number().int().nullable().openapi({
+        description: 'Unix millis of the merge or close; null while open or unknown.',
+      }),
+      refusal: z.string().nullable().openapi({
+        description:
+          'Why the automated merge did not go through (blocked, or the last turn errored), while the PR is not merged or closed.',
+      }),
+    })
+    .nullable()
+    .openapi({ description: "Merge state of the run's PR; null when the run has no PR." }),
 });
 
 const ShipStateJobSchema = z.object({
@@ -915,7 +932,7 @@ registerPath({
   tags: ['Finalize'],
   summary: 'Finalize ship state for a session',
   description:
-    'One snapshot of the latest run for clients that follow it by polling, such as the desktop Code mode editor. Never 404s for a readable session with no runs: `run` is null.',
+    'One snapshot of the latest run for clients that follow it by polling, such as the desktop Code mode editor. Never 404s for a readable session with no runs: `run` is null. For a github.com PR pushed at Auto Merge it starts a background GitHub check and does not wait for it.',
   request: {
     params: z.object({ sessionId: z.string() }),
   },

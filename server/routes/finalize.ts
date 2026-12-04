@@ -100,7 +100,8 @@ import {
   workflowFinalizeBlockedResponse,
 } from '../project-mode-guards.js';
 import { buildFormalTraceView } from '../formal/finalize-trace.js';
-import { buildFinalizeShipState } from '../finalize/ship-state.js';
+import { buildFinalizeShipState, startShipStateGithubCheck } from '../finalize/ship-state.js';
+import { resolveOrgOwnerGithubToken } from '../auto-git.js';
 import { getDb } from '../db.js';
 
 const execFileAsync = promisify(execFile);
@@ -967,7 +968,16 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     if (!userCanReadSession(req as AuthenticatedRequest, sessionId)) {
       return res.status(404).json({ error: 'Session not found' });
     }
-    return res.json(buildFinalizeShipState(getDb(), stmts, sessionId));
+    const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+    const project = session ? deps.findAgent(session.agent_id)?.project : null;
+    const githubFollowed = !!project && project.gitHost !== 'agenthub' && !!project.githubRepo;
+    if (githubFollowed) {
+      // Not awaited: the answer says `pending` until GitHub replies, and the next poll reads it.
+      void startShipStateGithubCheck(getDb(), stmts, sessionId, {
+        resolveToken: (repo) => resolveOrgOwnerGithubToken(deps.config, repo),
+      });
+    }
+    return res.json(buildFinalizeShipState(getDb(), stmts, sessionId, { githubFollowed }));
   });
 
   // GET /api/sessions/:sessionId/finalize-ship-gate

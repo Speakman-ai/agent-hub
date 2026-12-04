@@ -6,6 +6,7 @@ import {
   FINALIZE_LEVEL_OPTIONS,
   finalizeLevelLabel,
   shipRunAwaitingAutoPush,
+  shipRunAwaitingMerge,
   shipRunInProgress,
   type FinalizeLevel,
   type ShipJob,
@@ -85,9 +86,32 @@ export function prNumber(url: string | null): string | null {
   return m ? `#${m[1]}` : null;
 }
 
-function prLabel(url: string | null): string {
-  const n = prNumber(url);
+function prLabel(url: string | null, merge: ShipRun['prMerge'] = null): string {
+  const n = prNumber(url) ?? (merge?.number ? `#${merge.number}` : null);
   return n ? `PR ${n}` : 'the PR';
+}
+
+/** How long "PR #N merged" stays on the status bar after the editor sees it, before going back to idle. */
+export const MERGED_SHOW_MS = 15_000;
+
+type MergeEnd = 'merged' | 'closed' | 'refused';
+
+/** How an Auto Merge run's merge step ended; null while it waits or when it cannot be followed. */
+export function mergeEnd(run: ShipRun): MergeEnd | null {
+  if (run.status !== 'pushed' || run.pushedLevel !== 'merge' || !run.prMerge) return null;
+  if (run.prMerge.state === 'merged') return 'merged';
+  if (run.prMerge.state === 'closed') return 'closed';
+  return run.prMerge.refusal ? 'refused' : null;
+}
+
+/**
+ * Milliseconds "PR #N merged" still shows, counted from when this editor first
+ * saw the merge (`seenAt`), not from the merge itself: the Hub can learn of a
+ * merge minutes after it happened. 0 once it has gone back to idle.
+ */
+export function mergedShowLeft(run: ShipRun, now: number, seenAt: number | null): number {
+  if (mergeEnd(run) !== 'merged' || seenAt === null) return 0;
+  return Math.max(0, seenAt + MERGED_SHOW_MS - now);
 }
 
 function failedPhase(run: ShipRun): string {
@@ -100,15 +124,75 @@ const START_HINT = 'Run Agent Hub: Finalize to start a new run.';
 export function finalizeStatus(
   state: ShipState | null,
   starting: FinalizeStarting | null = null,
+  now: number = Date.now(),
+  /** When this editor first saw the run's PR merged; null when it has not. */
+  mergedSeenAt: number | null = null,
 ): FinalizeStatusView {
   const offline =
     state && !state.hubReachable ? 'The Hub cannot be reached; this is the last state seen.' : null;
-  const view = statusFor(state, starting);
+  const view = statusFor(state, starting, now, mergedSeenAt);
   if (offline) view.tooltip = `${offline}\n${view.tooltip}`;
   return view;
 }
 
-function statusFor(state: ShipState | null, starting: FinalizeStarting | null): FinalizeStatusView {
+function mergeStatus(run: ShipRun, now: number, mergedSeenAt: number | null): FinalizeStatusView {
+  const pr = prLabel(run.prUrl, run.prMerge);
+  switch (mergeEnd(run)) {
+    case 'merged':
+      if (mergedShowLeft(run, now, mergedSeenAt) > 0) {
+        return {
+          text: `$(check) Finalize: ${pr} merged`,
+          tooltip: `Agent Hub: Finalize pushed ${pr} at Auto Merge and it merged. ${START_HINT}`,
+          tone: 'success',
+          clickStarts: false,
+        };
+      }
+      return {
+        text: '$(rocket) Finalize',
+        tooltip: `Agent Hub: ${pr} merged. Start Finalize for this session.`,
+        tone: 'idle',
+        clickStarts: true,
+      };
+    case 'closed':
+      return {
+        text: `$(error) Finalize: ${pr} closed`,
+        tooltip: `Agent Hub: ${pr} was closed without merging. ${START_HINT}`,
+        tone: 'error',
+        clickStarts: false,
+      };
+    case 'refused': {
+      const why = literal(oneLine(run.prMerge?.refusal ?? '', 200));
+      return {
+        text: `$(error) Finalize: merge refused, ${pr}`,
+        tooltip: `Agent Hub: ${pr} did not merge automatically: ${why}. It waits for someone to merge it. Click for details in the panel.`,
+        tone: 'error',
+        clickStarts: false,
+      };
+    }
+    default:
+      if (shipRunAwaitingMerge(run)) {
+        return {
+          text: `$(git-merge) Finalize: waiting to merge ${pr}`,
+          tooltip: `Agent Hub: Finalize pushed ${pr} at Auto Merge; it merges once its checks pass. Click to follow it in the panel.`,
+          tone: 'working',
+          clickStarts: false,
+        };
+      }
+      return {
+        text: `$(git-merge) Finalize: merge, ${pr}`,
+        tooltip: `Agent Hub: Finalize pushed ${pr} at Auto Merge; it merges once its checks pass. ${START_HINT}`,
+        tone: 'success',
+        clickStarts: false,
+      };
+  }
+}
+
+function statusFor(
+  state: ShipState | null,
+  starting: FinalizeStarting | null,
+  now: number,
+  mergedSeenAt: number | null,
+): FinalizeStatusView {
   if (starting) {
     const handingOff = starting.status === 'handing_off';
     return {
@@ -155,15 +239,8 @@ function statusFor(state: ShipState | null, starting: FinalizeStarting | null): 
   switch (run.outcome) {
     case 'passed': {
       if (run.status === 'pushed') {
-        const pr = prLabel(run.prUrl);
-        if (run.pushedLevel === 'merge') {
-          return {
-            text: `$(git-merge) Finalize: merge, ${pr}`,
-            tooltip: `Agent Hub: Finalize pushed ${pr} at Auto Merge; it merges once its checks pass. ${START_HINT}`,
-            tone: 'success',
-            clickStarts: false,
-          };
-        }
+        const pr = prLabel(run.prUrl, run.prMerge);
+        if (run.pushedLevel === 'merge') return mergeStatus(run, now, mergedSeenAt);
         return {
           text: `$(check) Finalize: ${pr} open`,
           tooltip: `Agent Hub: Finalize pushed ${pr}. ${START_HINT}`,
@@ -225,10 +302,27 @@ export function finishedNotice(run: ShipRun): FinalizeNotice | null {
   switch (run.outcome) {
     case 'passed':
       if (run.status === 'pushed') {
+        const pr = prLabel(run.prUrl, run.prMerge);
+        switch (mergeEnd(run)) {
+          case 'merged':
+            return { severity: 'info', message: `Agent Hub: ${pr} merged.`, prUrl: run.prUrl };
+          case 'closed':
+            return {
+              severity: 'error',
+              message: `Agent Hub: ${pr} was closed without merging.`,
+              prUrl: null,
+            };
+          case 'refused':
+            return {
+              severity: 'error',
+              message: `Agent Hub: ${pr} did not merge automatically: ${oneLine(run.prMerge?.refusal ?? '')}`,
+              prUrl: null,
+            };
+        }
         const merge = run.pushedLevel === 'merge' ? ' It merges once its checks pass.' : '';
         return {
           severity: 'info',
-          message: `Agent Hub: Finalize pushed ${prLabel(run.prUrl)}.${merge}`,
+          message: `Agent Hub: Finalize pushed ${pr}.${merge}`,
           prUrl: run.prUrl,
         };
       }
@@ -268,12 +362,15 @@ export interface NoticeMemory {
 export const NOTICE_KEYS = {
   seen: 'agentHub.finalize.runsSeenInProgress',
   notified: 'agentHub.finalize.runsNotified',
+  awaitedMerge: 'agentHub.finalize.runsSeenAwaitingMerge',
 } as const;
 const KEEP = 20;
 
 /**
  * Decides when a finished run gets a notification: once per run, and only for
- * a run this window saw in progress (or started). The memory is the window's
+ * a run this window saw in progress (or started). A run pushed at Auto Merge
+ * finishes when its PR merges, closes or has its merge refused; one whose
+ * merge state is unknown finishes at the push, as nothing would say more. The memory is the window's
  * workspaceState: a reload keeps it, and every Code mode window opens a new
  * workspace file, so a newly opened window starts empty and stays quiet about
  * runs that ended before it opened.
@@ -302,12 +399,23 @@ export function createRunNotifier(memory: NoticeMemory) {
         expectAfter = null;
         add(NOTICE_KEYS.seen, run.id);
       }
-      if (runInProgress(run)) {
+      // An Auto Merge run is not over until its PR merges, closes or is refused.
+      if (runInProgress(run) || shipRunAwaitingMerge(run)) {
         add(NOTICE_KEYS.seen, run.id);
+        // Only an answer that the PR is open starts a watch. A first lookup
+        // still pending can turn out unavailable, and then the push-time
+        // notice is the one to send.
+        if (shipRunAwaitingMerge(run) && run.prMerge?.state === 'open') {
+          add(NOTICE_KEYS.awaitedMerge, run.id);
+        }
         return null;
       }
       if (!list(NOTICE_KEYS.seen).includes(run.id)) return null;
       if (list(NOTICE_KEYS.notified).includes(run.id)) return null;
+      // A PR this window saw open now reads unknown: the Hub lost access for a
+      // while or stopped following it. Nothing says how the merge ended, so
+      // stay quiet, but keep the notice for a later answer that does.
+      if (list(NOTICE_KEYS.awaitedMerge).includes(run.id) && !mergeEnd(run)) return null;
       add(NOTICE_KEYS.notified, run.id);
       return finishedNotice(run);
     },

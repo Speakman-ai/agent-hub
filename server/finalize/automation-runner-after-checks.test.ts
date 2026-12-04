@@ -37,7 +37,13 @@ function wire(opts: {
   pushRun?: Partial<FinalizeRunRow> | undefined;
   session?: SessionRow | undefined;
   merge?: ReturnType<typeof vi.fn>;
-}): { merge: ReturnType<typeof vi.fn> } {
+  /** Last message on each session, for the repeat-note check. */
+  lastMessage?: (sessionId: string) => unknown;
+}): {
+  merge: ReturnType<typeof vi.fn>;
+  notes: Array<{ sessionId: string; content: string; metadata: string }>;
+} {
+  const notes: Array<{ sessionId: string; content: string; metadata: string }> = [];
   const merge =
     opts.merge ?? vi.fn(async () => ({ ok: true as const, mergedSha: 'deadbeefdeadbeef0000' }));
   setFinalizeAutomationRouteDeps({
@@ -46,12 +52,19 @@ function wire(opts: {
       getPullRequestByNumber: { get: () => opts.prByNumber ?? opts.pr },
       listPushedFinalizeRunsByPrUrl: { all: () => (opts.pushRun ? [opts.pushRun] : []) },
       getSession: { get: () => opts.session },
+      getLastMessage: { get: (id: string) => opts.lastMessage?.(id) },
+      addMessage: {
+        run: (_id: string, sessionId: string, _role: string, content: string, ...rest: unknown[]) =>
+          notes.push({ sessionId, content, metadata: rest[3] as string }),
+      },
+      touchSession: { run: () => {} },
+      getMessageById: { get: () => undefined },
     },
     nativePr: { merge },
     broadcast: vi.fn(),
     config: {},
   } as unknown as RouteDeps);
-  return { merge };
+  return { merge, notes };
 }
 
 describe('maybeAutoMergeAfterChecks', () => {
@@ -104,8 +117,59 @@ describe('maybeAutoMergeAfterChecks', () => {
     expect(merge).toHaveBeenCalledTimes(1);
   });
 
+  it('notes a refused retry on the timeline, once, so the editor shows it', async () => {
+    const merge = vi.fn(async () => ({
+      ok: false as const,
+      status: 409,
+      error: 'Merge conflicts with main',
+    }));
+    const { notes } = wire({
+      pr: { number: 4 },
+      pushRun: { session_id: 's1' },
+      session: makeSession({ finalize_automation: 'merge' }),
+      merge,
+    });
+    await maybeAutoMergeAfterChecks({ project: PROJECT as never, branch: 'feat/x' });
+    expect(merge).toHaveBeenCalledTimes(1);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].sessionId).toBe('s1');
+    expect(JSON.parse(notes[0].metadata)).toEqual({
+      kind: 'pr_awaiting_merge',
+      reason: 'blocked',
+      prUrl: '/projects/p1/pulls/4',
+      detail: expect.stringContaining('Merge conflicts with main'),
+    });
+
+    // The same refusal on the next checks-passed event is not posted again.
+    const again = wire({
+      pr: { number: 4 },
+      pushRun: { session_id: 's1' },
+      session: makeSession({ finalize_automation: 'merge' }),
+      merge,
+      lastMessage: () => ({ role: 'system', metadata: notes[0].metadata }),
+    });
+    await maybeAutoMergeAfterChecks({ project: PROJECT as never, branch: 'feat/x' });
+    expect(again.notes).toHaveLength(0);
+  });
+
+  it('posts no note while the retry still waits on checks', async () => {
+    const merge = vi.fn(async () => ({
+      ok: false as const,
+      status: 409,
+      error: 'Branch protection: checks are still running',
+    }));
+    const { notes } = wire({
+      pr: { number: 4 },
+      pushRun: { session_id: 's1' },
+      session: makeSession({ finalize_automation: 'merge' }),
+      merge,
+    });
+    await maybeAutoMergeAfterChecks({ project: PROJECT as never, branch: 'feat/x' });
+    expect(notes).toHaveLength(0);
+  });
+
   it("does NOT merge when the originating session's last turn errored", async () => {
-    const { merge } = wire({
+    const { merge, notes } = wire({
       pr: { number: 4 },
       pushRun: { session_id: 's1' },
       session: makeSession({
@@ -115,6 +179,7 @@ describe('maybeAutoMergeAfterChecks', () => {
     });
     await maybeAutoMergeAfterChecks({ project: PROJECT as never, branch: 'feat/x' });
     expect(merge).not.toHaveBeenCalled();
+    expect(notes.map((n) => JSON.parse(n.metadata).reason)).toEqual(['turn_error']);
   });
 
   it('does NOT merge when the originating session is below Auto Merge level (push)', async () => {

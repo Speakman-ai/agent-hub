@@ -12,6 +12,8 @@ import {
   finalizePhase,
   finalizeStatus,
   levelPickItems,
+  mergeEnd,
+  mergedShowLeft,
   runInProgress,
   type FinalizeNotice,
   type FinalizeStarting,
@@ -53,8 +55,21 @@ export function registerFinalize(context: vscode.ExtensionContext, deps: Finaliz
     startingTimer = null;
   }
 
+  // Brings the status bar back to idle once "PR #N merged" has shown.
+  let mergedTimer: ReturnType<typeof setTimeout> | null = null;
+  // When this window first saw each run's PR merged; the display counts from there.
+  const mergedSeen = new Map<string, number>();
+
   function render(): void {
-    const view = finalizeStatus(shipState.current(), starting);
+    if (mergedTimer) clearTimeout(mergedTimer);
+    mergedTimer = null;
+    const run = shipState.current()?.run;
+    const now = Date.now();
+    if (run && mergeEnd(run) === 'merged' && !mergedSeen.has(run.id)) mergedSeen.set(run.id, now);
+    const seenAt = run ? (mergedSeen.get(run.id) ?? null) : null;
+    const left = run && !starting ? mergedShowLeft(run, now, seenAt) : 0;
+    if (left > 0) mergedTimer = setTimeout(render, left + 50);
+    const view = finalizeStatus(shipState.current(), starting, now, seenAt);
     item.text = view.text;
     item.tooltip = view.tooltip;
     item.command = view.clickStarts ? FINALIZE_COMMAND : 'agentHub.focusChat';
@@ -193,5 +208,6 @@ export function registerFinalize(context: vscode.ExtensionContext, deps: Finaliz
     listener,
     vscode.commands.registerCommand(FINALIZE_COMMAND, () => finalize()),
     { dispose: clearStarting },
+    { dispose: () => mergedTimer && clearTimeout(mergedTimer) },
   );
 }
