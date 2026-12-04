@@ -271,6 +271,46 @@ export interface SessionPoller {
   nextRunAt: string | null;
   lastRunAt: string | null;
   finishedAt: string | null;
+  /** Scheduled runs skipped because the session's machine could not take them. Counted in `runCount`. */
+  skippedRuns?: number;
+  lastSkippedAt?: string | null;
+  /** Why the most recent run was skipped. */
+  lastSkipReason?: string | null;
+  /** The machine a desktop-run session's runs go to; null or absent for sessions the Hub runs. */
+  machine?: SessionPollerMachine | null;
+}
+
+/** "2 runs skipped. Last: Ryan MacBook is offline." or null when none were skipped. */
+export function pollerSkipLine(
+  poller: Pick<SessionPoller, 'skippedRuns' | 'lastSkipReason'> | null | undefined,
+): string | null {
+  const n = poller?.skippedRuns ?? 0;
+  if (n <= 0) return null;
+  const head = `${n} run${n === 1 ? '' : 's'} skipped`;
+  const reason = poller?.lastSkipReason?.trim();
+  return reason ? `${head}. Last: ${reason}` : `${head}.`;
+}
+
+export interface SessionPollerMachine {
+  name: string;
+  online: boolean;
+}
+
+/**
+ * Line the poller card and banner show on a desktop-run session: where runs
+ * go, and while that machine is offline, that runs are being skipped. Null
+ * for sessions the Hub runs.
+ */
+export function pollerMachineLine(
+  poller: Pick<SessionPoller, 'machine' | 'status'> | null | undefined,
+): string | null {
+  const machine = poller?.machine;
+  if (!machine) return null;
+  const name = machine.name.trim() || 'this machine';
+  if (!machine.online && poller.status === 'active') {
+    return `Runs on ${name}. It is offline, so runs are skipped until it reconnects.`;
+  }
+  return `Runs on ${name}`;
 }
 
 /**

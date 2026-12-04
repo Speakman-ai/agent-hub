@@ -23,6 +23,11 @@ import {
 } from './desktop-runner/held-turns.js';
 import { queuedDesktopTurnSource } from './desktop-runner/turn-policy.js';
 import type { MessageQueueRow } from './types.js';
+import { SessionPollerStore } from './session-pollers/session-poller-store.js';
+import {
+  SessionPollerScheduler,
+  SESSION_POLLER_NOTIFY_EVENT,
+} from './session-pollers/session-poller-scheduler.js';
 
 vi.mock('./per-user-cli-spawn.js', () => ({
   EngineAuthRequiredError: class EngineAuthRequiredError extends Error {},
@@ -258,6 +263,15 @@ describe('handleChat on a desktop-run session', () => {
         _sessionPollerRun: true,
         _desktopTurnSource: { kind: 'poller', actingForUserId, ref: 'p1' },
       } as never);
+    const managerWake = (t: ReturnType<typeof setup>) =>
+      t.handleChat(null, {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content: 'scheduled check',
+        _epicManagerWake: true,
+        _desktopTurnSource: { kind: 'epic-manager', actingForUserId: 'alice', ref: 'e1' },
+      } as never);
     const systemRows = (t: ReturnType<typeof setup>) =>
       (t.stmts.getMessages.all(t.sessionId) as MessageRow[]).filter((m) => m.role === 'system');
 
@@ -282,29 +296,141 @@ describe('handleChat on a desktop-run session', () => {
       });
     }, 20_000);
 
-    it('refuses a poller someone else started, saying so in the session', async () => {
+    it('skips a poller someone else started, saying so in the session', async () => {
       const t = setup();
       await pollerRun(t, 'bob');
       expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
       const rows = systemRows(t);
       expect(rows.map((m) => m.content)).toEqual([
-        'A session poller cannot start a turn on this session: it runs on Alice Mac, and someone other than its owner set it up.',
+        'Poller run skipped: A session poller cannot start a turn on this session: it runs on Alice Mac, and someone other than its owner set it up.',
       ]);
       expect(JSON.parse(String(rows[0]!.metadata))).toMatchObject({
-        kind: 'desktop_turn_refused',
+        kind: 'session_poller_skipped',
         code: 'not_owners_automation',
       });
     });
 
-    it('refuses when the machine turned automated turns off', async () => {
+    it('skips a poller run when the machine turned automated turns off', async () => {
       const t = setup();
       registration!.unregister();
       connectRunner(t.projectId, t.sent, false);
       await pollerRun(t, 'alice');
       expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
       expect(systemRows(t).map((m) => m.content)).toEqual([
-        'A session poller did not run: automated turns are turned off in the desktop app on Alice Mac.',
+        'Poller run skipped: automated turns are turned off in the desktop app on Alice Mac.',
       ]);
+    });
+
+    it('skips a poller run while the machine is offline instead of holding it', async () => {
+      const t = setup();
+      const store = new DesktopHeldTurnStore(getDb(), { ttlMs: 60_000 });
+      setDesktopHeldTurnStore(store);
+      registration!.unregister();
+      registration = null;
+      await pollerRun(t, 'alice');
+      expect(store.countForSession(t.sessionId)).toBe(0);
+      const rows = systemRows(t);
+      expect(rows.map((m) => m.content)).toEqual(['Poller run skipped: Alice Mac is offline.']);
+      expect(JSON.parse(String(rows[0]!.metadata))).toMatchObject({
+        kind: 'session_poller_skipped',
+        pollerId: 'p1',
+        code: 'offline',
+      });
+    });
+
+    /**
+     * Runs one poller tick through the real scheduler and handleChat. The
+     * scheduler's policy check says allow; `change` then alters the machine
+     * before chat checks again.
+     */
+    async function pollerTickAfterChange(
+      t: ReturnType<typeof setup>,
+      change: () => void,
+    ): Promise<{
+      poller: ReturnType<SessionPollerStore['get']>;
+      notes: string[];
+      notified: Array<Record<string, unknown>>;
+    }> {
+      const pollers = new SessionPollerStore(getDb());
+      const created = pollers.create({
+        sessionId: t.sessionId,
+        pollerId: `p-${t.sessionId}`,
+        task: 'Check dev',
+        intervalMinutes: 30,
+        durationMinutes: 120,
+        notifyEachRun: true,
+        notifyOnComplete: true,
+        createdBy: 'alice',
+      }).poller;
+      const events: Array<Record<string, unknown>> = [];
+      const notes: string[] = [];
+      let settled!: Promise<unknown>;
+      const scheduler = new SessionPollerScheduler({
+        store: pollers,
+        getSession: () => ({ id: t.sessionId, agent_id: t.agentId, owner_user_id: 'alice' }),
+        isSessionBusy: () => false,
+        desktopTurnCheck: () => ({ decision: { action: 'allow' }, machine: 'Alice Mac' }),
+        dispatchChat: (msg) => {
+          change();
+          settled = t.handleChat(null, msg as never);
+          return settled;
+        },
+        getLatestAssistantText: () => 'previous report',
+        broadcast: (e) => events.push(e),
+        persistSystemMessage: (_id, content) => notes.push(content),
+        logger: { log: () => {}, warn: () => {} },
+      });
+      scheduler.tick();
+      await settled;
+      await new Promise((r) => setTimeout(r, 0));
+      return {
+        poller: pollers.get(created.id),
+        notes,
+        notified: events.filter((e) => e.type === SESSION_POLLER_NOTIFY_EVENT),
+      };
+    }
+
+    it('records a skip, not a run, when the machine drops between the policy check and the send', async () => {
+      const t = setup();
+      const { poller, notes, notified } = await pollerTickAfterChange(t, () => {
+        registration!.unregister();
+        registration = null;
+      });
+      expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+      expect(poller).toMatchObject({
+        runCount: 1,
+        skippedRuns: 1,
+        lastSkipReason: 'Alice Mac is offline.',
+      });
+      expect(notes).toEqual([
+        'Poller run 1 skipped: Alice Mac is offline. Runs that fall due while it is offline are skipped; the next run after it reconnects goes ahead.',
+      ]);
+      expect(notified).toEqual([
+        expect.objectContaining({ kind: 'skipped', body: 'Skipped: Alice Mac is offline.' }),
+      ]);
+      // Chat left the note to the scheduler, and no run report went out.
+      expect(systemRows(t)).toHaveLength(0);
+    });
+
+    it('records a skip, not a run, when automated turns are switched off between the two checks', async () => {
+      const t = setup();
+      const { poller, notes, notified } = await pollerTickAfterChange(t, () => {
+        registration!.unregister();
+        connectRunner(t.projectId, t.sent, false);
+      });
+      expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+      expect(poller).toMatchObject({
+        runCount: 1,
+        skippedRuns: 1,
+        lastSkipReason: 'automated turns are turned off in the desktop app on Alice Mac.',
+      });
+      expect(notes).toEqual([
+        'Poller run 1 skipped: automated turns are turned off in the desktop app on Alice Mac.',
+      ]);
+      expect(notified).toEqual([
+        expect.objectContaining({ kind: 'skipped', title: 'Poller paused: Check dev' }),
+      ]);
+      expect(systemRows(t)).toHaveLength(0);
     });
 
     it('holds the turn while the machine is offline and runs it on reconnect', async () => {
@@ -326,10 +452,10 @@ describe('handleChat on a desktop-run session', () => {
       try {
         registration!.unregister();
         registration = null;
-        await pollerRun(t, 'alice');
+        await managerWake(t);
         expect(store.countForSession(t.sessionId)).toBe(1);
         expect(systemRows(t).map((m) => m.content)).toEqual([
-          'Waiting for Alice Mac: a session poller will run when it reconnects.',
+          'Waiting for Alice Mac: the epic manager will run when it reconnects.',
         ]);
         expect(t.stmts.getMessages.all(t.sessionId)).toHaveLength(1);
 
@@ -342,7 +468,7 @@ describe('handleChat on a desktop-run session', () => {
           { type: 'turn' }
         >;
         expect(turn.message).toContain('scheduled check');
-        expect(turn.automation?.source).toBe('poller');
+        expect(turn.automation?.source).toBe('epic-manager');
         expect(store.countForSession(t.sessionId)).toBe(0);
         registration!.handleFrame({
           type: 'turn-done',
@@ -358,14 +484,14 @@ describe('handleChat on a desktop-run session', () => {
       const t = setup();
       const store = new DesktopHeldTurnStore(getDb(), { ttlMs: 60_000 });
       setDesktopHeldTurnStore(store);
-      // Busy session: the poller run is queued.
+      // Busy session: the wake-up is queued.
       t.activeProcesses.set(t.sessionId, { kind: 'guest', kill: () => true } as never);
-      await pollerRun(t, 'alice');
+      await managerWake(t);
       const queued = t.stmts.getNextQueuedMessage.get(t.sessionId) as MessageQueueRow;
       expect(JSON.parse(String(queued.desktop_turn_source))).toEqual({
-        kind: 'poller',
+        kind: 'epic-manager',
         actingForUserId: 'alice',
-        ref: 'p1',
+        ref: 'e1',
       });
 
       // The machine disconnects, then the queue drains as index.ts drainQueue does.
@@ -385,7 +511,7 @@ describe('handleChat on a desktop-run session', () => {
       expect(store.countForSession(t.sessionId)).toBe(1);
       expect(t.broadcasts.some((b) => b.type === 'error')).toBe(false);
       expect(systemRows(t).map((m) => m.content)).toContain(
-        'Waiting for Alice Mac: a session poller will run when it reconnects.',
+        'Waiting for Alice Mac: the epic manager will run when it reconnects.',
       );
     });
   });

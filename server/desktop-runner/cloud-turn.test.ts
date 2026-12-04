@@ -163,6 +163,26 @@ describe('runDesktopRunnerTurn', () => {
     expect(t.deps.stmts.insertActiveTask.run).not.toHaveBeenCalled();
   });
 
+  it('hands an undelivered turn to onUndelivered instead of writing an error', async () => {
+    const offline = setup({ connect: false });
+    const onUndelivered = vi.fn();
+    await runDesktopRunnerTurn(offline.deps, { ...offline.args, onUndelivered });
+    expect(onUndelivered).toHaveBeenCalledWith({
+      code: 'offline',
+      reason: 'Alice Mac went offline as the run started.',
+    });
+    expect(offline.broadcasts).toHaveLength(0);
+    expect(offline.messages).toHaveLength(0);
+
+    const old = setup();
+    const refused = vi.fn();
+    const access = { readOnly: true, blockCodeMutationTools: false, blockGitWrites: true };
+    await runDesktopRunnerTurn(old.deps, { ...old.args, access, onUndelivered: refused });
+    expect(refused).toHaveBeenCalledWith(expect.objectContaining({ code: 'update_app' }));
+    expect(old.sent.some((f) => f.type === 'turn')).toBe(false);
+    expect(old.broadcasts).toHaveLength(0);
+  });
+
   it('reports a disconnect during the turn and clears the busy state', async () => {
     const t = setup();
     const run = runDesktopRunnerTurn(t.deps, t.args);

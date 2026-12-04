@@ -76,6 +76,12 @@ export interface DesktopTurnArgs {
   /** What started the turn when automation did; sent to the machine and stored on replies. */
   automation?: TurnAutomation | null;
   /**
+   * Called instead of writing an error when the turn never reached the
+   * machine (offline at send, app too old for a restricted turn). The caller
+   * then reports it; poller runs record a skip.
+   */
+  onUndelivered?: (failure: { code: string; reason: string }) => void;
+  /**
    * Where skill files live on the Hub. When the machine resolves skill paths,
    * the prompt's skill listings are rewritten to roots it maps locally.
    */
@@ -238,7 +244,9 @@ export async function runDesktopRunnerTurn(
     deps.registry.getRunner(args.ownerUserId, target.machineId) &&
     !deps.registry.supports(args.ownerUserId, target.machineId, 'turn-access')
   ) {
-    fail(DESKTOP_RUN_UPDATE_APP_REFUSAL);
+    if (args.onUndelivered) {
+      args.onUndelivered({ code: 'update_app', reason: DESKTOP_RUN_UPDATE_APP_REFUSAL });
+    } else fail(DESKTOP_RUN_UPDATE_APP_REFUSAL);
     deps.recomputeState(sessionId);
     return;
   }
@@ -267,7 +275,13 @@ export async function runDesktopRunnerTurn(
     });
   } catch (err) {
     const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';
-    fail(offline ? desktopRunnerOfflineMessage(target) : errorText(err));
+    if (args.onUndelivered) {
+      args.onUndelivered(
+        offline
+          ? { code: 'offline', reason: `${machineLabel(target)} went offline as the run started.` }
+          : { code: 'send_failed', reason: errorText(err) },
+      );
+    } else fail(offline ? desktopRunnerOfflineMessage(target) : errorText(err));
     deps.recomputeState(sessionId);
     return;
   }

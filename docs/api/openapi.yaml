@@ -19979,6 +19979,28 @@ components:
         finishedAt:
           type: string
           nullable: true
+        skippedRuns:
+          type: integer
+          description: Scheduled runs skipped because the session machine could not take them. Included in `runCount`.
+        lastSkippedAt:
+          type: string
+          nullable: true
+        lastSkipReason:
+          type: string
+          nullable: true
+          description: Why the most recent run was skipped.
+        machine:
+          type: object
+          nullable: true
+          properties:
+            name:
+              type: string
+            online:
+              type: boolean
+          required:
+            - name
+            - online
+          description: The machine a desktop-run session runs on. Runs that fall due while it is offline are skipped.
       required:
         - id
         - sessionId
@@ -72620,6 +72642,8 @@ paths:
                   - created
         "400":
           description: Invalid body
+        "403":
+          description: The session runs on a machine and the caller is not its owner. Only the owner can start a poller there.
         "404":
           description: Session not found
   /api/sessions/{sessionId}/pollers/{id}/stop:

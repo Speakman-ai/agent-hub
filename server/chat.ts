@@ -21,6 +21,7 @@ import {
 } from './desktop-runner/session-runner.js';
 import { desktopHeldTurnStore, heldTurnPayload } from './desktop-runner/held-turns.js';
 import { desktopTurnSourceLabel, machineLabelOf } from './desktop-runner/turn-policy.js';
+import { pollerSkipFromDecision } from './session-pollers/session-poller-scheduler.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
 import type { LocalTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
@@ -677,6 +678,8 @@ interface InternalChatMessage extends ChatMessage {
   _backgroundShellWake?: boolean;
   /** This turn is a scheduled run of a session poller (`session-pollers/`). */
   _sessionPollerRun?: boolean;
+  /** Set by the poller scheduler: told when the run is skipped because the machine dropped. */
+  _onDesktopSkip?: (skip: { code: string; reason: string; machine: string }) => void;
   /** This turn is a server wake-up of an epic manager (`epic-manager.ts`). */
   _epicManagerWake?: boolean;
   /** This turn carries an epic manager's ruling on the worker's disputed review. */
@@ -3106,6 +3109,24 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const desktopSourceMetadata = desktopSource
         ? JSON.stringify({ desktopTurnSource: desktopSource })
         : null;
+      /**
+       * A poller run that will not reach the machine. The scheduler already
+       * counted it, so it is told and records a skip; without the callback
+       * (a caller other than the scheduler) the skip is noted here.
+       */
+      const skipPollerTurn = (code: string, reason: string): void => {
+        const machine = desktopTarget ? machineLabelOf(desktopTarget) : '';
+        console.info(`[desktop-runner] skipped poller turn for ${sessionId}: ${code}`);
+        if (msg._onDesktopSkip) msg._onDesktopSkip({ code, reason, machine });
+        else {
+          persistCloseCardGateSystemMessage(sessionId, `Poller run skipped: ${reason}`, {
+            kind: 'session_poller_skipped',
+            pollerId: msg._desktopTurnSource?.ref ?? null,
+            code,
+          });
+        }
+        reportUserMessagePersisted(false);
+      };
       if (desktopTarget) {
         const desktopOwnerId = getSessionOwner(sessionId);
         const decision = desktopTurnDecision(
@@ -3130,6 +3151,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           },
           desktopRunnerState(desktopOwnerId, desktopTarget),
         );
+        // Poller runs are skipped, never held or refused into the session:
+        // the scheduler asked the policy first, so this only catches a
+        // machine whose state changed in between (dropped, switch turned off).
+        const pollerSkip =
+          msg._desktopTurnSource?.kind === 'poller'
+            ? pollerSkipFromDecision(decision, machineLabelOf(desktopTarget))
+            : null;
+        if (pollerSkip) {
+          skipPollerTurn(pollerSkip.code, pollerSkip.reason);
+          return;
+        }
         if (decision.action === 'hold') {
           const store = desktopHeldTurnStore();
           const source = msg._desktopTurnSource;
@@ -3169,6 +3201,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const refusal = decision.action === 'refuse' ? decision.message : null;
         const blocked =
           refusal ?? (desktopHandoffInFlight(sessionId) ? DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE : null);
+        if (blocked && msg._desktopTurnSource?.kind === 'poller') {
+          skipPollerTurn(decision.action === 'refuse' ? decision.code : 'handoff', blocked);
+          return;
+        }
         if (blocked) {
           console.info(`[desktop-runner] refused turn for ${sessionId}: ${blocked}`);
           if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: blocked }));
@@ -3185,6 +3221,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         }
         if (sessionHasAdvisors(stmts!, sessionId)) {
           const error = 'Advisors are not available in a session that runs on a desktop machine.';
+          if (msg._desktopTurnSource?.kind === 'poller') {
+            skipPollerTurn('advisors', error);
+            return;
+          }
           if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));
           reportUserMessagePersisted(false);
           return;
@@ -4245,7 +4285,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // Desktop-run session: the owner's machine runs the turn with this prompt.
       if (desktopTarget) {
         const desktopOwner = getSessionOwner(sessionId);
-        if (!desktopOwner) return;
+        if (!desktopOwner) {
+          if (msg._desktopTurnSource?.kind === 'poller') {
+            skipPollerTurn('not_owner', 'the session has no owner.');
+          }
+          return;
+        }
         await runDesktopRunnerTurn(
           {
             registry: desktopRunnerRegistry,
@@ -4291,6 +4336,16 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 }
               : {}),
             skillRoots: { defaultSkillsDir: DEFAULT_SKILLS_DIR, repoDir: project.cwd || null },
+            ...(msg._onDesktopSkip
+              ? {
+                  onUndelivered: ({ code, reason }) =>
+                    msg._onDesktopSkip?.({
+                      code,
+                      reason,
+                      machine: machineLabelOf(desktopTarget),
+                    }),
+                }
+              : {}),
           },
         );
         return;

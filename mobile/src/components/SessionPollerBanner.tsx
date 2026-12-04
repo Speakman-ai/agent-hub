@@ -7,6 +7,7 @@ import {
   EMPTY_POLLER_BANNER,
   pollerBannerReducer,
   pollerBannerSummary,
+  pollerMachineLine,
   SESSION_POLLER_REFRESH_MS,
   type SessionPoller,
 } from '@shared/utils/sessionPoller';
@@ -87,6 +88,14 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string |
             <Text style={styles.meta} numberOfLines={1}>
               {pollerBannerSummary(p)}
             </Text>
+            {pollerMachineLine(p) ? (
+              <Text
+                style={p.machine?.online === false ? styles.warn : styles.meta}
+                numberOfLines={2}
+              >
+                {pollerMachineLine(p)}
+              </Text>
+            ) : null}
           </View>
           <TouchableOpacity
             style={styles.cancel}
@@ -117,6 +126,7 @@ const styles = StyleSheet.create({
   text: { flex: 1, minWidth: 0 },
   title: { color: colors.white, fontSize: 13, fontWeight: '600' },
   meta: { color: colors.gray300, fontSize: 11 },
+  warn: { color: colors.amber400, fontSize: 11 },
   cancel: {
     borderWidth: 1,
     borderColor: colors.blue700,

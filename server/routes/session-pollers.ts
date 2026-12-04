@@ -6,11 +6,11 @@
  * Gated by `userOwnsSession`, so the agent's `x-api-key` can list and stop its
  * own session's pollers too.
  */
-import { desktopRunUnavailable, desktopRunnerTarget } from '../desktop-runner/session-runner.js';
+import { desktopRunnerTarget, machineLabel } from '../desktop-runner/session-runner.js';
 import { Router, type Request, type Response } from 'express';
 import type { RouteDeps, SessionRow } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
-import { userOwnsSession } from '../session-ownership.js';
+import { getSessionOwner, userOwnsSession } from '../session-ownership.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import {
   POLLER_MAX_DURATION_MINUTES,
@@ -58,6 +58,20 @@ const SessionPollerSchema = registerComponent(
       nextRunAt: z.string().nullable(),
       lastRunAt: z.string().nullable(),
       finishedAt: z.string().nullable(),
+      skippedRuns: z.number().int().optional().openapi({
+        description:
+          'Scheduled runs skipped because the session machine could not take them. Included in `runCount`.',
+      }),
+      lastSkippedAt: z.string().nullable().optional(),
+      lastSkipReason: z
+        .string()
+        .nullable()
+        .optional()
+        .openapi({ description: 'Why the most recent run was skipped.' }),
+      machine: z.object({ name: z.string(), online: z.boolean() }).nullable().optional().openapi({
+        description:
+          'The machine a desktop-run session runs on. Runs that fall due while it is offline are skipped.',
+      }),
     })
     .openapi({
       description:
@@ -126,6 +140,10 @@ registerPath({
       },
     },
     400: { description: 'Invalid body' },
+    403: {
+      description:
+        'The session runs on a machine and the caller is not its owner. Only the owner can start a poller there.',
+    },
     404: { description: 'Session not found' },
   },
 });
@@ -178,10 +196,18 @@ export default function createSessionPollerRoutes(deps: SessionPollerRouteDeps):
   router.post('/api/sessions/:sessionId/pollers', (req: Request, res: Response) => {
     const ctx = requireContext(req, res);
     if (!ctx) return;
+    const createdBy = (req as AuthenticatedRequest).authUserId ?? null;
+    // Each run is a turn on the owner's machine, allowed because the owner
+    // started the poller, so only the owner may start one there.
     const desktopTarget = desktopRunnerTarget(ctx.session);
     if (desktopTarget) {
-      res.status(409).json({ error: desktopRunUnavailable(desktopTarget, 'Session pollers') });
-      return;
+      const owner = getSessionOwner(ctx.session.id);
+      if (!owner || createdBy !== owner) {
+        res.status(403).json({
+          error: `This session runs on ${machineLabel(desktopTarget)}. Only its owner can start a poller on it.`,
+        });
+        return;
+      }
     }
     const parsed = CreateSessionPollerBody.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -191,7 +217,7 @@ export default function createSessionPollerRoutes(deps: SessionPollerRouteDeps):
     const { poller, created } = ctx.store.create({
       ...parsed.data,
       sessionId: ctx.session.id,
-      createdBy: (req as AuthenticatedRequest).authUserId ?? null,
+      createdBy,
     });
     if (created) {
       broadcast({ type: SESSION_POLLER_UPDATED_EVENT, sessionId: ctx.session.id, poller });

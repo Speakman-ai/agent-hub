@@ -1,6 +1,6 @@
 /**
  * Desktop-run sessions over REST: creating one with `runner`, and the routes
- * that must refuse automation on it (pollers, ship automation, modes).
+ * that gate automation on it (pollers, ship automation, modes).
  */
 
 import './setup.js';
@@ -29,6 +29,9 @@ beforeAll(async () => {
   const { getStmts } = await import('../db.js');
   const { findAgent, findProject, getEnrichedAgent } = await import('../project-model.js');
   const { desktopRunnerRegistry } = await import('../desktop-runner/registry.js');
+  const { SessionPollerStore } = await import('../session-pollers/session-poller-store.js');
+  const { default: Database } = await import('better-sqlite3');
+  const pollerStore = new SessionPollerStore(new Database(':memory:'));
   const app = express();
   app.use(express.json());
   app.use((req: Request, _res: Response, next: NextFunction) => {
@@ -49,7 +52,7 @@ beforeAll(async () => {
   app.use(
     createSessionPollerRoutes({
       ...deps,
-      getSessionPollerStore: () => ({}),
+      getSessionPollerStore: () => pollerStore,
     } as unknown as Parameters<typeof createSessionPollerRoutes>[0]),
   );
   app.use(createFinalizeRoutes(deps as unknown as RouteDeps));
@@ -167,16 +170,21 @@ describe('POST /api/agents/:agentId/sessions with runner', () => {
 });
 
 describe('automation on a desktop-run session', () => {
-  it('refuses a poller', async () => {
+  it('lets the owner start a poller and refuses anyone else', async () => {
     const session = await createDesktopSession();
+    const body = { pollerId: 'p', task: 'check', intervalMinutes: 5, durationMinutes: 60 };
+    const refused = await request
+      .post(`/api/sessions/${session.id}/pollers`)
+      .set(as('bob'))
+      .send(body);
+    // Bob cannot see Alice's session at all, or is refused as a non-owner.
+    expect([403, 404]).toContain(refused.status);
     const res = await request
       .post(`/api/sessions/${session.id}/pollers`)
       .set(as('alice'))
-      .send({ pollerId: 'p', task: 'check', intervalMinutes: 5, durationMinutes: 60 })
-      .expect(409);
-    expect(res.body.error).toMatch(
-      /^Session pollers is not available yet on sessions that run on a machine\. This session runs on Alice MacBook\.$/,
-    );
+      .send(body)
+      .expect(201);
+    expect(res.body.poller).toMatchObject({ pollerId: 'p', status: 'active' });
   });
 
   it('takes an automation level for after the hand-off, but no other mode', async () => {
