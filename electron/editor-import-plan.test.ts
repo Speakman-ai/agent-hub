@@ -104,6 +104,13 @@ describe('settings merge', () => {
     });
   });
 
+  it('drops the settings Agent Hub enforces, so an import cannot turn Copilot or trust back on', () => {
+    expect(droppedSettingReason('chat.disableAIFeatures')).toBe('set by Agent Hub');
+    expect(droppedSettingReason('security.workspace.trust.enabled')).toBe('set by Agent Hub');
+    expect(droppedSettingReason('github.copilot.enable')).toBe('Copilot is off in Code mode');
+    expect(droppedSettingReason('editor.inlineSuggest.enabled')).toBeNull();
+  });
+
   it('does not drop editor keys that merely mention the cursor', () => {
     expect(droppedSettingReason('editor.cursorStyle')).toBeNull();
   });

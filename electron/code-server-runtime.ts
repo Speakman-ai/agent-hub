@@ -34,7 +34,13 @@ import {
   codeServerTarget,
   type CodeServerAsset,
 } from './code-server-release.js';
-import { EDITOR_BRIDGE_ENV_PREFIX } from './code-mode-editor-protocol.js';
+import { EDITOR_BRIDGE_ENV_PREFIX, ENFORCED_SETTINGS_ENV } from './code-mode-editor-protocol.js';
+import {
+  codeServerDefaultArgv,
+  machineSettingsPath,
+  machineSettingsText,
+  readManagedSettings,
+} from './code-server-defaults.js';
 
 export type CodeServerErrorCode =
   | 'unsupported-platform'
@@ -250,7 +256,11 @@ export interface CodeServerArgvInput {
   folder: string;
 }
 
-/** Arguments after the Node binary. Flags verified against code-server v4.146.0 src/node/cli.ts. */
+/**
+ * Arguments after the Node binary. Flags verified against code-server
+ * v4.146.0 src/node/cli.ts; the Agent Hub defaults come from
+ * code-server-defaults.ts.
+ */
 export function codeServerArgv(input: CodeServerArgvInput): string[] {
   return [
     input.installDir,
@@ -271,6 +281,7 @@ export function codeServerArgv(input: CodeServerArgvInput): string[] {
     '--cookie-suffix',
     input.cookieSuffix,
     '--ignore-last-opened',
+    ...codeServerDefaultArgv(),
     input.folder,
   ];
 }
@@ -651,7 +662,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
       return Promise.reject(
         new CodeServerError(
           'unsupported-platform',
-          `Code mode is not available on ${platform} ${arch}: code-server has no build for it.`,
+          `Code mode is not available on ${platform} ${arch}: the code editor has no build for it.`,
         ),
       );
     }
@@ -806,6 +817,19 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     return preparing;
   }
 
+  /**
+   * Rewrite the machine settings layer from the user's current settings.json
+   * on every start, so a value the user set since the last start wins and an
+   * import or version bump can't leave the Agent Hub defaults out.
+   */
+  async function writeManagedSettings(userDataDir: string) {
+    const managed = await readManagedSettings(userDataDir);
+    const target = machineSettingsPath(userDataDir);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await publishFile(target, machineSettingsText(managed.settings));
+    return managed;
+  }
+
   async function installExtension(
     ext: BundledExtension,
     installed: CodeServerInstall,
@@ -867,11 +891,22 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     const { userDataDir, extensionsDir, configPath, dataDir, preloadPath } = shared;
     // Before the port lookup: a first install takes a few seconds.
     await step(entry, ensureExtension(installed, shared));
+    const managed = await step(entry, writeManagedSettings(userDataDir));
     const port = await step(entry, findFreeLoopbackPort());
     const id = randomBytes(8).toString('hex');
     const secret = randomBytes(32).toString('hex');
     const hashed = sha256Hex(secret);
-    const env = codeServerEnv(baseEnv, hashed, { platform, dataDir }, extraEnv);
+    const env = codeServerEnv(
+      baseEnv,
+      hashed,
+      { platform, dataDir },
+      {
+        ...extraEnv,
+        ...(managed.overridden.length
+          ? { [ENFORCED_SETTINGS_ENV]: managed.overridden.join(',') }
+          : {}),
+      },
+    );
     const sessionSocket =
       platform === 'win32'
         ? `\\\\.\\pipe\\agent-hub-code-server-${id}`

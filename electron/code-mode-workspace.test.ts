@@ -1,7 +1,11 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import os from 'os';
 import path from 'path';
-import { codeModeWorkspaceUrl, createCodeModeWorkspaces } from './code-mode-workspace.js';
+import {
+  codeModeWorkspaceContent,
+  codeModeWorkspaceUrl,
+  createCodeModeWorkspaces,
+} from './code-mode-workspace.js';
 
 let tmp: string;
 beforeEach(() => {
@@ -22,7 +26,7 @@ describe('Code mode workspace files', () => {
     expect(a).not.toBe(b);
     expect(JSON.parse(readFileSync(a, 'utf8'))).toEqual({
       folders: [{ path: '/home/me/app' }],
-      settings,
+      settings: { ...settings, 'chat.disableAIFeatures': true },
     });
     if (process.platform !== 'win32') expect(statSync(a).mode & 0o777).toBe(0o600);
     await workspaces.remove(a);
@@ -40,6 +44,17 @@ describe('Code mode workspace files', () => {
     expect(existsSync(second)).toBe(true);
     await workspaces.clear();
     expect(existsSync(second)).toBe(false);
+  });
+
+  it('enforces the AI switch-off in every window workspace, over any value passed in', () => {
+    // Workspace settings beat the machine layer, and a folder's
+    // .vscode/settings.json cannot set a window-scoped key in a workspace
+    // opened from a file, so this is what keeps chat off in a repo that sets
+    // "chat.disableAIFeatures": false.
+    const content = JSON.parse(
+      codeModeWorkspaceContent('/home/me/app', { 'chat.disableAIFeatures': 'false' }),
+    );
+    expect(content.settings['chat.disableAIFeatures']).toBe(true);
   });
 
   it('builds the editor URL for a workspace file', () => {
