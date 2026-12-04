@@ -49,6 +49,8 @@ export const mockState = {
   output: new Map<string, string[]>(),
   /** URIs handed to `env.openExternal`. */
   opened: [] as string[],
+  /** The last text written to the clipboard. */
+  clipboard: '',
 };
 
 /** An in-memory `ExtensionContext.workspaceState`; pass the same one again to model a reload. */
@@ -72,6 +74,7 @@ export interface MockTreeView {
   };
   title: string | undefined;
   description: string | undefined;
+  message: string | undefined;
   badge: { value: number; tooltip: string } | undefined;
   dispose(): void;
 }
@@ -96,6 +99,7 @@ export function resetVscodeMock(): void {
   mockState.answers.length = 0;
   mockState.quickPickAnswer = undefined;
   mockState.opened.length = 0;
+  mockState.clipboard = '';
   window.showInformationMessage.mockClear();
   window.showErrorMessage.mockClear();
   window.showWarningMessage.mockClear();
@@ -153,7 +157,10 @@ export const TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 } a
 export class ThemeIcon {
   static readonly Folder = new ThemeIcon('folder');
   static readonly File = new ThemeIcon('file');
-  constructor(readonly id: string) {}
+  constructor(
+    readonly id: string,
+    readonly color?: ThemeColor,
+  ) {}
 }
 
 export class ThemeColor {
@@ -177,7 +184,7 @@ export class TreeItem {
   resourceUri?: Uri;
   command?: { command: string; title: string; arguments?: unknown[] };
   constructor(
-    readonly label: string,
+    readonly label: string | { label: string; highlights?: Array<[number, number]> },
     readonly collapsibleState: number,
   ) {}
 }
@@ -296,6 +303,7 @@ export const window = {
       provider: opts.treeDataProvider,
       title: undefined,
       description: undefined,
+      message: undefined,
       badge: undefined,
       dispose: () => {},
     };
@@ -338,6 +346,11 @@ const onTextDocument = (listener: Listener<unknown>) => {
 };
 
 export const env = {
+  clipboard: {
+    writeText: vi.fn(async (value: string) => {
+      mockState.clipboard = value;
+    }),
+  },
   openExternal: vi.fn(async (uri: Uri) => {
     mockState.opened.push(uri.toString());
     return true;

@@ -42,8 +42,8 @@ export type EditorPanelTab = (typeof EDITOR_PANEL_TABS)[number];
 export type EditorBridgeRequest =
   /** The session's linked card and epic. */
   | { type: 'context' }
-  /** Show the Hub panel on `tab` and focus it. */
-  | { type: 'focusPanel'; tab: EditorPanelTab }
+  /** Show the Hub panel on `tab` and focus it, opened on `target` when given. */
+  | { type: 'focusPanel'; tab: EditorPanelTab; target?: EditorPanelTarget }
   /** Insert an editor selection into the panel composer and focus it. */
   | { type: 'sendSelection'; selection: EditorSelection }
   /** The extension received the pushed event with this id. */
@@ -61,7 +61,37 @@ export type EditorBridgeRequest =
   /** Start Finalize for the session at `level` (the session's level is set to it first). */
   | { type: 'startFinalize'; level: FinalizeLevel }
   /** Cancel the session's Finalize run that is in progress. */
-  | { type: 'cancelFinalize' };
+  | { type: 'cancelFinalize' }
+  /** The session's epic progress; main also pushes it on every change. `refresh` reads the Hub first. */
+  | { type: 'epicProgress'; refresh?: boolean };
+
+/** What a panel tab opens on: a card on the Board tab, an epic on the Epic tab. */
+export type EditorPanelTarget = { cardId: string } | { epicId: string };
+
+const HUB_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** A Hub card or epic id: what may go into a panel URL. */
+export function isHubId(value: unknown): value is string {
+  return typeof value === 'string' && HUB_ID_RE.test(value);
+}
+
+function parsePanelTarget(
+  tab: EditorPanelTab,
+  raw: unknown,
+): { ok: true; value: EditorPanelTarget | undefined } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  if (tab === 'board' && isHubId(r.cardId) && r.epicId === undefined) {
+    return { ok: true, value: { cardId: r.cardId } };
+  }
+  if (tab === 'epic' && isHubId(r.epicId) && r.cardId === undefined) {
+    return { ok: true, value: { epicId: r.epicId } };
+  }
+  return {
+    ok: false,
+    message: 'target must be a cardId for the board tab or an epicId for the epic tab.',
+  };
+}
 
 /** The session's Finalize automation levels, in the order the Hub lists them. */
 export const FINALIZE_LEVELS = ['manual', 'review', 'push', 'merge'] as const;
@@ -170,7 +200,9 @@ export type EditorBridgeEventBody =
   /** A turn pushed earlier is no longer kept (its snapshot was dropped); forget it. */
   | { type: 'turnRemoved'; turnId: string }
   /** The session's ship state changed (or the extension reconnected); replaces the last one. */
-  | { type: 'shipState'; state: ShipState };
+  | { type: 'shipState'; state: ShipState }
+  /** The session's epic progress changed (or the extension reconnected); replaces the last one. */
+  | { type: 'epicProgress'; state: EpicProgress };
 
 /** Each pushed event carries an id the extension acks with `{ type: 'ack', id }`. */
 export type EditorBridgeEvent = EditorBridgeEventBody & { id: string };
@@ -213,6 +245,7 @@ export type EditorBridgeResponse =
       file?: TurnFileContent;
       shipState?: ShipState;
       finalize?: FinalizeAccepted;
+      epicProgress?: EpicProgress;
     }
   | {
       ok: false;
@@ -230,11 +263,26 @@ export function parseEditorBridgeRequest(
   switch (r.type) {
     case 'context':
       return { ok: true, value: { type: 'context' } };
-    case 'focusPanel':
+    case 'focusPanel': {
       if (!EDITOR_PANEL_TABS.includes(r.tab as EditorPanelTab)) {
         return { ok: false, message: `tab must be one of ${EDITOR_PANEL_TABS.join(', ')}.` };
       }
-      return { ok: true, value: { type: 'focusPanel', tab: r.tab as EditorPanelTab } };
+      const tab = r.tab as EditorPanelTab;
+      const target = parsePanelTarget(tab, r.target);
+      if (!target.ok) return target;
+      return {
+        ok: true,
+        value: target.value
+          ? { type: 'focusPanel', tab, target: target.value }
+          : { type: 'focusPanel', tab },
+      };
+    }
+    case 'epicProgress':
+      return {
+        ok: true,
+        value:
+          r.refresh === true ? { type: 'epicProgress', refresh: true } : { type: 'epicProgress' },
+      };
     case 'ack':
       if (typeof r.id !== 'string' || !EVENT_ID_RE.test(r.id)) {
         return { ok: false, message: 'id must be an event id.' };
@@ -366,6 +414,10 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (r.type === 'shipState') {
     const state = parseShipState(r.state);
     return state ? { type: 'shipState', id: r.id, state } : null;
+  }
+  if (r.type === 'epicProgress') {
+    const state = parseEpicProgress(r.state);
+    return state ? { type: 'epicProgress', id: r.id, state } : null;
   }
   if (r.type !== 'openFile') return null;
   if (typeof r.path !== 'string' || !r.path || r.path.length > MAX_PATH_LENGTH) return null;
@@ -658,6 +710,153 @@ export function parseShipState(raw: unknown): ShipState | null {
     jobs,
     failures,
     findings,
+  };
+}
+
+// ── Epic progress ───────────────────────────────────────────────────────────
+//
+// The session's epic as main reads it from the session's Hub: phases in saved
+// order and each card's column, assignee and blocked flag. With no epic, the
+// session owner's open cards. Read-only: nothing here writes to the board.
+
+/** Bump when a change would make an older extension misread the state. */
+export const EPIC_PROGRESS_VERSION = 1;
+
+export const EPIC_CARD_STATES = [
+  'not_started',
+  'in_progress',
+  'review',
+  'done',
+  'cancelled',
+] as const;
+export type EpicCardState = (typeof EPIC_CARD_STATES)[number];
+
+export interface EpicProgressCard {
+  id: string;
+  /** {@link shortCardId} of the id. */
+  shortId: string;
+  title: string;
+  /** The column's name on the board. */
+  column: string;
+  state: EpicCardState;
+  assignee: string | null;
+  /** Null for a card outside any phase (and every card without an epic). */
+  phaseId: string | null;
+  /** A blocker of this card is not done yet. */
+  blocked: boolean;
+  /** The card this session works on. */
+  current: boolean;
+}
+
+export interface EpicProgressPhase {
+  id: string;
+  name: string;
+  /** The first phase in order with work left. */
+  current: boolean;
+  /** Counted by the Hub over every card of the phase (cancelled excluded), including any left out of `cards`. */
+  done: number;
+  total: number;
+}
+
+export interface EpicProgress {
+  version: typeof EPIC_PROGRESS_VERSION;
+  sessionId: string;
+  /** False while main cannot reach the Hub; the rest is the last state it saw. */
+  hubReachable: boolean;
+  /** False until the Hub has answered once. */
+  loaded: boolean;
+  /** `epic`: the session's epic. `mine`: no epic, so the owner's open cards. */
+  mode: 'epic' | 'mine';
+  /** `done` / `total` cover every card of the epic, like a phase's. */
+  epic: { id: string; name: string; state: string | null; done: number; total: number } | null;
+  phases: EpicProgressPhase[];
+  cards: EpicProgressCard[];
+  /** The Hub left cards out. */
+  truncated: boolean;
+}
+
+function parseEpicCard(raw: unknown): EpicProgressCard | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const title = text(r.title, 1024);
+  const column = text(r.column, 256);
+  const state = oneOf(EPIC_CARD_STATES, r.state);
+  const assignee = optText(r.assignee);
+  if (!isHubId(r.id) || title === null || column === null || !state || assignee === undefined) {
+    return null;
+  }
+  const phaseId = r.phaseId === null ? null : isHubId(r.phaseId) ? r.phaseId : undefined;
+  if (phaseId === undefined) return null;
+  if (typeof r.blocked !== 'boolean' || typeof r.current !== 'boolean') return null;
+  return {
+    id: r.id,
+    shortId: shortCardId(r.id),
+    title,
+    column,
+    state,
+    assignee,
+    phaseId,
+    blocked: r.blocked,
+    current: r.current,
+  };
+}
+
+function parseEpicPhase(raw: unknown): EpicProgressPhase | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const name = text(r.name, 512);
+  if (!isHubId(r.id) || name === null || typeof r.current !== 'boolean') return null;
+  const tally = progressCounts(r);
+  return tally ? { id: r.id, name, current: r.current, ...tally } : null;
+}
+
+function progressCounts(r: Record<string, unknown>): { done: number; total: number } | null {
+  const done = nonNegInt(r.done);
+  const total = nonNegInt(r.total);
+  if (typeof done !== 'number' || typeof total !== 'number' || done > total) return null;
+  return { done, total };
+}
+
+/**
+ * Validates epic progress from main. A different version is refused; cards
+ * and phases that do not parse are dropped, and the state is then marked
+ * truncated.
+ */
+export function parseEpicProgress(raw: unknown): EpicProgress | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (r.version !== EPIC_PROGRESS_VERSION) return null;
+  const sessionId = text(r.sessionId, 128);
+  if (!sessionId || typeof r.hubReachable !== 'boolean' || typeof r.loaded !== 'boolean') {
+    return null;
+  }
+  if (r.mode !== 'epic' && r.mode !== 'mine') return null;
+  let epic: EpicProgress['epic'] = null;
+  if (r.epic !== null) {
+    const e = r.epic && typeof r.epic === 'object' ? (r.epic as Record<string, unknown>) : {};
+    const name = text(e.name, 512);
+    const state = optText(e.state);
+    const tally = progressCounts(e);
+    if (!isHubId(e.id) || name === null || state === undefined || !tally) return null;
+    epic = { id: e.id, name, state, ...tally };
+  }
+  if (r.mode === 'epic' && !epic) return null;
+  const phases = parseList(r.phases, parseEpicPhase);
+  const cards = parseList(r.cards, parseEpicCard);
+  if (!phases || !cards) return null;
+  const dropped =
+    phases.length !== (r.phases as unknown[]).length ||
+    cards.length !== (r.cards as unknown[]).length;
+  return {
+    version: EPIC_PROGRESS_VERSION,
+    sessionId,
+    hubReachable: r.hubReachable,
+    loaded: r.loaded,
+    mode: r.mode,
+    epic,
+    phases,
+    cards,
+    truncated: r.truncated === true || dropped,
   };
 }
 

@@ -28,7 +28,9 @@ import {
   type EditorBridgeEventBody,
   type EditorBridgeResponse,
   type EditorPanelTab,
+  type EditorPanelTarget,
   type EditorSelection,
+  type EpicProgress,
   type EditorSessionContext,
   type FinalizeLevel,
   type ShipState,
@@ -51,8 +53,11 @@ export interface EditorBridgeTarget {
 }
 
 export interface EditorBridgeDeps {
-  /** Focus the session's window with its panel on `tab`; false when it has no window. */
-  focusPanelTab(sessionId: string, tab: EditorPanelTab): boolean;
+  /**
+   * Focus the session's window with its panel on `tab`, opened on `target`
+   * when given; false when it has no window.
+   */
+  focusPanelTab(sessionId: string, tab: EditorPanelTab, target?: EditorPanelTarget): boolean;
   loadContext(target: EditorBridgeTarget): Promise<EditorSessionContext>;
   /** Hand an editor selection to the session's panel composer. */
   sendSelection?(
@@ -75,6 +80,15 @@ export interface EditorBridgeDeps {
   shipState?: {
     /** Null when there is no state yet (the Hub has not answered). */
     current(sessionId: string): Promise<ShipState | null>;
+    /** The extension opened its event stream (it started or reconnected). */
+    replay(sessionId: string): void;
+  };
+  /** The session's epic progress, as main follows it on the session's Hub. */
+  epicProgress?: {
+    /** Null when the session is not followed. */
+    current(sessionId: string): Promise<EpicProgress | null>;
+    /** Read the Hub now (bursts share one read). */
+    refresh(sessionId: string): Promise<void>;
     /** The extension opened its event stream (it started or reconnected). */
     replay(sessionId: string): void;
   };
@@ -262,7 +276,10 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     res.on('close', drop);
     flush(token);
     const sessionId = registrations.get(token)?.sessionId;
-    if (sessionId) deps.shipState?.replay(sessionId);
+    if (sessionId) {
+      deps.shipState?.replay(sessionId);
+      deps.epicProgress?.replay(sessionId);
+    }
   }
 
   /** Handle one message; exported through the bridge for tests. */
@@ -352,19 +369,30 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         },
       };
     }
+    if (msg.type === 'epicProgress') {
+      if (!deps.epicProgress) return fail(503, 'unavailable', 'Epic progress is not available.');
+      if (msg.refresh) await deps.epicProgress.refresh(target.sessionId);
+      const state = await deps.epicProgress.current(target.sessionId);
+      if (!state) return fail(503, 'unavailable', 'This session is not followed on its Hub.');
+      return { status: 200, body: { ok: true, epicProgress: state } };
+    }
     if (msg.type === 'sendSelection') {
       if (!deps.sendSelection) return fail(503, 'unavailable', 'The panel cannot take selections.');
       const sent = deps.sendSelection(target.sessionId, msg.selection);
       return sent.ok ? { status: 200, body: { ok: true } } : fail(409, sent.error, sent.message);
     }
-    if (msg.tab === 'epic') {
+    // An explicit epic needs no lookup: the view already knows it exists.
+    if (msg.tab === 'epic' && !msg.target) {
       // When the Hub can't be reached, open the tab anyway; the panel says if there is no epic.
       const context = await deps.loadContext(target).catch(() => null);
       if (context && !context.epicId) {
         return fail(409, 'no-epic', 'This session is not linked to an epic.');
       }
     }
-    if (!deps.focusPanelTab(target.sessionId, msg.tab)) {
+    const focused = msg.target
+      ? deps.focusPanelTab(target.sessionId, msg.tab, msg.target)
+      : deps.focusPanelTab(target.sessionId, msg.tab);
+    if (!focused) {
       return fail(404, 'no-window', 'The Code mode window for this session is closed.');
     }
     return { status: 200, body: { ok: true } };

@@ -80,14 +80,19 @@ describe('manifest', () => {
     expect(manifest.displayName).toBe('Agent Hub');
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
+      'Agent Hub: Copy card id',
       "Agent Hub: Discard this file's changes",
       'Agent Hub: Finalize',
       'Agent Hub: Focus chat',
       'Agent Hub: Initialize git repository',
       'Agent Hub: Open board',
+      'Agent Hub: Open card in panel',
       'Agent Hub: Open changes',
+      'Agent Hub: Open epic in panel',
+      'Agent Hub: Open in panel',
       'Agent Hub: Open linked epic',
       'Agent Hub: Refresh agent changes',
+      'Agent Hub: Refresh epic',
       'Agent Hub: Send selection to Agent Hub',
       'Agent Hub: Show agent changes',
       'Agent Hub: Show changes from an earlier turn',
@@ -188,6 +193,32 @@ describe('activate', () => {
     expect(window.showWarningMessage).toHaveBeenCalledWith(
       expect.stringContaining('not connected to an Agent Hub session'),
     );
+  });
+});
+
+describe('epic view', () => {
+  it('redraws the Epic view when main pushes epic progress, and acks it', async () => {
+    const { push, send } = harness();
+    const view = mockState.treeViews.find((v) => v.id === 'agentHub.epic')!;
+    expect(view.title).toBe('Epic');
+    push({
+      type: 'epicProgress',
+      id: 'e9',
+      state: {
+        version: 1,
+        sessionId: 's1',
+        hubReachable: true,
+        loaded: true,
+        mode: 'mine',
+        epic: null,
+        phases: [],
+        cards: [],
+        truncated: false,
+      },
+    });
+    await flush();
+    expect(view.title).toBe('My cards');
+    expect(send).toHaveBeenCalledWith({ type: 'ack', id: 'e9' });
   });
 });
 

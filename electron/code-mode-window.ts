@@ -16,7 +16,7 @@ import { BrowserWindow, WebContentsView, shell } from 'electron';
 import { promises as fsp, readFileSync } from 'fs';
 import path from 'path';
 import type { CodeModeStatus, CodeModeWindowHandle } from './code-mode-windows.js';
-import type { EditorSelection } from './code-mode-editor-protocol.js';
+import type { EditorPanelTarget, EditorSelection } from './code-mode-editor-protocol.js';
 import type { CodeModeHub } from './code-mode-bridge.js';
 import {
   CODE_MODE_INSERT_CHANNEL,
@@ -259,12 +259,14 @@ export function createCodeModeWindow(opts: {
     if (next.state === 'ready') flushInserts();
   }
 
-  function loadPanel(tab: PanelTab) {
+  function loadPanel(tab: PanelTab, target?: EditorPanelTarget) {
     panelTab = tab;
     const url = buildCodeModePanelUrl(opts.hubUrl, {
       projectId: route.projectId,
       sessionId: route.sessionId,
       tab,
+      cardId: target && 'cardId' in target ? target.cardId : null,
+      epicId: target && 'epicId' in target ? target.epicId : null,
     });
     if (!url) {
       setPanelState({
@@ -441,7 +443,7 @@ export function createCodeModeWindow(opts: {
       if (collapsed && editorAttached) editor.webContents.focus();
       else if (!collapsed && panelAttached) panel.webContents.focus();
     },
-    focusPanelTab(tab) {
+    focusPanelTab(tab, target) {
       if (win.isDestroyed()) return;
       collapsed = false;
       const showing = panelShowsTab(panel.webContents.getURL(), opts.hubUrl, {
@@ -449,7 +451,8 @@ export function createCodeModeWindow(opts: {
         sessionId: route.sessionId,
         tab,
       });
-      if (!showing || panelState.state === 'offline') loadPanel(tab);
+      // A card or epic to open always loads: the page reads it from the URL.
+      if (target || !showing || panelState.state === 'offline') loadPanel(tab, target);
       layout();
       if (panelAttached) panel.webContents.focus();
     },

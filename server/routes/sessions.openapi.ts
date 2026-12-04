@@ -1026,6 +1026,83 @@ registerPath({
 });
 
 // GET /api/sessions/:sessionId/summary
+export const SessionBoardProgressComponent = registerComponent(
+  'SessionBoardProgress',
+  z
+    .object({
+      projectId: z.string().nullable(),
+      sessionCardId: z.string().nullable().openapi({
+        description: 'The card this session works on, if any.',
+      }),
+      epic: z
+        .object({
+          id: z.string(),
+          name: z.string(),
+          state: z.string().nullable(),
+          done: z.number().int().nonnegative(),
+          total: z.number().int().nonnegative().openapi({
+            description:
+              'Every card of the epic, cancelled ones excluded, including cards left out of `cards`.',
+          }),
+        })
+        .nullable()
+        .openapi({
+          description: "The session's linked epic, else its card's epic; null when it has neither.",
+        }),
+      phases: z
+        .array(
+          z.object({
+            id: z.string(),
+            name: z.string(),
+            current: z.boolean().openapi({
+              description: 'The first phase in saved order that still has work left.',
+            }),
+            done: z.number().int().nonnegative(),
+            total: z.number().int().nonnegative(),
+          }),
+        )
+        .openapi({ description: 'Epic phases in saved order; empty without an epic.' }),
+      cards: z
+        .array(
+          z.object({
+            id: z.string(),
+            title: z.string(),
+            column: z.string(),
+            columnState: z.enum(['not_started', 'in_progress', 'review', 'done', 'cancelled']),
+            assignee: z.string().nullable(),
+            phaseId: z.string().nullable(),
+            blocked: z.boolean().openapi({ description: 'A blocker of this card is not done.' }),
+          }),
+        )
+        .openapi({
+          description:
+            "With an epic: its cards in phase order, then card order. Without: the session owner's open cards on the project board, in column order. Past 300 cards the list is trimmed (`truncated`), dropping finished cards first and never the session's own card; counts and `current` still cover every card.",
+        }),
+      truncated: z.boolean(),
+    })
+    .openapi({
+      description:
+        "A session's epic progress, or its owner's open cards when it has no epic. Read by the desktop Code mode editor.",
+    }),
+);
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/board-progress',
+  tags: ['Sessions'],
+  summary: "Epic progress for a session's editor view",
+  description:
+    "The session's epic with phases and each card's column, assignee and blocked flag, or the owner's open cards when the session has no epic. Small enough to poll.",
+  request: { params: sessionIdParams },
+  responses: {
+    200: {
+      description: 'Board progress for the session.',
+      content: jsonContent(SessionBoardProgressComponent),
+    },
+    404: errorResponse('Session not found or not readable.'),
+  },
+});
+
 registerPath({
   method: 'get',
   path: '/api/sessions/{sessionId}/summary',

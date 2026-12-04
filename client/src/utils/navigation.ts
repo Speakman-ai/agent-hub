@@ -396,11 +396,12 @@ export function getInitialNavigation(requested?: any): NavigationState {
  */
 export function panelNavigationState(panel: PanelRoute): NavigationState {
   return {
-    view: panelViewForTab(panel.tab, panel.projectId),
+    view: panelViewForTab(panel.tab, panel.projectId, panel.epicId),
     projectId: panel.projectId,
     hubPane: null,
     sessionId: panel.sessionId,
     agentId: panel.agentId ?? null,
+    ...(panel.cardId ? { cardId: panel.cardId } : {}),
     panel,
   };
 }
@@ -420,6 +421,10 @@ export type PanelRoute = {
   sessionId: string;
   tab: PanelTab;
   agentId?: string | null;
+  /** Board tab: the card the desktop editor asked the panel to open. */
+  cardId?: string | null;
+  /** Epic tab: the epic the desktop editor asked the panel to show. */
+  epicId?: string | null;
   /** Whatever precedes `/panel` (a deployment path prefix, if any). */
   basePath: string;
 };
@@ -445,13 +450,18 @@ export function parsePanelPath(pathname?: unknown, search?: unknown): PanelRoute
     return null;
   }
   const params = new URLSearchParams(typeof search === 'string' ? search : '');
-  return {
+  const route: PanelRoute = {
     projectId: projectId.trim(),
     sessionId: sessionId.trim(),
     tab: parsePanelTab(tab || params.get('tab')),
     agentId: cleanSegment(params.get('agent')),
     basePath: parts.slice(0, anchor).join('/'),
   };
+  const cardId = route.tab === 'board' ? cleanSegment(params.get('card')) : null;
+  const epicId = route.tab === 'epic' ? cleanSegment(params.get('epic')) : null;
+  if (cardId) route.cardId = cardId;
+  if (epicId) route.epicId = epicId;
+  return route;
 }
 
 /** The panel tab a top-level view belongs to, or null for a view outside the four tabs. */

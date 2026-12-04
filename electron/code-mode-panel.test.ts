@@ -13,6 +13,7 @@ import {
 } from './code-mode-panel.js';
 import { isAllowedBridgeOrigin } from './local-session-bridge.js';
 import { remoteAuthHeaders } from './remote-auth-scope.js';
+import { buildPanelPath } from '../shared/utils/panelRoute.js';
 
 const HUB = 'https://hub.example.com';
 const LOCAL = 'http://localhost:3051';
@@ -39,6 +40,35 @@ describe('panel URL', () => {
     expect(buildCodeModePanelUrl(HUB, { projectId: 'a b', sessionId: 's/1?x', tab: 'wiki' })).toBe(
       'https://hub.example.com/panel/a%20b/session/s%2F1%3Fx/wiki',
     );
+  });
+
+  it('opens a card on the Board tab and an epic on the Epic tab, with the shared path rules', () => {
+    expect(
+      buildCodeModePanelUrl(HUB, {
+        projectId: 'proj',
+        sessionId: 's-1',
+        tab: 'board',
+        cardId: 'c-1',
+      }),
+    ).toBe(
+      `${HUB}${buildPanelPath({ projectId: 'proj', sessionId: 's-1', tab: 'board', cardId: 'c-1' })}`,
+    );
+    expect(
+      buildCodeModePanelUrl(HUB, {
+        projectId: 'proj',
+        sessionId: 's-1',
+        tab: 'board',
+        cardId: 'c-1',
+      }),
+    ).toBe('https://hub.example.com/panel/proj/session/s-1/board?card=c-1');
+    expect(
+      buildCodeModePanelUrl('https://example.com/agent-hub/', {
+        projectId: 'proj',
+        sessionId: 's-1',
+        tab: 'epic',
+        epicId: 'e-1',
+      }),
+    ).toBe('https://example.com/agent-hub/panel/proj/session/s-1/epic?epic=e-1');
   });
 
   it('refuses a non-http Hub URL', () => {
