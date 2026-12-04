@@ -360,6 +360,12 @@ export function createCompletionEngine(opts: EngineOptions) {
         setState({ pausedUntil: null });
       }
     },
+    /** Forget a set-up error (no provider, bad key): the provider settings changed. */
+    clearSetupError(): void {
+      if (state.error && SETUP_ERRORS.has(state.error.kind)) {
+        setState({ error: null, pausedUntil: null });
+      }
+    },
     /** Stop the running request and forget every answer. */
     reset(): void {
       generation++;

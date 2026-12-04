@@ -17,6 +17,7 @@ import {
 import type { AiError, AiRequest, AiStreamResult } from '../../code-mode-ai-protocol.js';
 import type { EditorBridgeRequest } from '../../code-mode-editor-protocol.js';
 import type { StreamAiOptions } from './ai-client.js';
+import type { AiGuard } from './ai-guard.js';
 import type { BridgeSend } from './bridge-client.js';
 import { registerAgentChanges } from './agent-changes.js';
 import { registerHunkReview } from './hunk-review.js';
@@ -80,6 +81,7 @@ function setup(
     scheme?: string;
     answers?: Array<string | undefined>;
     register?: boolean;
+    guard?: AiGuard;
   } = {},
 ) {
   const path = opts.scheme === 'untitled' ? 'Untitled-1' : `${FOLDER}/src/a.ts`;
@@ -97,7 +99,14 @@ function setup(
     subscriptions: [] as Array<{ dispose(): unknown }>,
     workspaceState: memento(),
   } as unknown as vscode.ExtensionContext;
-  const inline = registerInlineEdit(ctx, { stream, send, folder: FOLDER, ask, renderMs: 0 });
+  const inline = registerInlineEdit(ctx, {
+    stream,
+    send,
+    folder: FOLDER,
+    ask,
+    renderMs: 0,
+    guard: opts.guard,
+  });
   return { doc, editor, ask, send, stream, calls, last, inline, answers, ctx };
 }
 
@@ -572,5 +581,94 @@ describe('inline edit beside per-hunk review', () => {
     expect(inline.pending(asDoc(doc))).toBeNull();
     expect(review.hunks('src/a.ts')!.pending.map((h) => h.start)).toEqual([5]);
     expect(doc.text).toBe(lines('class A {', ASYNC, '}', 'new'));
+  });
+});
+
+describe('inline edit and the editor AI rules', () => {
+  function guard(over: Partial<AiGuard> = {}): AiGuard {
+    return {
+      skipGitIgnored: () => true,
+      ignored: async () => false,
+      peekIgnored: () => false,
+      blocked: () => false,
+      waiting: () => false,
+      allowedNow: () => true,
+      providers: () => ({ completion: true, edit: true }),
+      setProviders: () => {},
+      refreshProviders: async () => {},
+      onDidChange: () => ({ dispose() {} }),
+      onDidChangeProviders: () => ({ dispose() {} }),
+      ...over,
+    };
+  }
+
+  it('refuses a file git ignores before asking for an instruction, and offers the setting', async () => {
+    const ignored = vi.fn(async () => true);
+    window.showWarningMessage.mockImplementationOnce(async () => 'Open setting' as never);
+    const h = setup({ guard: guard({ ignored, peekIgnored: () => true }) });
+    await run(INLINE_EDIT_COMMANDS.inlineEdit);
+    await flush();
+    expect(ignored).toHaveBeenCalledWith(h.doc.uri);
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(h.stream).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      'Agent Hub edit: git ignores this file, so it is not sent to a model. To allow it, turn off agentHub.ai.skipGitIgnored.',
+      'Open setting',
+    );
+    expect(mockState.executed).toContainEqual({
+      id: 'workbench.action.openSettings',
+      args: ['agentHub.ai.skipGitIgnored'],
+    });
+  });
+
+  it('edits a file git does not ignore', async () => {
+    const h = setup({ guard: guard() });
+    await start();
+    expect(h.ask).toHaveBeenCalled();
+    expect(h.stream).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a refine once the file has become ignored', async () => {
+    let ignoredNow = false;
+    const h = setup({
+      guard: guard({ ignored: async () => ignoredNow }),
+      answers: ['make it async', 'and rename it'],
+    });
+    await start();
+    await answer(h.last(), ASYNC);
+    ignoredNow = true;
+    await run(INLINE_EDIT_COMMANDS.inlineRefine);
+    await flush();
+    expect(h.stream).toHaveBeenCalledTimes(1);
+    expect(h.inline.pending(asDoc(h.doc))?.phase).toBe('ready');
+  });
+
+  it('sends nothing when the file becomes ignored while the instruction is typed', async () => {
+    let ignoredNow = false;
+    const h = setup({ guard: guard({ ignored: async () => ignoredNow }) });
+    h.ask.mockImplementationOnce(async () => {
+      ignoredNow = true;
+      return 'make it async';
+    });
+    await run(INLINE_EDIT_COMMANDS.inlineEdit);
+    await flush();
+    expect(h.ask).toHaveBeenCalled();
+    expect(h.stream).not.toHaveBeenCalled();
+    expect(h.inline.pending(asDoc(h.doc))).toBeNull();
+    expect(h.doc.getText()).toBe(SOURCE);
+  });
+
+  it('says at once when no provider is set up for inline edit, before asking', async () => {
+    window.showWarningMessage.mockImplementationOnce(async () => 'Open AI providers' as never);
+    const h = setup({ guard: guard({ providers: () => ({ completion: true, edit: false }) }) });
+    await run(INLINE_EDIT_COMMANDS.inlineEdit);
+    await flush();
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(h.stream).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      'Agent Hub edit: no AI provider is set up for inline edit. Add a key in Settings, AI providers.',
+      'Open AI providers',
+    );
+    expect(h.send).toHaveBeenCalledWith({ type: 'openAiProviders' });
   });
 });

@@ -93,7 +93,22 @@ export type EditorBridgeRequest =
   /** The answer to a `refQuery` event, matched by `searchId`. */
   | { type: 'refAnswer'; answer: RefAnswer }
   /** Open the desktop app's Settings on AI providers, where editor AI keys are entered. */
-  | { type: 'openAiProviders' };
+  | { type: 'openAiProviders' }
+  /** Whether a provider is set up for each editor AI purpose; makes no model request. */
+  | { type: 'aiProviders' };
+
+/** Per editor AI purpose: a provider, key and model are set up in Settings, AI providers. */
+export interface AiProvidersReady {
+  completion: boolean;
+  edit: boolean;
+}
+
+function parseAiProvidersReady(raw: unknown): AiProvidersReady | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.completion !== 'boolean' || typeof r.edit !== 'boolean') return null;
+  return { completion: r.completion, edit: r.edit };
+}
 
 /**
  * What a panel tab opens on: a card on the Board tab, an epic on the Epic
@@ -288,7 +303,9 @@ export type EditorBridgeEventBody =
   /** An automated turn started or ended on the session here; null when none runs. */
   | { type: 'automatedTurn'; state: AutomatedTurnState | null }
   /** A question for the extension; it answers with a `refAnswer` request carrying `searchId`. */
-  | { type: 'refQuery'; query: RefQuery };
+  | { type: 'refQuery'; query: RefQuery }
+  /** AI provider settings changed in the desktop app (or the extension reconnected). */
+  | { type: 'aiProviders'; state: AiProvidersReady };
 
 /** An automated turn running on the session on this computer, for the status bar. */
 export interface AutomatedTurnState {
@@ -361,6 +378,8 @@ export type EditorBridgeResponse =
       review?: ShipOnDemandReview;
       /** For `startReview`: a review was already running, and this is it. */
       alreadyRunning?: boolean;
+      /** For `aiProviders`. */
+      aiProviders?: AiProvidersReady;
     }
   | {
       ok: false;
@@ -425,6 +444,8 @@ export function parseEditorBridgeRequest(
       return { ok: true, value: { type: 'cancelReview' } };
     case 'openAiProviders':
       return { ok: true, value: { type: 'openAiProviders' } };
+    case 'aiProviders':
+      return { ok: true, value: { type: 'aiProviders' } };
     case 'startFinalize':
       if (!isFinalizeLevel(r.level)) {
         return { ok: false, message: `level must be one of ${FINALIZE_LEVELS.join(', ')}.` };
@@ -612,6 +633,10 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (r.type === 'automatedTurn') {
     const state = parseAutomatedTurnState(r.state);
     return state === undefined ? null : { type: 'automatedTurn', id: r.id, state };
+  }
+  if (r.type === 'aiProviders') {
+    const state = parseAiProvidersReady(r.state);
+    return state ? { type: 'aiProviders', id: r.id, state } : null;
   }
   if (r.type === 'refQuery') {
     const query = parseRefQuery(r.query);

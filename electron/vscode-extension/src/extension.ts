@@ -38,6 +38,8 @@ import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { registerRefSearch } from './ref-search.js';
 import { streamAi } from './ai-client.js';
+import { registerAiGuard, type AiGuard } from './ai-guard.js';
+import type { GitApiLike } from './git-ignore.js';
 import type { StreamFn } from './completions/engine.js';
 import { COMPLETION_COMMANDS, registerCompletions } from './completions/register.js';
 import { buildSelection } from './selection.js';
@@ -76,6 +78,8 @@ export interface ActivateOptions {
   watchBranch?: typeof watchBranch;
   /** Editor AI requests for Tab completions; null turns them off. */
   stream?: StreamFn | null;
+  /** The git extension's API; defaults to the built-in one. */
+  getGitApi?: () => Promise<GitApiLike | null>;
   /** Opens the push stream; null skips it. */
   connectEvents?: ((onEvent: (event: EditorBridgeEvent) => void) => EventsConnection) | null;
 }
@@ -242,7 +246,9 @@ export function activate(
       : config
         ? (request, o) => streamAi(config, request, o)
         : null;
-  registerInlineEdit(context, { stream: aiStream, send, folder });
+  // Shared by completions and inline edit: the git-ignore rule and provider readiness.
+  const aiGuard: AiGuard = registerAiGuard(context, { send, getGitApi: options.getGitApi });
+  registerInlineEdit(context, { stream: aiStream, send, folder, guard: aiGuard });
   const epic = registerEpicProgress(context, send);
   const refSearch = registerRefSearch(context, { send, folder });
 
@@ -255,7 +261,7 @@ export function activate(
   const failures = registerCiFailures(context, { send, folder, store: shipState });
   const review = registerReviewFindings(context, { send, folder, store: shipState, failures });
   registerReviewChanges(context, { send, shipState });
-  registerCompletions(context, { send, stream: aiStream });
+  registerCompletions(context, { send, stream: aiStream, guard: aiGuard });
   async function refreshShipState(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'shipState' });
@@ -277,6 +283,7 @@ export function activate(
     else if (event.type === 'shipState') shipState.set(event.state);
     else if (event.type === 'epicProgress') epic.onState(event.state);
     else if (event.type === 'refQuery') void refSearch.onQuery(event.query);
+    else if (event.type === 'aiProviders') aiGuard.setProviders(event.state);
     else if (event.type === 'automatedTurn') {
       automated = event.state;
       renderAutomated();
@@ -308,6 +315,7 @@ export function activate(
   );
   void refreshContext();
   void refreshShipState();
+  void aiGuard.refreshProviders();
   return { shipState, review, failures };
 }
 

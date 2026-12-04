@@ -518,6 +518,7 @@ const editorBridge = createEditorBridge({
   // Read at call time: the search is created right below.
   refAnswer: (sessionId, answer) => codeModeRefSearch.answer(sessionId, answer),
   openAiProviders: async () => (await openSettingsView('settings:ai-providers')) !== 'none',
+  aiProviders: () => aiProviderGateway.readiness(),
   focusPanelTab: (sessionId, tab, target) => codeModeWindows.focusPanelTab(sessionId, tab, target),
   sendSelection: (sessionId, selection) => codeModeWindows.sendSelection(sessionId, selection),
   askAgent: (sessionId, prompt) => codeModeWindows.askAgent(sessionId, prompt),
@@ -566,6 +567,15 @@ const editorBridge = createEditorBridge({
     cancel: (target) => editorOnDemandReview.cancel(target),
   },
   log: (message) => console.log(message),
+});
+
+// A key added or removed in Settings reaches open editors without a reload.
+aiProviderStore.onChange(() => {
+  try {
+    editorBridge.broadcast({ type: 'aiProviders', state: aiProviderGateway.readiness() });
+  } catch (err) {
+    console.log(`Could not read AI provider settings: ${String(err)}`);
+  }
 });
 
 // The panel composer's `@` picker searches the worktree through the editor.

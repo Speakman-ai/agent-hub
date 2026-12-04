@@ -11,7 +11,7 @@ export interface MockStatusBarItem {
   name: string;
   text: string;
   tooltip: string;
-  command: string | undefined;
+  command: string | { command: string; arguments?: unknown[] } | undefined;
   backgroundColor: ThemeColor | undefined;
   visible: boolean;
   show(): void;
@@ -80,6 +80,57 @@ export const mockState = {
   readOnlySchemes: new Set<string>(),
   activeEditorListeners: [] as Array<Listener<unknown>>,
   inlineProviders: [] as Array<{ selector: unknown; provider: unknown }>,
+  /** `extensions.getExtension` answers, by id. */
+  extensions: new Map<string, unknown>(),
+  /** File system watchers, by glob. */
+  watchers: [] as MockFileSystemWatcher[],
+  renameListeners: [] as Array<Listener<unknown>>,
+};
+
+export interface MockFileSystemWatcher {
+  glob: string;
+  matches(fsPath: string): boolean;
+  fire(kind: 'create' | 'change' | 'delete', fsPath: string): void;
+}
+
+export class RelativePattern {
+  readonly baseUri: Uri;
+  constructor(
+    base: Uri | string,
+    readonly pattern: string,
+  ) {
+    this.baseUri = typeof base === 'string' ? Uri.file(base) : base;
+  }
+}
+
+/** A watcher glob as an absolute-path matcher: `**` spans folders, `*` stays in one. */
+function watcherRegExp(glob: string | RelativePattern): RegExp {
+  const full =
+    typeof glob === 'string' ? glob : `${glob.baseUri.fsPath.replace(/\/+$/, '')}/${glob.pattern}`;
+  let re = '';
+  for (let i = 0; i < full.length; i++) {
+    const c = full[i];
+    if (c === '*' && full[i + 1] === '*' && full[i + 2] === '/') {
+      re += '(?:.*/)?';
+      i += 2;
+    } else if (c === '*') re += '[^/]*';
+    else re += c.replace(/[.+?^$()|[\]\\{}]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/** A change to a file, delivered to the watchers whose pattern matches its path. */
+export function fireWatchedFile(kind: 'create' | 'change' | 'delete', fsPath: string): void {
+  for (const w of mockState.watchers) if (w.matches(fsPath)) w.fire(kind, fsPath);
+}
+
+export function fireRename(oldPath: string, newPath: string): void {
+  const event = { files: [{ oldUri: Uri.file(oldPath), newUri: Uri.file(newPath) }] };
+  for (const l of mockState.renameListeners) l(event);
+}
+
+export const extensions = {
+  getExtension: vi.fn((id: string) => mockState.extensions.get(id)),
 };
 
 export interface MockCommentThread {
@@ -164,6 +215,9 @@ export function resetVscodeMock(): void {
   mockState.readOnlySchemes.clear();
   mockState.activeEditorListeners.length = 0;
   mockState.inlineProviders.length = 0;
+  mockState.extensions.clear();
+  mockState.watchers.length = 0;
+  mockState.renameListeners.length = 0;
   mockState.opened.length = 0;
   mockState.clipboard = '';
   window.showInformationMessage.mockClear();
@@ -635,7 +689,12 @@ export const commands = {
     return disposable(() => mockState.commands.delete(id));
   }),
   executeCommand: vi.fn(async (id: string, ...args: unknown[]) => {
-    if (id === 'setContext' || id === 'vscode.diff' || id.endsWith('.focus')) {
+    if (
+      id === 'setContext' ||
+      id === 'vscode.diff' ||
+      id === 'workbench.action.openSettings' ||
+      id.endsWith('.focus')
+    ) {
       mockState.executed.push({ id, args });
       return undefined;
     }
@@ -780,6 +839,42 @@ export const env = {
 };
 
 export const workspace = {
+  createFileSystemWatcher: vi.fn((pattern: string | RelativePattern) => {
+    const glob =
+      typeof pattern === 'string' ? pattern : `${pattern.baseUri.fsPath}/${pattern.pattern}`;
+    const re = watcherRegExp(pattern);
+    const listeners = { create: [], change: [], delete: [] } as Record<
+      'create' | 'change' | 'delete',
+      Array<Listener<Uri>>
+    >;
+    const watcher: MockFileSystemWatcher = {
+      glob,
+      // A plain glob watches the workspace folders only, as VS Code does;
+      // a RelativePattern watches under its base wherever it is.
+      matches: (fsPath) =>
+        re.test(fsPath) &&
+        (typeof pattern !== 'string' ||
+          (mockState.workspaceFolders ?? []).some((f) => fsPath.startsWith(`${f.uri.fsPath}/`))),
+      fire: (kind, fsPath) => {
+        for (const l of listeners[kind]) l(Uri.file(fsPath));
+      },
+    };
+    mockState.watchers.push(watcher);
+    const on = (kind: 'create' | 'change' | 'delete') => (l: Listener<Uri>) => {
+      listeners[kind].push(l);
+      return disposable();
+    };
+    return {
+      onDidCreate: on('create'),
+      onDidChange: on('change'),
+      onDidDelete: on('delete'),
+      dispose: () => {},
+    };
+  }),
+  onDidRenameFiles: vi.fn((listener: Listener<unknown>) => {
+    mockState.renameListeners.push(listener);
+    return disposable();
+  }),
   findFiles: vi.fn(async (..._args: unknown[]): Promise<Uri[]> => []),
   getConfiguration: vi.fn((section?: string) => {
     const full = (key: string) => (section ? `${section}.${key}` : key);

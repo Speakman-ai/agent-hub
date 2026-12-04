@@ -143,8 +143,18 @@ export function createAiProviderStore(
     }
     return index;
   }
-  const writeIndex = (index: StoredIndex) =>
+  const listeners = new Set<() => void>();
+  // Every saved change ends with an index write, so listeners hear about each one.
+  const writeIndex = (index: StoredIndex) => {
     write(indexPath, JSON.stringify(index, null, 2) + '\n');
+    for (const l of [...listeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure must not fail the save.
+      }
+    }
+  };
   const readKeys = () => readJson<Record<string, StoredKey>>(keysPath, {});
   const writeKeys = (keys: Record<string, StoredKey>) =>
     write(keysPath, JSON.stringify(keys, null, 2) + '\n');
@@ -360,8 +370,15 @@ export function createAiProviderStore(
     return cipher.decryptString(Buffer.from(entry.ciphertext, 'base64'));
   }
 
+  /** Called after every saved change; returns an unsubscribe. */
+  function onChange(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
+
   return {
     available,
+    onChange,
     revisionOf,
     state,
     get,
