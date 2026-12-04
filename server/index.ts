@@ -358,6 +358,7 @@ import {
   dropDesktopHeldTurns,
   setDesktopHeldTurnStore,
 } from './desktop-runner/held-turns.js';
+import { SqliteTurnedOffStore } from './desktop-runner/turned-off-store.js';
 import {
   attachDesktopQueueDelivery,
   cancelQueuedMessage,
@@ -3075,6 +3076,8 @@ const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
 });
 
 setDesktopRunnerOwnerLookup(getSessionOwner);
+// "Local sessions turned off" survives a restart, so those machines keep refusing turns.
+desktopRunnerRegistry.setTurnedOffStore(new SqliteTurnedOffStore(getDb()));
 // Turn frames carry the session's name for the desktop app's automation indicator.
 desktopRunnerRegistry.setSessionNameLookup((sessionId) => {
   const row = stmts!.getSession.get(sessionId) as SessionRow | undefined;

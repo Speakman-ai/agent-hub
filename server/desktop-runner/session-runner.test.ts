@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { DesktopRunnerRegistry } from './registry.js';
 import {
   attachDesktopRunnerStatusBroadcast,
+  desktopRunnerLocalSessionsOff,
   desktopRunnerOnline,
   desktopRunnerTarget,
   desktopRunnerState,
@@ -153,6 +154,13 @@ describe('desktopTurnDecision', () => {
     expect(
       desktopTurnDecision(target, 'alice', sender, { online: false, automatedTurnsAllowed: true }),
     ).toMatchObject({ action: 'hold' });
+    expect(
+      desktopTurnDecision(target, 'alice', sender, {
+        online: false,
+        automatedTurnsAllowed: true,
+        localSessionsOff: true,
+      }),
+    ).toMatchObject({ action: 'refuse', code: 'local_sessions_off' });
   });
 });
 
@@ -257,6 +265,7 @@ describe('desktop runner status', () => {
         machineId: 'mac-1',
         machineName: 'Alice Mac',
         online: true,
+        localSessionsOff: false,
       },
       {
         type: 'desktop_runner_status',
@@ -264,7 +273,37 @@ describe('desktop runner status', () => {
         machineId: 'mac-1',
         machineName: 'Alice Mac',
         online: false,
+        localSessionsOff: false,
       },
+    ]);
+  });
+
+  it('reports and broadcasts local sessions turned off, and clears it on reconnect', () => {
+    const registry = new DesktopRunnerRegistry();
+    const events: Record<string, unknown>[] = [];
+    const detach = attachDesktopRunnerStatusBroadcast(registry, (e) => events.push(e));
+    const row = { id: 's1', runner_kind: 'desktop' as const, runner_machine_id: 'mac-1' };
+    const ownerOf = () => 'alice';
+    const info = {
+      userId: 'alice',
+      machineId: 'mac-1',
+      machineName: 'Alice Mac',
+      appVersion: '1',
+      folders: [],
+    };
+    const transport = { send: () => true, close: () => {} };
+    expect(desktopRunnerLocalSessionsOff(row, registry, ownerOf)).toBe(false);
+    expect(desktopRunnerLocalSessionsOff({ id: 's2' }, registry, ownerOf)).toBeNull();
+    registry.register(info, transport).unregister({ turnedOff: true });
+    expect(desktopRunnerLocalSessionsOff(row, registry, ownerOf)).toBe(true);
+    expect(desktopRunnerLocalSessionsOff(row, registry, () => null)).toBe(false);
+    registry.register(info, transport);
+    expect(desktopRunnerLocalSessionsOff(row, registry, ownerOf)).toBe(false);
+    detach();
+    expect(events.map((e) => [e.online, e.localSessionsOff])).toEqual([
+      [true, false],
+      [false, true],
+      [true, false],
     ]);
   });
 });

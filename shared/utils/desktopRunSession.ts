@@ -11,6 +11,8 @@ export interface DesktopRunSessionFields {
   runner_machine_id?: string | null;
   runner_machine_name?: string | null;
   runner_online?: boolean | null;
+  /** Offline because its owner turned "Allow local sessions" off for this Hub. */
+  runner_local_sessions_off?: boolean | null;
 }
 
 export const DESKTOP_RUNNER_STATUS_EVENT = 'desktop_runner_status';
@@ -20,6 +22,8 @@ export interface DesktopRunnerStatusEvent {
   machineId: string;
   machineName?: string;
   online: boolean;
+  /** The machine left because its user turned local sessions off for this Hub. */
+  localSessionsOff?: boolean;
 }
 
 export function isDesktopRunSession(s: DesktopRunSessionFields | null | undefined): boolean {
@@ -40,6 +44,7 @@ export function desktopRunOfflineReason(
   s: DesktopRunSessionFields | null | undefined,
 ): string | null {
   if (!s || !isDesktopRunSession(s) || s.runner_online !== false) return null;
+  if (s.runner_local_sessions_off) return `Local sessions are turned off on ${machineName(s)}`;
   return `Offline: ${machineName(s)} is not connected`;
 }
 
@@ -72,6 +77,12 @@ export function desktopRunComposerState(
   const machine = machineName(s);
   if (viewer.viewerUserId && s.owner_user_id && viewer.viewerUserId !== s.owner_user_id) {
     return { block: `Runs on ${machine}. Only its owner can send it messages.`, note: null };
+  }
+  if (s.runner_online === false && s.runner_local_sessions_off) {
+    return {
+      block: `Local sessions are turned off for this Hub on ${machine}. Turn them on in the desktop app there to send messages.`,
+      note: null,
+    };
   }
   if (s.runner_online === false) {
     return {
@@ -167,7 +178,10 @@ export function isDesktopRunnerStatusEvent(data: unknown): data is DesktopRunner
   );
 }
 
-/** Sessions with `runner_online` updated for the event's machine; the same array when nothing changed. */
+/**
+ * Sessions with `runner_online` and `runner_local_sessions_off` updated for
+ * the event's machine; the same array when nothing changed.
+ */
 export function applyDesktopRunnerStatus<T extends DesktopRunSessionFields>(
   sessions: T[],
   event: DesktopRunnerStatusEvent,
@@ -175,9 +189,10 @@ export function applyDesktopRunnerStatus<T extends DesktopRunSessionFields>(
   let changed = false;
   const next = sessions.map((s) => {
     if (!isDesktopRunSession(s) || s.runner_machine_id !== event.machineId) return s;
-    if (s.runner_online === event.online) return s;
+    const off = !event.online && event.localSessionsOff === true;
+    if (s.runner_online === event.online && !!s.runner_local_sessions_off === off) return s;
     changed = true;
-    return { ...s, runner_online: event.online };
+    return { ...s, runner_online: event.online, runner_local_sessions_off: off };
   });
   return changed ? next : sessions;
 }

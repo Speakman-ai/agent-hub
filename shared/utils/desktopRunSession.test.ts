@@ -54,6 +54,31 @@ describe('desktop-run session helpers', () => {
     });
   });
 
+  it.each(ownerDevices)(
+    'blocks sending from %s with the reason when local sessions are turned off there',
+    (_l, m) => {
+      expect(
+        desktopRunComposerState(
+          { ...desktop, runner_online: false, runner_local_sessions_off: true },
+          { clientMachineId: m, viewerUserId: 'alice' },
+        ),
+      ).toEqual({
+        block:
+          'Local sessions are turned off for this Hub on Alice Mac. Turn them on in the desktop app there to send messages.',
+        note: null,
+      });
+    },
+  );
+
+  it('ignores a stale turned-off flag once the machine is online', () => {
+    expect(
+      desktopRunComposerState(
+        { ...desktop, runner_online: true, runner_local_sessions_off: true },
+        { clientMachineId: null, viewerUserId: 'alice' },
+      ),
+    ).toEqual({ block: null, note: 'Runs on Alice Mac' });
+  });
+
   it('keeps the composer read-only for anyone but the owner, on any device', () => {
     const readOnly = {
       block: 'Runs on Alice Mac. Only its owner can send it messages.',
@@ -93,6 +118,31 @@ describe('desktop-run session helpers', () => {
     expect(desktopRunOfflineReason({ ...desktop, runner_online: false })).toBe(
       'Offline: Alice Mac is not connected',
     );
+    expect(
+      desktopRunOfflineReason({
+        ...desktop,
+        runner_online: false,
+        runner_local_sessions_off: true,
+      }),
+    ).toBe('Local sessions are turned off on Alice Mac');
+  });
+
+  it('applies the turned-off flag from a status event and clears it on reconnect', () => {
+    const off = {
+      type: 'desktop_runner_status' as const,
+      machineId: 'mac-1',
+      online: false,
+      localSessionsOff: true,
+    };
+    const [turnedOff] = applyDesktopRunnerStatus([desktop], off);
+    expect(turnedOff).toMatchObject({ runner_online: false, runner_local_sessions_off: true });
+    const offline = { ...off, localSessionsOff: false };
+    expect(applyDesktopRunnerStatus([turnedOff!], offline)[0]).toMatchObject({
+      runner_online: false,
+      runner_local_sessions_off: false,
+    });
+    const [back] = applyDesktopRunnerStatus([turnedOff!], { ...off, online: true });
+    expect(back).toMatchObject({ runner_online: true, runner_local_sessions_off: false });
   });
 
   it('applies a status event to the matching machine only', () => {

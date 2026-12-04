@@ -72,5 +72,7 @@ export interface SessionWire {
   runner_worktree_name?: string | null;
   /** Desktop-run sessions: whether the machine is connected. Null otherwise. */
   runner_online?: boolean | null;
+  /** Desktop-run sessions: offline because its owner turned local sessions off for this Hub. */
+  runner_local_sessions_off?: boolean | null;
   [key: string]: unknown;
 }
