@@ -454,6 +454,7 @@ describe('screencast and verify frames', () => {
       'turn-access',
       'skill-paths',
       'review-turn',
+      'finalize-local',
     ]);
   });
 });
@@ -773,6 +774,89 @@ describe('review frames', () => {
         sessionId: 's1',
         ok: true,
         diff: { ...diff, headSha: 'HEAD' },
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('round-trips finalize-git requests and results', () => {
+    const req = {
+      type: 'finalize-git',
+      requestId: 'r1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      op: 'rebase',
+      baseBranch: 'main',
+    };
+    expect(parseHubToRunnerFrame(req)).toEqual({ ok: true, frame: req });
+    expect(DESKTOP_RUNNER_CAPABILITIES).toContain('finalize-local');
+    const conflict = {
+      type: 'finalize-git-result',
+      requestId: 'r1',
+      sessionId: 's1',
+      ok: true,
+      state: {
+        branch: 'feature',
+        headSha: 'a'.repeat(40),
+        dirtyFiles: [],
+        rebase: 'conflict',
+        conflictFiles: ['src/a.ts'],
+      },
+    };
+    expect(parseRunnerToHubFrame(conflict)).toEqual({ ok: true, frame: conflict });
+    const dirty = {
+      type: 'finalize-git-result',
+      requestId: 'r1',
+      sessionId: 's1',
+      ok: false,
+      code: 'dirty',
+      message: 'Uncommitted changes.',
+      state: { branch: 'feature', headSha: 'b'.repeat(40), dirtyFiles: ['x.ts'] },
+    };
+    expect(parseRunnerToHubFrame(dirty)).toEqual({ ok: true, frame: dirty });
+  });
+
+  it('carries the expected branch and the wrong_branch refusal', () => {
+    const req = {
+      type: 'finalize-git',
+      requestId: 'r1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      op: 'rebase',
+      baseBranch: 'main',
+      expectedBranch: 'feat/x',
+    };
+    expect(parseHubToRunnerFrame(req)).toEqual({ ok: true, frame: req });
+    expect(parseHubToRunnerFrame({ ...req, expectedBranch: '--x' }).ok).toBe(false);
+    expect(
+      parseRunnerToHubFrame({
+        type: 'finalize-git-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: false,
+        code: 'wrong_branch',
+        message: 'On other.',
+      }).ok,
+    ).toBe(true);
+  });
+
+  it('refuses unknown finalize-git ops and option-like base branches', () => {
+    const base = {
+      type: 'finalize-git',
+      requestId: 'r1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      op: 'status',
+      baseBranch: 'main',
+    };
+    expect(parseHubToRunnerFrame({ ...base, op: 'reset' }).ok).toBe(false);
+    expect(parseHubToRunnerFrame({ ...base, baseBranch: '--exec=x' }).ok).toBe(false);
+    expect(
+      parseRunnerToHubFrame({
+        type: 'finalize-git-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: true,
+        state: { branch: null, headSha: 'HEAD', dirtyFiles: [] },
       }).ok,
     ).toBe(false);
   });

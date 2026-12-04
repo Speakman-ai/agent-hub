@@ -20,6 +20,8 @@
  */
 import type Database from 'better-sqlite3';
 import { resolveSessionFinalizeAutomation } from './automation.js';
+import { desktopHandoffInFlight } from '../desktop-runner/session-runner.js';
+import { desktopFinalizeInFlight } from './desktop-finalize.js';
 import {
   getDisputeRulingForRun,
   listSettledDisputes,
@@ -71,6 +73,10 @@ export interface FinalizeShipStateRun {
    * level resets to manual after a push, so this is what says a merge follows.
    */
   pushedLevel: string | null;
+  /** The machine the run's steps ran on (a desktop-run session's review); null: the Hub. */
+  ranOn: string | null;
+  /** True while an approved machine run is being handed to the Hub; false once it is not. */
+  handingOff: boolean;
   /** Merge state of the run's PR; null when the run has no PR. */
   prMerge: FinalizeShipStatePrMerge | null;
 }
@@ -655,6 +661,11 @@ export function buildFinalizeShipState(
       reviewerVerdict: run.reviewer_verdict ?? null,
       prUrl: run.pr_url ?? null,
       pushedLevel: run.pushed_automation_level ?? null,
+      ranOn: run.runner_machine_id ? (run.runner_machine_name ?? run.runner_machine_id) : null,
+      handingOff:
+        !!run.runner_machine_id &&
+        run.status === 'ready_to_push' &&
+        (desktopHandoffInFlight(sessionId) || desktopFinalizeInFlight(sessionId)),
       prMerge: buildPrMerge(db, stmts, run, opts),
     },
     jobs,

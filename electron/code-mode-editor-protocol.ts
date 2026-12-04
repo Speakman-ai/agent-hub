@@ -598,6 +598,10 @@ export interface ShipRun {
   pushedLevel: string | null;
   /** Merge state of the run's PR; null when the run has no PR. */
   prMerge: ShipPrMerge | null;
+  /** The machine the run's steps ran on (a local session's review); null: the Hub. */
+  ranOn: string | null;
+  /** True while the Hub is handing an approved machine run off; absent on older Hubs (false). */
+  handingOff?: boolean;
 }
 
 export interface ShipJob {
@@ -751,6 +755,7 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
   // Older mains did not send these; missing reads as null.
   const reviewerVerdict = r.reviewerVerdict === undefined ? null : optText(r.reviewerVerdict);
   const pushedLevel = r.pushedLevel === undefined ? null : optText(r.pushedLevel);
+  const ranOn = r.ranOn === undefined ? null : optText(r.ranOn);
   if (!id || !status || level === null || !startedAt || typeof r.active !== 'boolean') {
     return undefined;
   }
@@ -760,6 +765,7 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
   if (prUrl === undefined || reviewerVerdict === undefined || pushedLevel === undefined) {
     return undefined;
   }
+  if (ranOn === undefined) return undefined;
   if (prUrl !== null && !isPlainWebUrl(prUrl)) return undefined;
   const prMerge = parseShipPrMerge(r.prMerge);
   if (prMerge === undefined) return undefined;
@@ -779,6 +785,8 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
     reviewerVerdict,
     pushedLevel,
     prMerge,
+    ranOn,
+    ...(r.handingOff === true ? { handingOff: true } : {}),
   };
   return run;
 }
@@ -799,7 +807,11 @@ export function shipRunAwaitingMerge(run: ShipRun): boolean {
 
 /** A run parked at ready_to_push under Push or Auto Merge, about to push on its own. */
 export function shipRunAwaitingAutoPush(run: ShipRun): boolean {
-  return run.status === 'ready_to_push' && (run.level === 'push' || run.level === 'merge');
+  if (run.status !== 'ready_to_push') return false;
+  // A machine approval goes on only while the Hub says a hand-off is running;
+  // otherwise it stopped at approval or the hand-off failed.
+  if (run.ranOn) return run.handingOff === true;
+  return run.level === 'push' || run.level === 'merge';
 }
 
 /**

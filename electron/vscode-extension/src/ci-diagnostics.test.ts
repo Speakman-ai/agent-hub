@@ -43,6 +43,7 @@ function run(over: Partial<ShipRun> = {}): ShipRun {
     prUrl: null,
     reviewerVerdict: 'approved',
     pushedLevel: null,
+    ranOn: null,
     prMerge: null,
     ...over,
   };

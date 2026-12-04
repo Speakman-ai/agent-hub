@@ -231,6 +231,12 @@ async function runContinuation(
   }
   return {
     status: 200,
-    body: { ok: true, ruling: 'agent', action: 'finalize_started', finalize_run_id: started.runId },
+    body: {
+      ok: true,
+      ruling: 'agent',
+      action: 'finalize_started',
+      // Empty when the run starts on a machine and its row is not written yet.
+      finalize_run_id: started.runId || null,
+    },
   };
 }

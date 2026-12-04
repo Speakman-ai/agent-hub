@@ -26,6 +26,7 @@ function run(overrides: Partial<ShipRun> = {}): ShipRun {
     prUrl: null,
     reviewerVerdict: null,
     pushedLevel: null,
+    ranOn: null,
     prMerge: null,
     ...overrides,
   };

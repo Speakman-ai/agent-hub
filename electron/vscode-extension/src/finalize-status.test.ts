@@ -29,6 +29,7 @@ function run(overrides: Partial<ShipRun> = {}): ShipRun {
     prUrl: null,
     reviewerVerdict: null,
     pushedLevel: null,
+    ranOn: null,
     prMerge: null,
     ...overrides,
   };
@@ -202,6 +203,77 @@ describe('Finalize status bar text', () => {
 
   it('notes an unreachable Hub in the tooltip', () => {
     expect(finalizeStatus(state(run(), [], false)).tooltip).toMatch(/^The Hub cannot be reached/);
+  });
+});
+
+describe('Finalize on the machine', () => {
+  it('says where a local review is running', () => {
+    const view = finalizeStatus(
+      state(run({ phase: 'review', status: 'reviewing', ranOn: 'Ana Mac' })),
+    );
+    expect(view.text).toBe('$(sync~spin) Finalize: review on Ana Mac');
+  });
+
+  it('shows a local approval as approved, unpushed, and offers to continue', () => {
+    const view = finalizeStatus(
+      state(
+        run({
+          status: 'ready_to_push',
+          phase: null,
+          active: false,
+          outcome: 'passed',
+          reviewerVerdict: 'approved',
+          level: 'review',
+          ranOn: 'Ana Mac',
+        }),
+      ),
+    );
+    expect(view.text).toBe('$(check) Finalize: approved on Ana Mac');
+    expect(view.tooltip).toContain('nothing was pushed');
+    expect(view.clickStarts).toBe(true);
+  });
+
+  it('says the session is being handed off only while the Hub reports a hand-off', () => {
+    const view = finalizeStatus(
+      state(
+        run({
+          status: 'ready_to_push',
+          phase: null,
+          active: false,
+          outcome: 'passed',
+          level: 'push',
+          ranOn: 'Ana Mac',
+          handingOff: true,
+        }),
+      ),
+    );
+    expect(view.text).toBe('$(sync~spin) Finalize: handing off to the Hub');
+  });
+
+  it.each([
+    ['a review-only run at Auto Merge', 'merge'],
+    ['a failed hand-off at Build and Push', 'push'],
+  ])('shows %s as approved and startable, not handing off', (_label, level) => {
+    const view = finalizeStatus(
+      state(
+        run({
+          status: 'ready_to_push',
+          phase: null,
+          active: false,
+          outcome: 'passed',
+          level,
+          ranOn: 'Ana Mac',
+          handingOff: false,
+        }),
+      ),
+    );
+    expect(view.text).toBe('$(check) Finalize: approved on Ana Mac');
+    expect(view.clickStarts).toBe(true);
+  });
+
+  it('says it is starting on this machine before the run shows up', () => {
+    const view = finalizeStatus(state(null), { status: 'finalizing_local' });
+    expect(view.text).toBe('$(sync~spin) Finalize: starting on this machine');
   });
 });
 

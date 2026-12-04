@@ -95,6 +95,7 @@ import {
 import {
   readFinalizeLoopRound,
   writeFinalizeChecksRoundTimeline,
+  type FinalizeRanOn,
   type TimelineMessageDeps,
 } from './timeline-message.js';
 import { detailIsSpotReclaim, spotReclaimDetail } from './spot-interruption.js';
@@ -455,6 +456,8 @@ export interface SpawnStepArgs {
 export type SpawnStepFn = (args: SpawnStepArgs) => SpawnedStep;
 
 export interface StepRunnerDeps {
+  /** Where the checks ran, stamped on the checks-round timeline row (desktop-run sessions only). */
+  ranOn?: FinalizeRanOn | null;
   stmts: Pick<
     Stmts,
     | 'getFinalizeRun'
@@ -1030,7 +1033,7 @@ export async function runStepsSequence(
 // internals
 
 function stepRunnerTimelineDeps(deps: StepRunnerDeps): TimelineMessageDeps {
-  return { stmts: deps.stmts, broadcast: deps.broadcast };
+  return { stmts: deps.stmts, broadcast: deps.broadcast, ranOn: deps.ranOn ?? null };
 }
 
 function emitChecksRoundTimeline(

@@ -30,6 +30,7 @@ import {
   parseFinalizeRunStartedMetadata,
   parseFinalizeRunSummaryMetadata,
   parseFinalizeTerminalMetadata,
+  finalizeRanOnLabel,
 } from '@shared/utils/finalizeTimeline';
 import { parseTurnChangeSummaryMetadata } from '@shared/utils/turnChangeSummary';
 import { parseAgentPlanMetadata } from '@shared/utils/agentPlan';
@@ -83,6 +84,15 @@ function HeaderRow({ icon, iconColor, title, titleColor, right }: any) {
       </Text>
       {right ? <View style={styles.headerRight}>{right}</View> : null}
     </View>
+  );
+}
+
+/** Where a Finalize step ran, for desktop-run sessions. */
+function RanOn({ label }: { label: string }) {
+  return (
+    <Text style={styles.muted} testID="finalize-ran-on">
+      {label}
+    </Text>
   );
 }
 
@@ -147,6 +157,7 @@ function describeTriggerSource(source: any) {
 export function FinalizeRunStartedBlock({ message }: any) {
   const meta = parseFinalizeRunStartedMetadata(message.metadata);
   if (!meta) return null;
+  const ranOn = finalizeRanOnLabel(message.metadata);
   return (
     <Card tone="indigo" testID="finalize-run-started-block" createdAt={message.created_at}>
       <HeaderRow
@@ -154,6 +165,7 @@ export function FinalizeRunStartedBlock({ message }: any) {
         iconColor={colors.indigo400}
         title="Runner started"
         titleColor={TONES.indigo.text}
+        right={ranOn ? <RanOn label={ranOn} /> : null}
       />
       <Text style={styles.sub}>
         Trigger: {describeTriggerSource(meta.triggerSource)}
@@ -169,6 +181,7 @@ export function FinalizeRebaseBlock({ message }: any) {
   if (!meta) return null;
   const roundLabel = meta.round > 0 ? `Rebase · round ${meta.round}` : 'Rebase';
   const reloopNote = describeFinalizeRebaseReloop(meta);
+  const ranOn = finalizeRanOnLabel(message.metadata);
   const tone: Tone = meta.ok ? 'emerald' : 'red';
   return (
     <Card tone={tone} testID="finalize-rebase-block" createdAt={message.created_at}>
@@ -180,6 +193,7 @@ export function FinalizeRebaseBlock({ message }: any) {
         }`}
         titleColor={TONES[tone].text}
       />
+      {ranOn ? <RanOn label={ranOn} /> : null}
       {meta.headSha ? (
         <Text style={styles.sub}>
           HEAD <Sha sha={meta.headSha} />
@@ -220,6 +234,7 @@ export function FinalizeReviewRoundBlock({ message, onOpenSession }: any) {
       return next;
     });
   const roundLabel = meta.round > 0 ? `Review · round ${meta.round}` : 'Review';
+  const ranOn = finalizeRanOnLabel(message.metadata);
   return (
     <Card tone="slate" testID="finalize-review-round-block" createdAt={message.created_at}>
       <HeaderRow
@@ -228,6 +243,7 @@ export function FinalizeReviewRoundBlock({ message, onOpenSession }: any) {
         right={meta.verdict ? <VerdictPill verdict={meta.verdict} /> : null}
       />
       <Text style={styles.muted}>{plural(meta.threads.length, 'finding')}</Text>
+      {ranOn ? <RanOn label={ranOn} /> : null}
       {meta.threads.length > 0 ? (
         <RepeatedFindingSuggestions
           runId={meta.runId}
@@ -235,7 +251,12 @@ export function FinalizeReviewRoundBlock({ message, onOpenSession }: any) {
           onOpenSession={onOpenSession}
         />
       ) : null}
-      {meta.threads.length === 0 ? (
+      {meta.reusedFromMachine ? (
+        <Text style={styles.muted} testID="finalize-review-reused">
+          Approved on {meta.reusedFromMachine} for this exact commit, so the Hub did not review it
+          again.
+        </Text>
+      ) : meta.threads.length === 0 ? (
         <Text style={styles.muted}>No findings on this pass.</Text>
       ) : (
         Array.from(grouped.entries()).map(([filePath, threads]) => {
@@ -306,11 +327,13 @@ export function FinalizeChecksRoundBlock({
 }) {
   const meta = parseFinalizeChecksRoundMetadata(message.metadata);
   if (!meta) return null;
+  const ranOn = finalizeRanOnLabel(message.metadata);
   if (meta.steps.length === 0) {
     const roundLabel = meta.round > 0 ? `Checks · round ${meta.round}` : 'Checks';
     return (
       <Card tone="slate" testID="finalize-checks-round-block" createdAt={message.created_at}>
         <HeaderRow title={roundLabel} titleColor={colors.gray200} />
+        {ranOn ? <RanOn label={ranOn} /> : null}
         <Text style={styles.muted}>No CI steps ran on this pass.</Text>
       </Card>
     );
@@ -318,6 +341,7 @@ export function FinalizeChecksRoundBlock({
   return (
     <View style={styles.container} testID="finalize-checks-round-block">
       <View style={styles.checksWrap}>
+        {ranOn ? <RanOn label={ranOn} /> : null}
         <FinalizeChecksCard
           steps={meta.steps}
           round={meta.round}

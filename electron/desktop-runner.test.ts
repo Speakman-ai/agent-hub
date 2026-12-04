@@ -988,3 +988,47 @@ describe('Finalize review diffs', () => {
     expect(t.forwarded).toEqual([]);
   });
 });
+
+describe('Finalize git steps on the machine', () => {
+  const gitFrame = (remoteProjectId = 'proj'): HubToRunnerFrame => ({
+    type: 'finalize-git',
+    requestId: 'fg-1',
+    sessionId: 'sess-1',
+    remoteProjectId,
+    op: 'rebase',
+    baseBranch: 'main',
+  });
+
+  it('offers finalize-local only with the hand-off push, and forwards the request', async () => {
+    const plain = setup();
+    plain.runner.sync();
+    const plainSocket = await connected(plain);
+    const hello = plainSocket.sent.find((f) => f.type === 'hello');
+    expect(hello && 'capabilities' in hello ? hello.capabilities : []).not.toContain(
+      'finalize-local',
+    );
+
+    const t = setup({ pushBranch: async () => ({ ok: true }) });
+    t.runner.sync();
+    const socket = await connected(t);
+    const hello2 = socket.sent.find((f) => f.type === 'hello');
+    expect(hello2 && 'capabilities' in hello2 ? hello2.capabilities : []).toContain(
+      'finalize-local',
+    );
+    socket.receive(gitFrame());
+    expect(t.forwarded).toEqual([
+      expect.objectContaining({ type: DESKTOP_RUNNER_IPC_IN, frame: gitFrame() }),
+    ]);
+  });
+
+  it('refuses a project with no linked folder before the local server sees it', async () => {
+    const t = setup({ pushBranch: async () => ({ ok: true }) });
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive(gitFrame('elsewhere'));
+    expect(socket.sent.filter((f) => f.type === 'finalize-git-result')).toEqual([
+      expect.objectContaining({ ok: false, code: 'not_linked', requestId: 'fg-1' }),
+    ]);
+    expect(t.forwarded).toEqual([]);
+  });
+});

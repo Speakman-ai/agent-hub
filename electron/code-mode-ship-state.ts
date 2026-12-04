@@ -178,6 +178,8 @@ function mapRun(raw: unknown): ShipRun | null {
     prUrl: webUrl(r.prUrl),
     reviewerVerdict: str(r.reviewerVerdict, 64),
     pushedLevel: str(r.pushedLevel, 32),
+    ranOn: str(r.ranOn, 255),
+    ...(r.handingOff === true ? { handingOff: true } : {}),
     // A Hub-hosted PR link is a Hub route, not a web URL, so it can be dropped
     // above while the PR still exists.
     prMerge: mapPrMerge(r.prMerge, str(r.prUrl, 2048) !== null),

@@ -819,3 +819,33 @@ describe('ship state helpers', () => {
     expect(repoRelativePath('src\\x.ts', null)).toBe('src/x.ts');
   });
 });
+
+describe('machine runs of desktop-run sessions', () => {
+  it('names the machine and reports a hand-off only while one is running', async () => {
+    const { claimDesktopHandoff, releaseDesktopHandoff } =
+      await import('../desktop-runner/session-runner.js');
+    const sessionId = seedSession();
+    const runId = seedRun(sessionId, 'ready_to_push', { phase: null });
+    getStmts().setFinalizeRunRunner.run('machine-1', 'Ana Mac', null, runId);
+    const shipRun = () => buildFinalizeShipState(getDb(), getStmts(), sessionId).run;
+
+    // Stopped at approval, or a hand-off that failed: nothing is running.
+    expect(shipRun()).toMatchObject({ ranOn: 'Ana Mac', handingOff: false });
+    claimDesktopHandoff(sessionId);
+    try {
+      expect(shipRun()).toMatchObject({ ranOn: 'Ana Mac', handingOff: true });
+    } finally {
+      releaseDesktopHandoff(sessionId);
+    }
+    expect(shipRun()?.handingOff).toBe(false);
+  });
+
+  it('reports a Hub run as ranOn null, never handing off', () => {
+    const sessionId = seedSession();
+    seedRun(sessionId, 'ready_to_push', { phase: null });
+    expect(buildFinalizeShipState(getDb(), getStmts(), sessionId).run).toMatchObject({
+      ranOn: null,
+      handingOff: false,
+    });
+  });
+});

@@ -2109,6 +2109,21 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN pushed_head_sha TEXT');
   }
+  // runner_machine_id / runner_machine_name: the machine a run's steps ran on
+  // (a desktop-run session's local rebase and review). NULL: they ran on the Hub.
+  try {
+    db.prepare('SELECT runner_machine_id FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN runner_machine_id TEXT');
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN runner_machine_name TEXT');
+  }
+  // local_approval_run_id: on a Hub run started by a desktop hand-off, the
+  // machine run whose reviewer approval it may reuse for the same head.
+  try {
+    db.prepare('SELECT local_approval_run_id FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN local_approval_run_id TEXT');
+  }
 
   try {
     db.prepare('SELECT next_run_at FROM crons LIMIT 1').get();
@@ -8237,6 +8252,13 @@ function initDb(dataDir: string): void {
     // is spawned fresh).
     updateFinalizeRunWorktreePath: db.prepare(
       `UPDATE finalize_runs SET worktree_path = ? WHERE id = ?`,
+    ),
+    // Where a run's steps run (machine id + name), or NULL for the Hub, and
+    // the machine approval a Hub run may reuse. Written once, right after insert.
+    setFinalizeRunRunner: db.prepare(
+      `UPDATE finalize_runs
+          SET runner_machine_id = ?, runner_machine_name = ?, local_approval_run_id = ?
+        WHERE id = ?`,
     ),
     // Push lock (project, base branch)
     // `INSERT OR IGNORE` is the whole mutual exclusion: better-sqlite3

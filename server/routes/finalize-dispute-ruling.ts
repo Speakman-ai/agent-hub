@@ -11,6 +11,8 @@ import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { applyDisputeRuling } from '../finalize/apply-dispute-ruling.js';
 import { DISPUTE_RULING_NOTE_LIMIT, DISPUTE_RULING_SIDES } from '../finalize/dispute-ruling.js';
 import { startFinalizeRunBackground } from '../finalize/trigger-run.js';
+import { restartDesktopFinalizeForRuling } from '../desktop-runner/finalize-handoff.js';
+import { desktopRunnerTarget } from '../desktop-runner/session-runner.js';
 import type { RouteDeps } from '../types.js';
 
 const DisputeRulingRequest = registerComponent(
@@ -113,8 +115,11 @@ export default function createFinalizeDisputeRulingRoutes(deps: RouteDeps): Rout
           findProjectForSession: (session) => deps.findAgent(session.agent_id)?.project ?? null,
           dispatchChat: (msg) =>
             deps.handleChat(null, msg as unknown as Parameters<RouteDeps['handleChat']>[1]),
-          startFinalize: (args) =>
-            startFinalizeRunBackground(deps, { ...args, triggerSource: 'ui_button' }),
+          // A desktop-run session's run goes back to its machine.
+          startFinalize: async (args) =>
+            desktopRunnerTarget(args.session)
+              ? restartDesktopFinalizeForRuling(deps, args)
+              : startFinalizeRunBackground(deps, { ...args, triggerSource: 'ui_button' }),
         },
         {
           sessionId,

@@ -7,6 +7,49 @@ import {
 } from '@shared/utils/sessionTimeline';
 
 describe('FinalizeReviewRoundBlock', () => {
+  it('says where the review ran and when the Hub reused a machine approval', () => {
+    render(
+      <FinalizeReviewRoundBlock
+        message={{
+          id: 'rev-reused',
+          metadata: JSON.stringify({
+            kind: 'finalize_review_round',
+            runId: 'run-hub',
+            round: 1,
+            verdict: 'approved',
+            threads: [],
+            reusedFrom: { machine: 'Ana Mac', runId: 'run-local' },
+            ranOn: { hub: true },
+          }),
+        }}
+      />,
+    );
+    expect(screen.getByTestId('finalize-ran-on')).toHaveTextContent('On the Hub');
+    expect(screen.getByTestId('finalize-review-reused')).toHaveTextContent(
+      'Approved on Ana Mac for this exact commit',
+    );
+  });
+
+  it('labels a review that ran on the machine', () => {
+    render(
+      <FinalizeReviewRoundBlock
+        message={{
+          id: 'rev-local',
+          metadata: JSON.stringify({
+            kind: 'finalize_review_round',
+            runId: 'run-local',
+            round: 2,
+            verdict: 'changes_requested',
+            threads: [],
+            ranOn: { machine: 'Ana Mac' },
+          }),
+        }}
+      />,
+    );
+    expect(screen.getByTestId('finalize-ran-on')).toHaveTextContent('On Ana Mac');
+    expect(screen.queryByTestId('finalize-review-reused')).toBeNull();
+  });
+
   it('renders verdict and grouped threads', () => {
     render(
       <FinalizeReviewRoundBlock

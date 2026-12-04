@@ -16,6 +16,7 @@ import {
   type LocalRunnerHostDeps,
 } from './local-host.js';
 import type { HubTurnFrame, ReviewDiffPayload } from '../../shared/utils/desktopRunnerProtocol.js';
+import { LocalFinalizeGitError } from './local-finalize-git.js';
 
 const HUB = 'https://hub.example.com';
 const FOLDER = '/Users/ryan/code/agent-hub';
@@ -294,6 +295,69 @@ describe('review diffs on the machine', () => {
     const t = makeDeps({ collectReviewDiff: vi.fn() });
     createLocalRunnerHost(t.deps).handleMessage(inbound({ ...diffFrame, sessionId: 'nope' }));
     expect(await answered(t.sent)).toMatchObject({ ok: false, code: 'no_worktree' });
+  });
+});
+
+describe('Finalize git steps on the machine', () => {
+  const gitFrame = {
+    type: 'finalize-git',
+    requestId: 'g1',
+    sessionId: 'cloud-s1',
+    remoteProjectId: 'cloud-proj',
+    op: 'rebase',
+    baseBranch: 'main',
+    expectedBranch: 'feat/x',
+  };
+
+  async function answered(sent: HostOutboundMessage[]) {
+    await vi.waitFor(() =>
+      expect(sent.some((m) => m.frame.type === 'finalize-git-result')).toBe(true),
+    );
+    return sent.find((m) => m.frame.type === 'finalize-git-result')!.frame;
+  }
+
+  it('rebases the session worktree and answers with its state', async () => {
+    const state = {
+      branch: 'feat/x',
+      headSha: 'c'.repeat(40),
+      dirtyFiles: [],
+      rebase: 'rebased' as const,
+    };
+    const finalizeGit = vi.fn(async () => state);
+    const t = makeDeps({ finalizeGit });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(gitFrame));
+    expect(await answered(t.sent)).toEqual({
+      type: 'finalize-git-result',
+      requestId: 'g1',
+      sessionId: 'cloud-s1',
+      ok: true,
+      state,
+    });
+    expect(finalizeGit).toHaveBeenCalledWith({
+      folder: FOLDER,
+      op: 'rebase',
+      baseBranch: 'main',
+      expectedBranch: 'feat/x',
+    });
+  });
+
+  it('passes a refusal through with its code and the worktree state, without local paths', async () => {
+    const state = { branch: 'feat/x', headSha: 'c'.repeat(40), dirtyFiles: ['a.ts'] };
+    const t = makeDeps({
+      finalizeGit: vi.fn(async () => {
+        throw new LocalFinalizeGitError('dirty', `Uncommitted changes in ${FOLDER}.`, state);
+      }),
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(gitFrame));
+    const frame = await answered(t.sent);
+    expect(frame).toMatchObject({ ok: false, code: 'dirty', state });
+    expect((frame as { message: string }).message).not.toContain('/Users/ryan');
+  });
+
+  it('refuses when this app cannot run Finalize steps', async () => {
+    const t = makeDeps({});
+    createLocalRunnerHost(t.deps).handleMessage(inbound(gitFrame));
+    expect(await answered(t.sent)).toMatchObject({ ok: false, code: 'local_server_unavailable' });
   });
 });
 

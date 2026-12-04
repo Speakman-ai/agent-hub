@@ -65,12 +65,31 @@ export function isFinalizeStepOutputMessage(metadataString: any) {
 export function parseFinalizeReviewRoundMetadata(metadataString: any) {
   const parsed = parseFinalizeTimelineMetadata(metadataString);
   if (!parsed || parsed.kind !== 'finalize_review_round') return null;
+  const reused = parsed.reusedFrom;
   return {
     runId: parsed.runId ?? parsed.run_id ?? null,
     round: typeof parsed.round === 'number' ? parsed.round : 0,
     verdict: parsed.verdict ?? null,
     threads: Array.isArray(parsed.threads) ? parsed.threads : [],
+    /** The machine whose approval of this commit the Hub reused instead of reviewing again. */
+    reusedFromMachine:
+      reused && typeof reused.machine === 'string' && reused.machine ? reused.machine : null,
   };
+}
+
+/**
+ * Where a Finalize step ran, for a desktop-run session: "On <machine>" for the
+ * machine's rebase and review, "On the Hub" after the hand-off. Null for
+ * Hub sessions, whose steps all run on the Hub.
+ */
+export function finalizeRanOnLabel(metadataString: any): string | null {
+  const parsed = parseFinalizeTimelineMetadata(metadataString);
+  const ranOn = parsed?.ranOn;
+  if (!ranOn || typeof ranOn !== 'object') return null;
+  if (typeof ranOn.machine === 'string' && ranOn.machine.trim()) {
+    return `On ${ranOn.machine.trim()}`;
+  }
+  return ranOn.hub === true ? 'On the Hub' : null;
 }
 
 export function parseFinalizeChecksRoundMetadata(metadataString: any) {

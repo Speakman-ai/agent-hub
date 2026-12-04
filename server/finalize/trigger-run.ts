@@ -169,6 +169,8 @@ type KickoffFinalizeRunArgs = {
    * pushed, so it has no unpushed commits yet still has work to ship.
    */
   allowPushedHead?: boolean;
+  /** After a desktop hand-off: the machine run whose approval the Hub run may reuse. */
+  localApprovalRunId?: string | null;
   onFinalizeStarted?: () => void;
   onFinalizeSettled?: () => void;
 };
@@ -382,6 +384,7 @@ async function kickoffFinalizeRunBody(
       mode,
       attempt,
       signal,
+      localApprovalRunId: args.localApprovalRunId ?? null,
       onRunCreated: (runId) => {
         if (settled) return;
         registeredRunId = runId;
@@ -565,6 +568,8 @@ export async function startFinalizeRunBackground(
     triggerSource?: 'ui_button' | 'agent_block';
     triggeredByUserId?: string;
     allowPushedHead?: boolean;
+    localApprovalRunId?: string | null;
+    mode?: FinalizeRunMode;
   },
 ): Promise<StartFinalizeRunBackgroundResult> {
   const outcome = await kickoffFinalizeRun(deps, {
@@ -574,6 +579,8 @@ export async function startFinalizeRunBackground(
     triggerSource: args.triggerSource ?? 'agent_block',
     triggeredByUserId: args.triggeredByUserId ?? 'automation',
     allowPushedHead: args.allowPushedHead,
+    localApprovalRunId: args.localApprovalRunId,
+    mode: args.mode,
   });
   switch (outcome.kind) {
     case 'started':

@@ -15,7 +15,10 @@ import { getDb, getStmts } from '../db.js';
 import type { KanbanCardRow, MessageRow, Project, RouteDeps, SessionRow } from '../types.js';
 import type { BranchOrigin } from '../session-handoff-origin.js';
 import { desktopRunComposerBlock } from '../../shared/utils/desktopRunSession.js';
-import type { HubToRunnerFrame } from '../../shared/utils/desktopRunnerProtocol.js';
+import type {
+  DesktopRunnerCapability,
+  HubToRunnerFrame,
+} from '../../shared/utils/desktopRunnerProtocol.js';
 import { DesktopRunnerRegistry, type RunnerRegistration } from './registry.js';
 import {
   desktopHandoffInFlight,
@@ -23,7 +26,12 @@ import {
   desktopTurnDecision,
   releaseDesktopHandoff,
 } from './session-runner.js';
-import { runDesktopFinalizeHandoff, startDesktopFinalizeHandoff } from './finalize-handoff.js';
+import {
+  restartDesktopFinalizeForRuling,
+  runDesktopFinalizeHandoff,
+  startDesktopFinalizeHandoff,
+} from './finalize-handoff.js';
+import { desktopFinalizeInFlight, releaseDesktopFinalize } from '../finalize/desktop-finalize.js';
 
 const stmts = getStmts();
 const USER = 'user-handoff';
@@ -122,7 +130,7 @@ function connectRunner(
   registry: DesktopRunnerRegistry,
   fx: Fixture,
   behavior: () => RunnerBehavior,
-  capabilities: Array<'session-handoff'> = ['session-handoff'],
+  capabilities: DesktopRunnerCapability[] = ['session-handoff'],
 ): { reg: RunnerRegistration; sent: HubToRunnerFrame[] } {
   const sent: HubToRunnerFrame[] = [];
   let reg!: RunnerRegistration;
@@ -523,5 +531,185 @@ describe('automated senders on a desktop-run session', () => {
         { online: true, automatedTurnsAllowed: true },
       ),
     ).toMatchObject({ action: 'refuse', code: 'unattributed' });
+  });
+});
+
+describe('desktop Finalize on the machine first', () => {
+  let fx: Fixture;
+  let registry: DesktopRunnerRegistry;
+  const card = { id: 'card-1' } as KanbanCardRow;
+  const LOCAL: DesktopRunnerCapability[] = ['session-handoff', 'review-turn', 'finalize-local'];
+
+  beforeEach(() => {
+    fx = makeRepos();
+    registry = new DesktopRunnerRegistry();
+  });
+
+  function startWith(
+    sessionId: string,
+    runLocal: ReturnType<typeof vi.fn>,
+    extra: {
+      mode?: 'full' | 'review' | 'checks';
+      provision?: (id: string) => Promise<string>;
+    } = {},
+    startFinalize = vi.fn().mockResolvedValue({ ok: true, runId: 'hub-run', status: 'queued' }),
+  ) {
+    return startDesktopFinalizeHandoff(
+      {
+        stmts,
+        broadcast: vi.fn(),
+        activeProcesses: new Map(),
+        provisionSessionWorkspace: extra.provision,
+      } as unknown as RouteDeps,
+      {
+        project: fx.project,
+        card,
+        session: session(sessionId),
+        userId: USER,
+        clientMachineId: MACHINE,
+        mode: extra.mode,
+      },
+      {
+        registry,
+        ownerOf: () => USER,
+        startFinalize: startFinalize as never,
+        originFor: async () => bareOrigin(fx.hub),
+        removeWorktree: async (dir: string) => rmSync(dir, { recursive: true, force: true }),
+        queueCleanup: vi.fn() as never,
+        pushTimeoutMs: 2_000,
+        runLocal: runLocal as never,
+      },
+    );
+  }
+
+  it('starts Finalize on the machine without handing off when the app can run it', async () => {
+    connectRunner(registry, fx, () => 'push', LOCAL);
+    const id = createDesktopSession();
+    const runLocal = vi.fn().mockResolvedValue({ kind: 'approved_local' });
+    const started = startWith(id, runLocal);
+    expect(started).toMatchObject({ ok: true, local: true });
+    expect(desktopFinalizeInFlight(id)).toBe(true);
+    expect(startWith(id, runLocal)).toMatchObject({ ok: false, error: 'finalize_in_progress' });
+    await vi.waitFor(() => expect(desktopFinalizeInFlight(id)).toBe(false));
+    expect(runLocal).toHaveBeenCalledTimes(1);
+    expect(runLocal.mock.calls[0][1]).toMatchObject({
+      ownerUserId: USER,
+      mode: 'full',
+      triggerSource: 'ui_button',
+    });
+    // Still desktop-run: nothing was pushed or adopted.
+    expect(desktopRunnerTarget(session(id))).not.toBeNull();
+    expect(messages(id).at(-1)!.content).toContain('Finalize is running on Laptop');
+  });
+
+  it('keeps a review-only press on the machine', async () => {
+    connectRunner(registry, fx, () => 'push', LOCAL);
+    const id = createDesktopSession();
+    const runLocal = vi.fn().mockResolvedValue({ kind: 'approved_local' });
+    startWith(id, runLocal, { mode: 'review' });
+    await vi.waitFor(() => expect(runLocal).toHaveBeenCalled());
+    expect(runLocal.mock.calls[0][1]).toMatchObject({ mode: 'review' });
+    releaseDesktopFinalize(id);
+  });
+
+  it('hands off first, as before, for an app that cannot run Finalize there', () => {
+    connectRunner(registry, fx, () => 'silent', ['session-handoff']);
+    const id = createDesktopSession();
+    const runLocal = vi.fn();
+    expect(startWith(id, runLocal)).toMatchObject({ ok: true });
+    expect(runLocal).not.toHaveBeenCalled();
+    expect(desktopHandoffInFlight(id)).toBe(true);
+    expect(messages(id).at(-1)!.content).toContain(
+      'cannot run Finalize reviews on the machine, so the Hub reviews it',
+    );
+    releaseDesktopHandoff(id);
+  });
+
+  it('after approval, pushes, adopts and starts the Hub run with the approval', async () => {
+    connectRunner(registry, fx, () => 'push', LOCAL);
+    const id = createDesktopSession();
+    const provision = provisionFrom(fx);
+    const headSha = git(fx.laptop, 'rev-parse', 'HEAD');
+    const startFinalize = vi
+      .fn()
+      .mockResolvedValue({ ok: true, runId: 'hub-run', status: 'queued' });
+    const runLocal = vi.fn(async (_deps: unknown, _args: unknown, opts: { handoff: Function }) => {
+      // The session is still local while the machine reviews.
+      expect(desktopRunnerTarget(session(id))).not.toBeNull();
+      await opts.handoff({ approvalRunId: 'local-run', headSha });
+      return { kind: 'handed_off' };
+    });
+    startWith(id, runLocal, { provision: provision.fn }, startFinalize);
+    await vi.waitFor(() => expect(desktopFinalizeInFlight(id)).toBe(false));
+
+    expect(desktopRunnerTarget(session(id))).toBeNull();
+    expect(startFinalize).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ localApprovalRunId: 'local-run', allowPushedHead: true }),
+    );
+    const forwarded = messages(id).find((m) => m.content.includes('Forwarded to the Hub'))!;
+    expect(forwarded.content).toContain('which is starting checks');
+    expect(JSON.parse(forwarded.metadata!)).toMatchObject({
+      desktopHandoff: { approvalRunId: 'local-run', headSha },
+    });
+    expect(desktopHandoffInFlight(id)).toBe(false);
+  });
+
+  it.each(['manual', 'merge'] as const)(
+    'keeps a checks-only press checks-only on the Hub at %s',
+    async (level) => {
+      connectRunner(registry, fx, () => 'push', LOCAL);
+      const id = createDesktopSession();
+      getDb().prepare('UPDATE sessions SET finalize_automation = ? WHERE id = ?').run(level, id);
+      const provision = provisionFrom(fx);
+      const startFinalize = vi
+        .fn()
+        .mockResolvedValue({ ok: true, runId: 'hub-run', status: 'queued' });
+      const runLocal = vi.fn();
+      expect(
+        startWith(id, runLocal, { mode: 'checks', provision: provision.fn }, startFinalize),
+      ).toMatchObject({ ok: true });
+      expect(runLocal).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(desktopHandoffInFlight(id)).toBe(false));
+      expect(startFinalize).toHaveBeenCalledTimes(1);
+      expect(startFinalize.mock.calls[0][1]).toMatchObject({
+        mode: 'checks',
+        localApprovalRunId: null,
+        allowPushedHead: true,
+      });
+    },
+  );
+
+  it('starts a full Hub run when an older app hands off first', async () => {
+    connectRunner(registry, fx, () => 'push', ['session-handoff']);
+    const id = createDesktopSession();
+    const provision = provisionFrom(fx);
+    const startFinalize = vi
+      .fn()
+      .mockResolvedValue({ ok: true, runId: 'hub-run', status: 'queued' });
+    startWith(id, vi.fn(), { provision: provision.fn }, startFinalize);
+    await vi.waitFor(() => expect(desktopHandoffInFlight(id)).toBe(false));
+    expect(startFinalize.mock.calls[0][1]).toMatchObject({
+      mode: 'full',
+      localApprovalRunId: null,
+    });
+  });
+
+  it('runs Finalize on the machine again after a ruling, acting for the owner', async () => {
+    connectRunner(registry, fx, () => 'push', LOCAL);
+    const id = createDesktopSession();
+    const runLocal = vi.fn().mockResolvedValue({ kind: 'approved_local' });
+    const result = restartDesktopFinalizeForRuling(
+      { stmts, broadcast: vi.fn() } as unknown as RouteDeps,
+      { project: fx.project, card, session: session(id) },
+      { registry, ownerOf: () => USER, runLocal: runLocal as never },
+    );
+    expect(result).toMatchObject({ ok: true, status: 'finalizing_local' });
+    await vi.waitFor(() => expect(desktopFinalizeInFlight(id)).toBe(false));
+    expect(runLocal.mock.calls[0][1]).toMatchObject({
+      ownerUserId: USER,
+      mode: 'full',
+      triggerSource: 'agent_block',
+    });
   });
 });

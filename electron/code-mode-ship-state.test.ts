@@ -221,6 +221,7 @@ describe('ship state protocol', () => {
     expect(parseShipState({ ...valid, run: older })?.run).toMatchObject({
       reviewerVerdict: null,
       pushedLevel: null,
+      ranOn: null,
       prMerge: null,
     });
   });
@@ -337,6 +338,7 @@ describe('mapHubShipState', () => {
         prUrl: null,
         reviewerVerdict: 'changes_requested',
         pushedLevel: null,
+        ranOn: null,
         prMerge: null,
       },
       jobs: [

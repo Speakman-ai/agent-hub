@@ -40,6 +40,10 @@ import {
   type DesktopTurnAccess,
   type HubTurnFrame,
   type HubReviewDiffFrame,
+  type HubFinalizeGitFrame,
+  type FinalizeGitErrorCode,
+  type FinalizeGitOp,
+  type FinalizeGitState,
   type ReviewDiffPayload,
   type ReviewTurnSpec,
   type HubVerifyReplyFrame,
@@ -74,6 +78,7 @@ import {
   type RemoveLocalWorktreeResult,
 } from './local-worktree.js';
 import { createLocalCodeModeFolders } from './local-code-mode-folder.js';
+import { LocalFinalizeGitError } from './local-finalize-git.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -292,6 +297,13 @@ export interface LocalRunnerHostDeps {
   runReviewTurn?: (args: LocalReviewTurnArgs) => Promise<string>;
   /** Fetch `origin/<baseBranch>` in `folder` and diff the branch against it. */
   collectReviewDiff?: (args: { folder: string; baseBranch: string }) => Promise<ReviewDiffPayload>;
+  /** Read or rebase the session worktree for Finalize (`local-finalize-git.ts`). */
+  finalizeGit?: (args: {
+    folder: string;
+    op: FinalizeGitOp;
+    baseBranch: string;
+    expectedBranch?: string | null;
+  }) => Promise<FinalizeGitState>;
   /** How often to check that a finished turn stays idle. */
   idlePollMs?: number;
   /** Consecutive idle checks before a turn counts as done (ReAct continuations restart it). */
@@ -913,6 +925,53 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       };
     }
     return { ok: true, folder };
+  }
+
+  /** Answer `finalize-git`: read or rebase the session worktree. */
+  async function finalizeGitStep(
+    hub: { hubUrl: string; hubId: string | null },
+    frame: HubFinalizeGitFrame,
+  ) {
+    const { requestId, sessionId } = frame;
+    const fail = (code: FinalizeGitErrorCode, message: string, state?: FinalizeGitState) =>
+      out(hub.hubUrl, {
+        type: 'finalize-git-result',
+        requestId,
+        sessionId,
+        ok: false,
+        code,
+        message: redact(message),
+        ...(state ? { state } : {}),
+      });
+    if (!deps.finalizeGit) {
+      fail('local_server_unavailable', 'This desktop app cannot run Finalize steps. Update it.');
+      return;
+    }
+    try {
+      const resolved = await reviewFolder(hub, sessionId, frame.remoteProjectId);
+      if (!resolved.ok) {
+        fail(resolved.code, resolved.message);
+        return;
+      }
+      const state = await deps.finalizeGit({
+        folder: resolved.folder,
+        op: frame.op,
+        baseBranch: frame.baseBranch,
+        expectedBranch: frame.expectedBranch ?? null,
+      });
+      out(hub.hubUrl, { type: 'finalize-git-result', requestId, sessionId, ok: true, state });
+    } catch (err) {
+      logger.warn(
+        `[desktop-runner] finalize ${frame.op} for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
+      );
+      if (err instanceof LocalFinalizeGitError) {
+        fail(err.code, err.message, err.state);
+      } else if (err instanceof HostError) {
+        fail('failed', err.message);
+      } else {
+        fail('failed', `The Finalize ${frame.op} step failed: ${gitFailureReason(err)}.`);
+      }
+    }
   }
 
   /** Answer `review-diff`: fetch the base, then diff the session branch against it. */
@@ -1894,6 +1953,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         break;
       case 'push-branch':
         void pushBranch(hub, frame);
+        break;
+      case 'finalize-git':
+        void finalizeGitStep(hub, frame);
         break;
       case 'review-diff':
         void reviewDiff(hub, frame);

@@ -61,6 +61,7 @@ function state(run: Partial<NonNullable<ShipState['run']>> | null): ShipState {
           prUrl: null,
           reviewerVerdict: null,
           pushedLevel: null,
+          ranOn: null,
           prMerge: null,
           ...run,
         }

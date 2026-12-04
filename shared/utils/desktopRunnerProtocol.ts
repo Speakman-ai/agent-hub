@@ -41,6 +41,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'skill-paths',
   /** Computes the Finalize review diff (`review-diff`) and runs reviewer turns (`turn.review`). */
   'review-turn',
+  /** Runs Finalize's git steps in the session worktree (`finalize-git`): status and rebase. */
+  'finalize-local',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -685,6 +687,67 @@ export interface RunnerReviewDiffResultFrame {
   message?: string;
 }
 
+/**
+ * The Hub asks the machine about, or rebases, a desktop-run session's
+ * worktree for Finalize. `status` only reads. `rebase` fetches `baseBranch`
+ * from `origin` and rebases the session branch onto it; on a conflict or any
+ * other failure the machine aborts the rebase, so the worktree is left as it
+ * was. Neither op ever stashes, resets or force-moves anything.
+ */
+export interface HubFinalizeGitFrame {
+  type: 'finalize-git';
+  requestId: string;
+  sessionId: string;
+  remoteProjectId: string;
+  op: FinalizeGitOp;
+  baseBranch: string;
+  /**
+   * The session branch Finalize works on. When set, the machine refuses the
+   * step (`wrong_branch`) if another branch is checked out, before changing
+   * anything.
+   */
+  expectedBranch?: string | null;
+}
+
+export const FINALIZE_GIT_OPS = ['status', 'rebase'] as const;
+export type FinalizeGitOp = (typeof FINALIZE_GIT_OPS)[number];
+
+export const FINALIZE_GIT_REBASE_OUTCOMES = ['up_to_date', 'rebased', 'conflict'] as const;
+export type FinalizeGitRebaseOutcome = (typeof FINALIZE_GIT_REBASE_OUTCOMES)[number];
+
+export type FinalizeGitErrorCode =
+  | 'not_linked'
+  | 'no_worktree'
+  | 'fetch_failed'
+  | 'dirty'
+  | 'rebase_in_progress'
+  | 'wrong_branch'
+  | 'local_server_unavailable'
+  | 'failed';
+
+/** The worktree as the machine sees it, after the op. */
+export interface FinalizeGitState {
+  /** Checked-out branch; null when HEAD is detached. */
+  branch: string | null;
+  headSha: string;
+  /** Tracked files with uncommitted changes (`git status --porcelain`, untracked files excluded). */
+  dirtyFiles: string[];
+  /** Set for `rebase`. */
+  rebase?: FinalizeGitRebaseOutcome;
+  /** Files that conflicted, for a `conflict` rebase (already aborted). */
+  conflictFiles?: string[];
+}
+
+export interface RunnerFinalizeGitResultFrame {
+  type: 'finalize-git-result';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  state?: FinalizeGitState;
+  code?: FinalizeGitErrorCode;
+  message?: string;
+}
+
 /** Same fields as the Hub's own local-diff collection. */
 export interface ReviewDiffPayload {
   baseSha: string;
@@ -815,6 +878,7 @@ export type RunnerToHubFrame =
   | RunnerWorktreeCleanupResultFrame
   | RunnerWorktreeCleanupConfirmFrame
   | RunnerReviewDiffResultFrame
+  | RunnerFinalizeGitResultFrame
   | PingFrame
   | PongFrame;
 
@@ -838,6 +902,7 @@ export type HubToRunnerFrame =
   | HubWorktreeCleanupFrame
   | HubWorktreeCleanupConfirmedFrame
   | HubReviewDiffFrame
+  | HubFinalizeGitFrame
   | PingFrame
   | PongFrame;
 
@@ -867,6 +932,18 @@ const REVIEW_DIFF_ERROR_CODES = [
   'local_server_unavailable',
   'failed',
 ] as const;
+const FINALIZE_GIT_ERROR_CODES = [
+  'not_linked',
+  'no_worktree',
+  'fetch_failed',
+  'dirty',
+  'rebase_in_progress',
+  'wrong_branch',
+  'local_server_unavailable',
+  'failed',
+] as const satisfies readonly FinalizeGitErrorCode[];
+/** Paths a finalize-git state lists; the Hub shows a handful. */
+const FINALIZE_GIT_MAX_FILES = 500;
 /** Changed paths a review diff may list; the prompt renders far fewer. */
 const REVIEW_DIFF_MAX_FILES = 20_000;
 
@@ -1132,6 +1209,25 @@ function reviewDiff(raw: unknown): ReviewDiffPayload {
     diffDegraded: flag('diffDegraded'),
     fileListUnavailable: flag('fileListUnavailable'),
   };
+}
+
+function finalizeGitState(raw: unknown): FinalizeGitState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('state must be an object');
+  }
+  const o = raw as Obj;
+  const headSha = text(o, 'headSha', 64);
+  if (!SHA_RE.test(headSha)) throw new FrameError('headSha must be a commit id');
+  const state: FinalizeGitState = {
+    branch: optText(o, 'branch', WORKSPACE_BRANCH_MAX),
+    headSha,
+    dirtyFiles: stringList(o, 'dirtyFiles', FINALIZE_GIT_MAX_FILES, 4096),
+  };
+  if (o.rebase !== undefined) state.rebase = oneOf(o, 'rebase', FINALIZE_GIT_REBASE_OUTCOMES);
+  if (o.conflictFiles !== undefined) {
+    state.conflictFiles = stringList(o, 'conflictFiles', FINALIZE_GIT_MAX_FILES, 4096);
+  }
+  return state;
 }
 
 function bool(o: Obj, key: string): boolean {
@@ -1523,6 +1619,29 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         message: text(o, 'message', 4096),
       };
     }
+    case 'finalize-git-result': {
+      const ok = bool(o, 'ok');
+      const requestId = id(o, 'requestId');
+      const sessionId = id(o, 'sessionId');
+      if (ok) {
+        return {
+          type: 'finalize-git-result',
+          requestId,
+          sessionId,
+          ok,
+          state: finalizeGitState(o.state),
+        };
+      }
+      return {
+        type: 'finalize-git-result',
+        requestId,
+        sessionId,
+        ok,
+        code: oneOf(o, 'code', FINALIZE_GIT_ERROR_CODES),
+        message: text(o, 'message', 4096),
+        ...(o.state ? { state: finalizeGitState(o.state) } : {}),
+      };
+    }
     case 'worktree-cleanup-confirm':
       return {
         type: 'worktree-cleanup-confirm',
@@ -1581,6 +1700,18 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         sessionId: id(o, 'sessionId'),
         remoteProjectId: id(o, 'remoteProjectId'),
         baseBranch: branchName(o, 'baseBranch'),
+      };
+    case 'finalize-git':
+      return {
+        type: 'finalize-git',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+        op: oneOf(o, 'op', FINALIZE_GIT_OPS),
+        baseBranch: branchName(o, 'baseBranch'),
+        ...(typeof o.expectedBranch === 'string'
+          ? { expectedBranch: branchName(o, 'expectedBranch') }
+          : {}),
       };
     case 'cancel':
       return { type: 'cancel', turnId: id(o, 'turnId') };

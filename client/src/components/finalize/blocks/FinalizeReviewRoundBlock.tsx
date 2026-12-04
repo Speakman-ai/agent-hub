@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertTriangle, FileText, ChevronDown, ChevronRight } from 'lucide-react';
-import { parseFinalizeReviewRoundMetadata } from '../../../utils/finalizeTimeline';
+import {
+  finalizeRanOnLabel,
+  parseFinalizeReviewRoundMetadata,
+} from '../../../utils/finalizeTimeline';
 import {
   reviewCommentAnchorId,
   TIMELINE_ANCHOR_NAVIGATE_EVENT,
@@ -108,6 +111,7 @@ export default function FinalizeReviewRoundBlock({ message }: any) {
   };
 
   const roundLabel = meta.round > 0 ? `Review · round ${meta.round}` : 'Review';
+  const ranOn = finalizeRanOnLabel(message.metadata);
   const accessibleLabel = meta.verdict
     ? `${roundLabel} · ${verdictLabel(meta.verdict)}`
     : roundLabel;
@@ -127,6 +131,11 @@ export default function FinalizeReviewRoundBlock({ message }: any) {
             <span className="text-xs text-slate-500">
               {meta.threads.length} {meta.threads.length === 1 ? 'finding' : 'findings'}
             </span>
+            {ranOn ? (
+              <span className="text-xs text-slate-400" data-testid="finalize-ran-on">
+                {ranOn}
+              </span>
+            ) : null}
           </div>
           {meta.verdict ? <VerdictPill verdict={meta.verdict} /> : null}
         </header>
@@ -135,7 +144,12 @@ export default function FinalizeReviewRoundBlock({ message }: any) {
           <RepeatedFindingSuggestions runId={meta.runId} round={meta.round} />
         ) : null}
 
-        {meta.threads.length === 0 ? (
+        {meta.reusedFromMachine ? (
+          <p className="text-xs text-slate-400" data-testid="finalize-review-reused">
+            Approved on {meta.reusedFromMachine} for this exact commit, so the Hub did not review it
+            again.
+          </p>
+        ) : meta.threads.length === 0 ? (
           <p className="text-xs text-slate-500">No findings on this pass.</p>
         ) : (
           <div className="space-y-2">

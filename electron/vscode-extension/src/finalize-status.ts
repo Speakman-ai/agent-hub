@@ -56,7 +56,8 @@ export const runInProgress = shipRunInProgress;
  * other than in a push.
  */
 export function finalizePhase(run: ShipRun): string | null {
-  if (shipRunAwaitingAutoPush(run)) return 'push';
+  // A machine approval at Build and Push or Auto Merge goes on to the hand-off.
+  if (shipRunAwaitingAutoPush(run)) return run.ranOn ? 'handing off to the Hub' : 'push';
   if (run.status === 'pushed' && run.pushedLevel === 'merge') return 'merge';
   if (run.phase && PHASE_NAMES[run.phase]) return PHASE_NAMES[run.phase];
   if (run.active) return run.status === 'queued' || !run.phase ? 'queued' : run.phase;
@@ -195,6 +196,15 @@ function statusFor(
 ): FinalizeStatusView {
   if (starting) {
     const handingOff = starting.status === 'handing_off';
+    if (starting.status === 'finalizing_local') {
+      return {
+        text: '$(sync~spin) Finalize: starting on this machine',
+        tooltip:
+          'Agent Hub: rebase and review run on this machine; the session moves to the Hub after the reviewer approves. Click to follow it in the panel.',
+        tone: 'working',
+        clickStarts: false,
+      };
+    }
     return {
       text: `$(sync~spin) Finalize: ${handingOff ? 'handing off' : 'starting'}`,
       tooltip: handingOff
@@ -228,6 +238,7 @@ function statusFor(
       detail = 'fixing review changes';
     }
     const failing = counts.failed > 0 || changes || phase === 'fixing';
+    if (run.ranOn && run.active) detail += ` on ${literal(oneLine(run.ranOn, 80))}`;
     return {
       text: `$(sync~spin) Finalize: ${detail}`,
       tooltip: `Agent Hub: Finalize at ${level}, ${detail}. Click to follow it in the panel.`,
@@ -246,6 +257,15 @@ function statusFor(
           tooltip: `Agent Hub: Finalize pushed ${pr}. ${START_HINT}`,
           tone: 'success',
           clickStarts: false,
+        };
+      }
+      if (run.status === 'ready_to_push' && run.ranOn) {
+        const machine = literal(oneLine(run.ranOn, 80));
+        return {
+          text: `$(check) Finalize: approved on ${machine}`,
+          tooltip: `Agent Hub: the review passed on ${machine}; nothing was pushed. Run Agent Hub: Finalize to hand the session to the Hub for checks.`,
+          tone: 'success',
+          clickStarts: true,
         };
       }
       if (run.status === 'ready_to_push') {
@@ -324,6 +344,13 @@ export function finishedNotice(run: ShipRun): FinalizeNotice | null {
           severity: 'info',
           message: `Agent Hub: Finalize pushed ${pr}.${merge}`,
           prUrl: run.prUrl,
+        };
+      }
+      if (run.status === 'ready_to_push' && run.ranOn) {
+        return {
+          severity: 'info',
+          message: `Agent Hub: the review passed on ${oneLine(run.ranOn, 80)}. Run Finalize again to hand the session to the Hub for checks.`,
+          prUrl: null,
         };
       }
       if (run.status === 'ready_to_push') {

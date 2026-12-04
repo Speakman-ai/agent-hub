@@ -194,3 +194,15 @@ describe('finalizeTimeline utils', () => {
     });
   });
 });
+
+describe('finalizeRanOnLabel', () => {
+  it('names the machine or the Hub, and nothing for Hub sessions', async () => {
+    const { finalizeRanOnLabel } = await import('./finalizeTimeline');
+    const meta = (extra: Record<string, unknown>) =>
+      JSON.stringify({ kind: 'finalize_rebase_result', runId: 'r', round: 1, ok: true, ...extra });
+    expect(finalizeRanOnLabel(meta({ ranOn: { machine: 'Ana Mac' } }))).toBe('On Ana Mac');
+    expect(finalizeRanOnLabel(meta({ ranOn: { hub: true } }))).toBe('On the Hub');
+    expect(finalizeRanOnLabel(meta({}))).toBeNull();
+    expect(finalizeRanOnLabel(meta({ ranOn: { machine: '  ' } }))).toBeNull();
+  });
+});

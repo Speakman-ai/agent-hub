@@ -31,11 +31,20 @@ export const FINALIZE_TIMELINE_KINDS = [
 
 export type FinalizeTimelineKind = (typeof FINALIZE_TIMELINE_KINDS)[number];
 
+/**
+ * Where a Finalize step ran, for runs of desktop-run sessions: the machine's
+ * rebase and review, or the Hub's steps after the hand-off. Absent on runs of
+ * Hub sessions, where everything runs on the Hub.
+ */
+export type FinalizeRanOn = { machine: string } | { hub: true };
+
 export interface TimelineMessageDeps {
   stmts: Pick<Stmts, 'addMessage' | 'touchSession' | 'getMessageById'>;
   broadcast: BroadcastFn;
   newId?: () => string;
   log?: (msg: string) => void;
+  /** Stamped on every message this writes, as `ranOn`. */
+  ranOn?: FinalizeRanOn | null;
 }
 
 export interface ReviewRoundThreadSnapshot {
@@ -91,7 +100,11 @@ export function writeFinalizeTimelineMessage(
   const newId = deps.newId ?? (() => randomUUID());
   const log = deps.log ?? (() => {});
   const messageId = newId();
-  const metadata = JSON.stringify({ kind: args.kind, ...args.payload });
+  const metadata = JSON.stringify({
+    kind: args.kind,
+    ...args.payload,
+    ...(deps.ranOn ? { ranOn: deps.ranOn } : {}),
+  });
 
   try {
     deps.stmts.addMessage.run(
@@ -324,18 +337,23 @@ export function writeFinalizeReviewRoundTimeline(
     round: number;
     verdict: string;
     threads: ReviewRoundThreadSnapshot[];
+    /** The machine whose approval of this exact commit the Hub reused instead of reviewing. */
+    reusedFrom?: { machine: string; runId: string } | null;
   },
 ): string | null {
   const verdictLabel = args.verdict === 'approved' ? 'approved' : 'changes requested';
   return writeFinalizeTimelineMessage(deps, {
     sessionId: args.sessionId,
     kind: 'finalize_review_round',
-    content: `Review · round ${args.round} · ${verdictLabel}`,
+    content: args.reusedFrom
+      ? `Review · approved on ${args.reusedFrom.machine} · not repeated on the Hub`
+      : `Review · round ${args.round} · ${verdictLabel}`,
     payload: {
       runId: args.runId,
       round: args.round,
       verdict: args.verdict,
       threads: args.threads,
+      ...(args.reusedFrom ? { reusedFrom: args.reusedFrom } : {}),
     },
   });
 }
