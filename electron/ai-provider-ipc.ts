@@ -14,6 +14,7 @@ import {
 import { KEYSTORE_UNAVAILABLE_MESSAGE, KeystoreUnavailableError } from './key-cipher.js';
 import { scrubSecrets, type AiProviderGateway } from './ai-provider-auth.js';
 import { AiProviderInputError, type AiProviderStore } from './ai-provider-store.js';
+import type { AiUsageStore } from './ai-usage-store.js';
 
 export const AI_PROVIDER_CHANNELS = {
   list: 'ai-providers:list',
@@ -23,6 +24,8 @@ export const AI_PROVIDER_CHANNELS = {
   models: 'ai-providers:models',
   setModels: 'ai-providers:set-models',
   setDefaults: 'ai-providers:set-defaults',
+  usage: 'ai-providers:usage',
+  resetUsage: 'ai-providers:reset-usage',
 } as const;
 
 export interface IpcSenderEvent {
@@ -65,8 +68,9 @@ export function registerAiProviderIpc(opts: {
   isAllowedSender: (event: IpcSenderEvent) => boolean;
   store: AiProviderStore;
   gateway: AiProviderGateway;
+  usage: Pick<AiUsageStore, 'summary' | 'reset'>;
 }): void {
-  const { ipcMain, isAllowedSender, store, gateway } = opts;
+  const { ipcMain, isAllowedSender, store, gateway, usage } = opts;
 
   function handle(
     channel: string,
@@ -156,5 +160,13 @@ export function registerAiProviderIpc(opts: {
       defaults[purpose] = p[purpose] === null ? null : providerArg(p[purpose]);
     }
     return { ok: true, defaults: store.setDefaults(defaults) };
+  });
+
+  handle(AI_PROVIDER_CHANNELS.usage, () => ({ ok: true, usage: usage.summary() }));
+
+  handle(AI_PROVIDER_CHANNELS.resetUsage, (payload) => {
+    const provider = record(payload).provider;
+    usage.reset(provider === undefined || provider === null ? undefined : providerArg(provider));
+    return { ok: true, usage: usage.summary() };
   });
 }

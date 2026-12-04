@@ -201,6 +201,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           models: (provider) => ipcRenderer.invoke('ai-providers:models', { provider }),
           setModels: (payload) => ipcRenderer.invoke('ai-providers:set-models', payload),
           setDefaults: (payload) => ipcRenderer.invoke('ai-providers:set-defaults', payload),
+          usage: () => ipcRenderer.invoke('ai-providers:usage'),
+          resetUsage: (provider) =>
+            ipcRenderer.invoke('ai-providers:reset-usage', provider ? { provider } : {}),
         },
         focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
         onCodeModeRequest: (callback) => {

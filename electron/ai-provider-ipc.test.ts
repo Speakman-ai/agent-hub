@@ -9,6 +9,7 @@ import {
   type IpcSenderEvent,
 } from './ai-provider-ipc.js';
 import { createAiProviderStore } from './ai-provider-store.js';
+import { createAiUsageStore } from './ai-usage-store.js';
 import { isCodeModeLocalUiSender } from './code-mode-bridge.js';
 import { fakeCipher } from './test/fake-key-cipher.js';
 
@@ -25,6 +26,7 @@ function setup(opts: { available?: boolean; fetch?: (url: string) => Promise<Res
     fetch: opts.fetch ?? (async () => new Response(JSON.stringify({ data: [{ id: 'm1' }] }))),
   });
   const panels = new Set<number>();
+  const usage = createAiUsageStore(dir, { writeDelayMs: 0 });
   registerAiProviderIpc({
     ipcMain: { handle: (channel, listener) => handlers.set(channel, listener) },
     isAllowedSender: (event) =>
@@ -35,10 +37,11 @@ function setup(opts: { available?: boolean; fetch?: (url: string) => Promise<Res
       }),
     store,
     gateway,
+    usage,
   });
   const call = (origin: string, channel: string, payload?: unknown, senderId = 1) =>
     handlers.get(channel)!({ sender: { id: senderId }, senderFrame: { origin } }, payload);
-  return { call, store, panels, handlers };
+  return { call, store, panels, handlers, usage };
 }
 
 let dir: string;
@@ -148,6 +151,26 @@ describe('AI provider IPC', () => {
     ).toEqual({ ok: true, defaults: { completion: 'gemini', edit: null } });
     expect(await call(local, AI_PROVIDER_CHANNELS.list)).toMatchObject({
       defaults: { completion: 'gemini', edit: null },
+    });
+  });
+
+  it('returns usage counts and resets them for one provider or all', async () => {
+    const { call, usage } = setup();
+    usage.record({ provider: 'openai', purpose: 'completion', model: 'm', inputTokens: 10 });
+    usage.record({ provider: 'gemini', purpose: 'edit', model: 'g', outputTokens: 5 });
+    const local = LOCAL[0];
+    const before = (await call(local, AI_PROVIDER_CHANNELS.usage)) as any;
+    expect(before.ok).toBe(true);
+    expect(before.usage.providers.map((p: any) => p.provider)).toEqual(['openai', 'gemini']);
+    const after = (await call(local, AI_PROVIDER_CHANNELS.resetUsage, {
+      provider: 'openai',
+    })) as any;
+    expect(after.usage.providers.map((p: any) => p.provider)).toEqual(['gemini']);
+    const cleared = (await call(local, AI_PROVIDER_CHANNELS.resetUsage, {})) as any;
+    expect(cleared.usage.providers).toEqual([]);
+    expect(await call(local, AI_PROVIDER_CHANNELS.resetUsage, { provider: 'nope' })).toMatchObject({
+      ok: false,
+      errorKind: 'invalid_input',
     });
   });
 });

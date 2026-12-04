@@ -71,6 +71,8 @@ import { createRemoteHubKeystore } from './remote-hub-keystore.js';
 import { safeStorageCipher } from './key-cipher.js';
 import { createAiProviderStore } from './ai-provider-store.js';
 import { createAiProviderGateway } from './ai-provider-auth.js';
+import { createAiModelGateway } from './ai-model-gateway.js';
+import { createAiUsageStore } from './ai-usage-store.js';
 import { registerAiProviderIpc } from './ai-provider-ipc.js';
 import { pushSessionBranch } from './session-branch-push.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
@@ -484,8 +486,19 @@ const codeModeWindows = createCodeModeWindows({
   log: (message) => console.log(message),
 });
 
+// Bring-your-own-key AI providers. Keys stay in main: the model gateway adds
+// them to requests it sends straight to the provider for the editor.
+const aiProviderStore = createAiProviderStore(USER_DATA, keyCipher);
+const aiProviderGateway = createAiProviderGateway({ store: aiProviderStore });
+const aiUsageStore = createAiUsageStore(USER_DATA);
+const aiModelGateway = createAiModelGateway({
+  providers: aiProviderGateway,
+  usage: aiUsageStore,
+});
+
 // The bundled editor extension reaches the window through this loopback bridge.
 const editorBridge = createEditorBridge({
+  ai: aiModelGateway,
   // Read at call time: the search is created right below.
   refAnswer: (sessionId, answer) => codeModeRefSearch.answer(sessionId, answer),
   focusPanelTab: (sessionId, tab, target) => codeModeWindows.focusPanelTab(sessionId, tab, target),
@@ -1557,13 +1570,12 @@ ipcMain.on(CODE_MODE_LOCAL_UI_CHANNEL, (event) => {
 
 // Settings > AI providers: bring-your-own-key for the editor's AI features.
 // Keys stay in main; only the local UI may manage them.
-const aiProviderStore = createAiProviderStore(USER_DATA, keyCipher);
-const aiProviderGateway = createAiProviderGateway({ store: aiProviderStore });
 registerAiProviderIpc({
   ipcMain,
   isAllowedSender: senderIsLocalUi,
   store: aiProviderStore,
   gateway: aiProviderGateway,
+  usage: aiUsageStore,
 });
 
 // The preload exposes prepareLocalSession only when this answers true for the
@@ -1973,6 +1985,8 @@ const holdQuitForCodeServers = createCodeServerQuitGuard({
 });
 
 app.on('before-quit', (event) => {
+  // Counters are written a moment after each request; keep the last ones.
+  aiUsageStore.flush();
   if (!holdQuitForCodeServers(event)) return;
   desktopRunner.stopAll();
   automationIndicator?.dispose();

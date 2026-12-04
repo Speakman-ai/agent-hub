@@ -8,6 +8,7 @@ import type {
   AiProviderTestResult,
   AiProviderView,
   AiPurpose,
+  AiUsageSummary,
 } from '@shared/utils/aiProviders';
 
 /** What the desktop app's preload exposes as `window.electronAPI.aiProviders`. */
@@ -34,6 +35,10 @@ export interface AiProvidersBridge {
   setDefaults(
     input: Partial<AiProviderDefaults>,
   ): Promise<AiProvidersResult<{ defaults: AiProviderDefaults }>>;
+  /** Requests and tokens the editor's AI features used, counted on this computer. */
+  usage(): Promise<AiProvidersResult<{ usage: AiUsageSummary }>>;
+  /** Clear the counts for one provider, or all of them. */
+  resetUsage(provider?: AiProviderId): Promise<AiProvidersResult<{ usage: AiUsageSummary }>>;
 }
 
 /** The bridge, present only in the desktop app's own local UI. */

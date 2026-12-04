@@ -478,7 +478,7 @@ features:
   - id: ai-providers
     name: AI providers (bring-your-own-key for the Code mode editor)
     aliases: [ai providers, byok, provider api keys, editor ai keys, openai compatible endpoint]
-    description: Desktop app local UI only. Settings, AI providers holds API keys for Anthropic, OpenAI, Google Gemini and one custom OpenAI-compatible endpoint (base URL plus optional key), used by Tab completions and inline edit in the Code mode editor. Keys are encrypted with Electron safeStorage in the main process and never returned to the page (only a masked prefix), never sent to a Hub. Each provider has Save, Test (lists models from the provider) and Delete, plus a model per purpose; two selectors pick the provider for completions and for inline edit. Without secure storage the section says so and refuses to save.
+    description: Desktop app local UI only. Settings, AI providers holds API keys for Anthropic, OpenAI, Google Gemini and one custom OpenAI-compatible endpoint (base URL plus optional key), used by Tab completions and inline edit in the Code mode editor. Keys are encrypted with Electron safeStorage in the main process and never returned to the page (only a masked prefix), never sent to a Hub. Each provider has Save, Test (lists models from the provider) and Delete, plus a model per purpose; two selectors pick the provider for completions and for inline edit. Without secure storage the section says so and refuses to save. A note says code from the open file goes to the chosen provider. A Usage table shows requests and tokens per provider for today and the last 30 days (counted on this computer by the model gateway, counts only) with Reset per provider and Reset all. The model gateway in Electron main serves the editor extension's completion and edit requests over the editor bridge (POST /agent-hub/editor-bridge/v1/ai, streamed back as server-sent events, cancelled when the extension closes the connection).
     route: /#/settings
     steps:
       - Run the desktop app (Electron, local mode) and open Settings, AI providers
@@ -486,12 +486,15 @@ features:
       - Pick models for Tab completions and Inline edit, and choose the defaults at the top
       - For a local model server, enter http://127.0.0.1:<port>/v1 in the custom row and click Save, then Test
       - Click Delete on a saved provider
+      - From a Code mode window's extension, call streamAi (electron/vscode-extension/src/ai-client.ts) for a completion, then reopen Settings, AI providers and look at Usage
     proof:
       - After Save the row shows "Saved key <prefix>..." and the key field is empty; restarting the app still shows it
       - Test reports "Connected. N models available." or the provider's error in plain words (rejected key, no access, rate limited, network)
       - ai-provider-keys.json in the data dir holds only ciphertext; ai-providers.json holds no key
       - On a remote Hub page or a Code mode panel window.electronAPI.aiProviders is absent and the tab is hidden
       - A plain http URL to a non-loopback host, or one with a user name and password, is refused
+      - streamAi receives text deltas then a done result; the Usage row for that provider shows 1 more request and its tokens; ai-usage.json in the data dir holds counts and no prompt text
+      - Aborting streamAi mid-stream returns kind cancelled and the provider request stops; a bad key returns kind bad_key in plain words without the key
     paths:
       - electron/key-cipher.ts
       - electron/ai-provider-store.ts
@@ -500,6 +503,12 @@ features:
       - shared/utils/aiProviders.ts
       - client/src/components/AiProvidersSection.tsx
       - client/src/utils/aiProvidersBridge.ts
+      - client/src/components/AiUsagePanel.tsx
+      - electron/ai-model-gateway.ts
+      - electron/ai-model-adapters.ts
+      - electron/ai-usage-store.ts
+      - electron/code-mode-ai-protocol.ts
+      - electron/vscode-extension/src/ai-client.ts
 
   - id: desktop-automated-turns
     name: Automated turns on this computer (switch and indicator)
