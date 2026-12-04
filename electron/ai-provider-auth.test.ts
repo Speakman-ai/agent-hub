@@ -7,6 +7,8 @@ import {
   ANTHROPIC_VERSION,
   buildAuthHeaders,
   createAiProviderGateway,
+  describeHttpError,
+  parseRetryAfter,
   pickSuggested,
   scrubSecrets,
 } from './ai-provider-auth.js';
@@ -379,5 +381,27 @@ describe('secrets', () => {
     expect(headerBuilders).toEqual(['ai-provider-auth.ts']);
     const store = readFileSync(path.join(here, 'ai-provider-store.ts'), 'utf8');
     expect(store.match(/revealKey\(/g)).toHaveLength(1);
+  });
+});
+
+describe('generation errors', () => {
+  it('reads Retry-After as seconds or an HTTP date', () => {
+    const now = Date.parse('2026-12-04T12:00:00Z');
+    expect(parseRetryAfter('7', now)).toBe(7);
+    expect(parseRetryAfter('Fri, 04 Dec 2026 12:00:30 GMT', now)).toBe(30);
+    expect(parseRetryAfter('soon', now)).toBeUndefined();
+    expect(parseRetryAfter(null, now)).toBeUndefined();
+  });
+
+  it('names the model and keeps the models-list wording for Test', () => {
+    expect(
+      describeHttpError(404, null, null, { operation: 'generate', model: 'x-1' }),
+    ).toMatchObject({
+      kind: 'no_access',
+      message: expect.stringContaining('The model x-1 was not found'),
+    });
+    expect(describeHttpError(404, null, null).kind).toBe('not_found');
+    // Only a generation request can be too long.
+    expect(describeHttpError(413, null, null).kind).toBe('provider_error');
   });
 });

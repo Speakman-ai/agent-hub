@@ -48,6 +48,8 @@ beforeEach(() => {
     models: vi.fn().mockResolvedValue({ ok: true, models: [] }),
     setModels: vi.fn(),
     setDefaults: vi.fn(),
+    usage: vi.fn().mockResolvedValue({ ok: true, usage: { today: '2026-12-04', providers: [] } }),
+    resetUsage: vi.fn(),
   };
   (window as any).electronAPI = { isElectron: true, aiProviders: bridge };
   vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -58,6 +60,15 @@ afterEach(() => {
 });
 
 describe('AiProvidersSection', () => {
+  it('says code context goes to the chosen provider and shows usage', async () => {
+    render(<AiProvidersSection />);
+    expect((await screen.findByTestId('ai-providers-privacy')).textContent).toContain(
+      'sent to the provider chosen',
+    );
+    expect(await screen.findByTestId('ai-usage-empty')).toBeTruthy();
+    expect(bridge.usage).toHaveBeenCalled();
+  });
+
   it('shows only the masked prefix of a saved key', async () => {
     render(<AiProvidersSection />);
     const key = await screen.findByTestId('ai-provider-anthropic-key');

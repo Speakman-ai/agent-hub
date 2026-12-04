@@ -13,6 +13,7 @@
  *   Custom     GET <base URL>/models (OpenAI-compatible), Bearer when a key is saved
  */
 import {
+  AI_PROVIDER_LABELS,
   sameOrigin,
   validateCustomBaseUrl,
   type AiProviderErrorKind,
@@ -96,6 +97,8 @@ export class AiProviderRequestError extends Error {
   constructor(
     readonly kind: AiProviderErrorKind,
     message: string,
+    /** For `rate_limited`, when the provider said how long to wait. */
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
   }
@@ -113,15 +116,54 @@ function providerDetail(body: unknown): string | null {
   return typeof b.message === 'string' ? b.message : null;
 }
 
-/** Plain-words error for an HTTP failure, with the provider's own reason when it gives one. */
+/** Every string in an error body (codes, types, reasons), to classify it. */
+function errorCodes(body: unknown): string {
+  const out: string[] = [];
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 4) return;
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1);
+    else if (v && typeof v === 'object') for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  walk(body, 0);
+  return out.join(' ');
+}
+
+const CONTEXT_TOO_LONG =
+  /context_length_exceeded|prompt is too long|maximum context length|context window|exceeds the maximum number of tokens|too many tokens|input is too long/i;
+const INVALID_KEY =
+  /API_KEY_INVALID|API key not valid|invalid[ _-]?api[ _-]?key|incorrect api key/i;
+
+/** Seconds from a Retry-After header (seconds or an HTTP date), or undefined. */
+export function parseRetryAfter(
+  value: string | null | undefined,
+  now = Date.now(),
+): number | undefined {
+  if (!value) return undefined;
+  const text = value.trim();
+  if (/^\d+(\.\d+)?$/.test(text)) return Math.ceil(Number(text));
+  const at = Date.parse(text);
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(0, Math.ceil((at - now) / 1000));
+}
+
+/**
+ * Plain-words error for an HTTP failure, with the provider's own reason when
+ * it gives one. `operation` is what was asked: listing models (Test) or
+ * generating text (the model gateway).
+ */
 export function describeHttpError(
   status: number,
   body: unknown,
   key: string | null,
+  opts: { operation?: 'models' | 'generate'; model?: string; retryAfter?: string | null } = {},
 ): AiProviderRequestError {
+  const generate = opts.operation === 'generate';
   const detail = providerDetail(body);
   const suffix = detail ? ` Provider said: ${scrubSecrets(detail, key)}` : '';
-  if (status === 401) {
+  const codes = errorCodes(body);
+  const model = opts.model ? ` ${scrubSecrets(opts.model, key)}` : '';
+  if (status === 401 || (status === 400 && INVALID_KEY.test(codes))) {
     return new AiProviderRequestError(
       'bad_key',
       `The provider rejected the key. Check that it is complete and not revoked.${suffix}`,
@@ -130,20 +172,36 @@ export function describeHttpError(
   if (status === 403) {
     return new AiProviderRequestError(
       'no_access',
-      `The key was accepted but has no access to the models list.${suffix}`,
+      generate
+        ? `The key was accepted but has no access to the model${model}.${suffix}`
+        : `The key was accepted but has no access to the models list.${suffix}`,
     );
   }
   if (status === 429) {
+    const retryAfterSeconds = parseRetryAfter(opts.retryAfter);
+    const wait = retryAfterSeconds !== undefined ? ` Try again in ${retryAfterSeconds}s.` : '';
     return new AiProviderRequestError(
       'rate_limited',
-      `The provider is rate limiting this key, or its quota or spend limit is used up.${suffix}`,
+      `The provider is rate limiting this key, or its quota or spend limit is used up.${wait}${suffix}`,
+      retryAfterSeconds,
+    );
+  }
+  if (generate && (status === 413 || CONTEXT_TOO_LONG.test(codes))) {
+    return new AiProviderRequestError(
+      'context_too_long',
+      `The request is longer than the model${model} accepts. Send less context.${suffix}`,
     );
   }
   if (status === 404) {
-    return new AiProviderRequestError(
-      'not_found',
-      `No models endpoint at this address. Check the base URL; it usually ends in /v1.${suffix}`,
-    );
+    return generate
+      ? new AiProviderRequestError(
+          'no_access',
+          `The model${model} was not found, or this key cannot use it. Pick another model in Settings.${suffix}`,
+        )
+      : new AiProviderRequestError(
+          'not_found',
+          `No models endpoint at this address. Check the base URL; it usually ends in /v1.${suffix}`,
+        );
   }
   return new AiProviderRequestError(
     'provider_error',
@@ -151,7 +209,7 @@ export function describeHttpError(
   );
 }
 
-function describeNetworkError(err: unknown, url: string, key: string | null) {
+export function describeNetworkError(err: unknown, url: string, key: string | null) {
   const host = (() => {
     try {
       return new URL(url).host;
@@ -298,7 +356,22 @@ export interface ProviderForUse {
   redirect: 'manual';
   /** Fresh auth headers, built from the stored key at call time. */
   authHeaders(): Record<string, string>;
+  /** Text with this provider's key and anything key-shaped redacted, then shortened. */
+  scrub(text: string): string;
+  /** Typed error for a failed generation request; the key never appears in it. */
+  httpError(status: number, bodyText: string, retryAfter?: string | null): AiProviderRequestError;
+  /** Typed error for a fetch that threw (connection refused, reset, timeout). */
+  networkError(err: unknown): AiProviderRequestError;
 }
+
+export type ProviderForUseResult =
+  | { ok: true; use: ProviderForUse }
+  | { ok: false; kind: 'no_provider'; message: string };
+
+const PURPOSE_NAMES: Record<AiPurpose, string> = {
+  completion: 'Tab completions',
+  edit: 'inline edit',
+};
 
 export function createAiProviderGateway(opts: {
   store: AiProviderStore;
@@ -434,38 +507,103 @@ export function createAiProviderGateway(opts: {
     }
   }
 
-  /** The provider and model chosen for a purpose, or null when none is set up. */
-  function getProviderForUse(purpose: AiPurpose): ProviderForUse | null {
-    const id = store.defaults()[purpose];
-    if (!id) return null;
+  /**
+   * The provider and model for a purpose: the user's choice in Settings, or
+   * `override` (a saved provider, a model id) when the caller names one.
+   */
+  function resolveProviderForUse(
+    purpose: AiPurpose,
+    override: { provider?: AiProviderId; model?: string } = {},
+  ): ProviderForUseResult {
+    const noProvider = (message: string) => ({
+      ok: false as const,
+      kind: 'no_provider' as const,
+      message,
+    });
+    const id = override.provider ?? store.defaults()[purpose];
+    if (!id) {
+      return noProvider(
+        `No AI provider is chosen for ${PURPOSE_NAMES[purpose]}. Choose one in Settings > AI providers.`,
+      );
+    }
     const saved = store.get(id);
     const revision = store.revisionOf(id);
-    const model = saved.models[purpose];
-    if (!saved.configured || !model || revision === null) return null;
+    if (!saved.configured || revision === null) {
+      return noProvider(
+        `${AI_PROVIDER_LABELS[id]} is not set up. Add it in Settings > AI providers.`,
+      );
+    }
+    const model = override.model ?? saved.models[purpose];
+    if (!model) {
+      return noProvider(
+        `No ${AI_PROVIDER_LABELS[id]} model is chosen for ${PURPOSE_NAMES[purpose]}. Pick one in Settings > AI providers.`,
+      );
+    }
     const baseUrl = id === 'custom' ? saved.baseUrl : PROVIDER_API_BASES[id];
-    if (!baseUrl) return null;
+    if (!baseUrl)
+      return noProvider('The custom endpoint has no base URL. Set it in Settings > AI providers.');
     const kind = providerKind(id);
+    // Only the configuration this object describes; after a later save the
+    // caller must ask again rather than mix URL and key.
+    const key = () => {
+      if (store.revisionOf(id) !== revision) {
+        throw new AiProviderRequestError(
+          'invalid_input',
+          'The AI provider settings changed. Try again.',
+        );
+      }
+      return store.revealKey(id, revision);
+    };
+    // The key last put into a header. Redaction uses it even after the
+    // settings change, since an error can still echo the key that was sent.
+    let sentKey: string | null = null;
+    // Best effort: a key that cannot be read has nothing to redact beyond its shape.
+    const keyForScrub = () => {
+      if (sentKey) return sentKey;
+      try {
+        return key();
+      } catch {
+        return null;
+      }
+    };
     return {
-      provider: id,
-      kind,
-      baseUrl,
-      model,
-      redirect: 'manual',
-      // Headers come only from the configuration this object describes; after
-      // a later save the caller must ask again rather than mix URL and key.
-      authHeaders: () => {
-        if (store.revisionOf(id) !== revision) {
-          throw new AiProviderRequestError(
-            'invalid_input',
-            'The AI provider settings changed. Try again.',
-          );
-        }
-        return buildAuthHeaders(kind, store.revealKey(id, revision));
+      ok: true,
+      use: {
+        provider: id,
+        kind,
+        baseUrl,
+        model,
+        redirect: 'manual',
+        authHeaders: () => {
+          const k = key();
+          if (k) sentKey = k;
+          return buildAuthHeaders(kind, k);
+        },
+        scrub: (text) => scrubSecrets(text, keyForScrub()),
+        httpError: (status, bodyText, retryAfter) => {
+          const k = keyForScrub();
+          let body: unknown;
+          try {
+            body = bodyText ? JSON.parse(bodyText) : null;
+          } catch {
+            body = redactSecrets(bodyText, k);
+          }
+          // Some servers wrap the error in a list (Gemini streams do).
+          if (Array.isArray(body) && body.length === 1) body = body[0];
+          return describeHttpError(status, body, k, { operation: 'generate', model, retryAfter });
+        },
+        networkError: (err) => describeNetworkError(err, baseUrl, keyForScrub()),
       },
     };
   }
 
-  return { test, listModels, getProviderForUse };
+  /** The provider and model chosen for a purpose, or null when none is set up. */
+  function getProviderForUse(purpose: AiPurpose): ProviderForUse | null {
+    const r = resolveProviderForUse(purpose);
+    return r.ok ? r.use : null;
+  }
+
+  return { test, listModels, getProviderForUse, resolveProviderForUse };
 }
 
 export type AiProviderGateway = ReturnType<typeof createAiProviderGateway>;

@@ -32,7 +32,11 @@ export type AiProviderErrorKind =
   | 'network'
   | 'provider_error'
   | 'invalid_input'
-  | 'storage_unavailable';
+  | 'storage_unavailable'
+  /** The rest only come from the model gateway, never from Test. */
+  | 'no_provider'
+  | 'context_too_long'
+  | 'timeout';
 
 export interface AiProviderTestResult {
   ok: boolean;
@@ -143,4 +147,36 @@ export function sameOrigin(a: string | null | undefined, b: string | null | unde
   } catch {
     return false;
   }
+}
+
+/** Requests and tokens the model gateway counted. No prompt or answer text is kept. */
+export interface AiUsageTotals {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Part of inputTokens the provider served from its prompt cache. */
+  cachedInputTokens: number;
+  errors: number;
+}
+
+export interface AiUsageBreakdown {
+  model: string;
+  purpose: AiPurpose;
+  today: AiUsageTotals;
+  last30Days: AiUsageTotals;
+}
+
+export interface AiProviderUsage {
+  provider: AiProviderId;
+  today: AiUsageTotals;
+  last30Days: AiUsageTotals;
+  /** Per model and purpose, busiest first. */
+  breakdown: AiUsageBreakdown[];
+}
+
+export interface AiUsageSummary {
+  /** Local date of today's bucket, YYYY-MM-DD. */
+  today: string;
+  /** Only providers with any use in the last 30 days. */
+  providers: AiProviderUsage[];
 }

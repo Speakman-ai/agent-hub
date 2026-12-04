@@ -38,6 +38,8 @@ describe('preload AI providers API', () => {
     await ai.models('openai');
     await ai.setModels({ provider: 'openai', completion: 'm' });
     await ai.setDefaults({ completion: 'openai' });
+    await ai.usage();
+    await ai.resetUsage('openai');
     const channels = invoke.mock.calls.map((c) => (c as unknown[])[0]);
     expect(new Set(channels)).toEqual(new Set(Object.values(AI_PROVIDER_CHANNELS)));
   });

@@ -10,6 +10,7 @@ import {
   type AiPurpose,
 } from '@shared/utils/aiProviders';
 import { aiProvidersBridge, type AiProvidersBridge } from '../utils/aiProvidersBridge';
+import AiUsagePanel from './AiUsagePanel';
 
 const PURPOSE_LABELS: Record<AiPurpose, string> = {
   completion: 'Tab completions',
@@ -384,6 +385,10 @@ export default function AiProvidersSection() {
           computer, encrypted in its keychain, and requests go straight from this computer to the
           provider. They are never sent to an Agent Hub server.
         </p>
+        <p className="mt-1 text-sm text-gray-400" data-testid="ai-providers-privacy">
+          When Tab completions or inline edit are on, code from the open file is sent to the
+          provider chosen for that feature.
+        </p>
       </div>
 
       {error && (
@@ -467,6 +472,11 @@ export default function AiProvidersSection() {
               }
             />
           ))}
+
+          <AiUsagePanel
+            bridge={bridge}
+            providerNames={Object.fromEntries(state.providers.map((p) => [p.id, providerTitle(p)]))}
+          />
         </>
       )}
     </div>

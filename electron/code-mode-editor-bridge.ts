@@ -12,6 +12,10 @@
  * extension has not acked (it is reloading, say) is kept for EVENT_HOLD_MS
  * and sent again on the next stream; after that `push` resolves with an
  * error the caller can show.
+ *
+ * Editor AI requests (code-mode-ai-protocol.ts) use their own POST route with
+ * a larger body cap; the answer streams back on that response. A dropped
+ * connection, a revoked token or closing the bridge cancels the request.
  */
 import { randomBytes, timingSafeEqual } from 'crypto';
 import http from 'http';
@@ -42,6 +46,13 @@ import {
   type TurnFileContent,
   type TurnFileMoment,
 } from './code-mode-editor-protocol.js';
+import {
+  EDITOR_BRIDGE_AI_MAX_BODY_BYTES,
+  EDITOR_BRIDGE_AI_PATH,
+  type AiStreamEvent,
+  type AiStreamResult,
+} from './code-mode-ai-protocol.js';
+import type { AiStreamCall } from './ai-model-gateway.js';
 import type { EditorFinalizeResult } from './code-mode-finalize.js';
 import type { EditorReviewResult } from './code-mode-on-demand-review.js';
 import type { TurnRequestResult } from './code-mode-turn-changes.js';
@@ -136,6 +147,11 @@ export interface EditorBridgeDeps {
     start(target: EditorBridgeTarget): Promise<EditorReviewResult>;
     cancel(target: EditorBridgeTarget): Promise<EditorReviewResult>;
   };
+  /** The model gateway for editor AI requests; `windowKey` is per window. */
+  ai?: {
+    stream(call: AiStreamCall): Promise<AiStreamResult>;
+    cancelWindow(windowKey: string): void;
+  };
   /** The extension's answer to a `refQuery` event; false when no search waits for it. */
   refAnswer?(sessionId: string, answer: RefAnswer): boolean;
   log?: (message: string) => void;
@@ -192,6 +208,8 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
   // Per token: open event streams (newest last) and events not yet acked.
   const streams = new Map<string, http.ServerResponse[]>();
   const pending = new Map<string, PendingEvent[]>();
+  // Per token: editor AI requests streaming right now.
+  const aiRequests = new Map<string, Set<AbortController>>();
   let eventSeq = 0;
   let server: http.Server | null = null;
   let listening: Promise<number> | null = null;
@@ -517,8 +535,9 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     const port = (server?.address() as AddressInfo | null)?.port;
     const isEvents = req.method === 'GET' && req.url === EDITOR_BRIDGE_EVENTS_PATH;
     const isMessage = req.method === 'POST' && req.url === EDITOR_BRIDGE_PATH;
+    const isAi = req.method === 'POST' && req.url === EDITOR_BRIDGE_AI_PATH;
     if (
-      !(isEvents || isMessage) ||
+      !(isEvents || isMessage || isAi) ||
       req.headers.origin !== undefined ||
       req.headers.host !== `${LOOPBACK}:${port}`
     ) {
@@ -537,11 +556,12 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       openStream(token, req, res);
       return;
     }
+    const maxBytes = isAi ? EDITOR_BRIDGE_AI_MAX_BODY_BYTES : EDITOR_BRIDGE_MAX_BODY_BYTES;
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of req) {
       size += (chunk as Buffer).length;
-      if (size > EDITOR_BRIDGE_MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         send(fail(413, 'bad-request', 'Message too large.'));
         req.destroy();
         return;
@@ -555,7 +575,72 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       send(fail(400, 'bad-request', 'Body is not JSON.'));
       return;
     }
+    if (isAi) {
+      if (!deps.ai) {
+        send(fail(503, 'unavailable', 'Editor AI is not available here.'));
+        return;
+      }
+      // Revoked while the body was being read.
+      if (!registrations.has(token)) {
+        send(fail(401, 'unauthorized', 'Missing or unknown bridge token.'));
+        return;
+      }
+      await streamAi(deps.ai, token, body, res);
+      return;
+    }
     send(await handle(token, body));
+  }
+
+  /** Run one AI request and stream its events on the response. */
+  async function streamAi(
+    ai: NonNullable<EditorBridgeDeps['ai']>,
+    token: string,
+    body: unknown,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    res.socket?.setNoDelay(true);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+    const controller = new AbortController();
+    const running = aiRequests.get(token) ?? new Set<AbortController>();
+    aiRequests.set(token, running);
+    running.add(controller);
+    // The extension cancels by closing the connection.
+    res.on('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+    const write = (event: AiStreamEvent) => {
+      if (live(res)) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    try {
+      const result = await ai.stream({
+        windowKey: token,
+        request: body,
+        signal: controller.signal,
+        onDelta: (text) => write({ type: 'delta', text }),
+      });
+      write(
+        result.ok
+          ? {
+              type: 'done',
+              finishReason: result.finishReason,
+              usage: result.usage,
+              provider: result.provider,
+              model: result.model,
+            }
+          : { type: 'error', error: result.error },
+      );
+    } finally {
+      running.delete(controller);
+      if (running.size === 0 && aiRequests.get(token) === running) aiRequests.delete(token);
+      if (live(res)) res.end();
+    }
+  }
+
+  /** Cancel a window's AI requests: its token was revoked or the bridge is closing. */
+  function cancelAi(token: string): void {
+    for (const c of aiRequests.get(token) ?? []) c.abort();
+    aiRequests.delete(token);
+    deps.ai?.cancelWindow(token);
   }
 
   function listen(): Promise<number> {
@@ -591,6 +676,7 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       })),
       revoke: () => {
         registrations.delete(token);
+        cancelAi(token);
         for (const res of streams.get(token) ?? []) res.end();
         streams.delete(token);
         settle(token, () => ({
@@ -603,6 +689,7 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
 
   function close(): Promise<void> {
     for (const token of [...registrations.keys()]) {
+      cancelAi(token);
       for (const res of streams.get(token) ?? []) res.end();
       settle(token, () => ({ ok: false, error: 'Agent Hub is shutting down.' }));
     }
