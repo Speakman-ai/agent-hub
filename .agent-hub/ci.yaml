@@ -184,6 +184,27 @@ jobs:
           fi
           npm run verify:formal:ci
 
+  # ── code-server patch series (finalize-only) ────────────────────────
+  # When a change touches editor-build/, fetches the code-server commit pinned
+  # in editor-build/upstream.json (shallow, from github.com) and applies
+  # upstream's patch series and then ours with git apply, which never fuzzes.
+  # Any reject fails the job. Apply only: the build runs in GitHub Actions
+  # (.github/workflows/editor-build.yml) after merge. Also fails when the pin
+  # or the patches change without a new build revision. Prints what it
+  # skipped and exits 0 otherwise. The pristine checkout is cached per pin.
+  # Mapped `finalize-only` in .agent-hub/ci-mirror.yaml.
+  editor-build:
+    runs-on: ubuntu-24.04
+    retries: 1
+    paths:
+      - editor-build/**
+    cache:
+      - key: editor-build-src-${{ hashFiles('editor-build/upstream.json') }}
+        path: editor-build
+    steps:
+      - name: Apply the code-server patch series
+        run: editor-build/scripts/ci-apply-check.sh
+
   # ── GHA `secret-scan` gate (ci.yml) ─────────────────────────────────
   # Working-tree gitleaks scan. The run script below is kept BYTE-IDENTICAL to
   # the `secret-scan` job in .github/workflows/ci.yml so `npm run

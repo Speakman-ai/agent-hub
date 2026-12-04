@@ -1,0 +1,36 @@
+Use Agent Hub as the product short name
+
+Sets nameShort in the product.json that build-vscode.sh writes, and makes the
+"Sign out of {0}" menu item read nameShort instead of the hardcoded
+'code-server', so the account menu reads "Sign out of Agent Hub". nameLong,
+applicationName and the data folder keep upstream's values; the rest of the
+naming changes belong in later patches.
+
+To check: start the build with --auth password and open the application menu.
+
+Index: code-server/ci/build/build-vscode.sh
+===================================================================
+--- code-server.orig/ci/build/build-vscode.sh
++++ code-server/ci/build/build-vscode.sh
+@@ -80,7 +80,7 @@
+     "enableTelemetry": true,
+     "quality": "stable",
+     "codeServerVersion": "$VERSION",
+-    "nameShort": "code-server",
++    "nameShort": "Agent Hub",
+     "nameLong": "code-server",
+     "applicationName": "code-server",
+     "dataFolderName": ".code-server",
+Index: code-server/lib/vscode/src/vs/workbench/browser/client.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/browser/client.ts
++++ code-server/lib/vscode/src/vs/workbench/browser/client.ts
+@@ -160,7 +160,7 @@
+ 			MenuRegistry.appendMenuItem(menuId, {
+ 				command: {
+ 					id: CodeServerClient.LOGOUT_COMMAND_ID,
+-					title: localize('logout', "Sign out of {0}", 'code-server'),
++					title: localize('logout', "Sign out of {0}", this.productService.nameShort),
+ 				},
+ 			});
+ 		}

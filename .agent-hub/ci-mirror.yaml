@@ -47,3 +47,7 @@ jobs:
   # Finalize-only gate. Testing moved off GitHub Actions, so there is no GHA job
   # to mirror.
   formal-verify: finalize-only
+  # No in-scope GitHub counterpart: the code-server patch apply check guards
+  # editor-build/ before merge; the real build runs post-merge in
+  # editor-build.yml, which is outside the PR-gate scope mirrored here.
+  editor-build: finalize-only
