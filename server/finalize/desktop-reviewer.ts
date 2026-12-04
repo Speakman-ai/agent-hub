@@ -46,6 +46,7 @@ import type {
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import type { ReviewerCancelSignal } from './reviewer-dispatch.js';
 import { waitingForMachine, type ReportFinalizePhaseDetail } from './machine-wait.js';
+import { ReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
 import {
   claimSessionProcessSlot,
   releaseSessionProcessSlot,
@@ -411,6 +412,12 @@ export async function runDesktopReviewerTurn(
     if (cancelled) throw new Error('cancelled');
     if (timedOut) throw new Error(`reviewer turn timed out after ${args.timeoutMs}ms`);
     if (err instanceof DesktopRunnerTurnError) {
+      // Same infrastructure failure as a Hub review that cannot read its worktree.
+      if (err.reason === 'worktree_unreadable') {
+        throw new ReviewerWorktreeUnreadableError(
+          `on ${machine}, ${sanitizeFailureText(err.message).replace(/^The reviewer could not read the worktree: /, '')}`,
+        );
+      }
       if (err.code === 'engine_unavailable' && err.engineFailure) {
         throw new DesktopReviewError(
           'engine_unavailable',

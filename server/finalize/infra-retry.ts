@@ -212,6 +212,11 @@ export const INFRA_FAILURE_REASONS = [
   // retries. Not the change set; a later run usually finds the model back.
   // Conservative cap, so a long outage still parks with a notice.
   'reviewer_model_unavailable',
+  // The reviewer could not read the worktree (its sandbox cannot run on the
+  // host and Landlock cannot keep a fallback read-only, or the Hub itself cannot read it).
+  // A host problem, never the change set. Conservative cap: a persistent
+  // fault parks with the timeline message that says what failed.
+  'reviewer_worktree_unreadable',
 ] as const;
 
 /**

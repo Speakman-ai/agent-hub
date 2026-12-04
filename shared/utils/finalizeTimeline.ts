@@ -17,6 +17,7 @@ export const FINALIZE_TIMELINE_KINDS = [
   'finalize_review_stalled',
   'finalize_review_not_converging',
   'finalize_review_disputed',
+  'finalize_review_unreadable',
 ];
 
 function parseRaw(metadataString: any) {
@@ -62,6 +63,17 @@ export function isFinalizeStepOutputMessage(metadataString: any) {
   return parseFinalizeTimelineKind(metadataString) === 'finalize_step_output';
 }
 
+/** Why a review pass read only the diff, as the round block says it. */
+export function diffOnlyReviewLabel(reason: 'no_access' | 'reads_failed' | null): string | null {
+  if (reason === 'no_access') {
+    return 'Diff-only review: the reviewer could not read the worktree, so it did not check the code around the change.';
+  }
+  if (reason === 'reads_failed') {
+    return 'Diff-only review: the reviewer sandbox refused every file read, so it did not check the code around the change.';
+  }
+  return null;
+}
+
 export function parseFinalizeReviewRoundMetadata(metadataString: any) {
   const parsed = parseFinalizeTimelineMetadata(metadataString);
   if (!parsed || parsed.kind !== 'finalize_review_round') return null;
@@ -74,6 +86,11 @@ export function parseFinalizeReviewRoundMetadata(metadataString: any) {
     /** The machine whose approval of this commit the Hub reused instead of reviewing again. */
     reusedFromMachine:
       reused && typeof reused.machine === 'string' && reused.machine ? reused.machine : null,
+    /** The pass reviewed the diff alone (`no_access` / `reads_failed`); null when it read the worktree. */
+    diffOnly:
+      parsed.diffOnly === 'no_access' || parsed.diffOnly === 'reads_failed'
+        ? (parsed.diffOnly as 'no_access' | 'reads_failed')
+        : null,
   };
 }
 

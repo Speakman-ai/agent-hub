@@ -173,6 +173,32 @@ describe('buildSessionMultiSpawnArgs', () => {
   // engine's auto-approve flag so the reviewer can read worktree files the
   // inline diff omitted. Without it, headless tool calls block on an approval
   // that never comes and the reviewer ends with no verdict (review_failed).
+  it('codex-cli reviewer keeps --sandbox read-only unless the read check chose guarded mode', () => {
+    const base = {
+      engine: 'codex-cli' as const,
+      model: 'gpt-5.4',
+      systemPrompt: 'sys',
+      userPrompt: 'user',
+      bins,
+      advisory: true,
+      reviewerReadOnly: true,
+      codexDangerBypass: true,
+    };
+    const sandboxed = buildSessionMultiSpawnArgs({ ...base, reviewerSandbox: 'sandbox' });
+    expect(sandboxed.args).toEqual(expect.arrayContaining(['--sandbox', 'read-only']));
+    expect(sandboxed.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+    const guarded = buildSessionMultiSpawnArgs({ ...base, reviewerSandbox: 'guarded' });
+    expect(guarded.args).toContain('--dangerously-bypass-approvals-and-sandbox');
+    expect(guarded.args).not.toContain('read-only');
+    // Guarded is only for reviewer turns, never a plain advisory turn.
+    const advisor = buildSessionMultiSpawnArgs({
+      ...base,
+      reviewerReadOnly: false,
+      reviewerSandbox: 'guarded',
+    });
+    expect(advisor.args).toEqual(expect.arrayContaining(['--sandbox', 'read-only']));
+  });
+
   it('grok-cli keeps --always-approve on reviewerReadOnly advisory turns', () => {
     const plan = buildSessionMultiSpawnArgs({
       engine: 'grok-cli',

@@ -2159,6 +2159,14 @@ components:
                 - approved
                 - changes_requested
                 - null
+            reviewerDiffOnly:
+              type: string
+              nullable: true
+              enum:
+                - no_access
+                - reads_failed
+                - null
+              description: "Set when the latest review pass did not read the worktree and reviewed the diff alone: `no_access` (the read check failed and the project allows diff-only reviews) or `reads_failed` (its sandbox refused every read). Null when it read the worktree."
             prUrl:
               type: string
               nullable: true
@@ -2261,6 +2269,7 @@ components:
             - active
             - failureReason
             - reviewerVerdict
+            - reviewerDiffOnly
             - prUrl
             - pushedLevel
             - ranOn
@@ -67060,6 +67069,13 @@ paths:
                       type: boolean
                       description: When the default branch moves onto files an open native PR changes, run Update branch on the PR so its checks re-run against the new base.
                   description: Merged over the stored value; `null` clears it.
+                finalizeReview:
+                  type: object
+                  nullable: true
+                  properties:
+                    allowDiffOnly:
+                      type: boolean
+                  description: "Finalize review policy, merged over the stored value; `null` clears it. `allowDiffOnly` (default false): when the reviewer cannot read the worktree, review the diff alone and mark the verdict diff-only instead of failing the review step as infrastructure."
                 workInPlace:
                   type: boolean
                   nullable: true
@@ -67755,6 +67771,13 @@ paths:
                       type: boolean
                       description: When the default branch moves onto files an open native PR changes, run Update branch on the PR so its checks re-run against the new base.
                   description: Merged over the stored value; `null` clears it.
+                finalizeReview:
+                  type: object
+                  nullable: true
+                  properties:
+                    allowDiffOnly:
+                      type: boolean
+                  description: "Finalize review policy, merged over the stored value; `null` clears it. `allowDiffOnly` (default false): when the reviewer cannot read the worktree, review the diff alone and mark the verdict diff-only instead of failing the review step as infrastructure."
                 workInPlace:
                   type: boolean
                   nullable: true

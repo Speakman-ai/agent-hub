@@ -75,6 +75,8 @@ export class DesktopRunnerTurnError extends Error {
     message: string,
     /** With `engine_unavailable`: the engine that could not start on the machine. */
     readonly engineFailure: EngineStartFailure | null = null,
+    /** The machine's reviewer could not read the worktree. */
+    readonly reason: 'worktree_unreadable' | null = null,
   ) {
     super(message);
     this.name = 'DesktopRunnerTurnError';
@@ -443,7 +445,12 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         if (!turn || turn.sessionId !== frame.sessionId) return;
         entry.turns.delete(frame.turnId);
         turn.fail(
-          new DesktopRunnerTurnError(frame.code, frame.message, frame.engineFailure ?? null),
+          new DesktopRunnerTurnError(
+            frame.code,
+            frame.message,
+            frame.engineFailure ?? null,
+            frame.reason ?? null,
+          ),
         );
         return;
       }

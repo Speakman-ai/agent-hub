@@ -31,7 +31,7 @@ export type ReviewHistoryStmtKey =
   | 'setFinalizeReviewFindingStillRaised';
 
 export type ReviewHistoryWriteStmts = Pick<Stmts, ReviewHistoryStmtKey> &
-  Partial<Pick<Stmts, 'setFinalizeReviewRoundHeadSha'>>;
+  Partial<Pick<Stmts, 'setFinalizeReviewRoundHeadSha' | 'setFinalizeReviewRoundDiffOnly'>>;
 
 export const UNCATEGORIZED_REVIEW_FINDING = 'uncategorized';
 
@@ -55,6 +55,8 @@ export interface RecordReviewRoundInput {
   loopRound: number;
   /** The commit the pass reviewed. */
   headSha?: string | null;
+  /** The pass reviewed the diff alone (`no_access` / `reads_failed`). */
+  diffOnly?: string | null;
   findings: readonly ReviewHistoryFindingInput[];
   now?: number;
   newId?: () => string;
@@ -147,6 +149,7 @@ export function recordReviewRound(
     now,
   );
   if (input.headSha) stmts.setFinalizeReviewRoundHeadSha?.run(input.headSha, roundId);
+  if (input.diffOnly) stmts.setFinalizeReviewRoundDiffOnly?.run(input.diffOnly, roundId);
 
   const stored: Spot[] = [];
   for (const f of input.findings) {

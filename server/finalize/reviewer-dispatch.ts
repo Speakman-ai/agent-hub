@@ -72,6 +72,7 @@ import { SAFE_ARG_STRLEN_BYTES } from '../spawn-prompt-payload.js';
 import {
   readFinalizeLoopRound,
   writeFinalizeReviewRoundTimeline,
+  writeFinalizeTimelineMessage,
   type FinalizeRanOn,
   type TimelineMessageDeps,
 } from './timeline-message.js';
@@ -84,6 +85,7 @@ import {
 import { recordReviewRound, type ReviewHistoryWriteStmts } from './review-history.js';
 import { isReviewerInfraStallError, reviewerStallCauseLabel } from './reviewer-infra-stall.js';
 import { isReviewerModelUnavailableError } from './reviewer-provider-error.js';
+import { isReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -303,6 +305,13 @@ export interface ReviewerRunResult {
   selection?: ReviewerSelection;
   /** The engine and model that produced the verdict; `fallback` when the configured fallback did. */
   reviewedBy?: { engine: string; model: string; fallback: boolean };
+  /**
+   * Set when the reviewer did not see the worktree and reviewed the diff
+   * alone: `no_access` when the pre-review read check failed and the project
+   * allows diff-only reviews, `reads_failed` when its sandbox refused every
+   * read it tried.
+   */
+  diffOnly?: { reason: 'no_access' | 'reads_failed'; detail: string | null };
 }
 
 /**
@@ -367,7 +376,8 @@ export interface ReviewerDispatchDeps {
   > &
     // Review history writers. Optional so narrow test fakes still type-check;
     // production passes the full Stmts and history is always recorded.
-    Partial<ReviewHistoryWriteStmts>;
+    Partial<ReviewHistoryWriteStmts> &
+    Partial<Pick<Stmts, 'updateFinalizeRunReviewerDiffOnly'>>;
   broadcast: BroadcastFn;
   /** The reviewer driver. See {@link RunReviewerOnLocalDiff}. */
   runReviewer: RunReviewerOnLocalDiff;
@@ -465,6 +475,7 @@ export type ReviewerDispatchOutcome =
         | 'review_failed'
         | 'review_stalled'
         | 'reviewer_model_unavailable'
+        | 'reviewer_worktree_unreadable'
         | 'no_worktree'
         | 'no_diff_inputs';
       detail: string;
@@ -583,6 +594,25 @@ export async function runReviewerDispatch(
     // reviewer failure (unparseable verdict, real bug) stays `review_failed`.
     // Every attempt hit a passing provider error (capacity, overload, rate
     // limit): infrastructure, retried later as a new run like other infra.
+    // The reviewer could not read the worktree it reviews. No verdict from
+    // the diff alone: say why in the timeline and stop as infrastructure.
+    if (isReviewerWorktreeUnreadableError(err)) {
+      writeFinalizeTimelineMessage(reviewerTimelineDeps(deps), {
+        sessionId: opts.sessionId,
+        kind: 'finalize_review_unreadable',
+        content: `Review did not run: ${msg}. This is a problem with the review host, not your change.`,
+        payload: { runId: opts.runId, reason: err.reason },
+      });
+      return terminate(
+        stmts,
+        broadcast,
+        opts.runId,
+        opts.sessionId ?? null,
+        'reviewer_worktree_unreadable',
+        msg,
+        0,
+      );
+    }
     if (isReviewerModelUnavailableError(err)) {
       return terminate(
         stmts,
@@ -663,6 +693,7 @@ export async function runReviewerDispatch(
       });
     }
     stmts.updateFinalizeRunReviewerVerdict.run(result.verdict, opts.runId);
+    stmts.updateFinalizeRunReviewerDiffOnly?.run(result.diffOnly?.reason ?? null, opts.runId);
     recordReviewHistory(
       stmts,
       transactional,
@@ -672,6 +703,7 @@ export async function runReviewerDispatch(
       created,
       newId,
       inputs.headSha,
+      result.diffOnly?.reason ?? null,
     );
     return rows;
   });
@@ -699,6 +731,7 @@ export async function runReviewerDispatch(
     runId: opts.runId,
     round: readFinalizeLoopRound(runRow),
     verdict: result.verdict,
+    ...(result.diffOnly ? { diffOnly: result.diffOnly.reason } : {}),
     threads: insertedRows.map((row) => ({
       id: row.id,
       file_path: row.file_path,
@@ -734,6 +767,7 @@ function recordReviewHistory(
   now: number,
   newId: () => string,
   headSha: string,
+  diffOnly: string | null = null,
 ): void {
   const history = pickReviewHistoryStmts(stmts);
   if (!history) return;
@@ -751,6 +785,7 @@ function recordReviewHistory(
         now,
         newId,
         headSha,
+        diffOnly,
       }),
     );
   } catch (err) {
@@ -843,6 +878,7 @@ function terminate(
     | 'review_failed'
     | 'review_stalled'
     | 'reviewer_model_unavailable'
+    | 'reviewer_worktree_unreadable'
     | 'no_worktree'
     | 'no_diff_inputs',
   detail: string,
@@ -853,7 +889,9 @@ function terminate(
   // so the UI and the human read it as "not your change". Every other reason
   // here is a genuine dispatch failure → `failed`.
   const status: FinalizeRunStatus =
-    reason === 'review_stalled' || reason === 'reviewer_model_unavailable'
+    reason === 'review_stalled' ||
+    reason === 'reviewer_model_unavailable' ||
+    reason === 'reviewer_worktree_unreadable'
       ? 'infra_error'
       : 'failed';
   stmts.failFinalizeRun.run(status, reason, runId);

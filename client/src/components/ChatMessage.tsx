@@ -469,7 +469,8 @@ function ChatMessage({
     if (
       finalizeKind === 'finalize_review_stalled' ||
       finalizeKind === 'finalize_review_not_converging' ||
-      finalizeKind === 'finalize_review_disputed'
+      finalizeKind === 'finalize_review_disputed' ||
+      finalizeKind === 'finalize_review_unreadable'
     ) {
       return <FinalizeReviewNoticeBlock message={message} />;
     }

@@ -112,6 +112,35 @@ describe('renderTimelineSystemMessage', () => {
     expect(text).toContain('file-level');
   });
 
+  it('says when a review pass read only the diff', () => {
+    const r = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_review_round',
+          round: 1,
+          verdict: 'approved',
+          threads: [],
+          diffOnly: 'no_access',
+        }),
+      ),
+    );
+    expect(byTestId(r, 'finalize-review-diff-only')).toHaveLength(1);
+    expect(allText(r)).toContain('Diff-only review: the reviewer could not read the worktree');
+  });
+
+  it('frames the cannot-read-the-worktree notice', () => {
+    const r = render(
+      renderTimelineSystemMessage(
+        systemMessage(
+          { kind: 'finalize_review_unreadable', runId: 'r1' },
+          'Review did not run: The reviewer could not read the worktree.',
+        ),
+      ),
+    );
+    expect(allText(r)).toContain('Finalize paused');
+    expect(allText(r)).toContain('Review did not run');
+  });
+
   it('renders checks rounds through the CI step card', () => {
     const msg = systemMessage({
       kind: 'finalize_checks_round',

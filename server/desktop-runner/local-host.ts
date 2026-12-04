@@ -185,7 +185,7 @@ export interface LocalReviewTurnArgs {
 /** A failure the Hub shows as is; the code becomes the turn error code. */
 export class ReviewTurnError extends Error {
   constructor(
-    readonly code: 'engine_unavailable' | 'fetch_failed' | 'failed',
+    readonly code: 'engine_unavailable' | 'fetch_failed' | 'worktree_unreadable' | 'failed',
     message: string,
     /** With `engine_unavailable`: why the engine could not start, and the raw output for the log. */
     readonly engineStart: { kind: EngineStartFailureKind; detail: string } | null = null,
@@ -1339,6 +1339,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         sessionId,
         code,
         message: (err as Error)?.message || 'The review failed.',
+        ...(err instanceof ReviewTurnError && err.code === 'worktree_unreadable'
+          ? { reason: 'worktree_unreadable' as const }
+          : {}),
       });
     } finally {
       if (turns.get(key) === state) turns.delete(key);

@@ -17,7 +17,11 @@
 import { spawn } from 'node:child_process';
 import type { ReviewDiffPayload } from '../../shared/utils/desktopRunnerProtocol.js';
 import { collectLocalDiffInputs, defaultRunGit } from '../finalize/reviewer-dispatch.js';
-import { runReviewerCliTurn } from '../finalize/in-session-reviewer.js';
+import {
+  resolveReviewerReadAccessDeps,
+  runReviewerCliTurn,
+  type ReviewerReadAccessDeps,
+} from '../finalize/in-session-reviewer.js';
 import { applySessionGitGuards } from '../finalize/spawn-ship-guards.js';
 import { classifyEngineFailure } from '../engine-failover.js';
 import {
@@ -27,6 +31,13 @@ import {
 import type { AppConfig } from '../types.js';
 import { gitFailureReason } from './local-worktree.js';
 import { ReviewTurnError, type LocalReviewTurnArgs } from './local-host.js';
+import {
+  coerceReviewerSandboxMode,
+  emptyReviewerToolStats,
+  isReviewerWorktreeUnreadableError,
+  reviewerReadsAllDenied,
+  type ReadAccessDecision,
+} from '../finalize/reviewer-read-access.js';
 import {
   collectWorkingTreeReviewDiff,
   WorkingTreeDiffError,
@@ -96,6 +107,8 @@ export interface LocalReviewTurnDeps {
   spawnEnv(engine: string, sessionId: string): NodeJS.ProcessEnv;
   spawn?: typeof spawn;
   timeoutMs?: number;
+  /** The pre-review read check and guarded-mode copy; tests inject fakes. */
+  readAccess?: Partial<ReviewerReadAccessDeps>;
 }
 
 /** Read-only review spawns: the reviewer flags plus the git shim's write block. */
@@ -150,8 +163,31 @@ export function createLocalReviewTurnRunner(deps: LocalReviewTurnDeps) {
         )
       );
     }
+    // The same read check as a Hub review: the reviewer must be able to read
+    // the worktree, or the review fails here instead of judging the diff alone.
+    let access: ReadAccessDecision;
     try {
-      return await runReviewerCliTurn({
+      const readAccess = resolveReviewerReadAccessDeps(deps.readAccess);
+      access = await readAccess.check({
+        engine: args.engine,
+        cwd: args.cwd,
+        setting: coerceReviewerSandboxMode(config.reviewerSandboxMode),
+        codexBin: deps.bins().codex,
+        env: spawnEnv,
+        spawnFn: deps.spawn ?? spawn,
+      });
+    } catch (err) {
+      throw new ReviewTurnError(
+        'worktree_unreadable',
+        isReviewerWorktreeUnreadableError(err)
+          ? err.message
+          : `The reviewer could not read the worktree: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    const toolStats = emptyReviewerToolStats();
+    let reply: string;
+    try {
+      reply = await runReviewerCliTurn({
         engine: args.engine,
         model: args.model ?? '',
         systemPrompt: args.systemPrompt,
@@ -165,6 +201,8 @@ export function createLocalReviewTurnRunner(deps: LocalReviewTurnDeps) {
         cursorSandboxBypass: config.cursorSandboxBypass !== false,
         codexProfile: config.codexProfile,
         reviewerReadOnly: true,
+        reviewerSandbox: access.mode,
+        toolStats,
         tailReminder: args.tailReminder,
         timeoutMs: deps.timeoutMs ?? 10 * 60_000,
         signal: {
@@ -194,5 +232,14 @@ export function createLocalReviewTurnRunner(deps: LocalReviewTurnDeps) {
       if (signal.aborted) throw err;
       throw engineFailure(args.engine, err) ?? err;
     }
+    // The machine sends back only the reply, so a turn whose reads were all
+    // refused fails here rather than reaching the Hub as a normal verdict.
+    if (reviewerReadsAllDenied(toolStats)) {
+      throw new ReviewTurnError(
+        'worktree_unreadable',
+        `The reviewer could not read the worktree: its sandbox refused every file read it tried (${toolStats.sandboxDenials} of ${toolStats.readAttempts} reads refused).`,
+      );
+    }
+    return reply;
   };
 }

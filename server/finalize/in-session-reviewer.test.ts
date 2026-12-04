@@ -414,6 +414,7 @@ function makeDeps(
       now: () => 1_700_000_000_000,
       newId: () => 'msg-1',
       log: vi.fn(),
+      readAccess: { check: async () => ({ mode: 'sandbox' as const, file: 'package.json' }) },
       ...overrides,
     },
     messages,

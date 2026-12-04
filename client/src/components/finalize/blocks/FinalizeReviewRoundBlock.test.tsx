@@ -30,6 +30,45 @@ describe('FinalizeReviewRoundBlock', () => {
     );
   });
 
+  it('says when a review pass read only the diff', () => {
+    render(
+      <FinalizeReviewRoundBlock
+        message={{
+          id: 'rev-diff-only',
+          metadata: JSON.stringify({
+            kind: 'finalize_review_round',
+            runId: 'run-1',
+            round: 1,
+            verdict: 'approved',
+            threads: [],
+            diffOnly: 'reads_failed',
+          }),
+        }}
+      />,
+    );
+    expect(screen.getByTestId('finalize-review-diff-only')).toHaveTextContent(
+      'Diff-only review: the reviewer sandbox refused every file read',
+    );
+  });
+
+  it('shows no diff-only line when the reviewer read the worktree', () => {
+    render(
+      <FinalizeReviewRoundBlock
+        message={{
+          id: 'rev-read',
+          metadata: JSON.stringify({
+            kind: 'finalize_review_round',
+            runId: 'run-1',
+            round: 1,
+            verdict: 'approved',
+            threads: [],
+          }),
+        }}
+      />,
+    );
+    expect(screen.queryByTestId('finalize-review-diff-only')).toBeNull();
+  });
+
   it('labels a review that ran on the machine', () => {
     render(
       <FinalizeReviewRoundBlock

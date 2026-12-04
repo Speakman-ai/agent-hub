@@ -59,6 +59,13 @@ describe('buildApprovalReviewBody', () => {
     expect(body).toContain('server/a.ts:10 — nit');
   });
 
+  it('says the approval came from the diff alone when the review was diff-only', () => {
+    const body = buildApprovalReviewBody([], 'reads_failed');
+    expect(body).toContain('Approved by Finalize review');
+    expect(body).toContain('**Diff-only review:** the reviewer could not read the worktree');
+    expect(buildApprovalReviewBody([], null)).not.toContain('Diff-only');
+  });
+
   it('is just the header when there are no threads', () => {
     const body = buildApprovalReviewBody([]);
     expect(body).toContain('Approved by Finalize review');
