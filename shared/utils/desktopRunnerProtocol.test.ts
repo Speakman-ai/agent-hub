@@ -453,6 +453,7 @@ describe('screencast and verify frames', () => {
       'session-cleanup',
       'turn-access',
       'skill-paths',
+      'review-turn',
     ]);
   });
 });
@@ -676,5 +677,116 @@ describe('worktree cleanup frames', () => {
     }
     expect(parseHubToRunnerFrame(frame({ pushedSha: 'main' })).ok).toBe(false);
     expect(isRunnerWorktreeName(runnerWorktreeName(SID), SID)).toBe(true);
+  });
+});
+
+describe('review frames', () => {
+  const sha = (c: string) => c.repeat(40);
+  const diff = {
+    baseSha: sha('a'),
+    headSha: sha('b'),
+    changedFiles: ['server/foo.ts'],
+    unifiedDiff: 'diff --git a/server/foo.ts b/server/foo.ts\n',
+    omittedFileCount: 0,
+    omittedFiles: [],
+    severedPatch: false,
+    diffDegraded: false,
+    fileListUnavailable: false,
+  };
+
+  it('carries a review spec on a turn', () => {
+    const review = { userPrompt: 'P', reviewCorpus: 'C', tailReminder: 'T' };
+    const parsed = parseHubToRunnerFrame({
+      type: 'turn',
+      turnId: 't1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      agentId: 'rev',
+      engine: 'claude-code',
+      model: null,
+      message: 'P',
+      systemPrompt: 'S',
+      automation: { source: 'reviewer', actingForUserId: 'u1', ref: 'run-1' },
+      review,
+    });
+    expect(parsed.ok && parsed.frame.type === 'turn' && parsed.frame.review).toEqual(review);
+    expect(
+      parseHubToRunnerFrame({
+        type: 'turn',
+        turnId: 't1',
+        sessionId: 's1',
+        remoteProjectId: 'p1',
+        agentId: 'rev',
+        engine: 'claude-code',
+        model: null,
+        message: 'P',
+        systemPrompt: 'S',
+        review: { userPrompt: 1 },
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('round-trips review-diff and both result shapes', () => {
+    const req = {
+      type: 'review-diff',
+      requestId: 'r1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      baseBranch: 'release/2.0',
+    };
+    expect(parseHubToRunnerFrame(req)).toEqual({ ok: true, frame: req });
+    const okResult = {
+      type: 'review-diff-result',
+      requestId: 'r1',
+      sessionId: 's1',
+      ok: true,
+      diff,
+    };
+    expect(parseRunnerToHubFrame(okResult)).toEqual({ ok: true, frame: okResult });
+    const failed = {
+      type: 'review-diff-result',
+      requestId: 'r1',
+      sessionId: 's1',
+      ok: false,
+      code: 'fetch_failed',
+      message: 'Could not fetch main.',
+    };
+    expect(parseRunnerToHubFrame(failed)).toEqual({ ok: true, frame: failed });
+  });
+
+  it('refuses option-like base branches and bad commit ids', () => {
+    for (const baseBranch of ['--upload-pack=x', 'a..b', 'main:other', '']) {
+      expect(
+        parseHubToRunnerFrame({
+          type: 'review-diff',
+          requestId: 'r1',
+          sessionId: 's1',
+          remoteProjectId: 'p1',
+          baseBranch,
+        }).ok,
+      ).toBe(false);
+    }
+    expect(
+      parseRunnerToHubFrame({
+        type: 'review-diff-result',
+        requestId: 'r1',
+        sessionId: 's1',
+        ok: true,
+        diff: { ...diff, headSha: 'HEAD' },
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('knows the engine_unavailable turn error and the review-turn capability', () => {
+    expect(DESKTOP_RUNNER_CAPABILITIES).toContain('review-turn');
+    expect(
+      parseRunnerToHubFrame({
+        type: 'turn-error',
+        turnId: 't1',
+        sessionId: 's1',
+        code: 'engine_unavailable',
+        message: 'claude-code is not installed',
+      }).ok,
+    ).toBe(true);
   });
 });

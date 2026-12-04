@@ -1,0 +1,156 @@
+/**
+ * The machine side of a Finalize review for a desktop-run session.
+ *
+ * `collectLocalReviewDiff` fetches the base branch from `origin` and diffs
+ * the session branch against it with the same function the Hub uses for its
+ * own worktrees, so both see the same scope: committed work on the branch
+ * (uncommitted changes are not reviewed, as on the Hub).
+ *
+ * `createLocalReviewTurnRunner` spawns the reviewer's engine with the local
+ * CLI login, in the session worktree, with the reviewer's read-only flags
+ * and the git shim's write block. It never resumes a CLI conversation, so
+ * the session agent's resume id is not touched. A missing or signed-out CLI
+ * fails with a reason naming the engine.
+ */
+import { spawn } from 'node:child_process';
+import type { ReviewDiffPayload } from '../../shared/utils/desktopRunnerProtocol.js';
+import { collectLocalDiffInputs, defaultRunGit } from '../finalize/reviewer-dispatch.js';
+import { runReviewerCliTurn } from '../finalize/in-session-reviewer.js';
+import { applySessionGitGuards } from '../finalize/spawn-ship-guards.js';
+import { classifyEngineFailure } from '../engine-failover.js';
+import type { AppConfig } from '../types.js';
+import { gitFailureReason } from './local-worktree.js';
+import { ReviewTurnError, type LocalReviewTurnArgs } from './local-host.js';
+
+const FETCH_TIMEOUT_MS = 60_000;
+
+type RunGit = typeof defaultRunGit;
+
+/** The session branch against the freshly fetched `origin/<baseBranch>`. */
+export async function collectLocalReviewDiff(
+  args: { folder: string; baseBranch: string },
+  runGit: RunGit = defaultRunGit,
+): Promise<ReviewDiffPayload> {
+  const { folder, baseBranch } = args;
+  try {
+    // Named refspec: a single-branch clone's default refspec may not cover the base.
+    await runGit(
+      ['fetch', '--quiet', 'origin', `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`],
+      { cwd: folder, timeoutMs: FETCH_TIMEOUT_MS },
+    );
+  } catch (err) {
+    throw new ReviewTurnError(
+      'fetch_failed',
+      `Could not fetch ${baseBranch} from origin, so the diff would be against a stale base: ${gitFailureReason(err, 'git fetch failed')}.`,
+    );
+  }
+  const inputs = await collectLocalDiffInputs({ worktreePath: folder, baseBranch, runGit });
+  return {
+    baseSha: inputs.baseSha,
+    headSha: inputs.headSha,
+    changedFiles: inputs.changedFiles,
+    unifiedDiff: inputs.unifiedDiff,
+    omittedFileCount: inputs.omittedFileCount ?? 0,
+    omittedFiles: inputs.omittedFiles ?? [],
+    severedPatch: !!inputs.severedPatch,
+    diffDegraded: !!inputs.diffDegraded,
+    fileListUnavailable: !!inputs.fileListUnavailable,
+  };
+}
+
+export interface LocalReviewTurnDeps {
+  getConfig(): AppConfig;
+  bins(): { claude: string; cursor: string; gemini: string; codex: string; grok: string };
+  /** The CLI env for `engine` with this machine's login, as a chat spawn in the session gets it. */
+  spawnEnv(engine: string, sessionId: string): NodeJS.ProcessEnv;
+  spawn?: typeof spawn;
+  timeoutMs?: number;
+}
+
+/** Read-only review spawns: the reviewer flags plus the git shim's write block. */
+export function reviewSpawnEnv(base: NodeJS.ProcessEnv, sessionId: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, AGENT_HUB_SESSION_ID: sessionId };
+  applySessionGitGuards(env, null, { noGuardrails: false, blockGitWrites: true });
+  return env;
+}
+
+function engineFailure(engine: string, err: unknown): ReviewTurnError | null {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (code === 'ENOENT') {
+    return new ReviewTurnError(
+      'engine_unavailable',
+      `The reviewer uses ${engine}, which is not installed on this computer. Install its CLI and sign in, then run the review again.`,
+    );
+  }
+  const text = err instanceof Error ? err.message : String(err);
+  if (classifyEngineFailure(text) === 'engine-auth') {
+    return new ReviewTurnError(
+      'engine_unavailable',
+      `The reviewer uses ${engine}, which is not signed in on this computer: ${text}`,
+    );
+  }
+  return null;
+}
+
+export function createLocalReviewTurnRunner(deps: LocalReviewTurnDeps) {
+  return async function runLocalReviewTurn(args: LocalReviewTurnArgs): Promise<string> {
+    const config = deps.getConfig();
+    const { signal } = args;
+    let spawnEnv: NodeJS.ProcessEnv;
+    try {
+      spawnEnv = reviewSpawnEnv(deps.spawnEnv(args.engine, args.sessionId), args.sessionId);
+    } catch (err) {
+      throw (
+        engineFailure(args.engine, err) ??
+        new ReviewTurnError(
+          'engine_unavailable',
+          `The reviewer uses ${args.engine}, which cannot run on this computer: ${(err as Error).message}`,
+        )
+      );
+    }
+    try {
+      return await runReviewerCliTurn({
+        engine: args.engine,
+        model: args.model ?? '',
+        systemPrompt: args.systemPrompt,
+        userPrompt: args.userPrompt,
+        reviewCorpus: args.reviewCorpus,
+        bins: deps.bins(),
+        cwd: args.cwd,
+        spawnEnv,
+        logTag: `desktop review ${args.sessionId}`,
+        codexDangerBypass: !!config.codexDangerBypass,
+        cursorSandboxBypass: config.cursorSandboxBypass !== false,
+        codexProfile: config.codexProfile,
+        reviewerReadOnly: true,
+        tailReminder: args.tailReminder,
+        timeoutMs: deps.timeoutMs ?? 10 * 60_000,
+        signal: {
+          get aborted() {
+            return signal.aborted;
+          },
+          onAbort(listener) {
+            signal.addEventListener('abort', listener, { once: true });
+            return () => signal.removeEventListener('abort', listener);
+          },
+        },
+        // Not in the session's process slot: the session's own CLI stays free to resume.
+        sessionId: args.sessionId,
+        spawnFn: deps.spawn ?? spawn,
+        broadcast: (data) => {
+          if (data.type === 'stream' && typeof data.content === 'string') args.onText(data.content);
+        },
+        reviewerName: 'Reviewer',
+        reviewerColor: null,
+        reviewerId: 'reviewer',
+        assistantMsgId: 'review',
+        config,
+        ownerUserId: null,
+        dataDir: config.dataDir,
+      });
+    } catch (err) {
+      if (signal.aborted) throw err;
+      throw engineFailure(args.engine, err) ?? err;
+    }
+  };
+}

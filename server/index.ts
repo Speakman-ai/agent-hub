@@ -370,6 +370,10 @@ import {
 } from './desktop-runner/turn-context.js';
 import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
 import {
+  collectLocalReviewDiff,
+  createLocalReviewTurnRunner,
+} from './desktop-runner/local-review-turn.js';
+import {
   createLocalTurnSnapshots,
   type LocalTurnSnapshots,
 } from './desktop-runner/turn-snapshot.js';
@@ -3317,6 +3321,29 @@ const localRunnerHost = attachLocalRunnerHostIpc(
         rootDir: path.join(config.dataDir, 'runner-worktrees'),
       }),
     setSessionWorktree: setDesktopRunnerWorktree,
+    // Finalize reviews of desktop-run sessions: the diff and the reviewer CLI run here.
+    collectReviewDiff: (args) => collectLocalReviewDiff(args),
+    runReviewTurn: createLocalReviewTurnRunner({
+      getConfig: () => config,
+      bins: () => ({
+        claude: CLAUDE_BIN,
+        cursor: CURSOR_BIN,
+        gemini: GEMINI_BIN,
+        codex: CODEX_BIN,
+        grok: GROK_BIN,
+      }),
+      spawnEnv: (engine, sessionId) => {
+        const owner =
+          (stmts!.getSession.get(sessionId) as SessionRow | undefined)?.owner_user_id ?? null;
+        return resolveSessionCliSpawnEnv({
+          cfg: config,
+          ownerId: owner,
+          credsOwnerId: owner,
+          sessionId,
+          engine,
+        });
+      },
+    }),
     // Code mode on a new local session: make its worktree now, under the same
     // lock as the workspace ensure route, so a first turn arriving meanwhile
     // waits in the queue and then reuses it.

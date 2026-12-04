@@ -176,6 +176,7 @@ describe('desktop runner (Electron main)', () => {
         'session-cleanup',
         'turn-access',
         'skill-paths',
+        'review-turn',
       ],
       automatedTurns: true,
     });
@@ -242,6 +243,7 @@ describe('desktop runner (Electron main)', () => {
         'session-cleanup',
         'turn-access',
         'skill-paths',
+        'review-turn',
       ],
     });
   });
@@ -949,6 +951,39 @@ describe('worktree cleanups', () => {
     socket.receive(cleanupFrame('elsewhere'));
     expect(results(socket)).toEqual([
       expect.objectContaining({ cleanupId: 'c-1', outcome: 'not_linked' }),
+    ]);
+    expect(t.forwarded).toEqual([]);
+  });
+});
+
+describe('Finalize review diffs', () => {
+  const diffFrame = (remoteProjectId = 'proj'): HubToRunnerFrame => ({
+    type: 'review-diff',
+    requestId: 'rd-1',
+    sessionId: 'sess-1',
+    remoteProjectId,
+    baseBranch: 'main',
+  });
+
+  it('offers review-turn and forwards a review diff request to the local server', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    const hello = socket.sent.find((f) => f.type === 'hello');
+    expect(hello && 'capabilities' in hello ? hello.capabilities : []).toContain('review-turn');
+    socket.receive(diffFrame());
+    expect(t.forwarded).toEqual([
+      expect.objectContaining({ type: DESKTOP_RUNNER_IPC_IN, frame: diffFrame() }),
+    ]);
+  });
+
+  it('refuses a project with no linked folder before the local server sees it', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive(diffFrame('elsewhere'));
+    expect(socket.sent.filter((f) => f.type === 'review-diff-result')).toEqual([
+      expect.objectContaining({ ok: false, code: 'not_linked', requestId: 'rd-1' }),
     ]);
     expect(t.forwarded).toEqual([]);
   });
