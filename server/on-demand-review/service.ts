@@ -63,6 +63,7 @@ import type {
   ReviewerRunResult,
 } from '../finalize/reviewer-dispatch.js';
 import { ReviewerInfraStallError } from '../finalize/reviewer-infra-stall.js';
+import { isReviewerModelUnavailableError } from '../finalize/reviewer-provider-error.js';
 import { classifyEngineFailure } from '../engine-failover.js';
 import {
   classifyEngineStartFailure,
@@ -250,7 +251,9 @@ export function onDemandResultText(
   const n = review.findings.length;
   switch (review.status) {
     case 'running':
-      return 'Reviewing the current changes.';
+      return review.message
+        ? `Reviewing the current changes. ${review.message}.`
+        : 'Reviewing the current changes.';
     case 'no_changes':
       return review.message ?? 'Nothing to review: there are no changes.';
     case 'cancelled':
@@ -291,6 +294,9 @@ function reviewerFailureText(
   engineKind: EngineStartFailureKind | null,
 ): string {
   if (err instanceof DesktopReviewError) return err.message;
+  if (isReviewerModelUnavailableError(err)) {
+    return `${err.message.charAt(0).toUpperCase()}${err.message.slice(1)}. Try again later.`;
+  }
   if (err instanceof OnDemandReviewError || err instanceof WorkingTreeDiffError) {
     return err.message;
   }
@@ -341,7 +347,8 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
     if (
       err instanceof DesktopReviewError ||
       err instanceof OnDemandReviewError ||
-      err instanceof WorkingTreeDiffError
+      err instanceof WorkingTreeDiffError ||
+      isReviewerModelUnavailableError(err)
     ) {
       return null;
     }
@@ -637,8 +644,18 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
           baseNote: diff.baseNote ?? null,
           desktop: prepared,
           engine: transport === 'local' ? args.engine : null,
+          // The reviewer's model hit a passing provider error: say so on the
+          // running review while it waits, and clear it when it runs again.
+          onRetryWait: (message) => {
+            if (cancelled()) return;
+            updateOnDemandReview(db, reviewId, { message });
+            broadcast(sessionId, reviewId);
+          },
         },
       });
+      if (result.reviewedBy?.fallback) {
+        updateOnDemandReview(db, reviewId, { engine: result.reviewedBy.engine });
+      }
       if (cancelled()) throw new OnDemandReviewError('cancelled');
       const busy = busyAtStart || (deps.sessionBusy?.(sessionId) ?? false);
       updateOnDemandReview(db, reviewId, { changes_in_progress: busy ? 1 : 0 });

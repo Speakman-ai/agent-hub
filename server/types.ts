@@ -3602,6 +3602,12 @@ export interface Agent {
   reviewer?: string;
   canReview?: boolean;
   /**
+   * Reviewer agents only: the engine and model a review switches to when the
+   * reviewer's own model keeps failing on a passing provider error (capacity,
+   * overload, rate limit). Unset: the review never switches model on its own.
+   */
+  reviewFallback?: { engine: string; model: string };
+  /**
    * "Dev" flag — does this agent accept autonomously-dispatched kanban
    * tickets? When explicitly `false`, the autonomous dispatcher never routes
    * a card to this agent. New agents created through the UI default to
@@ -4475,6 +4481,20 @@ export interface AppConfig {
   scheduledJobsConcurrency: number;
   /** Minutes an automated desktop-run turn waits for its offline machine (default 240). */
   desktopHeldTurnTtlMinutes: number;
+  /**
+   * Reviewer attempts (first included) when the model provider is at
+   * capacity, overloaded, rate limiting or failing with 5xx (default 4).
+   * Env `AGENT_HUB_REVIEWER_RETRY_MAX_ATTEMPTS`.
+   */
+  reviewerRetryMaxAttempts?: number;
+  /** First backoff before a reviewer retry, doubled per failure (default 20000). */
+  reviewerRetryBaseDelayMs?: number;
+  /** Longest backoff between reviewer retries (default 120000). */
+  reviewerRetryMaxDelayMs?: number;
+  /** Failed attempts before the reviewer's fallback model takes over (default 2). */
+  reviewerFallbackAfterFailures?: number;
+  /** Attempts for an on-demand review, where a person is waiting (default 2). */
+  onDemandReviewerRetryMaxAttempts?: number;
   /**
    * Wildcard subdomain base for "subdomain preview" mode. When set
    * (e.g. `preview.agenthub.dev.example.com`), the request

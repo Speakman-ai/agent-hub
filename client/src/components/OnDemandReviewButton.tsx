@@ -91,6 +91,15 @@ export default function OnDemandReviewButton({
           Reviewing{review.baseBranch ? ` against ${review.baseBranch}` : ''}{' '}
           {formatElapsed(tick - review.startedAt)}
         </span>
+        {review.message && (
+          <span
+            className="max-w-[22rem] truncate text-[11px] text-amber-300"
+            title={review.message}
+            data-testid="on-demand-review-retry-wait"
+          >
+            {review.message}
+          </span>
+        )}
         <button
           type="button"
           onClick={onCancel}

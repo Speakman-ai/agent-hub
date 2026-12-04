@@ -15,6 +15,7 @@ vi.mock('../per-user-cli-spawn.js', () => ({
 }));
 
 import { reviewerTransportFor, runReviewerTurn } from './in-session-reviewer.js';
+import { ReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { DesktopReviewError, takeReviewEngineFailure } from './desktop-reviewer.js';
 import { CODEX_LAUNCHER_DUMP } from '../../shared/utils/__fixtures__/codexLauncherDump.js';
 import { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
@@ -520,6 +521,102 @@ describe('runReviewerTurn on a desktop-run session', () => {
     // Automated Finalize review: no Hub CLI and no other engine was tried.
     expect(deps.probeAvailability).not.toHaveBeenCalled();
     expect(turnFrames(laptop)).toHaveLength(1);
+  });
+
+  it('retries a machine review whose model is at capacity, on the machine, discarding the partial reply', async () => {
+    let turns = 0;
+    const laptop = makeLaptop((t, reply) => {
+      turns++;
+      if (turns === 1) {
+        // Some text streamed, then the provider refused the rest.
+        reply({
+          type: 'event',
+          turnId: t.turnId,
+          sessionId: t.sessionId,
+          event: { type: 'stream', sessionId: t.sessionId, content: 'Half a review' },
+        });
+        reply({
+          type: 'turn-error',
+          turnId: t.turnId,
+          sessionId: t.sessionId,
+          code: 'failed',
+          message: 'Selected model is at capacity. Please try a different model.',
+        });
+        return;
+      }
+      reply({
+        type: 'event',
+        turnId: t.turnId,
+        sessionId: t.sessionId,
+        event: { type: 'review-reply', sessionId: t.sessionId, text: REPLY },
+      });
+      reply({ type: 'turn-done', turnId: t.turnId, sessionId: t.sessionId });
+    });
+    laptop.connect();
+    const { deps, messages, details } = makeDeps(laptop);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+
+    const result = await runReviewerTurn({ ...deps, sleep } as never, runArgs);
+
+    expect(result.verdict).toBeDefined();
+    expect(turnFrames(laptop)).toHaveLength(2);
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(deps.probeAvailability).not.toHaveBeenCalled();
+    // One reviewer message, which says a partial attempt was dropped.
+    const reviewer = messages.filter((m) => m.role === 'assistant');
+    expect(reviewer).toHaveLength(1);
+    expect(reviewer[0]!.content).toContain('partial output was discarded');
+    expect(reviewer[0]!.content).not.toContain('Half a review');
+    expect(details.map((d) => (d.detail as { kind?: string } | null)?.kind ?? null)).toEqual([
+      'review_retry_wait',
+      null,
+    ]);
+  });
+
+  it('fails a machine review as model unavailable when the fallback engine cannot start there', async () => {
+    const laptop = makeLaptop((t, reply) => {
+      if (t.engine === 'claude-code') {
+        reply({
+          type: 'turn-error',
+          turnId: t.turnId,
+          sessionId: t.sessionId,
+          code: 'failed',
+          message: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}',
+        });
+        return;
+      }
+      reply({
+        type: 'turn-error',
+        turnId: t.turnId,
+        sessionId: t.sessionId,
+        code: 'engine_unavailable',
+        message: 'Codex could not start on this computer.',
+        engineFailure: { engine: 'codex-cli', kind: 'not_installed', ref: null },
+      });
+    });
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    deps.getEnrichedAgent = vi.fn(
+      () =>
+        ({
+          id: 'rev-1',
+          name: 'Reviewer',
+          engine: 'claude-code',
+          role: 'reviewer',
+          reviewFallback: { engine: 'codex-cli', model: 'gpt-5.4' },
+        }) as unknown as EnrichedAgent,
+    );
+    const sleep = vi.fn().mockResolvedValue(undefined);
+
+    const err = await runReviewerTurn({ ...deps, sleep } as never, runArgs).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ReviewerModelUnavailableError);
+    expect((err as Error).message).toContain('could not start on Ryan MacBook');
+    expect(turnFrames(laptop).map((f) => f.engine)).toEqual([
+      'claude-code',
+      'claude-code',
+      'codex-cli',
+    ]);
   });
 
   it('runs a Finalize review with the engine picked for it and asks the machine to keep it', async () => {

@@ -177,6 +177,24 @@ describe('<OnDemandReviewAction />', () => {
     expect(byTestId(renderer, 'on-demand-review-cancel')).toHaveLength(1);
   });
 
+  it('shows why a running review waits to retry', async () => {
+    const wait =
+      'Reviewer model gpt-6-astra (Codex) is at capacity. Waiting to retry (attempt 2 of 2)';
+    startOnDemandReview.mockResolvedValue({
+      review: { id: 'r1', status: 'running', startedAt: 0, findings: [], message: wait },
+      alreadyRunning: false,
+    });
+    const renderer = render(
+      <OnDemandReviewAction session={session} currentUserId="u1" now={() => 5_000} />,
+    );
+    await act(async () => {
+      byTestId(renderer, 'on-demand-review-start')[0].props.onPress();
+    });
+    const shown = byTestId(renderer, 'on-demand-review-retry-wait');
+    expect(shown).toHaveLength(1);
+    expect(shownText(shown[0])).toBe(wait);
+  });
+
   it('drops an answer for the session it showed before', async () => {
     let answer!: (v: unknown) => void;
     getOnDemandReview.mockReturnValueOnce(new Promise((r) => (answer = r)) as never);

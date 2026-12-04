@@ -88,7 +88,11 @@ const TRANSIENT_PATTERNS: RegExp[] = [
   /stream (was )?(closed|disconnected|interrupted|ended unexpectedly)/i,
   /\b(429|500|502|503|504|529)\b/,
   /overloaded/i,
+  // Codex: "Selected model is at capacity. Please try a different model."
+  /\bat capacity\b/i,
   /rate.?limit/i,
+  /too many requests/i,
+  /(temporarily|service) unavailable/i,
   /internal server error/i,
   /request timed?.?out|timeout/i,
   /server (is )?(busy|unavailable)/i,

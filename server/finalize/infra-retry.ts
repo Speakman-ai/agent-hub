@@ -207,6 +207,11 @@ export const INFRA_FAILURE_REASONS = [
   // the change set. Generous cap so an IMDS-missed Spot storm does not park
   // after one conservative `container_unavailable` generation.
   'runner_lost',
+  // Every reviewer attempt failed on a passing provider error (model at
+  // capacity, overloaded, rate limited, 5xx) after the in-step backoff
+  // retries. Not the change set; a later run usually finds the model back.
+  // Conservative cap, so a long outage still parks with a notice.
+  'reviewer_model_unavailable',
 ] as const;
 
 /**

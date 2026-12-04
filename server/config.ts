@@ -500,6 +500,33 @@ const config: AppConfig = {
     1,
     resolveInt('AGENT_HUB_DESKTOP_HELD_TURN_TTL_MINUTES', 'desktopHeldTurnTtlMinutes', 240),
   ),
+  // Reviewer retries on a passing provider error (capacity, overload, rate
+  // limit, 5xx). Clamped in finalize/reviewer-provider-error.ts.
+  reviewerRetryMaxAttempts: resolveInt(
+    'AGENT_HUB_REVIEWER_RETRY_MAX_ATTEMPTS',
+    'reviewerRetryMaxAttempts',
+    4,
+  ),
+  reviewerRetryBaseDelayMs: resolveInt(
+    'AGENT_HUB_REVIEWER_RETRY_BASE_DELAY_MS',
+    'reviewerRetryBaseDelayMs',
+    20_000,
+  ),
+  reviewerRetryMaxDelayMs: resolveInt(
+    'AGENT_HUB_REVIEWER_RETRY_MAX_DELAY_MS',
+    'reviewerRetryMaxDelayMs',
+    120_000,
+  ),
+  reviewerFallbackAfterFailures: resolveInt(
+    'AGENT_HUB_REVIEWER_FALLBACK_AFTER_FAILURES',
+    'reviewerFallbackAfterFailures',
+    2,
+  ),
+  onDemandReviewerRetryMaxAttempts: resolveInt(
+    'AGENT_HUB_ON_DEMAND_REVIEWER_RETRY_MAX_ATTEMPTS',
+    'onDemandReviewerRetryMaxAttempts',
+    2,
+  ),
   // Wildcard subdomain base for "subdomain preview" mode. When set
   // (e.g. `preview.agenthub.dev.example.com`), the request
   // dispatcher accepts `<sessionId>.<base>` hostnames and rewrites

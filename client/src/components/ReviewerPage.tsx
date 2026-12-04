@@ -5,6 +5,7 @@ import rehypeHighlight from 'rehype-highlight';
 import { api } from '../utils/api';
 import { ScanEye, FileText, Pencil, PenLine, Save, Loader2 } from 'lucide-react';
 import PerUserModelSelect from './PerUserModelSelect';
+import ReviewerFallbackSelect from './ReviewerFallbackSelect';
 
 // Per-project page for editing the reviewer agent's markdown context files
 // (served by the existing GET/PUT /api/agents/:agentId/context endpoints).
@@ -286,6 +287,16 @@ export default function ReviewerPage({ projectId, projects = [], onAgentsChange 
                   <span className="text-xs text-red-400">{modelSaveStatus}</span>
                 )}
               </div>
+              <ReviewerFallbackSelect
+                value={reviewerAgent.reviewFallback ?? null}
+                modelConfig={modelConfig}
+                disabled={!reviewerAgentId}
+                onSave={async (next) => {
+                  if (!reviewerAgentId) return;
+                  await api.updateAgent(reviewerAgentId, { reviewFallback: next });
+                  if (onAgentsChange) onAgentsChange();
+                }}
+              />
             </div>
 
             {loading ? (

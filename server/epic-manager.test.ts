@@ -872,6 +872,46 @@ describe('EpicManager worker events', () => {
     expect(content).toContain('Engines that can start there: Claude Code');
   });
 
+  it('tells the manager when a worker review stopped because the reviewer model was unavailable', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const a = worker(h, manager);
+    const runId = uuidv4();
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_runs (
+          id, card_id, session_id, project_id, branch, head_sha, idempotency_key, status, phase,
+          trigger_source, triggered_by_user_id, author_name, author_email, started_at,
+          failure_reason, phase_detail
+        ) VALUES (?, ?, ?, 'proj', 'b', 'abc', ?, 'infra_error', 'review', 'agent_block', 'u', 'T',
+          't@x', 1, 'reviewer_model_unavailable', ?)`,
+      )
+      .run(
+        runId,
+        a.card.id,
+        a.sessionId,
+        `idem-${runId}`,
+        JSON.stringify({
+          kind: 'review_model_unavailable',
+          engine: 'codex-cli',
+          model: 'gpt-6-astra',
+          cause: 'capacity',
+          attempts: 4,
+        }),
+      );
+    h.manager.noteBroadcast({
+      type: 'finalize_run_completed',
+      session_id: a.sessionId,
+      run_id: runId,
+      status: 'infra_error',
+      failure_reason: 'reviewer_model_unavailable',
+    });
+    await h.runTimers();
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain('reviewer_model_unavailable');
+    expect(content).toContain('Reviewer model gpt-6-astra (Codex) was unavailable (at capacity)');
+  });
+
   it('does not wake when a worker turn ends', async () => {
     const h = setup();
     const manager = await briefed(h);

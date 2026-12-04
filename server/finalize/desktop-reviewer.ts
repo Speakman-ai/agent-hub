@@ -96,6 +96,8 @@ export class DesktopReviewError extends Error {
     readonly code: DesktopReviewFailureCode,
     message: string,
     readonly engineFailure: EngineStartFailure | null = null,
+    /** The provider's own error text, when the reviewer CLI failed on one. */
+    readonly providerError: string | null = null,
   ) {
     super(message);
     this.name = 'DesktopReviewError';
@@ -428,9 +430,13 @@ export async function runDesktopReviewerTurn(
           : err.code === 'automation_disabled'
             ? `automated turns are turned off in the desktop app on ${machine}.`
             : sanitizeFailureText(err.message) || 'the reviewer stopped with an error.';
+      // Only a turn that ran and failed carries the CLI's (provider's) error.
+      const fromProvider = err.code === 'failed';
       throw new DesktopReviewError(
         err.code === 'engine_unavailable' ? 'engine_unavailable' : 'turn_failed',
         `The review on ${machine} failed: ${what}`,
+        null,
+        fromProvider ? err.message : null,
       );
     }
     throw err;

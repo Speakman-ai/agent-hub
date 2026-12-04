@@ -60,6 +60,23 @@ import {
 } from '../engine-failover.js';
 import { ReviewerInfraStallError } from './reviewer-infra-stall.js';
 import {
+  classifyReviewerProviderError,
+  resolveReviewerRetryPolicy,
+  reviewerModelAccessMessage,
+  reviewerRetryDelayMs,
+  ReviewerModelUnavailableError,
+  sleepUnlessCancelled,
+  type ReviewerProviderErrorClass,
+} from './reviewer-provider-error.js';
+import {
+  describeFinalizePhaseDetail,
+  reviewerModelLabel,
+  reviewerTransientCausePhrase,
+  type FinalizePhaseDetail,
+  type ReviewerTransientCause,
+} from '../../shared/utils/finalizePhaseDetail.js';
+import type { ReportFinalizePhaseDetail } from './machine-wait.js';
+import {
   probeAllEngineAvailability,
   type EngineAvailability,
   type SupportedEngine,
@@ -244,6 +261,35 @@ export interface InSessionReviewerDeps {
    * such a review is refused; it never falls back to a Hub CLI.
    */
   desktop?: DesktopReviewerDeps;
+  /** Show on the Finalize run that the review waits to retry, and why it gave up. */
+  reportPhaseDetail?: ReportFinalizePhaseDetail;
+  /** Backoff wait; tests inject a fake. Must reject with `cancelled` on abort. */
+  sleep?: (ms: number, signal?: ReviewerCancelSignal) => Promise<void>;
+  /** Jitter source (defaults to Math.random). */
+  random?: () => number;
+}
+
+/**
+ * The reviewer agent's fallback engine and model, when it is set, usable and
+ * different from what the review starts with. Null otherwise: then a review
+ * never switches model on its own.
+ */
+export function resolveReviewFallback(
+  fallback: { engine?: unknown; model?: unknown } | null | undefined,
+  engine: string,
+  model: string | null,
+): { engine: SupportedEngine; model: string } | null {
+  if (!fallback || typeof fallback.engine !== 'string' || typeof fallback.model !== 'string') {
+    return null;
+  }
+  const fbModel = fallback.model.trim();
+  const fbEngine = fallback.engine.trim();
+  if (!fbModel || !fbEngine) return null;
+  const normalized = normalizeSessionMultiEngine(fbEngine);
+  // Unknown engines normalize to another one; never run a fallback the person did not name.
+  if (normalized !== fbEngine) return null;
+  if (normalized === engine && fbModel === (model ?? '')) return null;
+  return { engine: normalized, model: fbModel };
 }
 
 /**
@@ -604,7 +650,8 @@ export async function runReviewerTurn(
         signal: args.signal,
         skillRoots: { defaultSkillsDir: DEFAULT_SKILLS_DIR, repoDir: project.cwd || null },
         activeProcesses: reviewerSlot,
-        onText: (content) =>
+        onText: (content) => {
+          if (content.trim()) attemptOutput = true;
           deps.broadcast({
             type: 'stream',
             sessionId,
@@ -615,15 +662,261 @@ export async function runReviewerTurn(
             content,
             engine,
             model,
-          }),
+          });
+        },
       });
+
+    // Passing provider errors (capacity, overload, rate limit, 5xx, a timeout
+    // with no output) are retried in place with backoff, on the same prompt
+    // and the same message, before anything else is tried. The budget is
+    // shared by every turn this review runs, so it stays bounded.
+    const retryPolicy = resolveReviewerRetryPolicy(config, onDemand ? 'on_demand' : 'finalize');
+    const fallback = resolveReviewFallback(reviewer.reviewFallback, engine, model);
+    const sleep = deps.sleep ?? sleepUnlessCancelled;
+    const random = deps.random ?? Math.random;
+    const reportDetail = onDemand
+      ? null
+      : (deps.reportPhaseDetail ?? desktopDeps?.reportPhaseDetail);
+    const primaryEngine: string = engine;
+    const primaryModel: string = model;
+    let transientFailures = 0;
+    let usingFallback = false;
+    let waitShown = false;
+    let partialDiscarded = false;
+    let attemptOutput = false;
+
+    const showWait = (detail: FinalizePhaseDetail | null): void => {
+      waitShown = detail !== null;
+      if (onDemand) {
+        onDemand.onRetryWait?.(detail ? describeFinalizePhaseDetail(detail, null) : null);
+      } else if (reportDetail) {
+        reportDetail(runId, detail);
+      }
+    };
+    const clearWait = (): void => {
+      if (waitShown) showWait(null);
+    };
+
+    // The broadcast handed to a Hub CLI turn, noting whether it produced text.
+    const trackingBroadcast: BroadcastFn = (event) => {
+      if (
+        event.type === 'stream' &&
+        typeof event.content === 'string' &&
+        event.content.trim().length > 0
+      ) {
+        attemptOutput = true;
+      }
+      deps.broadcast(event);
+    };
+
+    const classifyAttemptError = (err: unknown): ReviewerProviderErrorClass => {
+      if (err instanceof DesktopReviewError) {
+        return err.providerError
+          ? classifyReviewerProviderError(err.providerError, { producedOutput: attemptOutput })
+          : { kind: 'other' };
+      }
+      return classifyReviewerProviderError(err, { producedOutput: attemptOutput });
+    };
+
+    const runOneTurn = (prompt: string, logSuffix: string): Promise<string> => {
+      attemptOutput = false;
+      if (desktopReview) {
+        return runOnMachine(desktopReview, prompt);
+      }
+      return runReviewerCliTurn({
+        engine,
+        model,
+        systemPrompt,
+        userPrompt: prompt,
+        reviewCorpus,
+        bins: {
+          claude: deps.getClaudeBin(),
+          cursor: deps.getCursorBin(),
+          gemini: deps.getGeminiBin(),
+          codex: deps.getCodexBin(),
+          grok: deps.getGrokBin(),
+        },
+        cwd,
+        spawnEnv: buildSpawnEnv(engine),
+        logTag: `finalize ${runId} reviewer ${reviewer.id}${logSuffix}`,
+        codexDangerBypass: !!config.codexDangerBypass,
+        cursorSandboxBypass: config.cursorSandboxBypass !== false,
+        codexProfile: config.codexProfile,
+        reviewerReadOnly: true,
+        tailReminder: FINALIZE_REVIEWER_TAIL_REMINDER,
+        timeoutMs,
+        signal: args.signal,
+        sessionId,
+        activeProcesses: reviewerSlot,
+        spawnFn,
+        broadcast: trackingBroadcast,
+        reviewerName: reviewer.name,
+        reviewerColor: reviewer.color,
+        reviewerId: reviewer.id,
+        assistantMsgId,
+        config,
+        ownerUserId: roomOwnerId,
+        dataDir: config.dataDir,
+      });
+    };
+
+    const unavailable = (
+      cause: ReviewerTransientCause,
+      lastErr: unknown,
+      note?: string,
+    ): ReviewerModelUnavailableError => {
+      // Name the model the review was configured with; the fallback, if any,
+      // is in the note and the timeline.
+      if (reportDetail) {
+        reportDetail(runId, {
+          kind: 'review_model_unavailable',
+          engine: primaryEngine,
+          model: primaryModel || null,
+          cause,
+          attempts: transientFailures,
+        });
+        waitShown = false;
+      } else {
+        clearWait();
+      }
+      return new ReviewerModelUnavailableError({
+        engine: primaryEngine,
+        model: primaryModel || null,
+        cause,
+        attempts: transientFailures,
+        lastErrorText: lastErr instanceof Error ? lastErr.message : String(lastErr),
+        note:
+          note ??
+          (usingFallback && fallback
+            ? `The fallback model ${reviewerModelLabel(fallback.engine, fallback.model)} failed the same way`
+            : null),
+      });
+    };
+
+    /** One reviewer turn, retried in place while the provider error passes. */
+    const runTurnWithProviderRetry = async (prompt: string, logSuffix: string): Promise<string> => {
+      let lastCause: ReviewerTransientCause = 'overloaded';
+      for (;;) {
+        try {
+          const text = await runOneTurn(prompt, logSuffix);
+          clearWait();
+          return text;
+        } catch (err) {
+          if (args.signal?.aborted || (err instanceof Error && err.message === 'cancelled')) {
+            clearWait();
+            throw err;
+          }
+          // The fallback engine did not pass the machine's start check.
+          if (
+            usingFallback &&
+            fallback &&
+            desktopReview &&
+            err instanceof DesktopReviewError &&
+            err.code === 'engine_unavailable'
+          ) {
+            throw unavailable(
+              lastCause,
+              err,
+              `The fallback model ${reviewerModelLabel(fallback.engine, fallback.model)} could not start on ${machineLabel(desktopReview.target)}: ${err.message}`,
+            );
+          }
+          const cls = classifyAttemptError(err);
+          if (cls.kind !== 'transient') {
+            clearWait();
+            throw err;
+          }
+          lastCause = cls.cause;
+          transientFailures++;
+          const failedLabel = reviewerModelLabel(engine, model);
+          const errText = (
+            err instanceof DesktopReviewError
+              ? (err.providerError ?? err.message)
+              : String(err instanceof Error ? err.message : err)
+          ).slice(0, 300);
+          if (attemptOutput) {
+            // A half review must not be left on screen or merged into the next one.
+            partialDiscarded = true;
+            deps.broadcast({
+              type: 'stream',
+              sessionId,
+              agentId: reviewer.id,
+              agentName: reviewer.name,
+              agentColor: reviewer.color,
+              messageId: assistantMsgId,
+              content: '',
+              engine,
+              model,
+            });
+          }
+          if (transientFailures >= retryPolicy.maxAttempts) {
+            log(
+              `[in-session-reviewer] run=${runId}: ${failedLabel} ${reviewerTransientCausePhrase(cls.cause)}; ` +
+                `giving up after ${transientFailures} attempt(s): ${errText}`,
+            );
+            throw unavailable(cls.cause, err);
+          }
+          const switchNow =
+            !!fallback && !usingFallback && transientFailures >= retryPolicy.fallbackAfter;
+          const delayMs = reviewerRetryDelayMs(
+            retryPolicy,
+            transientFailures,
+            cls.retryAfterMs,
+            random,
+          );
+          log(
+            `[in-session-reviewer] run=${runId}: ${failedLabel} ${reviewerTransientCausePhrase(cls.cause)} ` +
+              `(attempt ${transientFailures}/${retryPolicy.maxAttempts}); retrying in ${delayMs}ms` +
+              `${switchNow && fallback ? ` with fallback ${reviewerModelLabel(fallback.engine, fallback.model)}` : ''}: ${errText}`,
+          );
+          showWait({
+            kind: 'review_retry_wait',
+            engine,
+            model: model || null,
+            cause: cls.cause,
+            attempt: transientFailures + 1,
+            maxAttempts: retryPolicy.maxAttempts,
+            retryAt: new Date(now() + delayMs).toISOString(),
+            nextEngine: switchNow && fallback ? fallback.engine : null,
+            nextModel: switchNow && fallback ? fallback.model : null,
+          });
+          try {
+            await sleep(delayMs, args.signal);
+          } catch (sleepErr) {
+            clearWait();
+            throw sleepErr;
+          }
+          // The wait is over: the next attempt is reviewing, not waiting.
+          clearWait();
+          if (switchNow && fallback) {
+            failoverNotices.push(
+              `**Reviewed with the fallback model ${reviewerModelLabel(fallback.engine, fallback.model)}**: ` +
+                `the reviewer's model ${failedLabel} ${reviewerTransientCausePhrase(cls.cause)}.`,
+            );
+            engine = fallback.engine;
+            model = fallback.model;
+            usingFallback = true;
+          }
+        }
+      }
+    };
 
     for (let attempt = 0; attempt < REVIEWER_FAILOVER_MAX_ATTEMPTS && !succeeded; attempt++) {
       if (desktopReview) {
         // No failover: another engine would mean a Hub CLI or a silent switch.
         try {
-          rawText = await runOnMachine(desktopReview, userPrompt);
+          rawText = await runTurnWithProviderRetry(userPrompt, '');
         } catch (err) {
+          if (err instanceof ReviewerModelUnavailableError) throw err;
+          if (
+            err instanceof DesktopReviewError &&
+            err.providerError &&
+            classifyAttemptError(err).kind === 'model_access'
+          ) {
+            throw new DesktopReviewError(
+              err.code,
+              reviewerModelAccessMessage(engine, model || null, err.providerError),
+            );
+          }
           // Finalize's stop note offers the engines that can run it (desktop-finalize.ts).
           if (!onDemand && err instanceof DesktopReviewError && err.engineFailure) {
             noteReviewEngineFailure(runId, err.engineFailure);
@@ -659,41 +952,7 @@ export async function runReviewerTurn(
         break;
       }
       try {
-        rawText = await runReviewerCliTurn({
-          engine,
-          model,
-          systemPrompt,
-          userPrompt,
-          reviewCorpus,
-          bins: {
-            claude: deps.getClaudeBin(),
-            cursor: deps.getCursorBin(),
-            gemini: deps.getGeminiBin(),
-            codex: deps.getCodexBin(),
-            grok: deps.getGrokBin(),
-          },
-          cwd,
-          spawnEnv: buildSpawnEnv(engine),
-          logTag: `finalize ${runId} reviewer ${reviewer.id}`,
-          codexDangerBypass: !!config.codexDangerBypass,
-          cursorSandboxBypass: config.cursorSandboxBypass !== false,
-          codexProfile: config.codexProfile,
-          reviewerReadOnly: true,
-          tailReminder: FINALIZE_REVIEWER_TAIL_REMINDER,
-          timeoutMs,
-          signal: args.signal,
-          sessionId,
-          activeProcesses: reviewerSlot,
-          spawnFn,
-          broadcast: deps.broadcast,
-          reviewerName: reviewer.name,
-          reviewerColor: reviewer.color,
-          reviewerId: reviewer.id,
-          assistantMsgId,
-          config,
-          ownerUserId: roomOwnerId,
-          dataDir: config.dataDir,
-        });
+        rawText = await runTurnWithProviderRetry(userPrompt, '');
         succeeded = true;
       } catch (err: unknown) {
         lastError = err;
@@ -702,7 +961,13 @@ export async function runReviewerTurn(
         if (args.signal?.aborted || (err instanceof Error && err.message === 'cancelled')) {
           throw err;
         }
+        // Retries already ran out on a passing provider error: infrastructure.
+        if (err instanceof ReviewerModelUnavailableError) throw err;
         const errorText = err instanceof Error ? err.message : String(err);
+        // A model this account cannot use fails the same way on every retry.
+        if (classifyAttemptError(err).kind === 'model_access') {
+          throw new Error(reviewerModelAccessMessage(engine, model || null, errorText));
+        }
 
         // A probe hiccup must never mask the real turn error.
         let availability: Record<SupportedEngine, EngineAvailability>;
@@ -829,52 +1094,15 @@ export async function runReviewerTurn(
       );
       userPrompt = buildNoVerdictRetryUserPrompt(baseUserPrompt, rawText);
       try {
-        if (desktopReview) {
-          rawText = await runOnMachine(desktopReview, userPrompt);
-          parsed = detectReviewVerdictBlock(rawText);
-          continue;
-        }
-        rawText = await runReviewerCliTurn({
-          engine,
-          model,
-          systemPrompt,
-          userPrompt,
-          reviewCorpus,
-          bins: {
-            claude: deps.getClaudeBin(),
-            cursor: deps.getCursorBin(),
-            gemini: deps.getGeminiBin(),
-            codex: deps.getCodexBin(),
-            grok: deps.getGrokBin(),
-          },
-          cwd,
-          spawnEnv: buildSpawnEnv(engine),
-          logTag: `finalize ${runId} reviewer ${reviewer.id} (no-verdict retry ${verdictRetry})`,
-          codexDangerBypass: !!config.codexDangerBypass,
-          cursorSandboxBypass: config.cursorSandboxBypass !== false,
-          codexProfile: config.codexProfile,
-          reviewerReadOnly: true,
-          tailReminder: FINALIZE_REVIEWER_TAIL_REMINDER,
-          timeoutMs,
-          signal: args.signal,
-          sessionId,
-          activeProcesses: reviewerSlot,
-          spawnFn,
-          broadcast: deps.broadcast,
-          reviewerName: reviewer.name,
-          reviewerColor: reviewer.color,
-          reviewerId: reviewer.id,
-          assistantMsgId,
-          config,
-          ownerUserId: roomOwnerId,
-          dataDir: config.dataDir,
-        });
+        rawText = await runTurnWithProviderRetry(userPrompt, ` (no-verdict retry ${verdictRetry})`);
       } catch (err) {
         // A cancel is intentional — propagate untouched.
         if (args.signal?.aborted || (err instanceof Error && err.message === 'cancelled')) {
           throw err;
         }
-        if (err instanceof DesktopReviewError) throw err;
+        if (err instanceof DesktopReviewError || err instanceof ReviewerModelUnavailableError) {
+          throw err;
+        }
         // An engine error on the retry (auth/quota/timeout) can happen even
         // though the first turn succeeded. Do NOT swallow it into a
         // missing-verdict `review_failed`: route it through the SAME
@@ -893,6 +1121,11 @@ export async function runReviewerTurn(
     // Prepend any engine-switch notices so the human reading the review knows a
     // different model produced it — the user did not ask for the switch, so it
     // has to be visible rather than letting another engine answer silently.
+    if (partialDiscarded) {
+      failoverNotices.push(
+        'A reviewer attempt stopped partway on a provider error; its partial output was discarded and the review ran again.',
+      );
+    }
     const reviewText = prependFailoverNotices(
       buildVisibleReviewerText(rawText, parsed.task),
       failoverNotices,
@@ -1003,6 +1236,7 @@ export async function runReviewerTurn(
       verdict,
       threads,
       selection: parsed.task.selection,
+      reviewedBy: { engine, model, fallback: usingFallback },
     };
   }
 }
@@ -1022,6 +1256,8 @@ export interface OnDemandReviewerOptions {
   desktop?: PreparedDesktopReview | null;
   /** An engine the person picked for this review (a session on this server). */
   engine?: string | null;
+  /** The review waits to retry a passing provider error (text), or stopped waiting (null). */
+  onRetryWait?: (message: string | null) => void;
 }
 
 function reviewerMessageMetadata(

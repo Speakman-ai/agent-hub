@@ -44,6 +44,7 @@ import {
   REVIEWER_NO_VERDICT_RETRY_NUDGE,
 } from './in-session-reviewer.js';
 import { ReviewerInfraStallError } from './reviewer-infra-stall.js';
+import { ReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import type { EngineAvailability, SupportedEngine } from '../engine-availability.js';
 import { initOrgsDb } from '../orgs.js';
 import { createUser } from '../users-store.js';
@@ -1280,19 +1281,20 @@ describe('runReviewerTurn — engine failover', () => {
     expect(probeAvailability).toHaveBeenCalledTimes(1);
   });
 
-  it('fails over on a bare timeout (a wedged/maxed provider that never returns)', async () => {
-    // No usage string — just the harness timeout wording the reviewer turn emits.
-    const { spawnFn, capturedArgs } = makeDispatchSpawnFake([
-      { bin: '/fake/claude', fail: 'reviewer turn timed out after 5000ms' },
-      { bin: '/fake/codex', codex: true, text: VERDICT_OK },
+  it('retries the same engine in place on a timeout with no output (no engine switch)', async () => {
+    // No usage string, just the harness timeout wording: a wedged provider.
+    const { spawnFn, capturedArgs } = makeSequenceSpawnFake([
+      { fail: 'reviewer turn timed out after 5000ms' },
+      VERDICT_OK,
     ]);
     const probeAvailability = vi
       .fn()
       .mockResolvedValue(availabilityWith(['claude-code', 'codex-cli']));
-    const { deps } = makeDeps(spawnFn, { probeAvailability });
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps(spawnFn, { probeAvailability, sleep, random: () => 0 });
 
     const result = await runReviewerTurn(deps, {
-      runId: 'run-timeout-failover',
+      runId: 'run-timeout-retry',
       worktreePath: '/tmp/wt',
       card: fakeCard,
       project: fakeProject,
@@ -1301,7 +1303,9 @@ describe('runReviewerTurn — engine failover', () => {
     });
 
     expect(result.verdict).toBe('approved');
-    expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/claude', '/fake/codex']);
+    expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/claude', '/fake/claude']);
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(probeAvailability).not.toHaveBeenCalled();
   });
 
   it('fails over to grok-cli when Claude is exhausted and grok is authenticated', async () => {
@@ -1377,12 +1381,13 @@ describe('runReviewerTurn — engine failover', () => {
     expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/claude']);
   });
 
-  it('throws ReviewerInfraStallError (transient-exhausted) on a repeated timeout with no fallback', async () => {
-    const { spawnFn } = makeDispatchSpawnFake([
+  it('throws ReviewerModelUnavailableError on a repeated timeout with no output', async () => {
+    const { spawnFn, capturedArgs } = makeDispatchSpawnFake([
       { bin: '/fake/claude', fail: 'reviewer turn timed out after 5000ms' },
     ]);
     const probeAvailability = vi.fn().mockResolvedValue(availabilityWith(['claude-code']));
-    const { deps } = makeDeps(spawnFn, { probeAvailability });
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps(spawnFn, { probeAvailability, sleep });
 
     const err = await runReviewerTurn(deps, {
       runId: 'run-stall-timeout',
@@ -1393,8 +1398,9 @@ describe('runReviewerTurn — engine failover', () => {
       sessionId: 'sess-1',
     }).catch((e) => e);
 
-    expect(err).toBeInstanceOf(ReviewerInfraStallError);
-    expect((err as ReviewerInfraStallError).trigger).toBe('transient-exhausted');
+    expect(err).toBeInstanceOf(ReviewerModelUnavailableError);
+    expect((err as ReviewerModelUnavailableError).providerCause).toBe('timeout_no_output');
+    expect(capturedArgs).toHaveLength(4);
   });
 
   it('parks as ReviewerInfraStallError when the turn is usage-exhausted AND the availability probe hiccups', async () => {
@@ -1580,5 +1586,428 @@ describe('runReviewerTurn — shares the session process slot with a live chat t
     });
 
     expect(activeProcesses.has('sess-1')).toBe(false);
+  });
+});
+
+// Provider errors that pass on their own: retry in place
+
+const CODEX_CAPACITY = 'Selected model is at capacity. Please try a different model.';
+
+type ProviderStep =
+  | { bin: string; text: string; codex?: boolean }
+  | { bin: string; codexFail: string }
+  | { bin: string; fail: string };
+
+/** Spawn fake driven by an ordered list of steps (one per spawn). */
+function makeStepSpawnFake(steps: ProviderStep[]): {
+  spawnFn: typeof import('child_process').spawn;
+  capturedArgs: Array<{ bin: string; args: string[] }>;
+} {
+  const captured: Array<{ bin: string; args: string[] }> = [];
+  let call = 0;
+  const spawnFn = ((bin: string, args: string[]) => {
+    captured.push({ bin, args });
+    const step = steps[Math.min(call, steps.length - 1)]!;
+    call++;
+    const proc = new FakeProc();
+    setImmediate(() => {
+      if ('codexFail' in step) {
+        // What codex exec --json prints when the provider refuses the turn.
+        proc.stdout.emit(
+          'data',
+          Buffer.from(
+            JSON.stringify({ type: 'error', message: step.codexFail }) +
+              '\n' +
+              JSON.stringify({ type: 'turn.failed', error: { message: step.codexFail } }) +
+              '\n',
+          ),
+        );
+        proc.emit('close', 1);
+        return;
+      }
+      if ('fail' in step) {
+        proc.stderr.emit('data', Buffer.from(step.fail));
+        proc.emit('close', 1);
+        return;
+      }
+      if (step.codex) {
+        proc.stdout.emit(
+          'data',
+          Buffer.from(
+            JSON.stringify({
+              type: 'item.completed',
+              item: { id: 'msg-1', type: 'agent_message', text: step.text },
+            }) + '\n',
+          ),
+        );
+        proc.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'turn.completed' }) + '\n'));
+      } else {
+        proc.stdout.emit(
+          'data',
+          Buffer.from(
+            JSON.stringify({
+              type: 'assistant',
+              message: { content: [{ type: 'text', text: step.text }] },
+            }) + '\n',
+          ),
+        );
+        proc.stdout.emit(
+          'data',
+          Buffer.from(JSON.stringify({ type: 'result', is_error: false }) + '\n'),
+        );
+      }
+      proc.emit('close', 0);
+    });
+    return proc as unknown as ChildProcess;
+  }) as unknown as typeof import('child_process').spawn;
+  return { spawnFn, capturedArgs: captured };
+}
+
+function codexReviewer(extra: Record<string, unknown> = {}): EnrichedAgent {
+  return { ...makeReviewer(), engine: 'codex-cli', model: 'gpt-5.4', ...extra } as EnrichedAgent;
+}
+
+const turnArgs = (runId: string) => ({
+  runId,
+  worktreePath: '/tmp/wt',
+  card: fakeCard,
+  project: fakeProject,
+  inputs: fakeInputs,
+  sessionId: 'sess-1',
+});
+
+describe('runReviewerTurn: transient provider errors', () => {
+  it('retries a Codex "at capacity" failure in place, with backoff, and posts one message', async () => {
+    const { spawnFn, capturedArgs } = makeStepSpawnFake([
+      { bin: '/fake/codex', codexFail: CODEX_CAPACITY },
+      { bin: '/fake/codex', codexFail: CODEX_CAPACITY },
+      { bin: '/fake/codex', codex: true, text: VERDICT_OK },
+    ]);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const reportPhaseDetail = vi.fn();
+    const probeAvailability = vi
+      .fn()
+      .mockResolvedValue(availabilityWith(['claude-code', 'codex-cli']));
+    const { deps, messages } = makeDeps(spawnFn, {
+      sleep,
+      random: () => 0,
+      reportPhaseDetail,
+      probeAvailability,
+      getEnrichedAgent: vi.fn().mockReturnValue(codexReviewer()),
+    });
+
+    const result = await runReviewerTurn(deps, turnArgs('run-capacity'));
+
+    expect(result.verdict).toBe('approved');
+    expect(result.reviewedBy).toEqual({ engine: 'codex-cli', model: 'gpt-5.4', fallback: false });
+    expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/codex', '/fake/codex', '/fake/codex']);
+    // Exponential with equal jitter at random()=0: half of 20s, then half of 40s.
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([10_000, 20_000]);
+    // No engine walk: another engine was available but is never used silently.
+    expect(probeAvailability).not.toHaveBeenCalled();
+    // One reviewer message, one thinking event: a retry does not double-post.
+    expect(messages).toHaveLength(1);
+    const thinking = (deps.broadcast as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (c) => (c[0] as { type: string }).type === 'thinking',
+    );
+    expect(thinking).toHaveLength(1);
+    // The run shows the wait, then clears it once the retry runs.
+    const details = reportPhaseDetail.mock.calls.map((c) => c[1]);
+    expect(details[0]).toMatchObject({
+      kind: 'review_retry_wait',
+      engine: 'codex-cli',
+      model: 'gpt-5.4',
+      cause: 'capacity',
+      attempt: 2,
+      maxAttempts: 4,
+      nextEngine: null,
+    });
+    expect(details[details.length - 1]).toBeNull();
+  });
+
+  it('clears the wait before the next attempt starts, not when it finishes', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const reportPhaseDetail = vi.fn();
+    let detailsWhenRetryStarted: unknown[] = [];
+    const base = makeStepSpawnFake([{ bin: '/fake/codex', codexFail: CODEX_CAPACITY }]).spawnFn;
+    const spawnFn = ((bin: string, args: string[], opts: unknown) => {
+      calls++;
+      if (calls === 1) return (base as unknown as (...a: unknown[]) => unknown)(bin, args, opts);
+      // The retry is in flight: hold it open and look at what the run shows.
+      detailsWhenRetryStarted = reportPhaseDetail.mock.calls.map((c) => c[1]);
+      const proc = new FakeProc();
+      void held.then(() => {
+        proc.stdout.emit(
+          'data',
+          Buffer.from(
+            JSON.stringify({
+              type: 'item.completed',
+              item: { id: 'msg-1', type: 'agent_message', text: VERDICT_OK },
+            }) +
+              '\n' +
+              JSON.stringify({ type: 'turn.completed' }) +
+              '\n',
+          ),
+        );
+        proc.emit('close', 0);
+      });
+      return proc as unknown as ChildProcess;
+    }) as unknown as typeof import('child_process').spawn;
+    const onRetryWait = vi.fn();
+    const { deps } = makeDeps(spawnFn, {
+      sleep: vi.fn().mockResolvedValue(undefined),
+      reportPhaseDetail,
+      getEnrichedAgent: vi.fn().mockReturnValue(codexReviewer()),
+    });
+
+    const done = runReviewerTurn(deps, turnArgs('run-clear-before-retry'));
+    await vi.waitFor(() => expect(calls).toBe(2));
+    expect(
+      detailsWhenRetryStarted.map((d) => (d as { kind?: string } | null)?.kind ?? null),
+    ).toEqual(['review_retry_wait', null]);
+    release();
+    await done;
+    expect(onRetryWait).not.toHaveBeenCalled();
+  });
+
+  it('clears an on-demand wait before the next attempt starts', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const onRetryWait = vi.fn();
+    let waitsWhenRetryStarted: unknown[] = [];
+    const base = makeStepSpawnFake([{ bin: '/fake/codex', codexFail: CODEX_CAPACITY }]).spawnFn;
+    const spawnFn = ((bin: string, args: string[], opts: unknown) => {
+      calls++;
+      if (calls === 1) return (base as unknown as (...a: unknown[]) => unknown)(bin, args, opts);
+      waitsWhenRetryStarted = onRetryWait.mock.calls.map((c) => c[0]);
+      const proc = new FakeProc();
+      void held.then(() => {
+        proc.stdout.emit(
+          'data',
+          Buffer.from(
+            JSON.stringify({
+              type: 'item.completed',
+              item: { id: 'msg-1', type: 'agent_message', text: VERDICT_OK },
+            }) +
+              '\n' +
+              JSON.stringify({ type: 'turn.completed' }) +
+              '\n',
+          ),
+        );
+        proc.emit('close', 0);
+      });
+      return proc as unknown as ChildProcess;
+    }) as unknown as typeof import('child_process').spawn;
+    const { deps } = makeDeps(spawnFn, {
+      sleep: vi.fn().mockResolvedValue(undefined),
+      getEnrichedAgent: vi.fn().mockReturnValue(codexReviewer()),
+    });
+
+    const done = runReviewerTurn(deps, {
+      ...turnArgs('review-2'),
+      onDemand: { reviewId: 'review-2', label: 'Review', onRetryWait },
+    });
+    await vi.waitFor(() => expect(calls).toBe(2));
+    expect(waitsWhenRetryStarted).toHaveLength(2);
+    expect(waitsWhenRetryStarted[1]).toBeNull();
+    release();
+    await done;
+  });
+
+  it('honours a provider retry-after longer than the backoff', async () => {
+    const rateLimited =
+      'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}} retry-after: 90';
+    const { spawnFn } = makeStepSpawnFake([
+      { bin: '/fake/claude', fail: rateLimited },
+      { bin: '/fake/claude', text: VERDICT_OK },
+    ]);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps(spawnFn, { sleep, random: () => 0 });
+
+    await runReviewerTurn(deps, turnArgs('run-retry-after'));
+
+    expect(sleep.mock.calls[0]?.[0]).toBe(90_000);
+  });
+
+  it('gives up after the attempt budget with an infrastructure error naming engine and model', async () => {
+    const { spawnFn, capturedArgs } = makeStepSpawnFake([
+      { bin: '/fake/codex', codexFail: CODEX_CAPACITY },
+    ]);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const reportPhaseDetail = vi.fn();
+    const { deps, messages } = makeDeps(spawnFn, {
+      sleep,
+      reportPhaseDetail,
+      getEnrichedAgent: vi.fn().mockReturnValue(codexReviewer()),
+    });
+
+    const err = await runReviewerTurn(deps, turnArgs('run-exhaust')).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ReviewerModelUnavailableError);
+    expect((err as Error).message).toContain('gpt-5.4 on codex-cli');
+    expect((err as Error).message).toContain('was at capacity after 4 attempts');
+    expect(capturedArgs).toHaveLength(4);
+    expect(sleep).toHaveBeenCalledTimes(3);
+    expect(messages).toHaveLength(0);
+    expect(reportPhaseDetail.mock.calls.at(-1)?.[1]).toEqual({
+      kind: 'review_model_unavailable',
+      engine: 'codex-cli',
+      model: 'gpt-5.4',
+      cause: 'capacity',
+      attempts: 4,
+    });
+  });
+
+  it('switches to the configured fallback model after the first failures and says so', async () => {
+    const overloaded =
+      'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+    const { spawnFn, capturedArgs } = makeStepSpawnFake([
+      { bin: '/fake/claude', fail: overloaded },
+      { bin: '/fake/claude', fail: overloaded },
+      { bin: '/fake/codex', codex: true, text: VERDICT_OK },
+    ]);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const reportPhaseDetail = vi.fn();
+    const { deps, messages } = makeDeps(spawnFn, {
+      sleep,
+      reportPhaseDetail,
+      getEnrichedAgent: vi.fn().mockReturnValue({
+        ...makeReviewer(),
+        model: 'claude-opus-4-8',
+        reviewFallback: { engine: 'codex-cli', model: 'gpt-5.4' },
+      }),
+    });
+
+    const result = await runReviewerTurn(deps, turnArgs('run-fallback'));
+
+    expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/claude', '/fake/claude', '/fake/codex']);
+    const codexCall = capturedArgs[2]!;
+    expect(codexCall.args).toContain('gpt-5.4');
+    expect(result.reviewedBy).toEqual({ engine: 'codex-cli', model: 'gpt-5.4', fallback: true });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.content).toContain('Reviewed with the fallback model gpt-5.4 (Codex)');
+    // The second wait announces the switch before it happens.
+    const waits = reportPhaseDetail.mock.calls.map((c) => c[1]).filter(Boolean);
+    expect(waits[1]).toMatchObject({ nextEngine: 'codex-cli', nextModel: 'gpt-5.4' });
+  });
+
+  it('never switches model when no fallback is configured', async () => {
+    const { spawnFn, capturedArgs } = makeStepSpawnFake([
+      { bin: '/fake/claude', fail: 'API Error: 529 Overloaded' },
+    ]);
+    const probeAvailability = vi
+      .fn()
+      .mockResolvedValue(availabilityWith(['claude-code', 'codex-cli', 'grok-cli']));
+    const { deps } = makeDeps(spawnFn, {
+      sleep: vi.fn().mockResolvedValue(undefined),
+      probeAvailability,
+    });
+
+    await expect(runReviewerTurn(deps, turnArgs('run-no-fallback'))).rejects.toBeInstanceOf(
+      ReviewerModelUnavailableError,
+    );
+    expect(new Set(capturedArgs.map((c) => c.bin))).toEqual(new Set(['/fake/claude']));
+    expect(probeAvailability).not.toHaveBeenCalled();
+  });
+
+  it('does not retry an authentication failure', async () => {
+    const { spawnFn, capturedArgs } = makeStepSpawnFake([
+      {
+        bin: '/fake/claude',
+        fail: 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
+      },
+    ]);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const probeAvailability = vi.fn().mockResolvedValue(availabilityWith(['claude-code']));
+    const { deps } = makeDeps(spawnFn, { sleep, probeAvailability });
+
+    const err = await runReviewerTurn(deps, turnArgs('run-auth')).catch((e) => e);
+
+    expect(sleep).not.toHaveBeenCalled();
+    expect(capturedArgs).toHaveLength(1);
+    expect(err).toBeInstanceOf(ReviewerInfraStallError);
+    expect((err as ReviewerInfraStallError).trigger).toBe('engine-auth');
+  });
+
+  it('does not retry a model the account cannot use, and says so plainly', async () => {
+    const { spawnFn, capturedArgs } = makeStepSpawnFake([
+      {
+        bin: '/fake/claude',
+        fail: 'API Error: 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-nope"}}',
+      },
+    ]);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const { deps } = makeDeps(spawnFn, { sleep });
+
+    const err = await runReviewerTurn(deps, turnArgs('run-model-access')).catch((e) => e);
+
+    expect(sleep).not.toHaveBeenCalled();
+    expect(capturedArgs).toHaveLength(1);
+    expect((err as Error).message).toContain('is not available to this account');
+    expect(err).not.toBeInstanceOf(ReviewerModelUnavailableError);
+  });
+
+  it('stops immediately when cancelled during a backoff wait', async () => {
+    const { spawnFn } = makeStepSpawnFake([{ bin: '/fake/codex', codexFail: CODEX_CAPACITY }]);
+    const listeners: Array<() => void> = [];
+    const signal = {
+      aborted: false,
+      onAbort(l: () => void) {
+        listeners.push(l);
+        return () => {};
+      },
+    };
+    const reportPhaseDetail = vi.fn((_runId: string, detail: unknown) => {
+      // Cancel as soon as the wait is shown (real 20s+ backoff timer).
+      if (detail && (detail as { kind: string }).kind === 'review_retry_wait') {
+        signal.aborted = true;
+        for (const l of listeners.splice(0)) l();
+      }
+    });
+    const { deps } = makeDeps(spawnFn, {
+      reportPhaseDetail,
+      getEnrichedAgent: vi.fn().mockReturnValue(codexReviewer()),
+    });
+
+    const started = Date.now();
+    const err = await runReviewerTurn(deps, { ...turnArgs('run-cancel-wait'), signal }).catch(
+      (e) => e,
+    );
+
+    expect((err as Error).message).toBe('cancelled');
+    expect(Date.now() - started).toBeLessThan(2_000);
+    // The wait is cleared, not left on the run.
+    expect(reportPhaseDetail.mock.calls.at(-1)?.[1]).toBeNull();
+  });
+
+  it('gives an on-demand review a shorter budget and shows the wait on the review', async () => {
+    const { spawnFn, capturedArgs } = makeStepSpawnFake([
+      { bin: '/fake/codex', codexFail: CODEX_CAPACITY },
+    ]);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const reportPhaseDetail = vi.fn();
+    const onRetryWait = vi.fn();
+    const { deps } = makeDeps(spawnFn, {
+      sleep,
+      random: () => 0,
+      reportPhaseDetail,
+      getEnrichedAgent: vi.fn().mockReturnValue(codexReviewer()),
+    });
+
+    const err = await runReviewerTurn(deps, {
+      ...turnArgs('review-1'),
+      onDemand: { reviewId: 'review-1', label: 'Review', onRetryWait },
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ReviewerModelUnavailableError);
+    expect(capturedArgs).toHaveLength(2);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([2_500]);
+    expect(onRetryWait.mock.calls[0]?.[0]).toContain('gpt-5.4 (Codex) is at capacity');
+    expect(onRetryWait.mock.calls.at(-1)?.[0]).toBeNull();
+    // On-demand reviews have no Finalize run to annotate.
+    expect(reportPhaseDetail).not.toHaveBeenCalled();
   });
 });

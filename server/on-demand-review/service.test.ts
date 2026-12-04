@@ -16,6 +16,7 @@ import { buildFinalizeShipState } from '../finalize/ship-state.js';
 import { beginFinalizeForSession, cancelOnDemandReviewForFinalize } from './finalize-hook.js';
 import {
   createOnDemandReviewService,
+  onDemandResultText,
   onDemandReviewTransport,
   ON_DEMAND_REVIEW_NOTE_KIND,
   type OnDemandReviewDeps,
@@ -24,6 +25,7 @@ import {
 import { ON_DEMAND_REVIEW_HISTORY, finishOnDemandReview, insertOnDemandReview } from './store.js';
 import type { WorkingTreeReviewDiff } from './working-tree-diff.js';
 import { DesktopReviewError } from '../finalize/desktop-reviewer.js';
+import { ReviewerModelUnavailableError } from '../finalize/reviewer-provider-error.js';
 
 const OWNER = 'user-owner';
 
@@ -197,6 +199,41 @@ describe('on-demand review service', () => {
     expect(runReviewer).not.toHaveBeenCalled();
     expect(service.latest(sessionId)).toMatchObject({ status: 'no_changes', findings: [] });
     expect(notes(sessionId).at(-1)!.content).toMatch(/Nothing to review/);
+  });
+
+  it('shows a provider retry wait on the running review, then says the model was unavailable', async () => {
+    let seenWhileWaiting: string | null | undefined;
+    const sessionId = seedSession();
+    let service!: ReturnType<typeof setup>['service'];
+    ({ service } = setup({
+      runReviewer: vi.fn(async (args: OnDemandReviewerArgs): Promise<ReviewerRunResult> => {
+        args.onDemand.onRetryWait?.(
+          'Reviewer model gpt-6-astra (Codex) is at capacity. Waiting to retry (attempt 2 of 2)',
+        );
+        const running = service.latest(sessionId);
+        seenWhileWaiting = running?.message;
+        expect(onDemandResultText(running!)).toContain('Waiting to retry');
+        args.onDemand.onRetryWait?.(null);
+        throw new ReviewerModelUnavailableError({
+          engine: 'codex-cli',
+          model: 'gpt-6-astra',
+          cause: 'capacity',
+          attempts: 2,
+          lastErrorText: 'Selected model is at capacity. Please try a different model.',
+        });
+      }),
+    }));
+
+    const started = service.start({ sessionId, userId: OWNER });
+    await (started as { done: Promise<void> }).done;
+
+    expect(seenWhileWaiting).toContain('is at capacity. Waiting to retry');
+    const review = service.latest(sessionId)!;
+    expect(review.status).toBe('failed');
+    expect(review.message).toMatch(
+      /^The reviewer's model was unavailable: gpt-6-astra on codex-cli was at capacity after 2 attempts/,
+    );
+    expect(review.message).toContain('Try again later.');
   });
 
   it('runs one review per session: a second start returns the running one', async () => {

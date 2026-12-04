@@ -9,11 +9,51 @@
  * mobile and the editor word it the same way.
  */
 import {
+  engineLabel,
   engineStartFailureMessage,
   isEngineStartFailureKind,
   isMachineReviewEngine,
   type EngineStartFailureKind,
 } from './engineStartFailure.js';
+
+/** Why a reviewer's model provider failed for a reason that passes on its own. */
+export const REVIEWER_TRANSIENT_CAUSES = [
+  'capacity',
+  'overloaded',
+  'rate_limited',
+  'server_error',
+  'timeout_no_output',
+  'network',
+] as const;
+export type ReviewerTransientCause = (typeof REVIEWER_TRANSIENT_CAUSES)[number];
+
+export function isReviewerTransientCause(v: unknown): v is ReviewerTransientCause {
+  return typeof v === 'string' && (REVIEWER_TRANSIENT_CAUSES as readonly string[]).includes(v);
+}
+
+/** "is at capacity", "is rate limited": completes "<model> on <engine> ...". */
+export function reviewerTransientCausePhrase(cause: ReviewerTransientCause): string {
+  switch (cause) {
+    case 'capacity':
+      return 'is at capacity';
+    case 'overloaded':
+      return 'is overloaded';
+    case 'rate_limited':
+      return 'is rate limited';
+    case 'server_error':
+      return 'returned a server error';
+    case 'timeout_no_output':
+      return 'timed out before replying';
+    case 'network':
+      return 'lost its connection';
+  }
+}
+
+/** "gpt-6-astra (Codex)", or just the engine when the model is unknown. */
+export function reviewerModelLabel(engine: string, model: string | null | undefined): string {
+  const m = model?.trim();
+  return m ? `${m} (${engineLabel(engine)})` : engineLabel(engine);
+}
 
 export type FinalizePhaseDetail =
   | {
@@ -42,6 +82,32 @@ export type FinalizePhaseDetail =
       usableEngines: string[];
       /** Reference to the detail in the machine's desktop app log. */
       ref: string | null;
+    }
+  /**
+   * The reviewer's model provider failed for a passing reason (capacity,
+   * overload, rate limit, server error); the review waits and tries again.
+   */
+  | {
+      kind: 'review_retry_wait';
+      engine: string;
+      model: string | null;
+      cause: ReviewerTransientCause;
+      /** The attempt that runs after the wait (2 for the first retry). */
+      attempt: number;
+      maxAttempts: number;
+      /** ISO time of the next attempt. */
+      retryAt: string;
+      /** Set when the next attempt uses the configured fallback model. */
+      nextEngine: string | null;
+      nextModel: string | null;
+    }
+  /** Every attempt failed the same passing way; the run can be retried later. */
+  | {
+      kind: 'review_model_unavailable';
+      engine: string;
+      model: string | null;
+      cause: ReviewerTransientCause;
+      attempts: number;
     };
 
 const KINDS = new Set([
@@ -49,6 +115,8 @@ const KINDS = new Set([
   'machine_hold_expired',
   'machine_automation_off',
   'review_engine_unavailable',
+  'review_retry_wait',
+  'review_model_unavailable',
 ]);
 
 /** Run statuses after which the run no longer waits for anything. */
@@ -84,6 +152,9 @@ export function parseFinalizePhaseDetail(raw: unknown): FinalizePhaseDetail | nu
   if (!value || typeof value !== 'object') return null;
   const r = value as Record<string, unknown>;
   if (typeof r.kind !== 'string' || !KINDS.has(r.kind)) return null;
+  if (r.kind === 'review_retry_wait' || r.kind === 'review_model_unavailable') {
+    return parseReviewerProviderDetail(r);
+  }
   const machine = str(r.machine, 255);
   if (!machine) return null;
   if (r.kind === 'waiting_for_machine') {
@@ -112,6 +183,42 @@ export function parseFinalizePhaseDetail(raw: unknown): FinalizePhaseDetail | nu
   return { kind: r.kind as 'machine_hold_expired' | 'machine_automation_off', machine };
 }
 
+function engineId(v: unknown): string | null {
+  const e = str(v, 40);
+  return e && /^[a-z0-9-]+$/.test(e) ? e : null;
+}
+
+function count(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 100 ? v : null;
+}
+
+function parseReviewerProviderDetail(r: Record<string, unknown>): FinalizePhaseDetail | null {
+  const engine = engineId(r.engine);
+  if (!engine || !isReviewerTransientCause(r.cause)) return null;
+  const model = str(r.model, 120);
+  if (r.kind === 'review_model_unavailable') {
+    const attempts = count(r.attempts);
+    if (!attempts) return null;
+    return { kind: 'review_model_unavailable', engine, model, cause: r.cause, attempts };
+  }
+  const attempt = count(r.attempt);
+  const maxAttempts = count(r.maxAttempts);
+  const retryAt = str(r.retryAt, 64);
+  if (!attempt || !maxAttempts || !retryAt) return null;
+  const nextEngine = engineId(r.nextEngine);
+  return {
+    kind: 'review_retry_wait',
+    engine,
+    model,
+    cause: r.cause,
+    attempt,
+    maxAttempts,
+    retryAt,
+    nextEngine,
+    nextModel: nextEngine ? str(r.nextModel, 120) : null,
+  };
+}
+
 /**
  * One line for the run's phase row, or null when the detail says nothing for
  * this status. A wait reads only while the run is still working, so a detail
@@ -136,6 +243,24 @@ export function describeFinalizePhaseDetail(raw: unknown, status?: string | null
         purpose: 'finalize',
         ref: detail.ref,
       });
+    case 'review_retry_wait': {
+      if (status && SETTLED_STATUSES.has(status)) return null;
+      const next = detail.nextEngine
+        ? ` with the fallback model ${reviewerModelLabel(detail.nextEngine, detail.nextModel)}`
+        : '';
+      return (
+        `Reviewer model ${reviewerModelLabel(detail.engine, detail.model)} ` +
+        `${reviewerTransientCausePhrase(detail.cause)}. Waiting to retry` +
+        `${next} (attempt ${detail.attempt} of ${detail.maxAttempts})`
+      );
+    }
+    case 'review_model_unavailable':
+      return (
+        `Reviewer model ${reviewerModelLabel(detail.engine, detail.model)} was unavailable ` +
+        `(${reviewerTransientCausePhrase(detail.cause).replace(/^is /, '')}) after ` +
+        `${detail.attempts} attempt${detail.attempts === 1 ? '' : 's'}. ` +
+        'The change was not rejected; Finalize can run again later'
+      );
   }
 }
 

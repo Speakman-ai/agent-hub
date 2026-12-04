@@ -1633,6 +1633,50 @@ describe('runFinalize — reviewer infra stall (review_stalled)', () => {
   });
 });
 
+describe('runFinalize: reviewer model unavailable', () => {
+  it('is infrastructure: opens a retry run, then posts the infra notice with the reason', async () => {
+    const detail =
+      "the reviewer's model was unavailable: gpt-6-astra on codex-cli was at capacity after 4 attempts";
+    const runReview = vi
+      .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()
+      .mockResolvedValue({
+        kind: 'failed',
+        failureReason: 'reviewer_model_unavailable',
+        detail,
+        activeSecondsBilled: 0,
+      });
+    const { deps, stmts } = makeDeps({ runReviewerDispatch: runReview as never });
+
+    const result = await runFinalize(deps, baseOpts());
+
+    expect(result.kind).toBe('failed');
+    if (result.kind !== 'failed') throw new Error('unreachable');
+    expect(result.status).toBe('infra_error');
+    expect(result.failureReason).toBe('reviewer_model_unavailable');
+    // Automation retried the run as a new generation.
+    expect(runReview.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const rows = Array.from(stmts.rows.values());
+    expect(rows.some((r) => r.retry_of_run_id)).toBe(true);
+    // Not reported as the change failing review.
+    const inserts = (stmts.stmts.addMessage.run as ReturnType<typeof vi.fn>).mock.calls;
+    const kinds = inserts.map((c) => {
+      try {
+        return (JSON.parse(c[7] as string) as { kind?: string }).kind;
+      } catch {
+        return undefined;
+      }
+    });
+    expect(kinds).toContain('finalize_infra_terminal');
+    expect(kinds).not.toContain('finalize_review_stalled');
+    const terminal = inserts.find(
+      (c) =>
+        (JSON.parse((c[7] as string) || '{}') as { kind?: string }).kind ===
+        'finalize_infra_terminal',
+    )!;
+    expect(terminal[3] as string).toContain('gpt-6-astra on codex-cli');
+  });
+});
+
 describe('runFinalize — root-cause escalation in fix dispatch', () => {
   const CHANGES: ReviewerDispatchOutcome = {
     kind: 'success',
