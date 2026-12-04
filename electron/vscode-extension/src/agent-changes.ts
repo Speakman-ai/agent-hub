@@ -11,10 +11,11 @@
  */
 import path from 'path';
 import * as vscode from 'vscode';
-import type {
-  TurnChangesSummary,
-  TurnFileChange,
-  TurnFileContent,
+import {
+  MAX_DIFF_BYTES,
+  type TurnChangesSummary,
+  type TurnFileChange,
+  type TurnFileContent,
 } from '../../code-mode-editor-protocol.js';
 import type { BridgeSend } from './bridge-client.js';
 import {
@@ -50,8 +51,9 @@ export const CHANGES_COMMANDS = {
 export const CHANGES_STATE_KEY = 'agentHub.changesState';
 export type ChangesState = 'disconnected' | 'notGit' | 'noTurns' | 'empty' | 'files';
 
-/** Current files above this size open as a notice, not a diff. */
-export const MAX_DIFF_BYTES = 1024 * 1024;
+/** A changed file as it is on disk now. */
+type CurrentFile = { path: string; abs: string; size: number };
+
 /** Turns the history keeps in memory. */
 const MAX_TURNS = 10;
 
@@ -267,7 +269,10 @@ export function registerAgentChanges(
     });
   }
 
-  /** A NUL byte near the start, the same test git uses for turn-start content. */
+  /**
+   * A NUL byte near the start, the same test git uses for turn-start content.
+   * Call only after the size check: the read loads the whole file.
+   */
   async function isBinaryOnDisk(abs: string): Promise<boolean> {
     try {
       const bytes = await vscode.workspace.fs.readFile(vscode.Uri.file(abs));
@@ -308,8 +313,32 @@ export function registerAgentChanges(
   // provider again, so each compare reads the disk afresh under a new URI.
   let diskVersion = 0;
 
-  /** `diskPath` as the agent left it on disk, against the unsaved buffer at `dirtyPath`. */
-  async function compareWithDisk(diskPath: string, dirtyPath: string): Promise<void> {
+  /** Why the file on disk now opens as a notice instead of a diff, or null. */
+  async function notDiffableNow(now: CurrentFile | null): Promise<string | null> {
+    if (!now) return null;
+    // Size first, so a huge file is never read just to find out it is huge.
+    if (now.size > MAX_DIFF_BYTES) return `${now.path} is too large to diff.`;
+    if (await isBinaryOnDisk(now.abs)) {
+      return `${now.path} is a binary file, so there is no text diff.`;
+    }
+    return null;
+  }
+
+  async function showNotice(notice: string, now: CurrentFile | null): Promise<void> {
+    const open = 'Open file';
+    const pick = await vscode.window.showInformationMessage(notice, ...(now ? [open] : []));
+    if (pick === open && now) await vscode.window.showTextDocument(vscode.Uri.file(now.abs));
+  }
+
+  /** The agent's version on disk (`now`, or `diskPath` when gone) against the unsaved buffer at `dirtyPath`. */
+  async function compareWithDisk(
+    now: CurrentFile | null,
+    diskPath: string,
+    dirtyPath: string,
+  ): Promise<void> {
+    // The buffer is left as it is either way: no reload, revert or save.
+    const notice = await notDiffableNow(now);
+    if (notice) return showNotice(notice, now);
     const abs = absolute(dirtyPath)!;
     const disk = vscode.Uri.from({
       scheme: DISK_SCHEME,
@@ -332,9 +361,7 @@ export function registerAgentChanges(
    * Where the changed file is on disk now: its path, or for a rename the old
    * path when the rename was undone; null when neither exists.
    */
-  async function currentFile(
-    change: TurnFileChange,
-  ): Promise<{ path: string; abs: string; size: number } | null> {
+  async function currentFile(change: TurnFileChange): Promise<CurrentFile | null> {
     for (const p of [change.path, ...(change.oldPath ? [change.oldPath] : [])]) {
       const size = await currentSize(p);
       if (size !== null) return { path: p, abs: absolute(p)!, size };
@@ -360,7 +387,7 @@ export function registerAgentChanges(
       );
       if (pick === compare) {
         const now = await currentFile(change);
-        return compareWithDisk(now?.path ?? change.path, dirtyPath);
+        return compareWithDisk(now, now?.path ?? change.path, dirtyPath);
       }
       if (pick !== 'Show turn changes') return;
     }
@@ -372,20 +399,8 @@ export function registerAgentChanges(
     if (!before) return;
     const now = await currentFile(change);
     // Both sides decide: a file can turn binary during the turn, or be added as one.
-    const tooBigNow = now !== null && now.size > MAX_DIFF_BYTES;
-    const binaryNow = now !== null && !tooBigNow && (await isBinaryOnDisk(now.abs));
-    const notice =
-      notDiffable(before, startPath) ??
-      (binaryNow ? `${now!.path} is a binary file, so there is no text diff.` : null);
-    if (notice || tooBigNow) {
-      const open = 'Open file';
-      const pick = await vscode.window.showInformationMessage(
-        notice ?? `${now!.path} is too large to diff.`,
-        ...(now ? [open] : []),
-      );
-      if (pick === open && now) await vscode.window.showTextDocument(vscode.Uri.file(now.abs));
-      return;
-    }
+    const notice = notDiffable(before, startPath) ?? (await notDiffableNow(now));
+    if (notice) return showNotice(notice, now);
     const left = turnUri(turnId, before.kind === 'text' ? startPath : null, startPath);
     if (before.kind === 'text') turnContent.set(left.toString(), before.text);
     const right = now ? vscode.Uri.file(now.abs) : turnUri(turnId, null, change.path);

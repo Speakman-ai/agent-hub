@@ -8,10 +8,11 @@ import {
   workspace,
   type MockTreeView,
 } from '../test/vscode-mock.js';
-import type {
-  EditorBridgeRequest,
-  EditorBridgeResponse,
-  TurnChangesSummary,
+import {
+  MAX_DIFF_BYTES,
+  type EditorBridgeRequest,
+  type EditorBridgeResponse,
+  type TurnChangesSummary,
 } from '../../code-mode-editor-protocol.js';
 import {
   CHANGES_COMMANDS,
@@ -421,6 +422,72 @@ describe('unsaved edits', () => {
     expect(right.toString()).toBe(`file:${FOLDER}/README.md`);
     expect(title).toContain('your unsaved edits');
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'turnFile' }));
+  });
+
+  describe("compare with the agent's version checks the file on disk first", () => {
+    const COMPARE = "Compare with the agent's version";
+    beforeEach(() => {
+      vi.mocked(workspace.fs.readFile).mockClear();
+    });
+    const untouched = () => {
+      // Only the compare itself may run: nothing that reloads, reverts or saves the buffer.
+      const ids = mockState.executed.map((c) => c.id).filter((id) => id !== 'setContext');
+      expect(ids.every((id) => id === 'vscode.diff' || id.endsWith('.focus'))).toBe(true);
+      expect(
+        mockState.textDocuments.find((d) => d.uri.fsPath === `${FOLDER}/README.md`)?.isDirty,
+      ).toBe(true);
+    };
+    const open = async () => {
+      const { changes } = harness();
+      await flush();
+      changes.onTurnChanges(LAST);
+      dirty('README.md');
+      mockState.answers.push(COMPARE);
+      await mockState.commands.get(CHANGES_COMMANDS.open)!(fileNode(changes, 'README.md'));
+    };
+
+    it('shows the binary notice instead of a compare', async () => {
+      mockState.fileSizes.set(`${FOLDER}/README.md`, 4);
+      vi.mocked(workspace.fs.readFile).mockImplementationOnce(
+        async () => new Uint8Array([0x41, 0, 0x42, 0]),
+      );
+      await open();
+      expect(window.showInformationMessage).toHaveBeenCalledWith(
+        'README.md is a binary file, so there is no text diff.',
+        'Open file',
+      );
+      expect(mockState.executed.some((c) => c.id === 'vscode.diff')).toBe(false);
+      untouched();
+    });
+
+    it('shows the too-large notice without reading the file', async () => {
+      mockState.fileSizes.set(`${FOLDER}/README.md`, MAX_DIFF_BYTES + 1);
+      await open();
+      expect(window.showInformationMessage).toHaveBeenCalledWith(
+        'README.md is too large to diff.',
+        'Open file',
+      );
+      expect(workspace.fs.readFile).not.toHaveBeenCalled();
+      expect(mockState.executed.some((c) => c.id === 'vscode.diff')).toBe(false);
+      untouched();
+    });
+
+    it('still compares a text file', async () => {
+      mockState.fileSizes.set(`${FOLDER}/README.md`, 10);
+      await open();
+      expect(window.showInformationMessage).not.toHaveBeenCalled();
+      expect(mockState.executed.some((c) => c.id === 'vscode.diff')).toBe(true);
+      untouched();
+    });
+
+    it('still compares when the turn deleted the file', async () => {
+      await expect(open()).resolves.toBeUndefined();
+      expect(window.showInformationMessage).not.toHaveBeenCalled();
+      expect(workspace.fs.readFile).not.toHaveBeenCalled();
+      const diff = mockState.executed.find((c) => c.id === 'vscode.diff')!;
+      expect((diff.args[0] as Uri).scheme).toBe('agent-hub-disk');
+      untouched();
+    });
   });
 
   it("shows the agent's latest version when the compare is opened again after another turn", async () => {
