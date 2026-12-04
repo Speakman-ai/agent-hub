@@ -33,6 +33,8 @@ import { parseAgentPlanMetadata } from '@shared/utils/agentPlan';
 import AgentPlanBlock from './AgentPlanBlock';
 import WikiConsultedChip from './WikiConsultedChip';
 import { HubChatMessageBody, HubChatPlainTextWithRefs, hasHubChatRefTokens } from './HubChatRefs';
+import { CodeRefText } from './CodeRefChips';
+import { hasCodeRefs } from '../utils/codeRefs';
 import FinalizeTerminalBlock from './finalize/blocks/FinalizeTerminalBlock';
 import FinalizeReviewNoticeBlock from './finalize/blocks/FinalizeReviewNoticeBlock';
 import FinalizeFixDispatchBlock from './finalize/blocks/FinalizeFixDispatchBlock';
@@ -682,6 +684,8 @@ function ChatMessage({
                 <p className="whitespace-pre-wrap break-words">
                   {hasHubChatRefTokens(displayContent) ? (
                     <HubChatPlainTextWithRefs text={displayContent} />
+                  ) : hasCodeRefs(displayContent) ? (
+                    <CodeRefText text={displayContent} />
                   ) : (
                     displayContent
                   )}

@@ -1,10 +1,20 @@
-import { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
+import {
+  useState,
+  useRef,
+  useEffect,
+  useCallback,
+  useMemo,
+  forwardRef,
+  useImperativeHandle,
+} from 'react';
 import { spliceBlockAtCaret } from '../utils/fileRef';
 import { partitionAttachmentFiles } from '../utils/attachmentValidation';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
 import { formatShortcut, getPlatform } from '../utils/shortcuts';
 import { isImeComposing } from '../utils/keyboard';
 import { useHubChatRefPicker } from './HubChatRefs';
+import { useCodeRefPicker } from './CodeRefPicker';
+import { codeModeRefSearchApi, encodeComposerCodeRefs } from '../utils/codeRefs';
 import { locateChatMarkdownCode } from '../utils/hubChatMarkdown';
 import {
   decodeToComposer,
@@ -78,6 +88,12 @@ function MessageInput(
   const [refMentions, setRefMentions] = useState<ComposerMention[]>([]);
   const mentionsTextRef = useRef('');
   const mentionDraftsRef = useRef<Map<any, ComposerMention[]>>(new Map());
+  // Code mode panel: `@` file and symbol tags, tracked the same way and sent
+  // as their path and line range (`encodeComposerCodeRefs`).
+  const codeRefApi = useMemo(() => codeModeRefSearchApi(), []);
+  const [codeRefs, setCodeRefs] = useState<ComposerMention[]>([]);
+  const codeRefsTextRef = useRef('');
+  const codeRefDraftsRef = useRef<Map<any, ComposerMention[]>>(new Map());
   const fileInputRef = useRef<any>(null);
 
   // Caret position captured the moment the user clicks the mic. The
@@ -103,10 +119,13 @@ function MessageInput(
   if (activeKey !== draftKey) {
     draftsRef.current.set(activeKey, value);
     mentionDraftsRef.current.set(activeKey, refMentions);
+    codeRefDraftsRef.current.set(activeKey, codeRefs);
     const nextDraft = draftsRef.current.get(draftKey) ?? '';
     setValue(nextDraft);
     setRefMentions(mentionDraftsRef.current.get(draftKey) ?? []);
+    setCodeRefs(codeRefDraftsRef.current.get(draftKey) ?? []);
     mentionsTextRef.current = nextDraft;
+    codeRefsTextRef.current = nextDraft;
     setActiveKey(draftKey);
     // Reset transient slash-autocomplete state when switching sessions
     setSlashQuery(null);
@@ -138,8 +157,24 @@ function MessageInput(
       setRefMentions(mentions);
     },
     textareaRef,
-    // `@` stays the multi-agent addressing picker below.
+    // `@` stays the multi-agent addressing picker below, or the code picker in Code mode.
     triggers: ['#'],
+  });
+
+  // In Code mode `@` opens one picker for files, symbols and (in multi-agent
+  // sessions) agents; the agent-only picker below stays off there.
+  const codeRefPicker = useCodeRefPicker({
+    api: codeRefApi,
+    value,
+    codeRefs,
+    onChange: (text, refs) => {
+      codeRefsTextRef.current = text;
+      setValue(text);
+      setCodeRefs(refs);
+    },
+    textareaRef,
+    agents: enableMentions && sessionAgents.length > 1 ? sessionAgents : [],
+    notify: (message) => onFileError?.(message),
   });
 
   useEffect(() => {
@@ -147,6 +182,13 @@ function MessageInput(
     const prev = mentionsTextRef.current;
     mentionsTextRef.current = value;
     setRefMentions((ms) => reconcileComposerMentions(prev, value, ms));
+  }, [value]);
+
+  useEffect(() => {
+    if (value === codeRefsTextRef.current) return;
+    const prev = codeRefsTextRef.current;
+    codeRefsTextRef.current = value;
+    setCodeRefs((rs) => reconcileComposerMentions(prev, value, rs));
   }, [value]);
 
   useEffect(() => {
@@ -465,9 +507,11 @@ function MessageInput(
       setSlashStart(slashPos);
       closeMention();
       refPicker.close();
+      codeRefPicker.close();
     } else {
       closeSlash();
-      if (mentionsEnabled) {
+      codeRefPicker.refresh(val, cursor);
+      if (mentionsEnabled && !codeRefPicker.enabled) {
         const atMatch = textBeforeCursor.match(/(^|[\s])@([^\s]*)$/);
         if (atMatch) {
           const query = atMatch[2];
@@ -509,7 +553,12 @@ function MessageInput(
   const handleSubmit = ({ interrupt = false }: any = {}) => {
     if ((!value.trim() && images.length === 0) || disabled) return;
     // Encode before trimming: mention offsets index the untrimmed text.
-    const trimmed = encodeComposerMentions(value, refMentions, locateChatMarkdownCode).trim();
+    const withCodeRefs = encodeComposerCodeRefs(value, codeRefs, refMentions);
+    const trimmed = encodeComposerMentions(
+      withCodeRefs.text,
+      withCodeRefs.mentions,
+      locateChatMarkdownCode,
+    ).trim();
 
     if (composerPrefill?.messageId && onReplaceQueuedMessage) {
       if (images.length > 0) {
@@ -553,6 +602,7 @@ function MessageInput(
     // must not send, pick an autocomplete row, or cancel.
     if (isImeComposing(e)) return;
     if (refPicker.handleKeyDown(e)) return;
+    if (codeRefPicker.handleKeyDown(e)) return;
     if (mentionQuery !== null && mentionAgents.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -806,6 +856,7 @@ function MessageInput(
 
       <div className="flex w-full min-w-0 items-end gap-2 md:gap-3 mx-auto relative">
         {refPicker.popup}
+        {codeRefPicker.popup}
         {/* Slash-command autocomplete popup */}
         {slashQuery !== null && filteredSkills.length > 0 && (
           <div
@@ -1000,12 +1051,14 @@ function MessageInput(
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          onSelect={(e: any) =>
-            refPicker.refresh(e.currentTarget.value, e.currentTarget.selectionStart)
-          }
+          onSelect={(e: any) => {
+            refPicker.refresh(e.currentTarget.value, e.currentTarget.selectionStart);
+            codeRefPicker.refresh(e.currentTarget.value, e.currentTarget.selectionStart);
+          }}
           onBlur={() => {
             setTimeout(closeSlash, 150);
             refPicker.close();
+            codeRefPicker.close();
           }}
           placeholder={
             disabledReason

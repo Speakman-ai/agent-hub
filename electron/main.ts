@@ -151,8 +151,10 @@ import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.
 import { createCodeModeEditorImport } from './editor-import.js';
 import { createEditorImportWindows } from './editor-import-window.js';
 import {
+  CODE_MODE_ACTIVE_REF_CHANNEL,
   CODE_MODE_OPEN_FILE_CHANNEL,
   CODE_MODE_PANEL_ALLOWED_CHANNEL,
+  CODE_MODE_SEARCH_REFS_CHANNEL,
   codeModePanelApiAllowed,
   createCodeModePanelRegistry,
   panelAwareBridgeAllowed,
@@ -161,6 +163,11 @@ import {
 } from './code-mode-panel.js';
 import { urlOrigin } from './remote-auth-scope.js';
 import { parseFileOpenRequest } from './code-mode-worktree-path.js';
+import {
+  createRefSearch,
+  parseRefSearchRequest,
+  type RefSearchResult,
+} from './code-mode-ref-search.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -481,6 +488,8 @@ const codeModeWindows = createCodeModeWindows({
 
 // The bundled editor extension reaches the window through this loopback bridge.
 const editorBridge = createEditorBridge({
+  // Read at call time: the search is created right below.
+  refAnswer: (sessionId, answer) => codeModeRefSearch.answer(sessionId, answer),
   focusPanelTab: (sessionId, tab, target) => codeModeWindows.focusPanelTab(sessionId, tab, target),
   sendSelection: (sessionId, selection) => codeModeWindows.sendSelection(sessionId, selection),
   askAgent: (sessionId, prompt) => codeModeWindows.askAgent(sessionId, prompt),
@@ -529,6 +538,13 @@ const editorBridge = createEditorBridge({
     cancel: (target) => editorOnDemandReview.cancel(target),
   },
   log: (message) => console.log(message),
+});
+
+// The panel composer's `@` picker searches the worktree through the editor.
+const codeModeRefSearch = createRefSearch({
+  hasWindow: (sessionId) => codeModeWindows.folderOf(sessionId) !== null,
+  connected: (sessionId) => editorBridge.connected(sessionId),
+  push: (sessionId, event) => editorBridge.push(sessionId, event),
 });
 
 // Automated turns running here: a tray (menu bar) item while they run, the
@@ -1493,6 +1509,36 @@ ipcMain.handle(
       return await codeModeWindows.openFile(sessionId, parsed.value);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+);
+
+// Panel composer `@` picker. Paths in the answer are worktree-relative; the
+// page never learns the worktree's absolute path.
+ipcMain.handle(
+  CODE_MODE_SEARCH_REFS_CHANNEL,
+  async (event, payload): Promise<RefSearchResult | { error: string }> => {
+    try {
+      const sessionId = panelApiSession(event);
+      if (!sessionId) return { error: 'Only the Code mode panel can search the worktree.' };
+      const parsed = parseRefSearchRequest(payload);
+      if (!parsed.ok) return { error: parsed.error };
+      return await codeModeRefSearch.search(sessionId, parsed.value);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+);
+
+ipcMain.handle(
+  CODE_MODE_ACTIVE_REF_CHANNEL,
+  async (event): Promise<RefSearchResult | { error: string }> => {
+    try {
+      const sessionId = panelApiSession(event);
+      if (!sessionId) return { error: 'Only the Code mode panel can read the editor.' };
+      return await codeModeRefSearch.active(sessionId);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
     }
   },
 );

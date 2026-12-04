@@ -31,6 +31,10 @@ export const CODE_MODE_PANEL_ALLOWED_CHANNEL = 'code-mode:panel-allowed';
 export const CODE_MODE_OPEN_FILE_CHANNEL = 'code-mode:open-file';
 /** Main to panel page: insert an editor selection into the composer. */
 export const CODE_MODE_INSERT_CHANNEL = 'code-mode:insert-into-composer';
+/** Panel page to main: search worktree files and symbols through the editor. */
+export const CODE_MODE_SEARCH_REFS_CHANNEL = 'code-mode:search-refs';
+/** Panel page to main: the editor's active file and selection, read now. */
+export const CODE_MODE_ACTIVE_REF_CHANNEL = 'code-mode:active-ref';
 
 /** The panel URL for a session: the Hub base (with any path prefix) plus the panel path. */
 export function buildCodeModePanelUrl(

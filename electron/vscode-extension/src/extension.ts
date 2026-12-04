@@ -27,6 +27,7 @@ import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
 import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes.js';
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
+import { registerRefSearch } from './ref-search.js';
 import { buildSelection } from './selection.js';
 import {
   createShipStateStore,
@@ -202,6 +203,7 @@ export function activate(
 
   const changes = registerAgentChanges(context, send, folder);
   const epic = registerEpicProgress(context, send);
+  const refSearch = registerRefSearch(context, { send, folder });
 
   const output = vscode.window.createOutputChannel('Agent Hub');
   const shipState = createShipStateStore();
@@ -232,6 +234,7 @@ export function activate(
     else if (event.type === 'turnRemoved') changes.onTurnRemoved(event.turnId);
     else if (event.type === 'shipState') shipState.set(event.state);
     else if (event.type === 'epicProgress') epic.onState(event.state);
+    else if (event.type === 'refQuery') void refSearch.onQuery(event.query);
     else if (event.type === 'automatedTurn') {
       automated = event.state;
       renderAutomated();

@@ -2,7 +2,9 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  CODE_MODE_ACTIVE_REF_CHANNEL,
   CODE_MODE_INSERT_CHANNEL,
+  CODE_MODE_SEARCH_REFS_CHANNEL,
   CODE_MODE_OPEN_FILE_CHANNEL,
   CODE_MODE_PANEL_ALLOWED_CHANNEL,
 } from './code-mode-panel.js';
@@ -46,8 +48,28 @@ describe('preload codeMode API', () => {
     expect(run(true).codeMode).toBeDefined();
   });
 
-  it('never exposes a token or port, only the two methods', () => {
-    expect(Object.keys(run(true).codeMode!).sort()).toEqual(['onInsertIntoComposer', 'openFile']);
+  it('never exposes a token or port, only the panel methods', () => {
+    expect(Object.keys(run(true).codeMode!).sort()).toEqual([
+      'activeEditorRef',
+      'onInsertIntoComposer',
+      'openFile',
+      'searchRefs',
+    ]);
+  });
+
+  it('sends reference searches and active editor reads to main', () => {
+    const { codeMode, invoke } = run(true);
+    const api = codeMode as unknown as {
+      searchRefs(p: unknown): unknown;
+      activeEditorRef(): unknown;
+    };
+    void api.searchRefs({ query: 'ren', kind: 'all' });
+    void api.activeEditorRef();
+    expect(invoke).toHaveBeenCalledWith(CODE_MODE_SEARCH_REFS_CHANNEL, {
+      query: 'ren',
+      kind: 'all',
+    });
+    expect(invoke).toHaveBeenCalledWith(CODE_MODE_ACTIVE_REF_CHANNEL);
   });
 
   it('sends openFile to main', () => {

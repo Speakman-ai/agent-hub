@@ -34,6 +34,7 @@ import {
   type EpicProgress,
   type EditorSessionContext,
   type FinalizeLevel,
+  type RefAnswer,
   type ShipFindingReply,
   type ShipFindingReplyKind,
   type ShipState,
@@ -133,6 +134,8 @@ export interface EditorBridgeDeps {
     start(target: EditorBridgeTarget): Promise<EditorReviewResult>;
     cancel(target: EditorBridgeTarget): Promise<EditorReviewResult>;
   };
+  /** The extension's answer to a `refQuery` event; false when no search waits for it. */
+  refAnswer?(sessionId: string, answer: RefAnswer): boolean;
   log?: (message: string) => void;
   newToken?: () => string;
   holdMs?: number;
@@ -329,6 +332,11 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     if (msg.type === 'ack') {
       const token = registrationFor(rawToken)!.token;
       settle(token, (p) => (p.id === msg.id ? { ok: true } : null));
+      return { status: 200, body: { ok: true } };
+    }
+    if (msg.type === 'refAnswer') {
+      // A late or superseded answer is fine: the picker has moved on.
+      deps.refAnswer?.(target.sessionId, msg.answer);
       return { status: 200, body: { ok: true } };
     }
     if (msg.type === 'context') {
@@ -604,10 +612,19 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     return new Promise((resolve) => (s ? s.close(() => resolve()) : resolve()));
   }
 
+  /** Whether the session's extension has its events stream open right now. */
+  function connected(sessionId: string): boolean {
+    for (const [token, t] of registrations) {
+      if (t.sessionId === sessionId && newestStream(token)) return true;
+    }
+    return false;
+  }
+
   return {
     register,
     handle,
     push,
+    connected,
     close,
     port: () => (server?.address() as AddressInfo | null)?.port,
   };
