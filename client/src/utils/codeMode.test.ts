@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  codeModeAvailable,
+  isDesktopLocalUi,
   openLocalSessionInCodeMode,
   opensLocalSessionsInCodeMode,
   routeNewLocalSession,
@@ -53,6 +55,11 @@ describe('opensLocalSessionsInCodeMode', () => {
     (window as any).electronAPI = { openCodeMode: vi.fn() };
     expect(opensLocalSessionsInCodeMode()).toBe(true);
   });
+
+  it('is false on the local UI, which opens Code mode only on request', () => {
+    (window as any).electronAPI = { openCodeMode: vi.fn(), codeModeLocalUi: true };
+    expect(opensLocalSessionsInCodeMode()).toBe(false);
+  });
 });
 
 describe('openLocalSessionInCodeMode', () => {
@@ -71,5 +78,35 @@ describe('openLocalSessionInCodeMode', () => {
       tab: 'chat',
       waitForEditor: true,
     });
+  });
+});
+
+describe('codeModeAvailable', () => {
+  const local = { id: 'l1', project_id: 'acme', runner_kind: null, worktree_path: '/ws/l1' };
+  const desktop = {
+    id: 'd1',
+    project_id: 'acme',
+    runner_kind: 'desktop',
+    runner_machine_id: 'mac-1',
+  };
+
+  it('shows the action for a local-server worktree session on the local UI', () => {
+    (window as any).electronAPI = { openCodeMode: vi.fn(), codeModeLocalUi: true };
+    expect(isDesktopLocalUi()).toBe(true);
+    expect(codeModeAvailable(local)).toBe(true);
+    expect(codeModeAvailable({ ...local, worktree_path: null })).toBe(false);
+    expect(codeModeAvailable(desktop)).toBe(false);
+  });
+
+  it('shows the action for a desktop-run session on this machine', () => {
+    (window as any).electronAPI = { openCodeMode: vi.fn(), desktopRunnerMachineId: 'mac-1' };
+    expect(codeModeAvailable(desktop)).toBe(true);
+    expect(codeModeAvailable({ ...desktop, runner_machine_id: 'mac-2' })).toBe(false);
+    expect(codeModeAvailable(local)).toBe(false);
+  });
+
+  it('hides it in a plain browser', () => {
+    expect(codeModeAvailable(local)).toBe(false);
+    expect(codeModeAvailable(desktop)).toBe(false);
   });
 });

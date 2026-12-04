@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   applyDesktopRunnerStatus,
   canOpenCodeMode,
+  canOpenCodeModeHere,
   desktopRunComposerBlock,
   desktopRunFinalizeBlock,
   desktopRunOfflineReason,
@@ -107,5 +108,30 @@ describe('canOpenCodeMode', () => {
     expect(canOpenCodeMode({ runner_kind: null, runner_machine_id: null }, 'm')).toBe(false);
     expect(canOpenCodeMode({ runner_kind: 'hub', runner_machine_id: 'm' }, 'm')).toBe(false);
     expect(canOpenCodeMode(null, 'm')).toBe(false);
+  });
+});
+
+describe('canOpenCodeModeHere', () => {
+  const localSession = { id: 'l1', runner_kind: null, worktree_path: '/ws/session-l1' };
+  const browser = { clientMachineId: null, localUi: false };
+  const remoteHere = { clientMachineId: 'mac-1', localUi: false };
+  const localUi = { clientMachineId: null, localUi: true };
+
+  it('offers a desktop-run session on this machine, not elsewhere', () => {
+    expect(canOpenCodeModeHere(desktop, remoteHere)).toBe(true);
+    expect(canOpenCodeModeHere(desktop, { clientMachineId: 'mac-2', localUi: false })).toBe(false);
+    expect(canOpenCodeModeHere(desktop, localUi)).toBe(false);
+  });
+
+  it('offers a local-server session with a worktree on the local UI only', () => {
+    expect(canOpenCodeModeHere(localSession, localUi)).toBe(true);
+    expect(canOpenCodeModeHere({ ...localSession, worktree_path: null }, localUi)).toBe(false);
+    expect(canOpenCodeModeHere(localSession, remoteHere)).toBe(false);
+  });
+
+  it('never offers anything in a plain browser', () => {
+    expect(canOpenCodeModeHere(desktop, browser)).toBe(false);
+    expect(canOpenCodeModeHere(localSession, browser)).toBe(false);
+    expect(canOpenCodeModeHere(null, localUi)).toBe(false);
   });
 });

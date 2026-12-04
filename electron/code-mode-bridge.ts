@@ -2,8 +2,9 @@
  * How a Hub page asks the desktop app to open Code mode for a session.
  *
  * The page passes ids only. Main checks the page is a configured remote Hub
- * asking about its own session, then asks the bundled local server which
- * folder the session works in. That path stays on this machine: it goes from
+ * asking about its own session, or the app's local UI asking about a session
+ * of the bundled server, then asks the bundled local server which folder the
+ * session works in. That path stays on this machine: it goes from
  * the server to main over the fork IPC channel and never back to the page or
  * the Hub.
  */
@@ -14,6 +15,7 @@ import { urlOrigin } from './remote-auth-scope.js';
 import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+  DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
 } from '../shared/utils/desktopRunnerProtocol.js';
 import { PANEL_TABS, type PanelTab } from '../shared/utils/panelRoute.js';
 
@@ -21,6 +23,11 @@ import { PANEL_TABS, type PanelTab } from '../shared/utils/panelRoute.js';
 export const CODE_MODE_OPEN_CHANNEL = 'code-mode:open';
 /** Page to main: focus the most recent Code mode window, if any. */
 export const CODE_MODE_FOCUS_LAST_CHANNEL = 'code-mode:focus-last';
+/**
+ * Preload to main (sync): is this page the app's own local UI? It then gets
+ * Code mode for sessions of the bundled server.
+ */
+export const CODE_MODE_LOCAL_UI_CHANNEL = 'code-mode:local-ui';
 /** Main to page: View > Code mode was picked; open the current session. */
 export const CODE_MODE_MENU_CHANNEL = 'menu:code-mode';
 
@@ -77,33 +84,64 @@ export function parseCodeModeOpenRequest(
 }
 
 /**
- * Same gate as starting a local session: the caller must be a configured
- * remote Hub (never the local UI) and may only name sessions on itself.
+ * Whether a sender is the desktop app's local UI. A Code mode panel never
+ * counts, whatever page it shows: its bridge is the panel API.
+ */
+export function isCodeModeLocalUiSender(params: {
+  senderOrigin: string | null | undefined;
+  isPanel: boolean;
+  localOrigins: string[];
+}): boolean {
+  if (params.isPanel) return false;
+  return isLocalUiOrigin(urlOrigin(params.senderOrigin ?? null), params.localOrigins);
+}
+
+/** Where the session lives: a configured remote Hub, or this app's bundled local server. */
+export type CodeModeHub = 'remote' | 'local';
+
+export type AuthorizedCodeModeOpen = CodeModeOpenRequest & { hub: CodeModeHub };
+
+function isLocalUiOrigin(origin: string | null, localOrigins: string[]): boolean {
+  return !!origin && localOrigins.some((o) => urlOrigin(o) === origin);
+}
+
+/**
+ * Two separate gates, decided by the sender alone. The desktop app's local UI
+ * may open sessions of its own local server (`hubUrl` is that page's origin).
+ * Any other page must be a configured remote Hub naming one of its own
+ * sessions, the same gate as starting a local session; the local server then
+ * refuses sessions this machine does not run. Neither caller can borrow the
+ * other's path: the request's `hubUrl` must always be the sender's origin.
  */
 export function authorizeCodeModeOpen(
   senderOrigin: string | null | undefined,
   raw: unknown,
   opts: { remoteBases: Array<string | null | undefined>; localOrigins: string[] },
-): { ok: true; value: CodeModeOpenRequest } | { ok: false; error: string } {
-  if (!isAllowedBridgeOrigin(senderOrigin, opts)) {
+): { ok: true; value: AuthorizedCodeModeOpen } | { ok: false; error: string } {
+  const origin = urlOrigin(senderOrigin ?? null);
+  const local = isLocalUiOrigin(origin, opts.localOrigins);
+  if (!local && !isAllowedBridgeOrigin(senderOrigin, opts)) {
     return { ok: false, error: 'Only a configured remote Hub can open Code mode.' };
   }
   const parsed = parseCodeModeOpenRequest(raw);
   if (!parsed.ok) return parsed;
-  if (urlOrigin(parsed.value.hubUrl) !== urlOrigin(senderOrigin ?? null)) {
-    return { ok: false, error: 'A Hub can only open Code mode for its own sessions.' };
+  if (urlOrigin(parsed.value.hubUrl) !== origin) {
+    return {
+      ok: false,
+      error: local
+        ? 'The local app can only open Code mode for its own sessions.'
+        : 'A Hub can only open Code mode for its own sessions.',
+    };
   }
-  return parsed;
+  return { ok: true, value: { ...parsed.value, hub: local ? 'local' : 'remote' } };
 }
 
 export type CodeModeFolderResult = { ok: true; folder: string } | { ok: false; error: string };
 
-export interface CodeModeFolderQuery {
-  hubUrl: string;
-  hubId: string | null;
-  sessionId: string;
-  remoteProjectId: string;
-}
+/** A desktop-run session of a remote Hub, or (`local`) a session of the bundled server. */
+export type CodeModeFolderQuery =
+  | { hubUrl: string; hubId: string | null; sessionId: string; remoteProjectId: string }
+  | { local: true; sessionId: string };
 
 /**
  * Asks the local server for a session's folder over the fork IPC channel.
@@ -133,7 +171,11 @@ export function createCodeModeFolderClient(deps: {
       pending.set(id, { resolve, timer });
       let sent = false;
       try {
-        sent = deps.send({ type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER, id, ...query });
+        sent = deps.send(
+          'local' in query
+            ? { type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER, id, sessionId: query.sessionId }
+            : { type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER, id, ...query },
+        );
       } catch {
         sent = false;
       }

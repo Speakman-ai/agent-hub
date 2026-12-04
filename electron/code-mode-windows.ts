@@ -1,6 +1,8 @@
 /**
- * Code mode windows: one per desktop-run session, each showing a local
- * code-server on the session's worktree.
+ * Code mode windows: one per session, each showing a local code-server on the
+ * session's worktree. A session is a desktop-run session of a remote Hub or a
+ * session of the bundled local server; windows are keyed by the Hub origin
+ * plus the session id, since the two are separate id spaces.
  *
  * Order matters on every start: startCodeServer resolves only after its
  * health check, then the auth cookie goes into the editor view's session,
@@ -18,7 +20,8 @@ import {
   type CodeServerProgress,
   type CodeServerRuntime,
 } from './code-server-runtime.js';
-import type { CodeModeFolderResult } from './code-mode-bridge.js';
+import type { CodeModeFolderResult, CodeModeHub } from './code-mode-bridge.js';
+import { urlOrigin } from './remote-auth-scope.js';
 import type {
   EditorBridgeRegistration,
   EditorBridgeTarget,
@@ -73,6 +76,8 @@ export interface CodeModeOpenTarget {
   sessionId: string;
   hubUrl: string;
   projectId: string;
+  /** Defaults to `remote`. */
+  hub?: CodeModeHub;
   tab?: PanelTab;
   /** See `CodeModeOpenRequest.waitForEditor`. */
   waitForEditor?: boolean;
@@ -93,6 +98,7 @@ export interface CodeModeWindowsDeps {
     title: string;
     hubUrl: string;
     projectId: string;
+    hub: CodeModeHub;
   }): CodeModeWindowHandle;
   /** Gives each window a token for the editor extension to reach main with. */
   editorBridge?: {
@@ -128,7 +134,13 @@ export function codeModeErrorMessage(err: unknown): string {
   return detail ? `The code editor did not open: ${detail}` : 'The code editor did not open.';
 }
 
+/** The window map key: one window per session of each Hub. */
+export function codeModeWindowKey(hubUrl: string, sessionId: string): string {
+  return `${urlOrigin(hubUrl) ?? hubUrl}\n${sessionId}`;
+}
+
 interface Entry {
+  key: string;
   sessionId: string;
   folder: string;
   win: CodeModeWindowHandle;
@@ -183,7 +195,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
         folder: entry.folder,
         onProgress: (p) => show(codeModeProgressStatus(p)),
         // Each session gets its own server: its env carries this window's bridge token.
-        owner: entry.sessionId,
+        owner: entry.key,
         ...(env ? { env } : {}),
       });
       if (entry.closed) return null;
@@ -232,9 +244,9 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   function onClosed(entry: Entry): void {
     entry.closed = true;
     entry.bridge?.revoke();
-    if (windows.get(entry.sessionId) === entry) windows.delete(entry.sessionId);
+    if (windows.get(entry.key) === entry) windows.delete(entry.key);
     if (lastFocused === entry) lastFocused = null;
-    deps.runtime.stopCodeServer(entry.folder, entry.sessionId).catch((err: unknown) => {
+    deps.runtime.stopCodeServer(entry.folder, entry.key).catch((err: unknown) => {
       log(`[code-mode] stop failed: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
@@ -255,15 +267,18 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   async function createEntry(target: CodeModeOpenTarget, retry: boolean): Promise<EntryResult> {
     const resolved = await resolveFolder(target, retry);
     if (!resolved.ok) return resolved;
-    const existing = liveEntry(target.sessionId);
+    const key = codeModeWindowKey(target.hubUrl, target.sessionId);
+    const existing = liveEntryByKey(key);
     if (existing) return { ok: true, entry: existing, created: false };
     const win = deps.createWindow({
       sessionId: target.sessionId,
       title: `${path.basename(resolved.folder)} (Code mode)`,
       hubUrl: target.hubUrl,
       projectId: target.projectId,
+      hub: target.hub ?? 'remote',
     });
     const entry: Entry = {
+      key,
       sessionId: target.sessionId,
       folder: resolved.folder,
       win,
@@ -277,7 +292,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       outcome: null,
       closed: false,
     };
-    windows.set(target.sessionId, entry);
+    windows.set(key, entry);
     lastFocused = entry;
     win.onClosed(() => onClosed(entry));
     win.onFocused(() => {
@@ -288,9 +303,26 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return { ok: true, entry, created: true };
   }
 
+  function isLive(entry: Entry | undefined): entry is Entry {
+    return !!entry && !entry.closed && !entry.win.isDestroyed();
+  }
+
+  function liveEntryByKey(key: string): Entry | null {
+    const entry = windows.get(key);
+    return isLive(entry) ? entry : null;
+  }
+
+  /**
+   * The open window of a session named by id alone (editor bridge, turn
+   * snapshots, panel API). Every such id comes from the bundled server's own
+   * session table, where remote desktop-run sessions and local sessions share
+   * one primary key, so at most one open window matches.
+   */
   function liveEntry(sessionId: string): Entry | null {
-    const entry = windows.get(sessionId);
-    return entry && !entry.closed && !entry.win.isDestroyed() ? entry : null;
+    for (const entry of windows.values()) {
+      if (entry.sessionId === sessionId && isLive(entry)) return entry;
+    }
+    return null;
   }
 
   /**
@@ -299,10 +331,11 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
    * editor) are applied by `open`, never here, so a joining caller keeps its own.
    */
   async function ensureEntry(target: CodeModeOpenTarget): Promise<EntryResult> {
-    const existing = liveEntry(target.sessionId);
+    const key = codeModeWindowKey(target.hubUrl, target.sessionId);
+    const existing = liveEntryByKey(key);
     if (existing) return { ok: true, entry: existing, created: false };
     const retry = !!target.waitForEditor;
-    const inFlight = opening.get(target.sessionId);
+    const inFlight = opening.get(key);
     if (inFlight) {
       const joined = await inFlight.promise;
       // The lookup joined did not retry; one that waits for the editor gets its retries.
@@ -312,9 +345,9 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     const promise = createEntry(target, retry)
       .catch((err: unknown) => ({ ok: false as const, error: codeModeErrorMessage(err) }))
       .finally(() => {
-        if (opening.get(target.sessionId)?.promise === promise) opening.delete(target.sessionId);
+        if (opening.get(key)?.promise === promise) opening.delete(key);
       });
-    opening.set(target.sessionId, { promise, retry });
+    opening.set(key, { promise, retry });
     return promise;
   }
 
@@ -357,8 +390,8 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
 
   /** Focus a session's window with its panel on `tab`; false when it has no window. */
   function focusPanelTab(sessionId: string, tab: PanelTab): boolean {
-    const entry = windows.get(sessionId);
-    if (!entry || entry.win.isDestroyed()) return false;
+    const entry = liveEntry(sessionId);
+    if (!entry) return false;
     entry.win.focus();
     entry.win.focusPanelTab(tab);
     return true;
@@ -414,7 +447,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     openFile,
     sendSelection,
     /** Session ids with an open window; a worktree removal waits while one is open. */
-    sessions: () => [...windows.keys()],
+    sessions: () => [...windows.values()].filter(isLive).map((e) => e.sessionId),
   };
 }
 

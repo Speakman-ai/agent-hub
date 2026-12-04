@@ -44,6 +44,8 @@ interface ElectronAPI {
     hubUrl: string;
     projectId: string;
   }) => Promise<{ linked: boolean; folderName?: string }>;
+  /** Desktop only: this page is the app's local UI; Code mode opens its local-server sessions. */
+  codeModeLocalUi?: boolean;
   /** Desktop only: open (or focus) the Code mode window for a session this machine runs. */
   openCodeMode?: (payload: {
     hubUrl: string;

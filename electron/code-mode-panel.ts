@@ -158,7 +158,16 @@ const IGNORED_LOAD_ERRORS = new Set([-3 /* ERR_ABORTED */]);
 export type PanelLoadState =
   | { state: 'loading' }
   | { state: 'ready' }
-  | { state: 'offline'; host: string; message: string };
+  | { state: 'offline'; host: string; message: string }
+  /** The panel cannot show this session at all; nothing loads and Retry is hidden. */
+  | { state: 'unavailable'; message: string };
+
+/** What a local-server session's panel shows until the panel can load from the local server. */
+export const LOCAL_PANEL_UNAVAILABLE: PanelLoadState = {
+  state: 'unavailable',
+  message:
+    'The Agent Hub panel is not available for local sessions yet. Chat with the agent in the main window; the editor works here.',
+};
 
 export function panelHost(hubUrl: string): string {
   try {

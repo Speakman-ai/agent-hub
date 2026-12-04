@@ -101,8 +101,10 @@ import {
   CODE_MODE_FOCUS_LAST_CHANNEL,
   CODE_MODE_MENU_CHANNEL,
   CODE_MODE_OPEN_CHANNEL,
+  CODE_MODE_LOCAL_UI_CHANNEL,
   authorizeCodeModeOpen,
   createCodeModeFolderClient,
+  isCodeModeLocalUiSender,
   routeCodeModeMenu,
   type CodeModeOpenResult,
 } from './code-mode-bridge.js';
@@ -376,20 +378,25 @@ const codeModePanelWidth = createPanelWidthStore(path.join(USER_DATA, 'code-mode
 const codeModeWindows = createCodeModeWindows({
   runtime: codeServerRuntime,
   resolveFolder: (target) =>
-    codeModeFolders.request({
-      hubUrl: target.hubUrl,
-      hubId:
-        remoteHubService.list().find((h) => urlOrigin(h.url) === urlOrigin(target.hubUrl))?.id ??
-        null,
-      sessionId: target.sessionId,
-      remoteProjectId: target.projectId,
-    }),
-  createWindow: ({ sessionId, title, hubUrl, projectId }) =>
+    codeModeFolders.request(
+      target.hub === 'local'
+        ? { local: true, sessionId: target.sessionId }
+        : {
+            hubUrl: target.hubUrl,
+            hubId:
+              remoteHubService.list().find((h) => urlOrigin(h.url) === urlOrigin(target.hubUrl))
+                ?.id ?? null,
+            sessionId: target.sessionId,
+            remoteProjectId: target.projectId,
+          },
+    ),
+  createWindow: ({ sessionId, title, hubUrl, projectId, hub }) =>
     createCodeModeWindow({
       sessionId,
       title,
       hubUrl,
       projectId,
+      hub,
       shellHtml: path.join(__dirname, 'code-mode-shell.html'),
       shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
       panelPreload: path.join(__dirname, 'preload.cjs'),
@@ -416,7 +423,8 @@ const editorBridge = createEditorBridge({
     discard: (sessionId, turnId, file) => turnChanges.discardFile(sessionId, turnId, file),
   },
   loadContext: createHubSessionContextLoader({
-    getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
+    // The bundled server takes loopback calls without a key.
+    getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
   }),
   log: (message) => console.log(message),
 });
@@ -1042,6 +1050,23 @@ function localUiOrigins(): string[] {
   ];
 }
 
+function isLocalUiHub(hubUrl: string): boolean {
+  const origin = urlOrigin(hubUrl);
+  return !!origin && localUiOrigins().some((o) => urlOrigin(o) === origin);
+}
+
+/** The app's own local UI (not a Code mode panel): it opens Code mode for local-server sessions. */
+function senderIsLocalUi(event: {
+  sender: { id: number };
+  senderFrame?: { origin?: string } | null;
+}): boolean {
+  return isCodeModeLocalUiSender({
+    senderOrigin: event.senderFrame?.origin,
+    isPanel: !!codeModePanels.hubFor(event.sender.id),
+    localOrigins: localUiOrigins(),
+  });
+}
+
 function configuredRemoteBases(): string[] {
   const bases: string[] = [];
   const config = readConnectionConfig();
@@ -1056,8 +1081,9 @@ function configuredRemoteBases(): string[] {
 let localSessionInFlight = false;
 
 // Code mode: a Hub page asks to open the editor for one of its desktop-run
-// sessions. Same origin gate as starting a local session; the local server
-// refuses sessions this machine does not run.
+// sessions (same origin gate as starting a local session; the local server
+// refuses sessions this machine does not run), or the local UI asks for a
+// session of the bundled server (refused without a worktree on disk).
 ipcMain.handle(CODE_MODE_OPEN_CHANNEL, async (event, payload): Promise<CodeModeOpenResult> => {
   try {
     const parsed = authorizeCodeModeOpen(event.senderFrame?.origin, payload, {
@@ -1136,7 +1162,17 @@ ipcMain.handle(
 );
 
 ipcMain.handle(CODE_MODE_FOCUS_LAST_CHANNEL, (event): boolean => {
-  return senderMayUseBridge(event) ? codeModeWindows.focusLast() : false;
+  return senderMayUseBridge(event) || senderIsLocalUi(event) ? codeModeWindows.focusLast() : false;
+});
+
+// The preload exposes Code mode for local-server sessions only when this
+// answers true. The open handler checks every call again.
+ipcMain.on(CODE_MODE_LOCAL_UI_CHANNEL, (event) => {
+  try {
+    event.returnValue = senderIsLocalUi(event);
+  } catch {
+    event.returnValue = false;
+  }
 });
 
 // The preload exposes prepareLocalSession only when this answers true for the
@@ -1451,7 +1487,8 @@ function buildMenu() {
                 isAllowedBridgeOrigin(origin, {
                   remoteBases: configuredRemoteBases(),
                   localOrigins: localUiOrigins(),
-                }),
+                }) ||
+                (!!origin && isLocalUiHub(origin)),
               sendToMainPage: () => win?.webContents.send(CODE_MODE_MENU_CHANNEL),
               focusLast: () => codeModeWindows.focusLast(),
             });

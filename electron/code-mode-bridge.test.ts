@@ -4,15 +4,18 @@ import { fileURLToPath } from 'url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CODE_MODE_FOCUS_LAST_CHANNEL,
+  CODE_MODE_LOCAL_UI_CHANNEL,
   CODE_MODE_MENU_CHANNEL,
   CODE_MODE_OPEN_CHANNEL,
   authorizeCodeModeOpen,
   createCodeModeFolderClient,
+  isCodeModeLocalUiSender,
   routeCodeModeMenu,
 } from './code-mode-bridge.js';
 import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+  DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
 } from '../shared/utils/desktopRunnerProtocol.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,11 +28,13 @@ const payload = { hubUrl: HUB, projectId: 'proj', sessionId: 'abc-123' };
 
 describe('authorizeCodeModeOpen', () => {
   it('accepts a configured Hub asking about its own session', () => {
-    expect(authorizeCodeModeOpen(HUB, payload, opts)).toEqual({ ok: true, value: payload });
+    expect(authorizeCodeModeOpen(HUB, payload, opts)).toEqual({
+      ok: true,
+      value: { ...payload, hub: 'remote' },
+    });
   });
 
-  it('refuses the local UI and unknown pages', () => {
-    expect(authorizeCodeModeOpen('http://localhost:3051', payload, opts).ok).toBe(false);
+  it('refuses unknown pages', () => {
     expect(authorizeCodeModeOpen('https://evil.example', payload, opts).ok).toBe(false);
     expect(authorizeCodeModeOpen(null, payload, opts).ok).toBe(false);
   });
@@ -56,10 +61,10 @@ describe('authorizeCodeModeOpen', () => {
   it('passes a panel tab and the wait-for-editor flag through', () => {
     expect(
       authorizeCodeModeOpen(HUB, { ...payload, tab: 'chat', waitForEditor: true }, opts),
-    ).toEqual({ ok: true, value: { ...payload, tab: 'chat', waitForEditor: true } });
+    ).toEqual({ ok: true, value: { ...payload, hub: 'remote', tab: 'chat', waitForEditor: true } });
     expect(authorizeCodeModeOpen(HUB, { ...payload, waitForEditor: false }, opts)).toEqual({
       ok: true,
-      value: payload,
+      value: { ...payload, hub: 'remote' },
     });
   });
 
@@ -69,6 +74,80 @@ describe('authorizeCodeModeOpen', () => {
       error: 'tab must be one of chat, board, epic, wiki.',
     });
     expect(authorizeCodeModeOpen(HUB, { ...payload, waitForEditor: 'yes' }, opts).ok).toBe(false);
+  });
+});
+
+describe('authorizeCodeModeOpen from the local UI', () => {
+  const LOCAL = 'http://localhost:3051';
+  const local = { ...payload, hubUrl: LOCAL };
+
+  it('lets the local UI open a session of its own local server', () => {
+    expect(authorizeCodeModeOpen(LOCAL, local, opts)).toEqual({
+      ok: true,
+      value: { ...local, hub: 'local' },
+    });
+    // The dev client on 3050 is the local UI too.
+    expect(
+      authorizeCodeModeOpen(
+        'http://localhost:3050',
+        { ...payload, hubUrl: 'http://localhost:3050' },
+        opts,
+      ),
+    ).toMatchObject({ ok: true, value: { hub: 'local' } });
+  });
+
+  it('refuses a remote Hub page naming the local server', () => {
+    expect(authorizeCodeModeOpen(HUB, local, opts)).toEqual({
+      ok: false,
+      error: 'A Hub can only open Code mode for its own sessions.',
+    });
+  });
+
+  it('refuses the local UI naming a remote Hub', () => {
+    expect(authorizeCodeModeOpen(LOCAL, payload, opts)).toEqual({
+      ok: false,
+      error: 'The local app can only open Code mode for its own sessions.',
+    });
+  });
+
+  it('refuses the local UI naming the other local origin', () => {
+    expect(
+      authorizeCodeModeOpen(LOCAL, { ...payload, hubUrl: 'http://localhost:3050' }, opts).ok,
+    ).toBe(false);
+  });
+
+  it('never treats a local origin listed as a remote base as a remote Hub', () => {
+    const withLocalBase = { ...opts, remoteBases: [HUB, LOCAL] };
+    expect(authorizeCodeModeOpen(LOCAL, local, withLocalBase)).toMatchObject({
+      ok: true,
+      value: { hub: 'local' },
+    });
+  });
+});
+
+describe('isCodeModeLocalUiSender', () => {
+  const localOrigins = opts.localOrigins;
+  it('is true only for the local UI page, never a panel or a Hub page', () => {
+    expect(
+      isCodeModeLocalUiSender({
+        senderOrigin: 'http://localhost:3051',
+        isPanel: false,
+        localOrigins,
+      }),
+    ).toBe(true);
+    expect(
+      isCodeModeLocalUiSender({
+        senderOrigin: 'http://localhost:3051',
+        isPanel: true,
+        localOrigins,
+      }),
+    ).toBe(false);
+    expect(isCodeModeLocalUiSender({ senderOrigin: HUB, isPanel: false, localOrigins })).toBe(
+      false,
+    );
+    expect(isCodeModeLocalUiSender({ senderOrigin: null, isPanel: false, localOrigins })).toBe(
+      false,
+    );
   });
 });
 
@@ -92,6 +171,28 @@ describe('createCodeModeFolderClient', () => {
       }),
     ).toBe(true);
     await expect(result).resolves.toEqual({ ok: true, folder: '/w/session-abc' });
+  });
+
+  it('asks for a local session by id only', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const client = createCodeModeFolderClient({
+      send: (msg) => sent.push(msg) > 0,
+      newId: () => 'r2',
+    });
+    const result = client.request({ local: true, sessionId: 'abc-123' });
+    expect(sent).toEqual([
+      { type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER, id: 'r2', sessionId: 'abc-123' },
+    ]);
+    client.handleServerMessage({
+      type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+      id: 'r2',
+      ok: false,
+      error: 'This session has no worktree on this computer.',
+    });
+    await expect(result).resolves.toEqual({
+      ok: false,
+      error: 'This session has no worktree on this computer.',
+    });
   });
 
   it('passes the server refusal through', async () => {
@@ -149,6 +250,11 @@ describe('preload wiring', () => {
       preload.indexOf("sendSync('local-session:allowed')"),
     );
     expect(main).toMatch(/ipcMain\.handle\(CODE_MODE_OPEN_CHANNEL/);
+    expect(main).toMatch(/ipcMain\.on\(CODE_MODE_LOCAL_UI_CHANNEL/);
+    const localUi = preload.slice(preload.indexOf(`sendSync('${CODE_MODE_LOCAL_UI_CHANNEL}')`));
+    expect(preload).toContain(`sendSync('${CODE_MODE_LOCAL_UI_CHANNEL}')`);
+    expect(localUi).toContain('codeModeLocalUi: true');
+    expect(localUi.slice(0, localUi.indexOf(': {})'))).not.toContain('prepareLocalSession');
     expect(main).toMatch(/ipcMain\.handle\(CODE_MODE_FOCUS_LAST_CHANNEL/);
     expect(main).toMatch(/webContents\.send\(CODE_MODE_MENU_CHANNEL\)/);
   });

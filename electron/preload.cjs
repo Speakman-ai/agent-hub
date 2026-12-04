@@ -171,6 +171,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
         },
       }
     : {}),
+  // The app's own local UI only (main decides): Code mode for sessions of the
+  // bundled local server. `codeModeLocalUi` tells the page it is that UI. Never
+  // present alongside the remote Hub block above, which main refuses here.
+  ...(ipcRenderer.sendSync('code-mode:local-ui') === true
+    ? {
+        codeModeLocalUi: true,
+        openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload),
+        focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
+        onCodeModeRequest: (callback) => {
+          const handler = () => callback();
+          ipcRenderer.on('menu:code-mode', handler);
+          return () => ipcRenderer.removeListener('menu:code-mode', handler);
+        },
+      }
+    : {}),
   // Code mode panel only: main answers true for a Code mode panel on its own
   // session's Hub. Absent everywhere else, so the page feature-detects it.
   ...(ipcRenderer.sendSync('code-mode:panel-allowed') === true
