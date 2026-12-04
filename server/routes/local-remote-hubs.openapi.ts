@@ -58,6 +58,10 @@ export const RemoteHubSchema = registerComponent(
             description:
               'Epic worker sessions this machine runs at once for this Hub. Null uses the Hub default.',
           }),
+          hubWorkerSessionCap: z.number().int().min(1).max(32).nullable().optional().openapi({
+            description:
+              "The Hub's default for that cap, from its last welcome. Null before the first one or from a Hub that does not send it.",
+          }),
           state: z.enum(['off', 'connecting', 'connected', 'retrying', 'stopped']),
           message: z.string().nullable(),
         })

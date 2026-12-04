@@ -237,6 +237,8 @@ export interface RunnerStatus {
   automatedTurns: boolean;
   /** Epic workers this machine runs at once for the Hub; null uses the Hub default. */
   workerSessionCap: number | null;
+  /** The Hub's default from its last `welcome`; null before one or from an older Hub. */
+  hubWorkerSessionCap: number | null;
   state: RunnerState;
   message: string | null;
 }
@@ -390,6 +392,8 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   // cause (sign in, re-verify, toggle local sessions) retries it, through
   // `sync({ retryStopped: true })`.
   const stopped = new Map<string, string>();
+  // The Hub's default worker cap from its last welcome, kept across reconnects.
+  const hubDefaultCaps = new Map<string, number>();
 
   const notify = () => deps.onStatusChange?.();
   const automated = createAutomatedTurnTracker({
@@ -444,6 +448,11 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       case 'welcome':
         conn.welcomed = true;
         conn.attempt = 0;
+        if (frame.defaultWorkerSessionCap !== undefined) {
+          hubDefaultCaps.set(conn.hub.url, frame.defaultWorkerSessionCap);
+        } else {
+          hubDefaultCaps.delete(conn.hub.url);
+        }
         // A switch change after the hello restarts the handshake (see
         // setAutomatedTurnsAllowed), so the hello is current here. It said off
         // while an off was unsent, so the Hub refused what it held; that off
@@ -1042,16 +1051,25 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     const allowed = deps.settings.isAllowed(base);
     const automatedTurns = deps.settings.automatedTurnsAllowed(base);
     const workerSessionCap = deps.settings.workerSessionCap(base);
+    const hubWorkerSessionCap = hubDefaultCaps.get(base) ?? null;
     const conn = connections.get(base);
     if (!conn) {
       const reason = allowed ? stopped.get(base) : undefined;
       if (reason) {
-        return { allowed, automatedTurns, workerSessionCap, state: 'stopped', message: reason };
+        return {
+          allowed,
+          automatedTurns,
+          workerSessionCap,
+          hubWorkerSessionCap,
+          state: 'stopped',
+          message: reason,
+        };
       }
       return {
         allowed,
         automatedTurns,
         workerSessionCap,
+        hubWorkerSessionCap,
         state: 'off',
         message: allowed ? 'Signed out of this Hub.' : null,
       };
@@ -1060,6 +1078,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       allowed,
       automatedTurns,
       workerSessionCap,
+      hubWorkerSessionCap,
       state: conn.state,
       message: conn.message,
     };

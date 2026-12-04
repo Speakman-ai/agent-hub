@@ -162,6 +162,7 @@ describe('desktop runner (Electron main)', () => {
       allowed: false,
       automatedTurns: true,
       workerSessionCap: null,
+      hubWorkerSessionCap: null,
       state: 'off',
       message: null,
     });
@@ -550,6 +551,30 @@ describe('desktop runner (Electron main)', () => {
       expect(again.sent.map((f) => f.type)).toEqual(['hello']);
     });
 
+    it("remembers the Hub's default worker cap from welcome across a reconnect", async () => {
+      const t = setup();
+      t.runner.sync();
+      await vi.waitFor(() => expect(t.sockets.length).toBe(1));
+      const socket = t.sockets[0]!;
+      socket.open();
+      expect(t.runner.status(HUB.url).hubWorkerSessionCap).toBeNull();
+      socket.receive({
+        type: 'welcome',
+        protocolVersion: 1,
+        userId: 'u1',
+        defaultWorkerSessionCap: 3,
+      });
+      expect(t.runner.status(HUB.url).hubWorkerSessionCap).toBe(3);
+      // Kept while the connection is down, so the field keeps its number.
+      socket.drop(1006);
+      expect(t.runner.status(HUB.url).hubWorkerSessionCap).toBe(3);
+      // A Hub that no longer sends it goes back to unknown.
+      t.timers.at(-1)!.fn();
+      const again = await connected(t, 1);
+      expect(again).toBeDefined();
+      expect(t.runner.status(HUB.url).hubWorkerSessionCap).toBeNull();
+    });
+
     it('sends a cap changed between hello and welcome once the Hub welcomes', async () => {
       const t = setup();
       t.runner.sync();
@@ -837,6 +862,7 @@ describe('desktop runner (Electron main)', () => {
       allowed: true,
       automatedTurns: true,
       workerSessionCap: null,
+      hubWorkerSessionCap: null,
       state: 'stopped',
       message: 'Protocol 1 is not supported',
     });
@@ -1079,6 +1105,7 @@ describe('helpers', () => {
           allowed: true,
           automatedTurns: true,
           workerSessionCap: null,
+          hubWorkerSessionCap: null,
           state: 'connecting' as const,
           message: null,
         };
@@ -1102,6 +1129,7 @@ describe('helpers', () => {
       allowed: true,
       automatedTurns: true,
       workerSessionCap: null,
+      hubWorkerSessionCap: null,
       state: 'connecting',
       message: null,
     });
@@ -1122,6 +1150,7 @@ describe('helpers', () => {
         allowed: true,
         automatedTurns: true,
         workerSessionCap: null,
+        hubWorkerSessionCap: null,
         state: 'connected' as const,
         message: null,
       })),
@@ -1155,6 +1184,7 @@ describe('helpers', () => {
         allowed: false,
         automatedTurns: false,
         workerSessionCap: null,
+        hubWorkerSessionCap: null,
         state: 'off' as const,
         message: null,
       })),
@@ -1179,6 +1209,7 @@ describe('helpers', () => {
       allowed: true,
       automatedTurns: true,
       workerSessionCap: null as number | null,
+      hubWorkerSessionCap: null,
       state: 'connected' as const,
       message: null,
     };

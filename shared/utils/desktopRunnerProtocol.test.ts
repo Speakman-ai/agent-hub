@@ -107,6 +107,22 @@ describe('desktop runner protocol', () => {
     }
   });
 
+  it("reads the Hub's default worker cap from welcome and drops a value out of range", () => {
+    const base = { type: 'welcome', protocolVersion: 1, userId: 'u1' } as const;
+    expect(parseHubToRunnerFrame({ ...base, defaultWorkerSessionCap: 2 })).toEqual({
+      ok: true,
+      frame: { ...base, defaultWorkerSessionCap: 2 },
+    });
+    expect(parseHubToRunnerFrame(base)).toEqual({ ok: true, frame: base });
+    // Only shown to the user, so a bad value never costs the connection.
+    for (const bad of [0, 33, 1.5, '2', null]) {
+      expect(parseHubToRunnerFrame({ ...base, defaultWorkerSessionCap: bad })).toEqual({
+        ok: true,
+        frame: base,
+      });
+    }
+  });
+
   it('refuses malformed and unknown frames', () => {
     expect(parseRunnerToHubFrame('not json').ok).toBe(false);
     expect(parseRunnerToHubFrame('[]').ok).toBe(false);

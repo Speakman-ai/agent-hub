@@ -705,6 +705,8 @@ export interface RemoteHubWire {
     automatedTurns?: boolean;
     /** Epic workers this machine runs at once for the Hub; null or absent uses the Hub default. */
     workerSessionCap?: number | null;
+    /** The Hub's own default for that cap; null or absent when the Hub has not said. */
+    hubWorkerSessionCap?: number | null;
     state: 'off' | 'connecting' | 'connected' | 'retrying' | 'stopped';
     message: string | null;
   };
