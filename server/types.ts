@@ -2040,6 +2040,8 @@ export interface FinalizeReviewRoundRow {
   finding_count: number;
   /** Unix millis. */
   created_at: number;
+  /** The commit the pass reviewed; its findings' lines are as of it. Null on rows written before it was kept. */
+  head_sha?: string | null;
 }
 
 /** One finding raised in a review round. Never wiped between rounds. */
@@ -3292,6 +3294,7 @@ export interface Stmts {
 
   // finalize_review_rounds / finalize_review_findings — per-round review history.
   insertFinalizeReviewRound: Stmt;
+  setFinalizeReviewRoundHeadSha: Stmt;
   getLatestFinalizeReviewRoundForRun: Stmt;
   listFinalizeReviewRoundsForRun: Stmt;
   listFinalizeReviewRoundsForProject: Stmt;

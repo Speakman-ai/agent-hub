@@ -4,6 +4,10 @@
  * main): the run, each job instance, the failures, and the reviewer findings
  * of the latest review pass with their dispute status.
  *
+ * Findings are the latest review pass's, plus the ones the pass before it
+ * raised and the latest no longer did (reported `settled`), each with the
+ * replies a person left on it.
+ *
  * Everything comes from stored rows; no step log is read. A failed job
  * instance reports one failure per failed testcase from its JUnit reports
  * (with file and line when the report gives them), else one job-level
@@ -24,8 +28,10 @@ import {
 } from './dispute-ruling.js';
 import { FINALIZE_SETTLED_STATUSES } from './terminal-statuses.js';
 import { listFailedTests, type FailedTestRow } from './failed-tests-store.js';
+import { listFindingReplies, type FindingReplyKind } from './finding-replies.js';
 import type {
   FinalizeReviewFindingRow,
+  FinalizeReviewRoundRow,
   FinalizeRunJobRow,
   FinalizeRunRow,
   FinalizeRunStepRow,
@@ -92,6 +98,18 @@ export interface FinalizeShipStateFinding {
   line: number | null;
   endLine: number | null;
   round: number | null;
+  /** The commit the finding's review pass read; `line` is as of it. Null when not recorded. */
+  commit: string | null;
+  /** Replies a person left on the finding, oldest first. */
+  replies: FinalizeShipStateFindingReply[];
+}
+
+export interface FinalizeShipStateFindingReply {
+  id: string;
+  kind: FindingReplyKind;
+  body: string;
+  author: string;
+  createdAt: number;
 }
 
 export interface FinalizeShipState {
@@ -109,6 +127,7 @@ type ShipStateStmts = Pick<
   | 'listFinalizeRunJobsForRun'
   | 'listReviewerThreadsForRun'
   | 'getLatestFinalizeReviewRoundForRun'
+  | 'listFinalizeReviewRoundsForRun'
   | 'listFinalizeReviewFindingsForRound'
 >;
 
@@ -293,6 +312,26 @@ function buildFailures(
   return failures;
 }
 
+interface FindingSource {
+  id: string;
+  file_path: string;
+  line_start: number | null;
+  line_end: number | null;
+  body: string;
+  severity: number | null;
+  round: number | null;
+  /** The next review pass no longer raised it. */
+  fixed?: boolean;
+}
+
+/** The commit each review pass of the run read, by round number. */
+function roundCommits(stmts: ShipStateStmts, runId: string): Map<number, string> {
+  const rows = stmts.listFinalizeReviewRoundsForRun.all(runId) as FinalizeReviewRoundRow[];
+  const out = new Map<number, string>();
+  for (const r of rows) if (r.head_sha) out.set(r.round, r.head_sha);
+  return out;
+}
+
 function buildFindings(
   db: Database.Database,
   stmts: ShipStateStmts,
@@ -302,21 +341,17 @@ function buildFindings(
   const round = stmts.getLatestFinalizeReviewRoundForRun.get(run.id) as
     | { round: number }
     | undefined;
-  const rows: Array<{
-    id: string;
-    file_path: string;
-    line_start: number | null;
-    line_end: number | null;
-    body: string;
-    severity: number | null;
-    round: number | null;
-  }> = round
-    ? (
-        stmts.listFinalizeReviewFindingsForRound.all(
-          run.id,
-          round.round,
-        ) as FinalizeReviewFindingRow[]
-      ).map((f) => ({ ...f, id: f.thread_id || f.id }))
+  const fromRound = (n: number): FinalizeReviewFindingRow[] =>
+    stmts.listFinalizeReviewFindingsForRound.all(run.id, n) as FinalizeReviewFindingRow[];
+  const rows: FindingSource[] = round
+    ? [
+        // The pass before the latest: what it raised and the latest pass did
+        // not raise again is reported settled, so the editor resolves it.
+        ...(round.round > 1 ? fromRound(round.round - 1) : [])
+          .filter((f) => f.still_raised === 0)
+          .map((f) => ({ ...f, id: f.thread_id || f.id, fixed: true })),
+        ...fromRound(round.round).map((f) => ({ ...f, id: f.thread_id || f.id })),
+      ]
     : (stmts.listReviewerThreadsForRun.all(run.id) as ReviewerThreadRow[]).map((t) => ({
         ...t,
         severity: null,
@@ -328,13 +363,16 @@ function buildFindings(
   const ruling = getDisputeRulingForRun(db, run.id);
   const disputed: DisputedFinding[] =
     run.status === 'disputed' && !ruling ? readDisputedFindings(db, sessionId, run.id) : [];
+  const replies = listFindingReplies(db, run.id);
+  const commits = round ? roundCommits(stmts, run.id) : new Map<number, string>();
 
   return rows.map((row) => {
-    const status: ShipFindingStatus = settled.some((s) => sameLocation(s, row))
-      ? 'settled'
-      : disputed.some((d) => sameLocation(d, row))
-        ? 'disputed'
-        : 'open';
+    const status: ShipFindingStatus =
+      row.fixed || settled.some((s) => sameLocation(s, row))
+        ? 'settled'
+        : disputed.some((d) => sameLocation(d, row))
+          ? 'disputed'
+          : 'open';
     const filePath = row.file_path ? repoRelativePath(row.file_path, run.worktree_path) : '';
     return {
       id: row.id,
@@ -345,6 +383,14 @@ function buildFindings(
       line: filePath ? row.line_start : null,
       endLine: filePath ? (row.line_end ?? row.line_start) : null,
       round: row.round,
+      commit: row.round !== null ? (commits.get(row.round) ?? null) : null,
+      replies: (replies.get(row.id) ?? []).map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        body: r.body,
+        author: r.author,
+        createdAt: r.createdAt,
+      })),
     };
   });
 }

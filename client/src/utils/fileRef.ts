@@ -20,10 +20,18 @@ export interface EditorSelectionForComposer {
   text: string;
 }
 
+/** A message for the session agent from the editor, with the code it is about when there is some. */
+export interface AgentPromptForComposer {
+  prompt: string;
+  selection?: EditorSelectionForComposer;
+}
+
+export type ComposerInsertFromEditor = EditorSelectionForComposer | AgentPromptForComposer;
+
 /** What the desktop app exposes to a Code mode panel page; absent everywhere else. */
 export interface CodeModePanelApi {
   openFile(ref: FileRef): Promise<{ ok: true } | { ok: false; error: string }>;
-  onInsertIntoComposer(callback: (selection: EditorSelectionForComposer) => void): () => void;
+  onInsertIntoComposer(callback: (insert: ComposerInsertFromEditor) => void): () => void;
 }
 
 export function codeModePanelApi(): CodeModePanelApi | null {
@@ -221,6 +229,42 @@ export function formatSelectionForComposer(selection: EditorSelectionForComposer
   const fence = '`'.repeat(Math.max(3, longestRun + 1));
   const body = selection.text.replace(/\n$/, '');
   return `\`${selection.path}\` ${lines}:\n${fence}${lang}\n${body}\n${fence}\n`;
+}
+
+function asSelection(value: unknown): EditorSelectionForComposer | null {
+  const v = value as Partial<EditorSelectionForComposer> | null;
+  if (
+    !v ||
+    typeof v.path !== 'string' ||
+    typeof v.text !== 'string' ||
+    typeof v.startLine !== 'number' ||
+    typeof v.endLine !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    path: v.path,
+    startLine: v.startLine,
+    endLine: v.endLine,
+    languageId: typeof v.languageId === 'string' ? v.languageId : '',
+    text: v.text,
+  };
+}
+
+/**
+ * Composer text for what the editor sent: a selection as a fenced block, or a
+ * prompt followed by the code it is about. Null for anything else.
+ */
+export function formatComposerInsert(value: unknown): string | null {
+  if (value && typeof value === 'object' && 'prompt' in value) {
+    const { prompt, selection } = value as { prompt: unknown; selection?: unknown };
+    if (typeof prompt !== 'string' || !prompt.trim()) return null;
+    const code = selection === undefined ? null : asSelection(selection);
+    const lead = prompt.replace(/\n+$/, '');
+    return code ? `${lead}\n\n${formatSelectionForComposer(code)}` : `${lead}\n`;
+  }
+  const selection = asSelection(value);
+  return selection ? formatSelectionForComposer(selection) : null;
 }
 
 /**

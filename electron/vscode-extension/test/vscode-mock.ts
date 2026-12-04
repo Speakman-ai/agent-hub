@@ -31,7 +31,7 @@ export const mockState = {
   missingFiles: new Set<string>(),
   shown: [] as Array<{ path: string; selection: Range; revealed: Range | null }>,
   /** Documents open in the editor; `isDirty` marks unsaved edits. */
-  textDocuments: [] as Array<{ uri: Uri; isDirty: boolean }>,
+  textDocuments: [] as Array<{ uri: Uri; isDirty: boolean; getText?: () => string }>,
   /** Built-in commands run (`vscode.diff`, `setContext`, view focus). */
   executed: [] as Array<{ id: string; args: unknown[] }>,
   treeViews: [] as MockTreeView[],
@@ -51,7 +51,36 @@ export const mockState = {
   opened: [] as string[],
   /** The last text written to the clipboard. */
   clipboard: '',
+  /** File text `workspace.fs.readFile` and `openTextDocument` return, by path. */
+  fileContents: new Map<string, string>(),
+  commentControllers: [] as MockCommentController[],
+  /** Answers for the next `showInputBox` calls, in order. */
+  inputAnswers: [] as Array<string | undefined>,
+  editListeners: [] as Array<Listener<unknown>>,
+  openListeners: [] as Array<Listener<unknown>>,
+  closeListeners: [] as Array<Listener<unknown>>,
 };
+
+export interface MockCommentThread {
+  uri: Uri;
+  range: Range;
+  comments: ReadonlyArray<Record<string, unknown>>;
+  collapsibleState: number;
+  canReply: boolean;
+  contextValue?: string;
+  label?: string;
+  state?: number;
+  disposed: boolean;
+  dispose(): void;
+}
+
+export interface MockCommentController {
+  id: string;
+  label: string;
+  options?: unknown;
+  threads: MockCommentThread[];
+  dispose(): void;
+}
 
 /** An in-memory `ExtensionContext.workspaceState`; pass the same one again to model a reload. */
 export function memento(initial: Record<string, unknown> = {}) {
@@ -97,6 +126,12 @@ export function resetVscodeMock(): void {
   mockState.textDocumentListeners.length = 0;
   mockState.fileSizes.clear();
   mockState.answers.length = 0;
+  mockState.fileContents.clear();
+  mockState.commentControllers.length = 0;
+  mockState.inputAnswers.length = 0;
+  mockState.editListeners.length = 0;
+  mockState.openListeners.length = 0;
+  mockState.closeListeners.length = 0;
   mockState.quickPickAnswer = undefined;
   mockState.opened.length = 0;
   mockState.clipboard = '';
@@ -104,7 +139,63 @@ export function resetVscodeMock(): void {
   window.showErrorMessage.mockClear();
   window.showWarningMessage.mockClear();
   window.showQuickPick.mockClear();
+  window.showInputBox.mockClear();
 }
+
+/** An edit to an open document, as onDidChangeTextDocument reports it. */
+export function fireDocumentEdit(
+  fsPath: string,
+  changes: Array<{ range: Range; text: string }>,
+): void {
+  const event = { document: { uri: Uri.file(fsPath) }, contentChanges: changes };
+  for (const l of mockState.editListeners) l(event);
+}
+
+export function fireDocumentOpen(fsPath: string): void {
+  for (const l of mockState.openListeners) l({ uri: Uri.file(fsPath) });
+}
+
+export function fireDocumentClose(fsPath: string): void {
+  for (const l of mockState.closeListeners) l({ uri: Uri.file(fsPath) });
+}
+
+export const CommentMode = { Editing: 0, Preview: 1 } as const;
+export const CommentThreadCollapsibleState = { Collapsed: 0, Expanded: 1 } as const;
+export const CommentThreadState = { Unresolved: 0, Resolved: 1 } as const;
+
+export class MarkdownString {
+  constructor(readonly value: string = '') {}
+}
+
+export const comments = {
+  createCommentController: vi.fn((id: string, label: string) => {
+    const controller: MockCommentController & {
+      createCommentThread(uri: Uri, range: Range, comments: unknown[]): MockCommentThread;
+    } = {
+      id,
+      label,
+      threads: [],
+      dispose: () => {},
+      createCommentThread(uri, range, list) {
+        const thread: MockCommentThread = {
+          uri,
+          range,
+          comments: list as MockCommentThread['comments'],
+          collapsibleState: CommentThreadCollapsibleState.Collapsed,
+          canReply: true,
+          disposed: false,
+          dispose: () => {
+            thread.disposed = true;
+          },
+        };
+        controller.threads.push(thread);
+        return thread;
+      },
+    };
+    mockState.commentControllers.push(controller);
+    return controller;
+  }),
+};
 
 /** Fire the text-document listeners, as typing or saving would. */
 export function fireTextDocumentChange(): void {
@@ -211,11 +302,9 @@ export function mockDocument(fsPath: string, text: string, languageId = 'typescr
   return {
     uri: Uri.file(fsPath),
     languageId,
-    lineAt: (line: number) => ({
-      text: lines[line],
-      range: new Range(new Position(line, 0), new Position(line, lines[line].length)),
-    }),
-    getText: (range: Range) => {
+    lineCount: lines.length,
+    getText: (range?: Range) => {
+      if (!range) return text;
       const out: string[] = [];
       for (let l = range.start.line; l <= range.end.line; l++) {
         const from = l === range.start.line ? range.start.character : 0;
@@ -224,6 +313,10 @@ export function mockDocument(fsPath: string, text: string, languageId = 'typescr
       }
       return out.join('\n');
     },
+    lineAt: (line: number) => ({
+      text: lines[line],
+      range: new Range(new Position(line, 0), new Position(line, lines[line].length)),
+    }),
     validatePosition: (pos: Position) => {
       const line = Math.min(pos.line, lines.length - 1);
       return new Position(line, Math.min(pos.character, lines[line].length));
@@ -288,6 +381,10 @@ export const window = {
       mockState.answers.shift(),
   ),
   showQuickPick: vi.fn(async (_items: unknown[], _opts?: unknown) => mockState.quickPickAnswer),
+  showInputBox: vi.fn(
+    async (_opts?: { validateInput?(value: string): string | null }): Promise<string | undefined> =>
+      mockState.inputAnswers.shift(),
+  ),
   createOutputChannel: vi.fn((name: string) => {
     const lines = mockState.output.get(name) ?? [];
     mockState.output.set(name, lines);
@@ -365,9 +462,19 @@ export const workspace = {
   get textDocuments() {
     return mockState.textDocuments;
   },
-  onDidChangeTextDocument: vi.fn(onTextDocument),
+  onDidChangeTextDocument: vi.fn((listener: Listener<unknown>) => {
+    mockState.editListeners.push(listener);
+    return onTextDocument(listener);
+  }),
   onDidSaveTextDocument: vi.fn(onTextDocument),
-  onDidCloseTextDocument: vi.fn(onTextDocument),
+  onDidCloseTextDocument: vi.fn((listener: Listener<unknown>) => {
+    mockState.closeListeners.push(listener);
+    return onTextDocument(listener);
+  }),
+  onDidOpenTextDocument: vi.fn((listener: Listener<unknown>) => {
+    mockState.openListeners.push(listener);
+    return disposable();
+  }),
   registerTextDocumentContentProvider: vi.fn(
     (scheme: string, provider: { provideTextDocumentContent(uri: Uri): unknown }) => {
       mockState.contentProviders.set(scheme, provider);
@@ -380,12 +487,17 @@ export const workspace = {
       if (size === undefined) throw new Error(`ENOENT ${uri.fsPath}`);
       return { size };
     }),
-    readFile: vi.fn(async (uri: Uri) => new TextEncoder().encode(`disk:${uri.fsPath}`)),
+    readFile: vi.fn(async (uri: Uri) =>
+      new TextEncoder().encode(mockState.fileContents.get(uri.fsPath) ?? `disk:${uri.fsPath}`),
+    ),
   },
   openTextDocument: vi.fn(async (uri: { fsPath: string }) => {
     if (mockState.missingFiles.has(uri.fsPath)) {
       throw new Error(`cannot open file://${uri.fsPath}`);
     }
-    return mockDocument(uri.fsPath, 'line one\nline two\nline three');
+    return mockDocument(
+      uri.fsPath,
+      mockState.fileContents.get(uri.fsPath) ?? 'line one\nline two\nline three',
+    );
   }),
 };

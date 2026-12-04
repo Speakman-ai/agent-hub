@@ -852,13 +852,23 @@ const ShipStateFailureSchema = z.object({
   column: z.number().int().nullable(),
 });
 
+export const ShipStateFindingReplySchema = z.object({
+  id: z.string(),
+  kind: z.enum(['reply', 'dispute']).openapi({
+    description: '`dispute`: the reply disputes the finding and gives the reason.',
+  }),
+  body: z.string(),
+  author: z.string(),
+  createdAt: z.number().int().openapi({ description: 'Unix millis.' }),
+});
+
 const ShipStateFindingSchema = z.object({
   id: z.string(),
   severity: z.number().int().nullable().openapi({ description: '1 to 10; null when unscored.' }),
   body: z.string(),
   status: z.enum(['open', 'disputed', 'settled']).openapi({
     description:
-      '`disputed`: the agent disputed it, the reviewer upheld it, and no ruling is in yet. `settled`: a ruling sided with the agent.',
+      '`disputed`: the agent disputed it, the reviewer upheld it, and no ruling is in yet. `settled`: a ruling sided with the agent, or the latest review pass no longer raised it.',
   }),
   path: z.string().nullable().openapi({
     description:
@@ -867,6 +877,13 @@ const ShipStateFindingSchema = z.object({
   line: z.number().int().nullable(),
   endLine: z.number().int().nullable(),
   round: z.number().int().nullable().openapi({ description: 'Review pass the finding came from.' }),
+  commit: z.string().nullable().openapi({
+    description:
+      "The commit the finding's review pass read; `line` and `endLine` are as of it. Null when it was not recorded.",
+  }),
+  replies: z.array(ShipStateFindingReplySchema).openapi({
+    description: 'Replies a person left on the finding, oldest first.',
+  }),
 });
 
 export const FinalizeShipStateResponseSchema = registerComponent(
@@ -882,7 +899,8 @@ export const FinalizeShipStateResponseSchema = registerComponent(
           'One per failed testcase of a failed job instance, one per failed instance with no JUnit failures, or one for a run that failed outside a job.',
       }),
       findings: z.array(ShipStateFindingSchema).openapi({
-        description: "Reviewer findings from the latest run's latest review pass.",
+        description:
+          "Reviewer findings from the latest run's latest review pass, plus the previous pass's findings the latest no longer raised (status `settled`).",
       }),
     })
     .openapi({

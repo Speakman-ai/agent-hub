@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import {
-  formatSelectionForComposer,
-  type CodeModePanelApi,
-  type EditorSelectionForComposer,
-  type FileRef,
-} from '../utils/fileRef';
+import { formatComposerInsert, type CodeModePanelApi, type FileRef } from '../utils/fileRef';
 
 const INSERT_RETRY_MS = 50;
 const INSERT_ATTEMPTS = 60;
@@ -37,17 +32,6 @@ export function retryUntilReady(
   };
 }
 
-function isSelection(value: unknown): value is EditorSelectionForComposer {
-  const v = value as Partial<EditorSelectionForComposer> | null;
-  return (
-    !!v &&
-    typeof v.path === 'string' &&
-    typeof v.text === 'string' &&
-    typeof v.startLine === 'number' &&
-    typeof v.endLine === 'number'
-  );
-}
-
 /**
  * The Code mode panel's side of the editor bridge. File references clicked in
  * the panel open in the editor; selections sent from the editor land in the
@@ -68,13 +52,10 @@ export function useCodeModePanelBridge(params: {
   useEffect(() => {
     if (!api) return undefined;
     const pending = new Set<() => void>();
-    const off = api.onInsertIntoComposer((selection) => {
-      if (!isSelection(selection)) return;
+    const off = api.onInsertIntoComposer((insert) => {
+      const text = formatComposerInsert(insert);
+      if (text === null) return;
       latest.current.showChat();
-      const text = formatSelectionForComposer({
-        ...selection,
-        languageId: typeof selection.languageId === 'string' ? selection.languageId : '',
-      });
       const cancel = retryUntilReady(() => latest.current.insertIntoComposer(text), {
         onGiveUp: () =>
           latest.current.notify('The selection could not be added: the chat composer is not open.'),

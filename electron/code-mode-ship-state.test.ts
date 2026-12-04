@@ -34,7 +34,7 @@ function hubAnswer(overrides: Record<string, unknown> = {}) {
       phase: 'tasks',
       mode: 'full',
       level: 'push',
-      headSha: 'abc123',
+      headSha: 'abc1234',
       startedAt: Date.UTC(2026, 11, 4, 10, 0, 0),
       endedAt: null,
       active: true,
@@ -84,6 +84,17 @@ function hubAnswer(overrides: Record<string, unknown> = {}) {
         line: 3,
         endLine: 5,
         round: 2,
+        commit: 'abc1234',
+        replies: [
+          {
+            id: 'reply-1',
+            kind: 'dispute',
+            body: 'The caller checks it',
+            author: 'ryan',
+            createdAt: Date.UTC(2026, 11, 4, 10, 5, 0),
+          },
+          { id: 'reply-bad', kind: 'shout', body: 'x', author: 'y', createdAt: 1 },
+        ],
       },
       {
         id: 'thread-2',
@@ -277,9 +288,26 @@ describe('mapHubShipState', () => {
           status: 'open',
           round: 2,
           location: { path: 'src/a.ts', line: 3, endLine: 5 },
+          commit: 'abc1234',
+          replies: [
+            {
+              id: 'reply-1',
+              kind: 'dispute',
+              body: 'The caller checks it',
+              author: 'ryan',
+              createdAt: '2026-12-04T10:05:00.000Z',
+            },
+          ],
         },
         // The runner's absolute path is not on this machine: the item stays, the location goes.
-        { id: 'thread-2', severity: null, body: 'Foreign path', status: 'disputed', round: 2 },
+        {
+          id: 'thread-2',
+          severity: null,
+          body: 'Foreign path',
+          status: 'disputed',
+          round: 2,
+          replies: [],
+        },
       ],
     });
     // What reaches the extension parses as-is.

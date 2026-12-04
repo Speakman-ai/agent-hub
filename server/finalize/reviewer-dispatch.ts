@@ -626,6 +626,7 @@ export async function runReviewerDispatch(
       sanitised.map((t, i) => ({ ...t, thread_id: rows[i]?.id ?? null })),
       created,
       newId,
+      inputs.headSha,
     );
     return rows;
   });
@@ -687,6 +688,7 @@ function recordReviewHistory(
   threads: Array<ReviewerThreadInput & { thread_id?: string | null }>,
   now: number,
   newId: () => string,
+  headSha: string,
 ): void {
   const history = pickReviewHistoryStmts(stmts);
   if (!history) return;
@@ -703,6 +705,7 @@ function recordReviewHistory(
         findings: threads,
         now,
         newId,
+        headSha,
       }),
     );
   } catch (err) {
@@ -739,6 +742,9 @@ function pickReviewHistoryStmts(
     insertFinalizeReviewFinding,
     listFinalizeReviewFindingsForRound,
     setFinalizeReviewFindingStillRaised,
+    ...(stmts.setFinalizeReviewRoundHeadSha
+      ? { setFinalizeReviewRoundHeadSha: stmts.setFinalizeReviewRoundHeadSha }
+      : {}),
   };
 }
 

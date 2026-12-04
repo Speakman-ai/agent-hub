@@ -76,6 +76,7 @@ async function reviewRound(
   loopRound: number,
   result: ReviewerRunResult,
   stmts: Stmts = getStmts(),
+  headSha = inputs.headSha,
 ): Promise<void> {
   const db = getDb();
   getStmts().updateFinalizeRunLoopRound.run(loopRound, runId);
@@ -91,7 +92,7 @@ async function reviewRound(
       worktreePath: '/tmp/wt',
       card: { id: 'card-hist', title: 'History' } as unknown as KanbanCardRow,
       project: { id: projectId, name: 'proj' } as Project,
-      inputs,
+      inputs: { ...inputs, headSha },
       sessionId: null,
     },
   );
@@ -99,6 +100,22 @@ async function reviewRound(
 }
 
 describe('review history', () => {
+  it('records the commit each review pass read', async () => {
+    const projectId = `proj-hist-${randomUUID().slice(0, 8)}`;
+    const runId = `run-hist-${randomUUID().slice(0, 8)}`;
+    seedRun(runId, projectId);
+    const pass = { verdict: 'changes_requested' as const, threads: [] };
+    await reviewRound(runId, projectId, 1, pass, getStmts(), 'ccc3333');
+    await reviewRound(runId, projectId, 2, pass, getStmts(), 'ddd4444');
+    const rounds = getDb()
+      .prepare('SELECT round, head_sha FROM finalize_review_rounds WHERE run_id = ? ORDER BY round')
+      .all(runId);
+    expect(rounds).toEqual([
+      { round: 1, head_sha: 'ccc3333' },
+      { round: 2, head_sha: 'ddd4444' },
+    ]);
+  });
+
   it('keeps round-1 findings queryable after round 2 and stamps still_raised', async () => {
     const projectId = `proj-hist-${randomUUID().slice(0, 8)}`;
     const runId = `run-hist-${randomUUID().slice(0, 8)}`;

@@ -63,7 +63,18 @@ export type EditorBridgeRequest =
   /** Cancel the session's Finalize run that is in progress. */
   | { type: 'cancelFinalize' }
   /** The session's epic progress; main also pushes it on every change. `refresh` reads the Hub first. */
-  | { type: 'epicProgress'; refresh?: boolean };
+  | { type: 'epicProgress'; refresh?: boolean }
+  /** Record a reply on a reviewer finding on the Hub. */
+  | { type: 'replyFinding'; findingId: string; body: string }
+  /** Record that the user disputes a reviewer finding, with the reason, on the Hub. */
+  | { type: 'disputeFinding'; findingId: string; reason: string }
+  /**
+   * Put a message for the session agent into the panel composer and focus
+   * it; nothing is sent. `selection` adds the code it is about.
+   */
+  | { type: 'askAgent'; prompt: string; selection?: EditorSelection }
+  /** A file as it was in a commit (worktree-relative path), to map review lines onto the file now. */
+  | { type: 'reviewedFile'; commit: string; path: string };
 
 /** What a panel tab opens on: a card on the Board tab, an epic on the Epic tab. */
 export type EditorPanelTarget = { cardId: string } | { epicId: string };
@@ -92,6 +103,13 @@ function parsePanelTarget(
     message: 'target must be a cardId for the board tab or an epicId for the epic tab.',
   };
 }
+
+/** Longest reply or dispute reason the Hub takes. */
+export const FINDING_REPLY_MAX = 4000;
+/** Longest composer prompt the extension may insert. */
+export const ASK_AGENT_PROMPT_MAX = 16 * 1024;
+const FINDING_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const COMMIT_RE = /^[0-9a-f]{7,64}$/;
 
 /** The session's Finalize automation levels, in the order the Hub lists them. */
 export const FINALIZE_LEVELS = ['manual', 'review', 'push', 'merge'] as const;
@@ -191,6 +209,15 @@ export interface EditorSelection {
   text: string;
 }
 
+/** A message for the session agent, with the code it is about when there is some. */
+export interface AgentPrompt {
+  prompt: string;
+  selection?: EditorSelection;
+}
+
+/** What main hands the panel composer: an editor selection, or a prompt. */
+export type ComposerInsert = EditorSelection | AgentPrompt;
+
 /** Main to extension, over the events stream. */
 export type EditorBridgeEventBody =
   /** Open `path` (absolute, already checked to be inside the worktree) at a 1-based line and column. */
@@ -246,6 +273,7 @@ export type EditorBridgeResponse =
       shipState?: ShipState;
       finalize?: FinalizeAccepted;
       epicProgress?: EpicProgress;
+      reply?: ShipFindingReply;
     }
   | {
       ok: false;
@@ -316,6 +344,50 @@ export function parseEditorBridgeRequest(
       return selection.ok
         ? { ok: true, value: { type: 'sendSelection', selection: selection.value } }
         : selection;
+    }
+    case 'replyFinding':
+    case 'disputeFinding': {
+      if (typeof r.findingId !== 'string' || !FINDING_ID_RE.test(r.findingId)) {
+        return { ok: false, message: 'findingId must be a finding id.' };
+      }
+      const key = r.type === 'replyFinding' ? 'body' : 'reason';
+      const value = typeof r[key] === 'string' ? (r[key] as string).trim() : '';
+      if (!value || value.length > FINDING_REPLY_MAX) {
+        return {
+          ok: false,
+          message:
+            r.type === 'replyFinding'
+              ? `The reply must be 1 to ${FINDING_REPLY_MAX} characters.`
+              : `A dispute needs a reason of 1 to ${FINDING_REPLY_MAX} characters.`,
+        };
+      }
+      return r.type === 'replyFinding'
+        ? { ok: true, value: { type: 'replyFinding', findingId: r.findingId, body: value } }
+        : { ok: true, value: { type: 'disputeFinding', findingId: r.findingId, reason: value } };
+    }
+    case 'askAgent': {
+      if (
+        typeof r.prompt !== 'string' ||
+        !r.prompt.trim() ||
+        r.prompt.length > ASK_AGENT_PROMPT_MAX
+      ) {
+        return { ok: false, message: `prompt must be 1 to ${ASK_AGENT_PROMPT_MAX} characters.` };
+      }
+      if (r.selection === undefined)
+        return { ok: true, value: { type: 'askAgent', prompt: r.prompt } };
+      const selection = parseEditorSelection(r.selection);
+      return selection.ok
+        ? { ok: true, value: { type: 'askAgent', prompt: r.prompt, selection: selection.value } }
+        : selection;
+    }
+    case 'reviewedFile': {
+      if (typeof r.commit !== 'string' || !COMMIT_RE.test(r.commit)) {
+        return { ok: false, message: 'commit must be a commit sha.' };
+      }
+      if (typeof r.path !== 'string' || !isRelativeWorktreePath(r.path)) {
+        return { ok: false, message: 'path must be a path relative to the worktree.' };
+      }
+      return { ok: true, value: { type: 'reviewedFile', commit: r.commit, path: r.path } };
     }
     default:
       return { ok: false, message: 'Unknown message type.' };
@@ -506,14 +578,36 @@ export interface ShipFailure {
   location?: ShipLocation;
 }
 
+export const SHIP_FINDING_REPLY_KINDS = ['reply', 'dispute'] as const;
+export type ShipFindingReplyKind = (typeof SHIP_FINDING_REPLY_KINDS)[number];
+
+/** A reply a person left on a finding. */
+export interface ShipFindingReply {
+  id: string;
+  kind: ShipFindingReplyKind;
+  body: string;
+  author: string;
+  /** ISO 8601. */
+  createdAt: string;
+}
+
 export interface ShipFinding {
   id: string;
   /** 1 to 10; null when the reviewer gave none. */
   severity: number | null;
   body: string;
   status: ShipFindingStatus;
+  /** The review pass that raised it. */
   round: number | null;
+  /** Line numbers are as of `commit`. */
   location?: ShipLocation;
+  /**
+   * The commit the finding's review pass read. Each pass reviews a different
+   * commit, so a finding kept from an earlier pass has its own. Absent when
+   * the Hub did not record it.
+   */
+  commit?: string;
+  replies: ShipFindingReply[];
 }
 
 export interface ShipState {
@@ -589,7 +683,7 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
   if (prUrl !== null && !isPlainWebUrl(prUrl)) return undefined;
   const outcome = r.outcome === null ? null : oneOf(SHIP_RUN_OUTCOMES, r.outcome);
   if (r.outcome !== null && outcome === null) return undefined;
-  return {
+  const run: ShipRun = {
     id,
     status,
     phase,
@@ -603,6 +697,7 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
     reviewerVerdict,
     pushedLevel,
   };
+  return run;
 }
 
 /** A run parked at ready_to_push under Push or Auto Merge, about to push on its own. */
@@ -671,10 +766,30 @@ function parseShipFinding(raw: unknown): ShipFinding | null {
   if (!id || body === null || !status || severity === undefined || round === undefined) {
     return null;
   }
-  const finding: ShipFinding = { id, severity, body, status, round };
+  const finding: ShipFinding = {
+    id,
+    severity,
+    body,
+    status,
+    round,
+    replies: parseList(r.replies, parseShipFindingReply) ?? [],
+  };
+  if (typeof r.commit === 'string' && COMMIT_RE.test(r.commit)) finding.commit = r.commit;
   const location = parseShipLocation(r.location);
   if (location) finding.location = location;
   return finding;
+}
+
+export function parseShipFindingReply(raw: unknown): ShipFindingReply | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = text(r.id, 128);
+  const kind = oneOf(SHIP_FINDING_REPLY_KINDS, r.kind);
+  const body = text(r.body, FINDING_REPLY_MAX);
+  const author = text(r.author, 256);
+  const createdAt = text(r.createdAt, 64);
+  if (!id || !kind || !body || author === null || !createdAt) return null;
+  return { id, kind, body, author, createdAt };
 }
 
 function parseList<T>(raw: unknown, parse: (item: unknown) => T | null): T[] | null {

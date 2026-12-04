@@ -2178,7 +2178,7 @@ components:
                   - open
                   - disputed
                   - settled
-                description: "`disputed`: the agent disputed it, the reviewer upheld it, and no ruling is in yet. `settled`: a ruling sided with the agent."
+                description: "`disputed`: the agent disputed it, the reviewer upheld it, and no ruling is in yet. `settled`: a ruling sided with the agent, or the latest review pass no longer raised it."
               path:
                 type: string
                 nullable: true
@@ -2193,6 +2193,37 @@ components:
                 type: integer
                 nullable: true
                 description: Review pass the finding came from.
+              commit:
+                type: string
+                nullable: true
+                description: The commit the finding's review pass read; `line` and `endLine` are as of it. Null when it was not recorded.
+              replies:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    kind:
+                      type: string
+                      enum:
+                        - reply
+                        - dispute
+                      description: "`dispute`: the reply disputes the finding and gives the reason."
+                    body:
+                      type: string
+                    author:
+                      type: string
+                    createdAt:
+                      type: integer
+                      description: Unix millis.
+                  required:
+                    - id
+                    - kind
+                    - body
+                    - author
+                    - createdAt
+                description: Replies a person left on the finding, oldest first.
             required:
               - id
               - severity
@@ -2202,7 +2233,9 @@ components:
               - line
               - endLine
               - round
-          description: Reviewer findings from the latest run's latest review pass.
+              - commit
+              - replies
+          description: Reviewer findings from the latest run's latest review pass, plus the previous pass's findings the latest no longer raised (status `settled`).
       required:
         - run
         - jobs
@@ -6997,6 +7030,63 @@ components:
         - action
         - finalize_run_id
     FinalizeDisputeRulingError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
+    FinalizeFindingReplyRequest:
+      type: object
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: The reply. For a dispute, the reason the finding is wrong.
+        kind:
+          type: string
+          enum:
+            - reply
+            - dispute
+          default: reply
+          description: "`dispute` marks the reply as disputing the finding. It is recorded only; the reviewer weighs a dispute when the session agent raises it in its fix turn."
+      required:
+        - body
+      description: A reply to one reviewer finding.
+    FinalizeFindingReplyResponse:
+      type: object
+      properties:
+        reply:
+          type: object
+          properties:
+            id:
+              type: string
+            kind:
+              type: string
+              enum:
+                - reply
+                - dispute
+              description: "`dispute`: the reply disputes the finding and gives the reason."
+            body:
+              type: string
+            author:
+              type: string
+            createdAt:
+              type: integer
+              description: Unix millis.
+          required:
+            - id
+            - kind
+            - body
+            - author
+            - createdAt
+      required:
+        - reply
+    FinalizeFindingReplyError:
       type: object
       properties:
         error:
@@ -37982,6 +38072,47 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FinalizeDisputeRulingError"
+  /api/sessions/{sessionId}/finalize-findings/{findingId}/replies:
+    post:
+      tags:
+        - Finalize
+      summary: Reply to a reviewer finding
+      description: Records a reply from the session owner on one finding of the session's Finalize review. `findingId` is the finding id the ship state reports.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: findingId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FinalizeFindingReplyRequest"
+      responses:
+        "201":
+          description: Reply recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeFindingReplyResponse"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeFindingReplyError"
+        "404":
+          description: Session not found, not owned by the caller, or it has no such finding.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeFindingReplyError"
   /api/projects/{projectId}/finalize/parity:
     get:
       tags:

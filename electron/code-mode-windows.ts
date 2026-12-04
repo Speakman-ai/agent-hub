@@ -35,9 +35,10 @@ import type {
   EditorPushResult,
 } from './code-mode-editor-bridge.js';
 import type {
+  AgentPrompt,
+  ComposerInsert,
   EditorBridgeEventBody,
   EditorPanelTarget,
-  EditorSelection,
 } from './code-mode-editor-protocol.js';
 import { codeModeWorkspaceUrl, type CodeModeWorkspaces } from './code-mode-workspace.js';
 import {
@@ -77,10 +78,10 @@ export interface CodeModeWindowHandle {
   /** Bring the editor view to the front and give it keyboard focus. */
   focusEditor(): void;
   /**
-   * Show the panel and hand it an editor selection for its composer. Held
-   * until a loading panel finishes; refused while the panel is offline.
+   * Show the panel and hand its composer an editor selection or a prompt.
+   * Held until a loading panel finishes; refused while the panel is offline.
    */
-  insertIntoComposer(selection: EditorSelection): { ok: true } | { ok: false; message: string };
+  insertIntoComposer(insert: ComposerInsert): { ok: true } | { ok: false; message: string };
   /** Reload the panel when it shows the offline state; a no-op otherwise. */
   retryPanelIfOffline(): void;
   close(): void;
@@ -504,10 +505,10 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return { ok: true };
   }
 
-  /** Editor to panel: put a selection into the session's composer. */
+  /** Editor to panel: put a selection, or a prompt for the agent, into the session's composer. */
   function sendSelection(
     sessionId: string,
-    selection: EditorSelection,
+    selection: ComposerInsert,
   ): { ok: true } | { ok: false; error: 'no-window' | 'no-panel'; message: string } {
     const entry = liveEntry(sessionId);
     if (!entry) {
@@ -545,6 +546,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     isFocused,
     openFile,
     sendSelection,
+    askAgent: (sessionId: string, prompt: AgentPrompt) => sendSelection(sessionId, prompt),
     retryOfflinePanels,
     /** Session ids with an open window; a worktree removal waits while one is open. */
     sessions: () => [...windows.values()].filter(isLive).map((e) => e.sessionId),

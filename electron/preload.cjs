@@ -224,8 +224,9 @@ function codeModePanelApi() {
      */
     openFile: (payload) => ipcRenderer.invoke('code-mode:open-file', payload),
     /**
-     * An editor selection for the composer:
-     * callback({ path, startLine, endLine, languageId, text }). Returns an unsubscribe.
+     * Something from the editor for the composer: a selection
+     * callback({ path, startLine, endLine, languageId, text }), or a message
+     * for the agent callback({ prompt, selection? }). Returns an unsubscribe.
      */
     onInsertIntoComposer: (callback) => {
       listeners.add(callback);

@@ -639,6 +639,30 @@ export async function readTurnFile(
   return { kind: 'text', text: blob.toString('utf8') };
 }
 
+/**
+ * A file as stored in `commit` (folder-relative path). Null when the commit is
+ * not in this repository, which happens when the Hub reviewed a commit this
+ * laptop never fetched.
+ */
+export async function readCommitFile(
+  folder: string,
+  commit: string,
+  relPath: string,
+): Promise<TurnFileContent | null> {
+  if (!/^[0-9a-f]{7,64}$/.test(commit)) return null;
+  const sha = await resolveRef(folder, commit);
+  if (!sha) return null;
+  const entry = await treeEntry(folder, sha, relPath);
+  if (!entry) return { kind: 'absent' };
+  if (entry.mode === '160000') return { kind: 'binary' };
+  if (entry.size !== null && entry.size > MAX_TURN_FILE_BYTES) {
+    return { kind: 'tooLarge', bytes: entry.size };
+  }
+  const blob = (await git(folder, ['cat-file', 'blob', entry.sha])).stdout;
+  if (looksBinary(blob)) return { kind: 'binary' };
+  return { kind: 'text', text: blob.toString('utf8') };
+}
+
 export type RestoreResult = { ok: true } | { ok: false; error: string };
 
 /**

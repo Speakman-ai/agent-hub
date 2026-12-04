@@ -1447,6 +1447,24 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS finalize_review_findings_file_category
       ON finalize_review_findings(project_id, file_path, category);
 
+    -- Replies a person left on one reviewer finding (from the Code mode
+    -- editor). finding_id is the id the ship state reports for the finding:
+    -- its reviewer thread id, else its finalize_review_findings id. kind
+    -- 'dispute' marks a reply that disputes the finding.
+    CREATE TABLE IF NOT EXISTS finalize_finding_replies (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      finding_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('reply', 'dispute')),
+      body TEXT NOT NULL,
+      author_user_id TEXT,
+      author_name TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS finalize_finding_replies_run
+      ON finalize_finding_replies(run_id, finding_id, created_at);
+
     -- Per-step CI task state for Finalize runs (checks panel + log viewer).
     CREATE TABLE IF NOT EXISTS finalize_run_steps (
       run_id TEXT NOT NULL REFERENCES finalize_runs(id),
@@ -4058,6 +4076,13 @@ function initDb(dataDir: string): void {
     );
     if (cols.length > 0 && !cols.includes('thread_id')) {
       db.exec('ALTER TABLE finalize_review_findings ADD COLUMN thread_id TEXT');
+    }
+    // The commit a review pass read; its findings' lines are as of that commit.
+    const roundCols = (db.pragma('table_info(finalize_review_rounds)') as { name: string }[]).map(
+      (c) => c.name,
+    );
+    if (roundCols.length > 0 && !roundCols.includes('head_sha')) {
+      db.exec('ALTER TABLE finalize_review_rounds ADD COLUMN head_sha TEXT');
     }
     db.exec(
       'CREATE INDEX IF NOT EXISTS finalize_review_findings_thread ON finalize_review_findings(thread_id) WHERE thread_id IS NOT NULL',
@@ -8966,6 +8991,9 @@ function initDb(dataDir: string): void {
       `INSERT INTO finalize_review_rounds
         (id, run_id, project_id, card_id, session_id, round, verdict, finding_count, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    setFinalizeReviewRoundHeadSha: db.prepare(
+      'UPDATE finalize_review_rounds SET head_sha = ? WHERE id = ?',
     ),
     getLatestFinalizeReviewRoundForRun: db.prepare(
       `SELECT * FROM finalize_review_rounds WHERE run_id = ? ORDER BY round DESC LIMIT 1`,

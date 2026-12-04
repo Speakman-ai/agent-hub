@@ -3,6 +3,7 @@ import {
   fileRefFromElement,
   parseFileTarget,
   fileRefFromHref,
+  formatComposerInsert,
   formatSelectionForComposer,
   parseFileRef,
   spliceBlockAtCaret,
@@ -222,5 +223,32 @@ describe('spliceBlockAtCaret', () => {
 
   it('inserts at the caret in the middle, a blank line on each side', () => {
     expect(spliceBlockAtCaret('before\nafter', 7, block).value).toBe('before\n\nBLOCK\n\nafter');
+  });
+});
+
+describe('formatComposerInsert', () => {
+  const selection = {
+    path: 'src/a.ts',
+    startLine: 4,
+    endLine: 4,
+    languageId: 'typescript',
+    text: 'return x;',
+  };
+
+  it('formats a selection as before', () => {
+    expect(formatComposerInsert(selection)).toBe(formatSelectionForComposer(selection));
+  });
+
+  it('puts a prompt before the code it is about', () => {
+    expect(formatComposerInsert({ prompt: 'Fix this finding.\n', selection })).toBe(
+      `Fix this finding.\n\n${formatSelectionForComposer(selection)}`,
+    );
+    expect(formatComposerInsert({ prompt: 'Fix this finding.' })).toBe('Fix this finding.\n');
+  });
+
+  it('ignores anything else', () => {
+    expect(formatComposerInsert({ prompt: '  ' })).toBeNull();
+    expect(formatComposerInsert({ path: 'a.ts' })).toBeNull();
+    expect(formatComposerInsert(null)).toBeNull();
   });
 });
