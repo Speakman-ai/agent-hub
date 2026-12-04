@@ -11,8 +11,13 @@
  * checks show in the Problems panel and the checks view.
  */
 import * as vscode from 'vscode';
-import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
+import type {
+  AutomatedTurnState,
+  EditorBridgeEvent,
+  EditorPanelTab,
+} from '../../code-mode-editor-protocol.js';
 import { CHANGES_COMMANDS, registerAgentChanges } from './agent-changes.js';
+import { automatedTurnStatus, STOP_AUTOMATED_TURN_COMMAND } from './automated-turn.js';
 import { CI_COMMANDS, registerCiFailures, type FailedChecks } from './ci-diagnostics.js';
 import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
@@ -34,6 +39,7 @@ export const COMMANDS = {
   openBoard: 'agentHub.openBoard',
   sendSelection: 'agentHub.sendSelection',
   finalize: FINALIZE_COMMAND,
+  stopAutomatedTurn: STOP_AUTOMATED_TURN_COMMAND,
   ...CHANGES_COMMANDS,
   ...EPIC_COMMANDS,
   ...REVIEW_COMMANDS,
@@ -98,6 +104,36 @@ export function activate(
     item.text = statusText(card, branch);
     item.tooltip = statusTooltip(card, branch);
   };
+
+  // An automated turn running on this session on this computer.
+  let automated: AutomatedTurnState | null = null;
+  const automatedItem = vscode.window.createStatusBarItem(
+    'agentHub.automatedTurn',
+    vscode.StatusBarAlignment.Left,
+    99,
+  );
+  automatedItem.name = 'Agent Hub automated turn';
+  automatedItem.command = COMMANDS.stopAutomatedTurn;
+  automatedItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+  const renderAutomated = () => {
+    const status = automatedTurnStatus(automated, Date.now());
+    if (!status) {
+      automatedItem.hide();
+      return;
+    }
+    automatedItem.text = status.text;
+    automatedItem.tooltip = status.tooltip;
+    automatedItem.show();
+  };
+
+  async function stopAutomatedTurn(): Promise<void> {
+    if (!send) {
+      void vscode.window.showWarningMessage(NOT_CONNECTED);
+      return;
+    }
+    const reply = await send({ type: 'stopAutomatedTurn' });
+    if (!reply.ok) void vscode.window.showInformationMessage(`Agent Hub: ${reply.message}`);
+  }
 
   async function focus(tab: EditorPanelTab): Promise<void> {
     if (!send) {
@@ -192,11 +228,22 @@ export function activate(
     else if (event.type === 'turnRemoved') changes.onTurnRemoved(event.turnId);
     else if (event.type === 'shipState') shipState.set(event.state);
     else if (event.type === 'epicProgress') epic.onState(event.state);
+    else if (event.type === 'automatedTurn') {
+      automated = event.state;
+      renderAutomated();
+    }
   });
 
+  // Elapsed time on the automated turn item.
+  const automatedTimer = setInterval(() => {
+    if (automated) renderAutomated();
+  }, 30_000);
   const timer = setInterval(() => void refreshContext(), CONTEXT_REFRESH_MS);
   context.subscriptions.push(
     item,
+    automatedItem,
+    { dispose: () => clearInterval(automatedTimer) },
+    vscode.commands.registerCommand(COMMANDS.stopAutomatedTurn, () => stopAutomatedTurn()),
     vscode.commands.registerCommand(COMMANDS.focusChat, () => focus('chat')),
     vscode.commands.registerCommand(COMMANDS.openEpic, () => focus('epic')),
     vscode.commands.registerCommand(COMMANDS.openBoard, () => focus('board')),

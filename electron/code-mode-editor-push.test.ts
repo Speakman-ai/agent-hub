@@ -341,3 +341,44 @@ describe('events stream (main to extension)', () => {
     again.dispose();
   });
 });
+
+describe('automated turn (status bar item)', () => {
+  it('parses the event and the stop request', () => {
+    expect(
+      parseEditorBridgeEvent({
+        type: 'automatedTurn',
+        id: 'e1',
+        state: { source: 'Poller', startedAt: 5, stopping: false },
+      }),
+    ).toEqual({
+      type: 'automatedTurn',
+      id: 'e1',
+      state: { source: 'Poller', startedAt: 5, stopping: false },
+    });
+    expect(parseEditorBridgeEvent({ type: 'automatedTurn', id: 'e2', state: null })).toEqual({
+      type: 'automatedTurn',
+      id: 'e2',
+      state: null,
+    });
+    expect(parseEditorBridgeEvent({ type: 'automatedTurn', id: 'e3', state: { source: '' } })).toBe(
+      null,
+    );
+    expect(parseEditorBridgeRequest({ type: 'stopAutomatedTurn' })).toEqual({
+      ok: true,
+      value: { type: 'stopAutomatedTurn' },
+    });
+  });
+
+  it('stops the turn on the token session and says when none runs', async () => {
+    const stop = vi.fn((sessionId: string) => sessionId === 's1');
+    const bridge = setup({ automatedTurn: { stop, replay: () => {} } });
+    bridge.register(TARGET);
+    expect(await bridge.handle('token-1', { type: 'stopAutomatedTurn' })).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect(stop).toHaveBeenCalledWith('s1');
+    bridge.register({ ...TARGET, sessionId: 'other' });
+    expect((await bridge.handle('token-2', { type: 'stopAutomatedTurn' })).status).toBe(404);
+  });
+});

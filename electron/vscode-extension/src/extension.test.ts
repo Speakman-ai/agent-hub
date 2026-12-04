@@ -105,6 +105,7 @@ describe('manifest', () => {
       'Agent Hub: Show changes from an earlier turn',
       'Agent Hub: Show review findings',
       'Agent Hub: Show the finding',
+      'Agent Hub: Stop automated turn',
     ]);
     expect(manifest.contributes.commands.map((c) => c.command).sort()).toEqual(
       Object.values(COMMANDS).sort(),
@@ -369,5 +370,28 @@ describe('send selection', () => {
     expect(window.showWarningMessage).toHaveBeenCalledWith(
       'Agent Hub: The Agent Hub panel is offline.',
     );
+  });
+});
+
+describe('automated turn status item', () => {
+  it('shows while an automated turn runs and stops it on click', async () => {
+    const h = harness();
+    const automated = mockState.statusItems.find((i) => i.id === 'agentHub.automatedTurn')!;
+    expect(automated.visible).toBe(false);
+    expect(automated.command).toBe(COMMANDS.stopAutomatedTurn);
+
+    h.push({
+      type: 'automatedTurn',
+      id: 'ev1',
+      state: { source: 'Poller', startedAt: Date.now(), stopping: false },
+    });
+    expect(automated.visible).toBe(true);
+    expect(automated.text).toBe('$(robot) Poller running');
+
+    await mockState.commands.get(COMMANDS.stopAutomatedTurn)!();
+    expect(h.send).toHaveBeenCalledWith({ type: 'stopAutomatedTurn' });
+
+    h.push({ type: 'automatedTurn', id: 'ev2', state: null });
+    expect(automated.visible).toBe(false);
   });
 });

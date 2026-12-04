@@ -74,7 +74,9 @@ export type EditorBridgeRequest =
    */
   | { type: 'askAgent'; prompt: string; selection?: EditorSelection }
   /** A file as it was in a commit (worktree-relative path), to map review lines onto the file now. */
-  | { type: 'reviewedFile'; commit: string; path: string };
+  | { type: 'reviewedFile'; commit: string; path: string }
+  /** Stop the automated turn running on the session on this computer. */
+  | { type: 'stopAutomatedTurn' };
 
 /**
  * What a panel tab opens on: a card on the Board tab, an epic on the Epic
@@ -260,7 +262,31 @@ export type EditorBridgeEventBody =
   /** The session's ship state changed (or the extension reconnected); replaces the last one. */
   | { type: 'shipState'; state: ShipState }
   /** The session's epic progress changed (or the extension reconnected); replaces the last one. */
-  | { type: 'epicProgress'; state: EpicProgress };
+  | { type: 'epicProgress'; state: EpicProgress }
+  /** An automated turn started or ended on the session here; null when none runs. */
+  | { type: 'automatedTurn'; state: AutomatedTurnState | null };
+
+/** An automated turn running on the session on this computer, for the status bar. */
+export interface AutomatedTurnState {
+  /** What started it, in plain words (Poller, Epic manager, Review, ...). */
+  source: string;
+  /** Epoch ms. */
+  startedAt: number;
+  stopping: boolean;
+}
+
+const AUTOMATED_SOURCE_MAX = 64;
+
+function parseAutomatedTurnState(raw: unknown): AutomatedTurnState | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.source !== 'string' || !r.source || r.source.length > AUTOMATED_SOURCE_MAX) {
+    return undefined;
+  }
+  if (typeof r.startedAt !== 'number' || !Number.isFinite(r.startedAt)) return undefined;
+  return { source: r.source, startedAt: r.startedAt, stopping: r.stopping === true };
+}
 
 /** Each pushed event carries an id the extension acks with `{ type: 'ack', id }`. */
 export type EditorBridgeEvent = EditorBridgeEventBody & { id: string };
@@ -353,6 +379,8 @@ export function parseEditorBridgeRequest(
       return { ok: true, value: { type: 'initRepo' } };
     case 'shipState':
       return { ok: true, value: { type: 'shipState' } };
+    case 'stopAutomatedTurn':
+      return { ok: true, value: { type: 'stopAutomatedTurn' } };
     case 'startFinalize':
       if (!isFinalizeLevel(r.level)) {
         return { ok: false, message: `level must be one of ${FINALIZE_LEVELS.join(', ')}.` };
@@ -521,6 +549,10 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (r.type === 'epicProgress') {
     const state = parseEpicProgress(r.state);
     return state ? { type: 'epicProgress', id: r.id, state } : null;
+  }
+  if (r.type === 'automatedTurn') {
+    const state = parseAutomatedTurnState(r.state);
+    return state === undefined ? null : { type: 'automatedTurn', id: r.id, state };
   }
   if (r.type !== 'openFile') return null;
   if (typeof r.path !== 'string' || !r.path || r.path.length > MAX_PATH_LENGTH) return null;

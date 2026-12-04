@@ -270,6 +270,36 @@ describe('desktop runner preview frames', () => {
     expect(parseHubToRunnerFrame(encodeFrame(frame))).toEqual({ ok: true, frame });
   });
 
+  it("carries the session's name on a turn, trimmed and capped", () => {
+    const base = {
+      type: 'turn',
+      turnId: 't1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      agentId: 'a1',
+      engine: 'claude-code',
+      message: 'hi',
+      systemPrompt: 'sp',
+    };
+    const named = parseHubToRunnerFrame(JSON.stringify({ ...base, sessionName: '  Fix login ' }));
+    expect(named.ok && named.frame.type === 'turn' && named.frame.sessionName).toBe('Fix login');
+    const long = parseHubToRunnerFrame(JSON.stringify({ ...base, sessionName: 'x'.repeat(500) }));
+    expect(long.ok && long.frame.type === 'turn' && long.frame.sessionName?.length).toBe(200);
+    const none = parseHubToRunnerFrame(JSON.stringify({ ...base, sessionName: 7 }));
+    expect(none.ok && none.frame.type === 'turn' && 'sessionName' in none.frame).toBe(false);
+  });
+
+  it('says when a turn was stopped at the machine', () => {
+    const frame: RunnerToHubFrame = {
+      type: 'turn-done',
+      turnId: 't1',
+      sessionId: 's1',
+      cancelled: true,
+      stoppedOnMachine: true,
+    };
+    expect(parseRunnerToHubFrame(encodeFrame(frame))).toEqual({ ok: true, frame });
+  });
+
   it("carries a turn's workspace access and refuses a malformed one", () => {
     const base = {
       type: 'turn',

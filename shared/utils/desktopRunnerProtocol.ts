@@ -189,6 +189,8 @@ export interface RunnerTurnDoneFrame {
   sessionId: string;
   /** True when the turn ended because the Hub cancelled it. */
   cancelled?: boolean;
+  /** The person at the machine stopped the turn from the desktop app, not the Hub. */
+  stoppedOnMachine?: boolean;
 }
 
 export type TurnErrorCode =
@@ -638,6 +640,8 @@ export interface HubTurnFrame {
   access?: DesktopTurnAccess | null;
   /** Set when automation started the turn rather than a typed message. */
   automation?: TurnAutomation | null;
+  /** The session's name, so the desktop app can say which session is running. */
+  sessionName?: string | null;
   /**
    * Set for a Finalize reviewer turn. The machine runs the reviewer's engine
    * as its own one-shot CLI conversation in the session worktree, read-only,
@@ -798,6 +802,9 @@ export interface RunnerSkillFile {
   content: string;
   executable?: boolean;
 }
+
+/** Longest session name a turn frame carries; longer names are cut. */
+export const SESSION_NAME_MAX = 200;
 
 export const RUNNER_SKILL_FILE_MAX_BYTES = 128 * 1024;
 export const RUNNER_SKILL_FILES_MAX_TOTAL_BYTES = 1024 * 1024;
@@ -1470,6 +1477,7 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         turnId: id(o, 'turnId'),
         sessionId: id(o, 'sessionId'),
         ...(o.cancelled === true ? { cancelled: true } : {}),
+        ...(o.stoppedOnMachine === true ? { stoppedOnMachine: true } : {}),
       };
     case 'turn-error': {
       const code = o.code as TurnErrorCode;
@@ -1692,6 +1700,9 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.automation ? { automation: turnAutomation(o.automation) } : {}),
         ...(o.skillFiles ? { skillFiles: skillFiles(o.skillFiles) } : {}),
         ...(o.review ? { review: reviewTurnSpec(o.review) } : {}),
+        ...(typeof o.sessionName === 'string' && o.sessionName.trim()
+          ? { sessionName: o.sessionName.trim().slice(0, SESSION_NAME_MAX) }
+          : {}),
       };
     case 'review-diff':
       return {

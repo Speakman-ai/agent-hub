@@ -315,8 +315,23 @@ export async function runDesktopRunnerTurn(
   let outcome: DesktopTurnOutcome = 'completed';
   try {
     for await (const event of turn.events) onEvent(event);
-    const { cancelled } = await turn.done;
+    const { cancelled, stoppedOnMachine } = await turn.done;
     storePartials();
+    if (cancelled && stoppedOnMachine) {
+      const id = uuidv4();
+      const content = `Stopped on ${machineLabel(target)} from the desktop app.`;
+      storeMessage({ id, role: 'system', content });
+      deps.broadcast({
+        type: 'message',
+        message: {
+          id,
+          session_id: sessionId,
+          role: 'system',
+          content,
+          created_at: new Date().toISOString(),
+        },
+      });
+    }
     if (cancelled) {
       outcome = 'cancelled';
       deps.broadcast({ type: 'interrupted', sessionId });

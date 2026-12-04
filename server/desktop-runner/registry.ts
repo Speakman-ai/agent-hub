@@ -78,8 +78,11 @@ export interface DesktopRunnerTurn {
   sessionId: string;
   /** Stream events in order; ends on `turn-done`, throws `DesktopRunnerTurnError`. */
   events: AsyncIterable<Record<string, unknown>>;
-  /** Resolves with whether the runner reported the turn as cancelled. */
-  done: Promise<{ cancelled: boolean }>;
+  /**
+   * Resolves with whether the runner reported the turn as cancelled, and
+   * whether the person at the machine stopped it there.
+   */
+  done: Promise<{ cancelled: boolean; stoppedOnMachine?: boolean }>;
   cancel(): void;
 }
 
@@ -89,6 +92,8 @@ export interface DesktopRunnerRegistryEvents {
   connect: [DesktopRunnerInfo];
   disconnect: [DesktopRunnerInfo];
   folders: [DesktopRunnerInfo];
+  /** The machine changed its settings for this Hub while connected. */
+  settings: [DesktopRunnerInfo];
   pty: [{ userId: string; machineId: string; frame: RunnerPtyFrame }];
   preview: [{ userId: string; machineId: string; frame: RunnerPreviewStatusFrame }];
   screencast: [{ userId: string; machineId: string; frame: RunnerScreencastFrameUp }];
@@ -109,7 +114,7 @@ export type RunnerVerifyFrame = RunnerVerifyRecordFrame | RunnerVerifyEvidenceFr
 interface PendingTurn {
   sessionId: string;
   push(event: Record<string, unknown>): void;
-  finish(cancelled: boolean): void;
+  finish(cancelled: boolean, stoppedOnMachine?: boolean): void;
   fail(err: DesktopRunnerTurnError): void;
 }
 
@@ -242,6 +247,12 @@ export interface RunnerRegistration {
 
 export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEvents> {
   readonly #byUser = new Map<string, Map<string, Entry>>();
+  #sessionName: ((sessionId: string) => string | null) | null = null;
+
+  /** How `sendTurn` names a session for the machine's automation indicator. */
+  setSessionNameLookup(fn: ((sessionId: string) => string | null) | null): void {
+    this.#sessionName = fn;
+  }
 
   /** Register a connection after its hello. Replaces an older one for the same machine. */
   register(
@@ -351,6 +362,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         return;
       case 'runner-settings':
         entry.info.automatedTurns = frame.automatedTurns;
+        this.emit('settings', { ...entry.info });
         return;
       case 'event': {
         const turn = entry.turns.get(frame.turnId);
@@ -361,7 +373,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         const turn = entry.turns.get(frame.turnId);
         if (!turn || turn.sessionId !== frame.sessionId) return;
         entry.turns.delete(frame.turnId);
-        turn.finish(frame.cancelled === true);
+        turn.finish(frame.cancelled === true, frame.stoppedOnMachine === true);
         return;
       }
       case 'turn-error': {
@@ -469,9 +481,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       throw new DesktopRunnerTurnError('invalid', `Turn ${turnId} is already running.`);
     }
     const stream = createTurnStream();
-    let settle!: (v: { cancelled: boolean }) => void;
+    let settle!: (v: { cancelled: boolean; stoppedOnMachine?: boolean }) => void;
     let reject!: (e: Error) => void;
-    const done = new Promise<{ cancelled: boolean }>((res, rej) => {
+    const done = new Promise<{ cancelled: boolean; stoppedOnMachine?: boolean }>((res, rej) => {
       settle = res;
       reject = rej;
     });
@@ -480,9 +492,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     entry.turns.set(turnId, {
       sessionId: req.sessionId,
       push: (event) => stream.push(event),
-      finish: (cancelled) => {
+      finish: (cancelled, stoppedOnMachine) => {
         stream.end(null);
-        settle({ cancelled });
+        settle(cancelled && stoppedOnMachine ? { cancelled, stoppedOnMachine } : { cancelled });
       },
       fail: (err) => {
         stream.end(err);
@@ -490,7 +502,20 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       },
     });
     const { turnId: _ignored, ...rest } = req;
-    const sent = entry.transport.send({ type: 'turn', turnId, ...rest });
+    let sessionName = rest.sessionName ?? null;
+    if (!sessionName && this.#sessionName) {
+      try {
+        sessionName = this.#sessionName(req.sessionId);
+      } catch {
+        sessionName = null;
+      }
+    }
+    const sent = entry.transport.send({
+      type: 'turn',
+      turnId,
+      ...rest,
+      ...(sessionName ? { sessionName } : {}),
+    });
     if (!sent) {
       const pending = entry.turns.get(turnId);
       entry.turns.delete(turnId);

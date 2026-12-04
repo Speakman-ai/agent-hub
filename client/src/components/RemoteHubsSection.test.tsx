@@ -8,6 +8,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
     verifyRemoteHub: vi.fn(),
     removeRemoteHub: vi.fn(),
     setRemoteHubRunnerAllowed: vi.fn(),
+    setRemoteHubAutomatedTurns: vi.fn(),
   },
 }));
 
@@ -79,6 +80,53 @@ describe('RemoteHubsSection', () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(mocked.setRemoteHubRunnerAllowed).toHaveBeenCalledWith('h1', true));
     await waitFor(() => expect(screen.getByTestId('remote-hub-h1')).toHaveTextContent('Connected'));
+  });
+
+  it('allows automated turns only once local sessions are allowed, on by default', async () => {
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ runner: { allowed: false, state: 'off', message: null } })],
+      reuseCandidates: [],
+    });
+    const { rerender } = render(<RemoteHubsSection />);
+    const off = (await screen.findByTestId('remote-hub-automated-h1')) as HTMLInputElement;
+    expect(off.disabled).toBe(true);
+    expect(off.checked).toBe(false);
+    expect(screen.getByTestId('remote-hub-h1')).toHaveTextContent(
+      'Epics, pollers, reviews and other automation you started on hub.example.com can run turns here.',
+    );
+
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ runner: { allowed: true, state: 'connected', message: null } })],
+      reuseCandidates: [],
+    });
+    mocked.setRemoteHubAutomatedTurns.mockResolvedValue({
+      hub: hub({
+        runner: { allowed: true, automatedTurns: false, state: 'connected', message: null },
+      }),
+    });
+    rerender(
+      <div key="again">
+        <RemoteHubsSection />
+      </div>,
+    );
+    await waitFor(() =>
+      expect((screen.getByTestId('remote-hub-automated-h1') as HTMLInputElement).disabled).toBe(
+        false,
+      ),
+    );
+    const on = screen.getByTestId('remote-hub-automated-h1') as HTMLInputElement;
+    expect(on.checked).toBe(true);
+    fireEvent.click(on);
+    await waitFor(() =>
+      expect(mocked.setRemoteHubAutomatedTurns).toHaveBeenCalledWith('h1', false),
+    );
+    await waitFor(() =>
+      expect((screen.getByTestId('remote-hub-automated-h1') as HTMLInputElement).checked).toBe(
+        false,
+      ),
+    );
   });
 
   it('hides the local sessions toggle outside the desktop app', async () => {
