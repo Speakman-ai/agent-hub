@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, type FormEvent, type MutableRefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type MutableRefObject,
+} from 'react';
 import { Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   api,
@@ -41,6 +48,94 @@ const STATUS_CLASS: Record<RemoteHubWire['status'], string> = {
 
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
+}
+
+const WORKER_CAP_MIN = 1;
+const WORKER_CAP_MAX = 32;
+
+/**
+ * The typed worker cap: null for an empty field (use the Hub default), a
+ * whole number clamped to 1 to 32, or undefined when it is not a number.
+ */
+function parseWorkerCapInput(text: string): number | null | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  return Math.min(WORKER_CAP_MAX, Math.max(WORKER_CAP_MIN, Number(trimmed)));
+}
+
+function WorkerCapField({
+  hub,
+  enabled,
+  onSave,
+}: {
+  hub: RemoteHubWire;
+  enabled: boolean;
+  onSave: (cap: number | null) => void;
+}) {
+  const saved = hub.runner?.workerSessionCap ?? null;
+  const [draft, setDraft] = useState(saved === null ? '' : String(saved));
+  const [invalid, setInvalid] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setDraft(saved === null ? '' : String(saved));
+    setInvalid(false);
+  }, [saved]);
+
+  function commit() {
+    // A number input reports unparsable text (a lone "-", "1e") as an empty
+    // value, which would otherwise read as a deliberate reset to the default.
+    if (inputRef.current?.validity.badInput) {
+      setInvalid(true);
+      return;
+    }
+    const cap = parseWorkerCapInput(draft);
+    if (cap === undefined) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    setDraft(cap === null ? '' : String(cap));
+    if (cap !== saved) onSave(cap);
+  }
+
+  return (
+    <div className="pl-5 pt-1">
+      <label
+        className={`flex items-center gap-2 text-xs ${enabled ? 'text-gray-300' : 'text-gray-600'}`}
+      >
+        Epic workers at once on this computer
+        <input
+          ref={inputRef}
+          type="number"
+          inputMode="numeric"
+          min={WORKER_CAP_MIN}
+          max={WORKER_CAP_MAX}
+          step={1}
+          value={draft}
+          placeholder="Hub default"
+          disabled={!enabled}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commit();
+          }}
+          aria-invalid={invalid}
+          data-testid={`remote-hub-worker-cap-${hub.id}`}
+          className="w-24 rounded border border-gray-700 bg-gray-900 px-2 py-0.5 text-xs text-gray-200 disabled:opacity-50"
+        />
+      </label>
+      {invalid && (
+        <div className="pl-0 text-[11px] text-amber-300">
+          Enter a whole number from 1 to 32, or leave it empty for the Hub default.
+        </div>
+      )}
+      <div className="text-[11px] text-gray-500">
+        More workers finish an epic sooner, but each runs its own agent and worktree on this
+        computer.
+      </div>
+    </div>
+  );
 }
 
 function AddRemoteHubForm({
@@ -235,6 +330,22 @@ export default function RemoteHubsSection({
     }
   }
 
+  async function setWorkerSessionCap(hub: RemoteHubWire, cap: number | null) {
+    setBusy(hub.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.setRemoteHubWorkerSessionCap(hub.id, cap);
+      setData((prev) =>
+        prev ? { ...prev, hubs: prev.hubs.map((h) => (h.id === hub.id ? res.hub : h)) } : prev,
+      );
+    } catch (err) {
+      setError(errorMessage(err, 'Could not change the epic worker limit for this Hub'));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function setRunnerAllowed(hub: RemoteHubWire, allowed: boolean) {
     setBusy(hub.id);
     setError(null);
@@ -404,6 +515,13 @@ export default function RemoteHubsSection({
                       Epics, pollers, reviews and other automation you started on {hubHost(hub.url)}{' '}
                       can run turns here.
                     </div>
+                    <WorkerCapField
+                      hub={hub}
+                      enabled={
+                        busy === null && hub.runner.allowed && hub.runner.automatedTurns !== false
+                      }
+                      onSave={(cap) => void setWorkerSessionCap(hub, cap)}
+                    />
                   </div>
                 )}
               </div>

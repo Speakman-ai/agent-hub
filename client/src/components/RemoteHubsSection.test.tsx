@@ -9,6 +9,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
     removeRemoteHub: vi.fn(),
     setRemoteHubRunnerAllowed: vi.fn(),
     setRemoteHubAutomatedTurns: vi.fn(),
+    setRemoteHubWorkerSessionCap: vi.fn(),
   },
 }));
 
@@ -126,6 +127,93 @@ describe('RemoteHubsSection', () => {
       expect((screen.getByTestId('remote-hub-automated-h1') as HTMLInputElement).checked).toBe(
         false,
       ),
+    );
+  });
+
+  it('sets how many epic workers run here, only while automated turns are allowed', async () => {
+    const runner = { allowed: true, state: 'connected', message: null };
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ runner: { ...runner, automatedTurns: false } })],
+      reuseCandidates: [],
+    });
+    const { rerender } = render(<RemoteHubsSection />);
+    const off = (await screen.findByTestId('remote-hub-worker-cap-h1')) as HTMLInputElement;
+    expect(off.disabled).toBe(true);
+    expect(off.value).toBe('');
+    expect(off.placeholder).toBe('Hub default');
+    expect(screen.getByTestId('remote-hub-h1')).toHaveTextContent(
+      'More workers finish an epic sooner, but each runs its own agent and worktree on this computer.',
+    );
+
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ runner: { ...runner, automatedTurns: true, workerSessionCap: null } })],
+      reuseCandidates: [],
+    });
+    mocked.setRemoteHubWorkerSessionCap.mockImplementation(async (_id, cap) => ({
+      hub: hub({ runner: { ...runner, automatedTurns: true, workerSessionCap: cap } }),
+    }));
+    rerender(
+      <div key="again">
+        <RemoteHubsSection />
+      </div>,
+    );
+    await waitFor(() =>
+      expect((screen.getByTestId('remote-hub-worker-cap-h1') as HTMLInputElement).disabled).toBe(
+        false,
+      ),
+    );
+    const field = () => screen.getByTestId('remote-hub-worker-cap-h1') as HTMLInputElement;
+    // Leaving it empty does not write a value.
+    fireEvent.blur(field());
+    expect(mocked.setRemoteHubWorkerSessionCap).not.toHaveBeenCalled();
+
+    fireEvent.change(field(), { target: { value: '50' } });
+    fireEvent.blur(field());
+    await waitFor(() => expect(mocked.setRemoteHubWorkerSessionCap).toHaveBeenCalledWith('h1', 32));
+    await waitFor(() => expect(field().value).toBe('32'));
+
+    fireEvent.change(field(), { target: { value: '' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() =>
+      expect(mocked.setRemoteHubWorkerSessionCap).toHaveBeenLastCalledWith('h1', null),
+    );
+  });
+
+  it('keeps the saved worker cap when the field holds text the browser cannot parse', async () => {
+    const runner = { allowed: true, state: 'connected', message: null, automatedTurns: true };
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ runner: { ...runner, workerSessionCap: 4 } })],
+      reuseCandidates: [],
+    });
+    mocked.setRemoteHubWorkerSessionCap.mockImplementation(async (_id, cap) => ({
+      hub: hub({ runner: { ...runner, workerSessionCap: cap } }),
+    }));
+    render(<RemoteHubsSection />);
+    const field = (await screen.findByTestId('remote-hub-worker-cap-h1')) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe('4'));
+
+    // Typing "-" into a number input leaves value empty with badInput set.
+    let badInput = true;
+    Object.defineProperty(field, 'validity', {
+      configurable: true,
+      get: () => ({ badInput }),
+    });
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.blur(field);
+    expect(mocked.setRemoteHubWorkerSessionCap).not.toHaveBeenCalled();
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByTestId('remote-hub-h1')).toHaveTextContent(
+      'Enter a whole number from 1 to 32, or leave it empty for the Hub default.',
+    );
+
+    // Deliberately clearing the field still resets to the Hub default.
+    badInput = false;
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() =>
+      expect(mocked.setRemoteHubWorkerSessionCap).toHaveBeenCalledWith('h1', null),
     );
   });
 

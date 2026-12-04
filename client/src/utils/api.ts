@@ -703,6 +703,8 @@ export interface RemoteHubWire {
     allowed: boolean;
     /** Automation started on this Hub may run turns here; absent from older apps (treated as on). */
     automatedTurns?: boolean;
+    /** Epic workers this machine runs at once for the Hub; null or absent uses the Hub default. */
+    workerSessionCap?: number | null;
     state: 'off' | 'connecting' | 'connected' | 'retrying' | 'stopped';
     message: string | null;
   };
@@ -1602,6 +1604,11 @@ export const api = {
     fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/runner`, {
       method: 'PUT',
       body: JSON.stringify({ automatedTurns }),
+    }),
+  setRemoteHubWorkerSessionCap: (hubId: string, workerSessionCap: number | null) =>
+    fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/runner`, {
+      method: 'PUT',
+      body: JSON.stringify({ workerSessionCap }),
     }),
   removeRemoteHub: (hubId: string) =>
     fetchJSON<{ ok: true; remoteRevoke: RemoteRevokeWire }>(

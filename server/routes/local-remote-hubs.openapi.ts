@@ -54,6 +54,10 @@ export const RemoteHubSchema = registerComponent(
             description:
               'Automation the user started on this Hub (epics, pollers, reviews) may run turns here. On by default; only applies while local sessions are allowed.',
           }),
+          workerSessionCap: z.number().int().min(1).max(32).nullable().optional().openapi({
+            description:
+              'Epic worker sessions this machine runs at once for this Hub. Null uses the Hub default.',
+          }),
           state: z.enum(['off', 'connecting', 'connected', 'retrying', 'stopped']),
           message: z.string().nullable(),
         })
@@ -102,10 +106,16 @@ export const SetRemoteHubRunnerBody = z
       description:
         'Allow automated turns from this Hub on this computer. Turning it on needs local sessions allowed.',
     }),
+    workerSessionCap: z.number().finite().nullable().optional().openapi({
+      description:
+        'How many epic worker sessions this computer runs at once for this Hub, rounded and clamped to 1 to 32. Null goes back to the Hub default. Setting a number needs automated turns allowed. Workers already running are not stopped when it is lowered.',
+    }),
   })
-  .refine((b) => b.allowed !== undefined || b.automatedTurns !== undefined, {
-    message: 'allowed or automatedTurns is required',
-  })
+  .refine(
+    (b) =>
+      b.allowed !== undefined || b.automatedTurns !== undefined || b.workerSessionCap !== undefined,
+    { message: 'allowed, automatedTurns or workerSessionCap is required' },
+  )
   .openapi({ description: 'Body for PUT /api/local/remote-hubs/{hubId}/runner.' });
 
 const HubIdParams = z.object({ hubId: z.string() });
@@ -274,9 +284,10 @@ registerPath({
   method: 'put',
   path: '/api/local/remote-hubs/{hubId}/runner',
   tags: ['Local'],
-  summary: 'Allow or stop local sessions and automated turns from a remote Hub on this machine',
+  summary:
+    'Allow or stop local sessions and automated turns from a remote Hub on this machine, and set its epic worker limit',
   description:
-    "Local sessions are off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login. `automatedTurns` (on by default) lets automation the user started on that Hub run turns here; turning it off takes effect at once without reconnecting.",
+    "Local sessions are off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login. `automatedTurns` (on by default) lets automation the user started on that Hub run turns here; turning it off takes effect at once without reconnecting. `workerSessionCap` sets how many epic worker sessions the Hub runs here at once; the Hub uses it for the next card it dispatches.",
   request: {
     params: HubIdParams,
     body: { content: { 'application/json': { schema: SetRemoteHubRunnerBody } } },

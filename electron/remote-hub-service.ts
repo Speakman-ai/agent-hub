@@ -568,7 +568,12 @@ export type RemoteHubService = ReturnType<typeof createRemoteHubService>;
 
 /** Ops main adds on top of the keystore service (the desktop runner opt-in). */
 export interface RemoteHubBridgeExtras {
-  setRunnerAllowed(args: { id: unknown; allowed?: unknown; automatedTurns?: unknown }): unknown;
+  setRunnerAllowed(args: {
+    id: unknown;
+    allowed?: unknown;
+    automatedTurns?: unknown;
+    workerSessionCap?: unknown;
+  }): unknown;
 }
 
 export type RemoteHubBridgeService = RemoteHubService & Partial<RemoteHubBridgeExtras>;
