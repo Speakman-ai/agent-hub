@@ -132,6 +132,61 @@ export function parseSeries(text) {
   return names;
 }
 
+/** Most files one of our patches may touch: each patch does one thing. */
+export const MAX_PATCH_FILES = 4;
+const PATCH_ROOTS = ['ci/', 'src/', 'lib/vscode/'];
+
+/** The description quilt keeps above the first diff (`quilt header`). */
+export function patchHeader(body) {
+  const m = /^(Index: |--- )/m.exec(body);
+  return (m ? body.slice(0, m.index) : body).trim();
+}
+
+/** Files a patch changes, relative to the code-server root. */
+export function patchFiles(body) {
+  const files = [];
+  for (const m of body.matchAll(/^\+\+\+ code-server\/(\S+)/gm)) {
+    if (!files.includes(m[1])) files.push(m[1]);
+  }
+  return files;
+}
+
+/**
+ * Header and scope rules for one of our patches: a one-line title, a body
+ * saying what it removes and why, a "To check:" paragraph, and at most
+ * MAX_PATCH_FILES files under code-server's ci/, src/ or lib/vscode/.
+ */
+export function patchProblems(name, body) {
+  const errors = [];
+  const header = patchHeader(body);
+  const lines = header.split('\n');
+  if (header === '') {
+    errors.push(
+      `${name} has no header; add one with \`quilt header -e\` saying what it removes and why.`,
+    );
+  } else {
+    if (lines[0].length > 72) errors.push(`${name} header title is longer than 72 characters.`);
+    if (lines.length < 3 || lines[1].trim() !== '') {
+      errors.push(`${name} header needs a title line, a blank line, then why the patch exists.`);
+    }
+    if (!/^To check:/m.test(header)) {
+      errors.push(`${name} header has no "To check:" paragraph saying how to see the change.`);
+    }
+  }
+  const files = patchFiles(body);
+  if (files.length > MAX_PATCH_FILES) {
+    errors.push(
+      `${name} touches ${files.length} files (most is ${MAX_PATCH_FILES}); split it into single-purpose patches.`,
+    );
+  }
+  for (const f of files) {
+    if (!PATCH_ROOTS.some((r) => f.startsWith(r))) {
+      errors.push(`${name} touches ${f}, outside ${PATCH_ROOTS.join(', ')}.`);
+    }
+  }
+  return errors;
+}
+
 /**
  * Check the series against the patch directory. `files` is the directory
  * listing (names only); `readPatch(name)` returns a patch's text.
@@ -155,6 +210,7 @@ export function validatePatchDir(seriesText, files, readPatch) {
         `${n} must use code-server/ paths (-p1 from the code-server root, as quilt writes them).`,
       );
     }
+    errors.push(...patchProblems(n, body));
   }
   const listed = new Set(names);
   for (const f of files) {

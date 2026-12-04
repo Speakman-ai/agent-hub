@@ -7,7 +7,8 @@
 # Uses quilt with --fuzz=0 when it is installed, otherwise `git apply` in
 # series order (upstream's Windows build does the same; git apply never
 # fuzzes). Set EDITOR_BUILD_APPLY=git to force git apply. Either way a patch
-# that does not apply exactly fails the script.
+# that does not apply exactly fails the script. Then check-source fails if the
+# patched tree still has UI our patches remove (scripts/removed.mjs).
 #
 #   editor-build/scripts/apply.sh <code-server-dir>
 set -euo pipefail
@@ -50,3 +51,4 @@ if [ -n "$rejects" ]; then
   exit 1
 fi
 echo "applied upstream's series and $(grep -c '^agent-hub/' patches/series) Agent Hub patch(es) with $mode"
+node "$here/editor-build.mjs" check-source "$src"

@@ -90,6 +90,8 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
       VERSION: ${{ needs.prepare.outputs.upstream_version }}
+      # Shown in Help > About (about-dialog.diff).
+      AGENT_HUB_BUILD: ${{ needs.prepare.outputs.build_version }}
       ARCH: ${{ matrix.package_arch }}
       VSCODE_ARCH: ${{ matrix.vscode_arch }}
       npm_config_arch: ${{ matrix.vscode_arch }}
@@ -124,6 +126,8 @@ jobs:
           pnpm run build
           pnpm run build:vscode
           KEEP_MODULES=1 pnpm run release
+      - name: Check that the removed UI stayed removed
+        run: node editor-build/scripts/editor-build.mjs check-release cs/release
       - name: Package
         run: editor-build/scripts/package.sh cs ${{ matrix.target }} dist
       - uses: actions/upload-artifact@v4
@@ -151,6 +155,8 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ needs.prepare.outputs.upstream_version }}
+      # Shown in Help > About (about-dialog.diff).
+      AGENT_HUB_BUILD: ${{ needs.prepare.outputs.build_version }}
       VSCODE_TARGET: ${{ matrix.vscode_target }}
       npm_config_build_from_source: true
     steps:
@@ -178,6 +184,8 @@ jobs:
           KEEP_MODULES=1 pnpm run release
           # Smoke check that the release starts with its bundled Node.
           ./release/bin/code-server --version
+      - name: Check that the removed UI stayed removed
+        run: node editor-build/scripts/editor-build.mjs check-release cs/release
       - name: Package
         run: editor-build/scripts/package.sh cs ${{ matrix.target }} dist
       - uses: actions/upload-artifact@v4
@@ -198,6 +206,8 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ needs.prepare.outputs.upstream_version }}
+      # Shown in Help > About (about-dialog.diff).
+      AGENT_HUB_BUILD: ${{ needs.prepare.outputs.build_version }}
       VSCODE_TARGET: win32-x64
       npm_config_build_from_source: true
       OS: windows
@@ -265,6 +275,8 @@ jobs:
           pnpm run build
           pnpm run build:vscode
           KEEP_MODULES=1 pnpm run release
+      - name: Check that the removed UI stayed removed
+        run: node editor-build/scripts/editor-build.mjs check-release cs/release
       - name: Package
         run: editor-build/scripts/package.sh cs windows-amd64 dist
       - uses: actions/upload-artifact@v4

@@ -35,6 +35,7 @@ import {
   validatePatchDir,
   verifyTag,
 } from './lib.mjs';
+import { checkRelease, checkSource } from './removed.mjs';
 
 export const EDITOR_BUILD_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -53,6 +54,8 @@ export const USAGE = `usage: editor-build.mjs <command> [args]
   manifest <records-dir> <out>    combine the records into manifest.json (bucket from AGENT_HUB_RELEASE_BUCKET/REGION)
   release-ts <manifest.json>      print CODE_SERVER_VERSION and CODE_SERVER_ASSETS for electron/code-server-release.ts
   summary <manifest.json>         print the markdown summary table
+  check-source <code-server-dir>  fail if a patched checkout still has UI our patches remove
+  check-release <release-dir>     fail if a built release has it back, or lacks our names and build version
 `;
 
 const DEFAULT_BUCKET = 'agent-hub-prod-releases';
@@ -227,6 +230,21 @@ export async function main(argv, io = {}) {
       case 'summary': {
         need(1);
         out(renderSummary(parseManifest(readFileSync(args[0], 'utf8'))));
+        return 0;
+      }
+      case 'check-source':
+      case 'check-release': {
+        need(1);
+        const { problems, scanned } =
+          cmd === 'check-source'
+            ? checkSource(resolve(args[0]))
+            : checkRelease(resolve(args[0]), buildVersion(loadPin(dir)));
+        if (problems.length > 0) {
+          throw new EditorBuildError(
+            `${problems.length} removed-UI problem(s) in ${args[0]}:\n  ${problems.join('\n  ')}`,
+          );
+        }
+        out(`ok: no removed UI found in ${scanned} file(s) under ${args[0]}\n`);
         return 0;
       }
       default:

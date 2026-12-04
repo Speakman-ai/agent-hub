@@ -1,30 +1,49 @@
-Use Agent Hub as the product short name
+Use Agent Hub as the product name
 
-Sets nameShort in the product.json that build-vscode.sh writes, and makes the
-"Sign out of {0}" menu item read nameShort instead of the hardcoded
-'code-server', so the account menu reads "Sign out of Agent Hub". nameLong,
-applicationName and the data folder keep upstream's values; the rest of the
-naming changes belong in later patches.
+code-server names itself in product.json (nameShort, nameLong) and hardcodes
+'code-server' in two messages its own patches add: the "Sign out of {0}" item
+in the application menu (logout.diff) and the insecure-context warning
+(integration.diff). The --app-name flag only reaches the page title, so the
+menu kept reading "Sign out of code-server".
 
-To check: start the build with --auth password and open the application menu.
+This sets nameShort and nameLong to Agent Hub in the product.json that
+build-vscode.sh writes, and makes both messages read nameShort. Only display
+names change. applicationName, dataFolderName (~/.code-server), the
+code-server.logout command id and every win32/darwin/linux identifier keep
+upstream's values: they name storage paths, the CLI and registered ids, and
+changing them would orphan existing editor state.
+
+To check: start the build with --auth password and open the application
+menu; it reads "Sign out of Agent Hub".
 
 Index: code-server/ci/build/build-vscode.sh
 ===================================================================
 --- code-server.orig/ci/build/build-vscode.sh
 +++ code-server/ci/build/build-vscode.sh
-@@ -80,7 +80,7 @@
+@@ -80,8 +80,8 @@
      "enableTelemetry": true,
      "quality": "stable",
      "codeServerVersion": "$VERSION",
 -    "nameShort": "code-server",
+-    "nameLong": "code-server",
 +    "nameShort": "Agent Hub",
-     "nameLong": "code-server",
++    "nameLong": "Agent Hub",
      "applicationName": "code-server",
      "dataFolderName": ".code-server",
+     "win32MutexName": "codeserver",
 Index: code-server/lib/vscode/src/vs/workbench/browser/client.ts
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/workbench/browser/client.ts
 +++ code-server/lib/vscode/src/vs/workbench/browser/client.ts
+@@ -62,7 +62,7 @@
+ 				message: localize(
+ 					'insecureContext',
+ 					"{0} is being accessed in an insecure context. Web views, the clipboard, and other functionality may not work as expected.",
+-					'code-server',
++					this.productService.nameShort,
+ 				),
+ 				actions: {
+ 					primary: [
 @@ -160,7 +160,7 @@
  			MenuRegistry.appendMenuItem(menuId, {
  				command: {
