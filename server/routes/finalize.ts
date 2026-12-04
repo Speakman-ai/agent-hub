@@ -34,6 +34,10 @@
  *   5. `GET /api/sessions/:sessionId/finalize-ship-gate`
  *      — whether `gh pr create` is allowed for this session (Finalize
  *        projects with ci.yaml must ship through the Finalize button).
+ *
+ *   6. `GET /api/sessions/:sessionId/finalize-ship-state`
+ *      — the latest run, its jobs, failures and reviewer findings in one
+ *        response, for the Code mode editor's ship state feed.
  */
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -96,6 +100,8 @@ import {
   workflowFinalizeBlockedResponse,
 } from '../project-mode-guards.js';
 import { buildFormalTraceView } from '../formal/finalize-trace.js';
+import { buildFinalizeShipState } from '../finalize/ship-state.js';
+import { getDb } from '../db.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -954,6 +960,15 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       return res.json({ project_id: project.id, run_id: runId, jobs });
     },
   );
+
+  // GET /api/sessions/:sessionId/finalize-ship-state
+  router.get('/api/sessions/:sessionId/finalize-ship-state', (req: Request, res: Response) => {
+    const sessionId = req.params.sessionId as string;
+    if (!userCanReadSession(req as AuthenticatedRequest, sessionId)) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    return res.json(buildFinalizeShipState(getDb(), stmts, sessionId));
+  });
 
   // GET /api/sessions/:sessionId/finalize-ship-gate
   router.get('/api/sessions/:sessionId/finalize-ship-gate', async (req: Request, res: Response) => {

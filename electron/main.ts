@@ -116,6 +116,7 @@ import {
   type CodeModeOpenResult,
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
+import { createHubShipStateFetcher, createShipStateFollowers } from './code-mode-ship-state.js';
 import { createCodeModeWorkspaces } from './code-mode-workspace.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
 import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
@@ -418,6 +419,11 @@ const codeModeWindows = createCodeModeWindows({
     }),
   // Each window's workspace file carries its bridge settings; windows on one folder share a server.
   workspaces: codeModeWorkspaces,
+  // Read at call time: the followers are created below.
+  shipState: {
+    start: (target) => shipStateFollowers.start(target),
+    stop: (sessionId) => shipStateFollowers.stop(sessionId),
+  },
   editorBridge: {
     // Read at call time: the bridge is created right below.
     register: (target) => editorBridge.register(target),
@@ -440,6 +446,21 @@ const editorBridge = createEditorBridge({
     // The bundled server takes loopback calls without a key.
     getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
   }),
+  shipState: {
+    current: (sessionId) => shipStateFollowers.current(sessionId),
+    replay: (sessionId) => shipStateFollowers.replay(sessionId),
+  },
+  log: (message) => console.log(message),
+});
+
+// Each open Code mode window follows its session's Finalize state on the
+// session's Hub; the editor extension gets it over the bridge.
+const shipStateFollowers = createShipStateFollowers({
+  fetchShipState: createHubShipStateFetcher({
+    getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
+  }),
+  folderOf: (sessionId) => codeModeWindows.folderOf(sessionId),
+  push: (sessionId, event) => editorBridge.push(sessionId, event),
   log: (message) => console.log(message),
 });
 

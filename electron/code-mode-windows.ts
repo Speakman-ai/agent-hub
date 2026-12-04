@@ -115,6 +115,11 @@ export interface CodeModeWindowsDeps {
     register(target: EditorBridgeTarget): EditorBridgeRegistration;
     push?(sessionId: string, event: EditorBridgeEventBody): Promise<EditorPushResult>;
   };
+  /** Follows each open window's session's Finalize state for the editor extension. */
+  shipState?: {
+    start(target: EditorBridgeTarget): void;
+    stop(sessionId: string): void;
+  };
   /**
    * Per-window workspace files carrying the bridge settings. Without it the
    * editor opens the bare folder and the extension stays disconnected.
@@ -290,6 +295,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   function onClosed(entry: Entry): void {
     entry.closed = true;
     entry.bridge?.revoke();
+    deps.shipState?.stop(entry.sessionId);
     if (windows.get(entry.key) === entry) windows.delete(entry.key);
     if (lastFocused === entry) lastFocused = null;
     void removeWorkspace(entry);
@@ -355,6 +361,11 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       lastFocused = entry;
     });
     win.onRetry(() => void start(entry));
+    deps.shipState?.start({
+      sessionId: target.sessionId,
+      hubUrl: target.hubUrl,
+      projectId: target.projectId,
+    });
     void start(entry);
     return { ok: true, entry, created: true };
   }

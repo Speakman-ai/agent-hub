@@ -20,6 +20,7 @@ import { waitForPreFinalizeBackgroundShells } from './pre-finalize-background-sh
 import { resolveTestSelection } from './test-selection.js';
 import { collectReviewerSelectionContext } from './reviewer-selection-context.js';
 import { listSettledDisputes } from './dispute-ruling.js';
+import { recordFailedTests } from './failed-tests-store.js';
 import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
 
 // Stub seams (tests only)
@@ -119,6 +120,7 @@ export function buildOrchestratorDeps(
     collectReviewerSelectionContext: (args) =>
       collectReviewerSelectionContext({ ...args, db: getDb() }),
     loadSettledDisputes: (sessionId) => listSettledDisputes(getDb(), sessionId),
+    recordFailedTests: (runId, report) => recordFailedTests(getDb(), runId, report),
     epicManagerHandlesDispute: (sessionId) =>
       runningEpicManagerForWorker(routeDeps.stmts, sessionId) !== null,
     waitForBackgroundShells: async ({ sessionId, signal }) =>

@@ -86,6 +86,7 @@ import type {
 } from './reviewer-dispatch.js';
 import type { StepRunResult } from './step-runner.js';
 import { runJobPhase } from './job-runner.js';
+import type { JunitFailedTest } from './test-inventory.js';
 import { resolveCiRunnerClass } from './runner-images.js';
 import { releaseFleetPrewarm, syncFleetPrewarm } from './runner-fleet-prewarm.js';
 import { reconcileFleetCapacity } from './runner-fleet-scaler.js';
@@ -562,6 +563,11 @@ export interface OrchestratorDeps {
    * this session. Each review pass is told not to raise them again.
    */
   loadSettledDisputes?: (sessionId: string) => SettledDispute[];
+  /** Store a failed job instance's failed testcases for the ship state feed. Omitted in tests. */
+  recordFailedTests?: (
+    runId: string,
+    report: { jobId: string; matrixKey: string; tests: JunitFailedTest[] },
+  ) => void;
   /**
    * True when a running epic's manager rules on this worker's disputes. The
    * person is then not pushed when the run stops as `disputed`; the manager
@@ -2229,6 +2235,9 @@ export async function runFinalize(
               ...(reuseInstances ? { reuseInstances } : {}),
               ...(carryOver ? { carryOver } : {}),
               ...(notSelectedInstances ? { notSelectedInstances } : {}),
+              ...(deps.recordFailedTests
+                ? { onFailedTests: (report) => deps.recordFailedTests!(runId, report) }
+                : {}),
               onJobStartup: ({ jobId, backend, phases }) =>
                 recordJobStartup(
                   { stmts: deps.stmts, now, log },

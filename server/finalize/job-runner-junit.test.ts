@@ -259,3 +259,51 @@ jobs:
     }
   });
 });
+
+describe('runJobPhase failed-test collection', () => {
+  const FAILED_XML = `<testsuites><testsuite name="src/a.test.ts"><testcase classname="src/a.test.ts" name="adds"><failure message="expected 1 to be 2"><![CDATA[AssertionError: expected 1 to be 2
+ at /tmp/wt/src/a.test.ts:12:7]]></failure></testcase><testcase classname="src/a.test.ts" name="ok"/></testsuite></testsuites>`;
+
+  it('reads JUnit back from a failed instance only and reports its failed testcases', async () => {
+    const d = deps((args) => {
+      const dir = String(args.env?.FINALIZE_JUNIT_DIR ?? '');
+      if (args.index === JUNIT_COLLECT_STEP_INDEX) return child(collectorOut(FAILED_XML), 0);
+      // shard 1 fails; shard 2 and lint pass.
+      return child('', dir.includes('shard-1') ? 1 : 0);
+    });
+    const failed: Array<{ jobId: string; matrixKey: string; tests: unknown[] }> = [];
+    await runJobPhase(d, {
+      ...OPTS,
+      config: config(),
+      onFailedTests: (r) => failed.push(r),
+    });
+    // One report per attempt (the default flaky-test retries rerun the shard twice).
+    expect(failed).toHaveLength(3);
+    expect(failed.slice(-1)).toEqual([
+      {
+        jobId: 'unit',
+        matrixKey: 'shard=1',
+        tests: [
+          {
+            name: 'adds',
+            file: 'src/a.test.ts',
+            line: 12,
+            column: 7,
+            message: 'expected 1 to be 2',
+          },
+        ],
+      },
+    ]);
+    // The collector ran for the failed shard's attempts alone, never for passing instances.
+    const collects = (d.spawnStep as ReturnType<typeof vi.fn>).mock.calls.filter(
+      ([a]) => (a as SpawnStepArgs).index === JUNIT_COLLECT_STEP_INDEX,
+    );
+    expect(collects).toHaveLength(3);
+    expect(
+      collects.every(([a]) =>
+        String((a as SpawnStepArgs).env?.FINALIZE_JUNIT_DIR).includes('shard-1'),
+      ),
+    ).toBe(true);
+    expect(failed.every((r) => r.matrixKey === 'shard=1')).toBe(true);
+  });
+});
