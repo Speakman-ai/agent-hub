@@ -64,8 +64,9 @@ The build is `<upstream version>-ah<revision>`, for example `4.146.0-ah1`.
 `fetch.sh` refuses to build if the tag no longer resolves to `commit`.
 
 **Any change to `upstream.json` or `patches/` must produce a new build
-version**: bump `revision`. A tag bump also changes the version, but keep
-counting revisions rather than resetting them. Published builds are immutable. The Finalize `editor-build` job
+version**: bump `revision`. A new upstream tag starts again at revision 1 (the
+version already differs, and artifact names carry both). Published builds are
+immutable. The Finalize `editor-build` job
 fails a change that edits the pin or the patches without a new version, and
 the workflow refuses to publish into a prefix that already holds objects.
 
@@ -116,12 +117,28 @@ match. Then bump `revision` in `upstream.json` and run
 
 ## Bumping upstream
 
-Change `tag` and `commit` (`git ls-remote https://github.com/coder/code-server
-refs/tags/v<x>^{}` gives the commit), run `apply.sh` against a fresh fetch, and
-fix any patch that no longer applies (`quilt push -f`, resolve, `quilt
-refresh`). Re-read upstream's `.github/workflows/release.yaml` at the new tag
-and carry over changes to runners, toolchain or Windows shims into
-`.github/workflows/editor-build.yml`.
+```sh
+npm run editor-build:bump -- latest            # report only
+npm run editor-build:bump -- v4.147.0 --write  # move the pin
+```
+
+The bump fetches the release into a scratch directory (removed on every exit),
+applies upstream's series and then ours patch by patch, and reports each as
+clean, offset (by how many lines), fuzz, or failed (with the rejected files). It
+also runs `check-source` on the result and lists security flags from the
+release notes and code-server's advisories between the pin and the target.
+`--json <file>` writes the report as JSON. With `--write` and every patch clean
+or offset, it refreshes the hunk line numbers of offset patches, proves the
+refreshed series applies exactly, and writes `upstream.json` with the new tag,
+commit and revision 1. Anything else writes nothing and exits 1.
+
+`.github/workflows/editor-build-upstream-check.yml` runs the same report weekly
+and keeps one open "Bump code-server to vX" card on the board. Moving the pin
+does not change what the desktop app downloads: that happens once the build
+workflow publishes and `electron/code-server-release.ts` points at the new
+build. The wiki page `code-server-build-patch-series-and-upstream-bumps` has the
+full steps, the setup the weekly check needs, and what to check when each
+patch fails.
 
 ## The build workflow
 

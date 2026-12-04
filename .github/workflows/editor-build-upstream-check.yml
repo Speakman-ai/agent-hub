@@ -1,0 +1,53 @@
+name: code-server upstream check
+
+# Weekly: when coder/code-server has a release newer than the pin in
+# editor-build/upstream.json, fetch it, apply upstream's series and ours, and
+# file (or update) the one open "Bump code-server to vX" card on the Agent Hub
+# board with the per-patch report and any security flags. Does nothing when the
+# pin is current. Read-only on this repo; it never changes the pin itself.
+#
+# Filing the card needs:
+#   vars.AGENT_HUB_URL               the Hub's public base URL
+#   secrets.AGENT_HUB_BUMP_API_KEY   a per-user ahub_ key (not the global key)
+#                                    of a member with User role on the project
+#   vars.AGENT_HUB_BUMP_PROJECT      optional, defaults to agent-hub
+# Without them the report still goes to the job summary and the job fails, so
+# the missing setup shows. See the wiki page
+# code-server-build-patch-series-and-upstream-bumps.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: editor-build-upstream-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check for a newer code-server release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Report and file the bump card
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT_HUB_URL: ${{ vars.AGENT_HUB_URL }}
+          AGENT_HUB_BUMP_PROJECT: ${{ vars.AGENT_HUB_BUMP_PROJECT }}
+          AGENT_HUB_BUMP_API_KEY: ${{ secrets.AGENT_HUB_BUMP_API_KEY }}
+        run: node editor-build/scripts/editor-build.mjs weekly-check --json "$RUNNER_TEMP/upstream-check.json"
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-check
+          path: ${{ runner.temp }}/upstream-check.json
+          if-no-files-found: ignore
