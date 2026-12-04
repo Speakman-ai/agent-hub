@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   compareSemver,
   buildDmgDownloadUrl,
+  buildInstallerDownloadUrl,
   buildLatestDmgDownloadUrl,
   RELEASE_BUCKET_ROOT,
   resolveReleaseBucketBase,
@@ -78,6 +79,36 @@ describe('compareSemver', () => {
         expect(compareSemver('1.2.3', bad)).toBe(0);
       });
     }
+  });
+});
+
+describe('buildInstallerDownloadUrl', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_RELEASE_BUCKET_BASE', BASE);
+  });
+
+  it('links Windows to the x64 installer, also on Windows on Arm', () => {
+    for (const arch of ['x64', 'arm64', undefined]) {
+      expect(buildInstallerDownloadUrl({ version: 'v1.4.2', platform: 'win32', arch })).toBe(
+        `${BASE}/v1.4.2/Agent%20Hub-1.4.2-x64-setup.exe`,
+      );
+    }
+  });
+
+  it('links Linux x64 to the deb, the install that does not update itself', () => {
+    expect(buildInstallerDownloadUrl({ version: '1.4.2', platform: 'linux', arch: 'x64' })).toBe(
+      `${BASE}/v1.4.2/Agent%20Hub-1.4.2-amd64.deb`,
+    );
+    expect(
+      buildInstallerDownloadUrl({ version: '1.4.2', platform: 'linux', arch: 'arm64' }),
+    ).toBeNull();
+  });
+
+  it('keeps the DMG for macOS and nothing for other platforms', () => {
+    expect(buildInstallerDownloadUrl({ version: '1.4.2', platform: 'darwin', arch: 'x64' })).toBe(
+      `${BASE}/v1.4.2/Agent%20Hub-1.4.2.dmg`,
+    );
+    expect(buildInstallerDownloadUrl({ version: '1.4.2', platform: 'freebsd' })).toBeNull();
   });
 });
 

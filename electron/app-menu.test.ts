@@ -1,12 +1,14 @@
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import type { MenuItemConstructorOptions } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import {
   OPEN_FOLDER_CHANNEL,
   OPEN_RECENT_FOLDER_CHANNEL,
   TOGGLE_HUB_PANEL_ACCELERATOR,
   SET_UP_MENU_LABEL,
+  adaptMenuForPlatform,
   fileMenuTemplate,
   helpMenuTemplate,
   viewModeMenuItems,
@@ -166,5 +168,55 @@ describe('Help menu', () => {
   it('main opens the desktop-setup view from Help', () => {
     const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
     expect(main).toMatch(/onSetUp: \(\) => void openSettingsView\('desktop-setup'\)/);
+  });
+});
+
+describe('menus on Windows and Linux', () => {
+  const template = (): MenuItemConstructorOptions[] => [
+    { label: 'Agent Hub', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] },
+    fileMenuTemplate(() => {}),
+    { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }] },
+    helpMenuTemplate({ onSetUp: () => {}, onCheckForUpdates: () => {} }),
+  ];
+  const items = (menu: MenuItemConstructorOptions | undefined) =>
+    (menu?.submenu as MenuItemConstructorOptions[]).map((i) => i.role ?? i.label ?? i.type);
+
+  it('leaves the macOS menu as it is', () => {
+    const mac = template();
+    expect(adaptMenuForPlatform(mac, 'darwin', 'Agent Hub')).toBe(mac);
+  });
+
+  it('drops the application menu and moves Quit to File and About to Help', () => {
+    for (const platform of ['win32', 'linux'] as const) {
+      const menu = adaptMenuForPlatform(template(), platform, 'Agent Hub');
+      expect(menu.map((m) => m.label ?? m.role)).toEqual(['File', 'Window', 'help']);
+      const file = menu[0].submenu as MenuItemConstructorOptions[];
+      expect(file.at(-1)).toEqual({
+        role: 'quit',
+        label: platform === 'win32' ? 'Exit' : 'Quit',
+      });
+      expect(items(menu[2])).toEqual([
+        SET_UP_MENU_LABEL,
+        'Check for Updates…',
+        'separator',
+        'about',
+      ]);
+    }
+  });
+
+  it('removes macOS-only roles such as Window > Zoom', () => {
+    const menu = adaptMenuForPlatform(template(), 'linux', 'Agent Hub');
+    expect(items(menu[1])).toEqual(['minimize', 'close']);
+  });
+});
+
+describe('View menu without Code mode', () => {
+  it('keeps Cloud mode and leaves out Code mode and the panel toggle', () => {
+    const onCloudMode = vi.fn();
+    const menu = viewModeMenuItems(
+      { onCloudMode, onCodeMode: vi.fn(), onToggleHubPanel: vi.fn() },
+      { codeMode: false },
+    );
+    expect(menu.map((i) => i.label ?? i.type)).toEqual(['Cloud mode', 'separator']);
   });
 });

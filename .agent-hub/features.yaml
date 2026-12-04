@@ -511,7 +511,7 @@ features:
   - id: desktop-auto-update
     name: Desktop app auto-update
     aliases: [auto update, check for updates, app updates, electron-updater, update feed, restart to update]
-    description: The installed desktop app (macOS, Developer ID signed, in Applications) checks the release feed pinned in electron/update-feed.mjs (s3 desktop/stable/latest-mac.yml) about 90 seconds after launch and every 4 hours plus or minus 30 minutes, downloads a newer version in the background with electron-updater, then asks Restart now or Later (Later offers it again after a day and installs on the next quit). Help, Check for Updates and Settings, General, App updates run a check on demand. Restart asks Code mode editors to save unsaved files and offers to wait for agent turns running on this machine (GET /api/local/running-turns); a normal quit with an update staged asks before stopping a running turn. Development runs, ad hoc or unsigned builds (checked with codesign), AGENT_HUB_DISABLE_AUTO_UPDATE=1, apps outside Applications and platforms without a feed skip with one log line and no dialogs. Older versions are never installed. The release script publishes the zips and blockmaps under v<version>/ and writes the feed file last, only for Developer ID builds.
+    description: The installed desktop app checks the release feed pinned in electron/update-feed.mjs (s3 desktop/stable/latest-mac.yml on macOS, latest.yml on Windows, latest-linux.yml on Linux) about 90 seconds after launch and every 4 hours plus or minus 30 minutes, downloads a newer version in the background with electron-updater, then asks Restart now or Later (Later offers it again after a day and installs on the next quit). Help, Check for Updates and Settings, General, App updates run a check on demand. Restart asks Code mode editors to save unsaved files and offers to wait for agent turns running on this machine (GET /api/local/running-turns); a normal quit with an update staged asks before stopping a running turn. Updates run for a Developer ID signed Mac app in Applications, a signed Windows install (its app-update.yml names the publisher electron-updater checks the new installer's signature against) and the Linux AppImage. Development runs, ad hoc or unsigned Mac builds (checked with codesign), unsigned Windows builds, deb installs (App updates says to install the new .deb with the package manager), Linux runs that are not the AppImage, AGENT_HUB_DISABLE_AUTO_UPDATE=1, Macs outside Applications and platforms without a feed skip with one log line and no dialogs, and the download notice links them to their installer instead. Older versions are never installed. The release scripts publish the installers under v<version>/ and write the feed file last, release-mac.mjs only for Developer ID builds, release-desktop.mjs for signed Windows builds and every Linux build (the feed lists the AppImage only).
     route: /#/settings
     steps:
       - Install the previous Developer ID signed release into Applications and launch it
@@ -524,8 +524,12 @@ features:
       - With an unsaved file in a Code mode window, Restart now shows the save prompt; with a turn running it offers Restart when finished
       - An ad hoc build explains in App updates why it cannot update itself, and the log has one "[updater] skipped" line
       - The Developer ID release job summary says the update feed now offers the tag; the ad hoc one says the feed was not published
+      - On Linux, an AppImage of the previous release updates itself; a deb install shows in App updates that it updates through the package manager
+      - A signed Windows install of the previous release updates itself; an unsigned one says in App updates to run the new installer
     paths:
       - electron/app-updater.ts
+      - electron/release-desktop.mjs
+      - electron/release-shared.mjs
       - electron/update-restart.ts
       - electron/update-feed.mjs
       - electron/app-update-dialogs.ts
@@ -536,6 +540,31 @@ features:
       - client/src/components/AppUpdatesCard.tsx
       - client/src/hooks/useAppUpdates.ts
       - client/src/utils/appUpdatesBridge.ts
+
+  - id: desktop-installers
+    name: Desktop installers for macOS, Windows and Linux
+    aliases: [windows installer, linux appimage, deb package, nsis, desktop downloads, release workflow]
+    description: Each release builds the desktop app for macOS (arm64 and x64 DMGs, release-mac.mjs), Windows (x64 NSIS installer, per-user, Agent Hub-<version>-x64-setup.exe) and Linux (x64 AppImage and deb, Agent Hub-<version>-x86_64.AppImage and Agent Hub-<version>-amd64.deb) in parallel jobs (desktop-installers.yml, called from release-prod.yml and release-all.yml); one platform failing does not stop the others or the server rollout. Before uploading, the Windows and Linux jobs start the packaged app (packaged-smoke.mjs) and check the bundled server's /api/health, node-pty running a command in a pseudo terminal and better-sqlite3. Installers go to s3 v<version>/, then the list-installers job adds a Desktop downloads section to the GitHub release linking every installer the bucket has and marking missing ones not published. Windows builds are unsigned (SmartScreen warns) unless WIN_CSC_LINK or the Azure Trusted Signing secrets are set. The deb depends on git and libsecret, recommends gnome-keyring, and installs the AppArmor profile Ubuntu 24.04 needs. On Windows and Linux the menu has File > Exit (Quit on Linux) and Help > About instead of the macOS app menu, a second launch focuses the running app, and Code mode runs the pinned code-server build for the platform (Windows on Arm uses the x64 editor under emulation); where no editor build exists Code mode is left out of the menus and session headers.
+    route: /
+    steps:
+      - Download the Windows installer or the Linux AppImage or deb from the release's Desktop downloads section
+      - Install and launch it, open a folder with File > Open Folder and send a message
+      - Open the Terminal tab and run a command, then open the session in Code mode and edit a file
+      - Quit with File > Exit (Windows) or File > Quit (Linux)
+    proof:
+      - The app opens on the local UI without a login screen and the session's turn runs
+      - The terminal shows the shell prompt and command output
+      - The Code mode window shows the editor on the folder after its first download, and no code-server or node processes are left after quitting
+      - The release job summaries name the uploaded artifacts, and the GitHub release lists them
+    paths:
+      - electron/release-desktop.mjs
+      - electron/release-shared.mjs
+      - electron/release-listing.mjs
+      - electron/packaged-smoke.mjs
+      - electron/after-pack.mjs
+      - electron/app-menu.ts
+      - electron/code-server-release.ts
+      - .github/workflows/desktop-installers.yml
 
   - id: ai-providers
     name: AI providers (bring-your-own-key for the Code mode editor)

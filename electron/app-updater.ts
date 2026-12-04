@@ -24,7 +24,10 @@ export type UpdateSkipReason =
   | 'unsigned'
   | 'adhoc'
   | 'not-developer-id'
-  | 'not-in-applications';
+  | 'not-in-applications'
+  | 'windows-unsigned'
+  | 'linux-package'
+  | 'not-appimage';
 
 /** Set to 1/true/yes/on to turn updates off entirely, e.g. for a managed install. */
 export const UPDATE_DISABLE_ENV = 'AGENT_HUB_DISABLE_AUTO_UPDATE';
@@ -39,10 +42,38 @@ const SKIP_MESSAGES: Record<UpdateSkipReason, string> = {
     'This build is not signed with a Developer ID, so it cannot update itself. Install a signed release.',
   'not-in-applications':
     'Move Agent Hub to the Applications folder to get updates. It cannot update itself from here.',
+  'windows-unsigned':
+    'This Windows build is not code signed, so it cannot update itself. Download and run the new installer to update.',
+  'linux-package':
+    'Installed from the .deb package, so it updates through your package manager. Download the new .deb and install it over this one (sudo apt install ./<file>.deb).',
+  'not-appimage':
+    'Only the AppImage updates itself. Run Agent Hub from its AppImage, or install the new .deb to update.',
 };
 
 export function updateSkipMessage(reason: UpdateSkipReason): string {
   return SKIP_MESSAGES[reason];
+}
+
+/**
+ * How the running Linux app was installed. electron-updater replaces an
+ * AppImage in place (it sets `APPIMAGE`); electron-builder writes
+ * `resources/package-type` into deb, rpm and pacman packages.
+ */
+export type LinuxPackage = 'appimage' | 'deb' | 'rpm' | 'pacman' | 'other';
+
+export function resolveLinuxPackage(
+  env: Record<string, string | undefined>,
+  readPackageType: () => string | null,
+): LinuxPackage {
+  if ((env.APPIMAGE ?? '').trim()) return 'appimage';
+  let raw: string | null = null;
+  try {
+    raw = readPackageType();
+  } catch {
+    raw = null;
+  }
+  const type = (raw ?? '').trim();
+  return type === 'deb' || type === 'rpm' || type === 'pacman' ? type : 'other';
 }
 
 /** How the running macOS app is signed, from `codesign -dv --verbose=2` output. */
@@ -81,6 +112,15 @@ export interface UpdateSkipInputs {
   macSignature?: () => Promise<MacSignature>;
   /** macOS only: Squirrel.Mac cannot replace an app on a read-only volume or translocated path. */
   inApplicationsFolder?: () => boolean;
+  /**
+   * Windows only: the publisher names in the packaged app-update.yml, which
+   * electron-builder writes only for a signed build. electron-updater checks
+   * a downloaded installer's signature against them; with none it checks
+   * nothing, so an unsigned build must not update.
+   */
+  windowsPublishers?: () => string[];
+  /** Linux only: how the app was installed. */
+  linuxPackage?: () => LinuxPackage;
 }
 
 /** Why this run must not auto-update, or null when it may. Cheapest checks first. */
@@ -94,6 +134,15 @@ export async function resolveUpdateSkip(i: UpdateSkipInputs): Promise<UpdateSkip
     if (signature === 'adhoc') return 'adhoc';
     if (signature !== 'developer-id') return 'not-developer-id';
     if (i.inApplicationsFolder && !i.inApplicationsFolder()) return 'not-in-applications';
+  }
+  if (i.platform === 'win32') {
+    const publishers = i.windowsPublishers ? i.windowsPublishers() : [];
+    if (publishers.length === 0) return 'windows-unsigned';
+  }
+  if (i.platform === 'linux') {
+    const pkg = i.linuxPackage ? i.linuxPackage() : 'other';
+    if (pkg === 'deb' || pkg === 'rpm' || pkg === 'pacman') return 'linux-package';
+    if (pkg !== 'appimage') return 'not-appimage';
   }
   return null;
 }
@@ -121,6 +170,50 @@ export function feedUrlFromAppUpdateYml(text: string): string | null {
     return url.href.replace(/\/+$/, '');
   } catch {
     return null;
+  }
+}
+
+/**
+ * `publisherName` from app-update.yml: a single value or a YAML list. Empty
+ * when the build was not signed.
+ */
+export function publishersFromAppUpdateYml(text: string): string[] {
+  const clean = (v: string) =>
+    v
+      .trim()
+      .replace(/^(['"])(.*)\1$/, '$2')
+      .trim();
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^publisherName:/.test(l));
+  if (at < 0) return [];
+  const inline = clean(lines[at].slice('publisherName:'.length));
+  if (inline.startsWith('[')) {
+    return inline
+      .replace(/^\[|\]$/g, '')
+      .split(',')
+      .map(clean)
+      .filter(Boolean);
+  }
+  if (inline) return [inline];
+  const out: string[] = [];
+  for (const line of lines.slice(at + 1)) {
+    const item = /^\s+-\s+(.*)$/.exec(line);
+    if (!item) break;
+    const value = clean(item[1]);
+    if (value) out.push(value);
+  }
+  return out;
+}
+
+/** Publisher names of the packaged build; empty when unsigned or unreadable. */
+export function readPackagedPublishers(
+  resourcesPath: string,
+  read: (file: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+): string[] {
+  try {
+    return publishersFromAppUpdateYml(read(path.join(resourcesPath, 'app-update.yml')));
+  } catch {
+    return [];
   }
 }
 

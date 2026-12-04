@@ -12,6 +12,22 @@ describe('isProbeableInstallerUrl', () => {
     ).not.toBeNull();
   });
 
+  it('accepts the Windows and Linux installers too', () => {
+    for (const name of [
+      'Agent%20Hub-1.2.3-x64-setup.exe',
+      'Agent%20Hub-1.2.3-amd64.deb',
+      'Agent%20Hub-1.2.3-x86_64.AppImage',
+    ]) {
+      expect(
+        isProbeableInstallerUrl(`https://bucket.s3.amazonaws.com/v1.2.3/${name}`),
+      ).not.toBeNull();
+    }
+    expect(
+      isProbeableInstallerUrl('https://bucket.s3.amazonaws.com/desktop/stable/latest.yml'),
+    ).toBeNull();
+    expect(isProbeableInstallerUrl('https://bucket.s3.amazonaws.com/v1.2.3/x.zip')).toBeNull();
+  });
+
   it('rejects unrelated hosts, private targets, and non-installer paths', () => {
     for (const bad of [
       'https://example.test/probe.dmg',

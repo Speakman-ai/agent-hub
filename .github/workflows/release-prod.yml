@@ -248,6 +248,52 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  build-windows-linux:
+    name: Build & upload Windows and Linux installers
+    # Parallel with build-mac and the server rollout, and like build-mac it
+    # gates neither. Windows and Linux are separate jobs inside, so one
+    # failing does not stop the other.
+    needs: release
+    uses: ./.github/workflows/desktop-installers.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets: inherit
+
+  list-installers:
+    name: List desktop installers on the release
+    # After every desktop build, whatever its result: links what reached the
+    # bucket and marks the rest not published.
+    needs: [release, build-mac, build-windows-linux]
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Add the downloads to the release notes
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+        run: |
+          set -euo pipefail
+          notes_path="${RUNNER_TEMP}/release-notes.md"
+          gh release view "${TAG}" --repo "${{ github.repository }}" --json body -q .body > "${notes_path}"
+          node electron/release-listing.mjs --version "${VERSION}" --notes "${notes_path}"
+          gh release edit "${TAG}" --repo "${{ github.repository }}" --notes-file "${notes_path}"
+
   deploy-prod-1:
     name: Deploy agent-hub-prod
     needs: release

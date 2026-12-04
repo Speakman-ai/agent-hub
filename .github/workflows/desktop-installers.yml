@@ -1,0 +1,183 @@
+name: Desktop installers (Windows, Linux)
+
+# Called by release-prod.yml and release-all.yml after the release is tagged,
+# in parallel with the macOS build. Each platform is its own job, so a failure
+# on one never blocks the other, the macOS build or the server rollout. A
+# failed platform can be rebuilt by hand with
+# `node electron/release-desktop.mjs --platform <windows|linux>`.
+#
+# Each job builds the installers, launches the packaged app as a smoke test
+# (bundled server health, node-pty running a command, better-sqlite3), then
+# uploads to s3://<bucket>/v<version>/ and writes the update feed last.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build, e.g. v1.2.3
+        required: true
+        type: string
+
+permissions:
+  id-token: write # OIDC for AWS
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build & upload Windows installer
+    runs-on: windows-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      TAG: ${{ inputs.tag }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+            server/package-lock.json
+
+      - name: Install dependencies
+        # server/node_modules ships unpacked inside the app (tsx, node-pty's
+        # Windows prebuilds), so it must be installed before packaging.
+        run: |
+          set -euo pipefail
+          npm ci --include=dev
+          (cd client && npm ci --include=dev)
+          (cd server && npm ci --include=dev)
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-build-windows-${{ github.run_id }}
+
+      - name: Read release notes for the update prompt
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes_path="${RUNNER_TEMP}/release-notes.md"
+          gh release view "${TAG}" --repo "${{ github.repository }}" --json body -q .body > "${notes_path}"
+          echo "AGENT_HUB_RELEASE_NOTES_FILE=${notes_path}" >> "$GITHUB_ENV"
+
+      - name: Build, smoke test and upload
+        # Signing, when configured (otherwise the installer is unsigned, which
+        # SmartScreen warns about, and no latest.yml is published):
+        #   - a certificate: WIN_CSC_LINK (base64 .pfx) + WIN_CSC_KEY_PASSWORD
+        #   - or Azure Trusted Signing: AZURE_TENANT_ID, AZURE_CLIENT_ID and
+        #     AZURE_CLIENT_SECRET secrets plus the AZURE_SIGNING_ENDPOINT,
+        #     AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE and
+        #     AZURE_SIGNING_PUBLISHER repository variables.
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AGENT_HUB_AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AGENT_HUB_AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AGENT_HUB_AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          AGENT_HUB_AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+        run: node electron/release-desktop.mjs --platform windows
+
+      - name: Summarize
+        if: success()
+        env:
+          SIGNED: ${{ (secrets.WIN_CSC_LINK != '' || secrets.AZURE_CLIENT_SECRET != '') && '1' || '' }}
+        run: |
+          {
+            echo "## Windows installer uploaded"
+            echo ""
+            echo "- Bucket: \`s3://agent-hub-prod-releases/${TAG}/\`"
+            echo "- Artifact: \`Agent Hub-*-x64-setup.exe\`"
+            if [ -n "${SIGNED}" ]; then
+              echo "- Update feed: \`desktop/stable/latest.yml\` now offers ${TAG}"
+            else
+              echo "- Unsigned: no update feed published, and SmartScreen warns on first run. Set \`WIN_CSC_LINK\` + \`WIN_CSC_KEY_PASSWORD\`, or the Azure Trusted Signing secrets and variables, to sign."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-linux:
+    name: Build & upload Linux AppImage and deb
+    # 22.04, not latest: node-pty is compiled here, and its glibc requirement
+    # follows the build host. Built on 22.04 it runs on 22.04 and newer.
+    runs-on: ubuntu-22.04
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+            server/package-lock.json
+
+      - name: Install system packages
+        # xvfb and the GTK/NSS libraries let the smoke test start the packaged
+        # app headless; build-essential and python3 compile node-pty.
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgtk-3-0 libnss3 libgbm1 libasound2 libxss1 libxtst6 \
+            build-essential python3
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          npm ci --include=dev
+          (cd client && npm ci --include=dev)
+          (cd server && npm ci --include=dev)
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-build-linux-${{ github.run_id }}
+
+      - name: Read release notes for the update prompt
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes_path="${RUNNER_TEMP}/release-notes.md"
+          gh release view "${TAG}" --repo "${{ github.repository }}" --json body -q .body > "${notes_path}"
+          echo "AGENT_HUB_RELEASE_NOTES_FILE=${notes_path}" >> "$GITHUB_ENV"
+
+      - name: Build, smoke test and upload
+        run: xvfb-run -a node electron/release-desktop.mjs --platform linux
+
+      - name: Summarize
+        if: success()
+        run: |
+          {
+            echo "## Linux packages uploaded"
+            echo ""
+            echo "- Bucket: \`s3://agent-hub-prod-releases/${TAG}/\`"
+            echo "- Artifacts: \`Agent Hub-*-x86_64.AppImage\`, \`Agent Hub-*-amd64.deb\`"
+            echo "- Update feed: \`desktop/stable/latest-linux.yml\` now offers ${TAG} to AppImage installs (deb installs update through the package manager)"
+          } >> "$GITHUB_STEP_SUMMARY"

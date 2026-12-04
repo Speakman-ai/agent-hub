@@ -59,11 +59,13 @@ import {
   type ScopedAuthRecord,
 } from './remote-auth-scope.js';
 import { resolveEffectiveArch } from './effective-arch.js';
+import { codeModeSupport, codeServerArch } from './code-server-release.js';
 import { probeInstallerUrl } from './release-asset-probe.js';
 import { probeRemoteConnection } from './remote-connection-probe.js';
 import {
   OPEN_FOLDER_CHANNEL,
   OPEN_RECENT_FOLDER_CHANNEL,
+  adaptMenuForPlatform,
   fileMenuTemplate,
   helpMenuTemplate,
   viewModeMenuItems,
@@ -75,6 +77,8 @@ import {
   parseCodesignDetails,
   resolvePackagedFeedUrl,
   resolveUpdateSkip,
+  readPackagedPublishers,
+  resolveLinuxPackage,
   type MacSignature,
   type UpdateState,
   type UpdaterLike,
@@ -164,6 +168,7 @@ import {
   CODE_MODE_MENU_CHANNEL,
   CODE_MODE_OPEN_CHANNEL,
   CODE_MODE_LOCAL_UI_CHANNEL,
+  CODE_MODE_SUPPORTED_CHANNEL,
   authorizeCodeModeOpen,
   createCodeModeFolderClient,
   isCodeModeLocalUiSender,
@@ -207,6 +212,11 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const isDev = process.env.NODE_ENV === 'development';
+
+// One app per user profile. A second launch (a double click on Windows, the
+// launcher again on Linux) would start a second bundled server on the same
+// database; it hands over to the running app, which comes to the front.
+if (!app.requestSingleInstanceLock()) app.exit(0);
 
 // Packaged builds isolate under Electron userData. Dev uses the same default
 // data dir as `npm run dev:server` (~/.agent-hub/data) unless AGENT_HUB_DATA_DIR
@@ -434,10 +444,19 @@ if (!bundledEditorExtension) {
     '[code-mode] Agent Hub editor extension not built; run npm run build:vscode-extension',
   );
 }
+const codeServerArchHere = codeServerArch(
+  process.platform,
+  process.arch,
+  app.runningUnderARM64Translation,
+);
+// Where the editor cannot run, Code mode is hidden: the preload leaves out
+// openCodeMode, the View menu leaves out its items, and an open is refused.
+const codeModeHere = codeModeSupport(process.platform, codeServerArchHere);
+if (!codeModeHere.supported) console.log(`[code-mode] ${codeModeHere.reason}`);
 const codeServerRuntime = createCodeServerRuntime({
   rootDir: path.join(USER_DATA, 'code-server'),
   ...(bundledEditorExtension ? { extension: bundledEditorExtension } : {}),
-  arch: resolveEffectiveArch(process.arch, app.runningUnderARM64Translation),
+  arch: codeServerArchHere,
   log: (message) => console.log(message),
   onProcessesChange: () => sendPreviewExclusions(),
 });
@@ -1522,6 +1541,7 @@ let localSessionInFlight = false;
 // refuses sessions this machine does not run), or the local UI asks for a
 // session of the bundled server (refused without a worktree on disk).
 ipcMain.handle(CODE_MODE_OPEN_CHANNEL, async (event, payload): Promise<CodeModeOpenResult> => {
+  if (!codeModeHere.supported) return { ok: false, error: codeModeHere.reason };
   try {
     const parsed = authorizeCodeModeOpen(event.senderFrame?.origin, payload, {
       remoteBases: configuredRemoteBases(),
@@ -1633,6 +1653,12 @@ ipcMain.handle(
 
 ipcMain.handle(CODE_MODE_FOCUS_LAST_CHANNEL, (event): boolean => {
   return senderMayUseBridge(event) || senderIsLocalUi(event) ? codeModeWindows.focusLast() : false;
+});
+
+// False when the editor cannot run on this platform; the preload then leaves
+// Code mode out of every page.
+ipcMain.on(CODE_MODE_SUPPORTED_CHANNEL, (event) => {
+  event.returnValue = codeModeHere.supported;
 });
 
 // The preload exposes Code mode for local-server sessions only when this
@@ -2021,6 +2047,11 @@ const appUpdater = createAppUpdater({
       feedPlatforms: UPDATE_FEED_PLATFORMS,
       macSignature,
       inApplicationsFolder: () => app.isInApplicationsFolder(),
+      windowsPublishers: () => readPackagedPublishers(process.resourcesPath),
+      linuxPackage: () =>
+        resolveLinuxPackage(process.env, () =>
+          readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8'),
+        ),
     }),
   loadUpdater: async () => {
     const mod = await import('electron-updater');
@@ -2142,36 +2173,39 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
-        ...viewModeMenuItems({
-          onCloudMode: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) {
-              createWindow();
-              return;
-            }
-            if (mainWindow.isMinimized()) mainWindow.restore();
-            mainWindow.show();
-            mainWindow.focus();
+        ...viewModeMenuItems(
+          {
+            onCloudMode: () => {
+              if (!mainWindow || mainWindow.isDestroyed()) {
+                createWindow();
+                return;
+              }
+              if (mainWindow.isMinimized()) mainWindow.restore();
+              mainWindow.show();
+              mainWindow.focus();
+            },
+            // The Hub page knows the current session; it opens it, or falls
+            // back to the last Code mode window when that session has none.
+            onCodeMode: () => {
+              const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+              routeCodeModeMenu({
+                mainPageUrl: win ? win.webContents.getURL() : null,
+                isBridgePage: (origin) =>
+                  isAllowedBridgeOrigin(origin, {
+                    remoteBases: configuredRemoteBases(),
+                    localOrigins: localUiOrigins(),
+                  }) ||
+                  (!!origin && isLocalUiHub(origin)),
+                sendToMainPage: () => win?.webContents.send(CODE_MODE_MENU_CHANNEL),
+                focusLast: () => codeModeWindows.focusLast(),
+              });
+            },
+            onToggleHubPanel: () => {
+              codeModeWindows.togglePanel();
+            },
           },
-          // The Hub page knows the current session; it opens it, or falls
-          // back to the last Code mode window when that session has none.
-          onCodeMode: () => {
-            const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
-            routeCodeModeMenu({
-              mainPageUrl: win ? win.webContents.getURL() : null,
-              isBridgePage: (origin) =>
-                isAllowedBridgeOrigin(origin, {
-                  remoteBases: configuredRemoteBases(),
-                  localOrigins: localUiOrigins(),
-                }) ||
-                (!!origin && isLocalUiHub(origin)),
-              sendToMainPage: () => win?.webContents.send(CODE_MODE_MENU_CHANNEL),
-              focusLast: () => codeModeWindows.focusLast(),
-            });
-          },
-          onToggleHubPanel: () => {
-            codeModeWindows.togglePanel();
-          },
-        }),
+          { codeMode: codeModeHere.supported },
+        ),
         { role: 'reload' },
         { role: 'forceReload' },
         { role: 'toggleDevTools' },
@@ -2197,7 +2231,9 @@ function buildMenu() {
     }),
   ];
 
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(adaptMenuForPlatform(template, process.platform, 'Agent Hub')),
+  );
 }
 
 // Lifecycle
@@ -2231,6 +2267,17 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('second-instance', () => {
+  if (!app.isReady()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 });
 
 // Every user-facing window: when the last one closes, drop the hidden preview

@@ -1,9 +1,16 @@
 {
   "name": "agent-hub",
   "version": "2.31.296",
+  "description": "Agent Hub desktop app: AI coding agents with a local server, terminal and code editor.",
+  "author": {
+    "name": "Agent Hub",
+    "email": "release-bot@agent-hub.local"
+  },
+  "homepage": "https://github.com/speakman-ai/agent-hub",
   "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "main": "electron/main.js",
+  "desktopName": "agent-hub.desktop",
   "type": "module",
   "scripts": {
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
@@ -30,6 +37,8 @@
     "electron:pack": "npm run build && npm run build:vscode-extension && npx electron-builder --dir",
     "build:vscode-extension": "node electron/vscode-extension/build.mjs",
     "release:mac": "node electron/release-mac.mjs",
+    "release:windows": "node electron/release-desktop.mjs --platform windows",
+    "release:linux": "node electron/release-desktop.mjs --platform linux",
     "rebuild:native": "npm rebuild better-sqlite3 && cd server && npm rebuild better-sqlite3",
     "predev": "node scripts/verify-node-version.mjs && node scripts/ensure-native-modules.mjs",
     "postinstall": "node scripts/ensure-native-modules.mjs",
@@ -121,16 +130,64 @@
     },
     "linux": {
       "target": [
-        "AppImage",
-        "deb"
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "category": "Development"
+      "icon": "client/public/icon.png",
+      "category": "Development",
+      "executableName": "agent-hub",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "maintainer": "Agent Hub <release-bot@agent-hub.local>",
+      "vendor": "Agent Hub",
+      "synopsis": "AI agent workspace with a built-in code editor",
+      "description": "Agent Hub runs coding agents on your machine with a local server, a terminal and a code editor.",
+      "syncDesktopName": true
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "git"
+      ],
+      "recommends": [
+        "gnome-keyring"
+      ]
     },
     "win": {
       "target": [
-        "nsis",
-        "portable"
-      ]
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "client/public/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-${version}-${arch}-setup.${ext}",
+      "shortcutName": "Agent Hub",
+      "uninstallDisplayName": "Agent Hub"
     }
   },
   "lint-staged": {

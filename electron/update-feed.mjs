@@ -17,13 +17,17 @@ export const DEFAULT_REGION = 'us-east-2';
 
 /**
  * Key prefix of the stable update channel. electron-updater's generic provider
- * reads `<feed>/latest-mac.yml`; the installers it names stay under the
- * per-version `v<version>/` prefix next to the DMGs.
+ * reads `<feed>/latest-mac.yml` (`latest.yml` on Windows, `latest-linux.yml` on
+ * Linux); the installers it names stay under the
+ * per-version `v<version>/` prefix next to the installers.
  */
 export const UPDATE_FEED_PREFIX = 'desktop/stable';
 
-/** Platforms with a published feed. Others skip auto-update until their installers ship. */
-export const UPDATE_FEED_PLATFORMS = ['darwin'];
+/**
+ * Platforms with a published feed: latest-mac.yml, latest.yml (Windows) and
+ * latest-linux.yml. Other platforms skip auto-update.
+ */
+export const UPDATE_FEED_PLATFORMS = ['darwin', 'win32', 'linux'];
 
 /** Resolve the S3 release bucket from env, falling back to the reference bucket. */
 export function resolveBucket(env = process.env) {
