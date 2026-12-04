@@ -76,6 +76,11 @@ Blockers (`kanban_card_blockers`) cycle-check on insert.
 
 Phases run sequentially in saved order: every card in an earlier phase must
 reach Done before a later phase starts. Parallel work belongs within a phase.
+Cards in one phase run at the same time and their PRs conflict when they
+change the same source files, so name each ticket's main files and put
+same-file tickets in different phases or chain them with a blocker. Shared
+registries every card appends to (`.agent-hub/features.yaml`,
+`.agent-hub/ci.yaml`, `docs/api/openapi.yaml`) are not a reason to split.
 When scoping, put prerequisites first and record actual ticket dependencies as
 blockers. After changing tickets or blockers, call
 `POST /api/projects/<projectId>/board/phases/reorder` with

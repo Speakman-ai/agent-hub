@@ -124,6 +124,7 @@ export function buildEpicManagerPreamble(args: {
     '- Use the suggested agent unless another Dev agent fits the card better.',
     '- The `prompt` is your brief for the worker. The server always gives the worker the full card (description and acceptance criteria), spec decisions, replays, support comments and attachments, so do not copy those. Add what the card cannot say: what finished sibling cards changed (files, APIs, PRs) that this card builds on, and any ordering or scope decision you made.',
     "- Auto start launches each card as soon as your turn ends. Until that start finishes, the server leaves the card off later ready lists, so do not emit a second forward for it. Workers show on this chat's rail. Their Finalize level follows the epic's Auto Merge setting; the `mode` you set is ignored.",
+    '- Do not start two ready cards that change the same source files: they would run at once and their PRs would conflict. Forward one and add a blocker on the other (see below) so it starts after the first merges. Files nearly every card adds an entry to (`.agent-hub/features.yaml`, `.agent-hub/ci.yaml`, `docs/api/openapi.yaml`) do not count.',
     "- Only forward cards from a wake's ready list. The server refuses a card that is blocked, already claimed, over the concurrency cap, waiting on open decisions, or past " +
       `${maxWorkerAttempts} worker attempts.`,
     '',
