@@ -2,7 +2,7 @@ import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
-import type { OnDemandReviewSummary } from '@shared/utils/onDemandReview';
+import type { OnDemandReviewBranches, OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { SessionPoller } from '@shared/utils/sessionPoller';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
@@ -3144,20 +3144,39 @@ export const api = {
       review: OnDemandReviewSummary | null;
       history: OnDemandReviewSummary[];
       running: boolean;
+      /** The remembered branch to review against; null or absent: the default. */
+      baseChoice?: string | null;
     }>(`/sessions/${encodeURIComponent(sessionId)}/on-demand-review`, { signal: opts.signal }),
-  /** Review the session's current changes on its machine; returns the running review when one runs. */
+  /**
+   * Review the session's current changes on its machine; returns the running
+   * review when one runs. `baseBranch`: a name reviews against that branch,
+   * null against the default (forgetting the remembered one), absent against
+   * the remembered one, else the default.
+   */
   startOnDemandReview: (
     sessionId: string,
-    opts: { engine?: string; rememberEngine?: boolean } = {},
+    opts: { engine?: string; rememberEngine?: boolean; baseBranch?: string | null } = {},
   ) =>
     fetchJSON<{ review: OnDemandReviewSummary; alreadyRunning: boolean }>(
       `/sessions/${encodeURIComponent(sessionId)}/on-demand-review`,
       {
         method: 'POST',
-        body: JSON.stringify(
-          opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {},
-        ),
+        body: JSON.stringify({
+          ...(opts.engine ? { engine: opts.engine, rememberEngine: !!opts.rememberEngine } : {}),
+          ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
+        }),
       },
+    ),
+  /** Branches the session's review can compare against, read on the machine with the code. */
+  listOnDemandReviewBranches: (
+    sessionId: string,
+    opts: { query?: string; signal?: AbortSignal } = {},
+  ) =>
+    fetchJSON<OnDemandReviewBranches>(
+      `/sessions/${encodeURIComponent(sessionId)}/on-demand-review/branches${
+        opts.query ? `?q=${encodeURIComponent(opts.query)}` : ''
+      }`,
+      { signal: opts.signal },
     ),
   cancelOnDemandReview: (sessionId: string) =>
     fetchJSON<{ review: OnDemandReviewSummary }>(

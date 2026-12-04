@@ -2481,6 +2481,19 @@ components:
             baseBranch:
               type: string
               nullable: true
+            baseSource:
+              type: string
+              nullable: true
+              enum:
+                - remote
+                - local
+                - none
+                - null
+              description: "Where the base came from: a freshly fetched remote copy, the local branch, or neither. Null on older reviews."
+            baseRemote:
+              type: string
+              nullable: true
+              description: The remote whose copy was the base, when `baseSource` is `remote`.
             message:
               type: string
               nullable: true
@@ -2501,6 +2514,8 @@ components:
             - startedAt
             - endedAt
             - baseBranch
+            - baseSource
+            - baseRemote
             - message
             - ranOn
             - findingCount
@@ -16077,6 +16092,22 @@ components:
         baseBranch:
           type: string
           nullable: true
+        baseSource:
+          type: string
+          nullable: true
+          enum:
+            - remote
+            - local
+            - none
+            - null
+          description: "Where the base came from: `remote` (the freshly fetched origin copy), `local` (the local branch, which has no origin copy) or `none` (no such branch, so only the changes since the last commit). Null on older reviews."
+        baseRemote:
+          type: string
+          nullable: true
+          description: The remote whose freshly fetched copy was the base (`origin` first, else another remote with the branch); null unless `baseSource` is `remote`.
+        baseChosen:
+          type: boolean
+          description: The person chose `baseBranch` for this review instead of the default.
         headSha:
           type: string
           nullable: true
@@ -16150,6 +16181,9 @@ components:
         - startedAt
         - endedAt
         - baseBranch
+        - baseSource
+        - baseRemote
+        - baseChosen
         - headSha
         - message
         - baseNote
@@ -16171,6 +16205,65 @@ components:
       required:
         - error
         - message
+    OnDemandReviewBranches:
+      type: object
+      properties:
+        supported:
+          type: boolean
+          description: False when the machine cannot list branches (an older desktop app).
+        message:
+          type: string
+          nullable: true
+        defaultBranch:
+          type: string
+          nullable: true
+        baseChoice:
+          type: string
+          nullable: true
+          description: "The session's remembered branch; null: the default."
+        branches:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              local:
+                type: boolean
+              remote:
+                type: boolean
+                description: A remote has it; the review compares with that copy, freshly fetched.
+              remotes:
+                type: array
+                items:
+                  type: string
+                description: The remotes that have it, origin first. Empty when the machine did not say (older desktop apps).
+              isDefault:
+                type: boolean
+              remembered:
+                type: boolean
+              recent:
+                type: boolean
+                description: Chosen for an earlier review of this session.
+              committedAt:
+                type: integer
+                nullable: true
+                description: Unix seconds.
+            required:
+              - name
+              - local
+              - remote
+              - remotes
+              - isDefault
+              - remembered
+              - recent
+              - committedAt
+      required:
+        - supported
+        - message
+        - defaultBranch
+        - baseChoice
+        - branches
     OrchestrateLaunchSettings:
       type: object
       properties:
@@ -56000,6 +56093,11 @@ paths:
                 rememberEngine:
                   type: boolean
                   description: "With `engine`, on a desktop-run session: also save it as the machine's reviewer engine for this Hub."
+                baseBranch:
+                  type: string
+                  nullable: true
+                  maxLength: 200
+                  description: "The branch to compare against. A name: that branch (its freshly fetched origin copy when it has one, else the local branch), remembered for this session's next reviews once it proves usable; a branch that does not exist, is the session's own branch, or shares no history is refused. `null`: the default (the session's PR base, else the project's default branch), and forget the remembered one. Absent: the remembered one, else the default. Never changes the session's PR base or what Finalize targets."
               additionalProperties: false
       responses:
         "202":
@@ -56017,7 +56115,7 @@ paths:
                   - review
                   - alreadyRunning
         "400":
-          description: The body is not valid (`invalid_body`).
+          description: The body is not valid (`invalid_body`, `invalid_base_branch`).
           content:
             application/json:
               schema:
@@ -56029,7 +56127,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/OnDemandReviewError"
         "409":
-          description: "Refused: `invalid_engine`, `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`."
+          description: "Refused: `invalid_engine`, `invalid_base_branch`, `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`."
           content:
             application/json:
               schema:
@@ -56062,12 +56160,69 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/OnDemandReview"
+                  baseChoice:
+                    type: string
+                    nullable: true
+                    description: "The branch the session's next review compares against when nobody picks; null: the default."
                 required:
                   - review
                   - running
                   - history
+                  - baseChoice
         "404":
           description: Session not found or not readable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
+  /api/sessions/{sessionId}/on-demand-review/branches:
+    get:
+      tags:
+        - Finalize
+      summary: Branches an on-demand review can compare against
+      description: "Local and remote branches of the session's repository, read on the machine that holds its code (only names cross to the Hub), one entry per name. Ordered: the remembered choice, earlier choices, then newest commit; the default is marked. For a desktop app too old to list them, `supported` is false; that app also cannot review against a chosen branch, only the default."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+            maxLength: 200
+            description: Case-insensitive substring.
+          required: false
+          description: Case-insensitive substring.
+          name: q
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+          required: false
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: The branches.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewBranches"
+        "400":
+          description: The query is not valid (`invalid_query`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
+        "404":
+          description: Session not found or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnDemandReviewError"
+        "409":
+          description: "Refused: `not_on_this_machine`."
           content:
             application/json:
               schema:

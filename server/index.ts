@@ -291,6 +291,7 @@ import createFinalizeDisputeRulingRoutes from './routes/finalize-dispute-ruling.
 import createFinalizeFindingReplyRoutes from './routes/finalize-finding-replies.js';
 import createOnDemandReviewRoutes from './routes/on-demand-review.js';
 import { createOnDemandReviewService } from './on-demand-review/service.js';
+import { listReviewBranches } from './on-demand-review/branches.js';
 import { collectWorkingTreeReviewDiff } from './on-demand-review/working-tree-diff.js';
 import { runReviewerTurn } from './finalize/in-session-reviewer.js';
 import { buildInSessionReviewerDeps } from './finalize/orchestrator-deps.js';
@@ -2886,6 +2887,7 @@ app.use(
           (await defaultOriginFor(project, ownerUserId)).defaultBranch,
       },
       collectLocalDiff: (args) => collectWorkingTreeReviewDiff(args),
+      listLocalBranches: (args) => listReviewBranches(args),
       localDefaultBranch: (folder) =>
         resolveFinalizeBaseBranchForCard({ card: null, session: null, worktreePath: folder }),
       sessionBusy: (sessionId) => routeDeps.activeProcesses.has(sessionId),
@@ -3543,6 +3545,8 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     setSessionWorktree: setDesktopRunnerWorktree,
     // Finalize reviews of desktop-run sessions: the diff and the reviewer CLI run here.
     collectReviewDiff: (args) => collectLocalReviewDiff(args),
+    // The branches an on-demand review can compare against, read here.
+    listReviewBranches: (args) => listReviewBranches(args),
     // Finalize's rebase of a desktop-run session runs here, in its worktree.
     finalizeGit: (args) => runLocalFinalizeGit(args),
     // Engine CLIs are checked to start before a turn or review uses them.

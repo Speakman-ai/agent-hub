@@ -15,11 +15,37 @@ vi.mock('react-native', () => ({
   Text: nativeHost('Text'),
   TouchableOpacity: nativeHost('TouchableOpacity'),
   View: nativeHost('View'),
+  TextInput: nativeHost('TextInput'),
+  Modal: ({ visible, children }: any) =>
+    visible ? React.createElement('Modal', null, children) : null,
+  FlatList: ({ data, renderItem, keyExtractor }: any) =>
+    React.createElement(
+      'FlatList',
+      null,
+      (data ?? []).map((item: any, index: number) =>
+        React.createElement(
+          React.Fragment,
+          { key: keyExtractor(item) },
+          renderItem({ item, index }),
+        ),
+      ),
+    ),
 }));
-const getOnDemandReview = vi.fn(async () => ({ review: null, running: false }));
+const getOnDemandReview = vi.fn(
+  async (): Promise<{ review: unknown; running: boolean; baseChoice?: string | null }> => ({
+    review: null,
+    running: false,
+  }),
+);
 const startOnDemandReview = vi.fn();
+const listOnDemandReviewBranches = vi.fn();
 vi.mock('../utils/api', () => ({
-  api: { getOnDemandReview, startOnDemandReview, cancelOnDemandReview: vi.fn() },
+  api: {
+    getOnDemandReview,
+    startOnDemandReview,
+    cancelOnDemandReview: vi.fn(),
+    listOnDemandReviewBranches,
+  },
 }));
 
 const { OnDemandReviewAction, OnDemandReviewBlock, onDemandAskAgent } =
@@ -43,6 +69,17 @@ function render(element: any) {
   return renderer;
 }
 
+/** The text a rendered node shows, from its Text descendants. */
+function shownText(node: any): string {
+  const out: string[] = [];
+  const walk = (n: any) => {
+    if (typeof n === 'string' || typeof n === 'number') out.push(String(n));
+    else if (n?.children) n.children.forEach(walk);
+  };
+  walk(node);
+  return out.join('');
+}
+
 function byTestId(renderer: any, id: string) {
   return renderer.root.findAll((n: any) => n.props?.testID === id && typeof n.type === 'string');
 }
@@ -61,8 +98,64 @@ describe('<OnDemandReviewAction />', () => {
     await act(async () => {
       start[0].props.onPress();
     });
-    expect(startOnDemandReview).toHaveBeenCalledWith('s1');
+    expect(startOnDemandReview).toHaveBeenCalledWith('s1', {});
     expect(byTestId(renderer, 'on-demand-review-cancel')).toHaveLength(1);
+  });
+
+  it('picks the branch to review against, and goes back to the project default', async () => {
+    startOnDemandReview.mockReset();
+    startOnDemandReview.mockResolvedValue({
+      review: { id: 'r1', status: 'approved', startedAt: 0, findings: [] },
+      alreadyRunning: false,
+    });
+    listOnDemandReviewBranches.mockResolvedValue({
+      supported: true,
+      message: null,
+      defaultBranch: 'main',
+      baseChoice: null,
+      branches: [
+        {
+          name: 'release/2.3',
+          local: false,
+          remote: true,
+          remotes: ['origin'],
+          isDefault: false,
+          remembered: false,
+          recent: false,
+          committedAt: 2,
+        },
+        {
+          name: 'main',
+          local: true,
+          remote: true,
+          remotes: ['origin'],
+          isDefault: true,
+          remembered: false,
+          recent: false,
+          committedAt: 1,
+        },
+      ],
+    });
+    const renderer = render(<OnDemandReviewAction session={session} currentUserId="u1" />);
+    await act(async () => {
+      byTestId(renderer, 'on-demand-review-branch-toggle')[0].props.onPress();
+    });
+    const rows = byTestId(renderer, 'on-demand-review-branch');
+    expect(rows).toHaveLength(2);
+    await act(async () => {
+      rows[0].props.onPress();
+    });
+    expect(startOnDemandReview).toHaveBeenLastCalledWith('s1', { baseBranch: 'release/2.3' });
+    const label = byTestId(renderer, 'on-demand-review-start')[0];
+    expect(shownText(label)).toContain('Review against release/2.3');
+
+    await act(async () => {
+      byTestId(renderer, 'on-demand-review-branch-toggle')[0].props.onPress();
+    });
+    await act(async () => {
+      byTestId(renderer, 'on-demand-review-use-default')[0].props.onPress();
+    });
+    expect(startOnDemandReview).toHaveBeenLastCalledWith('s1', { baseBranch: null });
   });
 
   it('keeps a started review when the initial read answers after the start', async () => {
@@ -98,6 +191,51 @@ describe('<OnDemandReviewAction />', () => {
     });
     expect(byTestId(renderer, 'on-demand-review-cancel')).toHaveLength(0);
     expect(byTestId(renderer, 'on-demand-review-start')).toHaveLength(1);
+  });
+
+  it('keeps a late start answer for one session out of the next one', async () => {
+    let answerStart!: (v: unknown) => void;
+    startOnDemandReview.mockReset();
+    startOnDemandReview.mockReturnValueOnce(new Promise((r) => (answerStart = r)));
+    listOnDemandReviewBranches.mockResolvedValue({
+      supported: true,
+      message: null,
+      defaultBranch: 'main',
+      baseChoice: null,
+      branches: [
+        {
+          name: 'release/2.3',
+          local: false,
+          remote: true,
+          remotes: ['origin'],
+          isDefault: false,
+          remembered: false,
+          recent: false,
+          committedAt: 1,
+        },
+      ],
+    });
+    const renderer = render(<OnDemandReviewAction session={session} currentUserId="u1" />);
+    await act(async () => {
+      byTestId(renderer, 'on-demand-review-branch-toggle')[0].props.onPress();
+    });
+    await act(async () => {
+      byTestId(renderer, 'on-demand-review-branch')[0].props.onPress();
+    });
+    await act(async () => {
+      renderer.update(
+        <OnDemandReviewAction session={{ ...session, id: 's2' }} currentUserId="u1" />,
+      );
+    });
+    await act(async () => {
+      answerStart({
+        review: { id: 'r1', status: 'running', startedAt: 0, findings: [] },
+        alreadyRunning: false,
+      });
+    });
+    const label = byTestId(renderer, 'on-demand-review-start')[0];
+    expect(shownText(label)).not.toContain('release/2.3');
+    expect(byTestId(renderer, 'on-demand-review-cancel')).toHaveLength(0);
   });
 
   it('is omitted while the machine is offline or for someone else', () => {

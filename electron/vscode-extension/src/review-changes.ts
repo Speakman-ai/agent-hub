@@ -10,7 +10,11 @@
  * comment threads and checks view entries (review-threads.ts).
  */
 import * as vscode from 'vscode';
-import type { ShipOnDemandReview } from '../../code-mode-editor-protocol.js';
+import type {
+  ShipOnDemandReview,
+  ShipReviewBranch,
+  ShipReviewBranches,
+} from '../../code-mode-editor-protocol.js';
 import type { BridgeSend } from './bridge-client.js';
 import { engineLabel } from './finalize-status.js';
 import { REVIEW_COMMANDS } from './review-threads.js';
@@ -18,6 +22,7 @@ import type { ShipStateStore } from './ship-state.js';
 
 export const REVIEW_CHANGES_COMMANDS = {
   reviewChanges: 'agentHub.reviewChanges',
+  reviewChangesAgainst: 'agentHub.reviewChangesAgainst',
   cancelReview: 'agentHub.cancelReview',
 } as const;
 
@@ -41,18 +46,89 @@ function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** `against release/2.3 (origin)`, `against wip (local only)`, `against main`, or empty. */
+export function baseText(
+  review: Pick<ShipOnDemandReview, 'baseBranch' | 'baseSource' | 'baseRemote'>,
+): string {
+  if (!review.baseBranch) return '';
+  const where =
+    review.baseSource === 'remote'
+      ? ` (${review.baseRemote || 'origin'})`
+      : review.baseSource === 'local'
+        ? ' (local only)'
+        : '';
+  return `against ${review.baseBranch}${where}`;
+}
+
+/** What the branch quick pick returns: a branch or the project default. */
+export type BranchPickItem = vscode.QuickPickItem & {
+  pick: { kind: 'branch'; name: string } | { kind: 'default' };
+};
+
+/** How long typing waits before the Hub is asked for matching branches. */
+export const BRANCH_SEARCH_DELAY_MS = 250;
+
+function branchDetail(b: ShipReviewBranch): string {
+  return [
+    b.isDefault ? 'default' : null,
+    b.remembered ? 'last used' : b.recent ? 'recent' : null,
+    b.remotes?.length ? b.remotes.join(', ') : b.remote ? 'remote' : b.local ? 'local only' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/**
+ * The quick pick entries for Review changes against...: the way back to the
+ * default first when a choice is remembered, then the branches the Hub
+ * matched, then the typed name when it is not one of them. The Hub already
+ * searched, so every entry stays shown whatever the editor's own filter says.
+ */
+export function branchPickItems(list: ShipReviewBranches, typed = ''): BranchPickItem[] {
+  const items: BranchPickItem[] = [];
+  if (list.baseChoice) {
+    items.push({
+      label: `$(discard) Use project default${list.defaultBranch ? ` (${list.defaultBranch})` : ''}`,
+      pick: { kind: 'default' },
+      alwaysShow: true,
+    });
+  }
+  for (const b of list.branches) {
+    items.push({
+      label: `$(git-branch) ${b.name}`,
+      description: branchDetail(b),
+      // Picking the default branch is the same as Use project default.
+      pick: b.isDefault ? { kind: 'default' } : { kind: 'branch', name: b.name },
+      alwaysShow: true,
+    });
+  }
+  const name = typed.trim();
+  if (name && !list.branches.some((b) => b.name === name)) {
+    items.push({
+      label: `$(edit) Review against ${name}`,
+      description: 'not listed; refused if it does not exist',
+      pick: { kind: 'branch', name },
+      alwaysShow: true,
+    });
+  }
+  return items;
+}
+
 /** The notification for a review that ended; null while it runs. */
 export function reviewSummary(review: ShipOnDemandReview): string | null {
   const n = review.findingCount;
   switch (review.status) {
     case 'running':
       return null;
-    case 'approved':
-      return n
-        ? `On-demand review approved, with ${plural(n, 'note')}.`
-        : 'On-demand review approved. No findings.';
-    case 'changes_requested':
-      return `On-demand review: ${plural(n, 'finding')}.`;
+    case 'approved': {
+      const against = baseText(review);
+      const head = `On-demand review${against ? ` ${against}` : ''}`;
+      return n ? `${head} approved, with ${plural(n, 'note')}.` : `${head} approved. No findings.`;
+    }
+    case 'changes_requested': {
+      const against = baseText(review);
+      return `On-demand review${against ? ` ${against}` : ''}: ${plural(n, 'finding')}.`;
+    }
     case 'no_changes':
       return review.message ?? 'Nothing to review: there are no changes.';
     case 'cancelled':
@@ -67,6 +143,8 @@ export interface ReviewChangesDeps {
   shipState: ShipStateStore;
   /** Clock for the elapsed time; tests pass a fixed one. */
   now?: () => number;
+  /** Delay before typing asks the Hub for matching branches; tests pass 0. */
+  branchSearchDelayMs?: number;
 }
 
 export function registerReviewChanges(
@@ -75,6 +153,7 @@ export function registerReviewChanges(
 ): { render(): void } {
   const { send, shipState } = deps;
   const now = deps.now ?? Date.now;
+  const searchDelay = deps.branchSearchDelayMs ?? BRANCH_SEARCH_DELAY_MS;
   const item = vscode.window.createStatusBarItem(
     'agentHub.review',
     vscode.StatusBarAlignment.Left,
@@ -101,8 +180,8 @@ export function registerReviewChanges(
     const elapsed = Number.isNaN(started) ? '' : ` ${elapsedText(now() - started)}`;
     item.text = `$(sync~spin) Reviewing${elapsed}`;
     item.tooltip = `On-demand review of the current changes${
-      review.ranOn ? ` on ${review.ranOn}` : ''
-    }. Nothing is committed or pushed. Click to cancel.`;
+      review.baseBranch ? ` against ${review.baseBranch}` : ''
+    }${review.ranOn ? ` on ${review.ranOn}` : ''}. Nothing is committed or pushed. Click to cancel.`;
     item.show();
   }
 
@@ -167,8 +246,91 @@ export function registerReviewChanges(
     if (!reply.ok) void vscode.window.showInformationMessage(`Agent Hub: ${reply.message}`);
   }
 
+  /**
+   * Review changes against...: the branches from the machine with the code,
+   * the remembered one first, or a typed name. The Hub refuses one that does
+   * not exist.
+   */
+  async function reviewChangesAgainst(): Promise<void> {
+    if (!send) {
+      void vscode.window.showWarningMessage(NOT_CONNECTED);
+      return;
+    }
+    const reply = await send({ type: 'reviewBranches' });
+    if (!reply.ok) {
+      void vscode.window.showWarningMessage(`Agent Hub: ${reply.message}`);
+      return;
+    }
+    const list: ShipReviewBranches = reply.branches ?? {
+      supported: false,
+      message: null,
+      defaultBranch: null,
+      baseChoice: null,
+      branches: [],
+    };
+    const picked = await pickBranch(list);
+    if (!picked) return;
+    await reviewChanges({ baseBranch: picked.kind === 'default' ? null : picked.name });
+  }
+
+  /**
+   * The branch quick pick. Typing asks the Hub for matching branches, so
+   * branches past the first page are found too; an answer to older text is
+   * dropped. Resolves with the pick, or null when closed.
+   */
+  function pickBranch(first: ShipReviewBranches): Promise<BranchPickItem['pick'] | null> {
+    const qp = vscode.window.createQuickPick<BranchPickItem>();
+    qp.matchOnDescription = true;
+    qp.placeholder =
+      first.supported || !first.message
+        ? 'Search or type the branch to review against'
+        : first.message;
+    let list = first;
+    let asked = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const render = () => {
+      qp.items = branchPickItems(list, qp.value);
+    };
+    const search = async (value: string, mine: number) => {
+      qp.busy = true;
+      const query = value.trim();
+      const reply = await send!({ type: 'reviewBranches', ...(query ? { query } : {}) });
+      if (mine !== asked) return;
+      qp.busy = false;
+      if (reply.ok && reply.branches) list = reply.branches;
+      render();
+    };
+    qp.onDidChangeValue((value) => {
+      if (timer) clearTimeout(timer);
+      render();
+      if (!list.supported) return;
+      const mine = ++asked;
+      timer = setTimeout(() => void search(value, mine), searchDelay);
+    });
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (pick: BranchPickItem['pick'] | null) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        asked++;
+        resolve(pick);
+      };
+      qp.onDidAccept(() => {
+        finish(qp.selectedItems[0]?.pick ?? null);
+        qp.hide();
+      });
+      qp.onDidHide(() => {
+        finish(null);
+        qp.dispose();
+      });
+      render();
+      qp.show();
+    });
+  }
+
   async function reviewChanges(
-    opts: { engine?: string; rememberEngine?: boolean } = {},
+    opts: { engine?: string; rememberEngine?: boolean; baseBranch?: string | null } = {},
   ): Promise<void> {
     if (!send) {
       void vscode.window.showWarningMessage(NOT_CONNECTED);
@@ -182,11 +344,11 @@ export function registerReviewChanges(
       if (picked === CANCEL) await cancel();
       return;
     }
-    const reply = await send(
-      opts.engine
-        ? { type: 'startReview', engine: opts.engine, rememberEngine: opts.rememberEngine === true }
-        : { type: 'startReview' },
-    );
+    const reply = await send({
+      type: 'startReview',
+      ...(opts.engine ? { engine: opts.engine, rememberEngine: opts.rememberEngine === true } : {}),
+      ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
+    });
     if (!reply.ok) {
       void vscode.window.showWarningMessage(`Agent Hub: ${reply.message}`);
       return;
@@ -219,6 +381,9 @@ export function registerReviewChanges(
     { dispose: () => clearInterval(timer) },
     shipState.onDidChange(() => onState()),
     vscode.commands.registerCommand(REVIEW_CHANGES_COMMANDS.reviewChanges, () => reviewChanges()),
+    vscode.commands.registerCommand(REVIEW_CHANGES_COMMANDS.reviewChangesAgainst, () =>
+      reviewChangesAgainst(),
+    ),
     vscode.commands.registerCommand(REVIEW_CHANGES_COMMANDS.cancelReview, () => cancel()),
   );
   return { render };

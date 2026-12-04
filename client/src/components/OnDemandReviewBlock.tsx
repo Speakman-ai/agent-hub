@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ScanSearch, Wand2 } from 'lucide-react';
 import {
   askToFixOnDemandPrompt,
   findingLocation,
+  onDemandBaseLabel,
   onDemandEngineChoices,
   onDemandResultSummary,
   onDemandReviewNotes,
@@ -130,7 +131,7 @@ export default function OnDemandReviewBlock({
         )}
         <span className="text-gray-400" data-testid="on-demand-review-summary">
           {onDemandResultSummary(review)}
-          {ran && review.baseBranch ? ` against ${review.baseBranch}` : ''}
+          {ran && review.baseBranch ? ` ${onDemandBaseLabel(review)}` : ''}
         </span>
       </div>
       {notes.map((n) => (

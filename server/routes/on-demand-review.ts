@@ -10,6 +10,11 @@ import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { ON_DEMAND_REVIEW_STATUSES } from '../on-demand-review/store.js';
 import type { OnDemandReviewService } from '../on-demand-review/service.js';
 import { MACHINE_REVIEW_ENGINES } from '../../shared/utils/engineStartFailure.js';
+import {
+  REVIEW_BRANCH_NAME_MAX,
+  reviewBranchNameProblem,
+} from '../../shared/utils/reviewBranchName.js';
+import { REVIEW_BRANCHES_MAX_LIMIT } from '../on-demand-review/branches.js';
 
 const OnDemandFindingSchema = z.object({
   id: z.string(),
@@ -34,6 +39,17 @@ export const OnDemandReviewSchema = registerComponent(
       startedAt: z.number().int().openapi({ description: 'Unix millis.' }),
       endedAt: z.number().int().nullable(),
       baseBranch: z.string().nullable(),
+      baseSource: z.enum(['remote', 'local', 'none']).nullable().openapi({
+        description:
+          'Where the base came from: `remote` (the freshly fetched origin copy), `local` (the local branch, which has no origin copy) or `none` (no such branch, so only the changes since the last commit). Null on older reviews.',
+      }),
+      baseRemote: z.string().nullable().openapi({
+        description:
+          'The remote whose freshly fetched copy was the base (`origin` first, else another remote with the branch); null unless `baseSource` is `remote`.',
+      }),
+      baseChosen: z.boolean().openapi({
+        description: 'The person chose `baseBranch` for this review instead of the default.',
+      }),
       headSha: z.string().nullable().openapi({
         description:
           'The working-tree snapshot commit the reviewer read (on no ref); finding lines are as of it.',
@@ -87,8 +103,48 @@ const StartBodySchema = z
       description:
         "With `engine`, on a desktop-run session: also save it as the machine's reviewer engine for this Hub.",
     }),
+    baseBranch: z.string().max(REVIEW_BRANCH_NAME_MAX).nullable().optional().openapi({
+      description:
+        "The branch to compare against. A name: that branch (its freshly fetched origin copy when it has one, else the local branch), remembered for this session's next reviews once it proves usable; a branch that does not exist, is the session's own branch, or shares no history is refused. `null`: the default (the session's PR base, else the project's default branch), and forget the remembered one. Absent: the remembered one, else the default. Never changes the session's PR base or what Finalize targets.",
+    }),
   })
   .strict();
+
+const BranchesQuerySchema = z.object({
+  q: z.string().max(200).optional().openapi({ description: 'Case-insensitive substring.' }),
+  limit: z.coerce.number().int().min(1).max(REVIEW_BRANCHES_MAX_LIMIT).optional(),
+});
+
+const ReviewBranchSchema = z.object({
+  name: z.string(),
+  local: z.boolean(),
+  remote: z.boolean().openapi({
+    description: 'A remote has it; the review compares with that copy, freshly fetched.',
+  }),
+  remotes: z.array(z.string()).openapi({
+    description:
+      'The remotes that have it, origin first. Empty when the machine did not say (older desktop apps).',
+  }),
+  isDefault: z.boolean(),
+  remembered: z.boolean(),
+  recent: z.boolean().openapi({ description: 'Chosen for an earlier review of this session.' }),
+  committedAt: z.number().int().nullable().openapi({ description: 'Unix seconds.' }),
+});
+
+const BranchesSchema = registerComponent(
+  'OnDemandReviewBranches',
+  z.object({
+    supported: z.boolean().openapi({
+      description: 'False when the machine cannot list branches (an older desktop app).',
+    }),
+    message: z.string().nullable(),
+    defaultBranch: z.string().nullable(),
+    baseChoice: z.string().nullable().openapi({
+      description: "The session's remembered branch; null: the default.",
+    }),
+    branches: z.array(ReviewBranchSchema),
+  }),
+);
 
 registerPath({
   method: 'post',
@@ -106,14 +162,39 @@ registerPath({
       description: 'Started, or already running (`alreadyRunning`).',
       content: json(z.object({ review: OnDemandReviewSchema, alreadyRunning: z.boolean() })),
     },
-    400: { description: 'The body is not valid (`invalid_body`).', content: json(ErrorSchema) },
+    400: {
+      description: 'The body is not valid (`invalid_body`, `invalid_base_branch`).',
+      content: json(ErrorSchema),
+    },
     404: {
       description: 'Session not found or not owned by the caller.',
       content: json(ErrorSchema),
     },
     409: {
       description:
-        'Refused: `invalid_engine`, `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`.',
+        'Refused: `invalid_engine`, `invalid_base_branch`, `not_on_this_machine` (a session the Hub runs), `finalize_reviewing`, `machine_offline`, `no_reviewer`, `unsupported`.',
+      content: json(ErrorSchema),
+    },
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/on-demand-review/branches',
+  tags: ['Finalize'],
+  summary: 'Branches an on-demand review can compare against',
+  description:
+    "Local and remote branches of the session's repository, read on the machine that holds its code (only names cross to the Hub), one entry per name. Ordered: the remembered choice, earlier choices, then newest commit; the default is marked. For a desktop app too old to list them, `supported` is false; that app also cannot review against a chosen branch, only the default.",
+  request: { params, query: BranchesQuerySchema },
+  responses: {
+    200: { description: 'The branches.', content: json(BranchesSchema) },
+    400: { description: 'The query is not valid (`invalid_query`).', content: json(ErrorSchema) },
+    404: {
+      description: 'Session not found or not owned by the caller.',
+      content: json(ErrorSchema),
+    },
+    409: {
+      description: 'Refused: `not_on_this_machine`.',
       content: json(ErrorSchema),
     },
   },
@@ -149,6 +230,10 @@ registerPath({
           review: OnDemandReviewSchema.nullable(),
           running: z.boolean(),
           history: z.array(OnDemandReviewSchema),
+          baseChoice: z.string().nullable().openapi({
+            description:
+              "The branch the session's next review compares against when nobody picks; null: the default.",
+          }),
         }),
       ),
     },
@@ -169,14 +254,18 @@ export default function createOnDemandReviewRoutes(service: OnDemandReviewServic
     if (!body.success) {
       return res.status(400).json({
         error: 'invalid_body',
-        message: `engine must be one of ${MACHINE_REVIEW_ENGINES.join(', ')}, and rememberEngine a boolean.`,
+        message: `engine must be one of ${MACHINE_REVIEW_ENGINES.join(', ')}, rememberEngine a boolean, and baseBranch a branch name or null.`,
       });
     }
+    const base = body.data.baseBranch;
+    const problem = typeof base === 'string' ? reviewBranchNameProblem(base) : null;
+    if (problem) return res.status(400).json({ error: 'invalid_base_branch', message: problem });
     const result = service.start({
       sessionId,
       userId: authReq.authUserId ?? null,
       engine: body.data.engine ?? null,
       rememberEngine: body.data.rememberEngine === true,
+      ...(base !== undefined ? { baseBranch: base } : {}),
     });
     if (result.kind === 'refused') {
       if (result.error === 'not_found') return notFound(res);
@@ -186,6 +275,31 @@ export default function createOnDemandReviewRoutes(service: OnDemandReviewServic
       .status(202)
       .json({ review: result.review, alreadyRunning: result.kind === 'running' });
   });
+
+  router.get(
+    '/api/sessions/:sessionId/on-demand-review/branches',
+    async (req: Request, res: Response) => {
+      const sessionId = req.params.sessionId as string;
+      if (!userOwnsSession(req as AuthenticatedRequest, sessionId)) return notFound(res);
+      const query = BranchesQuerySchema.safeParse(req.query ?? {});
+      if (!query.success) {
+        return res.status(400).json({
+          error: 'invalid_query',
+          message: `q must be at most 200 characters and limit from 1 to ${REVIEW_BRANCHES_MAX_LIMIT}.`,
+        });
+      }
+      const result = await service.branches({
+        sessionId,
+        query: query.data.q ?? null,
+        ...(query.data.limit ? { limit: query.data.limit } : {}),
+      });
+      if (result.kind === 'refused') {
+        if (result.error === 'not_found') return notFound(res);
+        return res.status(409).json({ error: result.error, message: result.message });
+      }
+      return res.json(result.branches);
+    },
+  );
 
   router.post('/api/sessions/:sessionId/on-demand-review/cancel', (req: Request, res: Response) => {
     const sessionId = req.params.sessionId as string;
@@ -207,6 +321,7 @@ export default function createOnDemandReviewRoutes(service: OnDemandReviewServic
       review: service.latest(sessionId),
       running: service.isRunning(sessionId),
       history: service.history(sessionId),
+      baseChoice: service.baseChoice(sessionId),
     });
   });
 

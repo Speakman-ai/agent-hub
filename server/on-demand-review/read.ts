@@ -30,6 +30,12 @@ export interface OnDemandReviewSummary {
   startedAt: number;
   endedAt: number | null;
   baseBranch: string | null;
+  /** Where the base came from: the origin copy, the local branch, or neither. */
+  baseSource: 'remote' | 'local' | 'none' | null;
+  /** The person chose the base for this review. */
+  baseChosen: boolean;
+  /** The remote whose copy was the base (`origin`, `upstream`); null when not a remote's. */
+  baseRemote: string | null;
   /** The snapshot commit the reviewer read; finding lines are as of it. */
   headSha: string | null;
   /** Failure reason, cancel reason or the no-changes text. */
@@ -74,6 +80,12 @@ export function summarizeOnDemandReview(
     startedAt: row.started_at,
     endedAt: row.ended_at,
     baseBranch: row.base_branch,
+    baseSource:
+      row.base_source === 'remote' || row.base_source === 'local' || row.base_source === 'none'
+        ? row.base_source
+        : null,
+    baseChosen: row.base_chosen === 1,
+    baseRemote: row.base_remote ?? null,
     headSha: row.head_sha,
     message: row.message,
     baseNote: row.base_note,

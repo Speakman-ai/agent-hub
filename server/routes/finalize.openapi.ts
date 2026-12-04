@@ -993,6 +993,13 @@ const ShipStateOnDemandReviewSchema = z.object({
   startedAt: z.number().int().openapi({ description: 'Unix millis.' }),
   endedAt: z.number().int().nullable(),
   baseBranch: z.string().nullable(),
+  baseSource: z.enum(['remote', 'local', 'none']).nullable().openapi({
+    description:
+      'Where the base came from: a freshly fetched remote copy, the local branch, or neither. Null on older reviews.',
+  }),
+  baseRemote: z.string().nullable().openapi({
+    description: 'The remote whose copy was the base, when `baseSource` is `remote`.',
+  }),
   message: z.string().nullable().openapi({
     description: 'Why it failed, was cancelled, or had nothing to review.',
   }),

@@ -95,8 +95,18 @@ export type EditorBridgeRequest =
    * Start an on-demand review of the session's current changes (no Finalize,
    * nothing pushed). `engine` runs it with another engine than the
    * reviewer's; `rememberEngine` also keeps it as this machine's.
+   * `baseBranch`: a name reviews against that branch and remembers it for
+   * the session, null against the default (forgetting the remembered one),
+   * absent against the remembered one, else the default.
    */
-  | { type: 'startReview'; engine?: string; rememberEngine?: boolean }
+  | {
+      type: 'startReview';
+      engine?: string;
+      rememberEngine?: boolean;
+      baseBranch?: string | null;
+    }
+  /** The branches the session's review can compare against, for Review changes against.... */
+  | { type: 'reviewBranches'; query?: string }
   /** Cancel the session's on-demand review that is running. */
   | { type: 'cancelReview' }
   /** The answer to a `refQuery` event, matched by `searchId`. */
@@ -389,6 +399,8 @@ export type EditorBridgeResponse =
       alreadyRunning?: boolean;
       /** For `aiProviders`. */
       aiProviders?: AiProvidersReady;
+      /** For `reviewBranches`. */
+      branches?: ShipReviewBranches;
     }
   | {
       ok: false;
@@ -440,14 +452,40 @@ export function parseEditorBridgeRequest(
     case 'stopAutomatedTurn':
       return { ok: true, value: { type: 'stopAutomatedTurn' } };
     case 'startReview': {
-      if (r.engine === undefined) return { ok: true, value: { type: 'startReview' } };
+      const base: { baseBranch?: string | null } = {};
+      if (r.baseBranch === null) base.baseBranch = null;
+      else if (r.baseBranch !== undefined) {
+        if (
+          typeof r.baseBranch !== 'string' ||
+          !r.baseBranch ||
+          r.baseBranch.length > EDITOR_BRANCH_NAME_MAX
+        ) {
+          return { ok: false, message: 'baseBranch must be a branch name or null.' };
+        }
+        base.baseBranch = r.baseBranch;
+      }
+      if (r.engine === undefined) return { ok: true, value: { type: 'startReview', ...base } };
       if (typeof r.engine !== 'string' || !/^[a-z0-9-]{1,40}$/.test(r.engine)) {
         return { ok: false, message: 'engine must be an engine id.' };
       }
       return {
         ok: true,
-        value: { type: 'startReview', engine: r.engine, rememberEngine: r.rememberEngine === true },
+        value: {
+          type: 'startReview',
+          engine: r.engine,
+          rememberEngine: r.rememberEngine === true,
+          ...base,
+        },
       };
+    }
+    case 'reviewBranches': {
+      if (r.query === undefined || r.query === '') {
+        return { ok: true, value: { type: 'reviewBranches' } };
+      }
+      if (typeof r.query !== 'string' || r.query.length > EDITOR_BRANCH_NAME_MAX) {
+        return { ok: false, message: 'query must be a short string.' };
+      }
+      return { ok: true, value: { type: 'reviewBranches', query: r.query } };
     }
     case 'cancelReview':
       return { ok: true, value: { type: 'cancelReview' } };
@@ -873,6 +911,36 @@ export const SHIP_ON_DEMAND_STATUSES = [
 ] as const;
 export type ShipOnDemandStatus = (typeof SHIP_ON_DEMAND_STATUSES)[number];
 
+/** Where an on-demand review's base came from: origin's copy, the local branch, or neither. */
+export const SHIP_BASE_SOURCES = ['remote', 'local', 'none'] as const;
+export type ShipBaseSource = (typeof SHIP_BASE_SOURCES)[number];
+
+/** One branch an on-demand review can compare against. */
+export interface ShipReviewBranch {
+  name: string;
+  local: boolean;
+  remote: boolean;
+  /** The remotes that have it, `origin` first; empty when unknown. */
+  remotes: string[];
+  isDefault: boolean;
+  remembered: boolean;
+  recent: boolean;
+}
+
+/** The branches for Review changes against..., in the order to show them. */
+export interface ShipReviewBranches {
+  /** False when the machine cannot list them (an older desktop app, which reviews only against the default). */
+  supported: boolean;
+  message: string | null;
+  defaultBranch: string | null;
+  /** The session's remembered branch; null: the default. */
+  baseChoice: string | null;
+  branches: ShipReviewBranch[];
+}
+
+/** Longest branch name the editor passes on; main and the Hub check the rest. */
+export const EDITOR_BRANCH_NAME_MAX = 200;
+
 /** The session's latest on-demand review: one a person asked for outside Finalize. */
 export interface ShipOnDemandReview {
   id: string;
@@ -883,6 +951,10 @@ export interface ShipOnDemandReview {
   startedAt: string;
   finishedAt: string | null;
   baseBranch: string | null;
+  /** Where the base came from; absent on older reviews. */
+  baseSource?: ShipBaseSource;
+  /** The remote whose copy was the base, when `baseSource` is `remote`. */
+  baseRemote?: string;
   /** Why it failed or was cancelled, or the no-changes text. */
   message: string | null;
   /** The machine it ran on; null: the session's own server. */
@@ -1135,6 +1207,10 @@ export function parseShipOnDemandReview(raw: unknown): ShipOnDemandReview | null
     startedAt,
     finishedAt: opt(r.finishedAt, 64),
     baseBranch: opt(r.baseBranch, 256),
+    ...((SHIP_BASE_SOURCES as readonly unknown[]).includes(r.baseSource)
+      ? { baseSource: r.baseSource as ShipBaseSource }
+      : {}),
+    ...withBaseRemote(r.baseRemote),
     message: opt(r.message, 4096),
     ranOn: opt(r.ranOn, 255),
     findingCount,
@@ -1142,6 +1218,13 @@ export function parseShipOnDemandReview(raw: unknown): ShipOnDemandReview | null
     changesInProgress: r.changesInProgress === true,
     ...withEngineChoices(r.engineChoices),
   };
+}
+
+/** The remote a review's base came from; nothing when absent or not a remote name. */
+export function withBaseRemote(raw: unknown): { baseRemote?: string } {
+  return typeof raw === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(raw)
+    ? { baseRemote: raw }
+    : {};
 }
 
 /** Engine ids for Review with another engine; nothing when absent or malformed. */

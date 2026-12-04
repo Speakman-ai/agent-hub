@@ -43,6 +43,8 @@ export const mockState = {
   /** Answers for the next `showWarningMessage` / `showInformationMessage` calls, in order. */
   answers: [] as Array<string | undefined>,
   quickPickAnswer: undefined as unknown,
+  /** Quick picks made with `window.createQuickPick`, newest last. */
+  quickPicks: [] as MockQuickPick[],
   /** Workspace settings `workspace.getConfiguration().get` reads. */
   settings: new Map<string, unknown>(),
   /** Lines written to output channels, by channel name. */
@@ -207,6 +209,7 @@ export function resetVscodeMock(): void {
   mockState.openListeners.length = 0;
   mockState.closeListeners.length = 0;
   mockState.quickPickAnswer = undefined;
+  mockState.quickPicks.length = 0;
   mockState.visibleEditors.length = 0;
   mockState.codeLensProviders.length = 0;
   mockState.appliedEdits.length = 0;
@@ -652,6 +655,45 @@ export class EventEmitter<T> {
   }
 }
 
+/** `window.createQuickPick`; tests drive it with `type` and `accept`. */
+export class MockQuickPick {
+  items: unknown[] = [];
+  selectedItems: unknown[] = [];
+  value = '';
+  placeholder: string | undefined;
+  busy = false;
+  matchOnDescription = false;
+  shown = false;
+  private readonly changed = new EventEmitter<string>();
+  private readonly accepted = new EventEmitter<void>();
+  private readonly hidden = new EventEmitter<void>();
+  readonly onDidChangeValue = this.changed.event;
+  readonly onDidAccept = this.accepted.event;
+  readonly onDidHide = this.hidden.event;
+  show(): void {
+    this.shown = true;
+  }
+  hide(): void {
+    if (!this.shown) return;
+    this.shown = false;
+    this.hidden.fire();
+  }
+  dispose(): void {
+    this.hide();
+  }
+  /** The person types `value`. */
+  type(value: string): void {
+    this.value = value;
+    this.changed.fire(value);
+  }
+  /** The person accepts `item`, or closes the pick with none. */
+  accept(item: unknown): void {
+    this.selectedItems = item === undefined ? [] : [item];
+    if (item === undefined) this.hide();
+    else this.accepted.fire();
+  }
+}
+
 /** A text document over `text`; lines split on newlines. */
 export function mockDocument(fsPath: string, text: string, languageId = 'typescript') {
   const lines = text.split('\n');
@@ -755,6 +797,11 @@ export const window = {
       mockState.answers.shift(),
   ),
   showQuickPick: vi.fn(async (_items: unknown[], _opts?: unknown) => mockState.quickPickAnswer),
+  createQuickPick: vi.fn(() => {
+    const pick = new MockQuickPick();
+    mockState.quickPicks.push(pick);
+    return pick;
+  }),
   showInputBox: vi.fn(
     async (_opts?: { validateInput?(value: string): string | null }): Promise<string | undefined> =>
       mockState.inputAnswers.shift(),

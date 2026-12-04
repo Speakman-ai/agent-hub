@@ -76,9 +76,21 @@ import {
 } from '../../shared/utils/engineStartFailure.js';
 import type { EnginePreflight } from '../desktop-runner/engine-preflight.js';
 import { effectiveSessionPrBaseBranch } from '../kanban-pr-base.js';
-import type { ReviewDiffPayload } from '../../shared/utils/desktopRunnerProtocol.js';
+import type {
+  ReviewBranchRef,
+  ReviewDiffPayload,
+} from '../../shared/utils/desktopRunnerProtocol.js';
+import {
+  onDemandBaseLabel,
+  type OnDemandReviewBranches,
+} from '../../shared/utils/onDemandReview.js';
+import { reviewBranchNameProblem } from '../../shared/utils/reviewBranchName.js';
+import { orderReviewBranches } from './branches.js';
 import {
   failInterruptedOnDemandReviews,
+  getOnDemandBaseChoice,
+  recentOnDemandBaseChoices,
+  setOnDemandBaseChoice,
   finishOnDemandReview,
   insertOnDemandReview,
   pruneOnDemandReviews,
@@ -166,7 +178,14 @@ export interface OnDemandReviewDeps {
   collectLocalDiff: (args: {
     folder: string;
     baseBranch: string;
+    /** A base the person chose: refused rather than fallen back from. */
+    strictBase?: boolean;
   }) => Promise<WorkingTreeReviewDiff>;
+  /** Local sessions: the branches of a folder a review can compare against. */
+  listLocalBranches?: (args: {
+    folder: string;
+    query?: string | null;
+  }) => Promise<ReviewBranchRef[]>;
   /** Local sessions: the base when the session names none (the repo default). */
   localDefaultBranch?: (folder: string) => Promise<string | null>;
   /** Whether the session agent is running a turn now. */
@@ -182,6 +201,10 @@ export interface OnDemandReviewDeps {
 
 export type StartOnDemandReviewResult =
   | { kind: 'started' | 'running'; review: OnDemandReviewSummary }
+  | { kind: 'refused'; error: string; message: string };
+
+export type OnDemandReviewBranchesResult =
+  | { kind: 'ok'; branches: OnDemandReviewBranches }
   | { kind: 'refused'; error: string; message: string };
 
 export type CancelOnDemandReviewResult =
@@ -378,7 +401,8 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
     );
   }
 
-  async function baseBranchFor(
+  /** The base when nobody picks one: the configured PR base, else the repo default. */
+  async function defaultBaseFor(
     session: SessionRow,
     project: Project,
     transport: OnDemandTransport,
@@ -430,6 +454,7 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
     project: Project;
     transport: OnDemandTransport;
     baseBranch: string;
+    strictBase: boolean;
     folder: string | null;
     prepared: PreparedDesktopReview | null;
   }): Promise<WorkingTreeReviewDiff> {
@@ -439,9 +464,24 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
           'This session has no folder yet, so there are no changes to review.',
         );
       }
-      return deps.collectLocalDiff({ folder: args.folder, baseBranch: args.baseBranch });
+      return deps.collectLocalDiff({
+        folder: args.folder,
+        baseBranch: args.baseBranch,
+        ...(args.strictBase ? { strictBase: true } : {}),
+      });
     }
     const prepared = args.prepared!;
+    // An app without `review-branches` ignores `strictBase`: it would fall
+    // back to origin's last copy, the local branch or the last commit
+    // without saying so. A chosen branch needs an app that resolves it.
+    if (
+      args.strictBase &&
+      !deps.desktop!.registry.canListReviewBranches(prepared.ownerUserId, prepared.target.machineId)
+    ) {
+      throw new OnDemandReviewError(
+        `The desktop app on ${machineLabel(prepared.target)} is too old to review against a chosen branch. Update it, or use the project default.`,
+      );
+    }
     const outcome = await deps.desktop!.registry.requestReviewDiff(
       prepared.ownerUserId,
       prepared.target.machineId,
@@ -450,6 +490,7 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
         remoteProjectId: args.project.id,
         baseBranch: args.baseBranch,
         scope: 'working_tree',
+        ...(args.strictBase ? { strictBase: true } : {}),
       },
     );
     if (!outcome.ok) {
@@ -475,6 +516,8 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
     /** An engine the person picked for this review. */
     engine: MachineReviewEngine | null;
     rememberEngine: boolean;
+    /** The base the person chose (or remembered); null: the default. */
+    chosenBase: string | null;
   }): Promise<void> {
     const { reviewId, session, project, transport, target, controller } = args;
     const sessionId = session.id;
@@ -523,12 +566,32 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
         }
       }
       const folder = transport === 'local' ? localFolder(session, project) : null;
-      const baseBranch = await baseBranchFor(session, project, transport, folder);
-      updateOnDemandReview(db, reviewId, { base_branch: baseBranch });
-      const busyAtStart = deps.sessionBusy?.(sessionId) ?? false;
-      const diff = await collectDiff({ session, project, transport, baseBranch, folder, prepared });
-      if (cancelled()) throw new OnDemandReviewError('cancelled');
+      const defaultBase = await defaultBaseFor(session, project, transport, folder);
+      // Choosing the default is the same as not choosing: the default path, unchanged.
+      const strictBase = !!args.chosenBase && args.chosenBase !== defaultBase;
+      const baseBranch = strictBase ? args.chosenBase! : defaultBase;
       updateOnDemandReview(db, reviewId, {
+        base_branch: baseBranch,
+        base_chosen: strictBase ? 1 : 0,
+      });
+      const busyAtStart = deps.sessionBusy?.(sessionId) ?? false;
+      const diff = await collectDiff({
+        session,
+        project,
+        transport,
+        baseBranch,
+        strictBase,
+        folder,
+        prepared,
+      });
+      if (cancelled()) throw new OnDemandReviewError('cancelled');
+      // Remembered only once the branch proved usable; picking the default forgets it.
+      if (args.chosenBase) {
+        setOnDemandBaseChoice(db, sessionId, strictBase ? baseBranch : null, now());
+      }
+      updateOnDemandReview(db, reviewId, {
+        base_source: diff.baseSource ?? null,
+        base_remote: diff.baseRemote ?? null,
         base_sha: diff.baseSha,
         head_sha: diff.headSha,
         base_note: diff.baseNote ?? null,
@@ -538,7 +601,11 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
       if (diff.noChanges) {
         finishOnDemandReview(db, reviewId, {
           status: 'no_changes',
-          message: `Nothing to review: there are no changes against ${baseBranch}.`,
+          message: `Nothing to review: there are no changes ${onDemandBaseLabel({
+            baseBranch,
+            baseSource: diff.baseSource ?? null,
+            baseRemote: diff.baseRemote ?? null,
+          })}.`,
           now: now(),
         });
         const review = readOnDemandReview(db, reviewId)!;
@@ -552,6 +619,7 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
 
       const label =
         `**${ON_DEMAND_REVIEW_LABEL}** of the current changes against \`${baseBranch}\`` +
+        `${diff.baseSource === 'remote' ? ` (${diff.baseRemote ?? 'origin'})` : diff.baseSource === 'local' ? ' (local only)' : ''}` +
         `${prepared ? ` on ${machineLabel(prepared.target)}` : ''}. Nothing was committed or pushed.`;
       const result = await deps.runReviewer({
         runId: reviewId,
@@ -659,6 +727,13 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
     engine?: string | null;
     /** Also save `engine` as the machine's reviewer engine (desktop-run sessions). */
     rememberEngine?: boolean;
+    /**
+     * The branch to compare against. A name: this branch, remembered for the
+     * session's next reviews once it proves usable. Null: the default, and
+     * forget the remembered one. Absent: the remembered one, else the default.
+     * Never touches the session's, card's or epic's PR base.
+     */
+    baseBranch?: string | null;
   }): StartOnDemandReviewResult & { done?: Promise<void> } {
     if (args.engine != null && !isMachineReviewEngine(args.engine)) {
       return {
@@ -666,6 +741,10 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
         error: 'invalid_engine',
         message: `A review cannot run with ${engineLabel(String(args.engine))}.`,
       };
+    }
+    if (args.baseBranch !== undefined && args.baseBranch !== null) {
+      const problem = reviewBranchNameProblem(args.baseBranch);
+      if (problem) return { kind: 'refused', error: 'invalid_base_branch', message: problem };
     }
     const session = deps.stmts.getSession.get(args.sessionId) as SessionRow | undefined;
     if (!session) return { kind: 'refused', error: 'not_found', message: 'Session not found.' };
@@ -722,6 +801,13 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
       }
     }
     const reviewerEngine = (project.agents ?? []).find((a) => a?.id === reviewerId)?.engine ?? null;
+    if (args.baseBranch === null) setOnDemandBaseChoice(db, session.id, null);
+    const chosenBase =
+      typeof args.baseBranch === 'string'
+        ? args.baseBranch
+        : args.baseBranch === null
+          ? null
+          : getOnDemandBaseChoice(db, session.id);
     const row = insertOnDemandReview(db, {
       sessionId: session.id,
       projectId: project.id,
@@ -741,11 +827,102 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
       reviewerEngine: typeof reviewerEngine === 'string' ? reviewerEngine : null,
       engine: isMachineReviewEngine(args.engine) ? args.engine : null,
       rememberEngine: transport === 'desktop' && !!args.engine && args.rememberEngine === true,
+      chosenBase,
     }).catch((err: unknown) => {
       log(`[on-demand-review] ${session.id}: ${(err as Error)?.message ?? String(err)}`);
     });
     broadcast(session.id, row.id);
     return { kind: 'started', review: readOnDemandReview(db, row.id)!, done };
+  }
+
+  /**
+   * The branches the session's review can compare against, read on the
+   * machine that holds its code, in the picker's order. A desktop app too old
+   * to list them answers `supported: false`, and the person types a name.
+   */
+  async function branches(args: {
+    sessionId: string;
+    query?: string | null;
+    limit?: number;
+  }): Promise<OnDemandReviewBranchesResult> {
+    const session = deps.stmts.getSession.get(args.sessionId) as SessionRow | undefined;
+    if (!session) return { kind: 'refused', error: 'not_found', message: 'Session not found.' };
+    const transport = onDemandReviewTransport(session, { localServer: deps.isLocalServer() });
+    if (!transport) {
+      return {
+        kind: 'refused',
+        error: 'not_on_this_machine',
+        message: 'On-demand reviews run only for sessions on your own computer.',
+      };
+    }
+    const project = deps.findAgent(session.agent_id)?.project ?? null;
+    if (!project) {
+      return { kind: 'refused', error: 'not_found', message: "This session's project is gone." };
+    }
+    const folder = transport === 'local' ? localFolder(session, project) : null;
+    const remembered = getOnDemandBaseChoice(db, session.id);
+    const recent = recentOnDemandBaseChoices(db, session.id);
+    let refs: ReviewBranchRef[] = [];
+    let supported = true;
+    let message: string | null = null;
+    if (transport === 'local') {
+      if (!folder || !deps.listLocalBranches) {
+        supported = false;
+        message = folder
+          ? 'Branches cannot be listed here. Type the branch name.'
+          : 'This session has no folder yet.';
+      } else {
+        try {
+          refs = await deps.listLocalBranches({ folder, query: args.query ?? null });
+        } catch (err) {
+          supported = false;
+          message = `Could not list the branches: ${sanitizeFailureText(
+            err instanceof Error ? err.message : String(err),
+            300,
+          )}`;
+        }
+      }
+    } else {
+      const target = desktopRunnerTarget(session);
+      const owner = session.owner_user_id || null;
+      if (!deps.desktop || !target || !owner) {
+        supported = false;
+        message = 'This Hub cannot list branches on that machine.';
+      } else {
+        const outcome = await deps.desktop.registry.requestReviewBranches(owner, target.machineId, {
+          sessionId: session.id,
+          remoteProjectId: project.id,
+          query: args.query ?? null,
+        });
+        if (outcome.ok) refs = outcome.branches;
+        else {
+          supported = false;
+          message = outcome.message;
+        }
+      }
+    }
+    let defaultBranch: string | null = null;
+    try {
+      defaultBranch = await defaultBaseFor(session, project, transport, folder);
+    } catch {
+      defaultBranch = null;
+    }
+    return {
+      kind: 'ok',
+      branches: {
+        supported,
+        message,
+        defaultBranch,
+        baseChoice: remembered,
+        branches: orderReviewBranches(refs, {
+          defaultBranch,
+          remembered,
+          recent,
+          query: args.query ?? null,
+          limit: args.limit,
+        }),
+      },
+    };
   }
 
   function cancel(sessionId: string, reason?: string): CancelOnDemandReviewResult {
@@ -765,6 +942,9 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
     start,
     cancel,
     isRunning,
+    branches,
+    /** The branch the session's next review compares against when nobody picks; null: the default. */
+    baseChoice: (sessionId: string) => getOnDemandBaseChoice(db, sessionId),
     latest: (sessionId: string) => readLatestOnDemandReview(db, sessionId),
     history: (sessionId: string) => readOnDemandReviewHistory(db, sessionId),
   };

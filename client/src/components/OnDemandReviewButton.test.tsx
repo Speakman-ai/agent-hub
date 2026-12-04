@@ -86,7 +86,9 @@ describe('<OnDemandReviewButton />', () => {
 
     fireEvent.click(screen.getByTestId('on-demand-review-start'));
     await screen.findByTestId('on-demand-review-progress');
-    expect(screen.getByTestId('on-demand-review-progress').textContent).toContain('Reviewing 0:42');
+    expect(screen.getByTestId('on-demand-review-progress').textContent).toContain(
+      'Reviewing against main 0:42',
+    );
 
     get.mockResolvedValue({
       review: review({ status: 'cancelled', endedAt: 42_000 }),
@@ -136,5 +138,126 @@ describe('<OnDemandReviewButton />', () => {
     const { container } = renderButton({ machineId: 'other' });
     expect(container.textContent).toBe('');
     expect(get).not.toHaveBeenCalled();
+  });
+});
+
+describe('<OnDemandReviewButton /> branch choice', () => {
+  const branches = {
+    supported: true,
+    message: null,
+    defaultBranch: 'main',
+    baseChoice: null as string | null,
+    branches: [
+      {
+        name: 'release/2.3',
+        local: false,
+        remote: true,
+        remotes: ['upstream'],
+        isDefault: false,
+        remembered: false,
+        recent: false,
+        committedAt: 10,
+      },
+      {
+        name: 'main',
+        local: true,
+        remote: true,
+        remotes: ['origin'],
+        isDefault: true,
+        remembered: false,
+        recent: false,
+        committedAt: 5,
+      },
+    ],
+  };
+
+  it('starts against the default with one press, sending no branch', async () => {
+    vi.spyOn(api, 'getOnDemandReview').mockResolvedValue({
+      review: null,
+      history: [],
+      running: false,
+      baseChoice: null,
+    });
+    const start = vi
+      .spyOn(api, 'startOnDemandReview')
+      .mockResolvedValue({ review: review(), alreadyRunning: false });
+    renderButton();
+    expect(screen.getByTestId('on-demand-review-start').textContent).toBe('Review');
+    fireEvent.click(screen.getByTestId('on-demand-review-start'));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('s1', {}));
+  });
+
+  it('picks a branch from the menu, marks the default, and shows the remembered one', async () => {
+    const get = vi.spyOn(api, 'getOnDemandReview').mockResolvedValue({
+      review: null,
+      history: [],
+      running: false,
+      baseChoice: null,
+    });
+    vi.spyOn(api, 'listOnDemandReviewBranches').mockResolvedValue(branches);
+    const start = vi.spyOn(api, 'startOnDemandReview').mockResolvedValue({
+      review: review({ status: 'approved', endedAt: 42_000, baseBranch: 'release/2.3' }),
+      alreadyRunning: false,
+    });
+    renderButton();
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('on-demand-review-branch-toggle'));
+    const items = await screen.findAllByTestId('on-demand-review-branch');
+    expect(items.map((i) => i.textContent)).toEqual([
+      expect.stringContaining('release/2.3'),
+      expect.stringContaining('default'),
+    ]);
+    // A branch only upstream has is labelled with upstream, not origin.
+    expect(items[0].textContent).toContain('upstream');
+    expect(items[0].textContent).not.toContain('origin');
+    fireEvent.click(items[0]);
+    await waitFor(() => expect(start).toHaveBeenCalledWith('s1', { baseBranch: 'release/2.3' }));
+    expect(screen.getByTestId('on-demand-review-start').textContent).toBe(
+      'Review against release/2.3',
+    );
+  });
+
+  it('offers Use project default when a branch is remembered', async () => {
+    vi.spyOn(api, 'getOnDemandReview').mockResolvedValue({
+      review: null,
+      history: [],
+      running: false,
+      baseChoice: 'release/2.3',
+    });
+    vi.spyOn(api, 'listOnDemandReviewBranches').mockResolvedValue({
+      ...branches,
+      baseChoice: 'release/2.3',
+    });
+    const start = vi
+      .spyOn(api, 'startOnDemandReview')
+      .mockResolvedValue({ review: review(), alreadyRunning: false });
+    renderButton();
+    await waitFor(() =>
+      expect(screen.getByTestId('on-demand-review-start').textContent).toBe(
+        'Review against release/2.3',
+      ),
+    );
+    fireEvent.click(screen.getByTestId('on-demand-review-branch-toggle'));
+    fireEvent.click(await screen.findByTestId('on-demand-review-use-default'));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('s1', { baseBranch: null }));
+  });
+
+  it('refuses an invalid typed name before asking the Hub', async () => {
+    vi.spyOn(api, 'getOnDemandReview').mockResolvedValue({
+      review: null,
+      history: [],
+      running: false,
+    });
+    vi.spyOn(api, 'listOnDemandReviewBranches').mockResolvedValue(branches);
+    const start = vi.spyOn(api, 'startOnDemandReview');
+    renderButton();
+    fireEvent.click(screen.getByTestId('on-demand-review-branch-toggle'));
+    const search = await screen.findByTestId('on-demand-review-branch-search');
+    fireEvent.change(search, { target: { value: 'a..b' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect((await screen.findByTestId('on-demand-review-branch-problem')).textContent).toMatch(
+      /not a valid branch name/,
+    );
+    expect(start).not.toHaveBeenCalled();
   });
 });

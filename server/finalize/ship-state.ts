@@ -183,6 +183,10 @@ export interface FinalizeShipStateOnDemandReview {
   startedAt: number;
   endedAt: number | null;
   baseBranch: string | null;
+  /** The origin copy of the base, the local branch, or neither; null on older reviews. */
+  baseSource: 'remote' | 'local' | 'none' | null;
+  /** The remote whose copy was the base, when `baseSource` is `remote`. */
+  baseRemote: string | null;
   message: string | null;
   ranOn: string | null;
   findingCount: number;
@@ -718,6 +722,8 @@ function buildOnDemand(
       startedAt: latest.startedAt,
       endedAt: latest.endedAt,
       baseBranch: latest.baseBranch,
+      baseSource: latest.baseSource,
+      baseRemote: latest.baseRemote,
       message: latest.message,
       ranOn: latest.ranOn,
       findingCount: latest.findings.length,

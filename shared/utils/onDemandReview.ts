@@ -4,7 +4,13 @@
  * machine the session's code is on, so web and mobile offer it only where it
  * can work. Shared by web and mobile.
  */
-import { isDesktopRunSession, type DesktopRunSessionFields } from './desktopRunSession';
+import { isDesktopRunSession, type DesktopRunSessionFields } from './desktopRunSession.js';
+
+export {
+  isReviewBranchName,
+  REVIEW_BRANCH_NAME_MAX,
+  reviewBranchNameProblem,
+} from './reviewBranchName.js';
 
 export const ON_DEMAND_REVIEW_KIND = 'on_demand_review';
 export const ON_DEMAND_REVIEW_EVENT = 'on_demand_review';
@@ -34,6 +40,16 @@ export interface OnDemandReviewSummary {
   startedAt: number;
   endedAt: number | null;
   baseBranch: string | null;
+  /**
+   * Where the base came from: `remote` (a freshly fetched remote copy, see `baseRemote`),
+   * `local` (the local branch, no remote copy) or `none` (no such branch, only
+   * the changes since the last commit). Absent on older reviews.
+   */
+  baseSource?: OnDemandBaseSource | null;
+  /** The person chose this base for the review, instead of the default. */
+  baseChosen?: boolean;
+  /** The remote whose copy was the base, when `baseSource` is `remote`. */
+  baseRemote?: string | null;
   headSha: string | null;
   message: string | null;
   baseNote: string | null;
@@ -49,6 +65,83 @@ export interface OnDemandReviewSummary {
    */
   engineChoices?: string[] | null;
   findings: OnDemandFinding[];
+}
+
+export const ON_DEMAND_BASE_SOURCES = ['remote', 'local', 'none'] as const;
+export type OnDemandBaseSource = (typeof ON_DEMAND_BASE_SOURCES)[number];
+
+/** One branch the review can compare against, as the branch picker lists it. */
+export interface ReviewBranchOption {
+  name: string;
+  /** There is a local branch of this name. */
+  local: boolean;
+  /** A remote has a copy of it; the review compares with that, freshly fetched. */
+  remote: boolean;
+  /** The remotes that have it, `origin` first; empty when unknown (older desktop apps). */
+  remotes: string[];
+  /** What a review compares against when nobody picks: the PR base or the project default. */
+  isDefault: boolean;
+  /** The session's remembered choice. */
+  remembered: boolean;
+  /** Chosen for an earlier review of this session. */
+  recent: boolean;
+  /** Unix seconds of the newest commit on it; null when unknown. */
+  committedAt: number | null;
+}
+
+export interface OnDemandReviewBranches {
+  /** False when the machine cannot list branches (an older desktop app, which reviews only against the default). */
+  supported: boolean;
+  /** Why the list is missing, when it is. */
+  message: string | null;
+  defaultBranch: string | null;
+  /** The session's remembered choice; null: the default. */
+  baseChoice: string | null;
+  branches: ReviewBranchOption[];
+}
+
+/** Where a listed branch lives: `origin`, `origin, upstream`, `local only`, or `remote`. */
+export function reviewBranchWhere(
+  b: Pick<ReviewBranchOption, 'local' | 'remote'> & { remotes?: string[] },
+): string {
+  if (b.remotes?.length) return b.remotes.join(', ');
+  if (b.remote) return 'remote';
+  if (b.local) return 'local only';
+  return '';
+}
+
+/** `against release/2.3 (origin)`, `against wip (local only)`, `against main`. */
+export function onDemandBaseLabel(
+  review:
+    | Pick<OnDemandReviewSummary, 'baseBranch' | 'baseSource' | 'baseRemote'>
+    | null
+    | undefined,
+): string {
+  if (!review?.baseBranch) return '';
+  const where =
+    review.baseSource === 'remote'
+      ? ` (${review.baseRemote || 'origin'})`
+      : review.baseSource === 'local'
+        ? ' (local only)'
+        : '';
+  return `against ${review.baseBranch}${where}`;
+}
+
+/** The Review button's label: `Review`, or `Review against <branch>` for a remembered choice. */
+export function onDemandReviewLabel(
+  baseChoice: string | null | undefined,
+  defaultBranch?: string | null,
+): string {
+  return baseChoice && baseChoice !== defaultBranch ? `Review against ${baseChoice}` : 'Review';
+}
+
+/** Case-insensitive substring match on the branch name; an empty query keeps all. */
+export function filterReviewBranches<T extends { name: string }>(
+  branches: T[],
+  query: string,
+): T[] {
+  const q = query.trim().toLowerCase();
+  return q ? branches.filter((b) => b.name.toLowerCase().includes(q)) : branches;
 }
 
 export interface OnDemandReviewSession extends DesktopRunSessionFields {

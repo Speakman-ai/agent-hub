@@ -265,6 +265,7 @@ describe('desktop runner (Electron main)', () => {
         'skill-paths',
         'review-turn',
         'review-working-tree',
+        'review-branches',
       ],
       automatedTurns: true,
     });
@@ -674,6 +675,7 @@ describe('desktop runner (Electron main)', () => {
         'skill-paths',
         'review-turn',
         'review-working-tree',
+        'review-branches',
       ],
     });
   });
@@ -1573,6 +1575,39 @@ describe('Finalize review diffs', () => {
     socket.receive(diffFrame('elsewhere'));
     expect(socket.sent.filter((f) => f.type === 'review-diff-result')).toEqual([
       expect.objectContaining({ ok: false, code: 'not_linked', requestId: 'rd-1' }),
+    ]);
+    expect(t.forwarded).toEqual([]);
+  });
+});
+
+describe('on-demand review branch lists', () => {
+  const listFrame = (remoteProjectId = 'proj'): HubToRunnerFrame => ({
+    type: 'review-branches',
+    requestId: 'rb-1',
+    sessionId: 'sess-1',
+    remoteProjectId,
+    query: 'rel',
+  });
+
+  it('offers review-branches and forwards the request to the local server', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    const hello = socket.sent.find((f) => f.type === 'hello');
+    expect(hello && 'capabilities' in hello ? hello.capabilities : []).toContain('review-branches');
+    socket.receive(listFrame());
+    expect(t.forwarded).toEqual([
+      expect.objectContaining({ type: DESKTOP_RUNNER_IPC_IN, frame: listFrame() }),
+    ]);
+  });
+
+  it('refuses a project with no linked folder before the local server sees it', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive(listFrame('elsewhere'));
+    expect(socket.sent.filter((f) => f.type === 'review-branches-result')).toEqual([
+      expect.objectContaining({ ok: false, code: 'not_linked', requestId: 'rb-1' }),
     ]);
     expect(t.forwarded).toEqual([]);
   });

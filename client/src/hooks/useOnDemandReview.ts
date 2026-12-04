@@ -14,6 +14,8 @@ const POLL_MS = 2000;
  */
 export function useOnDemandReview(sessionId: string | null | undefined, enabled: boolean) {
   const [review, setReview] = useState<OnDemandReviewSummary | null>(null);
+  /** The remembered branch to review against; null: the default. */
+  const [baseChoice, setBaseChoice] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const current = useRef(sessionId);
   current.current = sessionId;
@@ -32,7 +34,10 @@ export function useOnDemandReview(sessionId: string | null | undefined, enabled:
     const asked = generation.current;
     try {
       const res = await api.getOnDemandReview(id);
-      if (current.current === id && generation.current === asked) apply(res.review ?? null);
+      if (current.current === id && generation.current === asked) {
+        apply(res.review ?? null);
+        setBaseChoice(res.baseChoice ?? null);
+      }
     } catch {
       // Keep the last state; the next poll or event retries.
     }
@@ -40,12 +45,15 @@ export function useOnDemandReview(sessionId: string | null | undefined, enabled:
 
   useEffect(() => {
     apply(null);
+    setBaseChoice(null);
     if (!enabled || !sessionId) return undefined;
     void refresh();
     const onEvent = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       if (isOnDemandReviewEvent(detail) && detail.sessionId === current.current) {
         apply(detail.review);
+        // A finished review may have remembered (or refused) its branch.
+        if (detail.review.status !== 'running') void refresh();
       }
     };
     window.addEventListener(ON_DEMAND_REVIEW_WINDOW_EVENT, onEvent);
@@ -59,16 +67,29 @@ export function useOnDemandReview(sessionId: string | null | undefined, enabled:
     return () => clearInterval(timer);
   }, [enabled, running, refresh]);
 
-  const start = useCallback(async () => {
-    if (!sessionId) return;
-    setStarting(true);
-    try {
-      const res = await api.startOnDemandReview(sessionId);
-      if (current.current === sessionId) apply(res.review);
-    } finally {
-      setStarting(false);
-    }
-  }, [sessionId, apply]);
+  /**
+   * `baseBranch`: a name reviews against it, null against the default and
+   * forgets the remembered branch, absent against the remembered one.
+   */
+  const start = useCallback(
+    async (opts: { baseBranch?: string | null } = {}) => {
+      if (!sessionId) return;
+      setStarting(true);
+      try {
+        const res = await api.startOnDemandReview(
+          sessionId,
+          opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {},
+        );
+        if (current.current === sessionId) {
+          apply(res.review);
+          if (opts.baseBranch !== undefined) setBaseChoice(opts.baseBranch);
+        }
+      } finally {
+        setStarting(false);
+      }
+    },
+    [sessionId, apply],
+  );
 
   const cancel = useCallback(async () => {
     if (!sessionId) return;
@@ -77,5 +98,5 @@ export function useOnDemandReview(sessionId: string | null | undefined, enabled:
     void refresh();
   }, [sessionId, refresh, apply]);
 
-  return { review, running, starting, start, cancel, refresh };
+  return { review, running, starting, start, cancel, refresh, baseChoice };
 }

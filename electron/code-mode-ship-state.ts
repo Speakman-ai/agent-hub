@@ -23,6 +23,8 @@ import {
   isPlainWebUrl,
   FINDING_REPLY_MAX,
   isRelativeWorktreePath,
+  SHIP_BASE_SOURCES,
+  withBaseRemote,
   SHIP_FINDING_REPLY_KINDS,
   SHIP_FINDING_REPLY_OUTCOMES,
   SHIP_FAILURE_KINDS,
@@ -33,6 +35,7 @@ import {
   SHIP_STATE_VERSION,
   shipRunAwaitingMerge,
   type EditorBridgeEventBody,
+  type ShipBaseSource,
   type ShipFailure,
   type ShipFailureKind,
   type ShipFinding,
@@ -315,6 +318,8 @@ function mapOnDemandReview(raw: unknown): ShipOnDemandReview | null {
     startedAt,
     finishedAt: iso(r.endedAt),
     baseBranch: str(r.baseBranch, 256),
+    ...withBaseSource(r.baseSource),
+    ...withBaseRemote(r.baseRemote),
     message: str(r.message, 4096),
     ranOn: str(r.ranOn, 255),
     findingCount: count !== null && count >= 0 ? count : 0,
@@ -322,6 +327,12 @@ function mapOnDemandReview(raw: unknown): ShipOnDemandReview | null {
     changesInProgress: r.changesInProgress === true,
     ...withEngineChoices(r.engineChoices),
   };
+}
+/** Where the review's base came from; nothing when absent or unknown. */
+function withBaseSource(raw: unknown): { baseSource?: ShipBaseSource } {
+  return (SHIP_BASE_SOURCES as readonly unknown[]).includes(raw)
+    ? { baseSource: raw as ShipBaseSource }
+    : {};
 }
 /** Engine ids for Review with another engine; nothing when absent or malformed. */
 function withEngineChoices(raw: unknown): { engineChoices?: string[] } {

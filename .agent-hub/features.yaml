@@ -555,8 +555,10 @@ features:
         local review,
         review uncommitted changes,
         on demand review,
+        review against branch,
+        review changes against,
       ]
-    description: For sessions that run on this machine (a desktop-run session in the desktop app on its own machine, or a session on the desktop app's local server), a Review button in the session header and in the Code mode panel header, and the Agent Hub editor command "Review changes" (Ctrl+Alt+R, Cmd+Alt+R on macOS), run the project's reviewer agent on that machine over the session's current changes against its base branch, uncommitted work included. Nothing is committed, pushed or rebased and no Finalize run is created. While it runs the button and the editor status bar show "Reviewing" with the elapsed time and Cancel; one review runs per session, it is refused while Finalize is reviewing, and starting Finalize cancels it. With no changes it says so and runs nothing. The reviewer's reply appears in the chat labelled "On-demand review", followed by a result block listing each finding with "Ask agent to fix" (sends the finding to the session agent). Findings with a file and line become editor comment threads and Checks view entries labelled "On-demand review"; they take replies but not disputes, and the next review replaces them. Mobile shows the action only to the owner of a desktop-run session whose machine is online, and shows the result block without Ask agent to fix.
+    description: For sessions that run on this machine (a desktop-run session in the desktop app on its own machine, or a session on the desktop app's local server), a Review button in the session header and in the Code mode panel header, and the Agent Hub editor command "Review changes" (Ctrl+Alt+R, Cmd+Alt+R on macOS), run the project's reviewer agent on that machine over the session's current changes against its base branch, uncommitted work included. Nothing is committed, pushed or rebased and no Finalize run is created. While it runs the button and the editor status bar show "Reviewing" with the elapsed time and Cancel; one review runs per session, it is refused while Finalize is reviewing, and starting Finalize cancels it. With no changes it says so and runs nothing. The reviewer's reply appears in the chat labelled "On-demand review", followed by a result block listing each finding with "Ask agent to fix" (sends the finding to the session agent). Findings with a file and line become editor comment threads and Checks view entries labelled "On-demand review"; they take replies but not disputes, and the next review replaces them. Mobile shows the action only to the owner of a desktop-run session whose machine is online, and shows the result block without Ask agent to fix. One press reviews against the default branch (the session's PR base, else the project default). The caret beside Review (a Branch button on mobile, the editor command "Review changes against...") lists the repository's local and remote branches from the machine with the code, searchable, with the default marked and the last used and recent choices first; a typed name that does not exist is refused. The pick is remembered per session and shown on the button ("Review against release/2.3") until "Use project default" clears it; it never changes the session's PR base or what Finalize targets. The diff uses the freshly fetched copy from the remote that has the branch (origin first) when there is one, else the local branch, and the result says which ("against release/2.3 (origin)", "(upstream)", "(local only)"); a failed fetch of a chosen branch is refused rather than compared with a stale copy.
     route: /#/
     steps:
       - In the desktop app, open a local (desktop-run or local-server) session with uncommitted edits
@@ -564,12 +566,14 @@ features:
       - Watch "Reviewing" with the elapsed time, then read the result in the chat
       - Press "Ask agent to fix" on a finding, then press Review again
       - Press Review on a session with no changes
+      - Open the caret beside Review, pick a release branch, then press Review again and pick Use project default
     proof:
       - The chat shows the reviewer's reply starting with "On-demand review" and a result block with the verdict and findings
       - Findings with a line show as editor comment threads labelled "On-demand review" with no Dispute action
       - Ask agent to fix sends the finding to the session agent as a message
       - A second review replaces the first review's threads; no Finalize run, commit or push appears
       - With no changes the chat says "Nothing to review" and no reviewer reply appears
+      - A review against a picked branch says "against <branch> (origin)" or "(local only)", the button then reads "Review against <branch>", and Use project default returns it to "Review"
     paths:
       - server/on-demand-review/**
       - server/routes/on-demand-review.ts
@@ -577,8 +581,11 @@ features:
       - shared/utils/onDemandReview.ts
       - client/src/components/OnDemandReviewButton.tsx
       - client/src/components/OnDemandReviewBlock.tsx
+      - client/src/components/OnDemandReviewBranchMenu.tsx
       - client/src/hooks/useOnDemandReview.ts
       - mobile/src/components/OnDemandReview.tsx
+      - mobile/src/components/OnDemandReviewBranchPicker.tsx
+      - shared/utils/reviewBranchName.ts
       - electron/code-mode-on-demand-review.ts
       - electron/vscode-extension/src/review-changes.ts
   - id: local-cloud-finalize

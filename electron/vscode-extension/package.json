@@ -186,6 +186,11 @@
         "category": "Agent Hub"
       },
       {
+        "command": "agentHub.reviewChangesAgainst",
+        "title": "Review changes against...",
+        "category": "Agent Hub"
+      },
+      {
         "command": "agentHub.cancelReview",
         "title": "Cancel review",
         "category": "Agent Hub"
