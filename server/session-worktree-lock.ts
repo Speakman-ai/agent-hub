@@ -5,7 +5,8 @@ export type SessionWorktreeLockOwner =
   | 'turn-start'
   | 'multi-agent-round'
   | 'finalize'
-  | 'discard';
+  | 'discard'
+  | 'sibling-rebase';
 
 const owners = new Map<string, SessionWorktreeLockOwner>();
 const waiters = new Map<string, Array<() => void>>();

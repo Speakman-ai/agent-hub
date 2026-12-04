@@ -892,6 +892,42 @@ describe('review frames', () => {
     ).toBe(true);
   });
 
+  it('carries the changed-files request and the dirty overlap', () => {
+    const req = {
+      type: 'finalize-git',
+      requestId: 'r1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      op: 'rebase',
+      baseBranch: 'main',
+      changedFiles: true,
+    };
+    expect(parseHubToRunnerFrame(req)).toEqual({ ok: true, frame: req });
+    const { changedFiles: _omit, ...plain } = req;
+    expect(parseHubToRunnerFrame({ ...req, changedFiles: 'yes' })).toEqual({
+      ok: true,
+      frame: plain,
+    });
+    const dirty = {
+      type: 'finalize-git-result',
+      requestId: 'r1',
+      sessionId: 's1',
+      ok: false,
+      code: 'dirty',
+      message: 'Uncommitted changes.',
+      state: {
+        branch: 'feature',
+        headSha: 'b'.repeat(40),
+        dirtyFiles: ['x.ts'],
+        overlapFiles: ['src/a.ts'],
+      },
+    };
+    expect(parseRunnerToHubFrame(dirty)).toEqual({ ok: true, frame: dirty });
+    expect(
+      parseRunnerToHubFrame({ ...dirty, state: { ...dirty.state, overlapFiles: 'src/a.ts' } }).ok,
+    ).toBe(false);
+  });
+
   it('refuses unknown finalize-git ops and option-like base branches', () => {
     const base = {
       type: 'finalize-git',

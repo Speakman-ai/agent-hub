@@ -791,6 +791,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       op: FinalizeGitOp;
       baseBranch: string;
       expectedBranch?: string | null;
+      changedFiles?: boolean;
     },
     timeoutMs = 10 * 60_000,
   ): Promise<DesktopRunnerFinalizeGitOutcome> {

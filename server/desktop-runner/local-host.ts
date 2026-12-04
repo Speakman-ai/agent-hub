@@ -308,6 +308,7 @@ export interface LocalRunnerHostDeps {
     op: FinalizeGitOp;
     baseBranch: string;
     expectedBranch?: string | null;
+    changedFiles?: boolean;
   }) => Promise<FinalizeGitState>;
   /** How often to check that a finished turn stays idle. */
   idlePollMs?: number;
@@ -963,6 +964,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         op: frame.op,
         baseBranch: frame.baseBranch,
         expectedBranch: frame.expectedBranch ?? null,
+        ...(frame.changedFiles === true ? { changedFiles: true } : {}),
       });
       out(hub.hubUrl, { type: 'finalize-git-result', requestId, sessionId, ok: true, state });
     } catch (err) {

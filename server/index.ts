@@ -202,6 +202,10 @@ import {
   sweepAllQaSessionRequests,
 } from './qa-session-runs.js';
 import createQaSessionRunRoutes from './routes/qa-session-runs.js';
+import {
+  initEpicSiblingRebase,
+  observeBroadcastForEpicSiblingRebase,
+} from './epic-sibling-rebase.js';
 import createCorrectionCheckRoutes from './routes/correction-checks.js';
 import createFindingCheckSuggestionRoutes from './routes/finding-check-suggestions.js';
 import { observeBroadcastForCorrectionChecks } from './correction-checks.js';
@@ -1049,6 +1053,12 @@ function broadcast(data: Record<string, unknown>): void {
     observeBroadcastForQaSessionRuns(data);
   } catch (err) {
     console.error('[qa] session request observer failed:', (err as Error).message);
+  }
+  // Other live sessions in a merged card's epic rebase onto the new base.
+  try {
+    observeBroadcastForEpicSiblingRebase(data);
+  } catch (err) {
+    console.error('[epic-rebase] observer failed:', (err as Error).message);
   }
   // A "Turn into a check" session is shipped once its work merges.
   try {
@@ -4038,6 +4048,37 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
 
     initQaAutoRerun(routeDeps);
     initQaSessionRuns(routeDeps);
+    initEpicSiblingRebase({
+      stmts: stmts!,
+      activeProcesses,
+      broadcast,
+      dispatchChat: (msg) => handleChat!(null, msg as unknown as ChatMessage),
+      drainQueue,
+      desktop: {
+        rebase: async (session, baseBranch) => {
+          const project = findAgent(session.agent_id)?.project;
+          const owner = session.owner_user_id;
+          const machineId = session.runner_machine_id;
+          if (!project || !owner || !machineId) {
+            return { ok: false, code: 'offline', message: 'No machine or owner for the session.' };
+          }
+          return desktopRunnerRegistry.requestFinalizeGit(owner, machineId, {
+            sessionId: session.id,
+            remoteProjectId: project.id,
+            op: 'rebase',
+            baseBranch,
+            expectedBranch: session.runner_branch ?? null,
+            changedFiles: true,
+          });
+        },
+        defaultBranch: async (session) => {
+          const project = findAgent(session.agent_id)?.project;
+          const owner = session.owner_user_id;
+          if (!project || !owner) return null;
+          return (await defaultOriginFor(project, owner)).defaultBranch;
+        },
+      },
+    });
     initReleaseSweeps(routeDeps);
     // Catch up on card / deployment events that landed while the server was down.
     if (process.env.NODE_ENV !== 'test') {
