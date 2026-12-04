@@ -37,6 +37,7 @@ import {
   type HubPtyCloseFrame,
   type HubPtyOpenFrame,
   type HubPtyResizeFrame,
+  type DesktopTurnAccess,
   type HubTurnFrame,
   type HubVerifyReplyFrame,
   type HubWorktreeCleanupFrame,
@@ -172,8 +173,11 @@ export interface LocalRunnerHostDeps {
   /** A CLI is running or a message is queued for the session. */
   isSessionBusy(sessionId: string): boolean;
   addBroadcastTap(tap: (data: Record<string, unknown>) => void): () => void;
-  /** Use the Hub's prompt for this session's spawns, continuations included. */
-  setSystemPrompt(sessionId: string, prompt: string): void;
+  /**
+   * Use the Hub's prompt and workspace access for this session's spawns,
+   * continuations included. Null access derives it from the local row.
+   */
+  setSystemPrompt(sessionId: string, prompt: string, access: DesktopTurnAccess | null): void;
   /** Back to the locally built prompt; called when the remote turn settles. */
   clearSystemPrompt(sessionId: string): void;
   ptyHost: {
@@ -859,7 +863,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       await snapshotTurn('start', sessionId, turnId, folder);
       snapshotted = true;
-      deps.setSystemPrompt(sessionId, frame.systemPrompt);
+      deps.setSystemPrompt(sessionId, frame.systemPrompt, frame.access ?? null);
       untap = deps.addBroadcastTap((data) => {
         if (data.sessionId !== sessionId) return;
         // The Hub knows the cloud agent, not the local one it was mapped to.

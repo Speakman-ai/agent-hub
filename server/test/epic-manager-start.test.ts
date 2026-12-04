@@ -376,6 +376,50 @@ describe('starting the epic manager', () => {
     expect(row.p).toBeNull();
   });
 
+  it("refuses to make a session on the owner's machine the epic's manager", async () => {
+    const { projectId } = await projectWithDev();
+    const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Machine epic');
+    getDb()
+      .prepare(
+        "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = 'mac-1' WHERE id = ?",
+      )
+      .run(sessionId);
+    const phaseBefore = phaseRow(phaseId);
+
+    const res = await request
+      .post(`/api/projects/${projectId}/board/epics/${epicId}/session-planning`)
+      .send({ sessionId, planning: false })
+      .expect(400);
+
+    expect(res.body).toMatchObject({
+      code: 'desktop_run_session',
+      error:
+        'Starting the epic from Epic mode is not available yet on sessions that run on a machine.',
+    });
+    expect(sessionRow(sessionId)).toMatchObject({ session_mode: 'scoping', epic_planning: 1 });
+    expect(epicRow(epicId).manager_session_id).toBeNull();
+    expect(phaseRow(phaseId)).toEqual(phaseBefore);
+  });
+
+  it('opens a Hub manager chat instead of adopting a planning session on a machine', async () => {
+    const { projectId, agentId } = await projectWithDev();
+    const { epicId, sessionId } = await scopedEpic(projectId, 'Machine planned epic');
+    getDb()
+      .prepare(
+        "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = 'mac-1' WHERE id = ?",
+      )
+      .run(sessionId);
+
+    await request
+      .put(`/api/projects/${projectId}/board/epics/${epicId}`)
+      .send({ autonomous: 1 })
+      .expect(200);
+
+    const managerId = expectStartedManager(epicId, agentId);
+    expect(managerId).not.toBe(sessionId);
+    expect(sessionRow(sessionId)).toMatchObject({ session_mode: 'scoping', epic_planning: 1 });
+  });
+
   it('refuses to start the epic from a chat that left Epic mode', async () => {
     const { projectId } = await projectWithDev();
     const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Left epic');

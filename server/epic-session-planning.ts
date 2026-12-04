@@ -8,6 +8,8 @@
  * Electron get the same transition.
  */
 import { answerStartsEpic, canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
+import { DESKTOP_RUN_EPIC_START_REFUSAL } from '../shared/utils/desktopRunModes.js';
+import { isDesktopRunSession } from './desktop-runner/session-runner.js';
 import { getDb } from './db.js';
 import { getEpicManager } from './epic-manager.js';
 import { pauseEpicDispatch } from './epic-session-close.js';
@@ -89,6 +91,11 @@ export async function setEpicSessionPlanning(
   }
   if (!canRunEpicFromSession(session)) {
     return fail(400, 'Turn on Epic mode in this session first', 'not_epic_mode');
+  }
+  // Planning off makes this chat the epic's manager, which runs on wake-ups
+  // the Hub starts; a session on the owner's machine cannot take those yet.
+  if (!planning && isDesktopRunSession(session)) {
+    return fail(400, DESKTOP_RUN_EPIC_START_REFUSAL, 'desktop_run_session');
   }
 
   // Another live chat already manages this epic. Handing it over silently

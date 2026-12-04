@@ -16,6 +16,8 @@ let agentId: string;
 let projectId: string;
 const broadcasts: Record<string, unknown>[] = [];
 let registration: RunnerRegistration;
+let currentRegistration: RunnerRegistration;
+let getStmtsRef: typeof import('../db.js').getStmts;
 
 const as = (user: string) => ({ 'x-test-user': user });
 
@@ -75,15 +77,31 @@ beforeAll(async () => {
     },
     { send: () => true, close: () => {} },
   );
+  // A current desktop app: applies a turn's read-only access.
+  currentRegistration = desktopRunnerRegistry.register(
+    {
+      userId: 'alice',
+      machineId: 'mac-3',
+      machineName: 'Alice Studio',
+      appVersion: '2.0.0',
+      folders: [{ remoteProjectId: projectId, folderName: 'desktop-run' }],
+      capabilities: ['turn-access'],
+    },
+    { send: () => true, close: () => {} },
+  );
+  getStmtsRef = getStmts;
 });
 
-afterAll(() => registration?.unregister());
+afterAll(() => {
+  registration?.unregister();
+  currentRegistration?.unregister();
+});
 
-async function createDesktopSession(): Promise<Record<string, unknown>> {
+async function createDesktopSession(machineId = 'mac-1'): Promise<Record<string, unknown>> {
   const res = await request
     .post(`/api/agents/${agentId}/sessions`)
     .set(as('alice'))
-    .send({ name: 'On my Mac', runner: { kind: 'desktop', machineId: 'mac-1' } })
+    .send({ name: 'On my Mac', runner: { kind: 'desktop', machineId } })
     .expect(200);
   return res.body as Record<string, unknown>;
 }
@@ -171,9 +189,64 @@ describe('automation on a desktop-run session', () => {
     const res = await request
       .patch(`/api/sessions/${session.id}`)
       .set(as('alice'))
-      .send({ session_mode: 'consult' })
+      .send({ session_mode: 'orchestrate' })
       .expect(400);
     expect(res.body.error).toBe('desktop_run_session');
+  });
+});
+
+describe('session modes on a desktop-run session', () => {
+  const patch = (id: unknown, body: Record<string, unknown>) =>
+    request.patch(`/api/sessions/${id}`).set(as('alice')).send(body);
+
+  it('takes Epic mode, Skill Builder and ask mode (Consult)', async () => {
+    const session = await createDesktopSession('mac-3');
+    const epic = await patch(session.id, { session_mode: 'scoping' }).expect(200);
+    expect(epic.body.session_mode).toBe('scoping');
+    const sb = await patch(session.id, { session_mode: 'skill-builder' }).expect(200);
+    expect(sb.body.session_mode).toBe('skill-builder');
+    await patch(session.id, { session_mode: 'chat' }).expect(200);
+    // Ask mode is stored as Consult.
+    const ask = await patch(session.id, { ask_mode: true }).expect(200);
+    expect(ask.body.session_mode).toBe('consult');
+    await patch(session.id, { session_mode: 'chat' }).expect(200);
+    await request
+      .put(`/api/sessions/${session.id}/ask-mode`)
+      .set(as('alice'))
+      .send({ enabled: true })
+      .expect(200);
+  });
+
+  it('refuses Orchestrate and other closed modes, naming the mode', async () => {
+    const session = await createDesktopSession('mac-3');
+    const res = await patch(session.id, { session_mode: 'orchestrate' }).expect(400);
+    expect(res.body).toEqual({
+      error: 'desktop_run_session',
+      message: 'Orchestrate is not available yet on sessions that run on a machine.',
+    });
+    const put = await request
+      .put(`/api/sessions/${session.id}/mode`)
+      .set(as('alice'))
+      .send({ mode: 'orchestrate' });
+    expect(put.status).toBe(400);
+  });
+
+  it('refuses Epic mode that would come back with planning off', async () => {
+    const session = await createDesktopSession('mac-3');
+    getStmtsRef().setSessionEpicPlanning.run(0, session.id);
+    const res = await patch(session.id, { session_mode: 'scoping' }).expect(400);
+    expect(res.body.message).toBe(
+      'Starting the epic from Epic mode is not available yet on sessions that run on a machine.',
+    );
+  });
+
+  it('tells an app that cannot run read-only turns to update', async () => {
+    const session = await createDesktopSession('mac-1');
+    const res = await patch(session.id, { session_mode: 'scoping' }).expect(400);
+    expect(res.body.message).toMatch(/^Update the Agent Hub desktop app/);
+    await patch(session.id, { ask_mode: true }).expect(400);
+    // Skill Builder needs no read-only access, so the older app can run it.
+    await patch(session.id, { session_mode: 'skill-builder' }).expect(200);
   });
 });
 

@@ -163,7 +163,13 @@ describe('desktop runner (Electron main)', () => {
       machineName: 'Ana Mac',
       appVersion: '9.9.9',
       folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
-      capabilities: ['preview', 'preview-verify', 'session-worktree', 'session-cleanup'],
+      capabilities: [
+        'preview',
+        'preview-verify',
+        'session-worktree',
+        'session-cleanup',
+        'turn-access',
+      ],
     });
   });
 
@@ -178,6 +184,7 @@ describe('desktop runner (Electron main)', () => {
         'preview-verify',
         'session-worktree',
         'session-cleanup',
+        'turn-access',
       ],
     });
   });

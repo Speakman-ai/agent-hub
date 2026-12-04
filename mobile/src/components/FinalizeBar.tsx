@@ -39,6 +39,7 @@ import { useApp } from '../context/AppContext';
 import { discardBlockedReason } from '@shared/utils/discardChanges';
 import { isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
 import { desktopRunFinalizeBlock } from '@shared/utils/desktopRunSession';
+import { desktopRunControlBlock } from '@shared/utils/desktopRunModes';
 import DiscardChangesButton from './DiscardChangesButton';
 import SessionQaControl from './SessionQaControl';
 import { useNavigation } from '@react-navigation/native';
@@ -155,6 +156,7 @@ export default function FinalizeBar({
     async (value: any) => {
       setMenuOpen(false);
       if (value === 'design' && !canDesignMode) return;
+      if (desktopRunControlBlock(session, value)) return;
       // Collapse the (possibly multi-axis) change into ONE atomic PATCH. Applying
       // the axes as separate calls risked a partial commit — e.g. clearing ship
       // intent succeeds but the mode switch then fails its worktree check — and
@@ -180,7 +182,7 @@ export default function FinalizeBar({
         reportError(err?.message || 'Failed to update session mode');
       }
     },
-    [sessionId, mode, automation, askMode, canDesignMode, project, onChanged, reportError],
+    [sessionId, session, mode, automation, askMode, canDesignMode, project, onChanged, reportError],
   );
   const handleFinalize = useCallback(async () => {
     if (busy) return;
@@ -434,10 +436,12 @@ export default function FinalizeBar({
               <ScrollView>
                 {controlOptions.map((opt: any) => {
                   const active = opt.value === selectedValue;
-                  const optDisabled = opt.value === 'design' && !canDesignMode;
+                  const desktopBlock = desktopRunControlBlock(session, opt.value);
+                  const optDisabled = (opt.value === 'design' && !canDesignMode) || !!desktopBlock;
                   return (
                     <TouchableOpacity
                       key={opt.value}
+                      testID={`finalize-automation-option-${opt.value}`}
                       style={[
                         styles.menuItem,
                         active && styles.menuItemActive,
@@ -460,9 +464,10 @@ export default function FinalizeBar({
                             {opt.label}
                           </Text>
                           <Text style={styles.menuItemDesc}>
-                            {optDisabled
-                              ? 'Needs a session with an isolated worktree'
-                              : opt.description}
+                            {desktopBlock ??
+                              (optDisabled
+                                ? 'Needs a session with an isolated worktree'
+                                : opt.description)}
                           </Text>
                         </View>
                       </View>

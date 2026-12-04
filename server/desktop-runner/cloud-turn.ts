@@ -17,7 +17,11 @@
 import { v4 as uuidv4 } from 'uuid';
 import { wrapGuestChatProcess, type ActiveChatProcess } from '../active-chat-process.js';
 import type { BroadcastFn } from '../types.js';
-import type { LocalDevServerSpec } from '../../shared/utils/desktopRunnerProtocol.js';
+import type {
+  DesktopTurnAccess,
+  LocalDevServerSpec,
+} from '../../shared/utils/desktopRunnerProtocol.js';
+import { DESKTOP_RUN_UPDATE_APP_REFUSAL } from '../../shared/utils/desktopRunModes.js';
 import {
   DesktopRunnerTurnError,
   type DesktopRunnerRegistry,
@@ -65,6 +69,8 @@ export interface DesktopTurnArgs {
   cliSessionId: string | null;
   /** The project's dev server, so the agent's `preview` start can run it on the machine. */
   devServer?: LocalDevServerSpec | null;
+  /** Workspace access from the session's mode; null or absent runs unrestricted. */
+  access?: DesktopTurnAccess | null;
 }
 
 /** Local events that describe local state the cloud keeps for itself. */
@@ -192,6 +198,18 @@ export async function runDesktopRunnerTurn(
     );
   };
 
+  // An app without `turn-access` would drop the access and run the turn with
+  // full write access, so a restricted turn is refused instead.
+  if (
+    args.access &&
+    deps.registry.getRunner(args.ownerUserId, target.machineId) &&
+    !deps.registry.supports(args.ownerUserId, target.machineId, 'turn-access')
+  ) {
+    fail(DESKTOP_RUN_UPDATE_APP_REFUSAL);
+    deps.recomputeState(sessionId);
+    return;
+  }
+
   let turn: DesktopRunnerTurn;
   try {
     turn = deps.registry.sendTurn(args.ownerUserId, target.machineId, {
@@ -205,6 +223,7 @@ export async function runDesktopRunnerTurn(
       systemPrompt: args.systemPrompt,
       cliSessionId: args.cliSessionId,
       ...(args.devServer ? { devServer: args.devServer } : {}),
+      ...(args.access ? { access: args.access } : {}),
     });
   } catch (err) {
     const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';

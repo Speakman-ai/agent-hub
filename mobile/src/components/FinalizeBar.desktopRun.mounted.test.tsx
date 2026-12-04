@@ -71,4 +71,28 @@ describe('FinalizeBar on a desktop-run session', () => {
     );
     expect(startFinalizeRunForSession).not.toHaveBeenCalled();
   });
+
+  it('offers the modes a session on a machine can use and disables the rest with the reason', async () => {
+    await act(async () => {
+      TestRenderer.create(
+        React.createElement(FinalizeBar, {
+          projectId: 'p1',
+          sessionId: 's1',
+          session: {
+            id: 's1',
+            session_mode: 'chat',
+            runner_kind: 'desktop',
+            runner_machine_id: 'mac-1',
+            runner_machine_name: 'Ana Mac',
+          },
+          hasChanges: false,
+        }),
+      );
+    });
+    const option = (v: string) => touchables.get(`finalize-automation-option-${v}`);
+    expect(option('orchestrate').disabled).toBe(true);
+    for (const v of ['scoping', 'consult', 'merge']) {
+      expect(option(v).disabled, v).toBe(false);
+    }
+  });
 });

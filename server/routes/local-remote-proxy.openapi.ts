@@ -25,7 +25,7 @@ const Params = z.object({
     .openapi({ description: 'Local project id. Rewritten to the linked remote project id.' }),
   rest: z.string().openapi({
     description:
-      'Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404.',
+      'Path under the project: `board`, `board/...` (cards, comments, epics, phases, blockers, card templates), `wiki`, `wiki/...`, `skills`, `skills/...`, or for GET only `notes`, `notes/...` and `memory`. Anything else is 404.',
   }),
 });
 const Passthrough = z.unknown().openapi({ description: 'Body of the matching remote route.' });
@@ -34,7 +34,7 @@ const err = (description: string) => ({ description, content: json(ErrorResponse
 
 const PATH = '/api/local/remote-proxy/api/projects/{projectId}/{rest}';
 const DESCRIPTION =
-  'Forwards a board or wiki request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff.';
+  'Forwards a board, wiki or skill request from a session of a linked local project to the remote Hub project, with the key saved in the desktop app. The session header is not forwarded; `sessionId` / `session_id` are removed from card create and update bodies, and cards the session creates or links are recorded locally for the handoff. For a session the cloud Hub runs on this machine, whose id is the cloud id, card and epic creates carry that id instead.';
 const responses = {
   200: { description: 'The remote response, passed through.', content: json(Passthrough) },
   404: err(

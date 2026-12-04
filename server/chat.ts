@@ -1,6 +1,7 @@
 import { logToolError } from './tool-errors.js';
 import {
   desktopRunnerSystemPromptFor,
+  desktopRunnerTurnAccessFor,
   desktopRunnerWorktreeFor,
   isCloudRunLocalSession,
 } from './desktop-runner/turn-context.js';
@@ -9,6 +10,7 @@ import { desktopRunPreviewStep } from './desktop-runner/local-preview-react.js';
 import { localDevServerSpecFromConfig } from './desktop-runner/hub-preview.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import { runDesktopRunnerTurn } from './desktop-runner/cloud-turn.js';
+import { desktopTurnAccess } from './desktop-runner/turn-access.js';
 import {
   DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE,
   desktopHandoffInFlight,
@@ -3968,6 +3970,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         }
         const skillBuilderPreamble = buildSkillBuilderModePreamble({
           project: project as Project,
+          runsOnMachine: !!desktopTarget,
         });
         enrichedPrompt = `${skillBuilderPreamble}\n\n${enrichedPrompt}`;
       }
@@ -4204,6 +4207,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             systemPrompt: enrichedPrompt,
             cliSessionId: session!.engine_session_id || null,
             devServer: localDevServerSpecFromConfig((project as Project).prEnv?.devServer),
+            // The machine applies the mode's read-only flags and git block;
+            // the prompt alone does not enforce them.
+            access: desktopTurnAccess({
+              session: session!,
+              workflowProject: isWorkflowProject(project as Project),
+              hasWorktree: true,
+              spikeSession: scopingSpikeSession,
+            }),
           },
         );
         return;
@@ -4805,12 +4816,16 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         engine === 'claude-code' && sidebarTurn && isNewEngineSession
           ? session!.fork_from_engine_session_id?.trim() || null
           : null;
-      const cliAccess = resolveCliWorkspaceAccess({
-        session: session!,
-        workflowProject: isWorkflowProject(project as Project),
-        hasWorktree: cwdIsOwnWorktree,
-        spikeSession: scopingSpikeSession,
-      });
+      // A desktop-run turn uses the access its Hub derived from the cloud
+      // session's mode; the local row does not carry that mode.
+      const cliAccess =
+        desktopRunnerTurnAccessFor(sessionId) ??
+        resolveCliWorkspaceAccess({
+          session: session!,
+          workflowProject: isWorkflowProject(project as Project),
+          hasWorktree: cwdIsOwnWorktree,
+          spikeSession: scopingSpikeSession,
+        });
       const readOnlyCliSession = cliAccess.readOnly;
       const committable = shouldPinLocalCommitReminder({
         hasWorktree: cwdIsOwnWorktree,

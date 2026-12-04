@@ -1,6 +1,7 @@
 import {
   clearDesktopRunnerSystemPrompt,
   desktopRunnerSystemPromptFor,
+  desktopRunnerTurnAccessFor,
   setDesktopRunnerSystemPrompt,
 } from './turn-context.js';
 import {
@@ -70,9 +71,9 @@ function makeDeps(overrides: Partial<LocalRunnerHostDeps> = {}) {
       taps.add(tap);
       return () => taps.delete(tap);
     },
-    setSystemPrompt: (id, p) => {
+    setSystemPrompt: (id, p, access) => {
       prompts.set(id, p);
-      setDesktopRunnerSystemPrompt(id, p);
+      setDesktopRunnerSystemPrompt(id, p, access);
     },
     clearSystemPrompt: clearDesktopRunnerSystemPrompt,
     ptyHost: {
@@ -122,6 +123,25 @@ async function settle(sent: HostOutboundMessage[], turnId = 't1') {
 }
 
 describe('local desktop runner host', () => {
+  it("holds the turn's access for its spawns and drops it when the turn ends", async () => {
+    const t = makeDeps();
+    const access = { readOnly: true, blockCodeMutationTools: false, blockGitWrites: true };
+    const seen: unknown[] = [];
+    t.deps.handleChat = vi.fn(async (msg) => {
+      seen.push(desktopRunnerTurnAccessFor(msg.sessionId));
+    });
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn({ access })));
+    await settle(t.sent);
+    expect(seen).toEqual([access]);
+    expect(desktopRunnerTurnAccessFor('cloud-s1')).toBeUndefined();
+
+    // The next turn has no access, so it spawns unrestricted.
+    host.handleMessage(inbound(turn({ turnId: 't2' })));
+    await settle(t.sent, 't2');
+    expect(seen).toEqual([access, undefined]);
+  });
+
   it('gives a session first created by a terminal open a model when the local agent has none', async () => {
     const t = makeDeps();
     t.deps.ptyHost = {
