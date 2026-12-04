@@ -267,6 +267,7 @@ export function createCodeModeWindow(opts: {
       tab,
       cardId: target && 'cardId' in target ? target.cardId : null,
       epicId: target && 'epicId' in target ? target.epicId : null,
+      log: target && 'log' in target ? target.log : null,
     });
     if (!url) {
       setPanelState({

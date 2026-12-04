@@ -195,13 +195,15 @@ function mapJob(raw: unknown): ShipJob | null {
   const started = int(r.startedAt);
   const ended = int(r.endedAt);
   const step = int(r.logStepIndex);
-  return {
+  const job: ShipJob = {
     name,
     shard: str(r.matrixKey, 256) ?? '',
     status,
     durationMs: started !== null && ended !== null && ended >= started ? ended - started : null,
     logStepIndex: step !== null && step >= 0 ? step : null,
   };
+  if (r.failuresCapped === true) job.failuresCapped = true;
+  return job;
 }
 
 async function mapLocation(

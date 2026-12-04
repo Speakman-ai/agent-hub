@@ -76,8 +76,33 @@ export type EditorBridgeRequest =
   /** A file as it was in a commit (worktree-relative path), to map review lines onto the file now. */
   | { type: 'reviewedFile'; commit: string; path: string };
 
-/** What a panel tab opens on: a card on the Board tab, an epic on the Epic tab. */
-export type EditorPanelTarget = { cardId: string } | { epicId: string };
+/**
+ * What a panel tab opens on: a card on the Board tab, an epic on the Epic
+ * tab, a Finalize step's log over the Chat tab.
+ */
+export type EditorPanelTarget = { cardId: string } | { epicId: string } | { log: EditorPanelLog };
+
+/** A Finalize step log; `stepIndex` starts at 1 as the Hub numbers steps. */
+export interface EditorPanelLog {
+  runId: string;
+  stepIndex: number;
+  /** The log viewer's title, such as the job name; null shows the step number. */
+  name: string | null;
+}
+
+const PANEL_LOG_NAME_MAX = 256;
+
+function parsePanelLog(raw: unknown): EditorPanelLog | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (!isHubId(r.runId)) return null;
+  if (typeof r.stepIndex !== 'number' || !Number.isInteger(r.stepIndex) || r.stepIndex < 1) {
+    return null;
+  }
+  if (r.name !== null && r.name !== undefined && typeof r.name !== 'string') return null;
+  const name = typeof r.name === 'string' ? r.name.trim().slice(0, PANEL_LOG_NAME_MAX) : '';
+  return { runId: r.runId, stepIndex: r.stepIndex, name: name || null };
+}
 
 const HUB_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -98,9 +123,15 @@ function parsePanelTarget(
   if (tab === 'epic' && isHubId(r.epicId) && r.cardId === undefined) {
     return { ok: true, value: { epicId: r.epicId } };
   }
+  const log =
+    tab === 'chat' && r.cardId === undefined && r.epicId === undefined
+      ? parsePanelLog(r.log)
+      : null;
+  if (log) return { ok: true, value: { log } };
   return {
     ok: false,
-    message: 'target must be a cardId for the board tab or an epicId for the epic tab.',
+    message:
+      'target must be a cardId for the board tab, an epicId for the epic tab or a log for the chat tab.',
   };
 }
 
@@ -577,6 +608,8 @@ export interface ShipJob {
   durationMs: number | null;
   /** The Finalize step whose output explains the job, for opening its log on the Hub. */
   logStepIndex: number | null;
+  /** Some of the job's lint or typecheck failures were left out (the Hub caps them per job and run). */
+  failuresCapped?: boolean;
 }
 
 export interface ShipLocation {
@@ -800,7 +833,9 @@ function parseShipJob(raw: unknown): ShipJob | null {
   const logStepIndex = nonNegInt(r.logStepIndex);
   if (!name || shard === null || !status || durationMs === undefined) return null;
   if (logStepIndex === undefined) return null;
-  return { name, shard, status, durationMs, logStepIndex };
+  const job: ShipJob = { name, shard, status, durationMs, logStepIndex };
+  if (r.failuresCapped === true) job.failuresCapped = true;
+  return job;
 }
 
 function parseShipFailure(raw: unknown): ShipFailure | null {

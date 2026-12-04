@@ -9,7 +9,9 @@ import {
   DEFAULT_PANEL_TAB,
   PANEL_TABS,
   buildPanelPath,
+  parsePanelLog,
   parsePanelTab,
+  type PanelLogTarget,
   type PanelTab,
 } from '@shared/utils/panelRoute';
 
@@ -414,7 +416,7 @@ export function panelNavigationState(panel: PanelRoute): NavigationState {
  * lookup.
  */
 export { PANEL_TABS, DEFAULT_PANEL_TAB, parsePanelTab, buildPanelPath };
-export type { PanelTab };
+export type { PanelTab, PanelLogTarget };
 
 export type PanelRoute = {
   projectId: string;
@@ -425,6 +427,8 @@ export type PanelRoute = {
   cardId?: string | null;
   /** Epic tab: the epic the desktop editor asked the panel to show. */
   epicId?: string | null;
+  /** Chat tab: the Finalize step log the desktop editor asked the panel to open. */
+  log?: PanelLogTarget | null;
   /** Whatever precedes `/panel` (a deployment path prefix, if any). */
   basePath: string;
 };
@@ -461,6 +465,8 @@ export function parsePanelPath(pathname?: unknown, search?: unknown): PanelRoute
   const epicId = route.tab === 'epic' ? cleanSegment(params.get('epic')) : null;
   if (cardId) route.cardId = cardId;
   if (epicId) route.epicId = epicId;
+  const log = route.tab === 'chat' ? parsePanelLog(params) : null;
+  if (log) route.log = log;
   return route;
 }
 

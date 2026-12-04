@@ -71,6 +71,17 @@ describe('panel URL', () => {
     ).toBe('https://example.com/agent-hub/panel/proj/session/s-1/epic?epic=e-1');
   });
 
+  it('opens a Finalize step log over the Chat tab', () => {
+    expect(
+      buildCodeModePanelUrl(HUB, {
+        projectId: 'proj',
+        sessionId: 's-1',
+        tab: 'chat',
+        log: { runId: 'run-1', stepIndex: 3, name: 'e2e (2)' },
+      }),
+    ).toBe('https://hub.example.com/panel/proj/session/s-1?log=run-1%3A3&logName=e2e+%282%29');
+  });
+
   it('refuses a non-http Hub URL', () => {
     expect(buildCodeModePanelUrl('file:///etc', { projectId: 'p', sessionId: 's' })).toBeNull();
   });

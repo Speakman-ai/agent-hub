@@ -129,6 +129,7 @@ const ctl = vi.hoisted(() => ({
       getSessionHandoffs: vi.fn().mockResolvedValue([]),
       getSessionProgress: vi.fn().mockResolvedValue({ steps: [] }),
       ensureSessionWorkspace: vi.fn().mockResolvedValue({ ok: true, skipped: true } as any),
+      getFinalizeStepOutput: vi.fn().mockResolvedValue({ lines: [] }),
     },
   };
 });
@@ -234,6 +235,29 @@ describe('App: compact Hub panel route', () => {
     await bootApp();
     await waitFor(() => expect(ctl.epicProps?.epicId).toBe('epic-9'));
     expect(screen.getByTestId('hub-panel-tab-epic').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('opens the Finalize step log the editor asked for over the chat', async () => {
+    window.history.replaceState(null, '', '/panel/proj-1/session/sess-1?log=run-1:3&logName=lint');
+    await bootApp();
+    const modal = await screen.findByTestId('finalize-step-log-modal');
+    expect(modal.textContent).toContain('lint logs');
+    const { api } = await import('./utils/api.js');
+    await waitFor(() =>
+      expect(api.getFinalizeStepOutput).toHaveBeenCalledWith(
+        'proj-1',
+        'run-1',
+        3,
+        expect.anything(),
+      ),
+    );
+    expect(screen.getByTestId('hub-panel-tab-chat').getAttribute('aria-selected')).toBe('true');
+    // The URL drops the log so a reload does not open it again.
+    await waitFor(() => expect(window.location.search).toBe(''));
+    await act(async () => {
+      fireEvent.click(modal);
+    });
+    expect(screen.queryByTestId('finalize-step-log-modal')).toBeNull();
   });
 
   it('keeps a card link inside the panel', async () => {

@@ -117,6 +117,7 @@ import FinalizeAutomationSelect from './components/finalize/FinalizeAutomationSe
 import EpicPlanningToggle from './components/EpicPlanningToggle';
 import SessionQaControl from './components/finalize/SessionQaControl';
 import FinalizeChecksLiveBlock from './components/finalize/FinalizeChecksLiveBlock';
+import FinalizeStepLogModal from './components/finalize/FinalizeStepLogModal';
 import ResolveSessionPrBanner from './components/ResolveSessionPrBanner';
 import SessionApprovalBanner from './components/SessionApprovalBanner';
 import SessionPollerBanner from './components/SessionPollerBanner';
@@ -373,6 +374,7 @@ import {
   parsePanelPath,
   PANEL_NO_EPIC_VIEW,
   type PanelLinkTarget,
+  type PanelLogTarget,
   type PanelTab,
 } from './utils/navigation';
 import { HubPanelFrame, HubPanelNoEpic } from './components/HubPanelShell';
@@ -1417,7 +1419,7 @@ export default function App({ initialView }: any = {}) {
       const tab = panelTabForView(currentView);
       if (!tab) return;
       // The card or epic the page opened on is not kept once the user moves on.
-      const nextUrl = `${buildPanelPath({ ...panelRoute, tab, cardId: null, epicId: null })}${window.location.hash}`;
+      const nextUrl = `${buildPanelPath({ ...panelRoute, tab, cardId: null, epicId: null, log: null })}${window.location.hash}`;
       const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       if (current === nextUrl) {
         routeUrlInitializedRef.current = true;
@@ -5459,6 +5461,8 @@ export default function App({ initialView }: any = {}) {
 
   // Panel: the session row names its agent (when the URL does not) and its epic.
   const [panelSession, setPanelSession] = useState<any>(null);
+  // The editor's Open job log loads the panel on the Chat tab with the step to show.
+  const [panelLog, setPanelLog] = useState<PanelLogTarget | null>(panelRoute?.log ?? null);
   const [panelSessionLoaded, setPanelSessionLoaded] = useState(false);
   useEffect(() => {
     if (!panelRoute) return;
@@ -10208,6 +10212,16 @@ export default function App({ initialView }: any = {}) {
             </>
           )}
         </HubPanelFrame>
+        {panelRoute && panelLog && (
+          <FinalizeStepLogModal
+            open
+            projectId={panelRoute.projectId}
+            runId={panelLog.runId}
+            stepIndex={panelLog.stepIndex}
+            stepName={panelLog.name}
+            onClose={() => setPanelLog(null)}
+          />
+        )}
 
         {/* Keyboard shortcuts help */}
         <ShortcutsHelpModal

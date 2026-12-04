@@ -501,6 +501,26 @@ describe('panel route', () => {
     );
   });
 
+  it('carries a Finalize step log on the Chat tab', () => {
+    const log = { runId: 'run-1', stepIndex: 3, name: 'lint' };
+    const path = buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'chat', log });
+    expect(path).toBe('/panel/p/session/s?log=run-1%3A3&logName=lint');
+    const [pathname, query] = path.split('?');
+    expect(parsePanelPath(pathname, `?${query}`)?.log).toEqual(log);
+    expect(parsePanelPath('/panel/p/session/s', '?log=run-1:2')?.log).toEqual({
+      runId: 'run-1',
+      stepIndex: 2,
+      name: null,
+    });
+    // Only on the Chat tab, and only a well-formed run id and step.
+    expect(buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'board', log })).toBe(
+      '/panel/p/session/s/board',
+    );
+    expect(parsePanelPath('/panel/p/session/s/board', '?log=run-1:3')).not.toHaveProperty('log');
+    expect(parsePanelPath('/panel/p/session/s', '?log=run-1:0')).not.toHaveProperty('log');
+    expect(parsePanelPath('/panel/p/session/s', '?log=../x:3')).not.toHaveProperty('log');
+  });
+
   it('opens the panel on the card or epic it names', () => {
     const card = parsePanelPath('/panel/p/session/s/board', '?card=c1')!;
     expect(panelNavigationState(card)).toMatchObject({ view: 'kanban:p', cardId: 'c1' });

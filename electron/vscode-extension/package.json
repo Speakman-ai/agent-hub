@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed, Finalize and its review findings, and the session's epic.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed, Finalize with its failed checks and review findings, and the session's epic.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -160,6 +160,29 @@
         "command": "agentHub.review.reveal",
         "title": "Show the finding",
         "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.checks.sendFailure",
+        "title": "Send failure to chat",
+        "category": "Agent Hub",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "agentHub.checks.sendJobFailures",
+        "title": "Send failures to chat",
+        "category": "Agent Hub",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "agentHub.checks.openJobLog",
+        "title": "Open job log",
+        "category": "Agent Hub",
+        "icon": "$(output)"
+      },
+      {
+        "command": "agentHub.checks.openFailure",
+        "title": "Open the failure",
+        "category": "Agent Hub"
       }
     ],
     "menus": {
@@ -217,6 +240,36 @@
           "command": "agentHub.review.dispute",
           "when": "view == agentHub.checks && viewItem =~ /^agentHubFinding .* open$/",
           "group": "inline@2"
+        },
+        {
+          "command": "agentHub.checks.openJobLog",
+          "when": "view == agentHub.checks && viewItem == 'agentHubFailedJob log'",
+          "group": "inline@1"
+        },
+        {
+          "command": "agentHub.checks.sendJobFailures",
+          "when": "view == agentHub.checks && viewItem =~ /^agentHubFailedJob/",
+          "group": "inline@2"
+        },
+        {
+          "command": "agentHub.checks.openJobLog",
+          "when": "view == agentHub.checks && viewItem == 'agentHubFailedJob log'",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentHub.checks.sendJobFailures",
+          "when": "view == agentHub.checks && viewItem =~ /^agentHubFailedJob/",
+          "group": "navigation@2"
+        },
+        {
+          "command": "agentHub.checks.sendFailure",
+          "when": "view == agentHub.checks && viewItem == agentHubFailure",
+          "group": "inline@1"
+        },
+        {
+          "command": "agentHub.checks.sendFailure",
+          "when": "view == agentHub.checks && viewItem == agentHubFailure",
+          "group": "navigation@1"
         }
       ],
       "commandPalette": [
@@ -254,6 +307,18 @@
         },
         {
           "command": "agentHub.review.reveal",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.checks.sendJobFailures",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.checks.openJobLog",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.checks.openFailure",
           "when": "false"
         }
       ],
@@ -333,7 +398,7 @@
       },
       {
         "view": "agentHub.checks",
-        "contents": "No Finalize review findings for this session."
+        "contents": "No failed checks or review findings for this session."
       }
     ]
   }

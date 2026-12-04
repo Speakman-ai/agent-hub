@@ -100,6 +100,33 @@ const until = async (check: () => boolean, ms = 1000) => {
 };
 
 describe('protocol', () => {
+  it('parses a job log target on the chat tab only', () => {
+    const log = { runId: 'run-1', stepIndex: 4, name: 'lint' };
+    expect(parseEditorBridgeRequest({ type: 'focusPanel', tab: 'chat', target: { log } })).toEqual({
+      ok: true,
+      value: { type: 'focusPanel', tab: 'chat', target: { log } },
+    });
+    expect(
+      parseEditorBridgeRequest({
+        type: 'focusPanel',
+        tab: 'chat',
+        target: { log: { runId: 'run-1', stepIndex: 4 } },
+      }),
+    ).toEqual({
+      ok: true,
+      value: { type: 'focusPanel', tab: 'chat', target: { log: { ...log, name: null } } },
+    });
+    for (const bad of [
+      { tab: 'board', target: { log } },
+      { tab: 'chat', target: { log: { ...log, stepIndex: 0 } } },
+      { tab: 'chat', target: { log: { ...log, stepIndex: 1.5 } } },
+      { tab: 'chat', target: { log: { ...log, runId: '../x' } } },
+      { tab: 'chat', target: { log, cardId: 'c1' } },
+    ]) {
+      expect(parseEditorBridgeRequest({ type: 'focusPanel', ...bad }).ok).toBe(false);
+    }
+  });
+
   it('parses sendSelection and refuses absolute or escaping paths', () => {
     expect(parseEditorBridgeRequest({ type: 'sendSelection', selection: SELECTION })).toEqual({
       ok: true,
