@@ -133,7 +133,7 @@ import OpenProjectWizard from './components/OpenProjectWizard';
 import OpenFolderStartAction from './components/OpenFolderStartAction';
 import { useOpenFolder } from './hooks/useOpenFolder';
 import { localSessionBridge, useLocalSessionLauncher } from './components/LocalSessionAction';
-import { isOpenFolderAvailable } from './utils/openFolderProject';
+import { isOpenFolderAvailable, lastOpenFolderSession } from './utils/openFolderProject';
 import NewProjectAdaptiveFlow from './components/NewProjectAdaptiveFlow';
 import SetupWizard from './components/SetupWizard';
 import LocalUsernameSetup from './components/LocalUsernameSetup';
@@ -337,8 +337,10 @@ import { getApiBase, getAuthHeaders, reloadForOrgSwitch } from './utils/connecti
 import { clientMachineId } from './utils/clientMachine';
 import { useCodeModeMenu } from './hooks/useCodeModeMenu';
 import {
+  isDesktopLocalUi,
   openLocalSessionInCodeMode,
   opensLocalSessionsInCodeMode,
+  prepareLocalSessionFolder,
   routeNewLocalSession,
 } from './utils/codeMode';
 import CodeModeFallbackBanner from './components/CodeModeFallbackBanner';
@@ -5735,7 +5737,19 @@ export default function App({ initialView }: any = {}) {
       opts.runner ? { runner: opts.runner } : {},
     );
     insertCreatedSession(agentId, session);
-    if (opts.openInChat !== false) showCreatedSessionInChat(agentId, session);
+    if (opts.openInChat === false) return session;
+    // The desktop app's local UI opens a new session of a code project in Code
+    // mode (preparing its worktree first when it uses one), with the chat fallback.
+    if (
+      !opts.runner &&
+      session?.id &&
+      isDesktopLocalUi() &&
+      opensLocalSessionsInCodeMode(session, { workflowProject: agentIsInWorkflowProject(agentId) })
+    ) {
+      void openLocalSessionHere(agentId, session, { created: true });
+    } else {
+      showCreatedSessionInChat(agentId, session);
+    }
     return session;
   };
 
@@ -5746,18 +5760,30 @@ export default function App({ initialView }: any = {}) {
     projectId: string | null;
     error: string;
   } | null>(null);
-  const openNewLocalRunnerSession = async (agentId: string, machineId: string) => {
-    const session = await handleNewSession(agentId, {
-      runner: { kind: 'desktop', machineId },
-      openInChat: false,
-    });
-    if (!session?.id) return;
+  // Opens a local session (a desktop-run session, a new local-UI session, an
+  // Open Folder or Open Recent pick) in its Code mode window with the panel on
+  // Chat, keeping the main window on the project with the session selected in
+  // the sidebar. When the editor cannot start, the session opens in the chat
+  // view with the reason and a Retry. `created: false` is an existing session,
+  // whose messages the chat view must load instead of starting empty.
+  const agentIsInWorkflowProject = (agentId: string) => {
+    const projectId = agents.find((a: any) => a.id === agentId)?.projectId;
+    return isWorkflowProject(projects.find((p: any) => p.id === projectId));
+  };
+  const prepareForCodeMode = (session: any) =>
+    prepareLocalSessionFolder(session, (id) => api.ensureSessionWorkspace(id));
+  const openLocalSessionHere = (
+    agentId: string,
+    session: any,
+    opts: { created: boolean },
+  ): Promise<'code-mode' | 'chat'> => {
     const projectId =
       session.project_id ?? agents.find((a: any) => a.id === agentId)?.projectId ?? null;
-    // Not awaited: the first start can download the editor, and the Code mode
-    // window shows that progress itself.
-    void routeNewLocalSession(session, {
-      codeMode: opensLocalSessionsInCodeMode(),
+    return routeNewLocalSession(session, {
+      codeMode: opensLocalSessionsInCodeMode(session, {
+        workflowProject: agentIsInWorkflowProject(agentId),
+      }),
+      prepare: prepareForCodeMode,
       showInSidebar: (s) => {
         // Select it in the sidebar, but leave an open chat alone.
         if (currentViewRef.current === 'chat') return;
@@ -5767,26 +5793,49 @@ export default function App({ initialView }: any = {}) {
       },
       openCodeMode: (s) => openLocalSessionInCodeMode(s, projectId),
       openChat: (s, error) => {
-        showCreatedSessionInChat(agentId, s);
+        if (opts.created) showCreatedSessionInChat(agentId, s);
+        else focusAgentSession(agentId, s.id);
         setCodeModeFallback(error ? { session: s, projectId, error } : null);
       },
     });
   };
+  const openNewLocalRunnerSession = async (agentId: string, machineId: string) => {
+    const session = await handleNewSession(agentId, {
+      runner: { kind: 'desktop', machineId },
+      openInChat: false,
+    });
+    if (!session?.id) return;
+    // Not awaited: the first start can download the editor, and the Code mode
+    // window shows that progress itself.
+    void openLocalSessionHere(agentId, session, { created: true });
+  };
   const retryCodeModeFallback = async () => {
     const fallback = codeModeFallback;
     if (!fallback) return;
-    const error = await openLocalSessionInCodeMode(fallback.session, fallback.projectId);
+    const prepared = await prepareForCodeMode(fallback.session);
+    const error =
+      'error' in prepared
+        ? prepared.error
+        : await openLocalSessionInCodeMode(prepared.session, fallback.projectId);
     setCodeModeFallback((current) =>
       current?.session.id !== fallback.session.id ? current : error ? { ...fallback, error } : null,
     );
   };
 
   // One-step Open Folder (local desktop app): every entry point goes through
-  // this hook, which creates or reopens the folder's project and starts a new
-  // dev agent session in it.
+  // this hook, which creates or reopens the folder's project, starts a new dev
+  // agent session in it (or, from File > Open Recent, picks its last one) and
+  // opens that session in Code mode.
   const openFolder = useOpenFolder({
     refreshAgents,
-    startSession: handleNewSession,
+    startSession: (agentId) => handleNewSession(agentId, { openInChat: false }),
+    openSession: (session, _project, { created }) => {
+      const agentId = session.agent_id;
+      if (!agentId) return;
+      // Not awaited: the Code mode window shows the editor's start itself.
+      void openLocalSessionHere(agentId, session, { created });
+    },
+    lastSession: (project) => lastOpenFolderSession(project, (agentId) => api.getSessions(agentId)),
     beforeNavigate: () => setSidebarOpen(false),
     showToast,
   });

@@ -6,7 +6,7 @@ import {
   type EditorBridgeTarget,
 } from './code-mode-editor-bridge.js';
 import {
-  EDITOR_BRIDGE_ENV,
+  EDITOR_BRIDGE_SETTINGS,
   EDITOR_BRIDGE_PATH,
   type EditorSessionContext,
 } from './code-mode-editor-protocol.js';
@@ -171,21 +171,21 @@ function post(
 }
 
 describe('editor bridge over HTTP', () => {
-  it('listens on loopback and hands the port, token and session to code-server', async () => {
+  it("listens on loopback and hands the port, token and session to the window's workspace settings", async () => {
     const { bridge } = setup();
     bridges.push(bridge);
-    const env = await bridge.register(TARGET).env;
+    const env = await bridge.register(TARGET).settings;
     expect(env).toEqual({
-      [EDITOR_BRIDGE_ENV.port]: String(bridge.port()),
-      [EDITOR_BRIDGE_ENV.token]: 'token-1',
-      [EDITOR_BRIDGE_ENV.sessionId]: 's1',
+      [EDITOR_BRIDGE_SETTINGS.port]: String(bridge.port()),
+      [EDITOR_BRIDGE_SETTINGS.token]: 'token-1',
+      [EDITOR_BRIDGE_SETTINGS.sessionId]: 's1',
     });
   });
 
   it('refuses requests without the token, from a browser origin, or to another path', async () => {
     const { bridge, focusPanelTab } = setup();
     bridges.push(bridge);
-    await bridge.register(TARGET).env;
+    await bridge.register(TARGET).settings;
     const port = bridge.port()!;
     expect((await post(port, {})).status).toBe(401);
     expect((await post(port, { token: 'wrong' })).status).toBe(401);
@@ -205,10 +205,10 @@ describe('editor bridge over HTTP', () => {
   it('works end to end with the extension client', async () => {
     const { bridge, focusPanelTab } = setup({ epicId: null });
     bridges.push(bridge);
-    const env = await bridge.register(TARGET).env;
+    const env = await bridge.register(TARGET).settings;
     const send = createBridgeClient({
-      port: Number(env[EDITOR_BRIDGE_ENV.port]),
-      token: env[EDITOR_BRIDGE_ENV.token],
+      port: Number(env[EDITOR_BRIDGE_SETTINGS.port]),
+      token: env[EDITOR_BRIDGE_SETTINGS.token],
       sessionId: 's1',
     });
     expect(await send({ type: 'focusPanel', tab: 'board' })).toEqual({ ok: true });

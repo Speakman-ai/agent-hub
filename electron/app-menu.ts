@@ -2,16 +2,27 @@ import type { MenuItemConstructorOptions } from 'electron';
 
 /** IPC channel the File > Open Folder… menu item sends to the renderer. */
 export const OPEN_FOLDER_CHANNEL = 'menu:open-folder';
+/** IPC channel a File > Open Recent item sends to the renderer, with the folder path. */
+export const OPEN_RECENT_FOLDER_CHANNEL = 'menu:open-recent-folder';
+
+export interface RecentFoldersMenu {
+  folders: string[];
+  onOpen(folder: string): void;
+  onClear(): void;
+}
 
 /**
  * File menu for the desktop shell. Open Folder… asks the renderer to run its
  * one-step Open Folder flow; the renderer ignores it when connected to a
  * hosted Hub, where opening a local folder does not apply. Import Editor
  * Settings… brings Cursor or VS Code settings into Code mode, after a preview.
+ * Open Recent lists folders opened before, newest first; picking one reopens
+ * its project's last session.
  */
 export function fileMenuTemplate(
   onOpenFolder: () => void,
   onImportEditorSettings?: () => void,
+  recent?: RecentFoldersMenu,
 ): MenuItemConstructorOptions {
   const submenu: MenuItemConstructorOptions[] = [
     {
@@ -20,6 +31,7 @@ export function fileMenuTemplate(
       click: () => onOpenFolder(),
     },
   ];
+  if (recent) submenu.push({ label: 'Open Recent', submenu: openRecentItems(recent) });
   if (onImportEditorSettings) {
     submenu.push(
       { type: 'separator' },
@@ -64,4 +76,21 @@ export function viewModeMenuItems(handlers: {
     },
     { type: 'separator' },
   ];
+}
+
+export function openRecentItems(recent: RecentFoldersMenu): MenuItemConstructorOptions[] {
+  const items: MenuItemConstructorOptions[] = recent.folders.map((folder) => ({
+    label: folder,
+    click: () => recent.onOpen(folder),
+  }));
+  if (!items.length) items.push({ label: 'No Recent Folders', enabled: false });
+  items.push(
+    { type: 'separator' },
+    {
+      label: 'Clear Recently Opened',
+      enabled: recent.folders.length > 0,
+      click: () => recent.onClear(),
+    },
+  );
+  return items;
 }

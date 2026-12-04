@@ -241,7 +241,7 @@ describe('Code mode windows', () => {
     await h.manager.open(TARGET);
     await vi.waitFor(() => expect(h.windows[0].statuses.at(-1)).toEqual({ state: 'ready' }));
     h.windows[0].close();
-    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER, owner('s-1'));
+    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER);
     expect(h.manager.sessions()).toEqual([]);
     await h.manager.open(TARGET);
     expect(h.windows).toHaveLength(2);
@@ -255,7 +255,7 @@ describe('Code mode windows', () => {
     );
     await h.manager.open(TARGET);
     h.windows[0].close();
-    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER, owner('s-1'));
+    expect(h.runtime.stopCodeServer).toHaveBeenCalledWith(FOLDER);
     release(instance());
     await new Promise((r) => setTimeout(r, 0));
     expect(h.windows[0].setCookie).not.toHaveBeenCalled();
@@ -497,18 +497,33 @@ describe('Code mode windows', () => {
 describe('editor bridge registration', () => {
   function bridge(env: Promise<Record<string, string>>) {
     const revoke = vi.fn();
-    const register = vi.fn(() => ({ env, revoke }));
+    const register = vi.fn(() => ({ settings: env, revoke }));
     return { register, revoke };
   }
 
-  it('gives each window a bridge token and passes its env to the editor', async () => {
-    const b = bridge(Promise.resolve({ AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok' }));
-    const { manager, runtime } = setup({ editorBridge: { register: b.register } });
+  it("gives each window a bridge token and writes it into the window's workspace", async () => {
+    const b = bridge(Promise.resolve({ 'agentHub.bridge.token': 'tok' }));
+    const workspaces = {
+      write: vi.fn(async () => '/data/w.code-workspace'),
+      remove: vi.fn(async () => {}),
+    };
+    const { manager, runtime, windows } = setup({
+      editorBridge: { register: b.register },
+      workspaces,
+    });
     expect(await manager.open({ ...TARGET, waitForEditor: true })).toEqual({ ok: true });
     expect(b.register).toHaveBeenCalledWith(TARGET);
-    expect(runtime.startCodeServer).toHaveBeenCalledWith(
-      expect.objectContaining({ env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok' } }),
+    expect(runtime.startCodeServer.mock.calls[0][0]).not.toHaveProperty('env');
+    expect(workspaces.write).toHaveBeenCalledWith({
+      key: owner('s-1'),
+      folder: FOLDER,
+      settings: { 'agentHub.bridge.token': 'tok' },
+    });
+    expect(windows[0].loadEditor).toHaveBeenCalledWith(
+      `http://127.0.0.1:41234/?workspace=${encodeURIComponent('/data/w.code-workspace')}`,
     );
+    windows[0].close();
+    expect(workspaces.remove).toHaveBeenCalledWith('/data/w.code-workspace');
   });
 
   it('revokes the token when the window closes', async () => {
@@ -550,7 +565,10 @@ describe('panel and editor routing', () => {
         : { ok: true as const, path: `${worktree}/${requested}`, relative: requested },
     );
     const ctx = setup({
-      editorBridge: { register: () => ({ env: Promise.resolve({}), revoke: vi.fn() }), push },
+      editorBridge: {
+        register: () => ({ settings: Promise.resolve({}), revoke: vi.fn() }),
+        push,
+      },
       resolvePath,
     });
     return { ...ctx, push, resolvePath };
@@ -626,39 +644,110 @@ describe('panel and editor routing', () => {
 });
 
 describe('two sessions on the same folder', () => {
-  it('gives each session its own server and bridge token, and closing one leaves the other', async () => {
+  // Sessions that work in place share their project folder.
+  function shared() {
     const regs = new Map<string, { revoke: ReturnType<typeof vi.fn> }>();
     const register = vi.fn((target: { sessionId: string }) => {
       const reg = {
-        env: Promise.resolve({ AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: `tok-${target.sessionId}` }),
+        settings: Promise.resolve({ 'agentHub.bridge.token': `tok-${target.sessionId}` }),
         revoke: vi.fn(),
       };
       regs.set(target.sessionId, reg);
       return reg;
     });
-    const { manager, runtime, windows } = setup({ editorBridge: { register } });
-    await manager.open({ ...TARGET, sessionId: 's-1', waitForEditor: true });
-    await manager.open({ ...TARGET, sessionId: 's-2', waitForEditor: true });
+    const files: string[] = [];
+    const workspaces = {
+      write: vi.fn(async (_input: { key: string }) => {
+        const file = `/data/windows/${files.length + 1}.code-workspace`;
+        files.push(file);
+        return file;
+      }),
+      remove: vi.fn(async () => {}),
+    };
+    const h = setup({ editorBridge: { register }, workspaces });
+    return { h, regs, workspaces };
+  }
 
-    const starts = runtime.startCodeServer.mock.calls.map(([o]) => o);
-    expect(starts).toEqual([
-      expect.objectContaining({
-        folder: FOLDER,
-        owner: owner('s-1'),
-        env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok-s-1' },
-      }),
-      expect.objectContaining({
-        folder: FOLDER,
-        owner: owner('s-2'),
-        env: { AGENT_HUB_CODE_MODE_BRIDGE_TOKEN: 'tok-s-2' },
-      }),
+  it('opens a window per session on one shared server, each with its own bridge settings', async () => {
+    const { h, workspaces } = shared();
+    await h.manager.open({ ...TARGET, sessionId: 's-1', waitForEditor: true });
+    await h.manager.open({ ...TARGET, sessionId: 's-2', waitForEditor: true });
+
+    expect(h.windows).toHaveLength(2);
+    expect(h.manager.sessions()).toEqual(['s-1', 's-2']);
+    // Both starts name the folder only: no per-window env, so the runtime shares the server.
+    expect(h.runtime.startCodeServer.mock.calls.map(([o]) => Object.keys(o).sort())).toEqual([
+      ['folder', 'onProgress'],
+      ['folder', 'onProgress'],
     ]);
+    expect(workspaces.write.mock.calls.map(([w]) => w)).toEqual([
+      { key: owner('s-1'), folder: FOLDER, settings: { 'agentHub.bridge.token': 'tok-s-1' } },
+      { key: owner('s-2'), folder: FOLDER, settings: { 'agentHub.bridge.token': 'tok-s-2' } },
+    ]);
+    // Each window loads its own workspace on the shared server.
+    expect(h.windows[0].loadEditor).toHaveBeenCalledWith(
+      `http://127.0.0.1:41234/?workspace=${encodeURIComponent('/data/windows/1.code-workspace')}`,
+    );
+    expect(h.windows[1].loadEditor).toHaveBeenCalledWith(
+      `http://127.0.0.1:41234/?workspace=${encodeURIComponent('/data/windows/2.code-workspace')}`,
+    );
+  });
 
-    windows[0].close();
+  it('a window reopened while the closed one was still writing keeps its own workspace', async () => {
+    const releases: Array<() => void> = [];
+    let n = 0;
+    const workspaces = {
+      write: vi.fn(async () => {
+        const file = `/data/windows/${++n}.code-workspace`;
+        await new Promise<void>((r) => releases.push(r));
+        return file;
+      }),
+      remove: vi.fn(async () => {}),
+    };
+    const register = vi.fn(() => ({ settings: Promise.resolve({ k: 'v' }), revoke: vi.fn() }));
+    const h = setup({ editorBridge: { register }, workspaces });
+    await h.manager.open(TARGET);
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    h.windows[0].close();
+    await h.manager.open(TARGET);
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    releases[0]();
+    releases[1]();
+    await vi.waitFor(() => expect(h.windows[1].loadEditor).toHaveBeenCalled());
+    // Only the closed window's file is removed; the new window loads its own.
+    expect(workspaces.remove.mock.calls).toEqual([['/data/windows/1.code-workspace']]);
+    expect(h.windows[1].loadEditor).toHaveBeenCalledWith(
+      `http://127.0.0.1:41234/?workspace=${encodeURIComponent('/data/windows/2.code-workspace')}`,
+    );
+    expect(h.windows[0].loadEditor).not.toHaveBeenCalled();
+  });
+
+  it('closing one window leaves the server and the other window running', async () => {
+    const { h, regs, workspaces } = shared();
+    await h.manager.open({ ...TARGET, sessionId: 's-1', waitForEditor: true });
+    await h.manager.open({ ...TARGET, sessionId: 's-2', waitForEditor: true });
+
+    h.windows[0].close();
     expect(regs.get('s-1')!.revoke).toHaveBeenCalledTimes(1);
     expect(regs.get('s-2')!.revoke).not.toHaveBeenCalled();
-    expect(runtime.stopCodeServer.mock.calls).toEqual([[FOLDER, owner('s-1')]]);
-    expect(manager.sessions()).toEqual(['s-2']);
+    expect(workspaces.remove).toHaveBeenCalledWith('/data/windows/1.code-workspace');
+    expect(h.runtime.stopCodeServer).not.toHaveBeenCalled();
+    expect(h.manager.sessions()).toEqual(['s-2']);
+    expect(h.manager.folderOf('s-2')).toBe(FOLDER);
+    expect(h.manager.focusPanelTab('s-2', 'board')).toBe(true);
+
+    // The last window on the folder stops it.
+    h.windows[1].close();
+    expect(h.runtime.stopCodeServer.mock.calls).toEqual([[FOLDER]]);
+  });
+
+  it('closing both windows stops the shared server once', async () => {
+    const { h } = shared();
+    await h.manager.open({ ...TARGET, sessionId: 's-1' });
+    await h.manager.open({ ...TARGET, sessionId: 's-2' });
+    h.windows[1].close();
+    h.windows[0].close();
+    expect(h.runtime.stopCodeServer).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -695,9 +784,7 @@ describe('windows across Hubs', () => {
     await h.manager.open(TARGET);
     await h.manager.open(LOCAL);
     h.windows[1].close();
-    expect(h.runtime.stopCodeServer.mock.calls).toEqual([
-      ['/local/ws/session-s-1', codeModeWindowKey(LOCAL.hubUrl, 's-1')],
-    ]);
+    expect(h.runtime.stopCodeServer.mock.calls).toEqual([['/local/ws/session-s-1']]);
     expect(h.manager.sessions()).toEqual(['s-1']);
   });
 

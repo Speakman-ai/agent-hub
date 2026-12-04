@@ -78,6 +78,7 @@ describe('manifest', () => {
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
       "Agent Hub: Discard this file's changes",
       'Agent Hub: Focus chat',
+      'Agent Hub: Initialize git repository',
       'Agent Hub: Open board',
       'Agent Hub: Open changes',
       'Agent Hub: Open linked epic',

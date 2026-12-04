@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   OPEN_FOLDER_CHANNEL,
+  OPEN_RECENT_FOLDER_CHANNEL,
   TOGGLE_HUB_PANEL_ACCELERATOR,
   fileMenuTemplate,
   viewModeMenuItems,
@@ -32,6 +33,55 @@ describe('File menu', () => {
     const preload = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
     expect(main).toMatch(/webContents\.send\(OPEN_FOLDER_CHANNEL\)/);
     expect(preload).toContain(`'${OPEN_FOLDER_CHANNEL}'`);
+  });
+});
+
+describe('File > Open Recent', () => {
+  type Item = {
+    label?: string;
+    type?: string;
+    enabled?: boolean;
+    click?: () => void;
+    submenu?: Item[];
+  };
+  const openRecent = (folders: string[], onOpen = vi.fn(), onClear = vi.fn()) => {
+    const items = fileMenuTemplate(vi.fn(), undefined, { folders, onOpen, onClear })
+      .submenu as Item[];
+    return items.find((i) => i.label === 'Open Recent')!.submenu!;
+  };
+
+  it('lists the folders in the given order and opens the one picked', () => {
+    const onOpen = vi.fn();
+    const items = openRecent(['/home/me/b', '/home/me/a'], onOpen);
+    expect(items.map((i) => i.label ?? i.type)).toEqual([
+      '/home/me/b',
+      '/home/me/a',
+      'separator',
+      'Clear Recently Opened',
+    ]);
+    items[1].click?.();
+    expect(onOpen).toHaveBeenCalledWith('/home/me/a');
+  });
+
+  it('clears the list, and disables Clear when there is nothing to clear', () => {
+    const onClear = vi.fn();
+    openRecent(['/x'], vi.fn(), onClear)
+      .find((i) => i.label === 'Clear Recently Opened')
+      ?.click?.();
+    expect(onClear).toHaveBeenCalledTimes(1);
+    const empty = openRecent([]);
+    expect(empty[0]).toMatchObject({ label: 'No Recent Folders', enabled: false });
+    expect(empty.find((i) => i.label === 'Clear Recently Opened')?.enabled).toBe(false);
+  });
+
+  it('main sends, and preload listens on, the same channels', async () => {
+    const { RECENT_FOLDERS_ADD_CHANNEL } = await import('./recent-folders.js');
+    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    const preload = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
+    expect(main).toMatch(/send\(OPEN_RECENT_FOLDER_CHANNEL, folder\)/);
+    expect(main).toContain('ipcMain.handle(RECENT_FOLDERS_ADD_CHANNEL');
+    expect(preload).toContain(`'${OPEN_RECENT_FOLDER_CHANNEL}'`);
+    expect(preload).toContain(`'${RECENT_FOLDERS_ADD_CHANNEL}'`);
   });
 });
 

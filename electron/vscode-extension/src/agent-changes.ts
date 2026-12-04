@@ -43,11 +43,12 @@ export const CHANGES_COMMANDS = {
   refresh: 'agentHub.refreshChanges',
   open: 'agentHub.openChange',
   discard: 'agentHub.discardChange',
+  initRepo: 'agentHub.initRepository',
 } as const;
 
 /** Context key the view's welcome text switches on. */
 export const CHANGES_STATE_KEY = 'agentHub.changesState';
-export type ChangesState = 'disconnected' | 'noTurns' | 'empty' | 'files';
+export type ChangesState = 'disconnected' | 'notGit' | 'noTurns' | 'empty' | 'files';
 
 /** Current files above this size open as a notice, not a diff. */
 export const MAX_DIFF_BYTES = 1024 * 1024;
@@ -83,6 +84,8 @@ export function registerAgentChanges(
 ): AgentChanges {
   let turns: TurnChangesSummary[] = [];
   let selected: string | null = null;
+  /** Main said the folder is not a git repository; turns cannot be tracked until it is. */
+  let notGit = false;
   const discarded = new Set<string>();
   const turnContent = new Map<string, string>();
   const changed = new vscode.EventEmitter<ChangeNode | undefined>();
@@ -166,11 +169,13 @@ export function registerAgentChanges(
     const turn = current();
     const state: ChangesState = !send
       ? 'disconnected'
-      : !turn
-        ? 'noTurns'
-        : turn.files.length
-          ? 'files'
-          : 'empty';
+      : notGit
+        ? 'notGit'
+        : !turn
+          ? 'noTurns'
+          : turn.files.length
+            ? 'files'
+            : 'empty';
     void vscode.commands.executeCommand('setContext', CHANGES_STATE_KEY, state);
     const latest = turns[0];
     view.title = turn && turn !== latest ? 'Agent changes (earlier turn)' : 'Agent changes';
@@ -221,6 +226,10 @@ export function registerAgentChanges(
     // Each request takes its own number, so two refreshes out at once are ordered.
     const sentAt = ++seq;
     const reply = await send({ type: 'turns' });
+    if (sentAt >= appliedFrom) {
+      if (!reply.ok && reply.error === 'not-git') notGit = true;
+      else if (reply.ok) notGit = false;
+    }
     // An answer to an older request than one already applied knows less.
     if (reply.ok && reply.turns && sentAt >= appliedFrom) {
       appliedFrom = sentAt;
@@ -496,6 +505,28 @@ export function registerAgentChanges(
     changed.fire(undefined);
   };
 
+  /** Agent changes need git: offer `git init` in the folder, after the user confirms. */
+  async function initRepository(): Promise<void> {
+    if (!send) return;
+    const where = folder ? path.basename(folder) : 'this folder';
+    const answer = await vscode.window.showWarningMessage(
+      `Initialize a git repository in ${where}?`,
+      {
+        modal: true,
+        detail:
+          'Agent Hub runs git init in the folder so it can show what each agent turn changed. Nothing is committed.',
+      },
+      'Initialize',
+    );
+    if (answer !== 'Initialize') return;
+    const reply = await send({ type: 'initRepo' });
+    if (!reply.ok) {
+      void vscode.window.showWarningMessage(`Agent Hub: ${reply.message}`);
+      return;
+    }
+    await refresh();
+  }
+
   context.subscriptions.push(
     view,
     statusItem,
@@ -509,6 +540,7 @@ export function registerAgentChanges(
     }),
     vscode.commands.registerCommand(CHANGES_COMMANDS.pickTurn, () => pickTurn()),
     vscode.commands.registerCommand(CHANGES_COMMANDS.refresh, () => refresh()),
+    vscode.commands.registerCommand(CHANGES_COMMANDS.initRepo, () => initRepository()),
     vscode.commands.registerCommand(CHANGES_COMMANDS.open, (node: FileNode) => openChange(node)),
     vscode.commands.registerCommand(CHANGES_COMMANDS.discard, (node: FileNode) =>
       discardChange(node),

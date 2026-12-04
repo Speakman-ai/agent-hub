@@ -3,7 +3,9 @@
  *
  * Main listens on 127.0.0.1 on a random port. Each Code mode window gets its
  * own random token; the port, token and session id reach the extension host
- * through code-server's env. Every request is a POST of one JSON message to
+ * as settings in the window's own workspace file (code-mode-workspace.ts),
+ * never through code-server's env, which every window on a folder shares.
+ * Every request is a POST of one JSON message to
  * EDITOR_BRIDGE_PATH with `Authorization: Bearer <token>`.
  *
  * Main pushes to the extension over a server-sent events stream: the
@@ -16,10 +18,11 @@
 
 /** Env vars the runtime passes to code-server. Only names with this prefix are accepted. */
 export const EDITOR_BRIDGE_ENV_PREFIX = 'AGENT_HUB_CODE_MODE_';
-export const EDITOR_BRIDGE_ENV = {
-  port: 'AGENT_HUB_CODE_MODE_BRIDGE_PORT',
-  token: 'AGENT_HUB_CODE_MODE_BRIDGE_TOKEN',
-  sessionId: 'AGENT_HUB_CODE_MODE_SESSION_ID',
+/** Workspace settings that connect one window's extension host to main. */
+export const EDITOR_BRIDGE_SETTINGS = {
+  port: 'agentHub.bridge.port',
+  token: 'agentHub.bridge.token',
+  sessionId: 'agentHub.bridge.sessionId',
 } as const;
 
 export const EDITOR_BRIDGE_PATH = '/agent-hub/editor-bridge/v1';
@@ -44,7 +47,9 @@ export type EditorBridgeRequest =
   /** A file's content at the start of a turn (worktree-relative path). */
   | { type: 'turnFile'; turnId: string; path: string }
   /** Put a file back the way it was at the start of a turn. */
-  | { type: 'discardFile'; turnId: string; path: string };
+  | { type: 'discardFile'; turnId: string; path: string }
+  /** Run `git init` in the folder of a session that is not a git repository (the user confirmed). */
+  | { type: 'initRepo' };
 
 export type TurnChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed';
 export const TURN_CHANGE_STATUSES: readonly TurnChangeStatus[] = [
@@ -129,6 +134,8 @@ export type EditorBridgeErrorCode =
   | 'no-window'
   | 'no-panel'
   | 'no-turn'
+  /** The session's folder is not a git repository, so turns are not tracked. */
+  | 'not-git'
   | 'unavailable';
 
 export type EditorBridgeResponse =
@@ -160,6 +167,8 @@ export function parseEditorBridgeRequest(
       return { ok: true, value: { type: 'ack', id: r.id } };
     case 'turns':
       return { ok: true, value: { type: 'turns' } };
+    case 'initRepo':
+      return { ok: true, value: { type: 'initRepo' } };
     case 'turnFile':
     case 'discardFile': {
       if (typeof r.turnId !== 'string' || !TURN_ID_RE.test(r.turnId)) {

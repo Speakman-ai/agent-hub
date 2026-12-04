@@ -26,6 +26,29 @@
     "virtualWorkspaces": false
   },
   "contributes": {
+    "configuration": {
+      "title": "Agent Hub",
+      "properties": {
+        "agentHub.bridge.port": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "description": "Set by the Agent Hub desktop app for this Code mode window."
+        },
+        "agentHub.bridge.token": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "description": "Set by the Agent Hub desktop app for this Code mode window."
+        },
+        "agentHub.bridge.sessionId": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "description": "Set by the Agent Hub desktop app for this Code mode window."
+        }
+      }
+    },
     "commands": [
       {
         "command": "agentHub.focusChat",
@@ -63,6 +86,11 @@
         "title": "Refresh agent changes",
         "category": "Agent Hub",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "agentHub.initRepository",
+        "title": "Initialize git repository",
+        "category": "Agent Hub"
       },
       {
         "command": "agentHub.openChange",
@@ -154,6 +182,11 @@
         "view": "agentHub.changes",
         "contents": "The last turn changed no files.\n[Show an earlier turn](command:agentHub.pickTurn)",
         "when": "agentHub.changesState == empty"
+      },
+      {
+        "view": "agentHub.changes",
+        "contents": "This folder is not a git repository, so agent changes are not tracked.\n[Initialize Repository](command:agentHub.initRepository)",
+        "when": "agentHub.changesState == notGit"
       },
       {
         "view": "agentHub.changes",
