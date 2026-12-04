@@ -53,6 +53,12 @@ describe('turn change protocol', () => {
     expect(parseEditorBridgeRequest({ type: 'turnFile', turnId: '../t', path: 'a' }).ok).toBe(
       false,
     );
+    expect(
+      parseEditorBridgeRequest({ type: 'turnFile', turnId: 't1', path: 'a', at: 'end' }),
+    ).toEqual({ ok: true, value: { type: 'turnFile', turnId: 't1', path: 'a', at: 'end' } });
+    expect(
+      parseEditorBridgeRequest({ type: 'turnFile', turnId: 't1', path: 'a', at: 'later' }).ok,
+    ).toBe(false);
   });
 
   it('parses a turnChanges event and drops files that do not validate', () => {
@@ -376,7 +382,7 @@ describe('turn requests over the editor bridge', () => {
       loadContext: async () => ({ sessionId: 's1', card: null, epicId: null }),
       turns: {
         list: (s) => changes.turns(s),
-        file: (s, t, p) => changes.turnFile(s, t, p),
+        file: (s, t, p, at) => changes.turnFile(s, t, p, at),
         discard: (s, t, p) => changes.discardFile(s, t, p),
       },
       newToken: () => 'tok',
@@ -394,6 +400,18 @@ describe('turn requests over the editor bridge', () => {
     expect(
       await bridge.handle('tok', { type: 'turnFile', turnId: 't1', path: 'src/a.ts' }),
     ).toEqual({ status: 200, body: { ok: true, file: { kind: 'text', text: 'before' } } });
+  });
+
+  it('reads the end snapshot when asked', async () => {
+    const { bridge, snapshots } = bridgeWith();
+    await bridge.handle('tok', { type: 'turnFile', turnId: 't1', path: 'src/a.ts', at: 'end' });
+    expect(snapshots.readTurnFile).toHaveBeenLastCalledWith(
+      expect.any(String),
+      's1',
+      't1',
+      'src/a.ts',
+      'end',
+    );
   });
 
   it('says when the window is closed or the turn is gone', async () => {

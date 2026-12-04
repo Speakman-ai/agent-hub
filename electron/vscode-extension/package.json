@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed, Finalize with its failed checks and review findings, on-demand reviews of the current changes, and the session's epic.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed with per-hunk accept and reject, Finalize with its failed checks and review findings, on-demand reviews of the current changes, and the session's epic.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -198,6 +198,41 @@
         "command": "agentHub.stopAutomatedTurn",
         "title": "Stop automated turn",
         "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.hunk.accept",
+        "title": "Accept agent change at cursor",
+        "category": "Agent Hub",
+        "icon": "$(check)"
+      },
+      {
+        "command": "agentHub.hunk.reject",
+        "title": "Reject agent change at cursor",
+        "category": "Agent Hub",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "agentHub.hunk.acceptAll",
+        "title": "Accept all agent changes in file",
+        "category": "Agent Hub",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "agentHub.hunk.rejectAll",
+        "title": "Reject all agent changes in file",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.hunk.next",
+        "title": "Next agent change",
+        "category": "Agent Hub",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "agentHub.hunk.previous",
+        "title": "Previous agent change",
+        "category": "Agent Hub",
+        "icon": "$(arrow-up)"
       }
     ],
     "menus": {
@@ -226,6 +261,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "agentHub.hunk.acceptAll",
+          "when": "view == agentHub.changes && agentHub.changesShowLatest && viewItem =~ /^agentHubChange(Dirty)?$/",
+          "group": "inline@0"
+        },
         {
           "command": "agentHub.discardChange",
           "when": "view == agentHub.changes && viewItem =~ /^agentHubChange(Dirty)?$/",
@@ -335,6 +375,30 @@
         {
           "command": "agentHub.checks.openFailure",
           "when": "false"
+        },
+        {
+          "command": "agentHub.hunk.accept",
+          "when": "agentHub.hasPendingHunks"
+        },
+        {
+          "command": "agentHub.hunk.reject",
+          "when": "agentHub.hasPendingHunks"
+        },
+        {
+          "command": "agentHub.hunk.acceptAll",
+          "when": "agentHub.hasPendingHunks"
+        },
+        {
+          "command": "agentHub.hunk.rejectAll",
+          "when": "agentHub.hasPendingHunks"
+        },
+        {
+          "command": "agentHub.hunk.next",
+          "when": "agentHub.hasPendingHunks"
+        },
+        {
+          "command": "agentHub.hunk.previous",
+          "when": "agentHub.hasPendingHunks"
         }
       ],
       "comments/commentThread/context": [
@@ -368,6 +432,30 @@
         "command": "agentHub.reviewChanges",
         "key": "ctrl+alt+r",
         "mac": "cmd+alt+r"
+      },
+      {
+        "command": "agentHub.hunk.accept",
+        "key": "ctrl+alt+y",
+        "mac": "cmd+alt+y",
+        "when": "editorTextFocus && agentHub.hasPendingHunks"
+      },
+      {
+        "command": "agentHub.hunk.reject",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n",
+        "when": "editorTextFocus && agentHub.hasPendingHunks"
+      },
+      {
+        "command": "agentHub.hunk.next",
+        "key": "ctrl+alt+]",
+        "mac": "cmd+alt+]",
+        "when": "editorTextFocus && agentHub.hasPendingHunks"
+      },
+      {
+        "command": "agentHub.hunk.previous",
+        "key": "ctrl+alt+[",
+        "mac": "cmd+alt+[",
+        "when": "editorTextFocus && agentHub.hasPendingHunks"
       }
     ],
     "viewsContainers": {

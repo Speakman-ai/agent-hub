@@ -3,7 +3,8 @@
  * card and branch in the status bar, sends panel commands and selections to
  * the Code mode window over the editor bridge, opens files the panel asks
  * for over the bridge's events stream, lists what each agent turn
- * changed in the Agent changes view, and keeps the session's Finalize ship
+ * changed in the Agent changes view (with each changed hunk to accept or
+ * reject in the editor), and keeps the session's Finalize ship
  * state (logged to the Agent Hub output channel). `Agent Hub: Finalize`
  * starts or cancels a run; a second status bar item follows it. The Epic
  * view lists the session's epic (or the owner's cards) as main pushes it.
@@ -25,6 +26,7 @@ import { watchBranch, type BranchWatch } from './branch.js';
 import { EPIC_COMMANDS, registerEpicProgress } from './epic-progress.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
+import { HUNK_COMMANDS, registerHunkReview } from './hunk-review.js';
 import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes.js';
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { registerRefSearch } from './ref-search.js';
@@ -44,6 +46,7 @@ export const COMMANDS = {
   finalize: FINALIZE_COMMAND,
   stopAutomatedTurn: STOP_AUTOMATED_TURN_COMMAND,
   ...CHANGES_COMMANDS,
+  ...HUNK_COMMANDS,
   ...EPIC_COMMANDS,
   ...REVIEW_COMMANDS,
   ...REVIEW_CHANGES_COMMANDS,
@@ -202,6 +205,7 @@ export function activate(
   item.show();
 
   const changes = registerAgentChanges(context, send, folder);
+  registerHunkReview(context, { send, folder, changes });
   const epic = registerEpicProgress(context, send);
   const refSearch = registerRefSearch(context, { send, folder });
 

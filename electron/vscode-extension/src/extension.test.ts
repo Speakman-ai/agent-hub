@@ -80,6 +80,8 @@ describe('manifest', () => {
     expect(manifest.displayName).toBe('Agent Hub');
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
+      'Agent Hub: Accept agent change at cursor',
+      'Agent Hub: Accept all agent changes in file',
       'Agent Hub: Ask agent to fix',
       'Agent Hub: Cancel review',
       'Agent Hub: Copy card id',
@@ -88,6 +90,7 @@ describe('manifest', () => {
       'Agent Hub: Finalize',
       'Agent Hub: Focus chat',
       'Agent Hub: Initialize git repository',
+      'Agent Hub: Next agent change',
       'Agent Hub: Open board',
       'Agent Hub: Open card in panel',
       'Agent Hub: Open changes',
@@ -96,8 +99,11 @@ describe('manifest', () => {
       'Agent Hub: Open job log',
       'Agent Hub: Open linked epic',
       'Agent Hub: Open the failure',
+      'Agent Hub: Previous agent change',
       'Agent Hub: Refresh agent changes',
       'Agent Hub: Refresh epic',
+      'Agent Hub: Reject agent change at cursor',
+      'Agent Hub: Reject all agent changes in file',
       'Agent Hub: Reply',
       'Agent Hub: Review changes',
       'Agent Hub: Send failure to chat',
@@ -121,6 +127,9 @@ describe('manifest', () => {
     expect(manifest.contributes.keybindings).toEqual([
       expect.objectContaining({ command: COMMANDS.sendSelection, when: 'editorTextFocus' }),
       { command: COMMANDS.reviewChanges, key: 'ctrl+alt+r', mac: 'cmd+alt+r' },
+      ...[COMMANDS.accept, COMMANDS.reject, COMMANDS.next, COMMANDS.previous].map((command) =>
+        expect.objectContaining({ command, when: 'editorTextFocus && agentHub.hasPendingHunks' }),
+      ),
     ]);
   });
 
