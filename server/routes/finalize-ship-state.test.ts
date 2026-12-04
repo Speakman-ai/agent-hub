@@ -11,6 +11,7 @@ import { getDb, getStmts } from '../db.js';
 import { FinalizeShipStateResponseSchema } from './finalize.openapi.js';
 import { failureKind, repoRelativePath } from '../finalize/ship-state.js';
 import { recordFailedTests } from '../finalize/failed-tests-store.js';
+import { LOG_FAILURES_PER_JOB_MAX, recordLogFailures } from '../finalize/log-failures-store.js';
 import { writePrAwaitingMergeTimeline } from '../finalize/pr-merge-intent.js';
 import { recordGithubPrMerge } from '../github-pr-merges.js';
 import {
@@ -681,6 +682,125 @@ describe('failed testcases', () => {
       // No JUnit failures stored for this shard: the job-level failure stays.
       expect.objectContaining({ matrixKey: '2/2', testName: null, stepIndex: 1 }),
     ]);
+  });
+});
+
+describe('lint and typecheck failures', () => {
+  it('reports located lint and typecheck errors beside failed tests, and keeps the job summary when nothing was parsed', async () => {
+    const sessionId = seedSession();
+    const runId = seedRun(sessionId, 'running');
+    seedJob(runId, 'lint', '', 'failed');
+    seedJob(runId, 'build', '', 'failed');
+    seedJob(runId, 'unit-tests', '', 'failed');
+    seedJob(runId, 'other', '', 'failed');
+    seedStep(runId, 1, 'npm run lint', 'failed', 'lint', '', 1);
+    seedStep(runId, 3, 'npm run typecheck', 'failed', 'build', '', 2);
+    seedStep(runId, 4, 'vitest', 'failed', 'unit-tests', '', 1);
+    seedStep(runId, 5, 'deploy', 'failed', 'other', '', 1);
+    recordLogFailures(getDb(), runId, {
+      jobId: 'lint',
+      matrixKey: '',
+      stepIndex: 1,
+      truncated: false,
+      failures: [
+        {
+          kind: 'lint',
+          file: 'server/a.ts',
+          line: 12,
+          column: 7,
+          message: "'x' is defined but never used (no-unused-vars)",
+        },
+        ...Array.from({ length: LOG_FAILURES_PER_JOB_MAX }, (_, i) => ({
+          kind: 'lint' as const,
+          file: 'server/b.ts',
+          line: i + 1,
+          column: 1,
+          message: 'm',
+        })),
+      ],
+    });
+    recordLogFailures(getDb(), runId, {
+      jobId: 'build',
+      matrixKey: '',
+      stepIndex: 3,
+      truncated: false,
+      failures: [
+        {
+          kind: 'typecheck',
+          file: 'client/src/App.tsx',
+          line: 4,
+          column: 2,
+          message: "TS2304: Cannot find name 'y'.",
+        },
+        {
+          kind: 'typecheck',
+          file: null,
+          line: null,
+          column: null,
+          message: "/opt/x.ts:1:1: TS2304: Cannot find name 'z'.",
+        },
+      ],
+    });
+    recordFailedTests(getDb(), runId, {
+      jobId: 'unit-tests',
+      matrixKey: '',
+      tests: [{ name: 'adds', file: 'src/a.test.ts', line: 3, column: null, message: 'nope' }],
+    });
+    recordLogFailures(getDb(), runId, {
+      jobId: 'other',
+      matrixKey: '',
+      stepIndex: 5,
+      truncated: false,
+      failures: [],
+    });
+
+    const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);
+    expect(FinalizeShipStateResponseSchema.safeParse(res.body).success).toBe(true);
+    const failures = res.body.failures as Array<Record<string, unknown>>;
+    const byJob = (job: string) => failures.filter((f) => f.jobId === job);
+
+    expect(byJob('lint')).toHaveLength(LOG_FAILURES_PER_JOB_MAX);
+    expect(byJob('lint')[0]).toEqual({
+      jobId: 'lint',
+      matrixKey: '',
+      kind: 'lint',
+      message: "'x' is defined but never used (no-unused-vars)",
+      stepIndex: 1,
+      testName: null,
+      path: 'server/a.ts',
+      line: 12,
+      column: 7,
+    });
+    expect(byJob('build')).toEqual([
+      expect.objectContaining({
+        kind: 'typecheck',
+        path: 'client/src/App.tsx',
+        line: 4,
+        column: 2,
+        stepIndex: 3,
+        message: "TS2304: Cannot find name 'y'.",
+      }),
+      expect.objectContaining({ kind: 'typecheck', path: null, line: null, column: null }),
+    ]);
+    expect(byJob('unit-tests')).toEqual([
+      expect.objectContaining({ kind: 'test', testName: 'adds', path: 'src/a.test.ts' }),
+    ]);
+    // Nothing parsed: the job-level failure stays.
+    expect(byJob('other')).toEqual([
+      expect.objectContaining({
+        kind: 'other',
+        path: null,
+        message: 'other: deploy failed with exit code 1',
+      }),
+    ]);
+
+    const jobs = res.body.jobs as Array<{ jobId: string; failuresCapped: boolean }>;
+    expect(Object.fromEntries(jobs.map((j) => [j.jobId, j.failuresCapped]))).toEqual({
+      lint: true,
+      build: false,
+      'unit-tests': false,
+      other: false,
+    });
   });
 });
 

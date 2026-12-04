@@ -10,9 +10,9 @@
  *
  * Everything comes from stored rows; no step log is read. A failed job
  * instance reports one failure per failed testcase from its JUnit reports
- * (with file and line when the report gives them), else one job-level
- * failure naming its first failed step. Lint and typecheck errors are not
- * stored, so those failures have no location.
+ * (with file and line when the report gives them) and one per ESLint or tsc
+ * error parsed from its failed step's output (log-failures-store.ts), else
+ * one job-level failure naming its first failed step.
  *
  * Paths are repo-relative. A path under the run's worktree is made relative
  * here; any other absolute path is passed through as-is for the client to
@@ -28,6 +28,7 @@ import {
 } from './dispute-ruling.js';
 import { FINALIZE_SETTLED_STATUSES } from './terminal-statuses.js';
 import { listFailedTests, type FailedTestRow } from './failed-tests-store.js';
+import { listLogFailures, type LogFailureRow } from './log-failures-store.js';
 import {
   listFindingReplies,
   type FindingReplyKind,
@@ -99,6 +100,8 @@ export interface FinalizeShipStateJob {
   endedAt: number | null;
   /** The step whose output explains the job: its first failed step, else its last step. */
   logStepIndex: number | null;
+  /** Some of the job's lint or typecheck failures were not stored (caps, or a truncated log). */
+  failuresCapped: boolean;
 }
 
 export interface FinalizeShipStateFailure {
@@ -212,6 +215,7 @@ function buildJobs(
       startedAt: row.started_at,
       endedAt: row.ended_at,
       logStepIndex: logStep(jobKey(row.job_id, row.matrix_key ?? '')),
+      failuresCapped: false,
     }));
   }
   // Runs without job rows (a single-job pipeline): fold the steps into their jobs.
@@ -239,30 +243,52 @@ function buildJobs(
       startedAt: starts.length ? Math.min(...starts) : null,
       endedAt: state === 'running' || state === 'queued' || !ends.length ? null : Math.max(...ends),
       logStepIndex: logStep(key),
+      failuresCapped: false,
     });
   }
   return jobs;
 }
 
 /**
- * A failed job instance with failed testcases stored (from its JUnit reports)
- * reports one failure per testcase; one without keeps its job-level failure.
+ * A failed job instance with failed testcases (from its JUnit reports) or
+ * lint and typecheck errors (from its failed step's output) stored reports
+ * one failure per testcase or error; one without keeps its job-level failure.
  */
-function withFailedTests(
+function withStoredFailures(
   run: FinalizeRunRow,
   failures: FinalizeShipStateFailure[],
   tests: FailedTestRow[],
+  logRows: LogFailureRow[],
 ): FinalizeShipStateFailure[] {
-  if (tests.length === 0) return failures;
+  if (tests.length === 0 && logRows.length === 0) return failures;
   const byJob = new Map<string, FailedTestRow[]>();
   for (const t of tests) {
     const key = jobKey(t.job_id, t.matrix_key);
     byJob.set(key, [...(byJob.get(key) ?? []), t]);
   }
+  const logByJob = new Map<string, LogFailureRow[]>();
+  for (const r of logRows) {
+    if (r.kind === 'omitted') continue;
+    const key = jobKey(r.job_id, r.matrix_key);
+    logByJob.set(key, [...(logByJob.get(key) ?? []), r]);
+  }
   return failures.flatMap((f) => {
-    const own = f.jobId ? byJob.get(jobKey(f.jobId, f.matrixKey ?? '')) : undefined;
-    if (!own?.length) return [f];
-    return own.map((t) => {
+    const key = f.jobId ? jobKey(f.jobId, f.matrixKey ?? '') : null;
+    const own = key ? (byJob.get(key) ?? []) : [];
+    const logged = key ? (logByJob.get(key) ?? []) : [];
+    if (own.length === 0 && logged.length === 0) return [f];
+    const located = logged.map((r) => ({
+      jobId: f.jobId,
+      matrixKey: f.matrixKey,
+      kind: r.kind as 'lint' | 'typecheck',
+      message: r.message,
+      stepIndex: r.step_index,
+      testName: null,
+      path: r.file,
+      line: r.file ? r.line : null,
+      column: r.file && r.line !== null ? r.col : null,
+    }));
+    const testFailures = own.map((t) => {
       const filePath = t.file ? repoRelativePath(t.file, run.worktree_path) : null;
       return {
         jobId: f.jobId,
@@ -276,7 +302,24 @@ function withFailedTests(
         column: filePath && t.line !== null ? t.col : null,
       };
     });
+    return [...testFailures, ...located];
   });
+}
+
+/** Marks the jobs whose lint and typecheck failures were not all stored. */
+function withCappedMarkers(
+  jobs: FinalizeShipStateJob[],
+  logRows: LogFailureRow[],
+): FinalizeShipStateJob[] {
+  const capped = new Set(
+    logRows.filter((r) => r.kind === 'omitted').map((r) => jobKey(r.job_id, r.matrix_key)),
+  );
+  if (capped.size === 0) return jobs;
+  return jobs.map((j) =>
+    capped.has(jobKey(j.jobId, j.matrixKey)) && j.state === 'failed'
+      ? { ...j, failuresCapped: true }
+      : j,
+  );
 }
 
 function buildFailures(
@@ -595,7 +638,8 @@ export function buildFinalizeShipState(
   const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
   const steps = stmts.listFinalizeRunStepsForRun.all(run.id) as FinalizeRunStepRow[];
   const jobRows = stmts.listFinalizeRunJobsForRun.all(run.id) as FinalizeRunJobRow[];
-  const jobs = buildJobs(jobRows, steps);
+  const logRows = listLogFailures(db, run.id);
+  const jobs = withCappedMarkers(buildJobs(jobRows, steps), logRows);
   return {
     run: {
       id: run.id,
@@ -614,7 +658,12 @@ export function buildFinalizeShipState(
       prMerge: buildPrMerge(db, stmts, run, opts),
     },
     jobs,
-    failures: withFailedTests(run, buildFailures(run, steps, jobs), listFailedTests(db, run.id)),
+    failures: withStoredFailures(
+      run,
+      buildFailures(run, steps, jobs),
+      listFailedTests(db, run.id),
+      logRows,
+    ),
     findings: buildFindings(db, stmts, run, sessionId),
   };
 }

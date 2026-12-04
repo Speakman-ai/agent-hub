@@ -2236,6 +2236,9 @@ components:
                 type: integer
                 nullable: true
                 description: Step whose output explains the job (its first failed step, else its last), for the step output route.
+              failuresCapped:
+                type: boolean
+                description: "True when some of the job's lint or typecheck failures were not stored: the Hub keeps a bounded number per job and per run, and parses only the step output it kept."
             required:
               - jobId
               - matrixKey
@@ -2244,6 +2247,7 @@ components:
               - startedAt
               - endedAt
               - logStepIndex
+              - failuresCapped
         failures:
           type: array
           items:
@@ -2263,7 +2267,7 @@ components:
                   - lint
                   - typecheck
                   - other
-                description: "`test` for a failed testcase; for a job-level failure, guessed from the job and step names."
+                description: "`test` for a failed testcase; `lint` or `typecheck` for an ESLint or tsc error parsed from the failed step output; for a job-level failure, guessed from the job and step names."
               message:
                 type: string
               stepIndex:
@@ -2276,7 +2280,7 @@ components:
               path:
                 type: string
                 nullable: true
-                description: "Repo-relative test file and line from the JUnit report, when it names them. Lint and typecheck failures carry none: the Hub does not store their locations."
+                description: "Repo-relative file: the test file from the JUnit report, or the file an ESLint or tsc error names. Null when the source names no file or one outside the repo."
               line:
                 type: integer
                 nullable: true

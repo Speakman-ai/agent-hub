@@ -22,6 +22,7 @@ import { collectReviewerSelectionContext } from './reviewer-selection-context.js
 import { listSettledDisputes } from './dispute-ruling.js';
 import { loadPendingFindingFeedback, recordFindingFeedbackOutcomes } from './finding-feedback.js';
 import { recordFailedTests } from './failed-tests-store.js';
+import { recordLogFailures } from './log-failures-store.js';
 import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
 
 // Stub seams (tests only)
@@ -124,6 +125,7 @@ export function buildOrchestratorDeps(
     loadFindingFeedback: (args) => loadPendingFindingFeedback(getDb(), args),
     recordFindingFeedback: (args) => recordFindingFeedbackOutcomes(getDb(), args),
     recordFailedTests: (runId, report) => recordFailedTests(getDb(), runId, report),
+    recordLogFailures: (runId, report) => recordLogFailures(getDb(), runId, report),
     epicManagerHandlesDispute: (sessionId) =>
       runningEpicManagerForWorker(routeDeps.stmts, sessionId) !== null,
     waitForBackgroundShells: async ({ sessionId, signal }) =>

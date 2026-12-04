@@ -446,6 +446,50 @@ describe('mapHubShipState', () => {
     expect(parseShipState(state)).toEqual(state);
   });
 
+  it('carries a parsed lint failure with its rule and column, beside a job the Hub marks capped', async () => {
+    const folder = worktree();
+    const state = await mapHubShipState(
+      hubAnswer({
+        jobs: [
+          {
+            jobId: 'lint',
+            matrixKey: '',
+            state: 'failed',
+            exitCode: 1,
+            startedAt: 1_000,
+            endedAt: 2_000,
+            logStepIndex: 2,
+            failuresCapped: true,
+          },
+        ],
+        failures: [
+          {
+            jobId: 'lint',
+            matrixKey: '',
+            kind: 'lint',
+            message: "'x' is defined but never used (no-unused-vars)",
+            stepIndex: 2,
+            testName: null,
+            path: 'src/a.ts',
+            line: 3,
+            column: 7,
+          },
+        ],
+      }),
+      { sessionId: 's1', folder },
+    );
+    expect(state.failures).toEqual([
+      {
+        job: 'lint',
+        shard: '',
+        kind: 'lint',
+        message: "'x' is defined but never used (no-unused-vars)",
+        location: { path: 'src/a.ts', line: 3, column: 7 },
+      },
+    ]);
+    expect(parseShipState(state)).toEqual(state);
+  });
+
   it('keeps a failure location the Hub reports, and drops all locations without a folder', async () => {
     const folder = worktree();
     const answer = hubAnswer({

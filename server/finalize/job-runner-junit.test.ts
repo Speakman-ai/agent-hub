@@ -307,3 +307,39 @@ describe('runJobPhase failed-test collection', () => {
     expect(failed.every((r) => r.matrixKey === 'shard=1')).toBe(true);
   });
 });
+
+describe('runJobPhase lint and typecheck failures', () => {
+  it('parses each failed attempt of an instance and reports its located failures', async () => {
+    const d = deps((args) => {
+      if (args.index === JUNIT_COLLECT_STEP_INDEX) return child(collectorOut(''), 0);
+      if (args.step.run === 'echo lint') {
+        return child(
+          `${OPTS.worktreePath}/server/a.ts\n  12:7  error  'x' is defined but never used  no-unused-vars\n\n✖ 1 problem\n`,
+          1,
+        );
+      }
+      return child('', 0);
+    });
+    const reports: unknown[] = [];
+    await runJobPhase(d, { ...OPTS, config: config(), onLogFailures: (r) => reports.push(r) });
+    // One report per attempt (the default retries rerun the failed instance twice).
+    expect(reports).toHaveLength(3);
+    expect(reports.slice(-1)).toEqual([
+      {
+        jobId: 'lint',
+        matrixKey: '',
+        stepIndex: expect.any(Number),
+        truncated: false,
+        failures: [
+          {
+            kind: 'lint',
+            file: 'server/a.ts',
+            line: 12,
+            column: 7,
+            message: "'x' is defined but never used (no-unused-vars)",
+          },
+        ],
+      },
+    ]);
+  });
+});

@@ -64,6 +64,8 @@ import {
   type HashFilesFn,
 } from './ci-cache.js';
 import { resolveCacheStore } from './ci-cache-s3.js';
+import { logFailuresFromStepOutput } from './log-failures.js';
+import type { LogFailureReport } from './log-failures-store.js';
 
 /** Default max parallel job shards (override with FINALIZE_MAX_PARALLEL_JOBS). */
 export const DEFAULT_MAX_PARALLEL_JOBS = 4;
@@ -146,6 +148,12 @@ export interface JobRunnerOptions {
    * called for passing, cancelled or infra-errored instances.
    */
   onFailedTests?: (report: { jobId: string; matrixKey: string; tests: JunitFailedTest[] }) => void;
+  /**
+   * When set, the output of an instance's genuinely failed step is parsed for
+   * ESLint and tsc errors and the located failures reported here (an empty
+   * list when none were found).
+   */
+  onLogFailures?: (report: LogFailureReport) => void;
   /**
    * Runner startup phase timings for a job instance, in ms. Called once when
    * the runner is ready for its first step (Hub phases + the backend's own +
@@ -877,6 +885,20 @@ async function runJobInstance(
     if (outcome.kind === 'cancelled') return p;
     return { ...p, step: { ...p.step, env: { ...(p.step.env ?? {}), ...outcome.env } } };
   };
+  const reportLogFailures = (out: {
+    stepIndex: number;
+    run: string;
+    lines: string[];
+    truncated: boolean;
+  }): void => {
+    opts.onLogFailures?.({
+      jobId: instance.jobId,
+      matrixKey: instance.matrixKey,
+      stepIndex: out.stepIndex,
+      failures: logFailuresFromStepOutput({ lines: out.lines, run: out.run, worktreePath }),
+      truncated: out.truncated,
+    });
+  };
   const runSequence = (steps: PlannedStep[]): Promise<StepRunResult> => {
     const remainingBudgetMs = budgetMs - (now() - budgetStartedAt);
     const timeoutMinutes = Math.max(1, Math.ceil(remainingBudgetMs / 60_000));
@@ -895,6 +917,7 @@ async function runJobInstance(
         skipPhaseInit: true,
         emitChecksTimeline: false,
         ...(opts.signal ? { signal: opts.signal } : {}),
+        ...(opts.onLogFailures ? { onFailedStepOutput: reportLogFailures } : {}),
         // A shard is one of N parallel jobs. It must NOT stamp the run-level
         // terminal status on failure — doing so the moment the FIRST shard
         // fails marks `finalize_runs` ended while siblings are still running
