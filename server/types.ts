@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction, Router } from 'express';
 import type Database from 'better-sqlite3';
 import type { DevServerConfig } from './dev-server-config.js';
 import type { SessionWorktreeIo } from './session-env/worktree-io.js';
+import type { RoomTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 
 export type { DevServerConfig, DevServerPortMapEntry } from './dev-server-config.js';
 
@@ -5024,6 +5025,8 @@ export interface ChatMessage {
   _skipUserMessagePersist?: boolean;
   /** Internal: advisor feedback content for executor follow-up prompt. */
   _advisorFeedback?: { name: string; content: string };
+  /** Internal: the room turn's shared snapshot pair; this executor turn holds it around its CLI. */
+  _roomTurnSnapshot?: RoomTurnSnapshot;
   /** Internal: Finalize-dispatched turns run under the Finalize worktree lock. */
   _finalizeInternal?: boolean;
 }

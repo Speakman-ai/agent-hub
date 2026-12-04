@@ -5446,12 +5446,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // never blocks on a read that will never come.
       const childStdin: 'ignore' | 'pipe' = stdinPrompt !== null ? 'pipe' : 'ignore';
       // Desktop-run turns are snapshotted by the runner host around the whole
-      // turn; this covers the session's own local turns.
+      // turn; this covers the session's own local turns. A room's executor
+      // turn shares the room turn's pair instead of taking its own.
+      const roomHold = msg._roomTurnSnapshot
+        ? await msg._roomTurnSnapshot.hold(effectiveCwd)
+        : null;
       const beginningSnapshot =
-        desktopRunnerSystemPromptFor(sessionId) === undefined
-          ? (beginLocalTurnSnapshot?.(sessionId, assistantMsgId, effectiveCwd) ?? null)
-          : null;
-      const turnSnapshot = beginningSnapshot ? await beginningSnapshot : null;
+        msg._roomTurnSnapshot || desktopRunnerSystemPromptFor(sessionId) !== undefined
+          ? null
+          : (beginLocalTurnSnapshot?.(sessionId, assistantMsgId, effectiveCwd) ?? null);
+      const ownSnapshot = beginningSnapshot ? await beginningSnapshot : null;
+      const turnSnapshot = roomHold ? { end: () => roomHold.release() } : ownSnapshot;
       let proc: ReturnType<typeof spawn>;
       try {
         proc = spawn(bin, args, {
@@ -8207,6 +8212,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         getConfig: () => config,
         getMaxQueueSize: () => MAX_QUEUE_SIZE,
         runExecutorTurn: (ws, internalMsg) => handleChat(ws, internalMsg),
+        beginLocalTurnSnapshot: (sessionId, turnId, folder) =>
+          desktopRunnerSystemPromptFor(sessionId) === undefined
+            ? (beginLocalTurnSnapshot?.(sessionId, turnId, folder) ?? null)
+            : null,
       }),
   };
 }

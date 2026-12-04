@@ -19,7 +19,11 @@ import {
   clearDesktopRunnerSystemPrompt,
   setDesktopRunnerSystemPrompt,
 } from './desktop-runner/turn-context.js';
-import { createLocalTurnSnapshots, type SnapshotTurnFn } from './desktop-runner/turn-snapshot.js';
+import {
+  createLocalTurnSnapshots,
+  createRoomTurnSnapshot,
+  type SnapshotTurnFn,
+} from './desktop-runner/turn-snapshot.js';
 import type { Agent, EnrichedAgent, Project } from './types.js';
 
 const FAKE_CLI = '/fake-cli/claude';
@@ -269,5 +273,30 @@ describe('local chat turn snapshots', () => {
     (await startTurn(h.handleChat, sessionId, 0)).finish(0);
     await waitFor(() => h.activeProcesses.size === 0);
     expect(begin).toHaveBeenCalledTimes(1);
+  });
+
+  it('has a room executor turn hold the room pair instead of taking its own', async () => {
+    const sessionId = seedSession();
+    const begin = vi.fn(() => null);
+    const h = handler(begin);
+    const { calls, local } = recordingSnapshots([], h.activeProcesses);
+    const room = createRoomTurnSnapshot((folder) => local.begin(sessionId, 'room-turn', folder));
+    await h.handleChat(null, {
+      type: 'chat',
+      agentId,
+      sessionId,
+      content: 'executor turn',
+      _multiAgentInternal: true,
+      _roomTurnSnapshot: room,
+    });
+    await waitFor(() => procs.length > 0);
+    expect(begin).not.toHaveBeenCalled();
+    expect(calls).toEqual([{ phase: 'start', sessionId, turnId: 'room-turn', folder: tmpRoot }]);
+    await room.close();
+    // The round is over but this CLI still runs: no end yet.
+    expect(calls).toHaveLength(1);
+    procs[0].finish(0);
+    await waitFor(() => calls.length >= 2 && h.activeProcesses.size === 0);
+    expect(calls[1]).toMatchObject({ phase: 'end', turnId: 'room-turn' });
   });
 });

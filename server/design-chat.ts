@@ -384,6 +384,7 @@ export async function handleDesignChat(
     try {
       finalTextOut = await new Promise<string>((resolve, reject) => {
         const timeout = config.defaultTimeoutMs;
+        // No Agent changes snapshots: designDir is an artifact folder, not a code checkout, and no session window shows it.
         const proc = spawn(bin, args, {
           cwd: designDir,
           env: spawnEnv,
