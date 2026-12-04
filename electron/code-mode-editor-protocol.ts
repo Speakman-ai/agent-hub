@@ -28,6 +28,12 @@ export const EDITOR_BRIDGE_SETTINGS = {
 export const EDITOR_BRIDGE_PATH = '/agent-hub/editor-bridge/v1';
 export const EDITOR_BRIDGE_EVENTS_PATH = '/agent-hub/editor-bridge/v1/events';
 export const EDITOR_BRIDGE_MAX_BODY_BYTES = 64 * 1024;
+/**
+ * Files above this size get a notice instead of a diff, on both sides: main
+ * does not serve larger turn-start content, and the extension does not diff a
+ * larger file on disk.
+ */
+export const MAX_DIFF_BYTES = 1024 * 1024;
 
 /** Panel tabs the editor may focus. */
 export const EDITOR_PANEL_TABS = ['chat', 'board', 'epic', 'wiki'] as const;

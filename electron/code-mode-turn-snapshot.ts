@@ -19,11 +19,12 @@ import { execFile } from 'child_process';
 import { promises as fsp } from 'fs';
 import os from 'os';
 import path from 'path';
-import type {
-  TurnChangeStatus,
-  TurnChangesSummary,
-  TurnFileChange,
-  TurnFileContent,
+import {
+  MAX_DIFF_BYTES,
+  type TurnChangeStatus,
+  type TurnChangesSummary,
+  type TurnFileChange,
+  type TurnFileContent,
 } from './code-mode-editor-protocol.js';
 import { removeWorktreeFile, writeWorktreeFile } from './code-mode-worktree-path.js';
 
@@ -33,7 +34,7 @@ export const KEEP_TURNS = 10;
 /** Files listed per turn; more is reported as `truncated`. */
 export const MAX_TURN_FILES = 500;
 /** Turn-start content larger than this is not served for a diff. */
-export const MAX_TURN_FILE_BYTES = 1024 * 1024;
+export const MAX_TURN_FILE_BYTES = MAX_DIFF_BYTES;
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const GIT_TIMEOUT_MS = 60_000;
