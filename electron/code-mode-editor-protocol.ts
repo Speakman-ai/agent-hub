@@ -63,8 +63,17 @@ export type EditorBridgeRequest =
   | { type: 'initRepo' }
   /** The session's current ship state; main also pushes it on every change. */
   | { type: 'shipState' }
-  /** Start Finalize for the session at `level` (the session's level is set to it first). */
-  | { type: 'startFinalize'; level: FinalizeLevel }
+  /**
+   * Start Finalize for the session at `level` (the session's level is set to
+   * it first). `reviewerEngine` reviews with that engine on the machine
+   * (Review with another engine); `rememberReviewerEngine` keeps it there.
+   */
+  | {
+      type: 'startFinalize';
+      level: FinalizeLevel;
+      reviewerEngine?: string;
+      rememberReviewerEngine?: boolean;
+    }
   /** Cancel the session's Finalize run that is in progress. */
   | { type: 'cancelFinalize' }
   /** The session's epic progress; main also pushes it on every change. `refresh` reads the Hub first. */
@@ -450,7 +459,21 @@ export function parseEditorBridgeRequest(
       if (!isFinalizeLevel(r.level)) {
         return { ok: false, message: `level must be one of ${FINALIZE_LEVELS.join(', ')}.` };
       }
-      return { ok: true, value: { type: 'startFinalize', level: r.level } };
+      if (r.reviewerEngine === undefined) {
+        return { ok: true, value: { type: 'startFinalize', level: r.level } };
+      }
+      if (typeof r.reviewerEngine !== 'string' || !/^[a-z0-9-]{1,40}$/.test(r.reviewerEngine)) {
+        return { ok: false, message: 'reviewerEngine must be an engine id.' };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'startFinalize',
+          level: r.level,
+          reviewerEngine: r.reviewerEngine,
+          rememberReviewerEngine: r.rememberReviewerEngine === true,
+        },
+      };
     case 'cancelFinalize':
       return { ok: true, value: { type: 'cancelFinalize' } };
     case 'turnFile':
@@ -724,6 +747,42 @@ export interface ShipRun {
   handingOff?: boolean;
   /** What the current phase waits on (`Waiting for Ana Mac to reconnect`); absent on older Hubs. */
   phaseDetail?: string;
+  /**
+   * Set on a failed run whose machine review could not start the reviewer's
+   * engine: the engines that can (Review with another engine). Absent otherwise.
+   */
+  reviewEngine?: ShipReviewEngine;
+}
+
+/** Review with another engine for a Finalize run. */
+export interface ShipReviewEngine {
+  machine: string;
+  /** The engine that could not start. */
+  engine: string;
+  /** Engines that passed the start check on the machine; may be empty. */
+  engineChoices: string[];
+  /** The readable reason. */
+  message: string;
+}
+
+const ENGINE_ID = /^[a-z0-9-]{1,40}$/;
+
+/** A run's engine offer from the Hub or from main; undefined when absent or malformed. */
+export function parseShipReviewEngine(raw: unknown): ShipReviewEngine | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const machine = text(r.machine, 255);
+  const engine = typeof r.engine === 'string' && ENGINE_ID.test(r.engine) ? r.engine : null;
+  const message = text(r.message, 1024);
+  if (!machine || !engine || !message || !Array.isArray(r.engineChoices)) return undefined;
+  return {
+    machine,
+    engine,
+    engineChoices: r.engineChoices
+      .filter((e): e is string => typeof e === 'string' && ENGINE_ID.test(e))
+      .slice(0, 8),
+    message,
+  };
 }
 
 export interface ShipJob {
@@ -952,6 +1011,8 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
     ...(r.handingOff === true ? { handingOff: true } : {}),
     ...(phaseDetail ? { phaseDetail } : {}),
   };
+  const reviewEngine = parseShipReviewEngine(r.reviewEngine);
+  if (reviewEngine) run.reviewEngine = reviewEngine;
   return run;
 }
 

@@ -28,6 +28,7 @@
 import { epicManagerActingFor } from './desktop-runner/turn-policy.js';
 import type { Database } from 'better-sqlite3';
 import type {
+  FinalizeRunRow,
   BroadcastFn,
   KanbanCardRow,
   KanbanColumnRow,
@@ -54,6 +55,8 @@ import {
 } from './epic-manager-events.js';
 import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
 import { formatEpicSpecDecisionsForContext, loadChosenSpecItemsForEpic } from './epic-spec.js';
+import { finalizeReviewEngineOffer } from '../shared/utils/finalizePhaseDetail.js';
+import { engineLabel } from '../shared/utils/engineStartFailure.js';
 import { isColumnCancelled, isColumnDone } from './kanban-blockers.js';
 import { formatHubChatRefToken } from '../shared/utils/hubChatRefTokens.js';
 import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatchKey.js';
@@ -660,7 +663,20 @@ export class EpicManager implements EpicManagerPort {
         return;
       }
       if (!FINALIZE_FAILED_STATUSES.has(status)) return;
-      const reason = typeof data.failure_reason === 'string' ? data.failure_reason : status;
+      let reason = typeof data.failure_reason === 'string' ? data.failure_reason : status;
+      // A review whose engine could not start on the worker's machine: the
+      // fix is picking an engine there, so say that rather than a code.
+      const run = runId
+        ? (this.deps.stmts.getFinalizeRun.get(runId) as FinalizeRunRow | undefined)
+        : undefined;
+      const offer = run ? finalizeReviewEngineOffer(run.phase_detail, run.status) : null;
+      if (offer) {
+        reason = `${reason}: ${offer.message}${
+          offer.engineChoices.length
+            ? ` Engines that can start there: ${offer.engineChoices.map(engineLabel).join(', ')}. Review with another engine is offered on the failed run.`
+            : ''
+        }`;
+      }
       event = { kind: 'finalize_failed', sessionId, detail: reason };
     } else if (type === SESSION_NEEDS_INPUT_EVENT) {
       if (!data.needsInput) return;

@@ -538,3 +538,61 @@ describe('Finalize completion notification', () => {
     expect(window.showInformationMessage).not.toHaveBeenCalled();
   });
 });
+
+describe('Finalize after a machine review could not start its engine', () => {
+  const failed = (engineChoices: string[]) =>
+    run({
+      status: 'failed',
+      phase: 'review',
+      active: false,
+      outcome: 'failed',
+      finishedAt: '2026-12-04T10:09:00.000Z',
+      ranOn: 'Ryans-MBP',
+      reviewEngine: {
+        machine: 'Ryans-MBP',
+        engine: 'codex-cli',
+        engineChoices,
+        message: 'Codex could not start on Ryans-MBP.',
+      },
+    });
+
+  it('offers the engines, then restarts Finalize at the current level with the pick, kept for the machine', async () => {
+    const { item, shipState, sent, runCommand } = harness();
+    shipState.set(state(failed(['claude-code'])));
+    expect(item.command).toBe(FINALIZE_COMMAND);
+    window.showQuickPick
+      .mockImplementationOnce(
+        async (items: unknown[]) => (items as Array<{ engine: string | null }>)[0],
+      )
+      .mockImplementationOnce(async (items: unknown[]) => (items as Array<{ keep: boolean }>)[1]);
+    await runCommand();
+    expect(sent.find((m) => m.type === 'startFinalize')).toEqual({
+      type: 'startFinalize',
+      level: 'push',
+      reviewerEngine: 'claude-code',
+      rememberReviewerEngine: true,
+    });
+  });
+
+  it('runs Finalize as before when the person keeps the reviewer engine', async () => {
+    const { shipState, sent, runCommand } = harness();
+    shipState.set(state(failed(['claude-code'])));
+    window.showQuickPick
+      .mockImplementationOnce(async (items: unknown[]) =>
+        (items as Array<{ engine: string | null }>).at(-1),
+      )
+      .mockImplementationOnce(async () => ({ level: 'review' }));
+    await runCommand();
+    expect(sent.find((m) => m.type === 'startFinalize')).toEqual({
+      type: 'startFinalize',
+      level: 'review',
+    });
+  });
+
+  it('starts nothing when the engine pick is dismissed', async () => {
+    const { shipState, sent, runCommand } = harness();
+    shipState.set(state(failed(['claude-code'])));
+    await runCommand();
+    expect(sent.some((m) => m.type === 'startFinalize')).toBe(false);
+  });
+});

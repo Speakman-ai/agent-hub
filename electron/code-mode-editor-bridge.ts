@@ -140,7 +140,11 @@ export interface EditorBridgeDeps {
   };
   /** Start and cancel the session's Finalize run on its Hub. */
   finalize?: {
-    start(target: EditorBridgeTarget, level: FinalizeLevel): Promise<EditorFinalizeResult>;
+    start(
+      target: EditorBridgeTarget,
+      level: FinalizeLevel,
+      engine?: { engine: string; remember: boolean } | null,
+    ): Promise<EditorFinalizeResult>;
     cancel(target: EditorBridgeTarget): Promise<EditorFinalizeResult>;
   };
   /** On-demand reviews of the session's current changes, on its Hub. */
@@ -459,7 +463,13 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       if (!deps.finalize) return fail(503, 'unavailable', 'Finalize is not available here.');
       const result =
         msg.type === 'startFinalize'
-          ? await deps.finalize.start(target, msg.level)
+          ? await deps.finalize.start(
+              target,
+              msg.level,
+              msg.reviewerEngine
+                ? { engine: msg.reviewerEngine, remember: msg.rememberReviewerEngine === true }
+                : null,
+            )
           : await deps.finalize.cancel(target);
       if (result.ok) return { status: 200, body: { ok: true, finalize: result.value } };
       const status = {

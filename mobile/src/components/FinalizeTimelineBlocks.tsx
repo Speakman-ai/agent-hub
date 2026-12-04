@@ -8,6 +8,8 @@
  */
 import { parseOnDemandReviewMetadata } from '@shared/utils/onDemandReview';
 import { OnDemandReviewBlock } from './OnDemandReview';
+import { FinalizeReviewEngineBlock } from './FinalizeReviewEngine';
+import { parseFinalizeReviewEngineChoice } from '@shared/utils/engineStartFailure';
 import React, { useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'react-native';
 import AppIcon from './AppIcon';
@@ -821,6 +823,9 @@ export function renderTimelineSystemMessage(
   }
   if (parseOnDemandReviewMetadata(message.metadata)) {
     return <OnDemandReviewBlock message={message} onAskAgent={onAskAgent} />;
+  }
+  if (parseFinalizeReviewEngineChoice(message.metadata)) {
+    return <FinalizeReviewEngineBlock message={message} />;
   }
   switch (parseFinalizeTimelineKind(message.metadata)) {
     case 'finalize_run_started':

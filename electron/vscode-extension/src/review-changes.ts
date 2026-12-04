@@ -12,6 +12,7 @@
 import * as vscode from 'vscode';
 import type { ShipOnDemandReview } from '../../code-mode-editor-protocol.js';
 import type { BridgeSend } from './bridge-client.js';
+import { engineLabel } from './finalize-status.js';
 import { REVIEW_COMMANDS } from './review-threads.js';
 import type { ShipStateStore } from './ship-state.js';
 
@@ -25,16 +26,7 @@ const SHOW_FINDINGS = 'Show findings';
 const CANCEL = 'Cancel review';
 const OTHER_ENGINE = 'Review with another engine';
 
-const ENGINE_LABELS: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  'codex-cli': 'Codex',
-  'cursor-agent': 'Cursor',
-  'grok-cli': 'Grok',
-};
-
-export function engineName(engine: string): string {
-  return ENGINE_LABELS[engine] ?? engine;
-}
+export const engineName = engineLabel;
 
 /** `m:ss`, or `h:mm:ss` past an hour. */
 export function elapsedText(ms: number): string {

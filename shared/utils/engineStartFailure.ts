@@ -218,3 +218,13 @@ export function parseFinalizeReviewEngineChoice(raw: unknown): FinalizeReviewEng
     engineChoices: r.engineChoices.filter((e): e is string => isMachineReviewEngine(e)),
   };
 }
+
+/**
+ * What to say when no review engine passed the start check on the machine:
+ * there is nothing to pick, so name what to install or sign in to.
+ */
+export function noUsableReviewEngineText(machine: string, rerun = 'run Finalize again'): string {
+  const names = MACHINE_REVIEW_ENGINES.map(engineLabel);
+  const list = `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
+  return `No other review engine can start on ${machine} either. Install or sign in to ${list} there, then ${rerun}.`;
+}

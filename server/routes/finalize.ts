@@ -61,7 +61,13 @@ import { ensureKanbanCardForSession } from '../finalize/ensure-kanban-card.js';
 import { triggerFinalizeRun } from '../finalize/trigger-run.js';
 import { desktopRunnerTarget } from '../desktop-runner/session-runner.js';
 import { startDesktopFinalizeHandoff } from '../desktop-runner/finalize-handoff.js';
-import { isMachineReviewEngine } from '../../shared/utils/engineStartFailure.js';
+import {
+  engineLabel,
+  isMachineReviewEngine,
+  MACHINE_REVIEW_ENGINES,
+  noUsableReviewEngineText,
+} from '../../shared/utils/engineStartFailure.js';
+import { finalizeReviewEngineOffer } from '../../shared/utils/finalizePhaseDetail.js';
 import {
   isSpikeSession,
   SPIKE_SESSION_SHIP_ERROR,
@@ -370,6 +376,56 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
   };
 
   /**
+   * Review with another engine is a choice among the engines the machine
+   * said can start, for a session whose review runs there. Null: allowed, or
+   * no engine asked for.
+   */
+  const reviewerEngineRefusal = (
+    body: unknown,
+    session: SessionRow,
+  ): { status: number; body: { error: string; message: string } } | null => {
+    const raw = (body ?? {}) as { reviewerEngine?: unknown };
+    if (raw.reviewerEngine === undefined || raw.reviewerEngine === null) return null;
+    if (!desktopRunnerTarget(session)) {
+      return {
+        status: 400,
+        body: {
+          error: 'reviewer_engine_not_local',
+          message:
+            "This session runs on the Hub, so its review uses the reviewer agent's engine. Review with another engine applies to sessions that run on a machine.",
+        },
+      };
+    }
+    if (!isMachineReviewEngine(raw.reviewerEngine)) {
+      return {
+        status: 400,
+        body: {
+          error: 'invalid_reviewer_engine',
+          message: `reviewerEngine must be one of ${MACHINE_REVIEW_ENGINES.join(', ')}.`,
+        },
+      };
+    }
+    const latest = stmts.getLatestFinalizeRunForSession.get(session.id) as
+      | FinalizeRunRow
+      | undefined;
+    const offer = finalizeReviewEngineOffer(latest?.phase_detail, latest?.status);
+    if (offer?.engineChoices.includes(raw.reviewerEngine)) return null;
+    return {
+      status: 409,
+      body: {
+        error: 'reviewer_engine_not_offered',
+        message: offer
+          ? `${engineLabel(raw.reviewerEngine)} did not pass the start check on ${offer.machine}. ${
+              offer.engineChoices.length
+                ? `Pick one of ${offer.engineChoices.map(engineLabel).join(', ')}.`
+                : noUsableReviewEngineText(offer.machine)
+            }`
+          : 'Review with another engine is offered after a Finalize review could not start its engine on the machine. Run Finalize first.',
+      },
+    };
+  };
+
+  /**
    * A desktop-run session's code is on its owner's machine: Finalize reviews
    * it there and moves it to the Hub after approval (or hands off first for
    * an app too old for that). Null for every other session.
@@ -469,6 +525,9 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
         return res.status(409).json(SPIKE_SESSION_FINALIZE_BODY);
       }
 
+      const engineRefusal = reviewerEngineRefusal(req.body, session);
+      if (engineRefusal) return res.status(engineRefusal.status).json(engineRefusal.body);
+
       const handoff = desktopHandoff(req, project, card, session);
       if (handoff) return res.status(handoff.status).json(handoff.body);
 
@@ -524,6 +583,8 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       if (isSpikeSession(stmts, session)) {
         return res.status(409).json(SPIKE_SESSION_FINALIZE_BODY);
       }
+      const engineRefusal = reviewerEngineRefusal(req.body, session);
+      if (engineRefusal) return res.status(engineRefusal.status).json(engineRefusal.body);
 
       const { card, created: cardCreated } = ensureKanbanCardForSession(
         { stmts, broadcast: deps.broadcast, findAgent: deps.findAgent },

@@ -8,7 +8,10 @@
  * own every write to `finalize_runs` and `reviewer_threads`.
  */
 
-import { MACHINE_REVIEW_ENGINES } from '../../shared/utils/engineStartFailure.js';
+import {
+  ENGINE_START_FAILURE_KINDS,
+  MACHINE_REVIEW_ENGINES,
+} from '../../shared/utils/engineStartFailure.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { METRIC_NAMES } from '../finalize/metrics.js';
 import { FINDING_REPLY_OUTCOMES } from '../finalize/finding-replies.js';
@@ -362,11 +365,11 @@ const StartFinalizeRunRequest = registerComponent(
       }),
       machineId: z.string().max(128).optional().openapi({
         description:
-          "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise).",
+          "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise). With `reviewerEngine`, on a machine that runs Finalize itself, the session owner may send it from any device: it reruns the review on the machine.",
       }),
       reviewerEngine: z.enum(MACHINE_REVIEW_ENGINES).optional().openapi({
         description:
-          "Desktop-run sessions only: run this Finalize review on the machine with this engine instead of the reviewer agent's (Review with another engine).",
+          "Desktop-run sessions only: run this Finalize review on the machine with this engine instead of the reviewer agent's (Review with another engine). It must be one of the engines the session's latest failed run reported as able to start there (`reviewEngine.engineChoices` in the ship state): 400 `reviewer_engine_not_local` for a session that does not run on a machine, `invalid_reviewer_engine` for an unknown engine, 409 `reviewer_engine_not_offered` for one the machine did not report.",
       }),
       rememberReviewerEngine: z.boolean().optional().openapi({
         description:
@@ -876,8 +879,26 @@ const ShipStateRunSchema = z.object({
   }),
   phaseDetail: z.string().nullable().openapi({
     description:
-      "One line on what the run's current phase waits for, or why it stopped waiting: `Waiting for <machine> to reconnect` while a local step waits for the session's offline machine, `<machine> did not reconnect in time` or `Automated turns are turned off on <machine>` when it gave up. Null when there is nothing to add.",
+      "One line on what the run's current phase waits for, or why it stopped waiting: `Waiting for <machine> to reconnect` while a local step waits for the session's offline machine, `<machine> did not reconnect in time` or `Automated turns are turned off on <machine>` when it gave up, or the readable reason when the review's engine could not start on the machine. Null when there is nothing to add.",
   }),
+  reviewEngine: z
+    .object({
+      machine: z.string(),
+      engine: z.string().openapi({ description: 'The engine that could not start.' }),
+      failure: z.enum(ENGINE_START_FAILURE_KINDS),
+      engineChoices: z.array(z.enum(MACHINE_REVIEW_ENGINES)).openapi({
+        description:
+          'Engines that passed the start check on the machine; may be empty. Pass one as `reviewerEngine` when starting Finalize again.',
+      }),
+      message: z
+        .string()
+        .openapi({ description: 'The readable reason, with no paths or command lines.' }),
+    })
+    .nullable()
+    .openapi({
+      description:
+        "Set on a failed run whose machine review could not start the reviewer's engine (Review with another engine); null otherwise.",
+    }),
   prMerge: z
     .object({
       state: z.enum(['pending', 'open', 'merged', 'closed', 'unknown']).openapi({

@@ -286,6 +286,36 @@ describe('the run waiting for its machine', () => {
   });
 });
 
+describe('a run whose machine review could not start its engine', () => {
+  it('carries the engine offer to the editor, and drops a malformed one', async () => {
+    const reviewEngine = {
+      machine: 'Ana Mac',
+      engine: 'codex-cli',
+      failure: 'broken_install',
+      engineChoices: ['claude-code', '../etc', 7],
+      message: 'Codex could not start on Ana Mac.',
+    };
+    const mapped = await mapHubShipState(
+      hubAnswer({
+        run: { ...hubAnswer().run, status: 'failed', phase: 'review', reviewEngine },
+      }),
+      { sessionId: 's1', folder: null },
+    );
+    expect(mapped.run?.reviewEngine).toEqual({
+      machine: 'Ana Mac',
+      engine: 'codex-cli',
+      engineChoices: ['claude-code'],
+      message: 'Codex could not start on Ana Mac.',
+    });
+    expect(parseShipState(mapped)?.run?.reviewEngine?.engineChoices).toEqual(['claude-code']);
+    const none = await mapHubShipState(
+      hubAnswer({ run: { ...hubAnswer().run, reviewEngine: null } }),
+      { sessionId: 's1', folder: null },
+    );
+    expect(none.run).not.toHaveProperty('reviewEngine');
+  });
+});
+
 describe('mapHubShipState', () => {
   const pushedAt = Date.UTC(2026, 11, 4, 10, 5, 0);
   const pushed = (run: Record<string, unknown>) =>

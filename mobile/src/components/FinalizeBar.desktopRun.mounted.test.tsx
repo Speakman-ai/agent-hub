@@ -22,7 +22,12 @@ vi.mock('react-native', () => {
 });
 const startFinalizeRunForSession = vi.fn();
 vi.mock('../utils/api', () => ({
-  api: { startFinalizeRunForSession, startFinalizeRun: vi.fn(), updateSession: vi.fn() },
+  api: {
+    startFinalizeRunForSession,
+    startFinalizeRun: vi.fn(),
+    updateSession: vi.fn(),
+    startOnDemandReview: vi.fn(),
+  },
 }));
 vi.mock('./AppIcon', () => ({ default: () => null }));
 vi.mock('./SessionSummarySheet', () => ({ default: () => null }));
@@ -94,5 +99,48 @@ describe('FinalizeBar on a desktop-run session', () => {
     for (const v of ['scoping', 'consult', 'merge', 'orchestrate']) {
       expect(option(v).disabled, v).toBe(false);
     }
+  });
+
+  it('offers Review with another engine under a run whose machine review could not start it', async () => {
+    startFinalizeRunForSession.mockClear();
+    const run = {
+      id: 'r1',
+      status: 'failed',
+      phase_detail: JSON.stringify({
+        kind: 'review_engine_unavailable',
+        machine: 'Ana Mac',
+        engine: 'codex-cli',
+        failure: 'not_installed',
+        usableEngines: ['claude-code'],
+        ref: null,
+      }),
+    };
+    await act(async () => {
+      TestRenderer.create(
+        React.createElement(FinalizeBar, {
+          projectId: 'p1',
+          sessionId: 's1',
+          session: {
+            id: 's1',
+            session_mode: 'chat',
+            runner_kind: 'desktop',
+            runner_machine_id: 'mac-1',
+            runner_machine_name: 'Ana Mac',
+          },
+          hasChanges: true,
+          status: 'failed',
+          run,
+        }),
+      );
+    });
+    const pick = touchables.get('finalize-review-engine-claude-code');
+    expect(pick).toBeTruthy();
+    await act(async () => {
+      await pick.onPress();
+    });
+    expect(startFinalizeRunForSession).toHaveBeenCalledWith('p1', 's1', {
+      reviewerEngine: 'claude-code',
+      rememberReviewerEngine: false,
+    });
   });
 });

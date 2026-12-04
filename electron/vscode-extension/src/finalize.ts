@@ -5,18 +5,27 @@
  * session's Hub; state comes from the ship state store.
  */
 import * as vscode from 'vscode';
-import { isPlainWebUrl } from '../../code-mode-editor-protocol.js';
+import {
+  isFinalizeLevel,
+  isPlainWebUrl,
+  type FinalizeLevel,
+  type ShipReviewEngine,
+} from '../../code-mode-editor-protocol.js';
 import type { BridgeSend } from './bridge-client.js';
 import {
   createRunNotifier,
+  engineRetryItems,
   finalizePhase,
+  keepEngineItems,
   finalizeStatus,
   levelPickItems,
   mergeEnd,
   mergedShowLeft,
   runInProgress,
+  type EngineRetryItem,
   type FinalizeNotice,
   type FinalizeStarting,
+  type KeepEngineItem,
   type LevelPickItem,
 } from './finalize-status.js';
 import type { ShipStateStore } from './ship-state.js';
@@ -27,6 +36,7 @@ export const FINALIZE_COMMAND = 'agentHub.finalize';
 export const STARTING_TIMEOUT_MS = 3 * 60_000;
 
 const NOT_CONNECTED = 'Agent Hub: this editor is not connected to an Agent Hub session.';
+const OTHER_ENGINE = 'Review with another engine';
 
 export interface FinalizeDeps {
   send: BridgeSend | null;
@@ -82,6 +92,17 @@ export function registerFinalize(context: vscode.ExtensionContext, deps: Finaliz
   }
 
   async function notify(notice: FinalizeNotice): Promise<void> {
+    const offer = notice.reviewEngine;
+    if (offer?.engineChoices.length) {
+      const choice = await vscode.window.showErrorMessage(
+        notice.message,
+        OTHER_ENGINE,
+        'View details',
+      );
+      if (choice === OTHER_ENGINE) await finalize();
+      if (choice === 'View details') await deps.focusChat();
+      return;
+    }
     if (notice.prUrl && isPlainWebUrl(notice.prUrl)) {
       const choice = await vscode.window.showInformationMessage(notice.message, 'Open PR');
       if (choice === 'Open PR') await vscode.env.openExternal(vscode.Uri.parse(notice.prUrl));
@@ -133,6 +154,32 @@ export function registerFinalize(context: vscode.ExtensionContext, deps: Finaliz
     }
   }
 
+  /**
+   * After a machine review could not start its engine, the person picks
+   * another one (or Finalize as before); Finalize never switches on its own.
+   * Undefined: dismissed. Null: Finalize as before.
+   */
+  async function pickReviewEngine(
+    offer: ShipReviewEngine,
+  ): Promise<{ engine: string; remember: boolean } | null | undefined> {
+    const picked = await vscode.window.showQuickPick<EngineRetryItem & vscode.QuickPickItem>(
+      engineRetryItems(offer),
+      {
+        title: 'Agent Hub: Finalize',
+        placeHolder: `${offer.message} Review with which engine?`,
+        ignoreFocusOut: true,
+      },
+    );
+    if (!picked) return undefined;
+    if (!picked.engine) return null;
+    const keep = await vscode.window.showQuickPick<KeepEngineItem & vscode.QuickPickItem>(
+      keepEngineItems(picked.engine, offer.machine),
+      { placeHolder: picked.label, ignoreFocusOut: true },
+    );
+    if (!keep) return undefined;
+    return { engine: picked.engine, remember: keep.keep };
+  }
+
   async function finalize(): Promise<void> {
     if (!send) {
       void vscode.window.showWarningMessage(NOT_CONNECTED);
@@ -143,6 +190,21 @@ export function registerFinalize(context: vscode.ExtensionContext, deps: Finaliz
     if (runNowInProgress()) return offerInProgress();
     const context = await send({ type: 'context' });
     const current = context.ok ? (context.context?.finalizeLevel ?? null) : null;
+    const offer = shipState.current()?.run?.reviewEngine;
+    if (offer?.engineChoices.length) {
+      const engine = await pickReviewEngine(offer);
+      if (engine === undefined) return;
+      if (engine) {
+        // The same run again with another review engine, at the level it had.
+        const runLevel = shipState.current()?.run?.level;
+        const level: FinalizeLevel = isFinalizeLevel(current)
+          ? current
+          : isFinalizeLevel(runLevel)
+            ? runLevel
+            : 'manual';
+        return startRun(level, engine);
+      }
+    }
     const picked = await vscode.window.showQuickPick<LevelPickItem & vscode.QuickPickItem>(
       levelPickItems(current),
       {
@@ -152,14 +214,31 @@ export function registerFinalize(context: vscode.ExtensionContext, deps: Finaliz
       },
     );
     if (!picked) return;
-    // A run may have started from the panel or automation while the picker was open.
+    return startRun(picked.level, null);
+  }
+
+  async function startRun(
+    level: FinalizeLevel,
+    engine: { engine: string; remember: boolean } | null,
+  ): Promise<void> {
+    if (!send) return;
+    // A run may have started from the panel or automation while a picker was open.
     if (runNowInProgress()) return offerInProgress();
     // Taken before the request: the new run's state can arrive before the reply.
     const previousRunId = shipState.current()?.run?.id ?? null;
     startInFlight = true;
     let reply: Awaited<ReturnType<BridgeSend>>;
     try {
-      reply = await send({ type: 'startFinalize', level: picked.level });
+      reply = await send(
+        engine
+          ? {
+              type: 'startFinalize',
+              level,
+              reviewerEngine: engine.engine,
+              rememberReviewerEngine: engine.remember,
+            }
+          : { type: 'startFinalize', level },
+      );
     } finally {
       startInFlight = false;
     }

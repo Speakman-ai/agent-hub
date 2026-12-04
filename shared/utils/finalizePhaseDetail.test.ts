@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { describeFinalizePhaseDetail, parseFinalizePhaseDetail } from './finalizePhaseDetail';
+import {
+  describeFinalizePhaseDetail,
+  finalizeReviewEngineOffer,
+  parseFinalizePhaseDetail,
+} from './finalizePhaseDetail';
+import { noUsableReviewEngineText } from './engineStartFailure';
 
 const waiting = {
   kind: 'waiting_for_machine',
@@ -51,5 +56,50 @@ describe('describeFinalizePhaseDetail', () => {
 
   it('is null without a detail', () => {
     expect(describeFinalizePhaseDetail(null, 'reviewing')).toBeNull();
+  });
+});
+
+describe('review_engine_unavailable', () => {
+  const failed = {
+    kind: 'review_engine_unavailable',
+    machine: 'Ryans-MBP',
+    engine: 'codex-cli',
+    failure: 'broken_install',
+    usableEngines: ['claude-code', 'codex-cli', 'gemini-cli', 'claude-code'],
+    ref: 'ab12cd',
+  };
+
+  it('keeps the machine engines that can run, minus the failed one and unknown ids', () => {
+    expect(parseFinalizePhaseDetail(JSON.stringify(failed))).toEqual({
+      ...failed,
+      usableEngines: ['claude-code'],
+    });
+  });
+
+  it('rejects a bad failure class or engine id', () => {
+    expect(parseFinalizePhaseDetail({ ...failed, failure: 'exploded' })).toBeNull();
+    expect(parseFinalizePhaseDetail({ ...failed, engine: '/usr/bin/codex' })).toBeNull();
+  });
+
+  it('describes it with the readable engine message, also after the run failed', () => {
+    const line = describeFinalizePhaseDetail(failed, 'failed');
+    expect(line).toContain('Codex could not start on Ryans-MBP');
+    expect(line).toContain('ref ab12cd');
+  });
+
+  it('offers the engines only on a failed run', () => {
+    expect(finalizeReviewEngineOffer(failed, 'failed')).toMatchObject({
+      machine: 'Ryans-MBP',
+      engine: 'codex-cli',
+      engineChoices: ['claude-code'],
+    });
+    expect(finalizeReviewEngineOffer(failed, 'reviewing')).toBeNull();
+    expect(finalizeReviewEngineOffer(waiting, 'failed')).toBeNull();
+  });
+
+  it('names what to install when no engine can run', () => {
+    expect(noUsableReviewEngineText('Ryans-MBP')).toBe(
+      'No other review engine can start on Ryans-MBP either. Install or sign in to Claude Code, Codex, Cursor or Grok there, then run Finalize again.',
+    );
   });
 });

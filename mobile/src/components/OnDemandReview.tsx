@@ -50,24 +50,34 @@ export function OtherEngineChoice({
   sessionId,
   choices,
   machine,
+  onPick,
+  idPrefix = 'on-demand-review',
+  emptyText,
 }: {
   sessionId: string;
   choices: string[];
   machine: string | null;
+  /** Run with the picked engine; defaults to starting an on-demand review. */
+  onPick?: (engine: string, remember: boolean) => Promise<unknown>;
+  /** Prefix of the test ids, so each place that shows the picker is addressable. */
+  idPrefix?: string;
+  /** What to say when no engine can start there. */
+  emptyText?: string;
 }) {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!choices.length) {
     return (
-      <Text style={styles.note} testID="on-demand-review-no-engines">
-        No other engine can start on {machine ?? 'that computer'} either.
+      <Text style={styles.note} testID={`${idPrefix}-no-engines`}>
+        {emptyText ?? `No other engine can start on ${machine ?? 'that computer'} either.`}
       </Text>
     );
   }
   const run = async (engine: string) => {
     setBusy(true);
     try {
-      await api.startOnDemandReview(sessionId, { engine, rememberEngine: remember });
+      if (onPick) await onPick(engine, remember);
+      else await api.startOnDemandReview(sessionId, { engine, rememberEngine: remember });
     } catch (err) {
       Alert.alert('Review', (err as Error)?.message || 'Could not start the review.');
     } finally {
@@ -75,13 +85,13 @@ export function OtherEngineChoice({
     }
   };
   return (
-    <View testID="on-demand-review-other-engine">
+    <View testID={`${idPrefix}-other-engine`}>
       <Text style={styles.note}>Review with another engine:</Text>
       <View style={styles.engineRow}>
         {choices.map((engine) => (
           <TouchableOpacity
             key={engine}
-            testID={`on-demand-review-engine-${engine}`}
+            testID={`${idPrefix}-engine-${engine}`}
             accessibilityRole="button"
             accessibilityState={{ disabled: busy }}
             disabled={busy}
@@ -95,7 +105,7 @@ export function OtherEngineChoice({
       </View>
       {machine ? (
         <TouchableOpacity
-          testID="on-demand-review-remember-engine"
+          testID={`${idPrefix}-remember-engine`}
           accessibilityRole="checkbox"
           accessibilityState={{ checked: remember }}
           onPress={() => setRemember((v) => !v)}

@@ -33,7 +33,7 @@ describe('<FinalizeReviewEngineBlock />', () => {
   it('shows the reason once and restarts Finalize with the picked engine, kept for the machine', async () => {
     const { container } = render(<FinalizeReviewEngineBlock message={note(['claude-code'])} />);
     expect(container.textContent!.split('Codex could not start').length - 1).toBe(1);
-    fireEvent.click(screen.getByTestId('finalize-review-engine-remember'));
+    fireEvent.click(screen.getByTestId('finalize-review-remember-engine'));
     fireEvent.click(screen.getByTestId('finalize-review-engine-claude-code'));
     await waitFor(() =>
       expect(api.startFinalizeRun).toHaveBeenCalledWith('p1', 'c1', {
@@ -45,10 +45,11 @@ describe('<FinalizeReviewEngineBlock />', () => {
     );
   });
 
-  it('says when no other engine can start there', () => {
+  it('says what to install or sign in to when no other engine can start there', () => {
     render(<FinalizeReviewEngineBlock message={note([])} />);
-    expect(screen.getByTestId('finalize-review-engine-block').textContent).toContain(
-      'No other engine can start on Ryans-MBP either.',
+    expect(screen.queryByTestId('finalize-review-other-engine')).toBeNull();
+    expect(screen.getByTestId('finalize-review-no-engines').textContent).toBe(
+      'No other review engine can start on Ryans-MBP either. Install or sign in to Claude Code, Codex, Cursor or Grok there, then run Finalize again.',
     );
   });
 });

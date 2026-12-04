@@ -465,6 +465,50 @@ describe('GET /api/sessions/:sessionId/finalize-ship-state', () => {
     expect(res.body.run).toMatchObject({ status: 'pushed', pushedLevel: 'merge', active: false });
   });
 
+  it('offers the engines that can start on the machine for a review whose engine could not', async () => {
+    const sessionId = seedSession();
+    const runId = seedRun(sessionId, 'failed', {
+      phase: 'review',
+      endedAt: 2_000,
+      failureReason: 'review_failed',
+    });
+    getDb()
+      .prepare(
+        `UPDATE finalize_runs SET runner_machine_id = 'mac-1', runner_machine_name = 'Ryans-MBP',
+           phase_detail = ? WHERE id = ?`,
+      )
+      .run(
+        JSON.stringify({
+          kind: 'review_engine_unavailable',
+          machine: 'Ryans-MBP',
+          engine: 'codex-cli',
+          failure: 'not_signed_in',
+          usableEngines: ['claude-code'],
+          ref: null,
+        }),
+        runId,
+      );
+    const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);
+    expect(FinalizeShipStateResponseSchema.safeParse(res.body).success).toBe(true);
+    expect(res.body.run.reviewEngine).toEqual({
+      machine: 'Ryans-MBP',
+      engine: 'codex-cli',
+      failure: 'not_signed_in',
+      engineChoices: ['claude-code'],
+      message:
+        'Codex is not signed in on Ryans-MBP. Sign in to the Codex CLI on that computer, or run Finalize again with another review engine.',
+    });
+    expect(res.body.run.phaseDetail).toBe(res.body.run.reviewEngine.message);
+  });
+
+  it('has no engine offer on a run that failed another way', async () => {
+    const sessionId = seedSession();
+    seedRun(sessionId, 'failed', { phase: 'tasks', endedAt: 2_000, failureReason: 'tasks_failed' });
+    const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);
+    expect(FinalizeShipStateResponseSchema.safeParse(res.body).success).toBe(true);
+    expect(res.body.run.reviewEngine).toBeNull();
+  });
+
   it('returns an empty state for a session with no runs', async () => {
     const sessionId = seedSession();
     const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);

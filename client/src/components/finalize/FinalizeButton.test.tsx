@@ -859,3 +859,60 @@ describe('FinalizeButton test selection badge', () => {
     });
   });
 });
+
+describe('FinalizeButton: review engine could not start on the machine', () => {
+  const failedRun = (usableEngines: string[]) => ({
+    id: 'run-9',
+    status: 'failed',
+    phase_detail: JSON.stringify({
+      kind: 'review_engine_unavailable',
+      machine: 'Ryans-MBP',
+      engine: 'codex-cli',
+      failure: 'broken_install',
+      usableEngines,
+      ref: null,
+    }),
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (fetchMock as any).mockResolvedValue({ ok: true, json: async () => ({ connected: false }) });
+    (api.getSessionWorktreeChanges as any).mockResolvedValue({ committable: true });
+    (api.startFinalizeRun as any).mockResolvedValue({ run_id: null, status: 'finalizing_local' });
+  });
+
+  it('lists the usable engines and restarts Finalize with the picked one, kept for the machine', async () => {
+    setHookState({ run: failedRun(['claude-code', 'cursor-agent']), status: 'failed' });
+    render(<FinalizeButton {...baseProps} desktopRun={{ machineId: 'mac-1', block: null }} />);
+    fireEvent.click(screen.getByTestId('finalize-strip-review-engine-toggle'));
+    const panel = screen.getByTestId('finalize-strip-review-engine');
+    expect(panel.textContent).toContain('Codex could not start on Ryans-MBP');
+    expect(screen.getByTestId('finalize-review-engine-cursor-agent')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('finalize-review-remember-engine'));
+    fireEvent.click(screen.getByTestId('finalize-review-engine-claude-code'));
+    await waitFor(() =>
+      expect(api.startFinalizeRun).toHaveBeenCalledWith('proj-1', 'card-1', {
+        mode: 'full',
+        machineId: 'mac-1',
+        reviewerEngine: 'claude-code',
+        rememberReviewerEngine: true,
+      }),
+    );
+  });
+
+  it('says what to install when no engine can start there', () => {
+    setHookState({ run: failedRun([]), status: 'failed' });
+    render(<FinalizeButton {...baseProps} desktopRun={{ machineId: 'mac-1', block: null }} />);
+    fireEvent.click(screen.getByTestId('finalize-strip-review-engine-toggle'));
+    expect(screen.queryByTestId('finalize-review-engine-claude-code')).toBeNull();
+    expect(screen.getByTestId('finalize-review-no-engines').textContent).toContain(
+      'Install or sign in to',
+    );
+  });
+
+  it('shows nothing for a run that failed another way', () => {
+    setHookState({ run: { id: 'run-1', status: 'failed', phase_detail: null }, status: 'failed' });
+    render(<FinalizeButton {...baseProps} />);
+    expect(screen.queryByTestId('finalize-strip-review-engine-toggle')).toBeNull();
+  });
+});

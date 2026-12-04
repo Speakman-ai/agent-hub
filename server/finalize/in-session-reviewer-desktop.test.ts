@@ -554,8 +554,20 @@ describe('runReviewerTurn on a desktop-run session', () => {
       }),
     );
     laptop.connect();
-    const { deps } = makeDeps(laptop);
+    const { deps, details } = makeDeps(laptop);
     await runReviewerTurn(deps as never, runArgs).catch(() => {});
+    // Stored on the run, so every client can offer the engines that can start.
+    expect(details.at(-1)).toEqual({
+      runId: 'run-1',
+      detail: {
+        kind: 'review_engine_unavailable',
+        machine: 'Ryan MacBook',
+        engine: 'claude-code',
+        failure: 'not_installed',
+        usableEngines: ['codex-cli'],
+        ref: null,
+      },
+    });
     expect(takeReviewEngineFailure(runArgs.runId)).toMatchObject({
       engine: 'claude-code',
       usableEngines: ['codex-cli'],

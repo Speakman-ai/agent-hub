@@ -59,6 +59,13 @@ const ERROR_CODE_RE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
  * client: routes that pair a machine `error` code with a human `message` get
  * the message, since "400: no_pushable_commits" tells an operator nothing.
  */
+
+/** Review with another engine: start Finalize again with this engine for its machine review. */
+export interface FinalizeStartBody {
+  reviewerEngine?: string;
+  rememberReviewerEngine?: boolean;
+}
+
 export type NotificationChannelKey = 'in_app' | 'desktop' | 'push';
 export interface NotificationPreferencesWire {
   channels: NotificationChannelKey[];
@@ -2214,10 +2221,10 @@ export const api = {
   // Kick off a finalize run for a card-linked session. Server returns the
   // run id + status (and a `reused` flag when the existing non-terminal row
   // was returned). Throws on 409 in_flight / 400 no_session etc.
-  startFinalizeRun: (projectId: any, cardId: any) =>
+  startFinalizeRun: (projectId: any, cardId: any, body: FinalizeStartBody = {}) =>
     fetchJSON(`/projects/${projectId}/cards/${cardId}/finalize`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(body),
     }),
   /** The session's latest on-demand review (a review outside Finalize). */
   getOnDemandReview: (
@@ -2239,10 +2246,10 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
-  startFinalizeRunForSession: (projectId: any, sessionId: any) =>
+  startFinalizeRunForSession: (projectId: any, sessionId: any, body: FinalizeStartBody = {}) =>
     fetchJSON(`/projects/${projectId}/sessions/${sessionId}/finalize`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(body),
     }),
   // Cancel an in-flight finalize run. v0 is "UI-only cancel" — the server
   // flips the DB row to `cancelled`; the orchestrator does not currently
