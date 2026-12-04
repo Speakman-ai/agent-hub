@@ -59,6 +59,8 @@
     "check:openapi-freshness": "npx tsx scripts/check-openapi-freshness.ts",
     "check:openapi": "npm run check:openapi-coverage && npm run check:openapi-freshness",
     "check:workflow-drift": "npx tsx scripts/check-workflow-drift.ts",
+    "editor-build:bump": "node editor-build/scripts/editor-build.mjs bump",
+    "editor-build:weekly-check": "node editor-build/scripts/editor-build.mjs weekly-check",
     "check:mirrored-modules": "npx tsx scripts/check-mirrored-modules.ts",
     "check:deferral-comments": "npx tsx scripts/check-deferral-comments.ts",
     "check:added-lines": "npx tsx scripts/check-added-lines.mjs",

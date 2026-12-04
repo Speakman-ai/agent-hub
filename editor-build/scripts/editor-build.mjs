@@ -11,6 +11,7 @@ import {
   mkdirSync,
   copyFileSync,
   statSync,
+  appendFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +37,13 @@ import {
   verifyTag,
 } from './lib.mjs';
 import { checkRelease, checkSource } from './removed.mjs';
+import {
+  githubClient,
+  hubBoardClient,
+  renderReportText,
+  runBump,
+  runWeeklyCheck,
+} from './bump.mjs';
 
 export const EDITOR_BUILD_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -56,6 +64,13 @@ export const USAGE = `usage: editor-build.mjs <command> [args]
   summary <manifest.json>         print the markdown summary table
   check-source <code-server-dir>  fail if a patched checkout still has UI our patches remove
   check-release <release-dir>     fail if a built release has it back, or lacks our names and build version
+  bump <tag|latest> [--write] [--json <file>]
+                                  fetch that release into a scratch directory, apply upstream's series and
+                                  ours, report each patch (clean, offset, fuzz, fails), security flags and
+                                  the removed-UI check. --write refreshes offset patches and moves
+                                  upstream.json, only when everything passed. Exit 1 when not ready.
+  weekly-check [--json <file>]    if upstream has a newer release, report on it and create or update the one
+                                  open bump card (AGENT_HUB_URL, AGENT_HUB_BUMP_API_KEY, AGENT_HUB_BUMP_PROJECT)
 `;
 
 const DEFAULT_BUCKET = 'agent-hub-prod-releases';
@@ -110,7 +125,37 @@ export async function main(argv, io = {}) {
   const env = io.env ?? process.env;
   const dir = io.dir ?? EDITOR_BUILD_DIR;
   const runGit = io.runGit ?? gitRunner;
-  const [cmd, ...args] = argv;
+  const [cmd, ...rest] = argv;
+  const flags = { write: false, json: null };
+  const args = [];
+  if (cmd === 'bump' || cmd === 'weekly-check') {
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--write' && cmd === 'bump') flags.write = true;
+      else if (rest[i] === '--json') flags.json = rest[++i] ?? '';
+      else args.push(rest[i]);
+    }
+  } else {
+    args.push(...rest);
+  }
+  const fetchImpl = io.fetchImpl ?? globalThis.fetch;
+  const github = () =>
+    io.github ??
+    githubClient(loadPin(dir).repository, {
+      fetchImpl,
+      token: env.GH_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || undefined,
+    });
+  const bumpIo = () => ({
+    dir,
+    github: github(),
+    fetchSource: io.fetchSource,
+    applyGit: io.applyGit,
+    checkRemoved: io.checkRemoved ?? checkSource,
+    scratchRoot: io.scratchRoot,
+    log: (line) => err(`${line}\n`),
+  });
+  const writeJson = (value) => {
+    if (flags.json) writeFileSync(flags.json, `${JSON.stringify(value, null, 2)}\n`);
+  };
   const need = (n) => {
     if (args.length !== n) throw new EditorBuildError(`${cmd} takes ${n} argument(s).\n\n${USAGE}`);
   };
@@ -246,6 +291,58 @@ export async function main(argv, io = {}) {
         }
         out(`ok: no removed UI found in ${scanned} file(s) under ${args[0]}\n`);
         return 0;
+      }
+      case 'bump': {
+        need(1);
+        if (flags.json === '') throw new EditorBuildError('--json needs a file name.');
+        const { report, written, exitCode } = await runBump(
+          { target: args[0], write: flags.write },
+          bumpIo(),
+        );
+        writeJson(report);
+        out(renderReportText(report));
+        if (flags.write) {
+          out(
+            written
+              ? `\nwrote upstream.json: ${report.written.tag} (${report.written.commit}), revision ${report.written.revision}` +
+                  (report.written.refreshed.length > 0
+                    ? `; refreshed ${report.written.refreshed.join(', ')}`
+                    : '') +
+                  '\n'
+              : exitCode === 0
+                ? '\nnothing written: the pin is already at this release\n'
+                : '\nnothing written: the bump is not ready\n',
+          );
+        }
+        return exitCode;
+      }
+      case 'weekly-check': {
+        need(0);
+        const url = env.AGENT_HUB_URL?.trim();
+        const apiKey = env.AGENT_HUB_BUMP_API_KEY?.trim();
+        const hub =
+          io.hub ??
+          (url && apiKey
+            ? hubBoardClient({
+                url,
+                apiKey,
+                projectId: env.AGENT_HUB_BUMP_PROJECT?.trim() || 'agent-hub',
+                fetchImpl,
+              })
+            : null);
+        const summaryPath = env.GITHUB_STEP_SUMMARY;
+        const result = await runWeeklyCheck({
+          ...bumpIo(),
+          hub,
+          summary: (md) => {
+            if (summaryPath) appendFileSync(summaryPath, md);
+            else out(md);
+          },
+        });
+        writeJson({ action: result.action, cardId: result.cardId ?? null, report: result.report });
+        if (result.report && summaryPath) out(renderReportText(result.report));
+        out(`card: ${result.action}${result.cardId ? ` ${result.cardId}` : ''}\n`);
+        return result.exitCode;
       }
       default:
         err(USAGE);
