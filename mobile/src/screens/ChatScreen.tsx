@@ -31,7 +31,7 @@ import { mapRowsFromMessageEventsApi } from '../utils/sessionTailEventsLoad';
 // FinalizeBar — single action row (Summary, View changes, Build, Finalize, Push).
 import SessionAgentsPanel from '../components/SessionAgentsPanel';
 import FinalizeBar from '../components/FinalizeBar';
-import { OnDemandReviewAction } from '../components/OnDemandReview';
+import { OnDemandReviewAction, onDemandAskAgent } from '../components/OnDemandReview';
 import SpawnedSessionsSheet from '../components/SpawnedSessionsSheet';
 import SessionDesignFilesPanel from '../components/SessionDesignFilesPanel';
 import SessionArtifactsPanel from '../components/SessionArtifactsPanel';
@@ -255,6 +255,10 @@ export default function ChatScreen({
     },
     [composePrefix, handleSend, hubComposerLocked, hubBound, hubSessionId],
   );
+  const askAgent = useMemo(
+    () => onDemandAskAgent(desktopComposer.block, hubComposerLocked, (text) => sendChat(text)),
+    [desktopComposer.block, hubComposerLocked, sendChat],
+  );
   useEffect(() => {
     if (!activeSessionId) {
       setShowTerminal(false);
@@ -388,6 +392,7 @@ export default function ChatScreen({
               hosted={activeProject?.gitHost === 'agenthub'}
               onOpenPrDetail={openNativePrDetail}
               projectId={activeProject?.id ?? null}
+              onAskAgent={askAgent}
             />
             {msg.role === 'assistant' && (
               <SessionTail

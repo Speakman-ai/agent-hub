@@ -501,6 +501,7 @@ function ChatMessage({
   hosted = false,
   onOpenPrDetail,
   projectId = null,
+  onAskAgent,
 }: any) {
   const isSystem = message.role === 'system';
   const { isUser, isQueued, showInFlightActions } = getUserMessageFlags(
@@ -574,6 +575,7 @@ function ChatMessage({
       onOpenPrDetail,
       onOpenSession,
       projectId,
+      onAskAgent,
     });
     if (timelineBlock !== undefined) return timelineBlock;
     if (parseShipRequestedMetadata(message.metadata)) {

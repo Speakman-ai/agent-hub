@@ -22,7 +22,10 @@ vi.mock('../utils/api', () => ({
   api: { getOnDemandReview, startOnDemandReview, cancelOnDemandReview: vi.fn() },
 }));
 
-const { OnDemandReviewAction } = await import('./OnDemandReview');
+const { OnDemandReviewAction, OnDemandReviewBlock, onDemandAskAgent } =
+  await import('./OnDemandReview');
+const { askToFixOnDemandPrompt } = await import('@shared/utils/onDemandReview');
+const { desktopRunComposerState } = await import('@shared/utils/desktopRunSession');
 
 const session = {
   id: 's1',
@@ -104,5 +107,103 @@ describe('<OnDemandReviewAction />', () => {
     expect(byTestId(offline, 'on-demand-review-action')).toHaveLength(0);
     const other = render(<OnDemandReviewAction session={session} currentUserId="u2" />);
     expect(byTestId(other, 'on-demand-review-action')).toHaveLength(0);
+  });
+});
+
+const finding = {
+  id: 'f1',
+  path: 'server/foo.ts',
+  lineStart: 12,
+  lineEnd: null,
+  severity: 7,
+  body: 'Handle the null case.',
+};
+const reviewMessage = {
+  metadata: {
+    kind: 'on_demand_review',
+    review: {
+      id: 'r1',
+      sessionId: 's1',
+      status: 'changes_requested',
+      verdict: 'changes_requested',
+      startedAt: 0,
+      endedAt: 1,
+      baseBranch: 'main',
+      headSha: null,
+      message: null,
+      baseNote: null,
+      ranOn: null,
+      changedFileCount: 1,
+      partial: false,
+      changesInProgress: false,
+      findings: [finding],
+    },
+  },
+};
+
+describe('<OnDemandReviewBlock /> Ask agent to fix', () => {
+  it('sends the shared prompt for the finding, once on a double tap', async () => {
+    const onAskAgent = vi.fn(async () => true);
+    const renderer = render(
+      <OnDemandReviewBlock message={reviewMessage} onAskAgent={onAskAgent} />,
+    );
+    expect(byTestId(renderer, 'on-demand-review-finding')).toHaveLength(1);
+    const button = byTestId(renderer, 'on-demand-review-ask-fix');
+    expect(button).toHaveLength(1);
+    await act(async () => {
+      button[0].props.onPress();
+      button[0].props.onPress();
+    });
+    expect(onAskAgent).toHaveBeenCalledTimes(1);
+    expect(onAskAgent).toHaveBeenCalledWith(askToFixOnDemandPrompt(finding));
+    const after = byTestId(renderer, 'on-demand-review-ask-fix')[0];
+    expect(after.props.disabled).toBe(true);
+    await act(async () => after.props.onPress());
+    expect(onAskAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the person retry when the send fails', async () => {
+    const onAskAgent = vi.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('x'));
+    onAskAgent.mockResolvedValueOnce(true);
+    const renderer = render(
+      <OnDemandReviewBlock message={reviewMessage} onAskAgent={onAskAgent} />,
+    );
+    const press = async () => {
+      const b = byTestId(renderer, 'on-demand-review-ask-fix')[0];
+      await act(async () => b.props.onPress());
+      return byTestId(renderer, 'on-demand-review-ask-fix')[0];
+    };
+    expect((await press()).props.disabled).toBe(false);
+    expect((await press()).props.disabled).toBe(false);
+    expect((await press()).props.disabled).toBe(true);
+    expect(onAskAgent).toHaveBeenCalledTimes(3);
+  });
+
+  it('shows findings without the button when no sender is given', () => {
+    const renderer = render(<OnDemandReviewBlock message={reviewMessage} />);
+    expect(byTestId(renderer, 'on-demand-review-finding')).toHaveLength(1);
+    expect(byTestId(renderer, 'on-demand-review-ask-fix')).toHaveLength(0);
+  });
+});
+
+describe('onDemandAskAgent', () => {
+  const send = vi.fn();
+  const viewer = (id: string) => ({ clientMachineId: null, viewerUserId: id });
+
+  it('is offered to the owner, including while the machine is offline', () => {
+    expect(
+      onDemandAskAgent(desktopRunComposerState(session, viewer('u1')).block, false, send),
+    ).toBe(send);
+    const offline = { ...session, runner_online: false };
+    expect(
+      onDemandAskAgent(desktopRunComposerState(offline, viewer('u1')).block, false, send),
+    ).toBe(send);
+  });
+
+  it('is hidden where the composer cannot send', () => {
+    expect(
+      onDemandAskAgent(desktopRunComposerState(session, viewer('u2')).block, false, send),
+    ).toBeUndefined();
+    expect(onDemandAskAgent(null, true, send)).toBeUndefined();
   });
 });
