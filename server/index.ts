@@ -360,6 +360,10 @@ import {
   setDesktopRunnerWorktree,
 } from './desktop-runner/turn-context.js';
 import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
+import {
+  createLocalTurnSnapshots,
+  type LocalTurnSnapshots,
+} from './desktop-runner/turn-snapshot.js';
 import { backgroundShellDevServerHost } from './desktop-runner/dev-server-host.js';
 import {
   createDesktopPreviewHub,
@@ -3156,6 +3160,7 @@ attachDefaultPreviewProxyUpgrade(
 // PR environment sockets before any path-routed handler sees them.
 attachPrEnvironmentUpgrade(server, prEnvironmentProxyDeps);
 
+let localTurnSnapshots: LocalTurnSnapshots | null = null;
 const chatHandler = createChatHandler({
   broadcast,
   findAgent,
@@ -3172,6 +3177,9 @@ const chatHandler = createChatHandler({
   resolveSlashSkill,
   createCursorChat: undefined,
   ensureWorktree,
+  // Set below once the desktop runner host is attached (desktop app only).
+  beginLocalTurnSnapshot: (sessionId: string, turnId: string, folder: string) =>
+    localTurnSnapshots ? localTurnSnapshots.begin(sessionId, turnId, folder) : null,
   drainQueue: (sessionId: string) => drainQueue(sessionId),
   ensureSessionEnv: (sessionId: string, opts?: SessionEnvEnsureOpts) =>
     sessionEnvManager.ensure(sessionId, opts),
@@ -3255,6 +3263,10 @@ const localRunnerHost = attachLocalRunnerHostIpc(
   },
   { enabled: isLocalBundledServer() && process.env.ELECTRON === '1' },
 );
+// Local chat turns ask main for the same snapshots desktop-run turns do.
+localTurnSnapshots = localRunnerHost
+  ? createLocalTurnSnapshots(localRunnerHost.snapshotTurn)
+  : null;
 if (localRunnerHost?.preview) {
   const localPreview = localRunnerHost.preview;
   setLocalPreviewContext({

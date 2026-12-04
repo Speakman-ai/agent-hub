@@ -443,8 +443,9 @@ const editorBridge = createEditorBridge({
   log: (message) => console.log(message),
 });
 
-// Each desktop-run turn is snapshotted at start and end (the bundled server
-// asks before the CLI starts); the editor extension shows what changed.
+// Each desktop-run turn and each local chat turn is snapshotted at start and
+// end (the bundled server asks before the CLI starts); the editor extension
+// shows what changed.
 const turnChanges = createTurnChanges({
   folderOf: (sessionId) => codeModeWindows.folderOf(sessionId),
   push: (sessionId, event) => editorBridge.push(sessionId, event),

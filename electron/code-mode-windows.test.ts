@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { DESKTOP_RUNNER_IPC_TURN_SNAPSHOT } from '../shared/utils/desktopRunnerProtocol.js';
+import { createTurnChanges } from './code-mode-turn-changes.js';
 import {
   CodeServerError,
   type CodeServerInstance,
@@ -798,6 +800,55 @@ describe('windows across Hubs', () => {
     h.manager.retryOfflinePanels('local');
     expect(h.windows[0].panelCalls).not.toContain('retry-panel');
     expect(h.windows[1].panelCalls).toContain('retry-panel');
+  });
+
+  it("routes a local session's turn snapshot to its own window and pushes its changes", async () => {
+    const h = setup();
+    h.resolveFolder
+      .mockResolvedValueOnce({ ok: true, folder: FOLDER })
+      .mockResolvedValueOnce({ ok: true, folder: '/local/proj' });
+    await h.manager.open({ ...TARGET, sessionId: 'remote-1' });
+    await h.manager.open({ ...LOCAL, sessionId: 'local-1' });
+    const turn = { turnId: 't1', startedAt: 'a', finishedAt: 'b', files: [], truncated: false };
+    const snapshots = {
+      recordTurnStart: vi.fn(async () => {}),
+      recordTurnEnd: vi.fn(async () => true),
+      deleteTurnSnapshot: vi.fn(async () => {}),
+      readTurn: vi.fn(async () => turn),
+      listTurns: vi.fn(async () => [turn]),
+      readTurnFile: vi.fn(async () => null),
+      restoreTurnFile: vi.fn(async () => ({ ok: true as const })),
+      isGitRepository: vi.fn(async () => true),
+      initRepository: vi.fn(async () => {}),
+    };
+    const push = vi.fn(async () => ({ ok: true as const }));
+    const changes = createTurnChanges({
+      folderOf: (id) => h.manager.folderOf(id),
+      push,
+      snapshots,
+    });
+    const replies: unknown[] = [];
+    for (const phase of ['start', 'end'] as const) {
+      changes.handleServerMessage(
+        {
+          type: DESKTOP_RUNNER_IPC_TURN_SNAPSHOT,
+          id: phase,
+          phase,
+          sessionId: 'local-1',
+          turnId: 't1',
+          folder: '/local/proj',
+        },
+        (r) => replies.push(r),
+      );
+    }
+    await vi.waitFor(() => expect(push).toHaveBeenCalled());
+    expect(push).toHaveBeenCalledWith('local-1', { type: 'turnChanges', turn });
+    expect(snapshots.recordTurnStart).toHaveBeenCalledWith('/local/proj', 'local-1', 't1', {
+      signal: expect.any(AbortSignal),
+    });
+    expect(replies).toHaveLength(2);
+    expect(await changes.turns('local-1')).toEqual({ ok: true, value: [turn] });
+    expect(snapshots.listTurns).toHaveBeenCalledWith('/local/proj', 'local-1');
   });
 
   it('passes the local hub kind to the folder lookup', async () => {

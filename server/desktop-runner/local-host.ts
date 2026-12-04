@@ -13,6 +13,7 @@
  * session id, so the board/wiki proxy and the terminal key off the same id.
  */
 import { randomUUID } from 'node:crypto';
+import { createTurnSnapshotter, type TurnSnapshotMessage } from './turn-snapshot.js';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -26,11 +27,8 @@ import {
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
   DESKTOP_RUNNER_IPC_PUSH,
-  DESKTOP_RUNNER_IPC_TURN_SNAPSHOT,
-  DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL,
   DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT,
   parseHubToRunnerFrame,
-  type DesktopRunnerTurnSnapshotRequest,
   type DesktopRunnerPushRequest,
   type HubPushBranchFrame,
   type HubPreviewStartFrame,
@@ -191,8 +189,7 @@ export interface LocalRunnerHostDeps {
       | HostPreviewOpMessage
       | DesktopRunnerPushRequest
       | HostCodeModeFolderResult
-      | DesktopRunnerTurnSnapshotRequest
-      | { type: typeof DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL; id: string },
+      | TurnSnapshotMessage,
   ): void;
   /**
    * Ask main to snapshot the folder when a turn starts and ends, for Code
@@ -356,11 +353,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
-  const turnSnapshotTimeoutMs = deps.turnSnapshotTimeoutMs ?? 15_000;
-  const pendingSnapshots = new Map<
-    string,
-    { resolve: () => void; timer: ReturnType<typeof setTimeout> }
-  >();
+  const snapshotter = createTurnSnapshotter({
+    send: (msg) => deps.send(msg),
+    timeoutMs: deps.turnSnapshotTimeoutMs,
+    logger,
+  });
   const hubKeyOf = (hub: { hubUrl: string }) => normalizeHubUrl(hub.hubUrl) ?? hub.hubUrl;
   const turnKey = (hubKey: string, turnId: string) => `${hubKey}\n${turnId}`;
   const ownedPty = (hub: { hubUrl: string }, sessionId: string) => {
@@ -757,51 +754,15 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     });
   }
 
-  /**
-   * Snapshot the turn's folder in main. Never fails the turn: no answer in
-   * time, or no IPC, only means the Agent changes view misses this turn.
-   * A timed-out snapshot is cancelled in main so it never counts.
-   */
+  /** Snapshot the turn's folder in main; a no-op unless snapshotTurns is on. */
   function snapshotTurn(
     phase: 'start' | 'end',
     sessionId: string,
     turnId: string,
     folder: string | null,
   ): Promise<void> {
-    if (!deps.snapshotTurns || !folder) return Promise.resolve();
-    const id = randomUUID();
-    return new Promise<void>((resolve) => {
-      const settle = () => {
-        clearTimeout(timer);
-        pendingSnapshots.delete(id);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        logger.warn(`[desktop-runner] turn ${phase} snapshot timed out for ${sessionId}`);
-        settle();
-        // The turn goes on now, so whatever main captures from here could hold
-        // the agent's edits: main stops the snapshot and drops what it wrote.
-        try {
-          deps.send({ type: DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL, id });
-        } catch (err) {
-          logger.warn(`[desktop-runner] turn snapshot cancel failed: ${(err as Error).message}`);
-        }
-      }, turnSnapshotTimeoutMs);
-      pendingSnapshots.set(id, { resolve: settle, timer });
-      try {
-        deps.send({
-          type: DESKTOP_RUNNER_IPC_TURN_SNAPSHOT,
-          id,
-          phase,
-          sessionId,
-          turnId,
-          folder,
-        });
-      } catch (err) {
-        logger.warn(`[desktop-runner] turn snapshot IPC failed: ${(err as Error).message}`);
-        settle();
-      }
-    });
+    if (!deps.snapshotTurns) return Promise.resolve();
+    return snapshotter.snapshot(phase, sessionId, turnId, folder);
   }
 
   async function waitIdle(sessionId: string): Promise<void> {
@@ -1531,7 +1492,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
     if (closed.type === DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT) {
       const id = (raw as { id?: unknown }).id;
-      if (typeof id === 'string') pendingSnapshots.get(id)?.resolve();
+      if (typeof id === 'string') snapshotter.resolve(id);
       return true;
     }
     if (closed.type === DESKTOP_RUNNER_IPC_PREVIEW_RESULT) {
@@ -1615,6 +1576,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   return {
     handleMessage,
     drivePreview,
+    /** Ask main for a turn snapshot (Code mode's Agent changes view); local chat turns use it too. */
+    snapshotTurn,
     /** Preview verify through the session's Hub. */
     verification,
     /** The local preview manager, when preview is wired. */
