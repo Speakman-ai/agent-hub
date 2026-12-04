@@ -27,6 +27,7 @@ import {
 import { CHANGES_COMMANDS, type AgentChanges } from './agent-changes.js';
 import type { BridgeSend } from './bridge-client.js';
 import { pendingHunksText, type FileNode, type HunkCount } from './changes-tree.js';
+import { fence, gutterBar } from './editor-decorations.js';
 import {
   deletionLine,
   diffLines,
@@ -89,20 +90,6 @@ export interface HunkReview {
   settle(): Promise<void>;
 }
 
-const svg = (color: string) =>
-  vscode.Uri.parse(
-    `data:image/svg+xml;base64,${Buffer.from(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="16"><rect width="4" height="16" fill="${color}"/></svg>`,
-    ).toString('base64')}`,
-  );
-
-function fence(text: string): string {
-  let longest = 2;
-  for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
-  const ticks = '`'.repeat(longest + 1);
-  return `${ticks}\n${text}\n${ticks}`;
-}
-
 function removedHover(h: Hunk): vscode.MarkdownString {
   return new vscode.MarkdownString(
     `**Agent Hub: before the turn**\n\n${fence(h.baseLines.join('\n'))}`,
@@ -130,7 +117,7 @@ export function registerHunkReview(
     backgroundColor: new vscode.ThemeColor('diffEditor.insertedLineBackground'),
     overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.addedForeground'),
     overviewRulerLane: vscode.OverviewRulerLane.Left,
-    gutterIconPath: svg('#2ea043'),
+    gutterIconPath: gutterBar('#2ea043'),
     gutterIconSize: 'contain',
   });
   const modified = vscode.window.createTextEditorDecorationType({
@@ -138,7 +125,7 @@ export function registerHunkReview(
     backgroundColor: new vscode.ThemeColor('diffEditor.insertedLineBackground'),
     overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.modifiedForeground'),
     overviewRulerLane: vscode.OverviewRulerLane.Left,
-    gutterIconPath: svg('#1f6feb'),
+    gutterIconPath: gutterBar('#1f6feb'),
     gutterIconSize: 'contain',
   });
   const deletedAbove = vscode.window.createTextEditorDecorationType({

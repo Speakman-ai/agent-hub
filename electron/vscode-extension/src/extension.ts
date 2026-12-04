@@ -12,6 +12,8 @@
  * checks show in the Problems panel and the checks view. `Agent Hub: Review
  * changes` runs an on-demand review of the current changes on this machine.
  * Tab completions come from the user's own model through the desktop app.
+ * `Agent Hub: Edit selection` rewrites the selected lines with the user's own
+ * AI provider key, previewed in place until accepted.
  * A setting from the user's settings.json that Code mode overrides is
  * explained once.
  */
@@ -31,6 +33,7 @@ import { noticeEnforcedSettings } from './enforced-settings.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
 import { HUNK_COMMANDS, registerHunkReview } from './hunk-review.js';
+import { INLINE_EDIT_COMMANDS, registerInlineEdit } from './inline-edit.js';
 import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes.js';
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { registerRefSearch } from './ref-search.js';
@@ -54,6 +57,7 @@ export const COMMANDS = {
   stopAutomatedTurn: STOP_AUTOMATED_TURN_COMMAND,
   ...CHANGES_COMMANDS,
   ...HUNK_COMMANDS,
+  ...INLINE_EDIT_COMMANDS,
   ...EPIC_COMMANDS,
   ...REVIEW_COMMANDS,
   ...REVIEW_CHANGES_COMMANDS,
@@ -231,6 +235,14 @@ export function activate(
 
   const changes = registerAgentChanges(context, send, folder);
   registerHunkReview(context, { send, folder, changes });
+  // Editor AI (completions and inline edit) goes through main's model gateway.
+  const aiStream: StreamFn | null =
+    options.stream !== undefined
+      ? options.stream
+      : config
+        ? (request, o) => streamAi(config, request, o)
+        : null;
+  registerInlineEdit(context, { stream: aiStream, send, folder });
   const epic = registerEpicProgress(context, send);
   const refSearch = registerRefSearch(context, { send, folder });
 
@@ -243,15 +255,7 @@ export function activate(
   const failures = registerCiFailures(context, { send, folder, store: shipState });
   const review = registerReviewFindings(context, { send, folder, store: shipState, failures });
   registerReviewChanges(context, { send, shipState });
-  registerCompletions(context, {
-    send,
-    stream:
-      options.stream !== undefined
-        ? options.stream
-        : config
-          ? (request, o) => streamAi(config, request, o)
-          : null,
-  });
+  registerCompletions(context, { send, stream: aiStream });
   async function refreshShipState(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'shipState' });
