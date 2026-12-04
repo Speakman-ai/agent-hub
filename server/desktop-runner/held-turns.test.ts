@@ -40,9 +40,16 @@ function setup(ttlMs = 60_000, maxPerSession?: number) {
   };
 }
 
-function connect(registry: DesktopRunnerRegistry) {
+function connect(registry: DesktopRunnerRegistry, automatedTurns?: boolean) {
   return registry.register(
-    { userId: 'alice', machineId: 'mac-1', machineName: 'Alice Mac', appVersion: '1', folders: [] },
+    {
+      userId: 'alice',
+      machineId: 'mac-1',
+      machineName: 'Alice Mac',
+      appVersion: '1',
+      folders: [],
+      ...(automatedTurns !== undefined ? { automatedTurns } : {}),
+    },
     { send: () => true, close: () => {} },
   );
 }
@@ -199,6 +206,66 @@ describe('attachHeldTurnDelivery', () => {
     connect(registry);
     await new Promise((r) => setTimeout(r, 0));
     expect(delivered).toEqual(['one']);
+    delivery.stop();
+  });
+
+  it('refuses held turns when the machine connects with automated turns off, and never delivers them later', async () => {
+    const t = setup();
+    const registry = new DesktopRunnerRegistry();
+    const delivered: string[] = [];
+    const refused: string[] = [];
+    const delivery = attachHeldTurnDelivery({
+      store: t.store,
+      registry,
+      deliver: async (turn) => {
+        delivered.push(String(turn.payload.content));
+      },
+      onExpired: () => {},
+      onRefused: (turn) => refused.push(String(turn.payload.content)),
+      ...manualTimers(),
+    });
+    t.hold('s1', 'one');
+    t.hold('s2', 'two');
+    const reg = connect(registry, false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(refused).toEqual(['one', 'two']);
+    expect(delivered).toEqual([]);
+    expect(t.store.sessionsForMachine('alice', 'mac-1')).toEqual([]);
+
+    // Switched back on: nothing stale arrives.
+    reg.handleFrame({ type: 'runner-settings', automatedTurns: true });
+    connect(registry, true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(delivered).toEqual([]);
+    delivery.stop();
+  });
+
+  it('refuses what is held when a connected machine turns automated turns off', async () => {
+    const t = setup();
+    const registry = new DesktopRunnerRegistry();
+    const refused: HeldTurn[] = [];
+    let release!: () => void;
+    const delivery = attachHeldTurnDelivery({
+      store: t.store,
+      registry,
+      // The first turn is mid-delivery when the switch goes off.
+      deliver: () =>
+        new Promise<void>((r) => {
+          release = r;
+        }),
+      onExpired: () => {},
+      onRefused: (turn) => refused.push(turn),
+      ...manualTimers(),
+    });
+    t.hold('s1', 'one');
+    t.hold('s1', 'two');
+    const reg = connect(registry);
+    await new Promise((r) => setTimeout(r, 0));
+    reg.handleFrame({ type: 'runner-settings', automatedTurns: false });
+    expect(refused.map((r) => r.payload.content)).toEqual(['two']);
+    release();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.store.countForSession('s1')).toBe(0);
     delivery.stop();
   });
 });

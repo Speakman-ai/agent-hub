@@ -219,6 +219,22 @@ export default function RemoteHubsSection({
     }
   }
 
+  async function setAutomatedTurns(hub: RemoteHubWire, automatedTurns: boolean) {
+    setBusy(hub.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.setRemoteHubAutomatedTurns(hub.id, automatedTurns);
+      setData((prev) =>
+        prev ? { ...prev, hubs: prev.hubs.map((h) => (h.id === hub.id ? res.hub : h)) } : prev,
+      );
+    } catch (err) {
+      setError(errorMessage(err, 'Could not change automated turns for this Hub'));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function setRunnerAllowed(hub: RemoteHubWire, allowed: boolean) {
     setBusy(hub.id);
     setError(null);
@@ -369,6 +385,26 @@ export default function RemoteHubsSection({
                       </span>
                     )}
                   </label>
+                )}
+                {hub.runner && (
+                  <div className="pl-5">
+                    <label
+                      className={`flex items-center gap-2 text-xs ${hub.runner.allowed ? 'text-gray-300' : 'text-gray-600'}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={hub.runner.allowed && hub.runner.automatedTurns !== false}
+                        disabled={busy !== null || !hub.runner.allowed}
+                        onChange={(e) => void setAutomatedTurns(hub, e.target.checked)}
+                        data-testid={`remote-hub-automated-${hub.id}`}
+                      />
+                      Allow automated turns on this computer
+                    </label>
+                    <div className="pl-5 text-[11px] text-gray-500">
+                      Epics, pollers, reviews and other automation you started on {hubHost(hub.url)}{' '}
+                      can run turns here.
+                    </div>
+                  </div>
                 )}
               </div>
               <div className="flex shrink-0 gap-2">

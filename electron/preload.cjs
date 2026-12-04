@@ -281,3 +281,43 @@ function renderLocalServerBanner(status) {
 
 renderLocalServerBanner(ipcRenderer.sendSync('local-server:status'));
 ipcRenderer.on('local-server:status', (_event, status) => renderLocalServerBanner(status));
+
+// Automated turns banner (Linux, where some desktops show no tray icon). Main
+// pushes the text while automated turns run on this computer, null to clear.
+const AUTOMATION_BANNER_ID = 'agent-hub-automation-banner';
+let automationBannerText = null;
+let automationDrawQueued = false;
+
+function drawAutomationBanner() {
+  const text = typeof automationBannerText === 'string' ? automationBannerText : null;
+  let el = document.getElementById(AUTOMATION_BANNER_ID);
+  if (!text) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = AUTOMATION_BANNER_ID;
+    el.setAttribute('role', 'status');
+    el.style.cssText =
+      'position:fixed;right:16px;top:16px;z-index:2147483647;max-width:420px;' +
+      'padding:8px 14px;border-radius:8px;font:13px/1.4 system-ui,sans-serif;' +
+      'color:#dbeafe;background:#1e3a8a;border:1px solid #2563eb;box-shadow:0 4px 12px rgba(0,0,0,.4);';
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+}
+
+function renderAutomationBanner(text) {
+  automationBannerText = text;
+  if (typeof document === 'undefined') return;
+  if (document.body) {
+    drawAutomationBanner();
+  } else if (!automationDrawQueued) {
+    automationDrawQueued = true;
+    document.addEventListener('DOMContentLoaded', drawAutomationBanner, { once: true });
+  }
+}
+
+renderAutomationBanner(ipcRenderer.sendSync('automation:banner'));
+ipcRenderer.on('automation:banner', (_event, text) => renderAutomationBanner(text));

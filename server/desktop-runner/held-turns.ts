@@ -211,6 +211,20 @@ export class DesktopHeldTurnStore {
     return rows.map(toHeld);
   }
 
+  /** Remove and return every turn held for a machine, oldest first. */
+  takeForMachine(ownerUserId: string, machineId: string): HeldTurn[] {
+    return this.#db.transaction(() => {
+      const rows = this.#db
+        .prepare(
+          `SELECT * FROM desktop_held_turns WHERE owner_user_id = ? AND machine_id = ? ORDER BY seq`,
+        )
+        .all(ownerUserId, machineId) as Row[];
+      const del = this.#db.prepare('DELETE FROM desktop_held_turns WHERE seq = ?');
+      for (const row of rows) del.run(row.seq);
+      return rows.map(toHeld);
+    })();
+  }
+
   /** Drop the session's held turns (cancel, archive, delete). Returns how many. */
   dropSession(sessionId: string): number {
     return this.#db.prepare('DELETE FROM desktop_held_turns WHERE session_id = ?').run(sessionId)
@@ -225,6 +239,11 @@ export interface HeldTurnDeliveryDeps {
   deliver(turn: HeldTurn): Promise<unknown>;
   /** Tell the session a held turn expired. */
   onExpired(turn: HeldTurn): void;
+  /**
+   * Tell the session a held turn will not run because the machine turned
+   * automated turns off. Called once per turn; the turn is already removed.
+   */
+  onRefused?(turn: HeldTurn): void;
   logger?: { warn: (m: string) => void };
   setInterval?: (fn: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
@@ -254,7 +273,9 @@ export function attachHeldTurnDelivery(deps: HeldTurnDeliveryDeps): {
     draining.add(sessionId);
     try {
       // Stop when the machine drops again; the rest wait for its next connect.
-      while (deps.registry.getRunner(ownerUserId, machineId)) {
+      for (;;) {
+        const runner = deps.registry.getRunner(ownerUserId, machineId);
+        if (!runner || runner.automatedTurns === false) return;
         const { next, expired } = deps.store.takeNext(sessionId);
         for (const turn of expired) deps.onExpired(turn);
         if (!next) return;
@@ -272,13 +293,31 @@ export function attachHeldTurnDelivery(deps: HeldTurnDeliveryDeps): {
     await Promise.all(sessions.map((id) => drainSession(id, ownerUserId, machineId)));
   };
 
+  // A machine that has automated turns off gets none of its held turns, now
+  // or after the switch comes back on: they are refused, not kept.
+  const refuseMachine = (info: DesktopRunnerInfo): boolean => {
+    if (info.automatedTurns !== false) return false;
+    for (const turn of deps.store.takeForMachine(info.userId, info.machineId)) {
+      try {
+        deps.onRefused?.(turn);
+      } catch (err) {
+        logger.warn(`[desktop-runner] held turn refusal for ${turn.sessionId}: ${String(err)}`);
+      }
+    }
+    return true;
+  };
   const onConnect = (info: DesktopRunnerInfo) => {
+    if (refuseMachine(info)) return;
     void drainMachine(info.userId, info.machineId);
+  };
+  const onSettings = (info: DesktopRunnerInfo) => {
+    refuseMachine(info);
   };
   const sweep = () => {
     for (const turn of deps.store.takeExpired()) deps.onExpired(turn);
   };
   deps.registry.on('connect', onConnect);
+  deps.registry.on('settings', onSettings);
   const setI = deps.setInterval ?? ((fn: () => void, ms: number) => setInterval(fn, ms).unref());
   const clearI =
     deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
@@ -286,6 +325,7 @@ export function attachHeldTurnDelivery(deps: HeldTurnDeliveryDeps): {
   return {
     stop: () => {
       deps.registry.off('connect', onConnect);
+      deps.registry.off('settings', onSettings);
       clearI(handle);
     },
     drainMachine,

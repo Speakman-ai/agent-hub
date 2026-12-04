@@ -74,6 +74,8 @@ class FakeSocket implements RunnerSocket {
 function memorySettings(allowed: string[] = []): DesktopRunnerSettings {
   const allow = new Set(allowed);
   const automationOff = new Set<string>();
+  const unsent = new Set<string>();
+  const noticed = new Set<string>();
   return {
     machineId: () => 'machine-1',
     isAllowed: (url) => allow.has(url),
@@ -85,6 +87,16 @@ function memorySettings(allowed: string[] = []): DesktopRunnerSettings {
     setAutomatedTurnsAllowed: (url, on) => {
       if (on) automationOff.delete(url);
       else automationOff.add(url);
+    },
+    automatedTurnsOffUnsent: (url) => unsent.has(url),
+    setAutomatedTurnsOffUnsent: (url, on) => {
+      if (on) unsent.add(url);
+      else unsent.delete(url);
+    },
+    claimFirstAutomatedTurnNotice: (url) => {
+      if (noticed.has(url)) return false;
+      noticed.add(url);
+      return true;
     },
   };
 }
@@ -137,7 +149,12 @@ describe('desktop runner (Electron main)', () => {
     t.runner.sync();
     await new Promise((r) => setTimeout(r, 5));
     expect(t.sockets).toHaveLength(0);
-    expect(t.runner.status(HUB.url)).toEqual({ allowed: false, state: 'off', message: null });
+    expect(t.runner.status(HUB.url)).toEqual({
+      allowed: false,
+      automatedTurns: true,
+      state: 'off',
+      message: null,
+    });
 
     t.runner.setAllowed(HUB.url, true);
     const socket = await connected(t);
@@ -227,6 +244,229 @@ describe('desktop runner (Electron main)', () => {
       expect(socket.sent.at(-1)).toEqual({ type: 'runner-settings', automatedTurns: false });
       socket.receive(automatedTurn);
       expect(socket.sent.at(-1)).toMatchObject({ code: 'automation_disabled' });
+    });
+
+    it('lists running automated turns, not typed ones, until they end', async () => {
+      const onAutomatedTurnsChange = vi.fn();
+      let now = 1_000;
+      const t = setup({ onAutomatedTurnsChange, now: () => now });
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.receive({ ...automatedTurn, sessionName: 'Fix login' });
+      socket.receive({ ...automatedTurn, turnId: 't-typed', sessionId: 's2', automation: null });
+      now = 2_000;
+      socket.receive({
+        ...automatedTurn,
+        turnId: 't-epic',
+        sessionId: 's3',
+        automation: { source: 'epic-manager', actingForUserId: 'u1', ref: 'e1' },
+      });
+      expect(t.runner.automatedTurns()).toEqual([
+        expect.objectContaining({
+          turnId: 't-auto',
+          sessionId: 's1',
+          sessionName: 'Fix login',
+          source: 'poller',
+          hubUrl: HUB.url,
+          startedAt: 1_000,
+          stopping: false,
+        }),
+        expect.objectContaining({ turnId: 't-epic', source: 'epic-manager', sessionName: null }),
+      ]);
+      expect(onAutomatedTurnsChange).toHaveBeenCalled();
+
+      t.runner.handleServerMessage({
+        type: DESKTOP_RUNNER_IPC_OUT,
+        hubUrl: HUB.url,
+        frame: { type: 'turn-done', turnId: 't-auto', sessionId: 's1' },
+      });
+      t.runner.handleServerMessage({
+        type: DESKTOP_RUNNER_IPC_OUT,
+        hubUrl: HUB.url,
+        frame: {
+          type: 'turn-error',
+          turnId: 't-typed',
+          sessionId: 's2',
+          code: 'failed',
+          message: 'x',
+        },
+      });
+      expect(t.runner.automatedTurns().map((x) => x.turnId)).toEqual(['t-epic']);
+      expect(t.runner.automatedTurnForSession('s3')).toMatchObject({ turnId: 't-epic' });
+
+      // The Hub connection dropping cancels its turns here.
+      socket.drop(1006);
+      expect(t.runner.automatedTurns()).toEqual([]);
+    });
+
+    it('does not list a turn the local server never got', async () => {
+      const t = setup({ forwardToServer: () => false });
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.receive(automatedTurn);
+      expect(t.runner.automatedTurns()).toEqual([]);
+      expect(socket.sent.at(-1)).toMatchObject({ code: 'local_server_unavailable' });
+    });
+
+    it('Stop sends the standard cancel and tells the Hub it was stopped on the machine', async () => {
+      const t = setup();
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.receive(automatedTurn);
+      expect(t.runner.stopAutomatedTurn(HUB.url, 't-auto')).toBe(true);
+      expect(t.forwarded.at(-1)).toEqual({
+        type: DESKTOP_RUNNER_IPC_IN,
+        hubUrl: HUB.url,
+        hubId: HUB.id,
+        frame: { type: 'cancel', turnId: 't-auto' },
+      });
+      expect(t.runner.automatedTurns()[0]).toMatchObject({ stopping: true });
+      t.runner.handleServerMessage({
+        type: DESKTOP_RUNNER_IPC_OUT,
+        hubUrl: HUB.url,
+        frame: { type: 'turn-done', turnId: 't-auto', sessionId: 's1', cancelled: true },
+      });
+      expect(socket.sent.at(-1)).toEqual({
+        type: 'turn-done',
+        turnId: 't-auto',
+        sessionId: 's1',
+        cancelled: true,
+        stoppedOnMachine: true,
+      });
+      expect(t.runner.automatedTurns()).toEqual([]);
+      // Unknown or finished turns are not stopped.
+      expect(t.runner.stopAutomatedTurn(HUB.url, 't-auto')).toBe(false);
+    });
+
+    it('keeps Stop available when the cancel never reached the local server', async () => {
+      let serverUp = true;
+      const t = setup({ forwardToServer: () => serverUp });
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.receive(automatedTurn);
+      serverUp = false;
+      expect(t.runner.stopAutomatedTurn(HUB.url, 't-auto')).toBe(false);
+      expect(t.runner.automatedTurns()[0]).toMatchObject({ turnId: 't-auto', stopping: false });
+      serverUp = true;
+      expect(t.runner.stopAutomatedTurn(HUB.url, 't-auto')).toBe(true);
+      expect(t.runner.automatedTurns()[0]).toMatchObject({ stopping: true });
+    });
+
+    it('offers Stop again when the cancel fails after IPC took it', async () => {
+      const failures: Array<(err: Error) => void> = [];
+      const t = setup({
+        forwardToServer: (_msg, onFailed) => {
+          if (onFailed) failures.push(onFailed);
+          return true;
+        },
+      });
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.receive(automatedTurn);
+      failures.length = 0;
+      expect(t.runner.stopAutomatedTurn(HUB.url, 't-auto')).toBe(true);
+      expect(t.runner.automatedTurns()[0]).toMatchObject({ stopping: true });
+      expect(failures).toHaveLength(1);
+      failures[0](new Error('server exited'));
+      expect(t.runner.automatedTurns()[0]).toMatchObject({ turnId: 't-auto', stopping: false });
+      expect(t.runner.stopAutomatedTurn(HUB.url, 't-auto')).toBe(true);
+      expect(t.runner.automatedTurns()[0]).toMatchObject({ stopping: true });
+    });
+
+    it('keeps a running turn when the switch goes off, and refuses the next one', async () => {
+      const t = setup();
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.receive(automatedTurn);
+      t.runner.setAutomatedTurnsAllowed(HUB.url, false);
+      expect(t.runner.automatedTurns()).toHaveLength(1);
+      expect(t.runner.status(HUB.url).automatedTurns).toBe(false);
+      socket.receive({ ...automatedTurn, turnId: 't-next' });
+      expect(socket.sent.at(-1)).toMatchObject({ turnId: 't-next', code: 'automation_disabled' });
+      expect(t.runner.automatedTurns().map((x) => x.turnId)).toEqual(['t-auto']);
+    });
+
+    it('reports an off switch made while offline in the next hello, then the real value', async () => {
+      const settings = memorySettings([]);
+      const t = setup({ settings });
+      t.runner.setAutomatedTurnsAllowed(HUB.url, false);
+      t.runner.setAutomatedTurnsAllowed(HUB.url, true);
+      expect(settings.automatedTurnsOffUnsent(HUB.url)).toBe(true);
+      t.runner.setAllowed(HUB.url, true);
+      const socket = await connected(t);
+      // Off in the hello, so the Hub refuses what it held while the switch was off.
+      expect(socket.sent[0]).toMatchObject({ type: 'hello', automatedTurns: false });
+      expect(socket.sent.at(-1)).toEqual({ type: 'runner-settings', automatedTurns: true });
+      expect(settings.automatedTurnsOffUnsent(HUB.url)).toBe(false);
+      // Later connections say hello with the stored value.
+      socket.drop(1006);
+      t.timers.at(-1)!.fn();
+      const again = await connected(t, 1);
+      expect(again.sent[0]).toMatchObject({ type: 'hello', automatedTurns: true });
+    });
+
+    it('restarts the handshake when the switch turns on between hello and welcome', async () => {
+      const settings = memorySettings([HUB.url]);
+      settings.setAutomatedTurnsAllowed(HUB.url, false);
+      const t = setup({ settings });
+      t.runner.sync();
+      await vi.waitFor(() => expect(t.sockets.length).toBe(1));
+      const first = t.sockets[0]!;
+      first.open();
+      expect(first.sent[0]).toMatchObject({ type: 'hello', automatedTurns: false });
+      t.runner.setAutomatedTurnsAllowed(HUB.url, true);
+      expect(first.closedWith).toBe(1000);
+      const second = await connected(t, 1);
+      expect(second.sent[0]).toMatchObject({ type: 'hello', automatedTurns: true });
+      expect(second.sent.map((f) => f.type)).toEqual(['hello']);
+    });
+
+    it('delivers an off made between hello and welcome even when it is turned back on', async () => {
+      const t = setup();
+      t.runner.sync();
+      await vi.waitFor(() => expect(t.sockets.length).toBe(1));
+      const first = t.sockets[0]!;
+      first.open();
+      expect(first.sent[0]).toMatchObject({ type: 'hello', automatedTurns: true });
+      t.runner.setAutomatedTurnsAllowed(HUB.url, false);
+      t.runner.setAutomatedTurnsAllowed(HUB.url, true);
+      expect(first.closedWith).toBe(1000);
+      // The off reaches the Hub in the hello, before anything it held can run.
+      const last = await connected(t, 1);
+      expect(last.sent[0]).toMatchObject({ type: 'hello', automatedTurns: false });
+      expect(last.sent.at(-1)).toEqual({ type: 'runner-settings', automatedTurns: true });
+      expect(t.deps.settings.automatedTurnsOffUnsent(HUB.url)).toBe(false);
+      expect(t.sockets).toHaveLength(2);
+    });
+
+    it('does not restart a connection that is retrying (no hello on the wire)', async () => {
+      const t = setup();
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.drop(1006);
+      const before = t.sockets.length;
+      t.runner.setAutomatedTurnsAllowed(HUB.url, false);
+      expect(t.sockets.length).toBe(before);
+      expect(t.deps.settings.automatedTurnsOffUnsent(HUB.url)).toBe(true);
+    });
+
+    it('sends nothing extra on welcome when the hello was current', async () => {
+      const t = setup();
+      t.runner.sync();
+      const socket = await connected(t);
+      expect(socket.sent.map((f) => f.type)).toEqual(['hello']);
+    });
+
+    it('asks for the first-turn notice once per Hub', async () => {
+      const onFirstAutomatedTurn = vi.fn();
+      const t = setup({ onFirstAutomatedTurn });
+      t.runner.sync();
+      const socket = await connected(t);
+      socket.receive(automatedTurn);
+      socket.receive({ ...automatedTurn, turnId: 't-2' });
+      socket.receive({ ...automatedTurn, turnId: 't-typed', automation: null });
+      expect(onFirstAutomatedTurn).toHaveBeenCalledTimes(1);
+      expect(onFirstAutomatedTurn).toHaveBeenCalledWith(HUB.url);
     });
   });
 
@@ -476,6 +716,7 @@ describe('desktop runner (Electron main)', () => {
     socket.drop(DESKTOP_RUNNER_CLOSE.protocolError, 'Protocol 1 is not supported');
     expect(t.runner.status(HUB.url)).toEqual({
       allowed: true,
+      automatedTurns: true,
       state: 'stopped',
       message: 'Protocol 1 is not supported',
     });
@@ -642,6 +883,23 @@ describe('desktop runner settings', () => {
     settings.setAutomatedTurnsAllowed('https://hub.example.com', true);
     expect(settings.automatedTurnsAllowed('https://hub.example.com')).toBe(true);
   });
+
+  it('stores the unsent off and the first-turn notice per Hub', () => {
+    const settings = createDesktopRunnerSettings(dir);
+    expect(settings.automatedTurnsOffUnsent('https://hub.example.com')).toBe(false);
+    settings.setAutomatedTurnsOffUnsent('https://hub.example.com/', true);
+    expect(
+      createDesktopRunnerSettings(dir).automatedTurnsOffUnsent('https://hub.example.com'),
+    ).toBe(true);
+    settings.setAutomatedTurnsOffUnsent('https://hub.example.com', false);
+    expect(settings.automatedTurnsOffUnsent('https://hub.example.com')).toBe(false);
+
+    expect(settings.claimFirstAutomatedTurnNotice('https://hub.example.com')).toBe(true);
+    expect(
+      createDesktopRunnerSettings(dir).claimFirstAutomatedTurnNotice('https://hub.example.com/'),
+    ).toBe(false);
+    expect(settings.claimFirstAutomatedTurnNotice('https://other.example.com')).toBe(true);
+  });
 });
 
 describe('helpers', () => {
@@ -676,9 +934,10 @@ describe('helpers', () => {
     const runner = {
       status: vi.fn(() => {
         order.push('status');
-        return { allowed: true, state: 'connecting' as const, message: null };
+        return { allowed: true, automatedTurns: true, state: 'connecting' as const, message: null };
       }),
       setAllowed: vi.fn(),
+      setAutomatedTurnsAllowed: vi.fn(),
       sync: vi.fn(() => {
         order.push('sync');
       }),
@@ -691,7 +950,12 @@ describe('helpers', () => {
     const bridge = withRunnerOps(service, runner);
 
     const verified = (await bridge.verify({ id: HUB.id })) as { runner?: unknown };
-    expect(verified.runner).toEqual({ allowed: true, state: 'connecting', message: null });
+    expect(verified.runner).toEqual({
+      allowed: true,
+      automatedTurns: true,
+      state: 'connecting',
+      message: null,
+    });
     // The status is read after the sync, so a retried runner shows as connecting.
     expect(order).toEqual(['sync', 'status']);
 
@@ -705,8 +969,14 @@ describe('helpers', () => {
 
   it('adds the runner status and opt-in op to the Remote Hubs bridge', async () => {
     const runner = {
-      status: vi.fn(() => ({ allowed: true, state: 'connected' as const, message: null })),
+      status: vi.fn(() => ({
+        allowed: true,
+        automatedTurns: true,
+        state: 'connected' as const,
+        message: null,
+      })),
       setAllowed: vi.fn(),
+      setAutomatedTurnsAllowed: vi.fn(),
       sync: vi.fn(),
     };
     const service = {
@@ -721,8 +991,34 @@ describe('helpers', () => {
     expect(() => bridge.setRunnerAllowed!({ id: 'hub-1', allowed: 'yes' })).toThrow(
       /true or false/,
     );
+    expect(() => bridge.setRunnerAllowed!({ id: 'hub-1' })).toThrow(/true or false/);
+    bridge.setRunnerAllowed!({ id: 'hub-1', automatedTurns: false });
+    expect(runner.setAutomatedTurnsAllowed).toHaveBeenCalledWith(HUB.url, false);
     await bridge.remove({ id: 'hub-1' });
     expect(runner.sync).toHaveBeenCalled();
+  });
+
+  it('allows automated turns only for a Hub that may run local sessions here', () => {
+    const runner = {
+      status: vi.fn(() => ({
+        allowed: false,
+        automatedTurns: false,
+        state: 'off' as const,
+        message: null,
+      })),
+      setAllowed: vi.fn(),
+      setAutomatedTurnsAllowed: vi.fn(),
+      sync: vi.fn(),
+    };
+    const service = { list: () => [HUB] } as unknown as RemoteHubService;
+    const bridge = withRunnerOps(service, runner);
+    expect(() => bridge.setRunnerAllowed!({ id: 'hub-1', automatedTurns: true })).toThrow(
+      /Allow local sessions/,
+    );
+    expect(runner.setAutomatedTurnsAllowed).not.toHaveBeenCalled();
+    // Turning it off is always allowed.
+    bridge.setRunnerAllowed!({ id: 'hub-1', automatedTurns: false });
+    expect(runner.setAutomatedTurnsAllowed).toHaveBeenCalledWith(HUB.url, false);
   });
 });
 

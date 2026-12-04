@@ -700,6 +700,8 @@ export interface RemoteHubWire {
   /** This machine's desktop runner connection to the Hub (absent outside the desktop app). */
   runner?: {
     allowed: boolean;
+    /** Automation started on this Hub may run turns here; absent from older apps (treated as on). */
+    automatedTurns?: boolean;
     state: 'off' | 'connecting' | 'connected' | 'retrying' | 'stopped';
     message: string | null;
   };
@@ -1594,6 +1596,11 @@ export const api = {
     fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/runner`, {
       method: 'PUT',
       body: JSON.stringify({ allowed }),
+    }),
+  setRemoteHubAutomatedTurns: (hubId: string, automatedTurns: boolean) =>
+    fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/runner`, {
+      method: 'PUT',
+      body: JSON.stringify({ automatedTurns }),
     }),
   removeRemoteHub: (hubId: string) =>
     fetchJSON<{ ok: true; remoteRevoke: RemoteRevokeWire }>(

@@ -115,6 +115,13 @@ export interface EditorBridgeDeps {
     /** The extension opened its event stream (it started or reconnected). */
     replay(sessionId: string): void;
   };
+  /** The automated turn running on the session here, if any. */
+  automatedTurn?: {
+    /** False when no automated turn runs on the session. */
+    stop(sessionId: string): boolean;
+    /** The extension opened its event stream (it started or reconnected). */
+    replay(sessionId: string): void;
+  };
   /** Start and cancel the session's Finalize run on its Hub. */
   finalize?: {
     start(target: EditorBridgeTarget, level: FinalizeLevel): Promise<EditorFinalizeResult>;
@@ -302,6 +309,7 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     if (sessionId) {
       deps.shipState?.replay(sessionId);
       deps.epicProgress?.replay(sessionId);
+      deps.automatedTurn?.replay(sessionId);
     }
   }
 
@@ -368,6 +376,12 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         return fail(503, 'unavailable', 'The Hub has not answered for this session yet.');
       }
       return { status: 200, body: { ok: true, shipState: state } };
+    }
+    if (msg.type === 'stopAutomatedTurn') {
+      if (!deps.automatedTurn?.stop(target.sessionId)) {
+        return fail(404, 'no-turn', 'No automated turn is running on this session.');
+      }
+      return { status: 200, body: { ok: true } };
     }
     if (msg.type === 'startFinalize' || msg.type === 'cancelFinalize') {
       if (!deps.finalize) return fail(503, 'unavailable', 'Finalize is not available here.');

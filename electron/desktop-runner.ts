@@ -34,6 +34,7 @@ import {
   type RunnerFolder,
   type RunnerToHubFrame,
 } from '../shared/utils/desktopRunnerProtocol.js';
+import { createAutomatedTurnTracker, type AutomatedTurn } from './automated-turns.js';
 import { normalizeRemoteBase } from './remote-connection-probe.js';
 import {
   RemoteHubError,
@@ -52,6 +53,13 @@ interface SettingsFile {
   allow?: Record<string, boolean>;
   /** Normalized Hub URL -> automated turns allowed. Absent means on. */
   automatedTurns?: Record<string, boolean>;
+  /**
+   * Hubs the switch was turned off for while not connected. The next hello
+   * reports off, so the Hub refuses the turns it held, before the real value.
+   */
+  automatedTurnsOffUnsent?: Record<string, boolean>;
+  /** Hubs that already showed the first automated turn notice. */
+  automatedTurnNoticeShown?: Record<string, boolean>;
 }
 
 export interface DesktopRunnerSettings {
@@ -61,6 +69,11 @@ export interface DesktopRunnerSettings {
   /** Whether automation the owner set up on that Hub may start turns here; on by default. */
   automatedTurnsAllowed(hubUrl: string): boolean;
   setAutomatedTurnsAllowed(hubUrl: string, allowed: boolean): void;
+  /** Whether an off switch has not reached the Hub yet. */
+  automatedTurnsOffUnsent(hubUrl: string): boolean;
+  setAutomatedTurnsOffUnsent(hubUrl: string, unsent: boolean): void;
+  /** True the first time it is called for a Hub, false after that. */
+  claimFirstAutomatedTurnNotice(hubUrl: string): boolean;
 }
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -124,6 +137,31 @@ export function createDesktopRunnerSettings(
       else automatedTurns[base] = false;
       write({ ...current, automatedTurns });
     },
+    automatedTurnsOffUnsent(hubUrl) {
+      const base = normalizeRemoteBase(hubUrl);
+      return !!base && read().automatedTurnsOffUnsent?.[base] === true;
+    },
+    setAutomatedTurnsOffUnsent(hubUrl, unsent) {
+      const base = normalizeRemoteBase(hubUrl);
+      if (!base) return;
+      const current = read();
+      const pending = { ...(current.automatedTurnsOffUnsent ?? {}) };
+      if (unsent === (pending[base] === true)) return;
+      if (unsent) pending[base] = true;
+      else delete pending[base];
+      write({ ...current, automatedTurnsOffUnsent: pending });
+    },
+    claimFirstAutomatedTurnNotice(hubUrl) {
+      const base = normalizeRemoteBase(hubUrl);
+      if (!base) return false;
+      const current = read();
+      if (current.automatedTurnNoticeShown?.[base]) return false;
+      write({
+        ...current,
+        automatedTurnNoticeShown: { ...(current.automatedTurnNoticeShown ?? {}), [base]: true },
+      });
+      return true;
+    },
   };
 }
 
@@ -154,6 +192,8 @@ export type RunnerState = 'off' | 'connecting' | 'connected' | 'retrying' | 'sto
 
 export interface RunnerStatus {
   allowed: boolean;
+  /** Automation the owner set up on this Hub may start turns here. */
+  automatedTurns: boolean;
   state: RunnerState;
   message: string | null;
 }
@@ -194,6 +234,11 @@ export interface DesktopRunnerDeps {
    * it holds the Hub key. Absent: the app does not offer `session-handoff`.
    */
   pushBranch?: (req: SessionBranchPushRequest) => Promise<SessionBranchPushResult>;
+  /** The automated turns running here changed (started, ended, stopping, switch flipped). */
+  onAutomatedTurnsChange?: () => void;
+  /** The first automated turn ran for this Hub on this computer. Called once per Hub, ever. */
+  onFirstAutomatedTurn?: (hubUrl: string) => void;
+  now?: () => number;
   /**
    * True while a Code mode window is open on the session. Its editor may hold
    * unsaved buffers for the folder, so a worktree removal waits until it closes.
@@ -273,6 +318,8 @@ interface Connection {
   closing: boolean;
   /** The current socket got the Hub's `welcome`, so it passed authentication. */
   welcomed: boolean;
+  /** What the current socket's hello said about automated turns. */
+  helloAutomatedTurns: boolean | null;
 }
 
 export function createDesktopRunner(deps: DesktopRunnerDeps) {
@@ -289,6 +336,10 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   const stopped = new Map<string, string>();
 
   const notify = () => deps.onStatusChange?.();
+  const automated = createAutomatedTurnTracker({
+    now: deps.now,
+    onChange: () => deps.onAutomatedTurnsChange?.(),
+  });
 
   function setState(conn: Connection, state: RunnerState, message: string | null = null) {
     conn.state = state;
@@ -327,6 +378,22 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       case 'welcome':
         conn.welcomed = true;
         conn.attempt = 0;
+        // A switch change after the hello restarts the handshake (see
+        // setAutomatedTurnsAllowed), so the hello is current here. It said off
+        // while an off was unsent, so the Hub refused what it held; that off
+        // is now delivered, and the Hub gets the real value.
+        if (
+          conn.helloAutomatedTurns === false &&
+          deps.settings.automatedTurnsOffUnsent(conn.hub.url)
+        ) {
+          deps.settings.setAutomatedTurnsOffUnsent(conn.hub.url, false);
+        }
+        if (deps.settings.automatedTurnsAllowed(conn.hub.url) !== conn.helloAutomatedTurns) {
+          send(conn, {
+            type: 'runner-settings',
+            automatedTurns: deps.settings.automatedTurnsAllowed(conn.hub.url),
+          });
+        }
         setState(conn, 'connected');
         return;
       case 'ping':
@@ -357,7 +424,8 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
           return;
         }
         {
-          const unavailable = () =>
+          const unavailable = () => {
+            automated.end(conn.hub.url, frame.turnId);
             send(conn, {
               type: 'turn-error',
               turnId: frame.turnId,
@@ -365,7 +433,25 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
               code: 'local_server_unavailable',
               message: 'The Agent Hub desktop app is not running its local server.',
             });
-          if (!forward(unavailable)) unavailable();
+          };
+          if (!forward(unavailable)) {
+            unavailable();
+            return;
+          }
+          if (frame.automation) {
+            automated.start({
+              hubUrl: conn.hub.url,
+              turnId: frame.turnId,
+              sessionId: frame.sessionId,
+              sessionName: frame.sessionName ?? null,
+              remoteProjectId: frame.remoteProjectId,
+              agentId: frame.agentId,
+              source: frame.automation.source,
+            });
+            if (deps.settings.claimFirstAutomatedTurnNotice(conn.hub.url)) {
+              deps.onFirstAutomatedTurn?.(conn.hub.url);
+            }
+          }
         }
         return;
       case 'pty-open':
@@ -587,7 +673,12 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     }
     conn.socket = socket;
     conn.welcomed = false;
+    conn.helloAutomatedTurns = null;
     socket.addEventListener('open', () => {
+      const automatedTurns =
+        deps.settings.automatedTurnsAllowed(conn.hub.url) &&
+        !deps.settings.automatedTurnsOffUnsent(conn.hub.url);
+      conn.helloAutomatedTurns = automatedTurns;
       send(conn, {
         type: 'hello',
         protocolVersion: DESKTOP_RUNNER_PROTOCOL_VERSION,
@@ -602,7 +693,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
             // Local Finalize ends in the hand-off push, which main runs.
             (c !== 'finalize-local' || !!deps.pushBranch),
         ),
-        automatedTurns: deps.settings.automatedTurnsAllowed(conn.hub.url),
+        automatedTurns,
       });
     });
     socket.addEventListener('message', (ev) => {
@@ -678,7 +769,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     notify();
   }
 
-  function stop(url: string) {
+  function stop(url: string, reason = 'Local sessions turned off') {
     const conn = connections.get(url);
     if (!conn) return;
     conn.closing = true;
@@ -686,7 +777,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     if (conn.timer) clearTimer(conn.timer);
     const hadSocket = conn.socket !== null;
     try {
-      conn.socket?.close(1000, 'Local sessions turned off');
+      conn.socket?.close(1000, reason);
     } catch {
       /* already closed */
     }
@@ -696,6 +787,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   }
 
   function hubClosed(conn: Connection) {
+    automated.hubClosed(conn.hub.url);
     try {
       deps.screencast?.hubClosed(conn.hub.url);
     } catch (err) {
@@ -735,6 +827,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         folders: [],
         closing: false,
         welcomed: false,
+        helloAutomatedTurns: null,
       };
       connections.set(url, conn);
       void open(conn);
@@ -829,7 +922,15 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       });
       return true;
     }
-    send(conn, parsed.frame);
+    let frame = parsed.frame;
+    if (frame.type === 'turn-done' || frame.type === 'turn-error') {
+      const tracked = automated.get(conn.hub.url, frame.turnId);
+      automated.end(conn.hub.url, frame.turnId);
+      if (frame.type === 'turn-done' && frame.cancelled && tracked?.stopping) {
+        frame = { ...frame, stoppedOnMachine: true };
+      }
+    }
+    send(conn, frame);
     return true;
   }
 
@@ -848,13 +949,19 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   function status(hubUrl: string): RunnerStatus {
     const base = normalizeRemoteBase(hubUrl) ?? hubUrl;
     const allowed = deps.settings.isAllowed(base);
+    const automatedTurns = deps.settings.automatedTurnsAllowed(base);
     const conn = connections.get(base);
     if (!conn) {
       const reason = allowed ? stopped.get(base) : undefined;
-      if (reason) return { allowed, state: 'stopped', message: reason };
-      return { allowed, state: 'off', message: allowed ? 'Signed out of this Hub.' : null };
+      if (reason) return { allowed, automatedTurns, state: 'stopped', message: reason };
+      return {
+        allowed,
+        automatedTurns,
+        state: 'off',
+        message: allowed ? 'Signed out of this Hub.' : null,
+      };
     }
-    return { allowed, state: conn.state, message: conn.message };
+    return { allowed, automatedTurns, state: conn.state, message: conn.message };
   }
 
   function setAllowed(hubUrl: string, allowed: boolean) {
@@ -862,12 +969,51 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     sync({ retryStopped: true });
   }
 
-  /** Store the switch for automated turns and tell the Hub if connected. */
+  /**
+   * Store the switch for automated turns and tell the Hub now, without
+   * reconnecting, so a running turn is not interrupted. An off the Hub did not
+   * hear about is reported in the next hello.
+   */
   function setAutomatedTurnsAllowed(hubUrl: string, allowed: boolean) {
     deps.settings.setAutomatedTurnsAllowed(hubUrl, allowed);
     const base = normalizeRemoteBase(hubUrl) ?? hubUrl;
     const conn = connections.get(base);
-    if (conn) send(conn, { type: 'runner-settings', automatedTurns: allowed });
+    const sent =
+      !!conn && conn.welcomed && send(conn, { type: 'runner-settings', automatedTurns: allowed });
+    if (!allowed && !sent) deps.settings.setAutomatedTurnsOffUnsent(base, true);
+    // Between hello and welcome the Hub already acted on the hello (it drains
+    // held turns on connect), so no later frame can take it back in order.
+    // Start the handshake again: this connection has no turns yet, and the
+    // new hello carries the switch, or off while an off is unsent.
+    if (conn?.socket && !conn.welcomed && conn.helloAutomatedTurns !== null) {
+      stop(base, 'Automated turns setting changed');
+      sync();
+    }
+    deps.onAutomatedTurnsChange?.();
+  }
+
+  /**
+   * Stop an automated turn here: the local server gets the same cancel the
+   * Hub's Stop sends, and its `turn-done` tells the Hub it was stopped here.
+   */
+  function stopAutomatedTurn(hubUrl: string, turnId: string): boolean {
+    const conn = connections.get(hubUrl);
+    const turn = automated.get(hubUrl, turnId);
+    if (!conn || !turn) return false;
+    // Stopping hides Stop in the tray, so it holds only while the cancel is
+    // on its way: a refusal now or a failed delivery later offers Stop again.
+    // The local server answers over IPC, never synchronously.
+    const sent = deps.forwardToServer(
+      {
+        type: DESKTOP_RUNNER_IPC_IN,
+        hubUrl: conn.hub.url,
+        hubId: conn.hub.id,
+        frame: { type: 'cancel', turnId },
+      },
+      () => automated.setStopping(hubUrl, turnId, false),
+    );
+    if (sent) automated.setStopping(hubUrl, turnId, true);
+    return sent;
   }
 
   return {
@@ -880,6 +1026,10 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     status,
     setAllowed,
     setAutomatedTurnsAllowed,
+    stopAutomatedTurn,
+    automatedTurns: (): AutomatedTurn[] => automated.list(),
+    automatedTurn: (hubUrl: string, turnId: string) => automated.get(hubUrl, turnId),
+    automatedTurnForSession: (sessionId: string) => automated.forSession(sessionId),
   };
 }
 
@@ -916,7 +1066,7 @@ export function linkedFolders(
  */
 export function withRunnerOps(
   service: RemoteHubService,
-  runner: Pick<DesktopRunner, 'status' | 'setAllowed' | 'sync'>,
+  runner: Pick<DesktopRunner, 'status' | 'setAllowed' | 'sync' | 'setAutomatedTurnsAllowed'>,
 ): RemoteHubBridgeService {
   const withStatus = <T extends { url: string }>(hub: T) => ({
     ...hub,
@@ -948,13 +1098,30 @@ export function withRunnerOps(
     verify: thenSync(service.verify, withStatus),
     // The removed Hub has no runner any more; its row disappears.
     remove: thenSync(service.remove),
-    setRunnerAllowed: ({ id, allowed }) => {
-      if (typeof allowed !== 'boolean') {
-        throw new RemoteHubError('invalid_request', 'allowed must be true or false.');
+    setRunnerAllowed: ({ id, allowed, automatedTurns }) => {
+      const valid = (v: unknown) => v === undefined || typeof v === 'boolean';
+      if (
+        !valid(allowed) ||
+        !valid(automatedTurns) ||
+        (allowed === undefined && automatedTurns === undefined)
+      ) {
+        throw new RemoteHubError(
+          'invalid_request',
+          'allowed or automatedTurns must be true or false.',
+        );
       }
       const hub = service.list().find((h) => h.id === id);
       if (!hub) throw new RemoteHubError('unknown_hub', 'No remote Hub with that id.');
-      runner.setAllowed(hub.url, allowed);
+      if (typeof allowed === 'boolean') runner.setAllowed(hub.url, allowed);
+      if (typeof automatedTurns === 'boolean') {
+        if (automatedTurns && !runner.status(hub.url).allowed) {
+          throw new RemoteHubError(
+            'invalid_request',
+            'Allow local sessions from this Hub before allowing automated turns.',
+          );
+        }
+        runner.setAutomatedTurnsAllowed(hub.url, automatedTurns);
+      }
       return withStatus(hub);
     },
   };

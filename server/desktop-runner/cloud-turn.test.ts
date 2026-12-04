@@ -168,6 +168,42 @@ describe('runDesktopRunnerTurn', () => {
     expect(t.broadcasts).toContainEqual({ type: 'interrupted', sessionId: 's1' });
   });
 
+  it('records a stop made at the machine as a normal cancellation with a note', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, {
+      ...t.args,
+      automation: { source: 'poller', actingForUserId: 'alice', ref: 'p1' },
+    });
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    t.reg!.handleFrame({
+      type: 'turn-done',
+      turnId,
+      sessionId: 's1',
+      cancelled: true,
+      stoppedOnMachine: true,
+    });
+    await run;
+    expect(t.broadcasts).toContainEqual({ type: 'interrupted', sessionId: 's1' });
+    expect(t.messages).toHaveLength(1);
+    expect(t.messages[0]!.slice(2, 4)).toEqual([
+      'system',
+      'Stopped on Alice Mac from the desktop app.',
+    ]);
+    expect(t.broadcasts.some((b) => b.type === 'error')).toBe(false);
+  });
+
+  it("names the session in the turn frame for the machine's indicator", async () => {
+    const t = setup();
+    t.registry.setSessionNameLookup((id) => (id === 's1' ? 'Fix login' : null));
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turn = t.sent.find((f) => f.type === 'turn') as { turnId: string; sessionName?: string };
+    expect(turn.sessionName).toBe('Fix login');
+    t.reg!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: 's1' });
+    await run;
+  });
+
   it('leaves an offline message and spawns nothing when the machine is not connected', async () => {
     const t = setup({ connect: false });
     await runDesktopRunnerTurn(t.deps, t.args);

@@ -49,7 +49,7 @@ function fakeDocument(withBody: boolean) {
   };
 }
 
-function run(initial: unknown, withBody = true) {
+function run(initial: unknown, withBody = true, automation: unknown = null) {
   const listeners = new Map<string, (event: unknown, data: unknown) => void>();
   const electron = {
     contextBridge: { exposeInMainWorld: () => {} },
@@ -59,7 +59,12 @@ function run(initial: unknown, withBody = true) {
       removeListener: vi.fn(),
       on: (channel: string, l: (event: unknown, data: unknown) => void) =>
         listeners.set(channel, l),
-      sendSync: (channel: string) => (channel === 'local-server:status' ? initial : null),
+      sendSync: (channel: string) =>
+        channel === 'local-server:status'
+          ? initial
+          : channel === 'automation:banner'
+            ? automation
+            : null,
     },
   };
   const dom = fakeDocument(withBody);
@@ -69,7 +74,9 @@ function run(initial: unknown, withBody = true) {
     dom.doc,
   );
   const push = (status: unknown) => listeners.get('local-server:status')?.({}, status);
-  return { ...dom, push };
+  const pushAutomation = (text: unknown) => listeners.get('automation:banner')?.({}, text);
+  const automationBanner = () => dom.doc.getElementById('agent-hub-automation-banner');
+  return { ...dom, push, pushAutomation, automationBanner };
 }
 
 describe('preload local server banner', () => {
@@ -97,6 +104,19 @@ describe('preload local server banner', () => {
     r.push({ state: 'running', message: null });
     expect(r.banner()).toBeNull();
     r.load();
+    expect(r.banner()).toBeNull();
+  });
+});
+
+describe('preload automated turns banner', () => {
+  it('shows the text main sends and clears on null', () => {
+    const r = run({ state: 'running', message: null }, true, 'Automated turn running');
+    expect(r.automationBanner()?.textContent).toBe('Automated turn running');
+    r.pushAutomation('2 automated turns running');
+    expect(r.automationBanner()?.textContent).toBe('2 automated turns running');
+    r.pushAutomation(null);
+    expect(r.automationBanner()).toBeNull();
+    // The local server banner is separate.
     expect(r.banner()).toBeNull();
   });
 });

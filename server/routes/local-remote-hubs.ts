@@ -197,13 +197,19 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
     if (!guard(req, res) || !requireBridge(res)) return;
     const parsed = SetRemoteHubRunnerBody.safeParse(req.body ?? {});
     if (!parsed.success) {
-      res.status(400).json({ error: 'allowed must be true or false', code: 'invalid_request' });
+      res.status(400).json({
+        error: 'allowed or automatedTurns must be true or false',
+        code: 'invalid_request',
+      });
       return;
     }
     try {
       const hub = await getRemoteHubBridge().request<RemoteHub>('setRunnerAllowed', {
         id: req.params.hubId,
-        allowed: parsed.data.allowed,
+        ...(parsed.data.allowed !== undefined ? { allowed: parsed.data.allowed } : {}),
+        ...(parsed.data.automatedTurns !== undefined
+          ? { automatedTurns: parsed.data.automatedTurns }
+          : {}),
       });
       changed();
       res.json({ hub });

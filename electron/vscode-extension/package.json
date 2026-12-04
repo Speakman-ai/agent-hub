@@ -183,6 +183,11 @@
         "command": "agentHub.checks.openFailure",
         "title": "Open the failure",
         "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.stopAutomatedTurn",
+        "title": "Stop automated turn",
+        "category": "Agent Hub"
       }
     ],
     "menus": {

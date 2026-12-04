@@ -89,6 +89,24 @@ describe('local remote hubs routes', () => {
     expect(agent.status).toBe(403);
   });
 
+  it('switches automated turns through main without touching the local sessions opt-in', async () => {
+    const res = await request(makeApp())
+      .put('/api/local/remote-hubs/h1/runner')
+      .send({ automatedTurns: false });
+    expect(res.status).toBe(200);
+    expect(requestMock).toHaveBeenCalledWith('setRunnerAllowed', {
+      id: 'h1',
+      automatedTurns: false,
+    });
+
+    const empty = await request(makeApp()).put('/api/local/remote-hubs/h1/runner').send({});
+    expect(empty.status).toBe(400);
+    const bad = await request(makeApp())
+      .put('/api/local/remote-hubs/h1/runner')
+      .send({ automatedTurns: 'no' });
+    expect(bad.status).toBe(400);
+  });
+
   it('refuses outside local mode', async () => {
     delete process.env.AGENT_HUB_MODE;
     const res = await request(makeApp()).get('/api/local/remote-hubs');

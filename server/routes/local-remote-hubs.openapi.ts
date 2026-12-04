@@ -50,6 +50,10 @@ export const RemoteHubSchema = registerComponent(
           allowed: z
             .boolean()
             .openapi({ description: 'The user allowed this Hub to run local sessions here.' }),
+          automatedTurns: z.boolean().optional().openapi({
+            description:
+              'Automation the user started on this Hub (epics, pollers, reviews) may run turns here. On by default; only applies while local sessions are allowed.',
+          }),
           state: z.enum(['off', 'connecting', 'connected', 'retrying', 'stopped']),
           message: z.string().nullable(),
         })
@@ -92,7 +96,16 @@ export const AddRemoteHubBody = z
   .openapi({ description: 'Body for POST /api/local/remote-hubs.' });
 
 export const SetRemoteHubRunnerBody = z
-  .object({ allowed: z.boolean() })
+  .object({
+    allowed: z.boolean().optional(),
+    automatedTurns: z.boolean().optional().openapi({
+      description:
+        'Allow automated turns from this Hub on this computer. Turning it on needs local sessions allowed.',
+    }),
+  })
+  .refine((b) => b.allowed !== undefined || b.automatedTurns !== undefined, {
+    message: 'allowed or automatedTurns is required',
+  })
   .openapi({ description: 'Body for PUT /api/local/remote-hubs/{hubId}/runner.' });
 
 const HubIdParams = z.object({ hubId: z.string() });
@@ -261,9 +274,9 @@ registerPath({
   method: 'put',
   path: '/api/local/remote-hubs/{hubId}/runner',
   tags: ['Local'],
-  summary: 'Allow or stop local sessions from a remote Hub on this machine',
+  summary: 'Allow or stop local sessions and automated turns from a remote Hub on this machine',
   description:
-    "Off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login.",
+    "Local sessions are off by default. When on, the desktop app keeps a connection to the Hub so the Hub can run desktop-run sessions in folders linked to its projects, with this machine's own environment and CLI login. `automatedTurns` (on by default) lets automation the user started on that Hub run turns here; turning it off takes effect at once without reconnecting.",
   request: {
     params: HubIdParams,
     body: { content: { 'application/json': { schema: SetRemoteHubRunnerBody } } },

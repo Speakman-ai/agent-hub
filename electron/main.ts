@@ -16,6 +16,8 @@ import {
   shell,
   systemPreferences,
   Menu,
+  nativeImage,
+  Tray,
   type MenuItemConstructorOptions,
 } from 'electron';
 import os from 'os';
@@ -104,6 +106,21 @@ import {
   readBundledExtension,
 } from './code-server-runtime.js';
 import { createEditorBridge, createHubSessionContextLoader } from './code-mode-editor-bridge.js';
+import {
+  hubHost,
+  hubSessionUrl,
+  type AutomationAction,
+  type AutomationMenuEntry,
+} from './automated-turns.js';
+import {
+  createAutomationIndicator,
+  createBannerSubscribers,
+  type AutomationIndicator,
+} from './automation-indicator.js';
+import {
+  createRemoteHubsSettingsOpener,
+  type SettingsWindowLike,
+} from './remote-hubs-settings-opener.js';
 import {
   CODE_MODE_FOCUS_LAST_CHANNEL,
   CODE_MODE_MENU_CHANNEL,
@@ -306,9 +323,21 @@ const previewScreencaster = createPreviewScreencaster({
   },
   isBusy: (sessionId) => previewDriver.isBusy(sessionId),
 });
+// Created further down, once the Code mode windows and the editor bridge exist.
+let automationIndicator: AutomationIndicator | null = null;
 const desktopRunner = createDesktopRunner({
   settings: desktopRunnerSettings,
   screencast: previewScreencaster,
+  onStatusChange: () => automationIndicator?.refresh(),
+  onAutomatedTurnsChange: () => automationIndicator?.refresh(),
+  onFirstAutomatedTurn: (hubUrl) => {
+    const where = process.platform === 'darwin' ? 'menu bar' : 'tray';
+    showNotification({
+      title: 'Automated turns are running on this computer',
+      body: `Automation you started on ${hubHost(hubUrl)} is running a turn here. Turn it off from the Agent Hub ${where} icon, the Automation menu, or Settings, Remote Hubs.`,
+      mainWindow,
+    });
+  },
   hubs: () => remoteHubService.list(),
   getKey: (hubUrl) => remoteHubService.getKey({ url: hubUrl }).key,
   listFolders: async (hub) =>
@@ -476,12 +505,157 @@ const editorBridge = createEditorBridge({
     refresh: (sessionId) => epicProgressFollowers.refresh(sessionId),
     replay: (sessionId) => epicProgressFollowers.replay(sessionId),
   },
+  automatedTurn: {
+    stop: (sessionId) => {
+      const turn = desktopRunner.automatedTurnForSession(sessionId);
+      return !!turn && desktopRunner.stopAutomatedTurn(turn.hubUrl, turn.turnId);
+    },
+    replay: (sessionId) => automationIndicator?.replay(sessionId),
+  },
   // Read at call time: the followers are created below.
   finalize: {
     start: (target, level) => editorFinalize.start(target, level),
     cancel: (target) => editorFinalize.cancel(target),
   },
   log: (message) => console.log(message),
+});
+
+// Automated turns running here: a tray (menu bar) item while they run, the
+// app's Automation menu, a banner on Linux, and the Code mode status bar.
+const AUTOMATION_BANNER_CHANNEL = 'automation:banner';
+const automationBannerWindows = createBannerSubscribers(AUTOMATION_BANNER_CHANNEL);
+let automationMenuEntries: AutomationMenuEntry[] = [];
+
+function automationTrayIcon() {
+  const img = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+  if (img.isEmpty()) return img;
+  const small = img.resize({ width: 16, height: 16 });
+  if (process.platform === 'darwin') small.setTemplateImage(true);
+  return small;
+}
+
+// Settings, Remote Hubs for the Automation menu: in place on the local UI,
+// otherwise in a local UI window so a remote Hub page keeps its place.
+const openRemoteHubsSettings = createRemoteHubsSettingsOpener({
+  mainWindow: () => {
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+    const win = mainWindow;
+    return win ? settingsWindowOf(win) : null;
+  },
+  isLocalUi: (url) => isLocalUiHub(url),
+  localUiUrl: () => (isDev ? 'http://localhost:3050' : `http://localhost:${localServerPort()}`),
+  createLocalWindow: () => {
+    const win = new BrowserWindow({
+      width: 1100,
+      height: 800,
+      title: 'Agent Hub',
+      backgroundColor: '#030712',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    // Same as the main window: links open in the default browser.
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('http')) void shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    return settingsWindowOf(win);
+  },
+});
+
+function settingsWindowOf(win: BrowserWindow): SettingsWindowLike {
+  return {
+    isDestroyed: () => win.isDestroyed(),
+    isMinimized: () => win.isMinimized(),
+    restore: () => win.restore(),
+    show: () => win.show(),
+    focus: () => win.focus(),
+    getURL: () => win.webContents.getURL(),
+    executeJavaScript: (code) => win.webContents.executeJavaScript(code),
+    loadURL: (url) => win.loadURL(url),
+  };
+}
+
+function runAutomationAction(action: AutomationAction) {
+  switch (action.kind) {
+    case 'stop':
+      desktopRunner.stopAutomatedTurn(action.hubUrl, action.turnId);
+      return;
+    case 'open': {
+      const turn = desktopRunner.automatedTurn(action.hubUrl, action.turnId);
+      if (!turn) return;
+      // Local sessions open in Code mode; the Hub's chat page is the fallback.
+      void codeModeWindows
+        .open({
+          sessionId: turn.sessionId,
+          hubUrl: turn.hubUrl,
+          projectId: turn.remoteProjectId,
+          hub: 'remote',
+          tab: 'chat',
+        })
+        .then((result) => {
+          const url = hubSessionUrl(turn);
+          if (!result.ok && url) void shell.openExternal(url);
+        })
+        .catch(() => {});
+      return;
+    }
+    case 'set-automated':
+      desktopRunner.setAutomatedTurnsAllowed(action.hubUrl, action.allowed);
+      return;
+    case 'open-settings':
+      void openRemoteHubsSettings().catch(() => {});
+  }
+}
+
+function automationMenuTemplate(entries: AutomationMenuEntry[]): MenuItemConstructorOptions[] {
+  return entries.map((e): MenuItemConstructorOptions => {
+    if (e.type === 'separator') return { type: 'separator' };
+    const action = e.action;
+    return {
+      label: e.label,
+      enabled: e.enabled ?? true,
+      ...(e.submenu ? { submenu: automationMenuTemplate(e.submenu) } : {}),
+      ...(action ? { click: () => runAutomationAction(action) } : {}),
+    };
+  });
+}
+
+automationIndicator = createAutomationIndicator({
+  turns: () => desktopRunner.automatedTurns(),
+  hubs: () =>
+    remoteHubService.list().map((h) => {
+      const status = desktopRunner.status(h.url);
+      return { url: h.url, localSessions: status.allowed, automatedTurns: status.automatedTurns };
+    }),
+  createTray: () => {
+    try {
+      return new Tray(automationTrayIcon());
+    } catch (err) {
+      console.warn('[automation] tray unavailable:', (err as Error)?.message ?? err);
+      return null;
+    }
+  },
+  buildMenu: (entries) => Menu.buildFromTemplate(automationMenuTemplate(entries)),
+  setAppMenuEntries: (entries) => {
+    if (JSON.stringify(entries) === JSON.stringify(automationMenuEntries)) return;
+    automationMenuEntries = entries;
+    if (app.isReady()) buildMenu();
+  },
+  // Some Linux desktops draw no tray icon at all.
+  useBanner: process.platform === 'linux',
+  showBanner: (text) => automationBannerWindows.broadcast(text),
+  codeModeSessions: () => codeModeWindows.sessions(),
+  pushToCodeMode: (sessionId, state) => {
+    void editorBridge.push(sessionId, { type: 'automatedTurn', state }).catch(() => {});
+  },
+});
+// A page that loads while turns run asks for the banner from its preload.
+ipcMain.on(AUTOMATION_BANNER_CHANNEL, (event) => {
+  automationBannerWindows.add(event.sender);
+  event.returnValue = automationIndicator?.bannerText() ?? null;
 });
 
 // Each open Code mode window follows its session's Finalize state on the
@@ -1660,6 +1834,10 @@ function buildMenu() {
       ],
     },
     {
+      label: 'Automation',
+      submenu: automationMenuTemplate(automationMenuEntries),
+    },
+    {
       label: 'Window',
       submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }],
     },
@@ -1687,6 +1865,7 @@ app.whenReady().then(async () => {
   }
 
   desktopRunner.sync();
+  automationIndicator?.refresh();
   setInterval(() => {
     desktopRunner.sync();
     void desktopRunner.refreshFolders();
@@ -1722,6 +1901,7 @@ const holdQuitForCodeServers = createCodeServerQuitGuard({
 app.on('before-quit', (event) => {
   if (!holdQuitForCodeServers(event)) return;
   desktopRunner.stopAll();
+  automationIndicator?.dispose();
   previewScreencaster.stopAll();
   previewDriver.closeAll();
   serverSupervisor.stop();

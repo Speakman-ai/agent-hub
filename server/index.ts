@@ -3026,6 +3026,11 @@ const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
 });
 
 setDesktopRunnerOwnerLookup(getSessionOwner);
+// Turn frames carry the session's name for the desktop app's automation indicator.
+desktopRunnerRegistry.setSessionNameLookup((sessionId) => {
+  const row = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+  return row?.name ?? null;
+});
 attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
 // Automated turns for desktop-run sessions whose machine is offline wait in
 // SQLite and run when it reconnects (desktop-runner/held-turns.ts).
@@ -3074,6 +3079,22 @@ attachDesktopRunnerStatusBroadcast(desktopRunnerRegistry, broadcast);
         sessionId: turn.sessionId,
         _desktopTurnSource: turn.source,
       });
+    },
+    onRefused: (turn) => {
+      const session = stmts!.getSession.get(turn.sessionId) as SessionRow | undefined;
+      if (!session || session.deleted_at) return;
+      const target = desktopRunnerTarget(session);
+      const machine = target ? machineLabel(target) : 'the machine';
+      noteInSession(
+        turn.sessionId,
+        `${desktopTurnSourceLabel(turn.source.kind)} did not run: automated turns are turned off in the desktop app on ${machine}.`,
+        {
+          kind: 'desktop_turn_refused',
+          code: 'automation_off',
+          source: turn.source.kind,
+          heldAt: turn.heldAt,
+        },
+      );
     },
     onExpired: (turn) => {
       const session = stmts!.getSession.get(turn.sessionId) as SessionRow | undefined;
