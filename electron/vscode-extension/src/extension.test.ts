@@ -80,8 +80,10 @@ describe('manifest', () => {
     expect(manifest.displayName).toBe('Agent Hub');
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);
     expect(manifest.contributes.commands.map((c) => `${c.category}: ${c.title}`).sort()).toEqual([
+      'Agent Hub: Ask agent to fix',
       'Agent Hub: Copy card id',
       "Agent Hub: Discard this file's changes",
+      'Agent Hub: Dispute',
       'Agent Hub: Finalize',
       'Agent Hub: Focus chat',
       'Agent Hub: Initialize git repository',
@@ -93,9 +95,12 @@ describe('manifest', () => {
       'Agent Hub: Open linked epic',
       'Agent Hub: Refresh agent changes',
       'Agent Hub: Refresh epic',
+      'Agent Hub: Reply',
       'Agent Hub: Send selection to Agent Hub',
       'Agent Hub: Show agent changes',
       'Agent Hub: Show changes from an earlier turn',
+      'Agent Hub: Show review findings',
+      'Agent Hub: Show the finding',
     ]);
     expect(manifest.contributes.commands.map((c) => c.command).sort()).toEqual(
       Object.values(COMMANDS).sort(),
@@ -109,6 +114,32 @@ describe('manifest', () => {
     expect(manifest.contributes.keybindings).toEqual([
       expect.objectContaining({ command: COMMANDS.sendSelection, when: 'editorTextFocus' }),
     ]);
+  });
+
+  it('puts the finding actions on Agent Hub review threads and the checks view', () => {
+    const menus = manifest.contributes.menus as Record<
+      string,
+      Array<{ command: string; when?: string }>
+    >;
+    expect(menus['comments/commentThread/context']).toEqual([
+      expect.objectContaining({
+        command: COMMANDS.reply,
+        when: 'commentController == agentHub.review',
+      }),
+    ]);
+    expect(menus['comments/commentThread/title'].map((m) => m.command)).toEqual([
+      COMMANDS.askToFix,
+      COMMANDS.dispute,
+    ]);
+    const hidden = menus.commandPalette.filter((m) => m.when === 'false').map((m) => m.command);
+    expect(hidden).toEqual(
+      expect.arrayContaining([
+        COMMANDS.reply,
+        COMMANDS.dispute,
+        COMMANDS.askToFix,
+        COMMANDS.reveal,
+      ]),
+    );
   });
 
   it('runs in Restricted Mode, which a fresh Code mode worktree opens in', () => {

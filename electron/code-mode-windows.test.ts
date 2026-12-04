@@ -14,7 +14,7 @@ import {
   type CodeModeWindowHandle,
   type CodeModeWindowsDeps,
 } from './code-mode-windows.js';
-import type { EditorSelection } from './code-mode-editor-protocol.js';
+import type { ComposerInsert, EditorSelection } from './code-mode-editor-protocol.js';
 
 const TARGET = { sessionId: 's-1', hubUrl: 'https://hub.example.com', projectId: 'proj' };
 const FOLDER = '/work/proj/session-s-1';
@@ -41,7 +41,7 @@ interface FakeWindow extends CodeModeWindowHandle {
   focused: number;
   hasFocus: boolean;
   panelCalls: string[];
-  inserted: EditorSelection[];
+  inserted: ComposerInsert[];
   panelOffline: boolean;
 }
 
@@ -689,6 +689,15 @@ describe('panel and editor routing', () => {
     await manager.open({ ...TARGET, waitForEditor: true });
     expect(manager.sendSelection('s-1', SELECTION)).toEqual({ ok: true });
     expect(windows[0].inserted).toEqual([SELECTION]);
+  });
+
+  it("hands a prompt for the agent to the session's panel", async () => {
+    const { manager, windows } = routed();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    const prompt = { prompt: 'Fix this review finding.', selection: SELECTION };
+    expect(manager.askAgent('s-1', prompt)).toEqual({ ok: true });
+    expect(manager.askAgent('nope', prompt)).toMatchObject({ ok: false, error: 'no-window' });
+    expect(windows[0].inserted).toEqual([prompt]);
   });
 
   it('reports no-panel when the panel cannot take it', async () => {

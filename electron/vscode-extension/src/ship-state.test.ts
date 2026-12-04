@@ -55,6 +55,7 @@ const FINISHED: ShipState = {
       status: 'open',
       round: 1,
       location: { path: 'src/a.ts', line: 3 },
+      replies: [],
     },
   ],
 };

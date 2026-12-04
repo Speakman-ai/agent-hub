@@ -21,7 +21,9 @@
 import { resolveWorktreePath, type WorktreePathResult } from './code-mode-worktree-path.js';
 import {
   isPlainWebUrl,
+  FINDING_REPLY_MAX,
   isRelativeWorktreePath,
+  SHIP_FINDING_REPLY_KINDS,
   SHIP_FAILURE_KINDS,
   SHIP_FINDING_STATUSES,
   SHIP_JOB_STATUSES,
@@ -30,6 +32,8 @@ import {
   type ShipFailure,
   type ShipFailureKind,
   type ShipFinding,
+  type ShipFindingReply,
+  type ShipFindingReplyKind,
   type ShipFindingStatus,
   type ShipJob,
   type ShipJobStatus,
@@ -233,10 +237,27 @@ async function mapFinding(
     body,
     status,
     round: round !== null && round >= 0 ? round : null,
+    replies: (Array.isArray(r.replies) ? r.replies.slice(0, 500) : [])
+      .map(mapFindingReply)
+      .filter((x): x is ShipFindingReply => x !== null),
   };
+  const commit = str(r.commit, 64);
+  if (commit && /^[0-9a-f]{7,64}$/.test(commit)) finding.commit = commit;
   const location = await mapLocation(folder, r, resolve, 'line', 'endLine');
   if (location) finding.location = location;
   return finding;
+}
+
+function mapFindingReply(raw: unknown): ShipFindingReply | null {
+  const r = rec(raw);
+  const id = str(r.id, 128);
+  const body = str(r.body, FINDING_REPLY_MAX);
+  const createdAt = iso(r.createdAt);
+  const kind = (SHIP_FINDING_REPLY_KINDS as readonly string[]).includes(r.kind as string)
+    ? (r.kind as ShipFindingReplyKind)
+    : null;
+  if (!id || !body || !createdAt || !kind) return null;
+  return { id, kind, body, author: str(r.author, 256) ?? '', createdAt };
 }
 
 async function mapList<T>(raw: unknown, map: (item: unknown) => Promise<T | null>): Promise<T[]> {

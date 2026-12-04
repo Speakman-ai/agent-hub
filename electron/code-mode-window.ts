@@ -16,7 +16,7 @@ import { BrowserWindow, WebContentsView, shell } from 'electron';
 import { promises as fsp, readFileSync } from 'fs';
 import path from 'path';
 import type { CodeModeStatus, CodeModeWindowHandle } from './code-mode-windows.js';
-import type { EditorPanelTarget, EditorSelection } from './code-mode-editor-protocol.js';
+import type { ComposerInsert, EditorPanelTarget } from './code-mode-editor-protocol.js';
 import type { CodeModeHub } from './code-mode-bridge.js';
 import {
   CODE_MODE_INSERT_CHANNEL,
@@ -200,7 +200,7 @@ export function createCodeModeWindow(opts: {
   let lastStatus: CodeModeStatus = { state: 'resolving' };
   const retryListeners: Array<() => void> = [];
   // Selections that arrived while the panel page was loading.
-  let pendingInserts: EditorSelection[] = [];
+  let pendingInserts: ComposerInsert[] = [];
 
   function flushInserts() {
     if (panelState.state !== 'ready' || panel.webContents.isDestroyed()) return;

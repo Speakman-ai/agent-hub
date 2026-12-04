@@ -7,6 +7,7 @@
  * state (logged to the Agent Hub output channel). `Agent Hub: Finalize`
  * starts or cancels a run; a second status bar item follows it. The Epic
  * view lists the session's epic (or the owner's cards) as main pushes it.
+ * Reviewer findings show as comment threads and in the checks view.
  */
 import * as vscode from 'vscode';
 import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
@@ -16,6 +17,7 @@ import { watchBranch, type BranchWatch } from './branch.js';
 import { EPIC_COMMANDS, registerEpicProgress } from './epic-progress.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
+import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { buildSelection } from './selection.js';
 import {
   createShipStateStore,
@@ -32,6 +34,7 @@ export const COMMANDS = {
   finalize: FINALIZE_COMMAND,
   ...CHANGES_COMMANDS,
   ...EPIC_COMMANDS,
+  ...REVIEW_COMMANDS,
 } as const;
 
 const CONTEXT_REFRESH_MS = 60_000;
@@ -71,7 +74,7 @@ export async function openFileAt(event: Extract<EditorBridgeEvent, { type: 'open
 export function activate(
   context: vscode.ExtensionContext,
   options: ActivateOptions = {},
-): { shipState: ShipStateStore } {
+): { shipState: ShipStateStore; review: ReviewFindings } {
   const config = bridgeConfigFromSettings(
     options.setting ?? ((key) => vscode.workspace.getConfiguration().get(key)),
   );
@@ -164,6 +167,7 @@ export function activate(
     for (const line of describeShipStateChange(previous, next)) output.appendLine(line);
   });
   registerFinalize(context, { send, shipState, focusChat: () => focus('chat') });
+  const review = registerReviewFindings(context, { send, folder, store: shipState });
   async function refreshShipState(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'shipState' });
@@ -204,7 +208,7 @@ export function activate(
   );
   void refreshContext();
   void refreshShipState();
-  return { shipState };
+  return { shipState, review };
 }
 
 export function deactivate(): void {}

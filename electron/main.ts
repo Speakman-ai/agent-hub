@@ -122,6 +122,7 @@ import {
   createHubBoardProgressFetcher,
 } from './code-mode-epic-progress.js';
 import { createEditorFinalize } from './code-mode-finalize.js';
+import { createHubFindingReplies, createReviewActions } from './code-mode-review-actions.js';
 import { createCodeModeWorkspaces } from './code-mode-workspace.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
 import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
@@ -446,6 +447,16 @@ const codeModeWindows = createCodeModeWindows({
 const editorBridge = createEditorBridge({
   focusPanelTab: (sessionId, tab, target) => codeModeWindows.focusPanelTab(sessionId, tab, target),
   sendSelection: (sessionId, selection) => codeModeWindows.sendSelection(sessionId, selection),
+  askAgent: (sessionId, prompt) => codeModeWindows.askAgent(sessionId, prompt),
+  review: createReviewActions({
+    postReply: createHubFindingReplies({
+      getKey: (hubUrl) =>
+        isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key,
+    }),
+    folderOf: (sessionId) => codeModeWindows.folderOf(sessionId),
+    // Read at call time: the followers are created below.
+    onReplied: (sessionId) => void shipStateFollowers.refresh(sessionId),
+  }),
   turns: {
     list: (sessionId) => turnChanges.turns(sessionId),
     file: (sessionId, turnId, file) => turnChanges.turnFile(sessionId, turnId, file),

@@ -24,6 +24,7 @@ import {
   isFinalizeLevel,
   parseEditorBridgeRequest,
   shortCardId,
+  type AgentPrompt,
   type EditorBridgeEvent,
   type EditorBridgeEventBody,
   type EditorBridgeResponse,
@@ -33,12 +34,15 @@ import {
   type EpicProgress,
   type EditorSessionContext,
   type FinalizeLevel,
+  type ShipFindingReply,
+  type ShipFindingReplyKind,
   type ShipState,
   type TurnChangesSummary,
   type TurnFileContent,
 } from './code-mode-editor-protocol.js';
 import type { EditorFinalizeResult } from './code-mode-finalize.js';
 import type { TurnRequestResult } from './code-mode-turn-changes.js';
+import type { ReviewActionResult } from './code-mode-review-actions.js';
 
 const LOOPBACK = '127.0.0.1';
 /** How long an event waits for the extension to (re)connect. */
@@ -64,6 +68,25 @@ export interface EditorBridgeDeps {
     sessionId: string,
     selection: EditorSelection,
   ): { ok: true } | { ok: false; error: 'no-window' | 'no-panel'; message: string };
+  /** Put a prompt for the session agent into the panel composer and focus it. */
+  askAgent?(
+    sessionId: string,
+    prompt: AgentPrompt,
+  ): { ok: true } | { ok: false; error: 'no-window' | 'no-panel'; message: string };
+  /** Replying to and disputing reviewer findings, and reading the reviewed commit's files. */
+  review?: {
+    reply(
+      target: EditorBridgeTarget,
+      findingId: string,
+      kind: ShipFindingReplyKind,
+      body: string,
+    ): Promise<ReviewActionResult<ShipFindingReply>>;
+    reviewedFile(
+      sessionId: string,
+      commit: string,
+      path: string,
+    ): Promise<ReviewActionResult<TurnFileContent>>;
+  };
   /** The Agent changes view: recent turns, turn-start content, discarding a file. */
   turns?: {
     list(sessionId: string): Promise<TurnRequestResult<TurnChangesSummary[]>>;
@@ -381,6 +404,34 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
       const sent = deps.sendSelection(target.sessionId, msg.selection);
       return sent.ok ? { status: 200, body: { ok: true } } : fail(409, sent.error, sent.message);
     }
+    if (msg.type === 'askAgent') {
+      if (!deps.askAgent) return fail(503, 'unavailable', 'The panel cannot take messages.');
+      const sent = deps.askAgent(target.sessionId, {
+        prompt: msg.prompt,
+        ...(msg.selection ? { selection: msg.selection } : {}),
+      });
+      return sent.ok ? { status: 200, body: { ok: true } } : fail(409, sent.error, sent.message);
+    }
+    if (
+      msg.type === 'replyFinding' ||
+      msg.type === 'disputeFinding' ||
+      msg.type === 'reviewedFile'
+    ) {
+      if (!deps.review) return fail(503, 'unavailable', 'Review actions are not available.');
+      if (msg.type === 'reviewedFile') {
+        const file = await deps.review.reviewedFile(target.sessionId, msg.commit, msg.path);
+        return file.ok
+          ? { status: 200, body: { ok: true, file: file.value } }
+          : fail(reviewStatus(file.error), file.error, file.message);
+      }
+      const replied =
+        msg.type === 'replyFinding'
+          ? await deps.review.reply(target, msg.findingId, 'reply', msg.body)
+          : await deps.review.reply(target, msg.findingId, 'dispute', msg.reason);
+      return replied.ok
+        ? { status: 200, body: { ok: true, reply: replied.value } }
+        : fail(reviewStatus(replied.error), replied.error, replied.message);
+    }
     // An explicit epic needs no lookup: the view already knows it exists.
     if (msg.tab === 'epic' && !msg.target) {
       // When the Hub can't be reached, open the tab anyway; the panel says if there is no epic.
@@ -513,6 +564,10 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
 }
 
 export type EditorBridge = ReturnType<typeof createEditorBridge>;
+
+function reviewStatus(error: Extract<ReviewActionResult<unknown>, { ok: false }>['error']): number {
+  return { refused: 409, unavailable: 502, 'no-window': 404, 'no-turn': 404 }[error];
+}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

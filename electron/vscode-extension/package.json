@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed, Finalize, and the session's epic.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed, Finalize and its review findings, and the session's epic.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -133,6 +133,33 @@
         "title": "Refresh epic",
         "category": "Agent Hub",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "agentHub.showReviewFindings",
+        "title": "Show review findings",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.review.reply",
+        "title": "Reply",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.review.dispute",
+        "title": "Dispute",
+        "category": "Agent Hub",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "agentHub.review.askToFix",
+        "title": "Ask agent to fix",
+        "category": "Agent Hub",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "agentHub.review.reveal",
+        "title": "Show the finding",
+        "category": "Agent Hub"
       }
     ],
     "menus": {
@@ -180,6 +207,16 @@
           "command": "agentHub.epic.copyCardId",
           "when": "view == agentHub.epic && viewItem == agentHubEpicCard",
           "group": "9_cutcopypaste@1"
+        },
+        {
+          "command": "agentHub.review.askToFix",
+          "when": "view == agentHub.checks && viewItem =~ /^agentHubFinding .* (open|disputed)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "agentHub.review.dispute",
+          "when": "view == agentHub.checks && viewItem =~ /^agentHubFinding .* open$/",
+          "group": "inline@2"
         }
       ],
       "commandPalette": [
@@ -202,6 +239,41 @@
         {
           "command": "agentHub.epic.copyCardId",
           "when": "false"
+        },
+        {
+          "command": "agentHub.review.reply",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.review.dispute",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.review.askToFix",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.review.reveal",
+          "when": "false"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "agentHub.review.reply",
+          "group": "inline",
+          "when": "commentController == agentHub.review"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "agentHub.review.askToFix",
+          "group": "navigation@1",
+          "when": "commentController == agentHub.review && commentThread =~ / (open|disputed)$/"
+        },
+        {
+          "command": "agentHub.review.dispute",
+          "group": "navigation@2",
+          "when": "commentController == agentHub.review && commentThread =~ / open$/"
         }
       ]
     },
@@ -231,6 +303,10 @@
         {
           "id": "agentHub.epic",
           "name": "Epic"
+        },
+        {
+          "id": "agentHub.checks",
+          "name": "Checks"
         }
       ]
     },
@@ -254,6 +330,10 @@
         "view": "agentHub.changes",
         "contents": "This editor is not connected to an Agent Hub session.",
         "when": "agentHub.changesState == disconnected"
+      },
+      {
+        "view": "agentHub.checks",
+        "contents": "No Finalize review findings for this session."
       }
     ]
   }

@@ -30,7 +30,8 @@ export type ReviewHistoryStmtKey =
   | 'listFinalizeReviewFindingsForRound'
   | 'setFinalizeReviewFindingStillRaised';
 
-export type ReviewHistoryWriteStmts = Pick<Stmts, ReviewHistoryStmtKey>;
+export type ReviewHistoryWriteStmts = Pick<Stmts, ReviewHistoryStmtKey> &
+  Partial<Pick<Stmts, 'setFinalizeReviewRoundHeadSha'>>;
 
 export const UNCATEGORIZED_REVIEW_FINDING = 'uncategorized';
 
@@ -52,6 +53,8 @@ export interface RecordReviewRoundInput {
   verdict: string;
   /** `finalize_runs.loop_round` at review time; 0 when unknown. */
   loopRound: number;
+  /** The commit the pass reviewed. */
+  headSha?: string | null;
   findings: readonly ReviewHistoryFindingInput[];
   now?: number;
   newId?: () => string;
@@ -143,6 +146,7 @@ export function recordReviewRound(
     input.findings.length,
     now,
   );
+  if (input.headSha) stmts.setFinalizeReviewRoundHeadSha?.run(input.headSha, roundId);
 
   const stored: Spot[] = [];
   for (const f of input.findings) {
