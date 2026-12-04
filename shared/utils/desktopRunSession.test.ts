@@ -129,6 +129,14 @@ describe('canOpenCodeModeHere', () => {
     expect(canOpenCodeModeHere(localSession, remoteHere)).toBe(false);
   });
 
+  it('offers a local session that works in place, but not one waiting for a worktree', () => {
+    const inPlace = { id: 'l2', runner_kind: null, worktree_path: null, use_worktree: 0 };
+    expect(canOpenCodeModeHere(inPlace, localUi)).toBe(true);
+    expect(canOpenCodeModeHere({ ...inPlace, use_worktree: 1 }, localUi)).toBe(false);
+    expect(canOpenCodeModeHere({ ...inPlace, sidebar_parent_id: 'p' }, localUi)).toBe(false);
+    expect(canOpenCodeModeHere(inPlace, browser)).toBe(false);
+  });
+
   it('never offers anything in a plain browser', () => {
     expect(canOpenCodeModeHere(desktop, browser)).toBe(false);
     expect(canOpenCodeModeHere(localSession, browser)).toBe(false);

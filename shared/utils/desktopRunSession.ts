@@ -94,14 +94,19 @@ export function canOpenCodeMode(
 
 export interface CodeModeSessionFields extends DesktopRunSessionFields {
   worktree_path?: string | null;
+  /** 0 for a session that works in place (no worktree, edits the project folder). */
+  use_worktree?: number | null;
+  sidebar_parent_id?: string | null;
 }
 
 /**
  * Whether to offer "Open in Code mode" in this window. Two cases, both only
  * in the desktop app: a desktop-run session on this machine (on a remote Hub
  * page it trusts), or, on the app's own local UI (`localUi`), a session of the
- * bundled local server that has a worktree. A browser, mobile, or a page the
- * app does not trust passes a null machine id and `localUi: false`.
+ * bundled local server that has a worktree or works in place in its project
+ * folder (an Open Folder project). The local server still checks the folder.
+ * A browser, mobile, or a page the app does not trust passes a null machine id
+ * and `localUi: false`.
  */
 export function canOpenCodeModeHere(
   s: CodeModeSessionFields | null | undefined,
@@ -109,7 +114,9 @@ export function canOpenCodeModeHere(
 ): boolean {
   if (!s) return false;
   if (isDesktopRunSession(s)) return canOpenCodeMode(s, here.clientMachineId);
-  return here.localUi && !s.runner_kind && !!s.worktree_path;
+  if (!here.localUi || s.runner_kind) return false;
+  if (s.worktree_path) return true;
+  return Number(s.use_worktree ?? 1) === 0 && !s.sidebar_parent_id;
 }
 
 export function isDesktopRunnerStatusEvent(data: unknown): data is DesktopRunnerStatusEvent {

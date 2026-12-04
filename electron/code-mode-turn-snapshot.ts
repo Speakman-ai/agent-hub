@@ -325,6 +325,24 @@ function snapshotTime(subject: string | undefined, fallbackSeconds: string | und
   return match ? Number(match[1]) : Number(fallbackSeconds ?? 0) * 1000;
 }
 
+/**
+ * Whether `folder` is inside a git work tree. An Open Folder project may be
+ * any folder; without git there is nothing to snapshot. A missing git binary
+ * answers false too.
+ */
+export async function isGitRepository(folder: string): Promise<boolean> {
+  try {
+    return (await gitText(folder, ['rev-parse', '--is-inside-work-tree'])) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** `git init` in `folder`; the user asked for it from the Agent changes view. */
+export async function initRepository(folder: string): Promise<void> {
+  await git(folder, ['init']);
+}
+
 /** Record the worktree at the start of a turn, then drop the session's older turns. */
 export async function recordTurnStart(
   folder: string,

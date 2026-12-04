@@ -56,3 +56,34 @@ export function openFolderDevAgentId(project: any): string | null {
   const dev = preferred || agents.find((a) => a?.role === 'dev') || agents[0];
   return dev?.id ?? null;
 }
+
+interface ReopenableSession {
+  id?: string | null;
+  updated_at?: string | null;
+  created_at?: string | null;
+  deleted_at?: string | null;
+}
+
+/**
+ * The session File > Open Recent reopens: the most recently updated live
+ * session across every agent of the project. Null when it has none.
+ */
+export async function lastOpenFolderSession<S extends ReopenableSession>(
+  project: any,
+  getSessions: (agentId: string) => Promise<S[]>,
+): Promise<S | null> {
+  const agents: any[] = Array.isArray(project?.agents) ? project.agents : [];
+  const ids = [...new Set(agents.map((a) => a?.id).filter((id) => typeof id === 'string' && id))];
+  const lists = await Promise.all(
+    ids.map((agentId) => getSessions(agentId).catch(() => [] as S[])),
+  );
+  const stamp = (s: S) => s.updated_at || s.created_at || '';
+  let best: S | null = null;
+  for (const rows of lists) {
+    for (const s of Array.isArray(rows) ? rows : []) {
+      if (!s?.id || s.deleted_at) continue;
+      if (!best || stamp(s) > stamp(best)) best = s;
+    }
+  }
+  return best;
+}

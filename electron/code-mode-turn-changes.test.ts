@@ -100,9 +100,90 @@ function fakeSnapshots(overrides: Partial<TurnSnapshots> = {}): TurnSnapshots {
     listTurns: vi.fn(async () => [TURN]),
     readTurnFile: vi.fn(async () => ({ kind: 'text' as const, text: 'before' })),
     restoreTurnFile: vi.fn(async () => ({ ok: true as const })),
+    isGitRepository: vi.fn(async () => true),
+    initRepository: vi.fn(async () => {}),
     ...overrides,
   };
 }
+
+describe('a folder that is not a git repository', () => {
+  function setup() {
+    const snapshots = fakeSnapshots({ isGitRepository: vi.fn(async () => false) });
+    const log = vi.fn();
+    const push = vi.fn(async () => ({ ok: true as const }));
+    const changes = createTurnChanges({ folderOf: () => '/home/me/notes', push, snapshots, log });
+    return { snapshots, log, push, changes };
+  }
+
+  it('skips turn snapshots quietly', async () => {
+    const t = setup();
+    const replies: unknown[] = [];
+    for (const phase of ['start', 'end'] as const) {
+      t.changes.handleServerMessage(
+        {
+          type: DESKTOP_RUNNER_IPC_TURN_SNAPSHOT,
+          id: phase,
+          phase,
+          sessionId: 's1',
+          turnId: 't1',
+          folder: '/home/me/notes',
+        },
+        (r) => replies.push(r),
+      );
+    }
+    await flush();
+    await flush();
+    expect(replies).toHaveLength(2);
+    expect(t.snapshots.recordTurnStart).not.toHaveBeenCalled();
+    expect(t.snapshots.recordTurnEnd).not.toHaveBeenCalled();
+    expect(t.push).not.toHaveBeenCalled();
+    expect(t.log).not.toHaveBeenCalled();
+  });
+
+  it('answers the turn list with not-git, and initializes a repository on request', async () => {
+    const t = setup();
+    expect(await t.changes.turns('s1')).toEqual({
+      ok: false,
+      error: 'not-git',
+      message: 'This folder is not a git repository.',
+    });
+    expect(await t.changes.initRepo('s1')).toEqual({ ok: true, value: null });
+    expect(t.snapshots.initRepository).toHaveBeenCalledWith('/home/me/notes');
+  });
+
+  it('leaves a folder that already is a repository alone', async () => {
+    const snapshots = fakeSnapshots();
+    const changes = createTurnChanges({ folderOf: () => '/w', push: vi.fn(), snapshots });
+    expect((await changes.initRepo('s1')).ok).toBe(true);
+    expect(snapshots.initRepository).not.toHaveBeenCalled();
+  });
+
+  it('carries not-git and initRepo over the editor bridge', async () => {
+    const t = setup();
+    const bridge = createEditorBridge({
+      focusPanelTab: () => true,
+      loadContext: async () => ({ sessionId: 's1', card: null, epicId: null }),
+      turns: {
+        list: (id) => t.changes.turns(id),
+        file: (id, turn, p) => t.changes.turnFile(id, turn, p),
+        discard: (id, turn, p) => t.changes.discardFile(id, turn, p),
+        initRepo: (id) => t.changes.initRepo(id),
+      },
+      newToken: () => 'tok',
+    });
+    const reg = bridge.register({ sessionId: 's1', hubUrl: 'http://127.0.0.1:1', projectId: 'p' });
+    expect(await bridge.handle('tok', { type: 'turns' })).toEqual({
+      status: 409,
+      body: { ok: false, error: 'not-git', message: 'This folder is not a git repository.' },
+    });
+    expect(await bridge.handle('tok', { type: 'initRepo' })).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    reg.revoke();
+    await bridge.close();
+  });
+});
 
 describe('turn snapshots requested by the bundled server', () => {
   function setup(snapshots = fakeSnapshots(), folder: string | null = '/work/s1') {

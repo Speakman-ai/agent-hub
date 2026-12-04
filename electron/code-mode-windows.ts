@@ -1,14 +1,21 @@
 /**
  * Code mode windows: one per session, each showing a local code-server on the
- * session's worktree. A session is a desktop-run session of a remote Hub or a
+ * session's folder. A session is a desktop-run session of a remote Hub or a
  * session of the bundled local server; windows are keyed by the Hub origin
  * plus the session id, since the two are separate id spaces.
+ *
+ * Windows on the same folder (sessions that work in place share their
+ * project folder) share one code-server. Each window opens its own workspace
+ * file whose settings carry that window's editor bridge token and session id
+ * (see code-mode-workspace.ts), so the server's env holds nothing that
+ * belongs to one window. Closing a window stops the server only when no other
+ * open window uses its folder.
  *
  * Order matters on every start: startCodeServer resolves only after its
  * health check, then the auth cookie goes into the editor view's session,
  * and only then does the editor load, so the code-server login page never
  * shows. Until then the window shows progress; a failure shows the error and
- * a Retry, never a blank editor. Closing the window stops its server.
+ * a Retry, never a blank editor.
  *
  * Electron specifics live behind `CodeModeWindowHandle` (see
  * code-mode-window.ts), so this module runs under plain Node in tests.
@@ -28,6 +35,7 @@ import type {
   EditorPushResult,
 } from './code-mode-editor-bridge.js';
 import type { EditorBridgeEventBody, EditorSelection } from './code-mode-editor-protocol.js';
+import { codeModeWorkspaceUrl, type CodeModeWorkspaces } from './code-mode-workspace.js';
 import {
   resolveWorktreePath,
   type FileOpenRequest,
@@ -107,6 +115,11 @@ export interface CodeModeWindowsDeps {
     register(target: EditorBridgeTarget): EditorBridgeRegistration;
     push?(sessionId: string, event: EditorBridgeEventBody): Promise<EditorPushResult>;
   };
+  /**
+   * Per-window workspace files carrying the bridge settings. Without it the
+   * editor opens the bare folder and the extension stays disconnected.
+   */
+  workspaces?: Pick<CodeModeWorkspaces, 'write' | 'remove'>;
   /** Defaults to the realpath check in code-mode-worktree-path.ts. */
   resolvePath?: (worktree: string, requested: string) => Promise<WorktreePathResult>;
   log?: (message: string) => void;
@@ -146,6 +159,8 @@ interface Entry {
   sessionId: string;
   hub: CodeModeHub;
   folder: string;
+  /** This window's workspace file, once written. */
+  workspaceFile: string | null;
   win: CodeModeWindowHandle;
   /** Revoked when the window closes. */
   bridge: EditorBridgeRegistration | null;
@@ -187,24 +202,35 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     show({ state: 'starting' });
     try {
       // Without the bridge the editor still opens; only the extension's commands go quiet.
-      const env = await entry.bridge?.env.catch((err: unknown) => {
+      const settings = await entry.bridge?.settings.catch((err: unknown) => {
         log(
           `[code-mode] editor bridge unavailable: ${err instanceof Error ? err.message : String(err)}`,
         );
         return undefined;
       });
       if (entry.closed) return null;
+      // One server per folder, shared by every window on it.
       const instance = await deps.runtime.startCodeServer({
         folder: entry.folder,
         onProgress: (p) => show(codeModeProgressStatus(p)),
-        // Each session gets its own server: its env carries this window's bridge token.
-        owner: entry.key,
-        ...(env ? { env } : {}),
       });
       if (entry.closed) return null;
+      let url = instance.url;
+      if (settings && deps.workspaces) {
+        entry.workspaceFile = await deps.workspaces.write({
+          key: entry.key,
+          folder: entry.folder,
+          settings,
+        });
+        if (entry.closed) {
+          void removeWorkspace(entry);
+          return null;
+        }
+        url = codeModeWorkspaceUrl(instance.origin, entry.workspaceFile);
+      }
       await entry.win.setCookie(instance.origin, instance.cookie);
       if (entry.closed) return null;
-      await entry.win.loadEditor(instance.url);
+      await entry.win.loadEditor(url);
       show({ state: 'ready' });
       return { ok: true };
     } catch (err) {
@@ -244,12 +270,34 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return { ok: true };
   }
 
+  async function removeWorkspace(entry: Entry): Promise<void> {
+    const file = entry.workspaceFile;
+    entry.workspaceFile = null;
+    if (!file || !deps.workspaces) return;
+    await deps.workspaces.remove(file).catch((err: unknown) => {
+      log(
+        `[code-mode] removing ${file} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
+
+  /** Whether another open window shows `folder`, and so still uses its server. */
+  function folderInUse(folder: string): boolean {
+    const wanted = path.resolve(folder);
+    return [...windows.values()].some((e) => isLive(e) && path.resolve(e.folder) === wanted);
+  }
+
   function onClosed(entry: Entry): void {
     entry.closed = true;
     entry.bridge?.revoke();
     if (windows.get(entry.key) === entry) windows.delete(entry.key);
     if (lastFocused === entry) lastFocused = null;
-    deps.runtime.stopCodeServer(entry.folder, entry.key).catch((err: unknown) => {
+    void removeWorkspace(entry);
+    if (folderInUse(entry.folder)) {
+      log(`[code-mode] ${entry.sessionId}: closed; another window still uses ${entry.folder}`);
+      return;
+    }
+    deps.runtime.stopCodeServer(entry.folder).catch((err: unknown) => {
       log(`[code-mode] stop failed: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
@@ -285,6 +333,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       sessionId: target.sessionId,
       hub: target.hub ?? 'remote',
       folder: resolved.folder,
+      workspaceFile: null,
       win,
       bridge:
         deps.editorBridge?.register({

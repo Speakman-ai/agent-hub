@@ -548,3 +548,45 @@ describe('discarding a file', () => {
     );
   });
 });
+
+describe('a folder that is not a git repository', () => {
+  const notGit = (msg: EditorBridgeRequest): EditorBridgeResponse =>
+    msg.type === 'turns'
+      ? { ok: false, error: 'not-git', message: 'This folder is not a git repository.' }
+      : { ok: true };
+
+  it('shows the not-a-repository state instead of an error', async () => {
+    harness({ reply: notGit });
+    await flush();
+    expect(state()).toBe('notGit');
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it('initializes a repository only after the user confirms, then reloads the turns', async () => {
+    let initialized = false;
+    const { send } = harness({
+      reply: (msg) => {
+        if (msg.type === 'initRepo') {
+          initialized = true;
+          return { ok: true };
+        }
+        return initialized ? { ok: true, turns: [] } : notGit(msg);
+      },
+    });
+    await flush();
+    mockState.answers.push(undefined);
+    await mockState.commands.get(CHANGES_COMMANDS.initRepo)!();
+    expect(send).not.toHaveBeenCalledWith({ type: 'initRepo' });
+    expect(state()).toBe('notGit');
+
+    mockState.answers.push('Initialize');
+    await mockState.commands.get(CHANGES_COMMANDS.initRepo)!();
+    expect(window.showWarningMessage).toHaveBeenLastCalledWith(
+      'Initialize a git repository in session-1?',
+      expect.objectContaining({ modal: true }),
+      'Initialize',
+    );
+    expect(send).toHaveBeenCalledWith({ type: 'initRepo' });
+    expect(state()).toBe('noTurns');
+  });
+});

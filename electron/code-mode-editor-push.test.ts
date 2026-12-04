@@ -5,7 +5,7 @@ import {
   type EditorBridgeTarget,
 } from './code-mode-editor-bridge.js';
 import {
-  EDITOR_BRIDGE_ENV,
+  EDITOR_BRIDGE_SETTINGS,
   EDITOR_BRIDGE_EVENTS_PATH,
   parseEditorBridgeEvent,
   parseEditorBridgeRequest,
@@ -187,10 +187,10 @@ describe('sendSelection (extension to main)', () => {
   it('works over HTTP with the extension client', async () => {
     const sendSelection = vi.fn(() => ({ ok: true as const }));
     const bridge = setup({ sendSelection });
-    const env = await bridge.register(TARGET).env;
+    const env = await bridge.register(TARGET).settings;
     const send = createBridgeClient({
-      port: Number(env[EDITOR_BRIDGE_ENV.port]),
-      token: env[EDITOR_BRIDGE_ENV.token],
+      port: Number(env[EDITOR_BRIDGE_SETTINGS.port]),
+      token: env[EDITOR_BRIDGE_SETTINGS.token],
       sessionId: 's1',
     });
     expect(await send({ type: 'sendSelection', selection: SELECTION })).toEqual({ ok: true });
@@ -206,7 +206,7 @@ describe('events stream (main to extension)', () => {
   it('refuses no token, a wrong token, a browser origin and a revoked token', async () => {
     const bridge = setup();
     const reg = bridge.register(TARGET);
-    await reg.env;
+    await reg.settings;
     const port = bridge.port()!;
     expect((await openStream(port)).status).toBe(401);
     expect((await openStream(port, { token: 'wrong' })).status).toBe(401);
@@ -220,7 +220,7 @@ describe('events stream (main to extension)', () => {
 
   it("delivers a push to the session's stream only and resolves on the ack", async () => {
     const bridge = setup({ holdMs: 2000 });
-    await bridge.register(TARGET).env;
+    await bridge.register(TARGET).settings;
     bridge.register({ ...TARGET, sessionId: 'other' });
     const port = bridge.port()!;
     const mine = await openStream(port, { token: 'token-1' });
@@ -246,7 +246,7 @@ describe('events stream (main to extension)', () => {
 
   it('holds a push until the extension connects', async () => {
     const bridge = setup({ holdMs: 2000 });
-    await bridge.register(TARGET).env;
+    await bridge.register(TARGET).settings;
     const pending = bridge.push('s1', OPEN);
     const stream = await openStream(bridge.port()!, { token: 'token-1' });
     await until(() => stream.events.length === 1);
@@ -257,7 +257,7 @@ describe('events stream (main to extension)', () => {
 
   it('resends an unacked event on the next stream after a reload', async () => {
     const bridge = setup({ holdMs: 2000 });
-    await bridge.register(TARGET).env;
+    await bridge.register(TARGET).settings;
     const first = await openStream(bridge.port()!, { token: 'token-1' });
     const pending = bridge.push('s1', OPEN);
     await until(() => first.events.length === 1);
@@ -291,10 +291,10 @@ describe('events stream (main to extension)', () => {
 
   it('works end to end with the extension clients, across a reconnect', async () => {
     const bridge = setup({ holdMs: 2000 });
-    const env = await bridge.register(TARGET).env;
+    const env = await bridge.register(TARGET).settings;
     const config = {
-      port: Number(env[EDITOR_BRIDGE_ENV.port]),
-      token: env[EDITOR_BRIDGE_ENV.token],
+      port: Number(env[EDITOR_BRIDGE_SETTINGS.port]),
+      token: env[EDITOR_BRIDGE_SETTINGS.token],
       sessionId: 's1',
     };
     const send = createBridgeClient(config);

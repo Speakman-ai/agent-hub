@@ -188,6 +188,7 @@ export function createCodeModeWindow(opts: {
   panel.setBackgroundColor('#111827');
   const panelId = panel.webContents.id;
   opts.panels.register(panelId, opts.hubUrl, opts.sessionId, opts.hub);
+  const route = { sessionId: opts.sessionId, projectId: opts.projectId };
 
   let editorOrigin: string | null = null;
   let editorAttached = false;
@@ -261,8 +262,8 @@ export function createCodeModeWindow(opts: {
   function loadPanel(tab: PanelTab) {
     panelTab = tab;
     const url = buildCodeModePanelUrl(opts.hubUrl, {
-      projectId: opts.projectId,
-      sessionId: opts.sessionId,
+      projectId: route.projectId,
+      sessionId: route.sessionId,
       tab,
     });
     if (!url) {
@@ -444,8 +445,8 @@ export function createCodeModeWindow(opts: {
       if (win.isDestroyed()) return;
       collapsed = false;
       const showing = panelShowsTab(panel.webContents.getURL(), opts.hubUrl, {
-        projectId: opts.projectId,
-        sessionId: opts.sessionId,
+        projectId: route.projectId,
+        sessionId: route.sessionId,
         tab,
       });
       if (!showing || panelState.state === 'offline') loadPanel(tab);

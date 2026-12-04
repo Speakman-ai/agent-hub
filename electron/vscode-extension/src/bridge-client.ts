@@ -1,7 +1,7 @@
 /** The extension's end of the editor bridge (see code-mode-editor-protocol.ts). */
 import http from 'http';
 import {
-  EDITOR_BRIDGE_ENV,
+  EDITOR_BRIDGE_SETTINGS,
   EDITOR_BRIDGE_PATH,
   type EditorBridgeRequest,
   type EditorBridgeResponse,
@@ -13,11 +13,18 @@ export interface BridgeConfig {
   sessionId: string;
 }
 
-/** Null when the editor was not opened by Agent Hub, or the env is malformed. */
-export function bridgeConfigFromEnv(env: NodeJS.ProcessEnv): BridgeConfig | null {
-  const port = Number(env[EDITOR_BRIDGE_ENV.port]);
-  const token = env[EDITOR_BRIDGE_ENV.token] ?? '';
-  const sessionId = env[EDITOR_BRIDGE_ENV.sessionId] ?? '';
+/**
+ * From the window's workspace settings (see code-mode-workspace.ts). Null when
+ * the editor was not opened by Agent Hub, or the settings are malformed.
+ */
+export function bridgeConfigFromSettings(get: (key: string) => unknown): BridgeConfig | null {
+  const text = (key: string) => {
+    const value = get(key);
+    return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+  };
+  const port = Number(text(EDITOR_BRIDGE_SETTINGS.port));
+  const token = text(EDITOR_BRIDGE_SETTINGS.token);
+  const sessionId = text(EDITOR_BRIDGE_SETTINGS.sessionId);
   if (!Number.isInteger(port) || port <= 0 || port > 65535 || !token || !sessionId) return null;
   return { port, token, sessionId };
 }

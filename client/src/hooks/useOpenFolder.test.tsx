@@ -130,4 +130,70 @@ describe('useOpenFolder', () => {
     unmount();
     expect(unsubscribe).toHaveBeenCalled();
   });
+
+  it('opens the started session itself when given openSession, and records the folder', async () => {
+    const session = { id: 's-new', project_id: 'notes' };
+    const addRecentFolder = vi.fn().mockResolvedValue(true);
+    const { deps, openFolder } = setup({
+      startSession: vi.fn().mockResolvedValue(session),
+      openSession: vi.fn(),
+      electronAPI: { addRecentFolder },
+    });
+    await act(async () => {
+      await openFolder()();
+    });
+    expect(deps.openSession).toHaveBeenCalledWith(session, project, { created: true });
+    expect(addRecentFolder).toHaveBeenCalledWith('/Users/me/notes');
+  });
+
+  it('reopens the last session for Open Recent, reusing the known project', async () => {
+    const last = { id: 's-old', project_id: 'notes' };
+    const { deps, openFolder } = setup({
+      open: vi.fn().mockResolvedValue({ project, created: false }),
+      lastSession: vi.fn().mockResolvedValue(last),
+      openSession: vi.fn(),
+    });
+    await act(async () => {
+      await openFolder()({ path: '/Users/me/notes', reopenLast: true });
+    });
+    expect(deps.open).toHaveBeenCalledWith(expect.objectContaining({ path: '/Users/me/notes' }));
+    expect(deps.lastSession).toHaveBeenCalledWith(project);
+    expect(deps.openSession).toHaveBeenCalledWith(last, project, { created: false });
+    expect(deps.startSession).not.toHaveBeenCalled();
+  });
+
+  it('starts a session for Open Recent when the project has none', async () => {
+    const fresh = { id: 's-new' };
+    const { deps, openFolder } = setup({
+      startSession: vi.fn().mockResolvedValue(fresh),
+      lastSession: vi.fn().mockResolvedValue(null),
+      openSession: vi.fn(),
+    });
+    await act(async () => {
+      await openFolder()({ path: '/Users/me/notes', reopenLast: true });
+    });
+    expect(deps.startSession).toHaveBeenCalledWith('notes-dev');
+    expect(deps.openSession).toHaveBeenCalledWith(fresh, project, { created: true });
+  });
+
+  it('runs Open Recent when Electron sends a recent folder', async () => {
+    let fire: (folder: string) => void = () => {};
+    const electronAPI = {
+      onOpenRecentFolderRequest: vi.fn((cb: (folder: string) => void) => {
+        fire = cb;
+        return vi.fn();
+      }),
+    };
+    const last = { id: 's-old' };
+    const { deps } = setup({
+      electronAPI,
+      lastSession: vi.fn().mockResolvedValue(last),
+      openSession: vi.fn(),
+    });
+    await act(async () => {
+      fire('/Users/me/notes');
+    });
+    expect(deps.pick).not.toHaveBeenCalled();
+    expect(deps.openSession).toHaveBeenCalledWith(last, project, { created: false });
+  });
 });

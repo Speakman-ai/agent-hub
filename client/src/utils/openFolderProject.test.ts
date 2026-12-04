@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   isOpenFolderAvailable,
+  lastOpenFolderSession,
   openFolderAsProject,
   openFolderDevAgentId,
   pickFolder,
@@ -74,5 +75,46 @@ describe('openFolderDevAgentId', () => {
     ).toBe('app-dev');
     expect(openFolderDevAgentId({ id: 'x', agents: [{ id: 'y', role: 'dev' }] })).toBe('y');
     expect(openFolderDevAgentId({ id: 'x', agents: [] })).toBeNull();
+  });
+});
+
+describe('lastOpenFolderSession', () => {
+  const project = {
+    id: 'notes',
+    agents: [
+      { id: 'notes-reviewer', role: 'reviewer' },
+      { id: 'notes-dev', role: 'dev' },
+    ],
+  };
+
+  it("picks the project's most recently updated live session across agents", async () => {
+    const getSessions = vi.fn(async (agentId: string) =>
+      agentId === 'notes-dev'
+        ? [
+            { id: 'a', updated_at: '2026-12-01T10:00:00Z' },
+            { id: 'b', updated_at: '2026-12-03T10:00:00Z' },
+            { id: 'c', updated_at: '2026-12-06T10:00:00Z', deleted_at: '2026-12-06' },
+          ]
+        : [{ id: 'r', updated_at: '2026-12-05T10:00:00Z' }],
+    );
+    expect((await lastOpenFolderSession(project, getSessions))?.id).toBe('r');
+    expect(getSessions).toHaveBeenCalledTimes(2);
+  });
+
+  it('prefers a newer dev session over an older one on another agent', async () => {
+    const getSessions = async (agentId: string) =>
+      agentId === 'notes-dev'
+        ? [{ id: 'd', updated_at: '2026-12-07T10:00:00Z' }]
+        : [{ id: 'r', updated_at: '2026-12-05T10:00:00Z' }];
+    expect((await lastOpenFolderSession(project, getSessions))?.id).toBe('d');
+  });
+
+  it('skips agents whose list fails, and is null when there is no session', async () => {
+    const partial = async (agentId: string) => {
+      if (agentId === 'notes-dev') throw new Error('offline');
+      return [{ id: 'r', updated_at: '2026-12-05T10:00:00Z' }];
+    };
+    expect((await lastOpenFolderSession(project, partial))?.id).toBe('r');
+    expect(await lastOpenFolderSession(project, async () => [])).toBeNull();
   });
 });

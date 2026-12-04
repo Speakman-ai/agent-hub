@@ -17,7 +17,7 @@ import { randomBytes, timingSafeEqual } from 'crypto';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import {
-  EDITOR_BRIDGE_ENV,
+  EDITOR_BRIDGE_SETTINGS,
   EDITOR_BRIDGE_EVENTS_PATH,
   EDITOR_BRIDGE_MAX_BODY_BYTES,
   EDITOR_BRIDGE_PATH,
@@ -64,6 +64,8 @@ export interface EditorBridgeDeps {
       path: string,
     ): Promise<TurnRequestResult<TurnFileContent>>;
     discard(sessionId: string, turnId: string, path: string): Promise<TurnRequestResult<null>>;
+    /** `git init` in the session's folder, for a folder that is not a repository. */
+    initRepo?(sessionId: string): Promise<TurnRequestResult<null>>;
   };
   log?: (message: string) => void;
   newToken?: () => string;
@@ -82,8 +84,8 @@ interface PendingEvent {
 }
 
 export interface EditorBridgeRegistration {
-  /** Env for code-server; resolves once the bridge is listening. */
-  env: Promise<Record<string, string>>;
+  /** Workspace settings for the window's editor; resolves once the bridge is listening. */
+  settings: Promise<Record<string, string>>;
   revoke(): void;
 }
 
@@ -264,18 +266,33 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
         return fail(502, 'unavailable', `Could not reach the Hub: ${errorText(err)}`);
       }
     }
-    if (msg.type === 'turns' || msg.type === 'turnFile' || msg.type === 'discardFile') {
+    if (
+      msg.type === 'turns' ||
+      msg.type === 'turnFile' ||
+      msg.type === 'discardFile' ||
+      msg.type === 'initRepo'
+    ) {
       if (!deps.turns) return fail(503, 'unavailable', 'Agent changes are not available.');
+      const initRepo = deps.turns.initRepo;
+      if (msg.type === 'initRepo' && !initRepo) {
+        return fail(503, 'unavailable', 'Initializing a repository is not available.');
+      }
       const result =
         msg.type === 'turns'
           ? await deps.turns.list(target.sessionId)
           : msg.type === 'turnFile'
             ? await deps.turns.file(target.sessionId, msg.turnId, msg.path)
-            : await deps.turns.discard(target.sessionId, msg.turnId, msg.path);
+            : msg.type === 'discardFile'
+              ? await deps.turns.discard(target.sessionId, msg.turnId, msg.path)
+              : await initRepo!(target.sessionId);
       if (!result.ok) {
-        const status = { 'no-window': 404, 'no-turn': 404, 'bad-request': 400, unavailable: 502 }[
-          result.error
-        ];
+        const status = {
+          'no-window': 404,
+          'no-turn': 404,
+          'bad-request': 400,
+          'not-git': 409,
+          unavailable: 502,
+        }[result.error];
         return fail(status, result.error, result.message);
       }
       const body: EditorBridgeResponse =
@@ -379,10 +396,10 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     const token = newToken();
     registrations.set(token, target);
     return {
-      env: listen().then((port) => ({
-        [EDITOR_BRIDGE_ENV.port]: String(port),
-        [EDITOR_BRIDGE_ENV.token]: token,
-        [EDITOR_BRIDGE_ENV.sessionId]: target.sessionId,
+      settings: listen().then((port) => ({
+        [EDITOR_BRIDGE_SETTINGS.port]: String(port),
+        [EDITOR_BRIDGE_SETTINGS.token]: token,
+        [EDITOR_BRIDGE_SETTINGS.sessionId]: target.sessionId,
       })),
       revoke: () => {
         registrations.delete(token);

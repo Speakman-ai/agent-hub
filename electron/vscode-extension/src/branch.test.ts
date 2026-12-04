@@ -53,4 +53,18 @@ describe('watchBranch', () => {
       watch.dispose();
     }
   });
+
+  it('shows no branch outside a repository, then picks up a repository created later', async () => {
+    const seen: Array<string | null> = [];
+    const watch = watchBranch(tmp, (b) => seen.push(b), 10);
+    try {
+      expect(watch.current()).toBeNull();
+      mkdirSync(path.join(tmp, '.git'));
+      writeFileSync(path.join(tmp, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      await vi.waitFor(() => expect(seen).toEqual(['main']), { timeout: 2_000 });
+      expect(watch.current()).toBe('main');
+    } finally {
+      watch.dispose();
+    }
+  });
 });

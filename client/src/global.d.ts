@@ -60,6 +60,10 @@ interface ElectronAPI {
   codeMode?: import('./utils/fileRef').CodeModePanelApi;
   /** Desktop only: focus the most recent Code mode window; false when none is open. */
   focusCodeMode?: () => Promise<boolean>;
+  /** Desktop local UI only: record a folder for File > Open Recent; false when refused. */
+  addRecentFolder?: (folder: string) => Promise<boolean>;
+  /** Desktop only: a folder was picked under File > Open Recent. Returns an unsubscribe. */
+  onOpenRecentFolderRequest?: (callback: (folder: string) => void) => () => void;
   /** Desktop only: View > Code mode was picked. Returns an unsubscribe. */
   onCodeModeRequest?: (callback: () => void) => () => void;
   /** Desktop only: progress while a local session starts (clone output). Returns an unsubscribe. */

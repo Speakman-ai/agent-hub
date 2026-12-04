@@ -1,25 +1,31 @@
-import { bridgeConfigFromEnv, createBridgeClient } from './bridge-client.js';
-import { EDITOR_BRIDGE_ENV } from '../../code-mode-editor-protocol.js';
+import { bridgeConfigFromSettings, createBridgeClient } from './bridge-client.js';
+import { EDITOR_BRIDGE_SETTINGS } from '../../code-mode-editor-protocol.js';
 
-describe('bridgeConfigFromEnv', () => {
-  it('reads the port, token and session that Code mode sets', () => {
+const settings = (values: Record<string, unknown>) => (key: string) => values[key];
+
+describe('bridgeConfigFromSettings', () => {
+  it("reads the port, token and session from the window's workspace settings", () => {
     expect(
-      bridgeConfigFromEnv({
-        [EDITOR_BRIDGE_ENV.port]: '4123',
-        [EDITOR_BRIDGE_ENV.token]: 'tok',
-        [EDITOR_BRIDGE_ENV.sessionId]: 's1',
-      }),
+      bridgeConfigFromSettings(
+        settings({
+          [EDITOR_BRIDGE_SETTINGS.port]: '4123',
+          [EDITOR_BRIDGE_SETTINGS.token]: 'tok',
+          [EDITOR_BRIDGE_SETTINGS.sessionId]: 's1',
+        }),
+      ),
     ).toEqual({ port: 4123, token: 'tok', sessionId: 's1' });
   });
 
   it('is null outside Code mode or with a bad port', () => {
-    expect(bridgeConfigFromEnv({})).toBeNull();
+    expect(bridgeConfigFromSettings(settings({}))).toBeNull();
     expect(
-      bridgeConfigFromEnv({
-        [EDITOR_BRIDGE_ENV.port]: 'abc',
-        [EDITOR_BRIDGE_ENV.token]: 'tok',
-        [EDITOR_BRIDGE_ENV.sessionId]: 's1',
-      }),
+      bridgeConfigFromSettings(
+        settings({
+          [EDITOR_BRIDGE_SETTINGS.port]: 'abc',
+          [EDITOR_BRIDGE_SETTINGS.token]: 'tok',
+          [EDITOR_BRIDGE_SETTINGS.sessionId]: 's1',
+        }),
+      ),
     ).toBeNull();
   });
 });

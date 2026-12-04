@@ -19,6 +19,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('menu:open-folder', handler);
   },
 
+  /**
+   * Subscribe to File > Open Recent: callback(folderPath). Returns an
+   * unsubscribe function.
+   */
+  onOpenRecentFolderRequest: (callback) => {
+    const handler = (_event, folder) => {
+      if (typeof folder === 'string') callback(folder);
+    };
+    ipcRenderer.on('menu:open-recent-folder', handler);
+    return () => ipcRenderer.removeListener('menu:open-recent-folder', handler);
+  },
+
   /** True when running inside Electron (vs. a regular browser). */
   isElectron: true,
 
@@ -178,6 +190,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ? {
         codeModeLocalUi: true,
         openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload),
+        // Record a folder opened with Open Folder for File > Open Recent.
+        addRecentFolder: (folder) => ipcRenderer.invoke('recent-folders:add', folder),
         focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
         onCodeModeRequest: (callback) => {
           const handler = () => callback();

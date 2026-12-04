@@ -13,6 +13,8 @@ import os from 'os';
 import path from 'path';
 import {
   deleteTurnSnapshot,
+  initRepository,
+  isGitRepository,
   KEEP_TURNS,
   listTurns,
   MAX_TURN_FILE_BYTES,
@@ -423,6 +425,21 @@ describe('turns that change .gitattributes', () => {
     write('dos.txt', 'agent\n');
     await restoreTurnFile(repo, 's1', 'g3', 'dos.txt', 'dos.txt', false);
     expect(read('dos.txt')).toBe('x\r\ny\r\n');
+  });
+});
+
+describe('folders without git', () => {
+  it('tells a plain folder from a repository, and initializes one', async () => {
+    const plain = mkdtempSync(path.join(os.tmpdir(), 'turn-plain-'));
+    try {
+      expect(await isGitRepository(repo)).toBe(true);
+      expect(await isGitRepository(plain)).toBe(false);
+      await initRepository(plain);
+      expect(await isGitRepository(plain)).toBe(true);
+      expect(existsSync(path.join(plain, '.git'))).toBe(true);
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
   });
 });
 

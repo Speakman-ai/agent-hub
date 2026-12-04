@@ -52,18 +52,38 @@ export function watchBranch(
   onChange: (branch: string | null) => void,
   intervalMs = 2_000,
 ): BranchWatch {
-  const headPath = gitHeadPath(folder);
+  let headPath = gitHeadPath(folder);
   let branch = readBranch(headPath);
-  if (!headPath) return { current: () => branch, dispose: () => {} };
+  let disposed = false;
   const listener = () => {
     const next = readBranch(headPath);
     if (next === branch) return;
     branch = next;
     onChange(branch);
   };
-  fs.watchFile(headPath, { interval: intervalMs, persistent: false }, listener);
+  const watch = (head: string) =>
+    fs.watchFile(head, { interval: intervalMs, persistent: false }, listener);
+  // A folder that is not a repository shows no branch until `git init` runs in it.
+  let poll: ReturnType<typeof setInterval> | null = null;
+  if (headPath) watch(headPath);
+  else {
+    poll = setInterval(() => {
+      const found = gitHeadPath(folder);
+      if (!found || disposed) return;
+      clearInterval(poll!);
+      poll = null;
+      headPath = found;
+      watch(found);
+      listener();
+    }, intervalMs);
+    poll.unref?.();
+  }
   return {
     current: () => branch,
-    dispose: () => fs.unwatchFile(headPath, listener),
+    dispose: () => {
+      disposed = true;
+      if (poll) clearInterval(poll);
+      if (headPath) fs.unwatchFile(headPath, listener);
+    },
   };
 }

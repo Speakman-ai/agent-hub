@@ -11,6 +11,10 @@
  * Git work on one folder runs one operation at a time, so a discard never
  * races a snapshot.
  *
+ * A folder that is not a git repository (an Open Folder project can be any
+ * folder) is skipped quietly: no snapshot, no error. The view asks for its
+ * turns and gets `not-git`, and offers to initialize a repository.
+ *
  * When the server stops waiting for a snapshot (DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_CANCEL)
  * the turn has moved on, so the snapshot could hold the agent's edits: it is
  * aborted, and any ref it already wrote is deleted.
@@ -40,11 +44,19 @@ export type TurnSnapshots = Pick<
   | 'listTurns'
   | 'readTurnFile'
   | 'restoreTurnFile'
+  | 'isGitRepository'
+  | 'initRepository'
 >;
 
 export type TurnRequestResult<T> =
   | { ok: true; value: T }
-  | { ok: false; error: 'no-window' | 'no-turn' | 'bad-request' | 'unavailable'; message: string };
+  | {
+      ok: false;
+      error: 'no-window' | 'no-turn' | 'bad-request' | 'not-git' | 'unavailable';
+      message: string;
+    };
+
+export const NOT_GIT_MESSAGE = 'This folder is not a git repository.';
 
 export interface TurnChangesDeps {
   /** The worktree of the session's open Code mode window; null when it has none. */
@@ -101,9 +113,10 @@ export function createTurnChanges(deps: TurnChangesDeps) {
     signal?: AbortSignal,
   ): Promise<void> {
     try {
-      await serial(folder, () => {
+      await serial(folder, async () => {
         if (signal?.aborted) throw new Error('The snapshot was cancelled.');
-        return git.recordTurnStart(folder, sessionId, turnId, { signal });
+        if (!(await git.isGitRepository(folder))) return;
+        await git.recordTurnStart(folder, sessionId, turnId, { signal });
       });
     } catch (err) {
       log(`[code-mode] turn start snapshot failed for ${sessionId}: ${errorText(err)}`);
@@ -120,8 +133,9 @@ export function createTurnChanges(deps: TurnChangesDeps) {
   ): Promise<void> {
     let recorded = false;
     try {
-      recorded = await serial(folder, () => {
+      recorded = await serial(folder, async () => {
         if (signal?.aborted) throw new Error('The snapshot was cancelled.');
+        if (!(await git.isGitRepository(folder))) return false;
         return git.recordTurnEnd(folder, sessionId, turnId, { signal });
       });
     } catch (err) {
@@ -252,7 +266,10 @@ export function createTurnChanges(deps: TurnChangesDeps) {
     const got = folderFor<TurnChangesSummary[]>(sessionId);
     if (!('folder' in got)) return got;
     try {
-      const value = await serial(got.folder, () => git.listTurns(got.folder, sessionId));
+      const value = await serial(got.folder, async () =>
+        (await git.isGitRepository(got.folder)) ? git.listTurns(got.folder, sessionId) : null,
+      );
+      if (!value) return { ok: false, error: 'not-git', message: NOT_GIT_MESSAGE };
       return { ok: true, value };
     } catch (err) {
       return {
@@ -341,7 +358,26 @@ export function createTurnChanges(deps: TurnChangesDeps) {
     }
   }
 
-  return { handleServerMessage, turnStarted, turnEnded, turns, turnFile, discardFile };
+  /** `git init` in the session's folder; a folder that already is a repository is left alone. */
+  async function initRepo(sessionId: string): Promise<TurnRequestResult<null>> {
+    const got = folderFor<null>(sessionId);
+    if (!('folder' in got)) return got;
+    const folder = got.folder;
+    try {
+      await serial(folder, async () => {
+        if (!(await git.isGitRepository(folder))) await git.initRepository(folder);
+      });
+      return { ok: true, value: null };
+    } catch (err) {
+      return {
+        ok: false,
+        error: 'unavailable',
+        message: `Could not initialize a repository: ${errorText(err)}`,
+      };
+    }
+  }
+
+  return { handleServerMessage, turnStarted, turnEnded, turns, turnFile, discardFile, initRepo };
 }
 
 export type TurnChanges = ReturnType<typeof createTurnChanges>;

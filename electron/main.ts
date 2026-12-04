@@ -31,6 +31,7 @@ import {
   existsSync,
   unlinkSync,
   renameSync,
+  statSync,
 } from 'fs';
 import { createServerConnectionStore } from './server-connections.js';
 import { createNotificationHandlers, showNotification } from './notifications.js';
@@ -53,7 +54,13 @@ import {
 import { resolveEffectiveArch } from './effective-arch.js';
 import { probeInstallerUrl } from './release-asset-probe.js';
 import { probeRemoteConnection } from './remote-connection-probe.js';
-import { OPEN_FOLDER_CHANNEL, fileMenuTemplate, viewModeMenuItems } from './app-menu.js';
+import {
+  OPEN_FOLDER_CHANNEL,
+  OPEN_RECENT_FOLDER_CHANNEL,
+  fileMenuTemplate,
+  viewModeMenuItems,
+} from './app-menu.js';
+import { RECENT_FOLDERS_ADD_CHANNEL, createRecentFolders } from './recent-folders.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
 import { pushSessionBranch } from './session-branch-push.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
@@ -109,6 +116,7 @@ import {
   type CodeModeOpenResult,
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
+import { createCodeModeWorkspaces } from './code-mode-workspace.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
 import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
 import { createCodeModeEditorImport } from './editor-import.js';
@@ -375,6 +383,9 @@ const codeModeFolders = createCodeModeFolderClient({
 // Which webContents are Code mode panels, and the Hub each one shows.
 const codeModePanels = createCodeModePanelRegistry();
 const codeModePanelWidth = createPanelWidthStore(path.join(USER_DATA, 'code-mode-layout.json'));
+const codeModeWorkspaces = createCodeModeWorkspaces(path.join(USER_DATA, 'code-server', 'windows'));
+// No window is open yet; files here are leftovers of a run that did not close them.
+void codeModeWorkspaces.clear().catch(() => {});
 const codeModeWindows = createCodeModeWindows({
   runtime: codeServerRuntime,
   resolveFolder: (target) =>
@@ -405,6 +416,8 @@ const codeModeWindows = createCodeModeWindows({
       onShown: (win) => void editorImportWindows.offerOnce(win),
       log: (message) => console.log(message),
     }),
+  // Each window's workspace file carries its bridge settings; windows on one folder share a server.
+  workspaces: codeModeWorkspaces,
   editorBridge: {
     // Read at call time: the bridge is created right below.
     register: (target) => editorBridge.register(target),
@@ -421,6 +434,7 @@ const editorBridge = createEditorBridge({
     list: (sessionId) => turnChanges.turns(sessionId),
     file: (sessionId, turnId, file) => turnChanges.turnFile(sessionId, turnId, file),
     discard: (sessionId, turnId, file) => turnChanges.discardFile(sessionId, turnId, file),
+    initRepo: (sessionId) => turnChanges.initRepo(sessionId),
   },
   loadContext: createHubSessionContextLoader({
     // The bundled server takes loopback calls without a key.
@@ -875,6 +889,54 @@ ipcMain.on('save-active-org-id', (event, orgId) => {
   serverConnections.saveActiveId(orgId);
   event.returnValue = true;
 });
+
+// File > Open Recent: folders the local UI opened with Open Folder.
+const recentFolders = createRecentFolders({
+  filePath: path.join(USER_DATA, 'recent-folders.json'),
+  log: (message) => console.log(message),
+});
+
+ipcMain.handle(RECENT_FOLDERS_ADD_CHANNEL, (event, folder): boolean => {
+  try {
+    if (!senderIsLocalUi(event)) return false;
+    const added = recentFolders.add(folder);
+    if (added) buildMenu();
+    return added;
+  } catch {
+    return false;
+  }
+});
+
+/** Hand a File > Open Recent pick to the main page, which reopens the folder's last session. */
+function openRecentFolder(folder: string): void {
+  let present = false;
+  try {
+    present = statSync(folder).isDirectory();
+  } catch {
+    present = false;
+  }
+  if (!present) {
+    recentFolders.remove(folder);
+    buildMenu();
+    void dialog.showMessageBox({
+      type: 'warning',
+      message: 'Folder not found',
+      detail: `${folder} is no longer on this computer, so it was removed from Open Recent.`,
+    });
+    return;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    mainWindow?.webContents.once('did-finish-load', () => {
+      mainWindow?.webContents.send(OPEN_RECENT_FOLDER_CHANNEL, folder);
+    });
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  mainWindow.webContents.send(OPEN_RECENT_FOLDER_CHANNEL, folder);
+}
 
 // Native directory picker — called from the OpenProjectWizard
 ipcMain.handle('select-directory', async () => {
@@ -1458,6 +1520,14 @@ function buildMenu() {
     fileMenuTemplate(
       () => mainWindow?.webContents.send(OPEN_FOLDER_CHANNEL),
       () => editorImportWindows.open('menu', BrowserWindow.getFocusedWindow()),
+      {
+        folders: recentFolders.list(),
+        onOpen: openRecentFolder,
+        onClear: () => {
+          void recentFolders.clear();
+          buildMenu();
+        },
+      },
     ),
     {
       label: 'Edit',

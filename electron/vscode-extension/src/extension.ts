@@ -8,7 +8,7 @@
 import * as vscode from 'vscode';
 import type { EditorBridgeEvent, EditorPanelTab } from '../../code-mode-editor-protocol.js';
 import { CHANGES_COMMANDS, registerAgentChanges } from './agent-changes.js';
-import { bridgeConfigFromEnv, createBridgeClient, type BridgeSend } from './bridge-client.js';
+import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { buildSelection } from './selection.js';
@@ -27,7 +27,8 @@ const NOT_CONNECTED = 'Agent Hub: this editor is not connected to an Agent Hub s
 
 /** Seams for tests; VS Code calls `activate(context)` alone. */
 export interface ActivateOptions {
-  env?: NodeJS.ProcessEnv;
+  /** Reads a workspace setting; defaults to the window's workspace configuration. */
+  setting?: (key: string) => unknown;
   send?: BridgeSend | null;
   watchBranch?: typeof watchBranch;
   /** Opens the push stream; null skips it. */
@@ -56,7 +57,9 @@ export async function openFileAt(event: Extract<EditorBridgeEvent, { type: 'open
 }
 
 export function activate(context: vscode.ExtensionContext, options: ActivateOptions = {}): void {
-  const config = bridgeConfigFromEnv(options.env ?? process.env);
+  const config = bridgeConfigFromSettings(
+    options.setting ?? ((key) => vscode.workspace.getConfiguration().get(key)),
+  );
   const send =
     options.send !== undefined ? options.send : config ? createBridgeClient(config) : null;
 

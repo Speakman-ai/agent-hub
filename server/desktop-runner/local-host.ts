@@ -116,6 +116,10 @@ export interface HostProject {
   id: string;
   /** The linked local folder. */
   cwd?: string;
+  /** `workflow` for internal organization projects, which never open in Code mode. */
+  mode?: string | null;
+  workspaceKind?: string | null;
+  organizationId?: string | null;
   agents: Array<{
     id: string;
     role?: string | null;
@@ -133,6 +137,9 @@ export interface HostSessionRow {
   engine_session_id?: string | null;
   deleted_at?: string | null;
   worktree_path?: string | null;
+  project_id?: string | null;
+  use_worktree?: number | null;
+  sidebar_parent_id?: string | null;
 }
 
 export interface HostPtySession {
@@ -1296,13 +1303,14 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
-  /** Code mode for a session of this local server: its worktree, never a desktop-run folder. */
+  /** Code mode for a session of this local server: its worktree or, working in place, its project folder. */
   function localSessionFolder(raw: Record<string, unknown>): void {
     const id = typeof raw.id === 'string' ? raw.id : null;
     if (!id) return;
     const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : '';
     const result = sessionId
       ? localCodeModeFolder(deps.getSession(sessionId), {
+          getProject: (projectId) => deps.getProjects().find((p) => p.id === projectId),
           ...(deps.isDirectory ? { isDirectory: deps.isDirectory } : {}),
         })
       : { ok: false as const, error: 'Malformed Code mode request.' };

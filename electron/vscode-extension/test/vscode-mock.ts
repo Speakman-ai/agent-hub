@@ -42,6 +42,8 @@ export const mockState = {
   /** Answers for the next `showWarningMessage` / `showInformationMessage` calls, in order. */
   answers: [] as Array<string | undefined>,
   quickPickAnswer: undefined as unknown,
+  /** Workspace settings `workspace.getConfiguration().get` reads. */
+  settings: new Map<string, unknown>(),
 };
 
 export interface MockTreeView {
@@ -61,6 +63,7 @@ export function resetVscodeMock(): void {
   mockState.statusItems.length = 0;
   mockState.windowStateListeners.length = 0;
   mockState.workspaceFolders = undefined;
+  mockState.settings.clear();
   mockState.activeTextEditor = undefined;
   mockState.missingFiles.clear();
   mockState.shown.length = 0;
@@ -296,6 +299,7 @@ const onTextDocument = (listener: Listener<unknown>) => {
 };
 
 export const workspace = {
+  getConfiguration: vi.fn(() => ({ get: (key: string) => mockState.settings.get(key) })),
   get workspaceFolders() {
     return mockState.workspaceFolders;
   },
