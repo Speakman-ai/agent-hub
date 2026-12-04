@@ -11,6 +11,8 @@
  * Reviewer findings show as comment threads and in the checks view; failed
  * checks show in the Problems panel and the checks view. `Agent Hub: Review
  * changes` runs an on-demand review of the current changes on this machine.
+ * A setting from the user's settings.json that Code mode overrides is
+ * explained once.
  */
 import * as vscode from 'vscode';
 import type {
@@ -24,6 +26,7 @@ import { CI_COMMANDS, registerCiFailures, type FailedChecks } from './ci-diagnos
 import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
 import { EPIC_COMMANDS, registerEpicProgress } from './epic-progress.js';
+import { noticeEnforcedSettings } from './enforced-settings.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
 import { HUNK_COMMANDS, registerHunkReview } from './hunk-review.js';
@@ -96,6 +99,21 @@ export function activate(
   );
   const send =
     options.send !== undefined ? options.send : config ? createBridgeClient(config) : null;
+
+  if (context.globalStorageUri) {
+    const marker = vscode.Uri.joinPath(context.globalStorageUri, 'enforced-settings-notice');
+    void noticeEnforcedSettings(
+      process.env,
+      {
+        read: async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(marker)),
+        write: async (value) => {
+          await vscode.workspace.fs.createDirectory(context.globalStorageUri);
+          await vscode.workspace.fs.writeFile(marker, new TextEncoder().encode(value));
+        },
+      },
+      (message) => void vscode.window.showInformationMessage(message),
+    ).catch(() => {});
+  }
 
   let card: StatusCard = null;
   let branch: string | null = null;

@@ -233,11 +233,15 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       });
       if (entry.closed) return null;
       let url = instance.url;
-      if (settings && deps.workspaces) {
+      // Always through a workspace file, bridge or not: it carries the
+      // enforced editor settings, and it keeps a folder's own
+      // .vscode/settings.json from turning chat back on (see
+      // code-server-defaults.ts).
+      if (deps.workspaces) {
         entry.workspaceFile = await deps.workspaces.write({
           key: entry.key,
           folder: entry.folder,
-          settings,
+          settings: settings ?? {},
         });
         if (entry.closed) {
           void removeWorkspace(entry);

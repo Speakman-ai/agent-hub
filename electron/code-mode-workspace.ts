@@ -4,7 +4,8 @@
  * Windows on the same folder share one code-server, so nothing that belongs
  * to a single window may live in the server's env. Each window opens its own
  * `.code-workspace` file instead: the folder, plus workspace settings that
- * carry the window's editor bridge port, token and session id. Each browser
+ * carry the window's editor bridge port, token and session id, and the
+ * enforced editor settings from code-server-defaults.ts. Each browser
  * window gets its own extension host, which reads them from its workspace.
  * The files sit in a private directory under userData and are deleted when
  * the window closes. Every write gets a fresh name, so a window that closes
@@ -14,14 +15,17 @@
 import { createHash, randomBytes } from 'crypto';
 import { promises as fsp } from 'fs';
 import path from 'path';
+import { enforcedWorkspaceSettings } from './code-server-defaults.js';
 
 /** Editor URL for a workspace file on a running code-server. */
 export function codeModeWorkspaceUrl(origin: string, workspaceFile: string): string {
   return `${origin.replace(/\/+$/, '')}/?workspace=${encodeURIComponent(workspaceFile)}`;
 }
 
+/** The window's settings plus the enforced editor settings, which win. */
 export function codeModeWorkspaceContent(folder: string, settings: Record<string, string>): string {
-  return `${JSON.stringify({ folders: [{ path: folder }], settings }, null, 2)}\n`;
+  const merged = { ...settings, ...enforcedWorkspaceSettings() };
+  return `${JSON.stringify({ folders: [{ path: folder }], settings: merged }, null, 2)}\n`;
 }
 
 export function createCodeModeWorkspaces(dir: string) {

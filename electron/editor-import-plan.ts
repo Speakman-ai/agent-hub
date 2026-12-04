@@ -17,6 +17,7 @@ import {
   type FormattingOptions,
   type ParseError,
 } from 'jsonc-parser';
+import { enforcedImportReason } from './code-server-defaults.js';
 import type { EditorSource } from './editor-import-sources.js';
 
 export interface CodeModeProfile {
@@ -99,6 +100,8 @@ const DESKTOP_WINDOW_KEYS = new Set([
 
 /** Why a source setting is not imported, or null when it is. */
 export function droppedSettingReason(key: string): string | null {
+  const enforced = enforcedImportReason(key);
+  if (enforced) return enforced;
   const first = key.split('.')[0].toLowerCase();
   if (first.startsWith('cursor')) return 'Cursor only';
   if (first === 'settingssync' || first === 'sync') return 'settings sync';

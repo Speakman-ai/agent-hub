@@ -606,6 +606,24 @@ describe('editor bridge registration', () => {
     expect(runtime.startCodeServer.mock.calls[0][0]).not.toHaveProperty('env');
     expect(logs.join('\n')).toMatch(/editor bridge unavailable: EADDRINUSE/);
   });
+
+  it('opens through a workspace file even without the bridge, so folder settings cannot re-enable chat', async () => {
+    const b = bridge(Promise.reject(new Error('EADDRINUSE')));
+    const workspaces = {
+      write: vi.fn(async () => '/data/w.code-workspace'),
+      remove: vi.fn(async () => {}),
+    };
+    const { manager, windows } = setup({ editorBridge: { register: b.register }, workspaces });
+    expect(await manager.open({ ...TARGET, waitForEditor: true })).toEqual({ ok: true });
+    expect(workspaces.write).toHaveBeenCalledWith({
+      key: owner('s-1'),
+      folder: FOLDER,
+      settings: {},
+    });
+    expect(windows[0].loadEditor).toHaveBeenCalledWith(
+      `http://127.0.0.1:41234/?workspace=${encodeURIComponent('/data/w.code-workspace')}`,
+    );
+  });
 });
 
 describe('panel and editor routing', () => {

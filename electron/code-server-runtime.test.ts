@@ -56,6 +56,12 @@ import {
   sha256Hex,
   type CodeServerProgress,
 } from './code-server-runtime.js';
+import {
+  codeServerDefaultArgv,
+  machineSettingsText,
+  managedMachineSettings,
+} from './code-server-defaults.js';
+import { ENFORCED_SETTINGS_ENV } from './code-mode-editor-protocol.js';
 
 const spawnMock = vi.mocked(spawn);
 const execFileMock = vi.mocked(execFile);
@@ -370,6 +376,47 @@ describe('startCodeServer', () => {
     expect(instance.cookie.name).toBe(`code-server-session-${flag('--cookie-suffix')}`);
     expect(instance.cookie.value).toMatch(/^[0-9a-f]{64}$/);
     expect(fetchMock).toHaveBeenCalledWith(`${instance.origin}/healthz`, expect.anything());
+  });
+
+  it('launches with the Agent Hub editor defaults before the folder', async () => {
+    await runtime().startCodeServer({ folder: workFolder() });
+    const argv = spawnMock.mock.calls[0][1] as string[];
+    expect(argv).toContain('--disable-workspace-trust');
+    expect(argv).toContain('--disable-getting-started-override');
+    expect(argv[argv.indexOf('--app-name') + 1]).toBe('Agent Hub');
+    expect(argv.slice(-1 - codeServerDefaultArgv().length, -1)).toEqual(codeServerDefaultArgv());
+    expect(argv.join(' ')).not.toMatch(/VSCODE_OPTIONS|--vscode-option/);
+  });
+
+  it('writes the managed machine settings and leaves the user settings.json alone', async () => {
+    const userDir = path.join(tmp, 'code-server', 'user-data', 'User');
+    mkdirSync(userDir, { recursive: true });
+    const userText =
+      '{\n  // mine\n  "chat.disableAIFeatures": false,\n  "workbench.startupEditor": "readme",\n}\n';
+    writeFileSync(path.join(userDir, 'settings.json'), userText);
+
+    await runtime().startCodeServer({ folder: workFolder() });
+
+    expect(readFileSync(path.join(userDir, 'settings.json'), 'utf8')).toBe(userText);
+    const machine = readFileSync(
+      path.join(tmp, 'code-server', 'user-data', 'Machine', 'settings.json'),
+      'utf8',
+    );
+    const expected = managedMachineSettings(userText);
+    expect(machine).toBe(machineSettingsText(expected.settings));
+    expect(expected.settings['chat.disableAIFeatures']).toBe(true);
+    expect(expected.settings).not.toHaveProperty('workbench.startupEditor');
+    const env = (spawnMock.mock.calls[0][2] as { env: NodeJS.ProcessEnv }).env;
+    expect(env[ENFORCED_SETTINGS_ENV]).toBe('chat.disableAIFeatures');
+  });
+
+  it('passes no override notice when the user settings agree', async () => {
+    await runtime().startCodeServer({ folder: workFolder() });
+    const env = (spawnMock.mock.calls[0][2] as { env: NodeJS.ProcessEnv }).env;
+    expect(env[ENFORCED_SETTINGS_ENV]).toBeUndefined();
+    expect(
+      readFileSync(path.join(tmp, 'code-server', 'user-data', 'Machine', 'settings.json'), 'utf8'),
+    ).toBe(machineSettingsText(managedMachineSettings(null).settings));
   });
 
   it('returns the running instance for the same folder, by real path', async () => {

@@ -18,6 +18,11 @@
 
 /** Env vars the runtime passes to code-server. Only names with this prefix are accepted. */
 export const EDITOR_BRIDGE_ENV_PREFIX = 'AGENT_HUB_CODE_MODE_';
+/**
+ * Comma-separated settings the user's settings.json sets that Agent Hub
+ * overrides in the editor; the extension explains it once.
+ */
+export const ENFORCED_SETTINGS_ENV = 'AGENT_HUB_CODE_MODE_ENFORCED_SETTINGS';
 /** Workspace settings that connect one window's extension host to main. */
 export const EDITOR_BRIDGE_SETTINGS = {
   port: 'agentHub.bridge.port',
