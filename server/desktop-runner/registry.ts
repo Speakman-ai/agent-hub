@@ -19,6 +19,8 @@ import type {
   PushErrorCode,
   PushTarget,
   PtyDataFrame,
+  ReviewDiffErrorCode,
+  ReviewDiffPayload,
   RunnerFolder,
   RunnerPreviewStatusFrame,
   RunnerScreencastFrame,
@@ -122,11 +124,26 @@ interface PendingPush {
   resolve(outcome: DesktopRunnerPushOutcome): void;
 }
 
+/** The review diff the machine computed, or why it could not. */
+export type DesktopRunnerReviewDiffOutcome =
+  | { ok: true; diff: ReviewDiffPayload }
+  | {
+      ok: false;
+      code: ReviewDiffErrorCode | 'offline' | 'unsupported' | 'disconnected' | 'timeout';
+      message: string;
+    };
+
+interface PendingReviewDiff {
+  sessionId: string;
+  resolve(outcome: DesktopRunnerReviewDiffOutcome): void;
+}
+
 interface Entry {
   info: DesktopRunnerInfo;
   transport: RunnerTransport;
   turns: Map<string, PendingTurn>;
   pushes: Map<string, PendingPush>;
+  reviewDiffs: Map<string, PendingReviewDiff>;
 }
 
 /** Minimal unbounded async queue backing a turn's event stream. */
@@ -222,6 +239,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       transport,
       turns: new Map(),
       pushes: new Map(),
+      reviewDiffs: new Map(),
     };
     machines.set(info.machineId, entry);
     this.emit('connect', { ...entry.info });
@@ -264,6 +282,14 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       });
     }
     entry.pushes.clear();
+    for (const diff of entry.reviewDiffs.values()) {
+      diff.resolve({
+        ok: false,
+        code: 'disconnected',
+        message: `${entry.info.machineName} disconnected before the review diff was ready.`,
+      });
+    }
+    entry.reviewDiffs.clear();
     this.emit('disconnect', { ...entry.info });
   }
 
@@ -346,6 +372,21 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
                 ok: false,
                 code: frame.code ?? 'failed',
                 message: frame.message || 'The push failed.',
+              },
+        );
+        return;
+      }
+      case 'review-diff-result': {
+        const pending = entry.reviewDiffs.get(frame.requestId);
+        if (!pending || pending.sessionId !== frame.sessionId) return;
+        entry.reviewDiffs.delete(frame.requestId);
+        pending.resolve(
+          frame.ok && frame.diff
+            ? { ok: true, diff: frame.diff }
+            : {
+                ok: false,
+                code: frame.code ?? 'failed',
+                message: frame.message || 'The review diff failed.',
               },
         );
         return;
@@ -544,6 +585,69 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
           message: 'Could not reach the machine.',
         });
         entry.pushes.delete(requestId);
+      }
+    });
+  }
+
+  /**
+   * Ask `machineId` for the session's review diff against `baseBranch`.
+   * Never throws: offline, too old, not linked, a dropped connection and no
+   * answer within `timeoutMs` all come back as `ok: false`.
+   */
+  requestReviewDiff(
+    userId: string,
+    machineId: string,
+    req: { sessionId: string; remoteProjectId: string; baseBranch: string },
+    timeoutMs = 5 * 60_000,
+  ): Promise<DesktopRunnerReviewDiffOutcome> {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) {
+      return Promise.resolve({
+        ok: false,
+        code: 'offline',
+        message: `Machine ${machineId} is not connected.`,
+      });
+    }
+    if (!entry.info.capabilities?.includes('review-turn')) {
+      return Promise.resolve({
+        ok: false,
+        code: 'unsupported',
+        message: `The desktop app on ${entry.info.machineName} is too old to run reviews. Update it and try again.`,
+      });
+    }
+    if (!entry.info.folders.some((f) => f.remoteProjectId === req.remoteProjectId)) {
+      return Promise.resolve({
+        ok: false,
+        code: 'not_linked',
+        message: `${entry.info.machineName} has no folder linked to ${req.remoteProjectId}.`,
+      });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!entry.reviewDiffs.delete(requestId)) return;
+        resolve({
+          ok: false,
+          code: 'timeout',
+          message: `${entry.info.machineName} did not compute the review diff in time.`,
+        });
+      }, timeoutMs);
+      timer.unref?.();
+      entry.reviewDiffs.set(requestId, {
+        sessionId: req.sessionId,
+        resolve: (outcome) => {
+          clearTimeout(timer);
+          resolve(outcome);
+        },
+      });
+      const sent = entry.transport.send({ type: 'review-diff', requestId, ...req });
+      if (!sent) {
+        entry.reviewDiffs.get(requestId)?.resolve({
+          ok: false,
+          code: 'disconnected',
+          message: 'Could not reach the machine.',
+        });
+        entry.reviewDiffs.delete(requestId);
       }
     });
   }

@@ -89,6 +89,18 @@ import type {
   Stmts,
 } from '../types.js';
 import { createCursorChatBounded } from '../cursor-create-chat.js';
+import { desktopRunnerTarget, machineLabel } from '../desktop-runner/session-runner.js';
+import { DEFAULT_SKILLS_DIR } from '../routes/skills.js';
+import { finalizeAutomationActingFor } from '../desktop-runner/turn-policy.js';
+import { withAutomation } from '../desktop-runner/cloud-turn.js';
+import {
+  collectDesktopReviewDiff,
+  DesktopReviewError,
+  prepareDesktopReview,
+  runDesktopReviewerTurn,
+  type DesktopReviewerDeps,
+  type PreparedDesktopReview,
+} from './desktop-reviewer.js';
 import { warmCursorAuthForSpawn } from '../cursor-auth-warm.js';
 
 /** Wall-clock cap on a single reviewer turn (ms). */
@@ -225,6 +237,21 @@ export interface InSessionReviewerDeps {
   now?: () => number;
   /** Log sink (defaults to console.warn). */
   log?: (msg: string) => void;
+  /**
+   * Runs reviews of desktop-run sessions on the session's machine. Absent:
+   * such a review is refused; it never falls back to a Hub CLI.
+   */
+  desktop?: DesktopReviewerDeps;
+}
+
+/**
+ * Where a session's reviewer turn runs: on the Hub, or on the machine of a
+ * desktop-run session.
+ */
+export function reviewerTransportFor(
+  session: Pick<SessionRow, 'runner_kind' | 'runner_machine_id' | 'runner_machine_name'>,
+): 'hub' | 'desktop' {
+  return desktopRunnerTarget(session) ? 'desktop' : 'hub';
 }
 
 /**
@@ -260,6 +287,13 @@ export async function runReviewerTurn(
     sessionId?: string | null;
     /** Optional cancel signal; production threads orchestrator's signal through. */
     signal?: ReviewerCancelSignal;
+    /** The branch the work merges into; desktop-run reviews diff against it on the machine. */
+    baseBranch?: string | null;
+    /**
+     * Who the review acts for on a desktop-run session: the user who started
+     * the run, or who set the Finalize level. Defaults to the level's setter.
+     */
+    actingForUserId?: string | null;
   },
 ): Promise<ReviewerRunResult> {
   const { runId, worktreePath, card, project, inputs } = args;
@@ -381,16 +415,53 @@ export async function runReviewerTurn(
     reviewer: EnrichedAgent,
     session: SessionRow,
   ): Promise<ReviewerRunResult> {
+    // A desktop-run session is reviewed on its machine: the policy check,
+    // the wait for an offline machine and the diff all happen there before
+    // the prompt is built, so the prompt describes the machine's branch.
+    const desktopTarget = desktopRunnerTarget(session);
+    let desktopReview: PreparedDesktopReview | null = null;
+    let reviewInputs: ReviewerLocalDiffInputs = inputs;
+    if (desktopTarget) {
+      if (!deps.desktop) {
+        throw new DesktopReviewError(
+          'unsupported',
+          `This session runs on ${machineLabel(desktopTarget)}, and this Hub cannot run reviews there.`,
+        );
+      }
+      desktopReview = await prepareDesktopReview(deps.desktop, {
+        sessionId,
+        ownerUserId: session.owner_user_id || null,
+        target: desktopTarget,
+        remoteProjectId: project.id,
+        actingForUserId:
+          args.actingForUserId !== undefined
+            ? args.actingForUserId
+            : finalizeAutomationActingFor(session, null),
+        runId,
+        signal: args.signal,
+      });
+      const baseBranch = args.baseBranch?.trim() || session.pr_base_branch?.trim() || null;
+      if (!baseBranch) {
+        throw new DesktopReviewError(
+          'diff_failed',
+          'The review did not run: the base branch for this session is unknown.',
+        );
+      }
+      const diff = await collectDesktopReviewDiff(deps.desktop, desktopReview, baseBranch);
+      reviewInputs = { ...inputs, ...diff };
+    }
+    const desktopDeps = deps.desktop;
+
     // Build the SCOPED prompt — ticket + SHAs, not the transcript and not
     // the patch body. The unified diff rides `reviewCorpus` on an unbounded
     // channel. We do not feed prior review messages back in (avoid context
     // snowball across iterations).
     const { corpus: reviewCorpus, fullSpecAttached } = buildReviewerCorpus({
-      unifiedDiff: inputs.unifiedDiff,
+      unifiedDiff: reviewInputs.unifiedDiff,
       cardDescription: card.description,
     });
     let userPrompt = buildLocalDiffReviewerPrompt({
-      inputs,
+      inputs: reviewInputs,
       card,
       project,
       embedDiff: false,
@@ -492,9 +563,49 @@ export async function runReviewerTurn(
     let succeeded = false;
     let lastError: unknown = null;
 
+    // The machine's turn, streamed into the same message the Hub path uses.
+    const runOnMachine = (prepared: PreparedDesktopReview, prompt: string): Promise<string> =>
+      runDesktopReviewerTurn(desktopDeps!, prepared, {
+        reviewer: { id: reviewer.id, role: 'reviewer' },
+        engine,
+        model,
+        systemPrompt,
+        userPrompt: prompt,
+        reviewCorpus,
+        tailReminder: FINALIZE_REVIEWER_TAIL_REMINDER,
+        timeoutMs,
+        signal: args.signal,
+        skillRoots: { defaultSkillsDir: DEFAULT_SKILLS_DIR, repoDir: project.cwd || null },
+        activeProcesses: deps.activeProcesses,
+        onText: (content) =>
+          deps.broadcast({
+            type: 'stream',
+            sessionId,
+            agentId: reviewer.id,
+            agentName: reviewer.name,
+            agentColor: reviewer.color,
+            messageId: assistantMsgId,
+            content,
+            engine,
+            model,
+          }),
+      });
+
     for (let attempt = 0; attempt < REVIEWER_FAILOVER_MAX_ATTEMPTS && !succeeded; attempt++) {
+      if (desktopReview) {
+        // No failover: another engine would mean a Hub CLI or a silent switch.
+        try {
+          rawText = await runOnMachine(desktopReview, userPrompt);
+        } catch (err) {
+          if (args.signal?.aborted || err instanceof DesktopReviewError) throw err;
+          if (err instanceof Error && err.message === 'cancelled') throw err;
+          throw reviewerGiveUpError(err);
+        }
+        succeeded = true;
+        break;
+      }
       try {
-        rawText = await runOneTurn({
+        rawText = await runReviewerCliTurn({
           engine,
           model,
           systemPrompt,
@@ -664,7 +775,12 @@ export async function runReviewerTurn(
       );
       userPrompt = buildNoVerdictRetryUserPrompt(baseUserPrompt, rawText);
       try {
-        rawText = await runOneTurn({
+        if (desktopReview) {
+          rawText = await runOnMachine(desktopReview, userPrompt);
+          parsed = detectReviewVerdictBlock(rawText);
+          continue;
+        }
+        rawText = await runReviewerCliTurn({
           engine,
           model,
           systemPrompt,
@@ -704,6 +820,7 @@ export async function runReviewerTurn(
         if (args.signal?.aborted || (err instanceof Error && err.message === 'cancelled')) {
           throw err;
         }
+        if (err instanceof DesktopReviewError) throw err;
         // An engine error on the retry (auth/quota/timeout) can happen even
         // though the first turn succeeded. Do NOT swallow it into a
         // missing-verdict `review_failed`: route it through the SAME
@@ -739,7 +856,7 @@ export async function runReviewerTurn(
         engine,
         model,
         null,
-        null,
+        desktopReview ? withAutomation(null, desktopReview.automation) : null,
         reviewer.id,
         reviewer.name,
         reviewer.color ?? null,
@@ -983,7 +1100,7 @@ You are reviewing the **local diff** of a feature branch in **${projectLabel}** 
 \`threads\` may be empty when there is genuinely nothing worth flagging. Always include the block; the orchestrator parses it off the tail and persists verdict + threads to the side-panel and the push gate.`;
 }
 
-interface OneTurnArgs {
+export interface OneTurnArgs {
   engine: string;
   model: string;
   systemPrompt: string;
@@ -1030,7 +1147,7 @@ interface OneTurnArgs {
  * it because the reviewer agent is configured to use claude-code in the
  * default project layout; tests can override the spawn factory entirely.
  */
-async function runOneTurn(args: OneTurnArgs): Promise<string> {
+export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const planAndSpawn = async (): Promise<void> => {
       let cursorChatId: string | null = null;

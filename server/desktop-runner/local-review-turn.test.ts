@@ -1,0 +1,196 @@
+/**
+ * The machine's reviewer spawn and review diff. No real CLI or git runs:
+ * spawn and git are injected fakes.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'events';
+import type { ChildProcess } from 'child_process';
+import {
+  collectLocalReviewDiff,
+  createLocalReviewTurnRunner,
+  reviewSpawnEnv,
+} from './local-review-turn.js';
+import { ReviewTurnError } from './local-host.js';
+import { BLOCK_GIT_WRITES_ENV } from '../finalize/spawn-ship-guards.js';
+import type { AppConfig } from '../types.js';
+
+const BASE = 'a'.repeat(40);
+const HEAD = 'b'.repeat(40);
+
+describe('collectLocalReviewDiff', () => {
+  it('fetches the base from origin before diffing against it', async () => {
+    const calls: string[][] = [];
+    const runGit = vi.fn(async (args: string[]) => {
+      calls.push(args);
+      if (args[0] === 'rev-parse') return { stdout: args[1] === 'HEAD' ? HEAD : BASE, stderr: '' };
+      if (args.includes('--name-only')) return { stdout: 'server/foo.ts\n', stderr: '' };
+      if (args[0] === 'diff')
+        return { stdout: 'diff --git a/server/foo.ts b/server/foo.ts\n', stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    const diff = await collectLocalReviewDiff(
+      { folder: '/wt', baseBranch: 'main' },
+      runGit as never,
+    );
+    expect(calls[0]).toEqual([
+      'fetch',
+      '--quiet',
+      'origin',
+      '+refs/heads/main:refs/remotes/origin/main',
+    ]);
+    expect(calls[1]).toEqual(['rev-parse', 'origin/main']);
+    expect(diff).toMatchObject({
+      baseSha: BASE,
+      headSha: HEAD,
+      changedFiles: ['server/foo.ts'],
+      omittedFileCount: 0,
+      diffDegraded: false,
+    });
+    // Committed work only: base..head, like the Hub's own review diff.
+    expect(calls).toContainEqual(['diff', `${BASE}..${HEAD}`]);
+  });
+
+  it('refuses to diff against a stale base when the fetch fails', async () => {
+    const runGit = vi.fn(async () => {
+      throw Object.assign(new Error('fatal: unable to access'), {
+        stderr: 'Could not resolve host',
+      });
+    });
+    await expect(
+      collectLocalReviewDiff({ folder: '/wt', baseBranch: 'main' }, runGit as never),
+    ).rejects.toMatchObject({ code: 'fetch_failed' });
+    expect(runGit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('reviewSpawnEnv', () => {
+  it('blocks git writes and puts the git shim first on PATH', () => {
+    const env = reviewSpawnEnv({ PATH: '/usr/bin', [BLOCK_GIT_WRITES_ENV]: '0' }, 's1');
+    expect(env[BLOCK_GIT_WRITES_ENV]).toBe('1');
+    expect(env.AGENT_HUB_SESSION_ID).toBe('s1');
+    expect(env.PATH!.split(':')[0]).toMatch(/spawn-guards$/);
+    expect(env.AGENT_HUB_NO_GUARDRAILS).toBeUndefined();
+  });
+});
+
+const config = {
+  engineValidModels: { 'claude-code': ['opus'] },
+  engineDefaultModels: { 'claude-code': 'opus' },
+  dataDir: '/tmp/ah',
+} as unknown as AppConfig;
+
+function fakeProc(): EventEmitter & Record<string, unknown> {
+  const proc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  proc.stdout = new EventEmitter();
+  proc.stderr = new EventEmitter();
+  proc.stdin = null;
+  // No pid: a cancel must never signal a real process group from a test.
+  proc.pid = undefined;
+  proc.kill = () => true;
+  return proc;
+}
+
+function runner(spawn: unknown) {
+  return createLocalReviewTurnRunner({
+    getConfig: () => config,
+    bins: () => ({
+      claude: '/fake/claude',
+      cursor: '/fake/cursor',
+      gemini: '/fake/gemini',
+      codex: '/fake/codex',
+      grok: '/fake/grok',
+    }),
+    spawnEnv: () => ({ PATH: '/usr/bin', HOME: '/Users/ryan' }),
+    spawn: spawn as never,
+    timeoutMs: 5_000,
+  });
+}
+
+const baseArgs = {
+  sessionId: 's1',
+  engine: 'claude-code',
+  model: 'opus',
+  systemPrompt: 'SYS',
+  userPrompt: 'PROMPT',
+  reviewCorpus: 'CORPUS',
+  tailReminder: 'TAIL',
+  cwd: '/wt',
+};
+
+describe('createLocalReviewTurnRunner', () => {
+  it('spawns the engine read-only, with no resume, in the worktree', async () => {
+    const seen: Array<{
+      bin: string;
+      args: string[];
+      opts: { cwd: string; env: NodeJS.ProcessEnv };
+    }> = [];
+    const spawn = (bin: string, args: string[], opts: never) => {
+      seen.push({ bin, args, opts });
+      const proc = fakeProc();
+      setImmediate(() => {
+        (proc.stdout as EventEmitter).emit(
+          'data',
+          Buffer.from(
+            JSON.stringify({
+              type: 'assistant',
+              message: { content: [{ type: 'text', text: 'ok' }] },
+            }) + '\n',
+          ),
+        );
+        proc.emit('close', 0);
+      });
+      return proc as unknown as ChildProcess;
+    };
+    const texts: string[] = [];
+    const reply = await runner(spawn)({
+      ...baseArgs,
+      signal: new AbortController().signal,
+      onText: (t) => texts.push(t),
+    });
+    expect(reply).toBe('ok');
+    expect(texts).toEqual(['ok']);
+    const [call] = seen;
+    expect(call!.bin).toBe('/fake/claude');
+    expect(call!.opts.cwd).toBe('/wt');
+    expect(call!.args).toContain('--permission-mode');
+    expect(call!.args[call!.args.indexOf('--permission-mode') + 1]).toBe('plan');
+    expect(call!.args).not.toContain('--resume');
+    expect(call!.opts.env[BLOCK_GIT_WRITES_ENV]).toBe('1');
+  });
+
+  it('names the engine when its CLI is not installed', async () => {
+    const spawn = () => {
+      const proc = fakeProc();
+      setImmediate(() =>
+        proc.emit(
+          'error',
+          Object.assign(new Error('spawn /fake/claude ENOENT'), { code: 'ENOENT' }),
+        ),
+      );
+      return proc as unknown as ChildProcess;
+    };
+    const err = await runner(spawn)({
+      ...baseArgs,
+      signal: new AbortController().signal,
+      onText: () => {},
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ReviewTurnError);
+    expect((err as ReviewTurnError).code).toBe('engine_unavailable');
+    expect((err as Error).message).toContain('claude-code, which is not installed');
+  });
+
+  it('kills the CLI when the review is cancelled', async () => {
+    const proc = fakeProc();
+    const controller = new AbortController();
+    // The CLI exits once it is signalled.
+    controller.signal.addEventListener('abort', () => setImmediate(() => proc.emit('close', null)));
+    const pending = runner(() => proc as unknown as ChildProcess)({
+      ...baseArgs,
+      signal: controller.signal,
+      onText: () => {},
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    controller.abort();
+    await expect(pending).rejects.toThrow('cancelled');
+  });
+});

@@ -39,6 +39,9 @@ import {
   type HubPtyResizeFrame,
   type DesktopTurnAccess,
   type HubTurnFrame,
+  type HubReviewDiffFrame,
+  type ReviewDiffPayload,
+  type ReviewTurnSpec,
   type HubVerifyReplyFrame,
   type HubWorktreeCleanupFrame,
   type HubWorktreeCleanupConfirmedFrame,
@@ -145,6 +148,31 @@ export interface HostSessionRow {
   project_id?: string | null;
   use_worktree?: number | null;
   sidebar_parent_id?: string | null;
+}
+
+export interface LocalReviewTurnArgs {
+  sessionId: string;
+  engine: string;
+  model: string | null;
+  systemPrompt: string;
+  userPrompt: string;
+  reviewCorpus: string | null;
+  tailReminder: string;
+  cwd: string;
+  signal: AbortSignal;
+  /** The reply so far, each time the CLI streams more. */
+  onText(text: string): void;
+}
+
+/** A failure the Hub shows as is; the code becomes the turn error code. */
+export class ReviewTurnError extends Error {
+  constructor(
+    readonly code: 'engine_unavailable' | 'fetch_failed' | 'failed',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ReviewTurnError';
+  }
 }
 
 export interface HostPtySession {
@@ -256,6 +284,14 @@ export interface LocalRunnerHostDeps {
   previewOpTimeoutMs?: number;
   /** How long to wait for the Hub to answer a verify request. */
   verifyTimeoutMs?: number;
+  /**
+   * Run a Finalize reviewer turn with the local CLI of `engine`, read-only,
+   * as its own conversation in `cwd`. Resolves with the reply text. Absent:
+   * review turns are refused.
+   */
+  runReviewTurn?: (args: LocalReviewTurnArgs) => Promise<string>;
+  /** Fetch `origin/<baseBranch>` in `folder` and diff the branch against it. */
+  collectReviewDiff?: (args: { folder: string; baseBranch: string }) => Promise<ReviewDiffPayload>;
   /** How often to check that a finished turn stays idle. */
   idlePollMs?: number;
   /** Consecutive idle checks before a turn counts as done (ReAct continuations restart it). */
@@ -312,13 +348,23 @@ function encodePty(data: string): string {
   return Buffer.from(data, 'utf8').toString('base64');
 }
 
+/** Rewrite paths under the worktree as repo-relative, so no local path reaches the Hub. */
+export function repoRelative(text: string, folder: string): string {
+  let outText = text;
+  for (const sep of new Set([path.sep, '/'])) {
+    const prefix = folder.endsWith(sep) ? folder : `${folder}${sep}`;
+    outText = outText.split(prefix).join('');
+  }
+  return outText;
+}
+
 function decodePty(data: string): string {
   return Buffer.from(data, 'base64').toString('utf8');
 }
 
 class HostError extends Error {
   constructor(
-    readonly code: 'not_linked' | 'busy' | 'invalid' | 'failed',
+    readonly code: 'not_linked' | 'busy' | 'invalid' | 'engine_unavailable' | 'failed',
     message: string,
   ) {
     super(message);
@@ -342,6 +388,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     hubUrl: string;
     /** The linked folder the turn runs in. */
     folder: string | null;
+    /** Stops a review turn's CLI; chat turns cancel through the session instead. */
+    abort?: () => void;
   }
   const turns = new Map<string, TurnState>();
   const busySessions = new Set<string>();
@@ -818,7 +866,225 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     });
   }
 
+  /**
+   * The folder a review reads: the session's worktree on this computer. A
+   * review never creates one or a local session row: a session that has not
+   * run here has nothing to review.
+   */
+  async function reviewFolder(
+    hub: { hubUrl: string; hubId: string | null },
+    sessionId: string,
+    remoteProjectId: string,
+  ): Promise<
+    | { ok: true; folder: string }
+    | { ok: false; code: 'not_linked' | 'no_worktree' | 'failed'; message: string }
+  > {
+    const project = findLinkedProject(deps.getProjects(), hub, remoteProjectId);
+    if (!project?.cwd) {
+      return {
+        ok: false,
+        code: 'not_linked',
+        message: `No folder on this computer is linked to ${remoteProjectId}.`,
+      };
+    }
+    const existing = deps.getSession(sessionId);
+    if (!existing || existing.deleted_at) {
+      return {
+        ok: false,
+        code: 'no_worktree',
+        message: 'This session has not run on this computer, so there is nothing to review here.',
+      };
+    }
+    if (!project.agents.some((a) => a.id === existing.agent_id)) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: 'This session id belongs to another local project.',
+      };
+    }
+    const { folder } =
+      knownFolder(project, sessionId) ??
+      (await resolveFolder(project, sessionId, existing.agent_id, true));
+    if (!folder) {
+      return {
+        ok: false,
+        code: 'no_worktree',
+        message: `No folder on this computer is linked to ${remoteProjectId}.`,
+      };
+    }
+    return { ok: true, folder };
+  }
+
+  /** Answer `review-diff`: fetch the base, then diff the session branch against it. */
+  async function reviewDiff(
+    hub: { hubUrl: string; hubId: string | null },
+    frame: HubReviewDiffFrame,
+  ) {
+    const { requestId, sessionId } = frame;
+    const fail = (
+      code: 'not_linked' | 'no_worktree' | 'fetch_failed' | 'local_server_unavailable' | 'failed',
+      message: string,
+    ) =>
+      out(hub.hubUrl, {
+        type: 'review-diff-result',
+        requestId,
+        sessionId,
+        ok: false,
+        code,
+        message: redact(message),
+      });
+    if (!deps.collectReviewDiff) {
+      fail('local_server_unavailable', 'This desktop app cannot compute review diffs. Update it.');
+      return;
+    }
+    try {
+      const resolved = await reviewFolder(hub, sessionId, frame.remoteProjectId);
+      if (!resolved.ok) {
+        fail(resolved.code, resolved.message);
+        return;
+      }
+      const diff = await deps.collectReviewDiff({
+        folder: resolved.folder,
+        baseBranch: frame.baseBranch,
+      });
+      out(hub.hubUrl, { type: 'review-diff-result', requestId, sessionId, ok: true, diff });
+    } catch (err) {
+      logger.warn(
+        `[desktop-runner] review diff for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
+      );
+      if (err instanceof ReviewTurnError && err.code === 'fetch_failed') {
+        fail('fetch_failed', err.message);
+      } else if (err instanceof HostError) {
+        fail('failed', err.message);
+      } else {
+        fail('failed', `Could not compute the review diff: ${gitFailureReason(err)}.`);
+      }
+    }
+  }
+
+  /**
+   * Run a Finalize reviewer turn: the reviewer's engine, read-only, as a
+   * one-shot conversation in the session worktree. The session row, its
+   * engine and its CLI resume id are left alone, so the session agent's next
+   * turn resumes its own conversation. Paths under the worktree are sent as
+   * repo-relative.
+   */
+  async function runReviewTurn(
+    hub: { hubUrl: string; hubId: string | null },
+    frame: HubTurnFrame,
+    review: ReviewTurnSpec,
+  ) {
+    const { turnId, sessionId } = frame;
+    const hubKey = hubKeyOf(hub);
+    const key = turnKey(hubKey, turnId);
+    const fail = (code: HostError['code'], message: string) =>
+      out(hub.hubUrl, { type: 'turn-error', turnId, sessionId, code, message });
+    const runReview = deps.runReviewTurn;
+    if (!runReview) {
+      fail('invalid', 'This desktop app cannot run reviews. Update it and try again.');
+      return;
+    }
+    if (!deps.isKnownEngine(frame.engine)) {
+      fail(
+        'engine_unavailable',
+        `The reviewer uses ${frame.engine}, which this desktop app does not support.`,
+      );
+      return;
+    }
+    if (turns.has(key)) {
+      fail('invalid', 'A turn with this id is already running.');
+      return;
+    }
+    if (busySessions.has(sessionId) || deps.isSessionBusy(sessionId)) {
+      fail('busy', 'A turn is already running for this session on this computer.');
+      return;
+    }
+    const controller = new AbortController();
+    const state: TurnState = {
+      turnId,
+      sessionId,
+      hubKey,
+      cancelled: false,
+      detached: false,
+      hubUrl: hub.hubUrl,
+      folder: null,
+      abort: () => controller.abort(),
+    };
+    busySessions.add(sessionId);
+    turns.set(key, state);
+    const relay = (f: RunnerToHubFrame) => {
+      if (!state.detached) out(hub.hubUrl, f);
+    };
+    try {
+      const resolved = await reviewFolder(hub, sessionId, frame.remoteProjectId);
+      if (!resolved.ok) {
+        throw new HostError(
+          resolved.code === 'not_linked' ? 'not_linked' : 'invalid',
+          resolved.message,
+        );
+      }
+      const folder = resolved.folder;
+      state.folder = folder;
+      if (state.cancelled || state.detached) {
+        relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
+        return;
+      }
+      const relative = (text: string) => repoRelative(text, folder);
+      const reply = await runReview({
+        sessionId,
+        engine: frame.engine,
+        model: frame.model,
+        systemPrompt: localSystemPrompt(frame, folder),
+        userPrompt: review.userPrompt,
+        reviewCorpus: review.reviewCorpus,
+        tailReminder: review.tailReminder,
+        cwd: folder,
+        signal: controller.signal,
+        onText: (text) =>
+          relay({
+            type: 'event',
+            turnId,
+            sessionId,
+            event: { type: 'stream', sessionId, content: relative(text) },
+          }),
+      });
+      if (state.cancelled) {
+        relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
+        return;
+      }
+      relay({
+        type: 'event',
+        turnId,
+        sessionId,
+        event: { type: 'review-reply', sessionId, text: relative(reply) },
+      });
+      relay({ type: 'turn-done', turnId, sessionId });
+    } catch (err) {
+      if (state.cancelled) {
+        relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
+        return;
+      }
+      const code: HostError['code'] =
+        err instanceof HostError
+          ? err.code
+          : err instanceof ReviewTurnError && err.code === 'engine_unavailable'
+            ? 'engine_unavailable'
+            : 'failed';
+      relay({
+        type: 'turn-error',
+        turnId,
+        sessionId,
+        code,
+        message: (err as Error)?.message || 'The review failed.',
+      });
+    } finally {
+      if (turns.get(key) === state) turns.delete(key);
+      busySessions.delete(sessionId);
+    }
+  }
+
   async function runTurn(hub: { hubUrl: string; hubId: string | null }, frame: HubTurnFrame) {
+    if (frame.review) return runReviewTurn(hub, frame, frame.review);
     const { turnId, sessionId } = frame;
     const hubKey = hubKeyOf(hub);
     const key = turnKey(hubKey, turnId);
@@ -941,7 +1207,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   function cancelTurn(state: TurnState) {
     if (state.cancelled) return;
     state.cancelled = true;
-    deps.handleCancel(state.sessionId);
+    if (state.abort) state.abort();
+    else deps.handleCancel(state.sessionId);
   }
 
   function cancel(hub: { hubUrl: string }, turnId: string) {
@@ -1627,6 +1894,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         break;
       case 'push-branch':
         void pushBranch(hub, frame);
+        break;
+      case 'review-diff':
+        void reviewDiff(hub, frame);
         break;
       case 'worktree-cleanup':
         void cleanupWorktree(hub, frame);

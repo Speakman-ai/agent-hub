@@ -337,6 +337,10 @@ export type RunReviewerOnLocalDiff = (args: {
   inputs: ReviewerLocalDiffInputs;
   sessionId?: string | null;
   signal?: ReviewerCancelSignal;
+  /** The branch the work merges into; a desktop-run review diffs against it on the machine. */
+  baseBranch?: string | null;
+  /** Who a desktop-run review acts for (who started the run or set the Finalize level). */
+  actingForUserId?: string | null;
 }) => Promise<ReviewerRunResult>;
 
 export interface ReviewerDispatchDeps {
@@ -401,6 +405,8 @@ export interface ReviewerDispatchOptions {
   inputs?: ReviewerLocalDiffInputs;
   /** Default branch on origin (e.g. 'main'). Needed when `inputs` is omitted. */
   baseBranch?: string;
+  /** Who a desktop-run review acts for; see `finalizeAutomationActingFor`. */
+  actingForUserId?: string | null;
   /** Env to inject so git commands respect any per-session credentials. */
   env?: NodeJS.ProcessEnv;
   /** The kanban card the run is anchored to. */
@@ -549,6 +555,8 @@ export async function runReviewerDispatch(
       inputs,
       sessionId: opts.sessionId ?? null,
       signal: opts.signal,
+      ...(opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
+      ...(opts.actingForUserId !== undefined ? { actingForUserId: opts.actingForUserId } : {}),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -828,7 +836,7 @@ function terminate(
   return { kind: 'failed', failureReason: reason, detail, activeSecondsBilled: billedSeconds };
 }
 
-function defaultRunGit(
+export function defaultRunGit(
   args: string[],
   opts: { cwd: string; timeoutMs: number; env?: NodeJS.ProcessEnv; maxBufferBytes?: number },
 ): Promise<{ stdout: string; stderr: string }> {

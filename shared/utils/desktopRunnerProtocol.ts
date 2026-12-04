@@ -39,6 +39,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'turn-access',
   /** Resolves skill file placeholders in a turn's prompt and takes `skillFiles`. */
   'skill-paths',
+  /** Computes the Finalize review diff (`review-diff`) and runs reviewer turns (`turn.review`). */
+  'review-turn',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -195,6 +197,8 @@ export type TurnErrorCode =
   | 'busy'
   | 'invalid'
   | 'local_server_unavailable'
+  /** The turn's engine CLI is not installed or not signed in on this machine. */
+  | 'engine_unavailable'
   | 'failed';
 
 export interface RunnerTurnErrorFrame {
@@ -632,6 +636,66 @@ export interface HubTurnFrame {
   access?: DesktopTurnAccess | null;
   /** Set when automation started the turn rather than a typed message. */
   automation?: TurnAutomation | null;
+  /**
+   * Set for a Finalize reviewer turn. The machine runs the reviewer's engine
+   * as its own one-shot CLI conversation in the session worktree, read-only,
+   * instead of a chat turn of the session agent. `systemPrompt` is the
+   * reviewer's. Sent only to runners that list `review-turn`.
+   */
+  review?: ReviewTurnSpec | null;
+}
+
+/** The reviewer prompt pieces, built on the Hub. */
+export interface ReviewTurnSpec {
+  userPrompt: string;
+  /** The attached review corpus (diff plus spec), passed out of band from the argv prompt. */
+  reviewCorpus: string | null;
+  /** Directive pinned at the tail of the combined prompt. */
+  tailReminder: string;
+}
+
+/** The Hub asks the machine for the review diff of a session against the base branch. */
+export interface HubReviewDiffFrame {
+  type: 'review-diff';
+  requestId: string;
+  sessionId: string;
+  remoteProjectId: string;
+  /** The branch the work merges into; the machine fetches it from `origin` first. */
+  baseBranch: string;
+}
+
+export type ReviewDiffErrorCode =
+  | 'not_linked'
+  | 'no_worktree'
+  | 'fetch_failed'
+  | 'local_server_unavailable'
+  | 'failed';
+
+/**
+ * The machine's answer to `review-diff`: the committed changes on the
+ * session branch against the freshly fetched base, with repo-relative paths.
+ */
+export interface RunnerReviewDiffResultFrame {
+  type: 'review-diff-result';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  diff?: ReviewDiffPayload;
+  code?: ReviewDiffErrorCode;
+  message?: string;
+}
+
+/** Same fields as the Hub's own local-diff collection. */
+export interface ReviewDiffPayload {
+  baseSha: string;
+  headSha: string;
+  changedFiles: string[];
+  unifiedDiff: string;
+  omittedFileCount: number;
+  omittedFiles: string[];
+  severedPatch: boolean;
+  diffDegraded: boolean;
+  fileListUnavailable: boolean;
 }
 
 /** Per-turn workspace access; the same fields the Hub derives for its own spawns. */
@@ -750,6 +814,7 @@ export type RunnerToHubFrame =
   | RunnerPushResultFrame
   | RunnerWorktreeCleanupResultFrame
   | RunnerWorktreeCleanupConfirmFrame
+  | RunnerReviewDiffResultFrame
   | PingFrame
   | PongFrame;
 
@@ -772,6 +837,7 @@ export type HubToRunnerFrame =
   | HubPushBranchFrame
   | HubWorktreeCleanupFrame
   | HubWorktreeCleanupConfirmedFrame
+  | HubReviewDiffFrame
   | PingFrame
   | PongFrame;
 
@@ -790,8 +856,19 @@ const TURN_ERROR_CODES = new Set<TurnErrorCode>([
   'busy',
   'invalid',
   'local_server_unavailable',
+  'engine_unavailable',
   'failed',
 ]);
+
+const REVIEW_DIFF_ERROR_CODES = [
+  'not_linked',
+  'no_worktree',
+  'fetch_failed',
+  'local_server_unavailable',
+  'failed',
+] as const;
+/** Changed paths a review diff may list; the prompt renders far fewer. */
+const REVIEW_DIFF_MAX_FILES = 20_000;
 
 const PUSH_ERROR_CODES = [
   'not_linked',
@@ -1009,6 +1086,51 @@ function turnAutomation(v: unknown): TurnAutomation {
     source: source as DesktopTurnSourceKind,
     actingForUserId: text(o, 'actingForUserId', 256),
     ref: optText(o, 'ref', 256),
+  };
+}
+
+function reviewTurnSpec(raw: unknown): ReviewTurnSpec {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('review must be an object');
+  }
+  const o = raw as Obj;
+  return {
+    userPrompt: text(o, 'userPrompt'),
+    reviewCorpus: optText(o, 'reviewCorpus', MAX_TEXT),
+    tailReminder: text(o, 'tailReminder', 16_000),
+  };
+}
+
+/** A branch name the machine may pass to git: no option or refspec syntax. */
+function branchName(o: Obj, key: string): string {
+  const v = text(o, key, WORKSPACE_BRANCH_MAX);
+  if (!v.trim() || v.startsWith('-') || /[\s:~^?*[\\]|\.\.|@\{/.test(v)) {
+    throw new FrameError(`${key} is not a branch name`);
+  }
+  return v;
+}
+
+function reviewDiff(raw: unknown): ReviewDiffPayload {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('diff must be an object');
+  }
+  const o = raw as Obj;
+  const sha = (key: string): string => {
+    const v = text(o, key, 64);
+    if (!SHA_RE.test(v)) throw new FrameError(`${key} must be a commit id`);
+    return v;
+  };
+  const flag = (key: string): boolean => o[key] === true;
+  return {
+    baseSha: sha('baseSha'),
+    headSha: sha('headSha'),
+    changedFiles: stringList(o, 'changedFiles', REVIEW_DIFF_MAX_FILES, 4096),
+    unifiedDiff: text(o, 'unifiedDiff'),
+    omittedFileCount: int(o, 'omittedFileCount', 0, REVIEW_DIFF_MAX_FILES * 10),
+    omittedFiles: stringList(o, 'omittedFiles', REVIEW_DIFF_MAX_FILES, 4096),
+    severedPatch: flag('severedPatch'),
+    diffDegraded: flag('diffDegraded'),
+    fileListUnavailable: flag('fileListUnavailable'),
   };
 }
 
@@ -1386,6 +1508,21 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         message: text(o, 'message', 4096),
       };
     }
+    case 'review-diff-result': {
+      const ok = bool(o, 'ok');
+      const requestId = id(o, 'requestId');
+      const sessionId = id(o, 'sessionId');
+      if (ok)
+        return { type: 'review-diff-result', requestId, sessionId, ok, diff: reviewDiff(o.diff) };
+      return {
+        type: 'review-diff-result',
+        requestId,
+        sessionId,
+        ok,
+        code: oneOf(o, 'code', REVIEW_DIFF_ERROR_CODES),
+        message: text(o, 'message', 4096),
+      };
+    }
     case 'worktree-cleanup-confirm':
       return {
         type: 'worktree-cleanup-confirm',
@@ -1435,6 +1572,15 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.access ? { access: turnAccess(o.access) } : {}),
         ...(o.automation ? { automation: turnAutomation(o.automation) } : {}),
         ...(o.skillFiles ? { skillFiles: skillFiles(o.skillFiles) } : {}),
+        ...(o.review ? { review: reviewTurnSpec(o.review) } : {}),
+      };
+    case 'review-diff':
+      return {
+        type: 'review-diff',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+        baseBranch: branchName(o, 'baseBranch'),
       };
     case 'cancel':
       return { type: 'cancel', turnId: id(o, 'turnId') };

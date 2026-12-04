@@ -1,0 +1,478 @@
+/**
+ * The in-session reviewer on a desktop-run session: the turn goes to the
+ * session's machine through the runner registry, never to a Hub CLI.
+ *
+ * A real `DesktopRunnerRegistry` is used with a fake transport that plays
+ * the desktop app: it answers `review-diff` with a diff and a review `turn`
+ * with stream events. The Hub spawn is a fake that fails the test if called.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'events';
+import type { ChildProcess } from 'child_process';
+
+vi.mock('../per-user-cli-spawn.js', () => ({
+  resolveSessionCliSpawnEnv: vi.fn(() => ({})),
+}));
+
+import { reviewerTransportFor, runReviewerTurn } from './in-session-reviewer.js';
+import { DesktopReviewError } from './desktop-reviewer.js';
+import { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
+import type {
+  DesktopRunnerCapability,
+  HubToRunnerFrame,
+  HubTurnFrame,
+  ReviewDiffPayload,
+} from '../../shared/utils/desktopRunnerProtocol.js';
+import type { AppConfig, EnrichedAgent, KanbanCardRow, Project, SessionRow } from '../types.js';
+
+const OWNER = 'user-1';
+const MACHINE = 'mach-1';
+const BASE_SHA = 'a'.repeat(40);
+const HEAD_SHA = 'b'.repeat(40);
+
+const card = {
+  id: 'card-1',
+  title: 'Machine review',
+  description: '',
+  session_id: 'sess-1',
+} as unknown as KanbanCardRow;
+
+const project = {
+  id: 'proj-1',
+  name: 'agent-hub',
+  agents: [
+    { id: 'lead-1', name: 'Lead', engine: 'claude-code', role: 'lead' },
+    { id: 'rev-1', name: 'Reviewer', engine: 'claude-code', role: 'reviewer' },
+  ],
+} as unknown as Project;
+
+const hubInputs = {
+  baseSha: 'hubbase',
+  headSha: 'hubhead',
+  changedFiles: ['hub-only.ts'],
+  unifiedDiff: 'diff --git a/hub-only.ts b/hub-only.ts\n',
+};
+
+const machineDiff: ReviewDiffPayload = {
+  baseSha: BASE_SHA,
+  headSha: HEAD_SHA,
+  changedFiles: ['server/foo.ts'],
+  unifiedDiff: 'diff --git a/server/foo.ts b/server/foo.ts\n+const x = 1;\n',
+  omittedFileCount: 0,
+  omittedFiles: [],
+  severedPatch: false,
+  diffDegraded: false,
+  fileListUnavailable: false,
+};
+
+const desktopSession = {
+  id: 'sess-1',
+  agent_id: 'lead-1',
+  worktree_path: null,
+  owner_user_id: OWNER,
+  runner_kind: 'desktop',
+  runner_machine_id: MACHINE,
+  runner_machine_name: 'Ryan MacBook',
+  pr_base_branch: 'main',
+  finalize_automation_set_by: OWNER,
+} as unknown as SessionRow;
+
+const config = {
+  engineValidModels: { 'claude-code': ['claude-opus-4-8'] },
+  engineDefaultModels: { 'claude-code': 'claude-opus-4-8' },
+  codexDangerBypass: true,
+} as unknown as AppConfig;
+
+const REPLY = `Looks mostly fine.
+
+<agenthub:review-verdict>
+{"verdict":"changes_requested","threads":[{"file_path":"server/foo.ts","line_start":1,"line_end":1,"body":"**[6/10]** x is unused"}]}
+</agenthub:review-verdict>`;
+
+interface Laptop {
+  registry: DesktopRunnerRegistry;
+  frames: HubToRunnerFrame[];
+  connect(opts?: { capabilities?: DesktopRunnerCapability[]; automatedTurns?: boolean }): void;
+  /** Send a frame from the app, as its connection would. */
+  fromApp(frame: Record<string, unknown>): void;
+}
+
+/**
+ * A registry plus a fake desktop app. `onTurn` decides how the app answers a
+ * turn; the default streams REPLY and finishes.
+ */
+function makeLaptop(
+  onTurn?: (frame: HubTurnFrame, reply: (f: Record<string, unknown>) => void) => void,
+): Laptop {
+  const registry = new DesktopRunnerRegistry();
+  const frames: HubToRunnerFrame[] = [];
+  let reg: ReturnType<DesktopRunnerRegistry['register']> | null = null;
+  const connect: Laptop['connect'] = (opts = {}) => {
+    const reply = (f: Record<string, unknown>) => setImmediate(() => reg?.handleFrame(f as never));
+    reg = registry.register(
+      {
+        userId: OWNER,
+        machineId: MACHINE,
+        machineName: 'Ryan MacBook',
+        appVersion: '1.0.0',
+        folders: [{ remoteProjectId: 'proj-1', folderName: 'agent-hub' }],
+        capabilities: opts.capabilities ?? ['turn-access', 'review-turn'],
+        ...(opts.automatedTurns === false ? { automatedTurns: false } : {}),
+      },
+      {
+        send: (frame) => {
+          frames.push(frame);
+          if (frame.type === 'review-diff') {
+            reply({
+              type: 'review-diff-result',
+              requestId: frame.requestId,
+              sessionId: frame.sessionId,
+              ok: true,
+              diff: machineDiff,
+            });
+          }
+          if (frame.type === 'turn') {
+            const t = frame;
+            if (onTurn) onTurn(t, reply);
+            else {
+              reply({
+                type: 'event',
+                turnId: t.turnId,
+                sessionId: t.sessionId,
+                event: { type: 'stream', sessionId: t.sessionId, content: 'Looks mostly' },
+              });
+              reply({
+                type: 'event',
+                turnId: t.turnId,
+                sessionId: t.sessionId,
+                event: { type: 'review-reply', sessionId: t.sessionId, text: REPLY },
+              });
+              reply({ type: 'turn-done', turnId: t.turnId, sessionId: t.sessionId });
+            }
+          }
+          return true;
+        },
+        close: () => {},
+      },
+    );
+  };
+  return { registry, frames, connect, fromApp: (f) => reg?.handleFrame(f as never) };
+}
+
+function hubSpawnThatMustNotRun(): typeof import('child_process').spawn {
+  return (() => {
+    throw new Error('the Hub spawned a reviewer CLI for a desktop-run session');
+  }) as never;
+}
+
+/** A Hub spawn that streams `text` the way the Claude CLI does. */
+function hubSpawnReplying(text: string): typeof import('child_process').spawn {
+  return (() => {
+    const proc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.stdin = null;
+    proc.pid = undefined;
+    proc.kill = () => true;
+    setImmediate(() => {
+      (proc.stdout as EventEmitter).emit(
+        'data',
+        Buffer.from(
+          JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }) +
+            '\n' +
+            JSON.stringify({ type: 'result', is_error: false }) +
+            '\n',
+        ),
+      );
+      proc.emit('close', 0);
+    });
+    return proc as unknown as ChildProcess;
+  }) as never;
+}
+
+function makeDeps(
+  laptop: Laptop | null,
+  opts: {
+    session?: SessionRow;
+    spawn?: typeof import('child_process').spawn;
+    holdMs?: number;
+  } = {},
+) {
+  const messages: Array<{ role: string; content: string; metadata: unknown }> = [];
+  const notes: string[] = [];
+  const deps = {
+    stmts: {
+      addSessionAgent: { run: vi.fn() },
+      removeSessionAgent: { run: vi.fn() },
+      getSessionAgents: { all: vi.fn(() => []) },
+      addMessage: {
+        run: vi.fn((_id: string, _s: string, role: string, content: string, ...rest: unknown[]) => {
+          messages.push({ role, content, metadata: rest[3] });
+        }),
+      },
+      touchSession: { run: vi.fn() },
+      getSession: { get: vi.fn(() => ({ ...(opts.session ?? desktopSession) })) },
+    } as never,
+    broadcast: vi.fn(),
+    getEnrichedAgent: vi.fn(
+      () =>
+        ({
+          id: 'rev-1',
+          name: 'Reviewer',
+          engine: 'claude-code',
+          role: 'reviewer',
+          color: '#abc',
+        }) as unknown as EnrichedAgent,
+    ),
+    buildEnrichedPrompt: () => 'REVIEWER-PROMPT',
+    getClaudeBin: () => '/fake/claude',
+    getCursorBin: () => '/fake/cursor',
+    getGeminiBin: () => '/fake/gemini',
+    getCodexBin: () => '/fake/codex',
+    getGrokBin: () => '/fake/grok',
+    getConfig: () => config,
+    spawn: opts.spawn ?? hubSpawnThatMustNotRun(),
+    probeAvailability: vi.fn(async () => {
+      throw new Error('a machine review must not probe Hub engines');
+    }),
+    timeoutMs: 5_000,
+    newId: () => 'msg-1',
+    log: vi.fn(),
+    ...(laptop
+      ? {
+          desktop: {
+            registry: laptop.registry,
+            postNote: (_sessionId: string, body: string) => notes.push(body),
+            holdMs: opts.holdMs ?? 2_000,
+          },
+        }
+      : {}),
+  };
+  return { deps, messages, notes };
+}
+
+const runArgs = {
+  runId: 'run-1',
+  worktreePath: '/hub/wt',
+  card,
+  project,
+  inputs: hubInputs,
+  sessionId: 'sess-1',
+};
+
+function turnFrames(laptop: Laptop): HubTurnFrame[] {
+  return laptop.frames.filter((f): f is HubTurnFrame => f.type === 'turn');
+}
+
+describe('reviewerTransportFor', () => {
+  it('sends desktop-run sessions to their machine and keeps others on the Hub', () => {
+    expect(reviewerTransportFor(desktopSession)).toBe('desktop');
+    expect(
+      reviewerTransportFor({
+        runner_kind: null,
+        runner_machine_id: null,
+        runner_machine_name: null,
+      } as never),
+    ).toBe('hub');
+  });
+});
+
+describe('runReviewerTurn on a desktop-run session', () => {
+  it('runs the reviewer on the machine and records the verdict like a Hub review', async () => {
+    const laptop = makeLaptop();
+    laptop.connect();
+    const { deps, messages } = makeDeps(laptop);
+
+    const result = await runReviewerTurn(deps as never, runArgs);
+
+    expect(result.verdict).toBe('changes_requested');
+    expect(result.threads).toEqual([
+      { file_path: 'server/foo.ts', line_start: 1, line_end: 1, body: '**[6/10]** x is unused' },
+    ]);
+
+    // The diff was computed on the machine against the session's base.
+    const diffReq = laptop.frames.find((f) => f.type === 'review-diff');
+    expect(diffReq).toMatchObject({
+      sessionId: 'sess-1',
+      remoteProjectId: 'proj-1',
+      baseBranch: 'main',
+    });
+
+    const [turn] = turnFrames(laptop);
+    expect(turn).toBeDefined();
+    expect(turn!.agentId).toBe('rev-1');
+    expect(turn!.engine).toBe('claude-code');
+    // A separate conversation: never the session agent's resume id.
+    expect(turn!.cliSessionId).toBeNull();
+    expect(turn!.access).toEqual({
+      readOnly: true,
+      blockCodeMutationTools: true,
+      blockGitWrites: true,
+    });
+    expect(turn!.automation).toEqual({ source: 'reviewer', actingForUserId: OWNER, ref: 'run-1' });
+    // The prompt is the Hub's builder over the machine's diff, not the Hub's inputs.
+    expect(turn!.review!.userPrompt).toContain(HEAD_SHA);
+    expect(turn!.review!.userPrompt).not.toContain('hubhead');
+    expect(turn!.review!.reviewCorpus).toContain('server/foo.ts');
+    expect(turn!.review!.reviewCorpus).not.toContain('hub-only.ts');
+    expect(turn!.systemPrompt).toContain('In-session Reviewer (read-only)');
+
+    // The reply is in the timeline as the reviewer's message, with its source.
+    const stored = messages.find((m) => m.role === 'assistant');
+    expect(stored?.content).toBe('Looks mostly fine.');
+    expect(JSON.parse(stored!.metadata as string)).toEqual({
+      desktopTurnSource: { kind: 'reviewer', actingForUserId: OWNER, ref: 'run-1' },
+    });
+    // Streamed text reached the session as the reviewer's stream.
+    expect(deps.broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'stream', agentId: 'rev-1', content: 'Looks mostly' }),
+    );
+  });
+
+  it('parses a runner reply exactly as the Hub path parses the same reply', async () => {
+    const laptop = makeLaptop();
+    laptop.connect();
+    const onMachine = await runReviewerTurn(makeDeps(laptop).deps as never, runArgs);
+    const onHub = await runReviewerTurn(
+      makeDeps(null, {
+        session: { ...desktopSession, runner_kind: null, runner_machine_id: null } as never,
+        spawn: hubSpawnReplying(REPLY),
+      }).deps as never,
+      runArgs,
+    );
+    expect(onMachine).toEqual(onHub);
+  });
+
+  it('retries a reply without a verdict on the machine, not on the Hub', async () => {
+    let calls = 0;
+    const laptop = makeLaptop((t, reply) => {
+      calls += 1;
+      const text = calls === 1 ? 'I will read the files now.' : REPLY;
+      reply({
+        type: 'event',
+        turnId: t.turnId,
+        sessionId: t.sessionId,
+        event: { type: 'review-reply', sessionId: t.sessionId, text },
+      });
+      reply({ type: 'turn-done', turnId: t.turnId, sessionId: t.sessionId });
+    });
+    laptop.connect();
+    const result = await runReviewerTurn(makeDeps(laptop).deps as never, runArgs);
+    expect(result.verdict).toBe('changes_requested');
+    expect(turnFrames(laptop)).toHaveLength(2);
+    expect(turnFrames(laptop)[1]!.review!.userPrompt).toContain('WITHOUT the required');
+  });
+
+  it('waits for an offline machine and runs when it reconnects', async () => {
+    const laptop = makeLaptop();
+    const { deps, notes } = makeDeps(laptop, { holdMs: 5_000 });
+    const pending = runReviewerTurn(deps as never, runArgs);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notes[0]).toMatch(/^Waiting for Ryan MacBook: review automation will run/);
+    expect(laptop.frames).toHaveLength(0);
+    laptop.connect();
+    const result = await pending;
+    expect(result.verdict).toBe('changes_requested');
+    expect(turnFrames(laptop)).toHaveLength(1);
+  });
+
+  it('gives up with a reason when the machine does not come back in time', async () => {
+    const laptop = makeLaptop();
+    const { deps, notes } = makeDeps(laptop, { holdMs: 30 });
+    await expect(runReviewerTurn(deps as never, runArgs)).rejects.toMatchObject({
+      code: 'hold_expired',
+      message: expect.stringContaining('did not reconnect in time'),
+    });
+    expect(notes).toHaveLength(2);
+  });
+
+  it('refuses when automated turns are switched off on the machine', async () => {
+    const laptop = makeLaptop();
+    laptop.connect({ automatedTurns: false });
+    const { deps, notes } = makeDeps(laptop);
+    const err = await runReviewerTurn(deps as never, runArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DesktopReviewError);
+    expect((err as DesktopReviewError).code).toBe('automation_off');
+    expect((err as Error).message).toContain('automated turns are turned off');
+    expect(notes).toEqual([(err as Error).message]);
+    expect(laptop.frames).toHaveLength(0);
+  });
+
+  it('refuses automation someone other than the owner set up', async () => {
+    const laptop = makeLaptop();
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    await expect(
+      runReviewerTurn(deps as never, { ...runArgs, actingForUserId: 'someone-else' }),
+    ).rejects.toMatchObject({ code: 'not_owners_automation' });
+    expect(laptop.frames).toHaveLength(0);
+  });
+
+  it('asks for a desktop app update when the app cannot run reviews', async () => {
+    const laptop = makeLaptop();
+    laptop.connect({ capabilities: ['turn-access'] });
+    const { deps } = makeDeps(laptop);
+    await expect(runReviewerTurn(deps as never, runArgs)).rejects.toMatchObject({
+      code: 'unsupported',
+      message: expect.stringContaining('too old to run reviews'),
+    });
+  });
+
+  it('reports a reviewer engine missing on the machine without falling back to the Hub', async () => {
+    const laptop = makeLaptop((t, reply) =>
+      reply({
+        type: 'turn-error',
+        turnId: t.turnId,
+        sessionId: t.sessionId,
+        code: 'engine_unavailable',
+        message: 'The reviewer uses claude-code, which is not installed on this computer.',
+      }),
+    );
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    await expect(runReviewerTurn(deps as never, runArgs)).rejects.toMatchObject({
+      code: 'turn_failed',
+      message: expect.stringContaining('claude-code, which is not installed'),
+    });
+    expect(deps.probeAvailability).not.toHaveBeenCalled();
+    expect(turnFrames(laptop)).toHaveLength(1);
+  });
+
+  it('refuses when this Hub has no machine transport wired', async () => {
+    const { deps } = makeDeps(null);
+    await expect(runReviewerTurn(deps as never, runArgs)).rejects.toBeInstanceOf(
+      DesktopReviewError,
+    );
+  });
+
+  it('cancelling the review cancels the turn on the machine', async () => {
+    const laptop = makeLaptop(() => {
+      /* the CLI keeps running until cancelled */
+    });
+    laptop.connect();
+    const listeners: Array<() => void> = [];
+    const signal = {
+      aborted: false,
+      onAbort(l: () => void) {
+        listeners.push(l);
+        return () => {};
+      },
+    };
+    const { deps } = makeDeps(laptop);
+    const pending = runReviewerTurn(deps as never, { ...runArgs, signal });
+    await new Promise((r) => setTimeout(r, 20));
+    const [turn] = turnFrames(laptop);
+    expect(turn).toBeDefined();
+    signal.aborted = true;
+    for (const l of listeners) l();
+    expect(laptop.frames).toContainEqual({ type: 'cancel', turnId: turn!.turnId });
+    // The app answers the cancel with a cancelled turn-done.
+    laptop.fromApp({
+      type: 'turn-done',
+      turnId: turn!.turnId,
+      sessionId: 'sess-1',
+      cancelled: true,
+    });
+    await expect(pending).rejects.toThrow('cancelled');
+  });
+});

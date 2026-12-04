@@ -24,6 +24,8 @@ import { loadPendingFindingFeedback, recordFindingFeedbackOutcomes } from './fin
 import { recordFailedTests } from './failed-tests-store.js';
 import { recordLogFailures } from './log-failures-store.js';
 import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
+import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
+import { postSessionSystemNote } from './desktop-reviewer.js';
 
 // Stub seams (tests only)
 
@@ -80,6 +82,11 @@ export function buildOrchestratorDeps(
     getGrokBin: routeDeps.getGrokBin ?? (() => 'grok'),
     getConfig: () => routeDeps.config,
     activeProcesses: routeDeps.activeProcesses,
+    desktop: {
+      registry: desktopRunnerRegistry,
+      postNote: (sessionId, body) => postSessionSystemNote(routeDeps, sessionId, body),
+      holdMs: routeDeps.config.desktopHeldTurnTtlMinutes * 60_000,
+    },
   });
 
   // One spawn helper, shared by both dispatch seams: the fix-dispatch loop
