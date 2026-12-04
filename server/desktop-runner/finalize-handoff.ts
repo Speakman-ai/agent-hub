@@ -1,7 +1,9 @@
 /**
  * Finalize on a desktop-run session: where it starts, and the move to the Hub.
  *
- * A person presses Finalize on the owning machine. With an app that runs
+ * A person presses Finalize on the owning machine, or Finalize automation
+ * starts it when a turn there ends at a level above Build
+ * (`startDesktopFinalizeForAutomation`). With an app that runs
  * Finalize steps (`finalize-local`), rebase, review and review fixes run on
  * the machine first (`finalize/desktop-finalize.ts`) and the hand-off below
  * happens only after the reviewer approves; the Hub run then reuses that
@@ -33,10 +35,18 @@ import type {
 import {
   claimDesktopFinalize,
   desktopFinalizeInFlight,
+  postAutomatedNoteOnce,
   releaseDesktopFinalize,
   runDesktopFinalize,
   type DesktopFinalizeOptions,
 } from '../finalize/desktop-finalize.js';
+import {
+  finalizeAutomationLabel,
+  resolveSessionFinalizeAutomation,
+  shouldAutoPushAfterReady,
+  shouldAutoStartFinalize,
+} from '../finalize/automation.js';
+import { finalizeLevelSetBy } from './turn-policy.js';
 import { isAgentHubHosted, hostedRepoExists } from '../native-pr/host.js';
 import { githubRepoOfProject } from '../remote-project-link.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
@@ -55,6 +65,8 @@ import { desktopRunnerRegistry, type DesktopRunnerRegistry } from './registry.js
 import { queueDesktopWorktreeCleanup } from './worktree-cleanup.js';
 import {
   claimDesktopHandoff,
+  desktopHandoffInFlight,
+  desktopRunnerState,
   desktopRunnerTarget,
   machineLabel,
   releaseDesktopHandoff,
@@ -65,7 +77,8 @@ export interface DesktopHandoffOptions {
   registry?: Pick<
     DesktopRunnerRegistry,
     'getRunner' | 'supports' | 'requestPush' | 'requestFinalizeGit' | 'on' | 'off'
-  >;
+  > &
+    Partial<Pick<DesktopRunnerRegistry, 'requestReviewDiff'>>;
   ownerOf?: (sessionId: string) => string | null;
   startFinalize?: typeof startFinalizeRunBackground;
   /** Where the pushed branch must be: the hosted repo, or GitHub. */
@@ -310,6 +323,8 @@ function launchDesktopFinalize(
     pushTarget: PushTarget;
     mode: 'full' | 'review';
     triggerSource: 'ui_button' | 'agent_block';
+    /** Set for automation: why it may no longer act, checked before each step. */
+    automationGate?: (forPush?: boolean) => string | null;
   },
   opts: DesktopHandoffOptions,
 ): void {
@@ -326,6 +341,7 @@ function launchDesktopFinalize(
       pushTarget,
       mode: args.mode,
       triggerSource: args.triggerSource,
+      ...(args.automationGate ? { automated: true, automationGate: args.automationGate } : {}),
     },
     {
       ...(opts.local ?? {}),
@@ -355,7 +371,13 @@ function launchDesktopFinalize(
               target,
               pushTarget,
             },
-            { ...opts, registry, localApprovalRunId: approvalRunId },
+            {
+              ...opts,
+              registry,
+              localApprovalRunId: approvalRunId,
+              triggerSource: args.triggerSource,
+              ...(args.automationGate ? { automationGate: args.automationGate } : {}),
+            },
           );
         } finally {
           releaseDesktopHandoff(session.id);
@@ -425,6 +447,160 @@ export function restartDesktopFinalizeForRuling(
   return { ok: true, runId: '', status: 'finalizing_local' };
 }
 
+export type DesktopAutomationStart =
+  | { ok: true }
+  | { ok: false; reason: DesktopAutomationRefusal | 'busy'; message: string };
+
+export type DesktopAutomationRefusal =
+  | 'not_desktop_run'
+  | 'manual'
+  | 'no_owner'
+  | 'level_not_owners'
+  | 'automation_off'
+  | 'desktop_runner_unsupported'
+  | 'no_git_host';
+
+/**
+ * Whether Finalize automation may act on this session right now, read from
+ * the live row and the connected machine. The one permission check for
+ * automated Finalize: launch calls it, and so does every later step that
+ * would act on the machine or push (`automationGate`), since the level, its
+ * setter, the owner or the machine's switch can change while a run waits.
+ * `detail` reads after "Finalize automation did not start: " or "stopped: ".
+ * A machine that is offline passes: the step waiting for it asks again.
+ */
+export function desktopAutomationRefusal(
+  deps: Pick<RouteDeps, 'stmts'>,
+  sessionId: string,
+  opts: Pick<DesktopHandoffOptions, 'registry' | 'ownerOf'> & {
+    expectedOwner?: string;
+    /** About to push: the level must be one that pushes, not only reviews. */
+    forPush?: boolean;
+  } = {},
+): { reason: DesktopAutomationRefusal; detail: string } | null {
+  const registry = opts.registry ?? desktopRunnerRegistry;
+  const session = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+  const target = session && !session.deleted_at ? desktopRunnerTarget(session) : null;
+  if (!session || !target) {
+    return { reason: 'not_desktop_run', detail: 'the session no longer runs on a machine.' };
+  }
+  const machine = machineLabel(target);
+  const level = resolveSessionFinalizeAutomation(session);
+  if (!shouldAutoStartFinalize(level)) {
+    return { reason: 'manual', detail: 'the session is at Build.' };
+  }
+  if (opts.forPush && !shouldAutoPushAfterReady(level)) {
+    return {
+      reason: 'manual',
+      detail: `the session is at ${finalizeAutomationLabel(level)}, which stops after review.`,
+    };
+  }
+  const owner = (opts.ownerOf ?? getSessionOwner)(session.id);
+  if (!owner) {
+    return { reason: 'no_owner', detail: `this session runs on ${machine} and has no owner.` };
+  }
+  if (opts.expectedOwner && owner !== opts.expectedOwner) {
+    return { reason: 'no_owner', detail: 'the session changed owner.' };
+  }
+  const setBy = finalizeLevelSetBy(deps.stmts, session);
+  if (setBy !== owner) {
+    return {
+      reason: 'level_not_owners',
+      detail: setBy
+        ? `this session runs on ${machine}, and someone other than its owner set its Finalize level. The owner can set the level again, or press Finalize.`
+        : `this session runs on ${machine}, and the Hub cannot tell that its owner set its Finalize level. The owner can set the level again, or press Finalize.`,
+    };
+  }
+  const state = desktopRunnerState(owner, target, registry as DesktopRunnerRegistry);
+  if (state.online && !state.automatedTurnsAllowed) {
+    return {
+      reason: 'automation_off',
+      detail: `automated turns are turned off in the desktop app on ${machine}. Press Finalize to run it yourself.`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Start Finalize from automation when a turn on the owner's machine ended:
+ * the same machine flow a person's press runs, acting for the owner. It may
+ * run only while `desktopAutomationRefusal` passes, checked here and again
+ * before each later machine step and the push. A machine that is offline
+ * does not stop it: the run waits for it to reconnect, with a note, and
+ * fails cleanly when the hold runs out. Refusals that hold across turns are
+ * posted once.
+ */
+export function startDesktopFinalizeForAutomation(
+  deps: RouteDeps,
+  args: { project: Project; card: KanbanCardRow; session: SessionRow },
+  opts: DesktopHandoffOptions = {},
+): DesktopAutomationStart {
+  const registry = opts.registry ?? desktopRunnerRegistry;
+  const { project, card, session } = args;
+  const target = desktopRunnerTarget(session);
+  if (!target) {
+    return { ok: false, reason: 'not_desktop_run', message: 'Not a desktop session.' };
+  }
+  const machine = machineLabel(target);
+  const level = resolveSessionFinalizeAutomation(session);
+  if (!shouldAutoStartFinalize(level)) {
+    return { ok: false, reason: 'manual', message: 'The session is at Build.' };
+  }
+  const refuse = (reason: DesktopAutomationRefusal, message: string): DesktopAutomationStart => {
+    postAutomatedNoteOnce(deps, session.id, message);
+    return { ok: false, reason, message };
+  };
+  const refusal = desktopAutomationRefusal(deps, session.id, opts);
+  if (refusal) {
+    return refuse(refusal.reason, `Finalize automation did not start: ${refusal.detail}`);
+  }
+  const owner = (opts.ownerOf ?? getSessionOwner)(session.id)!;
+  const pushTarget = desktopHandoffPushTarget(project);
+  if (!pushTarget) {
+    return refuse(
+      'no_git_host',
+      'Finalize automation did not start: the project is not hosted on this Hub and names no GitHub repo, so there is nowhere to push the branch.',
+    );
+  }
+  if (
+    registry.getRunner(owner, target.machineId) &&
+    !(
+      registry.supports(owner, target.machineId, 'finalize-local') &&
+      registry.supports(owner, target.machineId, 'review-turn')
+    )
+  ) {
+    return refuse(
+      'desktop_runner_unsupported',
+      `Finalize automation did not start: the desktop app on ${machine} is too old to run Finalize there. Update it, or press Finalize.`,
+    );
+  }
+  if (
+    deps.activeProcesses?.has(session.id) ||
+    desktopHandoffInFlight(session.id) ||
+    !claimDesktopFinalize(session.id)
+  ) {
+    return { ok: false, reason: 'busy', message: 'A turn or Finalize is already running.' };
+  }
+  launchDesktopFinalize(
+    deps,
+    {
+      project,
+      card,
+      session,
+      owner,
+      target,
+      pushTarget,
+      mode: 'full',
+      triggerSource: 'agent_block',
+      automationGate: (forPush?: boolean) =>
+        desktopAutomationRefusal(deps, session.id, { ...opts, expectedOwner: owner, forPush })
+          ?.detail ?? null,
+    },
+    opts,
+  );
+  return { ok: true };
+}
+
 class HandoffFailure extends Error {}
 
 /** The background part. Exported for tests; resolves once the hand-off settled. */
@@ -443,6 +619,10 @@ export async function runDesktopFinalizeHandoff(
     localApprovalRunId?: string | null;
     /** The phases the person asked for; the Hub run uses them. Default `full`. */
     mode?: FinalizeRunMode;
+    /** Recorded on the Hub run. Default `ui_button`. */
+    triggerSource?: 'ui_button' | 'agent_block';
+    /** Set for automation: why it may no longer act; checked right before the push. */
+    automationGate?: (forPush?: boolean) => string | null;
   } = {},
 ): Promise<void> {
   const registry = opts.registry ?? desktopRunnerRegistry;
@@ -463,6 +643,12 @@ export async function runDesktopFinalizeHandoff(
     const protectedBranches = [...new Set([origin.defaultBranch, baseBranch ?? ''])].filter(
       Boolean,
     );
+    // Read right before the push, after the awaits above: the level may have
+    // dropped to one that only reviews, or the machine's switch gone off.
+    const blocked = opts.automationGate?.(true);
+    if (blocked) {
+      throw new HandoffFailure(`Finalize automation did not push the branch: ${blocked}`);
+    }
     const pushed = await registry.requestPush(
       userId,
       target.machineId,
@@ -570,7 +756,7 @@ export async function runDesktopFinalizeHandoff(
       project,
       card: args.card,
       session: adoptedRow,
-      triggerSource: 'ui_button',
+      triggerSource: opts.triggerSource ?? 'ui_button',
       triggeredByUserId: userId,
       // The branch is already pushed, so judge the net diff against base.
       allowPushedHead: true,

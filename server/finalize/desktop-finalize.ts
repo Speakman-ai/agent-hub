@@ -23,6 +23,12 @@
  * commit (`local-approval.ts`) and goes on to checks, push and merge. A later
  * Finalize press on an unchanged head continues from a stored approval.
  *
+ * Finalize automation starts the same flow when a turn on the machine ends
+ * (`automated`): it stops quietly when the machine's diff against the base
+ * is empty or a run already finished for that commit, so fix turns that end
+ * without a new commit never restart it, and a stored approval hands off
+ * only at Build and Push or Auto Merge.
+ *
  * Anything that fails before the hand-off leaves the session desktop-run.
  * An app without `finalize-local` gets the earlier order: hand off first,
  * review on the Hub.
@@ -79,7 +85,8 @@ export function desktopRunWorktreeMarker(target: DesktopRunnerTarget): string {
   return `desktop:${target.machineId}`;
 }
 
-type Registry = Pick<DesktopRunnerRegistry, 'getRunner' | 'requestFinalizeGit' | 'on' | 'off'>;
+type Registry = Pick<DesktopRunnerRegistry, 'getRunner' | 'requestFinalizeGit' | 'on' | 'off'> &
+  Partial<Pick<DesktopRunnerRegistry, 'requestReviewDiff'>>;
 
 export interface DesktopFinalizeOptions {
   registry?: Registry;
@@ -105,11 +112,20 @@ export interface DesktopFinalizeArgs {
   mode: Extract<FinalizeRunMode, 'full' | 'review'>;
   /** The run's trigger, recorded on the row. */
   triggerSource: 'ui_button' | 'agent_block';
+  /** Started by Finalize automation at the end of a turn, not by a person. */
+  automated?: boolean;
+  /**
+   * For automation: why it may no longer act (null when it may), read from
+   * the live session and machine before every machine step and the hand-off.
+   */
+  automationGate?: (forPush?: boolean) => string | null;
 }
 
 /** How a desktop Finalize ended. Exported for tests. */
 export type DesktopFinalizeResult =
   | { kind: 'refused'; reason: string }
+  /** Automation found nothing to do for this commit; nothing was posted. */
+  | { kind: 'skipped'; reason: string }
   | { kind: 'failed'; runId: string | null; reason: string }
   | { kind: 'approved_local'; runId: string; headSha: string }
   | { kind: 'handed_off'; runId: string | null; headSha: string };
@@ -156,6 +172,27 @@ function postNote(
   if (row) deps.broadcast({ type: 'message', sessionId, message: row });
 }
 
+const lastAutomatedNote = new Map<string, string>();
+
+/**
+ * Post an automation note unless the same one was the last posted for the
+ * session, so a refusal that holds across turns is said once.
+ */
+export function postAutomatedNoteOnce(
+  deps: Pick<RouteDeps, 'stmts' | 'broadcast'>,
+  sessionId: string,
+  body: string,
+): void {
+  if (lastAutomatedNote.get(sessionId) === body) return;
+  lastAutomatedNote.set(sessionId, body);
+  postNote(deps, sessionId, body);
+}
+
+/** Forget the last automation note, once a run starts or the session is handed off. */
+export function clearAutomatedNote(sessionId: string): void {
+  lastAutomatedNote.delete(sessionId);
+}
+
 /** Resolve when the owner's machine is connected, false when the hold runs out. */
 function waitForMachine(
   registry: Registry,
@@ -196,6 +233,11 @@ export function createMachineGit(
     target: DesktopRunnerTarget;
     baseBranch: string;
     signal?: CancelSignal;
+    /**
+     * For automation: checked before each step is sent, after any wait for
+     * the machine, so nothing reaches it once automation may not act.
+     */
+    automationGate?: (forPush?: boolean) => string | null;
   },
   opts: Pick<DesktopFinalizeOptions, 'registry' | 'holdMs' | 'gitTimeoutMs'>,
 ) {
@@ -236,6 +278,14 @@ export function createMachineGit(
             : `${machine} did not reconnect in time.`,
         };
       }
+    }
+    const blocked = args.automationGate?.();
+    if (blocked) {
+      return {
+        ok: false,
+        code: 'automation_off',
+        message: `Finalize automation stopped: ${blocked}`,
+      };
     }
     return registry.requestFinalizeGit(
       args.ownerUserId,
@@ -427,6 +477,41 @@ async function resolveBaseBranch(
   return 'main';
 }
 
+function registry(opts: Pick<DesktopFinalizeOptions, 'registry'>): Registry {
+  return opts.registry ?? desktopRunnerRegistry;
+}
+
+/**
+ * True when the machine reports no changes on the session branch against the
+ * base. Anything it cannot answer counts as work: the run then reports it.
+ */
+async function nothingToShip(
+  reg: Registry,
+  req: {
+    ownerUserId: string;
+    machineId: string;
+    sessionId: string;
+    remoteProjectId: string;
+    baseBranch: string;
+  },
+): Promise<boolean> {
+  if (!reg.requestReviewDiff) return false;
+  const outcome = await reg.requestReviewDiff(req.ownerUserId, req.machineId, {
+    sessionId: req.sessionId,
+    remoteProjectId: req.remoteProjectId,
+    baseBranch: req.baseBranch,
+  });
+  if (!outcome.ok) return false;
+  const { diff } = outcome;
+  return (
+    !diff.fileListUnavailable &&
+    !diff.diffDegraded &&
+    diff.changedFiles.length === 0 &&
+    diff.omittedFileCount === 0 &&
+    diff.unifiedDiff.trim() === ''
+  );
+}
+
 /** Why a preflight state cannot be finalized, or null when it can. */
 export function preflightRefusal(
   state: FinalizeGitState,
@@ -489,6 +574,24 @@ export async function runDesktopFinalize(
   const machine = machineLabel(target);
   const { signal, abort } = createFinalizeRunSignal();
   let registeredRunId: string | null = null;
+  const automated = args.automated === true;
+  // Automation repeats at every turn end: a refusal is said once, not per turn.
+  const refuse = (reason: string, body: string): DesktopFinalizeResult => {
+    if (automated) postAutomatedNoteOnce(deps, session.id, body);
+    else postNote(deps, session.id, body);
+    return { kind: 'refused', reason };
+  };
+  // The level, its setter, the owner or the machine's switch can change
+  // while the run waits; automation acts only while the gate still passes.
+  const automationOff = (forPush = false): DesktopFinalizeResult | null => {
+    const blocked = automated ? (args.automationGate?.(forPush) ?? null) : null;
+    if (!blocked) return null;
+    return refuse(blocked, `Finalize automation stopped: ${blocked} Nothing was pushed.`);
+  };
+  const skip = (reason: string): DesktopFinalizeResult => {
+    console.log(`[desktop-finalize] session=${session.id} automation skipped: ${reason}`);
+    return { kind: 'skipped', reason };
+  };
   try {
     const baseBranch = await resolveBaseBranch(deps, args, opts);
     const machineGit = createMachineGit(
@@ -500,37 +603,48 @@ export async function runDesktopFinalize(
         target,
         baseBranch,
         signal,
+        ...(automated && args.automationGate ? { automationGate: args.automationGate } : {}),
       },
       opts,
     );
 
     const pre = await machineGit('status');
     if (!pre.ok) {
+      if (pre.code === 'automation_off') return refuse(pre.message, pre.message);
       const reason = `Finalize did not start: ${pre.message}`;
-      postNote(deps, session.id, stoppedNote(machine, reason));
-      return { kind: 'refused', reason };
+      return refuse(reason, stoppedNote(machine, reason));
     }
     // The status request may have waited hours for the machine: judge the
     // session as it is now.
+    const off = automationOff();
+    if (off) return off;
     const live = liveSession(deps, session.id, target);
     if (!live.ok) {
-      postNote(deps, session.id, stoppedNote(machine, live.reason));
-      return { kind: 'refused', reason: live.reason };
+      return refuse(live.reason, stoppedNote(machine, live.reason));
     }
     const refusal = preflightRefusal(pre.state, live.session, machine);
     if (refusal) {
-      postNote(deps, session.id, stoppedNote(machine, refusal));
-      return { kind: 'refused', reason: refusal };
+      return refuse(refusal, stoppedNote(machine, refusal));
     }
     const branch = pre.state.branch!;
     machineGit.lockBranch(branch);
+    const liveLevel = resolveSessionFinalizeAutomation(live.session);
+    if (automated && liveLevel === 'manual') {
+      return skip('the session is at Build, which never starts Finalize by itself');
+    }
 
     // A Finalize press on a head the machine already approved goes on from there.
     const stored =
       args.mode === 'full'
         ? latestLocalApprovalFor(deps.stmts, session.id, pre.state.headSha)
         : null;
+    if (stored && automated && !shouldAutoPushAfterReady(liveLevel)) {
+      return skip(`${machine} already approved this commit and the level stops after review`);
+    }
     if (stored) {
+      const offNow = automationOff(true);
+      if (offNow) return offNow;
+      clearAutomatedNote(session.id);
       postNote(
         deps,
         session.id,
@@ -540,15 +654,35 @@ export async function runDesktopFinalize(
       return { kind: 'handed_off', runId: stored.id, headSha: pre.state.headSha };
     }
 
+    // Automation reuses a finished run for the same commit instead of opening
+    // another: a run that failed, or fix turns that ended without a new
+    // commit, wait for new work rather than looping.
     const decision = resolveFinalizeAttempt({
       projectId: project.id,
       branch,
       headSha: pre.state.headSha,
       mode: 'review',
-      triggerSource: 'ui_button',
+      triggerSource: automated ? 'agent_block' : 'ui_button',
       lookup: (key) =>
         deps.stmts.getFinalizeRunByIdempotencyKey.get(key) as FinalizeRunRow | undefined,
     });
+    if (automated && decision.kind !== 'start') {
+      return skip(
+        `a Finalize run for ${pre.state.headSha.slice(0, 12)} is ${decision.kind === 'in_flight' ? 'running' : 'already done'}`,
+      );
+    }
+    if (automated) {
+      const nothing = await nothingToShip(registry(opts), {
+        ownerUserId,
+        machineId: target.machineId,
+        sessionId: session.id,
+        remoteProjectId: project.id,
+        baseBranch,
+      });
+      if (nothing) return skip(`the branch on ${machine} has no changes against ${baseBranch}`);
+      if (signal.aborted) return skip('cancelled');
+    }
+    clearAutomatedNote(session.id);
     if (decision.kind === 'in_flight') {
       const reason = 'A Finalize run is already in progress for this commit.';
       postNote(deps, session.id, reason);
@@ -636,6 +770,10 @@ export async function runDesktopFinalize(
         `**Approved on ${machine}** at \`${approvedSha.slice(0, 12)}\`. ${why} Nothing was pushed and the session still runs on ${machine}. Press Finalize to hand it to the Hub for checks${level === 'manual' || level === 'review' ? ', then push it yourself' : ''}.`,
         { desktopFinalize: { runId: outcome.runId, approvedSha, stoppedAt: 'approval' } },
       );
+      return { kind: 'approved_local', runId: outcome.runId, headSha: approvedSha };
+    }
+    const offAtApproval = automationOff(true);
+    if (offAtApproval) {
       return { kind: 'approved_local', runId: outcome.runId, headSha: approvedSha };
     }
     await opts.handoff({ approvalRunId: outcome.runId, headSha: approvedSha });

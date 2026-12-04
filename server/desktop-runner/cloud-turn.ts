@@ -145,10 +145,16 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * How a desktop-run turn ended: `completed` when the machine finished it
+ * without an error, which is when Finalize automation may look at it.
+ */
+export type DesktopTurnOutcome = 'completed' | 'cancelled' | 'failed' | 'undelivered';
+
 export async function runDesktopRunnerTurn(
   deps: DesktopTurnDeps,
   args: DesktopTurnArgs,
-): Promise<void> {
+): Promise<DesktopTurnOutcome> {
   const { sessionId, target } = args;
   const logger = deps.logger ?? { warn: (m: string) => console.warn(m) };
   const stored = new Set<string>();
@@ -186,7 +192,9 @@ export async function runDesktopRunnerTurn(
     storeMessage({ id: messageId, role: 'assistant', content: `⚠️ Error: ${text}` });
   };
 
+  let errored = false;
   const fail = (text: string) => {
+    errored = true;
     const messageId = uuidv4();
     storeError(messageId, text);
     deps.broadcast({ type: 'error', messageId, sessionId, error: text });
@@ -226,6 +234,7 @@ export async function runDesktopRunnerTurn(
       storeMessage(message);
     }
     if (type === 'error') {
+      errored = true;
       const messageId = str(event.messageId);
       const text = str(event.error);
       if (messageId && text) storeError(messageId, text);
@@ -248,7 +257,7 @@ export async function runDesktopRunnerTurn(
       args.onUndelivered({ code: 'update_app', reason: DESKTOP_RUN_UPDATE_APP_REFUSAL });
     } else fail(DESKTOP_RUN_UPDATE_APP_REFUSAL);
     deps.recomputeState(sessionId);
-    return;
+    return 'undelivered';
   }
   // An app too old to resolve placeholders keeps the Hub paths it always got.
   const skillPaths =
@@ -283,7 +292,7 @@ export async function runDesktopRunnerTurn(
       );
     } else fail(offline ? desktopRunnerOfflineMessage(target) : errorText(err));
     deps.recomputeState(sessionId);
-    return;
+    return 'undelivered';
   }
 
   const handle = wrapGuestChatProcess(() => turn.cancel());
@@ -303,12 +312,17 @@ export async function runDesktopRunnerTurn(
   }
   deps.recomputeState(sessionId);
 
+  let outcome: DesktopTurnOutcome = 'completed';
   try {
     for await (const event of turn.events) onEvent(event);
     const { cancelled } = await turn.done;
     storePartials();
-    if (cancelled) deps.broadcast({ type: 'interrupted', sessionId });
+    if (cancelled) {
+      outcome = 'cancelled';
+      deps.broadcast({ type: 'interrupted', sessionId });
+    } else if (errored) outcome = 'failed';
   } catch (err) {
+    outcome = 'failed';
     storePartials();
     const disconnected =
       err instanceof DesktopRunnerTurnError &&
@@ -328,4 +342,5 @@ export async function runDesktopRunnerTurn(
     deps.recomputeState(sessionId);
     deps.drainQueue(sessionId);
   }
+  return outcome;
 }

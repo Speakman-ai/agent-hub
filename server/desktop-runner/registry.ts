@@ -152,7 +152,8 @@ export type DesktopRunnerFinalizeGitOutcome =
         | 'unsupported'
         | 'disconnected'
         | 'timeout'
-        | 'cancelled';
+        | 'cancelled'
+        | 'automation_off';
       message: string;
       /** The worktree state, when the machine could read it (e.g. `dirty`). */
       state?: FinalizeGitState;

@@ -6,7 +6,7 @@
  */
 import '../test/setup.js';
 import { v4 as uuidv4 } from 'uuid';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb, getStmts } from '../db.js';
 import type { KanbanCardRow, MessageRow, Project, RouteDeps, SessionRow } from '../types.js';
 import type { FinalizeGitState } from '../../shared/utils/desktopRunnerProtocol.js';
@@ -22,6 +22,8 @@ import {
   type DesktopFinalizeOptions,
 } from './desktop-finalize.js';
 import { abortFinalizeRunInProcess, createFinalizeRunSignal } from './run-abort-registry.js';
+import { computeIdempotencyKey } from './finalize-keys.js';
+import type { ReviewDiffPayload } from '../../shared/utils/desktopRunnerProtocol.js';
 import type { OrchestratorDeps, OrchestratorOptions, OrchestratorOutcome } from './orchestrator.js';
 
 const stmts = getStmts();
@@ -78,7 +80,11 @@ const deps = () => ({ stmts, broadcast: vi.fn() }) as unknown as RouteDeps;
 function run(
   session: SessionRow,
   registry: ReturnType<typeof fakeRegistry>['registry'],
-  over: Partial<DesktopFinalizeOptions> & { mode?: 'full' | 'review' } = {},
+  over: Partial<DesktopFinalizeOptions> & {
+    mode?: 'full' | 'review';
+    automated?: boolean;
+    automationGate?: () => string | null;
+  } = {},
 ) {
   const handoff = vi.fn().mockResolvedValue(undefined);
   const runFinalize = vi
@@ -94,7 +100,13 @@ function run(
       target: desktopRunnerTarget(session)!,
       pushTarget: 'hub',
       mode: over.mode ?? 'full',
-      triggerSource: 'ui_button',
+      triggerSource: over.automated ? 'agent_block' : 'ui_button',
+      ...(over.automated
+        ? {
+            automated: true,
+            automationGate: over.automationGate ?? (() => switchGate(registry)),
+          }
+        : {}),
     },
     {
       registry: registry as never,
@@ -111,6 +123,14 @@ function run(
     handoff,
     runFinalize: (over.runFinalize as unknown as typeof runFinalize | undefined) ?? runFinalize,
   };
+}
+
+/** The machine-switch part of the real gate (`desktopAutomationRefusal`). */
+function switchGate(registry: { getRunner: (u: string, m: string) => unknown }): string | null {
+  const info = registry.getRunner(OWNER, MACHINE) as { automatedTurns?: boolean } | null;
+  return info?.automatedTurns === false
+    ? 'automated turns are turned off in the desktop app on Laptop.'
+    : null;
 }
 
 describe('preflight on the machine', () => {
@@ -502,5 +522,344 @@ describe('the rebase on the machine', () => {
       { sessionId: session.id, remoteProjectId: project.id, op: 'rebase', baseBranch: 'release/1' },
       undefined,
     );
+  });
+});
+
+function diff(changedFiles: string[]): ReviewDiffPayload {
+  return {
+    baseSha: 'b'.repeat(40),
+    headSha: HEAD,
+    changedFiles,
+    unifiedDiff: changedFiles.length ? 'diff --git a/x b/x' : '',
+    omittedFileCount: 0,
+    omittedFiles: [],
+    severedPatch: false,
+    diffDegraded: false,
+    fileListUnavailable: false,
+  };
+}
+
+function insertRun(sessionId: string, status: string, mode: 'review' | 'full' = 'review'): string {
+  const runId = `run-${uuidv4()}`;
+  const key = computeIdempotencyKey({
+    projectId: project.id,
+    branch: 'feat/x',
+    headSha: HEAD,
+    mode,
+    attempt: 1,
+  });
+  stmts.insertFinalizeRun.run(
+    runId,
+    card.id,
+    sessionId,
+    project.id,
+    'feat/x',
+    HEAD,
+    key,
+    'queued',
+    null,
+    'agent_block',
+    `desktop:${MACHINE}`,
+    OWNER,
+    OWNER,
+    `${OWNER}@local`,
+    null,
+    Date.now(),
+    mode,
+  );
+  getDb().prepare('UPDATE finalize_runs SET status = ? WHERE id = ?').run(status, runId);
+  return runId;
+}
+
+describe('started by Finalize automation', () => {
+  // Every test uses the same project, branch and head, so the same run keys.
+  beforeEach(() => {
+    getDb().prepare('DELETE FROM finalize_runs WHERE project_id = ?').run(project.id);
+  });
+
+  it('runs the same review flow and hands off at Auto Merge', async () => {
+    const session = createSession('merge');
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const requestReviewDiff = vi.fn(async () => ({ ok: true as const, diff: diff(['a.ts']) }));
+    const { promise, handoff, runFinalize } = run(
+      session,
+      { ...fake.registry, requestReviewDiff } as never,
+      { automated: true },
+    );
+    expect(await promise).toMatchObject({ kind: 'handed_off', runId: 'local-run' });
+    expect(runFinalize.mock.calls[0][1]).toMatchObject({
+      triggerSource: 'agent_block',
+      triggeredByUserId: OWNER,
+      mode: 'review',
+    });
+    expect(handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops at approval at Build and Review', async () => {
+    const session = createSession('review');
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const { promise, handoff } = run(session, fake.registry, { automated: true });
+    expect(await promise).toMatchObject({ kind: 'approved_local' });
+    expect(handoff).not.toHaveBeenCalled();
+  });
+
+  it('skips quietly when the branch on the machine has nothing against the base', async () => {
+    const session = createSession('merge');
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const requestReviewDiff = vi.fn(async () => ({ ok: true as const, diff: diff([]) }));
+    const { promise, runFinalize, handoff } = run(
+      session,
+      { ...fake.registry, requestReviewDiff } as never,
+      { automated: true },
+    );
+    expect(await promise).toMatchObject({ kind: 'skipped' });
+    expect(requestReviewDiff).toHaveBeenCalledWith(OWNER, MACHINE, {
+      sessionId: session.id,
+      remoteProjectId: project.id,
+      baseBranch: 'main',
+    });
+    expect(runFinalize).not.toHaveBeenCalled();
+    expect(handoff).not.toHaveBeenCalled();
+    expect(messages(session.id)).toHaveLength(0);
+  });
+
+  it.each(['failed', 'disputed', 'cancelled'])(
+    'does not open another run for a commit whose run is %s',
+    async (status) => {
+      const session = createSession('merge');
+      insertRun(session.id, status);
+      const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+      const { promise, runFinalize } = run(session, fake.registry, { automated: true });
+      expect(await promise).toMatchObject({ kind: 'skipped' });
+      expect(runFinalize).not.toHaveBeenCalled();
+      expect(messages(session.id)).toHaveLength(0);
+    },
+  );
+
+  it('does not hand off a stored approval below Build and Push', async () => {
+    const session = createSession('review');
+    const runId = insertRun(session.id, 'queued');
+    stmts.setFinalizeRunRunner.run(MACHINE, 'Laptop', null, runId);
+    stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
+    stmts.markFinalizeRunReadyToPush.run(HEAD, runId);
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const { promise, handoff, runFinalize } = run(session, fake.registry, { automated: true });
+    expect(await promise).toMatchObject({ kind: 'skipped' });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(runFinalize).not.toHaveBeenCalled();
+  });
+
+  it('says once that the worktree is dirty, not at every turn end', async () => {
+    const session = createSession('merge');
+    const fake = fakeRegistry(() => ({ ok: true, state: state({ dirtyFiles: ['a.ts'] }) }));
+    expect(await run(session, fake.registry, { automated: true }).promise).toMatchObject({
+      kind: 'refused',
+    });
+    expect(await run(session, fake.registry, { automated: true }).promise).toMatchObject({
+      kind: 'refused',
+    });
+    expect(messages(session.id).filter((m) => m.includes('uncommitted changes'))).toHaveLength(1);
+  });
+
+  it('waits for an offline machine and starts when it reconnects', async () => {
+    const session = createSession('merge');
+    let online = false;
+    let onConnect: ((info: { userId: string; machineId: string }) => void) | null = null;
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const registry = {
+      ...fake.registry,
+      getRunner: vi.fn(() => (online ? ({ machineId: MACHINE } as never) : null)),
+      on: vi.fn((_e: string, fn: typeof onConnect) => {
+        onConnect = fn;
+      }),
+    };
+    const { promise, runFinalize, handoff } = run(session, registry, {
+      automated: true,
+      holdMs: 60_000,
+    });
+    await vi.waitFor(() => expect(onConnect).not.toBeNull());
+    expect(messages(session.id).at(-1)).toContain('waiting for Laptop to reconnect');
+    expect(runFinalize).not.toHaveBeenCalled();
+    online = true;
+    onConnect!({ userId: OWNER, machineId: MACHINE });
+    expect(await promise).toMatchObject({ kind: 'handed_off' });
+    expect(runFinalize).toHaveBeenCalledTimes(1);
+    expect(handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails cleanly at the hold limit and leaves the session local', async () => {
+    const session = createSession('merge');
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }), false);
+    const { promise, runFinalize, handoff } = run(session, fake.registry, { automated: true });
+    expect(await promise).toMatchObject({ kind: 'refused' });
+    expect(runFinalize).not.toHaveBeenCalled();
+    expect(handoff).not.toHaveBeenCalled();
+    expect(messages(session.id).at(-1)).toContain('did not reconnect in time');
+    expect(desktopRunnerTarget(stmts.getSession.get(session.id) as SessionRow)).not.toBeNull();
+  });
+
+  it('a step mid-run waits for the machine and resumes when it is back', async () => {
+    const session = createSession('merge');
+    let online = true;
+    let onConnect: ((info: { userId: string; machineId: string }) => void) | null = null;
+    const fake = fakeRegistry(() => ({ ok: true, state: state({ rebase: 'rebased' }) }));
+    const registry = {
+      ...fake.registry,
+      getRunner: vi.fn(() => (online ? ({ machineId: MACHINE } as never) : null)),
+      on: vi.fn((_e: string, fn: typeof onConnect) => {
+        onConnect = fn;
+      }),
+    };
+    const machineGit = createMachineGit(
+      deps(),
+      {
+        sessionId: session.id,
+        remoteProjectId: project.id,
+        ownerUserId: OWNER,
+        target: desktopRunnerTarget(session)!,
+        baseBranch: 'main',
+      },
+      { registry: registry as never, holdMs: 60_000 },
+    );
+    expect(await machineGit('status')).toMatchObject({ ok: true });
+    online = false;
+    const rebase = machineGit('rebase');
+    await vi.waitFor(() => expect(onConnect).not.toBeNull());
+    expect(messages(session.id).at(-1)).toContain('waiting for Laptop to reconnect');
+    online = true;
+    onConnect!({ userId: OWNER, machineId: MACHINE });
+    expect(await rebase).toMatchObject({ ok: true, state: { rebase: 'rebased' } });
+    expect(fake.ops).toEqual(['status', 'rebase']);
+  });
+
+  it('stops when the machine reconnects with automated turns switched off', async () => {
+    const session = createSession('merge');
+    let info: { machineId: string; automatedTurns?: boolean } | null = null;
+    let onConnect: ((i: { userId: string; machineId: string }) => void) | null = null;
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const registry = {
+      ...fake.registry,
+      getRunner: vi.fn(() => info as never),
+      on: vi.fn((_e: string, fn: typeof onConnect) => {
+        onConnect = fn;
+      }),
+    };
+    const { promise, runFinalize, handoff } = run(session, registry, {
+      automated: true,
+      holdMs: 60_000,
+    });
+    await vi.waitFor(() => expect(onConnect).not.toBeNull());
+    info = { machineId: MACHINE, automatedTurns: false };
+    onConnect!({ userId: OWNER, machineId: MACHINE });
+    expect(await promise).toMatchObject({ kind: 'refused' });
+    // Nothing reaches the machine once it is back with the switch off.
+    expect(fake.ops).toEqual([]);
+    expect(runFinalize).not.toHaveBeenCalled();
+    expect(handoff).not.toHaveBeenCalled();
+    expect(messages(session.id).at(-1)).toContain('automated turns are turned off');
+  });
+
+  it('does not hand off when automated turns are switched off during the review', async () => {
+    const session = createSession('merge');
+    let automatedTurns = true;
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const registry = {
+      ...fake.registry,
+      getRunner: vi.fn(() => ({ machineId: MACHINE, automatedTurns }) as never),
+    };
+    const runFinalize = vi.fn(async () => {
+      automatedTurns = false;
+      return { kind: 'ready_to_push', runId: 'local-run' };
+    });
+    const { promise, handoff } = run(session, registry, {
+      automated: true,
+      runFinalize: runFinalize as never,
+    });
+    expect(await promise).toMatchObject({ kind: 'approved_local' });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(messages(session.id).at(-1)).toContain('automated turns are turned off');
+  });
+
+  it('a person pressing Finalize is not stopped by the switch', async () => {
+    const session = createSession('merge');
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const registry = {
+      ...fake.registry,
+      getRunner: vi.fn(() => ({ machineId: MACHINE, automatedTurns: false }) as never),
+    };
+    const { promise, handoff } = run(session, registry);
+    expect(await promise).toMatchObject({ kind: 'handed_off' });
+    expect(handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends no rebase when the machine reconnects mid-run with automated turns off', async () => {
+    const session = createSession('merge');
+    let info: { machineId: string; automatedTurns?: boolean } | null = { machineId: MACHINE };
+    let onConnect: ((i: { userId: string; machineId: string }) => void) | null = null;
+    const fake = fakeRegistry(() => ({ ok: true, state: state({ rebase: 'rebased' }) }));
+    const registry = {
+      ...fake.registry,
+      getRunner: vi.fn(() => info as never),
+      on: vi.fn((_e: string, fn: typeof onConnect) => {
+        onConnect = fn;
+      }),
+    };
+    const machineGit = createMachineGit(
+      deps(),
+      {
+        sessionId: session.id,
+        remoteProjectId: project.id,
+        ownerUserId: OWNER,
+        target: desktopRunnerTarget(session)!,
+        baseBranch: 'main',
+        automationGate: () => switchGate(registry),
+      },
+      { registry: registry as never, holdMs: 60_000 },
+    );
+    expect(await machineGit('status')).toMatchObject({ ok: true });
+    info = null;
+    const rebase = machineGit('rebase');
+    await vi.waitFor(() => expect(onConnect).not.toBeNull());
+    info = { machineId: MACHINE, automatedTurns: false };
+    onConnect!({ userId: OWNER, machineId: MACHINE });
+    expect(await rebase).toMatchObject({ ok: false, code: 'automation_off' });
+    expect(fake.ops).toEqual(['status']);
+  });
+
+  it('does not hand off a stored approval when someone else changed the level during the wait', async () => {
+    const session = createSession('review');
+    const runId = insertRun(session.id, 'queued');
+    stmts.setFinalizeRunRunner.run(MACHINE, 'Laptop', null, runId);
+    stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
+    stmts.markFinalizeRunReadyToPush.run(HEAD, runId);
+    let online = false;
+    let onConnect: ((i: { userId: string; machineId: string }) => void) | null = null;
+    const fake = fakeRegistry(() => ({ ok: true, state: state() }));
+    const registry = {
+      ...fake.registry,
+      getRunner: vi.fn(() => (online ? ({ machineId: MACHINE } as never) : null)),
+      on: vi.fn((_e: string, fn: typeof onConnect) => {
+        onConnect = fn;
+      }),
+    };
+    let setBy = OWNER;
+    const { promise, handoff } = run(session, registry, {
+      automated: true,
+      holdMs: 60_000,
+      automationGate: () =>
+        setBy === OWNER ? null : 'someone other than its owner set its Finalize level.',
+    });
+    await vi.waitFor(() => expect(onConnect).not.toBeNull());
+    // Raised to Auto Merge by another member while the machine was away.
+    getDb()
+      .prepare("UPDATE sessions SET finalize_automation = 'merge' WHERE id = ?")
+      .run(session.id);
+    setBy = 'someone-else';
+    online = true;
+    onConnect!({ userId: OWNER, machineId: MACHINE });
+    expect(await promise).toMatchObject({ kind: 'refused' });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(fake.ops).toEqual([]);
+    expect(messages(session.id).at(-1)).toContain('someone other than its owner');
   });
 });
