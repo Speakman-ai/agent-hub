@@ -640,3 +640,120 @@ describe('devtools control audit and observations', () => {
     expect(out.markdown).toContain('[intercepted: r1 stub 200]');
   });
 });
+
+describe('evaluate in a frame is judged by the frame', () => {
+  /** A page on `page` embedding a frame of `frameSite`; `frames` resolves it. */
+  async function inFrame(page: Site, frameSite: Site, opts: { approve?: boolean } = {}) {
+    const frameOrigin = new URL(SITES[frameSite]).origin;
+    const frame = {
+      id: 'AB'.repeat(16),
+      parentId: 'MAIN',
+      url: SITES[frameSite],
+      origin: frameOrigin,
+      outOfProcess: true,
+    };
+    const r = await step(
+      { tool: 'devtools', op: 'evaluate', expression: 'document.title', frame: '#widget' },
+      page,
+      {
+        approve: opts.approve,
+        answer: (a) =>
+          a.op === 'frames'
+            ? { ok: true, tab: tab(SITES[page]), data: okData('frames', { frames: [frame] }) }
+            : { ok: true, tab: tab(SITES[page]), data: okData(a.op) },
+      },
+    );
+    const ran = r.acted().find((c) => c.action.op === 'evaluate');
+    return { ...r, ran, frame };
+  }
+
+  it('an unlisted frame on an allowed page asks, naming the frame site and the page', async () => {
+    const { asked, ran, out, frame } = await inFrame('allowed', 'unlisted');
+    expect(out.hostExit).toBe(0);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      op: 'devtools_evaluate',
+      url: 'https://unlisted.example.org/',
+    });
+    expect(asked[0].description).toContain(
+      'in a frame of https://unlisted.example.org embedded in https://allowed.example.com',
+    );
+    // Run in the frame resolved, pinned to its site and to the tab's.
+    expect(ran!.action).toMatchObject({ frame: frame.id, frameOrigin: frame.origin });
+    expect(ran!.opts?.expectOrigin).toBe('https://allowed.example.com');
+  });
+
+  it('an allowed frame on an unlisted page runs without asking', async () => {
+    const { asked, ran } = await inFrame('unlisted', 'allowed');
+    expect(asked).toHaveLength(0);
+    expect(ran).toBeDefined();
+  });
+
+  it('a blocked frame refuses without running, even on an allowed page', async () => {
+    const { out, ran, asked } = await inFrame('allowed', 'blocked');
+    expect(out.hostExit).toBe(1);
+    expect(out.hostDetail).toBe('blocked_domain');
+    expect(asked).toHaveLength(0);
+    expect(ran).toBeUndefined();
+  });
+
+  it('a loopback frame is open, a denied approval runs nothing', async () => {
+    expect((await inFrame('unlisted', 'loopback')).asked).toHaveLength(0);
+    const denied = await inFrame('allowed', 'unlisted', { approve: false });
+    expect(denied.out.hostDetail).toBe('approval_denied');
+    expect(denied.ran).toBeUndefined();
+  });
+
+  it('a frame lookup that finds nothing runs nothing', async () => {
+    const r = await step(
+      { tool: 'devtools', op: 'evaluate', expression: '1', frame: 'url:nope' },
+      'allowed',
+      {
+        answer: (a) =>
+          a.op === 'frames'
+            ? { ok: false, op: 'frames', code: 'no_match', error: 'No frame matches "url:nope".' }
+            : { ok: true, tab: tab(SITES.allowed), data: okData(a.op) },
+      },
+    );
+    expect(r.out.hostExit).toBe(1);
+    expect(r.acted().some((c) => c.action.op === 'evaluate')).toBe(false);
+  });
+
+  it('frames lists sites, withholding the address of a frame the agent may not read', async () => {
+    const r = await step({ tool: 'devtools', op: 'frames' }, 'allowed', {
+      answer: () => ({
+        ok: true,
+        tab: tab(SITES.allowed),
+        data: okData('frames', {
+          frames: [
+            {
+              id: 'MAIN',
+              parentId: null,
+              url: SITES.allowed,
+              origin: 'https://allowed.example.com',
+              outOfProcess: false,
+            },
+            {
+              id: 'B',
+              parentId: 'MAIN',
+              url: 'https://blocked.example.com/secret?token=1',
+              origin: 'https://blocked.example.com',
+              name: 'secret-name',
+              outOfProcess: true,
+            },
+          ],
+        }),
+      }),
+    });
+    expect(r.out.hostExit).toBe(0);
+    expect(r.out.markdown).toContain('MAIN (page) · https://allowed.example.com');
+    expect(r.out.markdown).toContain('B (in MAIN) · https://blocked.example.com · out of process');
+    expect(r.out.markdown).not.toContain('token=1');
+    expect(r.out.markdown).not.toContain('secret-name');
+  });
+
+  it('intercept approval says the rule reaches frames and workers of other sites', async () => {
+    const { asked } = await step(OPS.intercept, 'unlisted');
+    expect(asked[0].description).toContain('embedded frames and workers whatever their own site');
+  });
+});

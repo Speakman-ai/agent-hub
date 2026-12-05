@@ -13,6 +13,9 @@ import {
   matchInterceptRule,
   normalizeDevtoolsUrl,
   parseKeyChord,
+  resolveFrameRef,
+  devtoolsControlOpKind,
+  type DevtoolsFrameInfo,
   type InterceptRule,
   type PausedRequestInfo,
 } from './devtoolsControl.js';
@@ -491,4 +494,93 @@ describe('the parsed form survives a second parse', () => {
       expect(twice).toEqual({ ok: true, action: once });
     });
   }
+});
+
+describe('frames and child targets', () => {
+  const frames: DevtoolsFrameInfo[] = [
+    {
+      id: 'MAIN',
+      parentId: null,
+      url: 'http://localhost:3000/',
+      origin: 'http://localhost:3000',
+      outOfProcess: false,
+    },
+    {
+      id: 'AB'.repeat(16),
+      parentId: 'MAIN',
+      url: 'https://pay.example/checkout?x=1',
+      origin: 'https://pay.example',
+      outOfProcess: true,
+    },
+  ];
+
+  it('resolves a frame by id, by url: substring or glob, and leaves selectors to the page', () => {
+    expect(resolveFrameRef(frames, 'AB'.repeat(16))).toBe(frames[1]);
+    expect(resolveFrameRef(frames, 'url:pay.example/checkout')).toBe(frames[1]);
+    expect(resolveFrameRef(frames, 'url:https://pay.example/*')).toBe(frames[1]);
+    // The page itself is never a url: match.
+    expect(resolveFrameRef(frames, 'url:localhost')).toBeNull();
+    expect(resolveFrameRef(frames, 'CD'.repeat(16))).toBeNull();
+    expect(resolveFrameRef(frames, 'iframe#pay')).toBe('selector');
+  });
+
+  it('a child target request is bound to the top-level site, not its own', () => {
+    const rule = {
+      url: '*/api/*',
+      action: 'block' as const,
+      id: 'r1',
+      origin: 'http://localhost:3000',
+      createdAt: 0,
+      hits: 0,
+    };
+    const req = {
+      url: 'https://pay.example/api/charge',
+      method: 'POST',
+      resourceType: 'XHR',
+      pageOrigin: 'http://localhost:3000',
+      frameOrigin: null,
+      responseStage: false,
+    };
+    expect(matchInterceptRule([rule], req)).toBeNull();
+    expect(matchInterceptRule([rule], { ...req, childTarget: true })).toBe(rule);
+    expect(
+      matchInterceptRule([rule], {
+        ...req,
+        childTarget: true,
+        pageOrigin: 'https://other.example',
+      }),
+    ).toBeNull();
+  });
+
+  it('parses frames and bypass_service_worker, and shows the bypass in the badge', () => {
+    expect(parseDevtoolsAction({ op: 'frames', frame: '#x' })).toMatchObject({
+      ok: true,
+      action: { op: 'frames', frame: '#x' },
+    });
+    expect(parseDevtoolsAction({ op: 'bypass_service_worker' })).toMatchObject({
+      ok: true,
+      action: { on: true },
+    });
+    expect(parseDevtoolsAction({ op: 'bypass_service_worker', on: false })).toMatchObject({
+      action: { on: false },
+    });
+    expect(parseDevtoolsAction({ op: 'bypass_service_worker', on: 'yes' }).ok).toBe(false);
+    expect(
+      controlBadgeText({ rules: [], emulation: {}, throttle: {}, serviceWorkerBypass: true }),
+    ).toBe('SW bypass');
+    expect(devtoolsControlOpKind('frames')).toBe('read');
+  });
+
+  it('keeps the server frame pin on evaluate only with a frame', () => {
+    expect(
+      parseDevtoolsAction({
+        op: 'evaluate',
+        expression: '1',
+        frame: 'F',
+        frameOrigin: 'https://a.example',
+      }),
+    ).toMatchObject({ action: { frame: 'F', frameOrigin: 'https://a.example' } });
+    const noFrame = parseDevtoolsAction({ op: 'evaluate', expression: '1', frameOrigin: 'x' });
+    expect(noFrame.ok && 'frameOrigin' in noFrame.action).toBe(false);
+  });
 });

@@ -41,6 +41,8 @@ export const DEVTOOLS_CONTROL_OPS = [
   'intercept',
   'intercept_list',
   'intercept_remove',
+  'bypass_service_worker',
+  'frames',
   'throttle',
   'emulate',
   'clear_cache',
@@ -99,6 +101,8 @@ export const DEVTOOLS_CONTROL_OP_KINDS: Readonly<
   intercept: 'intercept',
   intercept_list: 'none',
   intercept_remove: 'none',
+  bypass_service_worker: 'read',
+  frames: 'read',
   switch_tab: 'none',
   close_tab: 'none',
   status: 'none',
@@ -407,6 +411,11 @@ export interface PausedRequestInfo {
   frameOrigin: string | null;
   /** Paused after the response arrived (Fetch requestStage Response). */
   responseStage: boolean;
+  /**
+   * Paused on a child target's session (an out-of-process iframe or a
+   * worker) rather than the tab's page session.
+   */
+  childTarget?: boolean;
 }
 
 /** Rules that need the response before they can act. */
@@ -452,7 +461,10 @@ export function matchInterceptRule(
     // Only while the tab shows the site the rule was approved on, and only
     // for responses that site's own documents will use (interceptConsumer).
     if (rule.origin === null || rule.origin !== req.pageOrigin) continue;
-    if (interceptConsumer(req) !== rule.origin) continue;
+    // A frame or worker in a child target belongs to the tab: the rule
+    // reaches it while the tab's top-level page is the bound site, whatever
+    // the frame's or worker's own site. The approval says so.
+    if (!req.childTarget && interceptConsumer(req) !== rule.origin) continue;
     if (rule.method && rule.method.toUpperCase() !== req.method.toUpperCase()) continue;
     if (rule.resourceType?.length) {
       const t = req.resourceType.toLowerCase();
@@ -625,8 +637,21 @@ export interface DevtoolsDialogInfo {
   url: string;
 }
 
+/** Child targets of a tab that interception rules reach, attached now. */
+export interface InterceptReach {
+  /** Out-of-process iframes. */
+  frames: number;
+  /** Dedicated and shared workers. */
+  workers: number;
+  serviceWorkers: number;
+}
+
 export interface DevtoolsControlStatus {
   rules: InterceptRule[];
+  /** Page requests skip the service worker (Network.setBypassServiceWorker). */
+  serviceWorkerBypass?: boolean;
+  /** Child targets the rules reach now; absent when not known. */
+  reach?: InterceptReach;
   emulation: EmulationState;
   throttle: ThrottleState;
   dialog: DevtoolsDialogInfo | null;
@@ -639,9 +664,11 @@ export function controlBadgeText(s: {
   rules: readonly unknown[];
   emulation: EmulationState;
   throttle: ThrottleState;
+  serviceWorkerBypass?: boolean;
 }): string | null {
   const parts: string[] = [];
   if (s.rules.length) parts.push(`${s.rules.length} intercept${s.rules.length === 1 ? '' : 's'}`);
+  if (s.serviceWorkerBypass) parts.push('SW bypass');
   const net = s.throttle.network;
   if (net) {
     parts.push(
@@ -744,8 +771,18 @@ export type DevtoolsControlAction =
   | ({
       op: 'evaluate';
       expression: string;
-      /** A same-origin iframe, by CSS selector. */
+      /**
+       * Run in an iframe instead of the page: a frame id (from the `frames`
+       * op), `url:` and a substring or glob of the frame's URL, or a CSS
+       * selector of the iframe element in the page. Any origin, in process
+       * or out of it.
+       */
       frame?: string;
+      /**
+       * Set by the server, never the agent: the frame's site it judged.
+       * The browser refuses when the frame shows another site by then.
+       */
+      frameOrigin?: string | null;
       awaitPromise: boolean;
       timeoutMs: number;
       maxBytes: number;
@@ -769,6 +806,12 @@ export type DevtoolsControlAction =
   | ({ op: 'intercept'; rule: InterceptRuleSpec } & TabArg)
   | ({ op: 'intercept_list' } & TabArg)
   | ({ op: 'intercept_remove'; id: string | 'all' } & TabArg)
+  | ({ op: 'bypass_service_worker'; on: boolean } & TabArg)
+  | ({
+      op: 'frames';
+      /** Only the frame this names (as evaluate's `frame`): resolved, not listed. */
+      frame?: string;
+    } & TabArg)
   | ({
       op: 'throttle';
       network?: (NetworkConditions & { preset?: string }) | null;
@@ -1346,11 +1389,14 @@ export function parseDevtoolsControlAction(
         );
       }
       const frame = s(raw.frame);
+      const frameOrigin =
+        typeof raw.frameOrigin === 'string' && raw.frameOrigin ? raw.frameOrigin : undefined;
       return ok({
         op,
         ...tab,
         expression,
         ...(frame ? { frame } : {}),
+        ...(frame && frameOrigin ? { frameOrigin } : {}),
         awaitPromise: raw.awaitPromise !== false,
         timeoutMs: timeoutArg(raw, EVALUATE_DEFAULT_TIMEOUT_MS, EVALUATE_MAX_TIMEOUT_MS),
         maxBytes: clampInt(raw.maxBytes, 256, EVALUATE_MAX_BYTES, EVALUATE_DEFAULT_BYTES),
@@ -1444,6 +1490,16 @@ export function parseDevtoolsControlAction(
     }
     case 'intercept_list':
       return ok({ op, ...tab });
+    case 'frames': {
+      const frame = s(raw.frame);
+      return ok({ op, ...tab, ...(frame ? { frame } : {}) });
+    }
+    case 'bypass_service_worker': {
+      const on = raw.on ?? raw.bypass ?? raw.enabled;
+      if (on !== undefined && typeof on !== 'boolean')
+        return bad('devtools bypass_service_worker on must be true or false');
+      return ok({ op, ...tab, on: on !== false });
+    }
     case 'intercept_remove': {
       const id = raw.all === true ? 'all' : s(raw.id ?? raw.rule);
       if (!id)
@@ -1566,6 +1622,10 @@ export interface DevtoolsControlData {
   value?: DevtoolsEvaluateValue;
   exception?: DevtoolsEvaluateError;
   status?: DevtoolsControlStatus;
+  /** For `frames`: the tab's frames, page first. */
+  frames?: DevtoolsFrameInfo[];
+  /** For `evaluate` in a frame: the frame it ran in. */
+  frame?: DevtoolsFrameInfo;
   /** For new_tab and switch_tab: the tab the agent works in now. */
   tab?: DevtoolsTabInfo;
 }
@@ -1598,4 +1658,45 @@ export function throttleText(t: ThrottleState): string {
     t.cpuRate ? `CPU ${t.cpuRate}x` : null,
   ].filter(Boolean);
   return thr.length ? thr.join(', ') : 'none';
+}
+
+// ------------------------------------------------------------- frames
+
+export interface DevtoolsFrameInfo {
+  /** The protocol frame id; pass it as evaluate's `frame`. */
+  id: string;
+  parentId: string | null;
+  url: string;
+  /** The frame document's security origin; null when unknown or opaque. */
+  origin: string | null;
+  name?: string;
+  /** In a process of its own (a child target session), not the page's. */
+  outOfProcess: boolean;
+}
+
+/**
+ * The frame an evaluate `frame` argument names when it is not a CSS
+ * selector: an exact frame id, or `url:` and a substring or `*` glob of
+ * the frame's URL (the first match, page order). `selector` when the
+ * argument should be looked up in the page as a selector; null when an id
+ * or URL form matched nothing.
+ */
+export function resolveFrameRef(
+  frames: readonly DevtoolsFrameInfo[],
+  ref: string,
+): DevtoolsFrameInfo | 'selector' | null {
+  const byId = frames.find((f) => f.id === ref);
+  if (byId) return byId;
+  const m = /^url:\s*(.+)$/i.exec(ref);
+  if (m) {
+    const want = m[1].trim();
+    const children = frames.filter((f) => f.parentId !== null);
+    return (
+      children.find((f) =>
+        want.includes('*') ? interceptUrlMatches(want, f.url) : f.url.includes(want),
+      ) ?? null
+    );
+  }
+  // A frame id is 32 hex digits; anything else is a selector.
+  return /^[0-9A-F]{32}$/i.test(ref) ? null : 'selector';
 }

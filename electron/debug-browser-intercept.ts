@@ -14,8 +14,25 @@
  *   continues delayed ones. The controller calls it when the tab closes, the
  *   connection drops, the window closes or someone presses Reset.
  *
- * Only the tab's own page target is intercepted: requests of out-of-process
- * iframes and of service workers are not.
+ * Child targets: the recorder attaches every out-of-process iframe and
+ * worker of the tab (Target.setAutoAttach with flatten) and hands their
+ * sessions here; nothing attaches a second client. Fetch is enabled per
+ * session, so while rules exist each child session of an interceptable type
+ * gets the same patterns, and its paused requests are answered on the
+ * session they arrived on. New children are made to wait for the debugger
+ * while rules exist (`waitForDebuggerOnStart`), so Fetch is on before their
+ * first request; they are resumed right after, with a deadline. A child that
+ * detaches takes its paused requests with it.
+ *
+ * Binding: a rule applies while the tab's top-level page shows the site it
+ * was set up on. On the page session it touches only responses that site's
+ * documents use (`interceptConsumer`); in a child target it touches every
+ * request, since the frame or worker belongs to that page.
+ *
+ * Service workers: requests a worker makes (its fetches, cache filling) pause
+ * on its session. A page request the worker answers from its cache never
+ * reaches the network, so no rule sees it; the controller offers bypassing
+ * the worker for the tab (Network.setBypassServiceWorker) for that.
  */
 import {
   INTERCEPT_HANDLE_TIMEOUT_MS,
@@ -25,13 +42,27 @@ import {
   fetchUrlPattern,
   interceptNeedsResponse,
   matchInterceptRule,
+  type InterceptReach,
   type InterceptRule,
   type InterceptRuleSpec,
 } from '../shared/utils/devtoolsControl.js';
 
+/** Child target types whose requests rules reach. */
+export const INTERCEPT_CHILD_TYPES: ReadonlySet<string> = new Set([
+  'iframe',
+  'worker',
+  'shared_worker',
+  'service_worker',
+]);
+
+/** A new child target held at start is resumed after at most this long. */
+export const CHILD_RESUME_TIMEOUT_MS = 1000;
+
 export interface InterceptTransport {
-  /** A command on the tab's page session. */
-  command(method: string, params?: object): Promise<any>;
+  /** A command on the tab's page session, or on a child target's session. */
+  command(method: string, params?: object, sessionId?: string): Promise<any>;
+  /** Child target sessions attached now (the recorder's). */
+  childTargets?(): Array<{ sessionId: string | null; type: string }>;
   /** The tab's document origin now; null when unknown. */
   pageOrigin(): string | null;
   /** The security origin of a frame of the tab by its protocol frame id; null when unknown. */
@@ -108,8 +139,13 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
   const handleTimeoutMs = opts.handleTimeoutMs ?? INTERCEPT_HANDLE_TIMEOUT_MS;
   const rules: InterceptRule[] = [];
   const hits = new Map<string, string>();
-  /** Paused requests not answered yet: their deadline timers. */
-  const pending = new Map<string, { deadline: unknown; delay: unknown | null }>();
+  /** Paused requests not answered yet, by `${session}|${requestId}`: their deadline timers. */
+  const pending = new Map<
+    string,
+    { deadline: unknown; delay: unknown | null; requestId: string; session: string | undefined }
+  >();
+  /** Child target sessions rules reach, by session id: their target type. */
+  const children = new Map<string, string>();
   let nextRule = 1;
   let enabled = false;
   let disposed = false;
@@ -127,6 +163,35 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
     }));
   }
 
+  /** Fire and forget on a child session: it may be gone by now. */
+  function childCommand(session: string, method: string, params: object): Promise<void> {
+    return transport.command(method, params, session).then(
+      () => {},
+      (err: unknown) =>
+        log(`[intercept] ${method} on ${session} failed: ${(err as Error)?.message ?? err}`),
+    );
+  }
+
+  /**
+   * While rules exist, new children of `session` (the page when undefined)
+   * wait for the debugger at start, so Fetch is on before they send anything.
+   */
+  function holdChildren(session: string | undefined, hold: boolean): Promise<void> {
+    const params = { autoAttach: true, waitForDebuggerOnStart: hold, flatten: true };
+    if (session) return childCommand(session, 'Target.setAutoAttach', params);
+    return transport.command('Target.setAutoAttach', params).then(
+      () => {},
+      (err: unknown) =>
+        log(`[intercept] Target.setAutoAttach failed: ${(err as Error)?.message ?? err}`),
+    );
+  }
+
+  function learnChildren() {
+    for (const c of transport.childTargets?.() ?? []) {
+      if (c.sessionId && INTERCEPT_CHILD_TYPES.has(c.type)) children.set(c.sessionId, c.type);
+    }
+  }
+
   function applyPatterns(): Promise<void> {
     sync = sync.then(async () => {
       if (disposed && !enabled) return;
@@ -134,9 +199,26 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
       try {
         if (live.length) {
           await transport.command('Fetch.enable', { patterns: live });
+          const was = enabled;
           enabled = true;
+          learnChildren();
+          await Promise.all([
+            ...[...children.keys()].map((s) =>
+              childCommand(s, 'Fetch.enable', { patterns: live }).then(() =>
+                was ? undefined : holdChildren(s, true),
+              ),
+            ),
+            was ? Promise.resolve() : holdChildren(undefined, true),
+          ]);
         } else if (enabled) {
           enabled = false;
+          await Promise.all([
+            ...[...children.keys()].flatMap((s) => [
+              childCommand(s, 'Fetch.disable', {}),
+              holdChildren(s, false),
+            ]),
+            holdChildren(undefined, false),
+          ]);
           await transport.command('Fetch.disable', {});
         }
       } catch (err) {
@@ -149,24 +231,74 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
     return done;
   }
 
-  /** Answer a paused request once; later answers (the deadline, a delay) do nothing. */
-  function answer(requestId: string, method: string, params: object): void {
-    const p = pending.get(requestId);
+  /**
+   * A child target attached (Target.attachedToTarget, seen before the
+   * recorder resumes it). While rules exist, Fetch goes on its session first
+   * thing, then the target runs: right after, or after the deadline.
+   */
+  function onAttached(params: any): void {
+    const session = typeof params?.sessionId === 'string' ? params.sessionId : '';
+    const type = String(params?.targetInfo?.type ?? '');
+    if (!session || !INTERCEPT_CHILD_TYPES.has(type) || disposed) return;
+    children.set(session, type);
+    if (!enabled) return;
+    const live = patterns();
+    if (!live.length) return;
+    // Sent synchronously: commands on one session run in order, so this is
+    // in effect before the recorder's Runtime.runIfWaitingForDebugger.
+    const enable = childCommand(session, 'Fetch.enable', { patterns: live });
+    // After the recorder's own setAutoAttach for the child (sent in the same
+    // event dispatch), so grandchildren are held too.
+    queueMicrotask(() => {
+      if (enabled && children.has(session)) void holdChildren(session, true);
+    });
+    if (params?.waitingForDebugger) {
+      let resumed = false;
+      const resume = () => {
+        if (resumed) return;
+        resumed = true;
+        clearTimer(timer);
+        void childCommand(session, 'Runtime.runIfWaitingForDebugger', {});
+      };
+      const timer = setTimer(resume, CHILD_RESUME_TIMEOUT_MS);
+      void enable.then(resume);
+    }
+  }
+
+  /** A child target went: Chromium dropped its paused requests with it. */
+  function onDetached(params: any): void {
+    const session = typeof params?.sessionId === 'string' ? params.sessionId : '';
+    if (!session) return;
+    children.delete(session);
+    for (const [key, p] of [...pending]) {
+      if (p.session !== session) continue;
+      clearTimer(p.deadline);
+      if (p.delay !== null) clearTimer(p.delay);
+      pending.delete(key);
+    }
+  }
+
+  /** Answer a paused request once, on its session; later answers (the deadline, a delay) do nothing. */
+  function answer(key: string, method: string, params: object): void {
+    const p = pending.get(key);
     if (!p) return;
-    pending.delete(requestId);
+    pending.delete(key);
     clearTimer(p.deadline);
     if (p.delay !== null) clearTimer(p.delay);
-    transport.command(method, { requestId, ...params }).catch((err: unknown) => {
+    const { requestId, session } = p;
+    const send = (m: string, extra: object) =>
+      session
+        ? transport.command(m, { requestId, ...extra }, session)
+        : transport.command(m, { requestId, ...extra });
+    send(method, params).catch((err: unknown) => {
       // The request may be gone (the page navigated); nothing waits on it then.
       log(`[intercept] ${method} failed: ${(err as Error)?.message ?? err}`);
-      if (method !== 'Fetch.continueRequest') {
-        transport.command('Fetch.continueRequest', { requestId }).catch(() => {});
-      }
+      if (method !== 'Fetch.continueRequest') send('Fetch.continueRequest', {}).catch(() => {});
     });
   }
 
-  function letThrough(requestId: string) {
-    answer(requestId, 'Fetch.continueRequest', {});
+  function letThrough(key: string) {
+    answer(key, 'Fetch.continueRequest', {});
   }
 
   function recordHit(rule: InterceptRule, networkId: string | undefined) {
@@ -178,27 +310,28 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
     changed();
   }
 
-  /** Fetch.requestPaused on the tab's page session. */
-  function onPaused(params: any): void {
+  /** Fetch.requestPaused on the tab's page session, or on a child's (`session`). */
+  function onPaused(params: any, session?: string): void {
     const requestId = typeof params?.requestId === 'string' ? params.requestId : '';
-    if (!requestId || pending.has(requestId)) return;
+    const key = `${session ?? ''}|${requestId}`;
+    if (!requestId || pending.has(key)) return;
     const deadline = setTimer(() => {
-      if (pending.has(requestId)) {
+      if (pending.has(key)) {
         log(`[intercept] request ${requestId} not answered in ${handleTimeoutMs} ms; continued`);
-        letThrough(requestId);
+        letThrough(key);
       }
     }, handleTimeoutMs);
-    pending.set(requestId, { deadline, delay: null });
+    pending.set(key, { deadline, delay: null, requestId, session });
     try {
-      handle(requestId, params);
+      handle(key, params, session);
     } catch (err) {
       log(`[intercept] handler failed: ${(err as Error)?.message ?? err}`);
-      letThrough(requestId);
+      letThrough(key);
     }
   }
 
-  function handle(requestId: string, params: any) {
-    if (disposed) return letThrough(requestId);
+  function handle(key: string, params: any, session: string | undefined) {
+    if (disposed) return letThrough(key);
     const responseStage =
       params.responseStatusCode !== undefined || params.responseErrorReason !== undefined;
     const rule = matchInterceptRule(rules, {
@@ -207,32 +340,35 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
       resourceType: String(params.resourceType ?? 'Other'),
       pageOrigin: transport.pageOrigin(),
       frameOrigin:
-        typeof params.frameId === 'string' ? transport.frameOrigin(params.frameId) : null,
+        !session && typeof params.frameId === 'string'
+          ? transport.frameOrigin(params.frameId)
+          : null,
       responseStage,
+      childTarget: !!session,
     });
     // A failed response has nothing to modify.
-    if (!rule || params.responseErrorReason !== undefined) return letThrough(requestId);
+    if (!rule || params.responseErrorReason !== undefined) return letThrough(key);
     const networkId = typeof params.networkId === 'string' ? params.networkId : undefined;
     recordHit(rule, networkId);
     const requestHeaders = headerList(params.request?.headers);
     switch (rule.action) {
       case 'block':
-        return answer(requestId, 'Fetch.failRequest', { errorReason: 'BlockedByClient' });
+        return answer(key, 'Fetch.failRequest', { errorReason: 'BlockedByClient' });
       case 'delay': {
-        const p = pending.get(requestId);
+        const p = pending.get(key);
         if (!p) return;
-        p.delay = setTimer(() => letThrough(requestId), rule.delayMs ?? 0);
+        p.delay = setTimer(() => letThrough(key), rule.delayMs ?? 0);
         return;
       }
       case 'stub':
-        return answer(requestId, 'Fetch.fulfillRequest', {
+        return answer(key, 'Fetch.fulfillRequest', {
           responseCode: rule.status ?? 200,
           responseHeaders: stubHeaders(rule, requestHeaders),
           body: Buffer.from(rule.body ?? '', 'utf8').toString('base64'),
         });
       case 'modify': {
         if (!responseStage) {
-          return answer(requestId, 'Fetch.continueRequest', {
+          return answer(key, 'Fetch.continueRequest', {
             headers: applyHeaderChanges(requestHeaders, rule.requestHeaders),
           });
         }
@@ -242,13 +378,13 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
           rule.responseHeaders,
         );
         if (rule.body !== undefined) {
-          return answer(requestId, 'Fetch.fulfillRequest', {
+          return answer(key, 'Fetch.fulfillRequest', {
             responseCode: status,
             responseHeaders: withoutLengthHeaders(headers),
             body: Buffer.from(rule.body, 'utf8').toString('base64'),
           });
         }
-        return answer(requestId, 'Fetch.continueResponse', {
+        return answer(key, 'Fetch.continueResponse', {
           responseCode: status,
           responseHeaders: headers,
         });
@@ -258,6 +394,19 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
 
   return {
     onPaused,
+    onAttached,
+    onDetached,
+    /** Child targets the rules reach now, by kind. */
+    reach(): InterceptReach {
+      learnChildren();
+      const out: InterceptReach = { frames: 0, workers: 0, serviceWorkers: 0 };
+      for (const type of children.values()) {
+        if (type === 'iframe') out.frames++;
+        else if (type === 'service_worker') out.serviceWorkers++;
+        else out.workers++;
+      }
+      return out;
+    },
     /** Add a rule set up on `origin`; resolves once Fetch pauses its requests. */
     async add(spec: InterceptRuleSpec, origin: string | null): Promise<InterceptRule> {
       if (disposed) throw new Error('Interception for this tab was torn down.');
@@ -323,6 +472,7 @@ export function createTabInterceptor(transport: InterceptTransport, opts: Interc
       }
       if (connected) await applyPatterns().catch(() => {});
       else enabled = false;
+      children.clear();
       hits.clear();
     },
   };

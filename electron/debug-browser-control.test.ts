@@ -8,6 +8,7 @@ import {
   createDevtoolsRouter,
   dialogAnswer,
   isDomainHeld,
+  treeFrameOrigin,
   typingSteps,
   type ControlBrowser,
   type ControlCapture,
@@ -63,7 +64,8 @@ function fakeWorld(
   } = {},
 ) {
   let clock = 1_000_000;
-  const sent: Array<{ method: string; params: any }> = [];
+  const sent: Array<{ method: string; params: any; session?: string }> = [];
+  let children: Array<{ sessionId: string; type: string; url: string }> = [];
   const watchers = new Set<(m: string, p: any, s?: string) => void>();
   let attach: { state: 'recording' | 'paused'; since: number } = { state: 'recording', since: 1 };
   let navMark = 0;
@@ -71,50 +73,52 @@ function fakeWorld(
   let netLastId = 0;
   let loading = false;
   let url = `${ORIGIN}/form`;
-  const hooks = new Map<string, (params: any) => Promise<any> | any>();
-  const emit = (method: string, params: any) => {
-    for (const w of [...watchers]) w(method, params, undefined);
+  const hooks = new Map<string, (params: any, session?: string) => Promise<any> | any>();
+  const emit = (method: string, params: any, session?: string) => {
+    for (const w of [...watchers]) w(method, params, session);
   };
   const info = () => (typeof opts.info === 'function' ? opts.info() : (opts.info ?? READY));
-  const command = vi.fn(async (_tab: number, method: string, params: any = {}) => {
-    sent.push({ method, params });
-    const hook = hooks.get(method);
-    if (hook) return hook(params);
-    switch (method) {
-      case 'Page.getFrameTree':
-        return { frameTree: { frame: { id: 'F1', securityOrigin: opts.origin ?? ORIGIN } } };
-      case 'Page.createIsolatedWorld':
-        return { executionContextId: 7 };
-      case 'Runtime.callFunctionOn': {
-        const fn = params.functionDeclaration;
-        const args = (params.arguments ?? []).map((a: { value: unknown }) => a.value);
-        if (fn === RESOLVE_TARGET) {
-          return args[2] === 'element'
-            ? { result: { objectId: 'el-1' } }
-            : { result: { value: info() } };
+  const command = vi.fn(
+    async (_tab: number, method: string, params: any = {}, session?: string) => {
+      sent.push({ method, params, ...(session ? { session } : {}) });
+      const hook = hooks.get(method);
+      if (hook) return hook(params, session);
+      switch (method) {
+        case 'Page.getFrameTree':
+          return { frameTree: { frame: { id: 'F1', securityOrigin: opts.origin ?? ORIGIN } } };
+        case 'Page.createIsolatedWorld':
+          return { executionContextId: 7 };
+        case 'Runtime.callFunctionOn': {
+          const fn = params.functionDeclaration;
+          const args = (params.arguments ?? []).map((a: { value: unknown }) => a.value);
+          if (fn === RESOLVE_TARGET) {
+            return args[2] === 'element'
+              ? { result: { objectId: 'el-1' } }
+              : { result: { value: info() } };
+          }
+          if (fn === FOCUS_ELEMENT) return { result: { value: { focused: true, had: true } } };
+          if (fn === READ_FIELD) return { result: { value: { value: 'hello', chars: 5 } } };
+          if (fn === FILE_INPUT_FOR) return { result: { objectId: 'file-1' } };
+          if (fn === FILE_INPUT_INFO) return { result: { value: { multiple: false } } };
+          if (fn === SERIALIZE_VALUE) return { result: { value: { text: '{"a":1}', chars: 7 } } };
+          if (fn === FOCUS_FRAME || fn === POINT_FRAME) return { result: { value: { ok: true } } };
+          if (fn === ACTIVE_ELEMENT) return { result: { objectId: 'active-1' } };
+          if (fn === FIELD_INFO) {
+            return {
+              result: {
+                value: { editable: true, disabled: false, readonly: false, desc: 'input#q' },
+              },
+            };
+          }
+          return { result: { value: { length: 1, y: 0, max: 0 } } };
         }
-        if (fn === FOCUS_ELEMENT) return { result: { value: { focused: true, had: true } } };
-        if (fn === READ_FIELD) return { result: { value: { value: 'hello', chars: 5 } } };
-        if (fn === FILE_INPUT_FOR) return { result: { objectId: 'file-1' } };
-        if (fn === FILE_INPUT_INFO) return { result: { value: { multiple: false } } };
-        if (fn === SERIALIZE_VALUE) return { result: { value: { text: '{"a":1}', chars: 7 } } };
-        if (fn === FOCUS_FRAME || fn === POINT_FRAME) return { result: { value: { ok: true } } };
-        if (fn === ACTIVE_ELEMENT) return { result: { objectId: 'active-1' } };
-        if (fn === FIELD_INFO) {
-          return {
-            result: {
-              value: { editable: true, disabled: false, readonly: false, desc: 'input#q' },
-            },
-          };
-        }
-        return { result: { value: { length: 1, y: 0, max: 0 } } };
+        case 'Page.getLayoutMetrics':
+          return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 } };
+        default:
+          return {};
       }
-      case 'Page.getLayoutMetrics':
-        return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 } };
-      default:
-        return {};
-    }
-  });
+    },
+  );
   const capture: ControlCapture = {
     command,
     watchProtocol: (_tab, w) => {
@@ -122,6 +126,7 @@ function fakeWorld(
       return () => watchers.delete(w);
     },
     attachState: () => attach,
+    childTargets: () => children.map((c) => ({ ...c })),
     query: (_tab: number, buffer: string) =>
       buffer === 'network' ? { lastId: netLastId, records: netRecords } : { lastId: navMark },
   };
@@ -212,6 +217,9 @@ function fakeWorld(
     navigate: (to: string) => {
       url = to;
       navMark++;
+    },
+    setChildren: (list: Array<{ sessionId: string; type: string; url: string }>) => {
+      children = list;
     },
   };
 }
@@ -692,10 +700,10 @@ describe('Take over and Reset stop an op at once', () => {
 
   it("Take over during an evaluate in a frame stops the page's running script", async () => {
     const w = fakeWorld();
-    w.hooks.set('Runtime.evaluate', () => ({ result: { type: 'object', objectId: 'win-1' } }));
+    withFrames(w);
     // The frame's script loops forever: Runtime.callFunctionOn never answers.
     w.hooks.set('Runtime.callFunctionOn', (p) =>
-      p.objectId === 'win-1' ? new Promise(() => {}) : { result: { value: { ok: true } } },
+      p.objectId === 'doc-C1' ? new Promise(() => {}) : { result: { value: { ok: true } } },
     );
     const running = w.control.run(
       act({ op: 'evaluate', expression: 'while (true) {}', frame: '#child', timeoutMs: 20_000 }),
@@ -1145,18 +1153,295 @@ describe('evaluate', () => {
     expect(ok(await second).value).toMatchObject({ text: '2' });
   });
 
-  it('runs in a frame through its window', async () => {
+  it("runs in a same-origin frame by selector, through the frame's own document", async () => {
     const w = fakeWorld();
-    w.hooks.set('Runtime.evaluate', () => ({ result: { type: 'object', objectId: 'win-1' } }));
+    withFrames(w);
     w.hooks.set('Runtime.callFunctionOn', (p) =>
-      p.objectId === 'win-1' ? { result: { type: 'number', value: 3 } } : { result: { value: {} } },
+      p.objectId === 'doc-C1'
+        ? { result: { type: 'number', value: 3 } }
+        : { result: { value: {} } },
     );
     const r = ok(
       await w.control.run(act({ op: 'evaluate', expression: '1+2', frame: '#child' }), 1),
     );
     expect(r.value).toMatchObject({ type: 'number', text: '3' });
+    expect(r.frame).toMatchObject({ id: 'C1', origin: ORIGIN, outOfProcess: false });
+    const call = w.sent.find(
+      (s) => s.method === 'Runtime.callFunctionOn' && s.params?.objectId === 'doc-C1',
+    )!;
+    expect(call.params.functionDeclaration).toContain('globalThis.eval');
+    expect(call.session).toBeUndefined();
+  });
+
+  it('runs in an out-of-process iframe on its own session, by frame id and by URL', async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    const byId = ok(
+      await w.control.run(
+        act({ op: 'evaluate', expression: 'location.host', frame: OOPIF_ID, frameOrigin: PAY }),
+        1,
+      ),
+    );
+    expect(byId.value).toMatchObject({ text: '"pay.example"' });
+    const call = w.sent.find(
+      (s) => s.method === 'Runtime.callFunctionOn' && s.params?.objectId === `doc-${OOPIF_ID}`,
+    )!;
+    expect(call.session).toBe('S-pay');
+    expect(call.params.arguments).toEqual([{ value: 'location.host' }]);
+    const byUrl = ok(
+      await w.control.run(
+        act({ op: 'evaluate', expression: '1', frame: 'url:pay.example/*', frameOrigin: PAY }),
+        1,
+      ),
+    );
+    expect(byUrl.frame).toMatchObject({ id: OOPIF_ID, outOfProcess: true });
+  });
+
+  it('runs in an iframe nested in an out-of-process frame through that session', async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    w.hooks.set('Runtime.callFunctionOn', (p, s) =>
+      p.objectId === 'doc-N1' && s === 'S-pay'
+        ? { result: { type: 'string', value: 'nested' } }
+        : { result: { value: {} } },
+    );
+    const r = ok(
+      await w.control.run(
+        act({ op: 'evaluate', expression: 'name', frame: 'N1', frameOrigin: PAY }),
+        1,
+      ),
+    );
+    expect(r.value).toMatchObject({ text: '"nested"' });
+    expect(
+      w.sent.find((s) => s.method === 'Page.createIsolatedWorld' && s.params.frameId === 'N1')!,
+    ).toMatchObject({
+      session: 'S-pay',
+      params: { frameId: 'N1' },
+    });
+  });
+
+  it('refuses a frame that shows another site than the server judged, and an unpinned cross-site one', async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    expect(
+      await w.control.run(
+        act({
+          op: 'evaluate',
+          expression: '1',
+          frame: OOPIF_ID,
+          frameOrigin: 'https://other.example',
+        }),
+        1,
+      ),
+    ).toMatchObject({ ok: false, code: 'tab_changed' });
+    expect(
+      await w.control.run(act({ op: 'evaluate', expression: '1', frame: OOPIF_ID }), 1),
+    ).toMatchObject({ ok: false, code: 'tab_changed' });
+    expect(w.sent.some((s) => s.session === 'S-pay' && s.method === 'Runtime.evaluate')).toBe(
+      false,
+    );
+  });
+
+  it('runs nothing when the frame navigated to another site after it was looked up', async () => {
+    const w = fakeWorld();
+    const { realOrigin } = withFrames(w);
+    // The tree said pay.example; the document in the frame now is another site's.
+    realOrigin[OOPIF_ID] = 'https://evil.example';
+    expect(
+      await w.control.run(
+        act({ op: 'evaluate', expression: 'steal()', frame: OOPIF_ID, frameOrigin: PAY }),
+        1,
+      ),
+    ).toMatchObject({ ok: false, code: 'tab_changed' });
+    expect(
+      w.sent.some(
+        (s) =>
+          s.method === 'Runtime.callFunctionOn' &&
+          JSON.stringify(s.params.arguments ?? []).includes('steal()'),
+      ),
+    ).toBe(false);
+  });
+
+  it('an out-of-process frame keeps its session when the page tree fills the frame cap', async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    const base = w.hooks.get('Page.getFrameTree')!;
+    w.hooks.set('Page.getFrameTree', (p, s) => {
+      if (s) return base(p, s);
+      const fillers = Array.from({ length: 199 }, (_, i) => ({
+        frame: { id: `X${i}`, parentId: 'F1', url: `${ORIGIN}/x`, securityOrigin: ORIGIN },
+      }));
+      return {
+        frameTree: {
+          frame: { id: 'F1', url: `${ORIGIN}/form`, securityOrigin: ORIGIN },
+          childFrames: [
+            { frame: { id: OOPIF_ID, parentId: 'F1', url: `${PAY}/form`, securityOrigin: PAY } },
+            ...fillers,
+          ],
+        },
+      };
+    });
+    const r = ok(
+      await w.control.run(
+        act({ op: 'evaluate', expression: '1', frame: OOPIF_ID, frameOrigin: PAY }),
+        1,
+      ),
+    );
+    expect(r.frame).toMatchObject({ outOfProcess: true });
+    expect(
+      w.sent.find(
+        (s) => s.method === 'Runtime.callFunctionOn' && s.params?.objectId === `doc-${OOPIF_ID}`,
+      )!.session,
+    ).toBe('S-pay');
+  });
+
+  it('runs in srcdoc and about:blank frames by the origin they inherit', async () => {
+    const w = fakeWorld();
+    const { realOrigin } = withFrames(w);
+    for (const id of ['S1', 'B1']) {
+      const r = ok(await w.control.run(act({ op: 'evaluate', expression: '1', frame: id }), 1));
+      expect(r.frame).toMatchObject({ id, origin: ORIGIN });
+      expect(
+        w.sent.some(
+          (s) => s.method === 'Runtime.callFunctionOn' && s.params?.objectId === `doc-${id}`,
+        ),
+      ).toBe(true);
+    }
+    // An opaque (sandboxed) document is refused.
+    realOrigin.B1 = 'null';
+    expect(
+      await w.control.run(act({ op: 'evaluate', expression: '1', frame: 'B1' }), 1),
+    ).toMatchObject({ ok: false, code: 'tab_changed' });
+  });
+
+  it('a frame the tree reports opaque is listed with no site and never runs', async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    const base = w.hooks.get('Page.getFrameTree')!;
+    w.hooks.set('Page.getFrameTree', (p, s) => {
+      const tree = base(p, s);
+      if (!s) {
+        tree.frameTree.childFrames.push({
+          frame: { id: 'X1', parentId: 'F1', url: 'about:srcdoc', securityOrigin: 'null' },
+        });
+      }
+      return tree;
+    });
+    const listed = ok(await w.control.run(act({ op: 'frames' }), 1));
+    expect(listed.frames.find((f: any) => f.id === 'X1').origin).toBeNull();
+    expect(
+      await w.control.run(act({ op: 'evaluate', expression: '1', frame: 'X1' }), 1),
+    ).toMatchObject({ ok: false, code: 'tab_changed' });
+  });
+
+  it('names a frame that matches nothing', async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    expect(
+      await w.control.run(act({ op: 'evaluate', expression: '1', frame: 'url:nowhere' }), 1),
+    ).toMatchObject({ ok: false, code: 'no_match' });
+  });
+
+  it('lists every frame with its site, out-of-process ones from their sessions', async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    const r = ok(await w.control.run(act({ op: 'frames' }), 1));
+    expect(r.frames.map((f: any) => [f.id, f.origin, f.outOfProcess])).toEqual([
+      ['F1', ORIGIN, false],
+      ['C1', ORIGIN, false],
+      ['S1', ORIGIN, false],
+      ['B1', ORIGIN, false],
+      [OOPIF_ID, PAY, true],
+      ['N1', PAY, true],
+    ]);
+    const one = ok(await w.control.run(act({ op: 'frames', frame: '#pay' }), 1));
+    expect(one.frames).toEqual([expect.objectContaining({ id: OOPIF_ID })]);
   });
 });
+
+const PAY = 'https://pay.example';
+const OOPIF_ID = 'AB'.repeat(16);
+
+/**
+ * A page with a same-origin iframe (C1, element #child) and an out-of-process
+ * iframe of pay.example (element #pay) on child session S-pay, which holds a
+ * nested frame N1.
+ */
+function withFrames(w: ReturnType<typeof fakeWorld>) {
+  /** Each frame's real security origin, as an isolated world in it reads it. */
+  const realOrigin: Record<string, string> = {
+    F1: ORIGIN,
+    C1: ORIGIN,
+    S1: ORIGIN,
+    B1: ORIGIN,
+    [OOPIF_ID]: PAY,
+    N1: PAY,
+  };
+  w.setChildren([{ sessionId: 'S-pay', type: 'iframe', url: `${PAY}/form` }]);
+  w.hooks.set('Page.getFrameTree', (_p, s) =>
+    s === 'S-pay'
+      ? {
+          frameTree: {
+            frame: { id: OOPIF_ID, parentId: 'F1', url: `${PAY}/form`, securityOrigin: PAY },
+            childFrames: [
+              { frame: { id: 'N1', parentId: OOPIF_ID, url: `${PAY}/n`, securityOrigin: PAY } },
+            ],
+          },
+        }
+      : {
+          frameTree: {
+            frame: { id: 'F1', url: `${ORIGIN}/form`, securityOrigin: ORIGIN },
+            childFrames: [
+              { frame: { id: 'C1', parentId: 'F1', url: `${ORIGIN}/c`, securityOrigin: ORIGIN } },
+              // Chromium reports "://" for a srcdoc frame; its document has the parent's origin.
+              { frame: { id: 'S1', parentId: 'F1', url: 'about:srcdoc', securityOrigin: '://' } },
+              { frame: { id: 'B1', parentId: 'F1', url: 'about:blank', securityOrigin: '://' } },
+              { frame: { id: OOPIF_ID, parentId: 'F1', url: `${PAY}/form`, securityOrigin: PAY } },
+            ],
+          },
+        },
+  );
+  const contexts = new Map<number, string>();
+  const nodes: string[] = [];
+  const nodeOf = (frameId: string) => {
+    if (!nodes.includes(frameId)) nodes.push(frameId);
+    return nodes.indexOf(frameId) + 1;
+  };
+  w.hooks.set('Page.createIsolatedWorld', (p) => {
+    const id = 500 + contexts.size;
+    contexts.set(id, p.frameId);
+    return { executionContextId: id };
+  });
+  w.hooks.set('Runtime.evaluate', (p, s) => {
+    const frameId = contexts.get(p.contextId);
+    if (frameId && p.expression === 'self.origin')
+      return { result: { type: 'string', value: realOrigin[frameId] } };
+    if (frameId && p.expression === 'document')
+      return { result: { type: 'object', objectId: `iso-${frameId}` } };
+    if (String(p.expression).startsWith('document.querySelector('))
+      return {
+        result: { type: 'object', objectId: p.expression.includes('#pay') ? 'el-pay' : 'el-child' },
+      };
+    void s;
+    return { result: { type: 'number', value: 1 } };
+  });
+  w.hooks.set('DOM.describeNode', (p) =>
+    p.objectId === 'el-pay'
+      ? { node: { frameId: OOPIF_ID } }
+      : p.objectId === 'el-child'
+        ? { node: { frameId: 'C1' } }
+        : { node: { backendNodeId: nodeOf(String(p.objectId).slice(4)) } },
+  );
+  w.hooks.set('DOM.resolveNode', (p) => ({
+    object: { objectId: `doc-${nodes[p.backendNodeId - 1]}` },
+  }));
+  w.hooks.set('Runtime.callFunctionOn', (p) =>
+    p.objectId === `doc-${OOPIF_ID}`
+      ? { result: { type: 'string', value: 'pay.example' } }
+      : { result: { value: {} } },
+  );
+  return { realOrigin };
+}
 
 describe('cookies and storage', () => {
   it('sets a cookie on the tab site and reports no value', async () => {
@@ -1533,6 +1818,98 @@ describe('turn-taking, pinning and navigation', () => {
 });
 
 describe('frame origins for interception', () => {
+  const pauseFrom = (w: ReturnType<typeof fakeWorld>, requestId: string, frameId: string) =>
+    w.emit('Fetch.requestPaused', {
+      requestId,
+      frameId,
+      resourceType: 'Script',
+      request: { url: 'https://cdn.example/a.js', method: 'GET', headers: {} },
+    });
+  const answerOf = (w: ReturnType<typeof fakeWorld>, id: string) =>
+    w.sent.find((s) => s.params?.requestId === id)?.method;
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('drops an origin lookup that finishes after the frame navigated to an opaque document', async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    // The srcdoc frame's origin lookup hangs until released.
+    // Every srcdoc and about:blank lookup hangs until released.
+    const waiting: Array<() => void> = [];
+    const base = w.hooks.get('Runtime.evaluate')!;
+    w.hooks.set('Runtime.evaluate', (p, s) =>
+      p.expression === 'self.origin'
+        ? new Promise((r) => waiting.push(() => r({ result: { type: 'string', value: ORIGIN } })))
+        : base(p, s),
+    );
+    ok(await w.control.run(act({ op: 'intercept', url: '*', action: 'block' }), 1));
+    await tick();
+    expect(waiting.length).toBeGreaterThan(0);
+    // The frame navigates to a sandboxed (opaque) document before the lookup answers.
+    w.emit('Page.frameNavigated', {
+      frame: { id: 'S1', parentId: 'F1', url: 'about:srcdoc', securityOrigin: 'null' },
+    });
+    for (const go of waiting) go();
+    await tick();
+    pauseFrom(w, 'opaque-req', 'S1');
+    await tick();
+    expect(answerOf(w, 'opaque-req')).toBe('Fetch.continueRequest');
+  });
+
+  it('an older frame tree read does not undo a navigation or revive a detached frame', async () => {
+    const w = fakeWorld();
+    let finishTree: () => void = () => {};
+    w.hooks.set(
+      'Page.getFrameTree',
+      () =>
+        new Promise((r) => {
+          finishTree = () =>
+            r({
+              frameTree: {
+                frame: { id: 'F1', securityOrigin: ORIGIN },
+                childFrames: [
+                  { frame: { id: 'C1', parentId: 'F1', securityOrigin: ORIGIN } },
+                  { frame: { id: 'C2', parentId: 'F1', securityOrigin: ORIGIN } },
+                ],
+              },
+            });
+        }),
+    );
+    const adding = w.control.run(act({ op: 'intercept', url: '*', action: 'block' }), 1);
+    await tick();
+    // While the tree is read: C1 moves to another site, C2 goes away.
+    w.emit('Page.frameNavigated', {
+      frame: { id: 'C1', parentId: 'F1', securityOrigin: 'https://blocked.example' },
+    });
+    w.emit('Page.frameDetached', { frameId: 'C2' });
+    finishTree();
+    ok(await adding);
+    pauseFrom(w, 'c1', 'C1');
+    pauseFrom(w, 'c2', 'C2');
+    await tick();
+    expect(answerOf(w, 'c1')).toBe('Fetch.continueRequest');
+    expect(answerOf(w, 'c2')).toBe('Fetch.continueRequest');
+  });
+
+  it("reads a srcdoc frame's origin from its document when the tree reports none", async () => {
+    const w = fakeWorld();
+    withFrames(w);
+    ok(await w.control.run(act({ op: 'intercept', url: '*', action: 'block' }), 1));
+    await new Promise((r) => setTimeout(r, 0));
+    w.emit('Fetch.requestPaused', {
+      requestId: 'srcdoc-req',
+      frameId: 'S1',
+      resourceType: 'Script',
+      request: { url: 'https://cdn.example/a.js', method: 'GET', headers: {} },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.sent.find((s) => s.params?.requestId === 'srcdoc-req')?.method).toBe(
+      'Fetch.failRequest',
+    );
+    expect(treeFrameOrigin('://')).toBeUndefined();
+    expect(treeFrameOrigin('null')).toBeNull();
+    expect(treeFrameOrigin('https://a.example')).toBe('https://a.example');
+  });
+
   it('learns frames from the tree and from navigations, and forgets detached ones', async () => {
     const w = fakeWorld();
     w.hooks.set('Page.getFrameTree', () => ({
@@ -1719,5 +2096,79 @@ describe('the devtools router and measurements', () => {
       throttle: { cpuRate: 4, network: { preset: 'slow3g' } },
       emulation: { device: 'iphone-15' },
     });
+  });
+});
+
+describe('interception in out-of-process iframes and service workers', () => {
+  const swRequest = (requestId: string) => ({
+    requestId,
+    resourceType: 'Fetch',
+    request: { url: `${ORIGIN}/api/items`, method: 'GET', headers: {} },
+  });
+
+  it('routes child-session events to the rules and answers on the arriving session', async () => {
+    const w = fakeWorld();
+    w.setChildren([{ sessionId: 'S-pay', type: 'iframe', url: `${PAY}/form` }]);
+    ok(await w.control.run(act({ op: 'intercept', url: '*/api/*', body: '[]' }), 1));
+    expect(w.sent.some((s) => s.session === 'S-pay' && s.method === 'Fetch.enable')).toBe(true);
+    w.emit(
+      'Fetch.requestPaused',
+      {
+        requestId: 'p1',
+        frameId: OOPIF_ID,
+        resourceType: 'XHR',
+        request: { url: `${PAY}/api/charge`, method: 'POST', headers: {} },
+      },
+      'S-pay',
+    );
+    // A service worker attaching later is held, gets Fetch, then its request is stubbed.
+    w.emit('Target.attachedToTarget', {
+      sessionId: 'S-sw',
+      targetInfo: { type: 'service_worker', url: `${ORIGIN}/sw.js` },
+      waitingForDebugger: true,
+    });
+    w.emit('Fetch.requestPaused', swRequest('w1'), 'S-sw');
+    await new Promise((r) => setTimeout(r, 0));
+    const answer = (id: string) => w.sent.find((s) => s.params?.requestId === id);
+    expect(answer('p1')).toMatchObject({ method: 'Fetch.fulfillRequest', session: 'S-pay' });
+    expect(answer('w1')).toMatchObject({ method: 'Fetch.fulfillRequest', session: 'S-sw' });
+    const status = ok(await w.control.run(act({ op: 'status' }), 1)).status;
+    expect(status.reach).toEqual({ frames: 1, workers: 0, serviceWorkers: 1 });
+    expect(w.control.tabControl(1).detail.join('\n')).toContain('1 out-of-process frame(s)');
+  });
+
+  it('lets a child request through on its session when no rules exist', async () => {
+    const w = fakeWorld();
+    ok(await w.control.run(act({ op: 'status' }), 1));
+    w.emit('Fetch.requestPaused', swRequest('x'), 'S-sw');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.sent.find((s) => s.params?.requestId === 'x')).toMatchObject({
+      method: 'Fetch.continueRequest',
+      session: 'S-sw',
+    });
+  });
+
+  it('tells the agent what a service worker hides from the rules and offers the bypass', async () => {
+    const w = fakeWorld();
+    w.setChildren([{ sessionId: 'S-sw', type: 'service_worker', url: `${ORIGIN}/sw.js` }]);
+    const added = ok(await w.control.run(act({ op: 'intercept', url: '*/api/*', body: '[]' }), 1));
+    expect(added.details.join('\n')).toMatch(/answers from its own cache.*bypass_service_worker/);
+    // No hit yet: the list says why that may be.
+    const listed = ok(await w.control.run(act({ op: 'intercept_list' }), 1));
+    expect(listed.details.join('\n')).toContain('a rule with 0 hits may be why');
+    const on = ok(await w.control.run(act({ op: 'bypass_service_worker' }), 1));
+    expect(w.sent.find((s) => s.method === 'Network.setBypassServiceWorker')!.params).toEqual({
+      bypass: true,
+    });
+    expect(on.status.serviceWorkerBypass).toBe(true);
+    expect(w.control.tabControl(1).badge).toBe('1 intercept · SW bypass');
+    // With the bypass on the note goes.
+    expect(ok(await w.control.run(act({ op: 'intercept_list' }), 1)).details ?? []).toEqual([]);
+    const reset = ok(await w.control.run(act({ op: 'reset' }), 1));
+    expect(reset.summary).toContain('service worker bypass');
+    expect(
+      w.sent.filter((s) => s.method === 'Network.setBypassServiceWorker').at(-1)!.params,
+    ).toEqual({ bypass: false });
+    expect(w.control.tabControl(1).badge).toBeNull();
   });
 });

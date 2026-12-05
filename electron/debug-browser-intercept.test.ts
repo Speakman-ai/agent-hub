@@ -329,3 +329,202 @@ describe('stub headers', () => {
     ]);
   });
 });
+
+describe('interception in child targets', () => {
+  const FRAME_ORIGIN = 'https://widget.example';
+  function childSetup(
+    children: Array<{ sessionId: string; type: string }> = [],
+    opts: { origin?: () => string | null } = {},
+  ) {
+    const sent: Array<{ method: string; params: any; session?: string }> = [];
+    const t = timers();
+    const transport = {
+      command: vi.fn(async (method: string, params?: object, session?: string) => {
+        sent.push({ method, params, ...(session ? { session } : {}) });
+        return {};
+      }),
+      childTargets: () => children,
+      pageOrigin: () => (opts.origin ? opts.origin() : ORIGIN),
+      frameOrigin: (id: string) => FRAMES[id] ?? null,
+    };
+    const ic = createTabInterceptor(transport, {
+      setTimer: t.setTimer,
+      clearTimer: t.clearTimer,
+      now: t.now,
+      handleTimeoutMs: 1000,
+    });
+    const on = (session: string | undefined, method: string) =>
+      sent.filter((s) => s.session === session && s.method === method);
+    const answered = (requestId: string) => sent.filter((s) => s.params?.requestId === requestId);
+    return { ic, sent, t, on, answered };
+  }
+  const stub: InterceptRuleSpec = { url: '*/api/*', action: 'stub', status: 200, body: '[]' };
+  const childRequest = (requestId: string, url = `${FRAME_ORIGIN}/api/pay`) => ({
+    requestId,
+    frameId: 'OOPIF',
+    resourceType: 'Fetch',
+    request: { url, method: 'GET', headers: { Origin: FRAME_ORIGIN } },
+  });
+
+  it('stubs a request of an out-of-process iframe, answering on its session', async () => {
+    const w = childSetup([{ sessionId: 'S-frame', type: 'iframe' }]);
+    await w.ic.add(stub, ORIGIN);
+    expect(w.on('S-frame', 'Fetch.enable')[0].params.patterns).toEqual([
+      { urlPattern: '*/api/*', requestStage: 'Request' },
+    ]);
+    // Its own new frames and workers are held at start while rules exist.
+    expect(w.on('S-frame', 'Target.setAutoAttach')[0].params.waitForDebuggerOnStart).toBe(true);
+    expect(w.on(undefined, 'Target.setAutoAttach')[0].params.waitForDebuggerOnStart).toBe(true);
+    w.ic.onPaused(childRequest('1'), 'S-frame');
+    const [answer] = w.answered('1');
+    expect(answer).toMatchObject({ method: 'Fetch.fulfillRequest', session: 'S-frame' });
+    expect(answer.params.responseCode).toBe(200);
+    expect(w.ic.list()[0].hits).toBe(1);
+  });
+
+  it("stubs a service worker's own request on the worker's session", async () => {
+    const w = childSetup([{ sessionId: 'S-sw', type: 'service_worker' }]);
+    await w.ic.add(stub, ORIGIN);
+    // A worker request carries no frame.
+    w.ic.onPaused(
+      {
+        requestId: 'sw1',
+        resourceType: 'Other',
+        request: { url: `${ORIGIN}/api/cache-me`, method: 'GET', headers: {} },
+      },
+      'S-sw',
+    );
+    expect(w.answered('sw1')[0]).toMatchObject({
+      method: 'Fetch.fulfillRequest',
+      session: 'S-sw',
+    });
+    expect(w.ic.reach()).toEqual({ frames: 0, workers: 0, serviceWorkers: 1 });
+  });
+
+  it('a child attaching after the rules gets Fetch before it runs, then is resumed', async () => {
+    const w = childSetup();
+    await w.ic.add(stub, ORIGIN);
+    w.ic.onAttached({
+      sessionId: 'S-new',
+      targetInfo: { type: 'iframe', url: `${FRAME_ORIGIN}/` },
+      waitingForDebugger: true,
+    });
+    // Fetch.enable is the first command on the new session.
+    expect(w.sent.filter((s) => s.session === 'S-new')[0].method).toBe('Fetch.enable');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(w.on('S-new', 'Runtime.runIfWaitingForDebugger')).toHaveLength(1);
+    expect(w.on('S-new', 'Target.setAutoAttach')[0].params.waitForDebuggerOnStart).toBe(true);
+    // Its earliest request is handled.
+    w.ic.onPaused(childRequest('early'), 'S-new');
+    expect(w.answered('early')[0]).toMatchObject({ method: 'Fetch.fulfillRequest' });
+  });
+
+  it('resumes a held child after the deadline even when Fetch.enable never answers', async () => {
+    const hung = childSetup();
+    hung.ic = createTabInterceptor(
+      {
+        command: vi.fn(async (method: string, params?: object, session?: string) => {
+          hung.sent.push({ method, params, ...(session ? { session } : {}) });
+          if (session && method === 'Fetch.enable') return new Promise(() => {});
+          return {};
+        }),
+        pageOrigin: () => ORIGIN,
+        frameOrigin: () => null,
+      },
+      { setTimer: hung.t.setTimer, clearTimer: hung.t.clearTimer, now: hung.t.now },
+    );
+    await hung.ic.add(stub, ORIGIN);
+    hung.ic.onAttached({
+      sessionId: 'S-slow',
+      targetInfo: { type: 'worker' },
+      waitingForDebugger: true,
+    });
+    await Promise.resolve();
+    expect(hung.on('S-slow', 'Runtime.runIfWaitingForDebugger')).toHaveLength(0);
+    hung.t.tick(1000);
+    expect(hung.on('S-slow', 'Runtime.runIfWaitingForDebugger')).toHaveLength(1);
+  });
+
+  it('ignores child targets of types it does not intercept', async () => {
+    const w = childSetup();
+    await w.ic.add(stub, ORIGIN);
+    w.ic.onAttached({ sessionId: 'S-other', targetInfo: { type: 'auction_worklet' } });
+    expect(w.on('S-other', 'Fetch.enable')).toHaveLength(0);
+  });
+
+  it('continues an unmatched child request on its session, and on time out', async () => {
+    const w = childSetup([{ sessionId: 'S-frame', type: 'iframe' }]);
+    await w.ic.add({ url: '*/nothing*', action: 'block' }, ORIGIN);
+    w.ic.onPaused(childRequest('u'), 'S-frame');
+    expect(w.answered('u')[0]).toMatchObject({
+      method: 'Fetch.continueRequest',
+      session: 'S-frame',
+    });
+    await w.ic.add({ url: '*/api/*', action: 'delay', delayMs: 60_000 }, ORIGIN);
+    w.ic.onPaused(childRequest('slow'), 'S-frame');
+    w.t.tick(1000);
+    expect(w.answered('slow')[0]).toMatchObject({
+      method: 'Fetch.continueRequest',
+      session: 'S-frame',
+    });
+  });
+
+  it('the same request id on two sessions is two requests', async () => {
+    const w = childSetup([
+      { sessionId: 'S-a', type: 'iframe' },
+      { sessionId: 'S-b', type: 'worker' },
+    ]);
+    await w.ic.add(stub, ORIGIN);
+    w.ic.onPaused(childRequest('7'), 'S-a');
+    w.ic.onPaused(childRequest('7'), 'S-b');
+    expect(w.answered('7').map((s) => s.session)).toEqual(['S-a', 'S-b']);
+  });
+
+  it('a detached child takes its paused requests with it', async () => {
+    const attached = [{ sessionId: 'S-frame', type: 'iframe' }];
+    const w = childSetup(attached);
+    await w.ic.add({ url: '*/api/*', action: 'delay', delayMs: 500 }, ORIGIN);
+    w.ic.onPaused(childRequest('d'), 'S-frame');
+    expect(w.ic.pendingCount()).toBe(1);
+    // The recorder forgets the target as it detaches.
+    attached.length = 0;
+    w.ic.onDetached({ sessionId: 'S-frame' });
+    expect(w.ic.pendingCount()).toBe(0);
+    w.t.tick(2000);
+    expect(w.answered('d')).toHaveLength(0);
+    expect(w.ic.reach().frames).toBe(0);
+  });
+
+  it('removing the last rule and teardown turn Fetch off on every child session', async () => {
+    const w = childSetup([{ sessionId: 'S-frame', type: 'iframe' }]);
+    await w.ic.add(stub, ORIGIN);
+    await w.ic.remove('all');
+    expect(w.on('S-frame', 'Fetch.disable')).toHaveLength(1);
+    expect(w.on('S-frame', 'Target.setAutoAttach').at(-1)!.params.waitForDebuggerOnStart).toBe(
+      false,
+    );
+    expect(w.on(undefined, 'Target.setAutoAttach').at(-1)!.params.waitForDebuggerOnStart).toBe(
+      false,
+    );
+    await w.ic.add({ url: '*/api/*', action: 'delay', delayMs: 500 }, ORIGIN);
+    w.ic.onPaused(childRequest('held'), 'S-frame');
+    await w.ic.dispose();
+    expect(w.answered('held')[0]).toMatchObject({
+      method: 'Fetch.continueRequest',
+      session: 'S-frame',
+    });
+    expect(w.on('S-frame', 'Fetch.disable')).toHaveLength(2);
+  });
+
+  it("stops touching child requests once the tab's top-level page moves to another site", async () => {
+    let top: string | null = ORIGIN;
+    const w = childSetup([{ sessionId: 'S-frame', type: 'iframe' }], { origin: () => top });
+    await w.ic.add(stub, ORIGIN);
+    w.ic.onPaused(childRequest('before'), 'S-frame');
+    top = 'https://elsewhere.example';
+    w.ic.onPaused(childRequest('after'), 'S-frame');
+    expect(w.answered('before')[0].method).toBe('Fetch.fulfillRequest');
+    expect(w.answered('after')[0].method).toBe('Fetch.continueRequest');
+  });
+});
