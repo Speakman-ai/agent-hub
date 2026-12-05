@@ -13,8 +13,8 @@
  * - `sandbox`: the engine's own read-only sandbox works here.
  * - `guarded`: Codex runs without its own sandbox, launched through
  *   `landlock-exec.py`, which uses Linux Landlock (no user namespaces
- *   needed) so the kernel refuses every write outside Codex's home, a
- *   per-turn scratch dir and /dev. The worktree stays read-only.
+ *   needed) so the kernel refuses every write outside a per-turn scratch
+ *   dir and /dev. The worktree and the real Codex home stay read-only.
  *   Unavailable off Linux or without Landlock; then guarded mode is
  *   refused and the review fails as infrastructure.
  * - `unsandboxed`: the engine has no OS sandbox in reviewer spawns (Claude,
@@ -30,6 +30,11 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type { SupportedEngine } from '../engine-availability.js';
+import {
+  prepareGuardedCodexHome,
+  type GuardedCodexHome,
+  type GuardedCodexHomeOptions,
+} from './guarded-codex-home.js';
 
 /** The Landlock launcher guarded reviews run under. */
 export const LANDLOCK_EXEC_PATH = path.join(
@@ -382,16 +387,30 @@ const GUARDED_STRIPPED_ENV_RE =
 
 /**
  * The command line that runs `bin args` under the Landlock launcher: writes
- * allowed only in Codex's home, a fresh scratch dir (also TMPDIR) and /dev.
+ * allowed only in a fresh per-turn scratch dir and /dev. Codex runs with a
+ * shadow home in the scratch dir (see guarded-codex-home.ts), so the real
+ * Codex home, its config included, is read-only to the turn. `cleanup`
+ * copies back what may persist (a refreshed token; with `keepRollouts`, the
+ * session's rollouts) and removes the scratch dir.
  */
 export function landlockLaunch(
   bin: string,
   argv: string[],
   env: NodeJS.ProcessEnv,
+  opts: Omit<GuardedCodexHomeOptions, 'log'> = {},
 ): { bin: string; args: string[]; env: NodeJS.ProcessEnv; cleanup: () => void } {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-review-scratch-'));
-  const codexHome = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
-  const writable = [codexHome, scratch, '/dev'].filter((d) => {
+  const realCodexHome = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+  const tmpDir = path.join(scratch, 'tmp');
+  fs.mkdirSync(tmpDir, { mode: 0o700 });
+  let shadow: GuardedCodexHome;
+  try {
+    shadow = prepareGuardedCodexHome(realCodexHome, path.join(scratch, 'codex-home'), opts);
+  } catch (err) {
+    fs.rmSync(scratch, { recursive: true, force: true });
+    throw err;
+  }
+  const writable = [scratch, '/dev'].filter((d) => {
     try {
       return fs.statSync(d).isDirectory();
     } catch {
@@ -401,16 +420,41 @@ export function landlockLaunch(
   // Codex's read-only sandbox also cuts network access; Landlock here does
   // not, so drop the credentials that could change the change set over the
   // network (the Hub API, GitHub) instead.
-  const launchEnv: NodeJS.ProcessEnv = { ...env, TMPDIR: scratch };
+  const launchEnv: NodeJS.ProcessEnv = { ...env, TMPDIR: tmpDir, CODEX_HOME: shadow.path };
   for (const key of Object.keys(launchEnv)) {
     if (GUARDED_STRIPPED_ENV_RE.test(key)) delete launchEnv[key];
   }
+  let cleaned = false;
   return {
     bin: 'python3',
     args: ['-I', LANDLOCK_EXEC_PATH, ...writable.flatMap((d) => ['--rw', d]), '--', bin, ...argv],
     env: launchEnv,
-    cleanup: () => fs.rmSync(scratch, { recursive: true, force: true }),
+    cleanup: () => {
+      if (cleaned) return;
+      cleaned = true;
+      try {
+        shadow.persist();
+      } finally {
+        removeTurnWrittenDir(scratch);
+      }
+    },
   };
+}
+
+/**
+ * Remove a dir the guarded turn could fill with any number of entries
+ * without walking it on the event loop: move it aside at once, then delete
+ * it in the background.
+ */
+function removeTurnWrittenDir(dir: string): void {
+  let target = dir;
+  try {
+    target = `${dir}.removing`;
+    fs.renameSync(dir, target);
+  } catch {
+    target = dir;
+  }
+  void fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
 }
 
 export interface ReadAccessDecision {

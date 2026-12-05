@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import type { ChildProcess } from 'child_process';
+import path from 'path';
 
 vi.mock('../per-user-cli-spawn.js', () => ({
   resolveSessionCliSpawnEnv: vi.fn(() => ({ PATH: '/usr/bin' })),
@@ -213,7 +214,10 @@ describe('guarded mode', () => {
     expect(writable).not.toContain('/tmp/wt');
     expect(writable.some((d) => d.startsWith('/tmp/wt'))).toBe(false);
     expect(writable).toContain('/dev');
-    expect(c.env.TMPDIR && writable).toContain(c.env.TMPDIR);
+    // TMPDIR and the shadow Codex home both sit inside the one writable scratch dir.
+    const scratch = path.dirname(c.env.TMPDIR!);
+    expect(writable).toContain(scratch);
+    expect(c.env.CODEX_HOME).toBe(path.join(scratch, 'codex-home'));
     expect(c.cwd).toBe('/tmp/wt');
     expect(c.env.AGENT_HUB_BLOCK_GIT_WRITES).toBe('1');
   });
