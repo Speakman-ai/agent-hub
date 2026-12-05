@@ -115,6 +115,22 @@ describe('helpers', () => {
     );
     expect(reviewSummary(review({ status: 'cancelled' }))).toBe('On-demand review cancelled.');
   });
+
+  it('says when the review read only the diff', () => {
+    expect(reviewSummary(review({ status: 'approved', diffOnly: 'no_access' }))).toBe(
+      'On-demand review against main approved. No findings. Diff-only review: the reviewer could not read the worktree, so it did not check the code around the change.',
+    );
+    expect(
+      reviewSummary(
+        review({ status: 'changes_requested', findingCount: 1, diffOnly: 'reads_failed' }),
+      ),
+    ).toBe(
+      'On-demand review against main: 1 finding. Diff-only review: the reviewer sandbox refused every file read, so it did not check the code around the change.',
+    );
+    expect(
+      reviewSummary(review({ status: 'failed', message: 'boom', diffOnly: 'no_access' })),
+    ).toBe('On-demand review did not finish: boom');
+  });
 });
 
 describe('Agent Hub: Review changes', () => {
@@ -222,6 +238,17 @@ describe('review status bar item', () => {
     expect(h.sent).toEqual([{ type: 'cancelReview' }]);
     h.shipState.set(state(review({ status: 'cancelled' })));
     expect(h.item.visible).toBe(false);
+    h.dispose();
+  });
+
+  it('says in the notification that the review read only the diff', async () => {
+    const h = harness();
+    h.shipState.set(state(review()));
+    h.shipState.set(state(review({ status: 'approved', diffOnly: 'reads_failed' })));
+    await flush();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(
+      'Agent Hub: On-demand review against main approved. No findings. Diff-only review: the reviewer sandbox refused every file read, so it did not check the code around the change.',
+    );
     h.dispose();
   });
 

@@ -1,3 +1,4 @@
+import { diffOnlyReviewLabel } from './finalizeTimeline.js';
 import { describe, expect, it } from 'vitest';
 import {
   askToFixOnDemandPrompt,
@@ -149,6 +150,23 @@ describe('result text', () => {
     expect(onDemandReviewNotes(review({ status: 'changes_requested', partial: true }))).toEqual([
       'Part of the diff was too large to include; the reviewer covered what fit.',
     ]);
+  });
+
+  it('says when the reviewer read only the diff, in the Finalize words', () => {
+    expect(
+      onDemandReviewNotes(review({ status: 'approved', diffOnly: 'no_access', partial: true })),
+    ).toEqual([
+      diffOnlyReviewLabel('no_access'),
+      'Part of the diff was too large to include; the reviewer covered what fit.',
+    ]);
+    expect(
+      onDemandReviewNotes(review({ status: 'changes_requested', diffOnly: 'reads_failed' })),
+    ).toEqual([diffOnlyReviewLabel('reads_failed')]);
+    expect(onDemandReviewNotes(review({ status: 'approved', diffOnly: null }))).toEqual([]);
+    expect(onDemandReviewNotes(review({ status: 'approved' }))).toEqual([]);
+    expect(
+      onDemandReviewNotes(review({ status: 'failed', message: 'boom', diffOnly: 'no_access' })),
+    ).toEqual(['boom']);
   });
 
   it('offers other engines only for a review that failed on its engine', () => {

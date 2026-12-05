@@ -1077,6 +1077,8 @@ export interface ShipOnDemandReview {
    * for Review with another engine. May be empty.
    */
   engineChoices?: string[] | null;
+  /** Why the reviewer read only the diff; absent when it read the worktree or on older Hubs. */
+  diffOnly?: ShipDiffOnlyReason;
 }
 
 export interface ShipState {
@@ -1327,7 +1329,14 @@ export function parseShipOnDemandReview(raw: unknown): ShipOnDemandReview | null
     partial: r.partial === true,
     changesInProgress: r.changesInProgress === true,
     ...withEngineChoices(r.engineChoices),
+    ...withOnDemandDiffOnly(r.diffOnly),
   };
+}
+
+/** Why an on-demand review read only the diff; nothing when absent or unknown. */
+export function withOnDemandDiffOnly(raw: unknown): { diffOnly?: ShipDiffOnlyReason } {
+  const reason = parseShipDiffOnlyReason(raw);
+  return reason ? { diffOnly: reason } : {};
 }
 
 /** The remote a review's base came from; nothing when absent or not a remote name. */

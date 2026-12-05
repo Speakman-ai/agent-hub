@@ -196,6 +196,8 @@ export interface FinalizeShipStateOnDemandReview {
   changesInProgress: boolean;
   /** Set when its engine could not start: the engines that can (may be empty). */
   engineChoices: string[] | null;
+  /** Why the reviewer read only the diff; null when it read the worktree. */
+  diffOnly: 'no_access' | 'reads_failed' | null;
 }
 
 export interface FinalizeShipState {
@@ -732,6 +734,7 @@ function buildOnDemand(
       partial: latest.partial,
       changesInProgress: latest.changesInProgress,
       engineChoices: latest.status === 'failed' ? latest.engineChoices : null,
+      diffOnly: latest.diffOnly,
     },
     findings,
   };

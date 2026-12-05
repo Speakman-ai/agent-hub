@@ -184,6 +184,45 @@ describe('mapHubShipState', () => {
     });
   });
 
+  it('carries the diff-only reason, and leaves it out when the Hub sends none', async () => {
+    const map = (onDemandReview: unknown) =>
+      mapHubShipState(
+        { run: null, jobs: [], failures: [], findings: [], onDemandReview },
+        { sessionId: 's1', folder: null },
+      );
+    expect((await map(hubOnDemand({ diffOnly: 'no_access' }))).onDemandReview?.diffOnly).toBe(
+      'no_access',
+    );
+    expect((await map(hubOnDemand({ diffOnly: null }))).onDemandReview).not.toHaveProperty(
+      'diffOnly',
+    );
+    expect((await map(hubOnDemand())).onDemandReview).not.toHaveProperty('diffOnly');
+    const parsed = parseShipState({
+      version: SHIP_STATE_VERSION,
+      sessionId: 's1',
+      hubReachable: true,
+      run: null,
+      jobs: [],
+      failures: [],
+      findings: [],
+      onDemandReview: {
+        id: 'odr-1',
+        status: 'approved',
+        verdict: 'approved',
+        startedAt: '2026-12-04T10:00:00.000Z',
+        finishedAt: null,
+        baseBranch: 'main',
+        message: null,
+        ranOn: null,
+        findingCount: 0,
+        partial: false,
+        changesInProgress: false,
+        diffOnly: 'reads_failed',
+      },
+    });
+    expect(parsed?.onDemandReview?.diffOnly).toBe('reads_failed');
+  });
+
   it('polls at the active interval while an on-demand review runs', async () => {
     vi.useFakeTimers();
     try {
@@ -309,6 +348,13 @@ describe('createEditorOnDemandReview', () => {
         }),
       )?.findingCount,
     ).toBe(2);
+  });
+
+  it('keeps why the review read only the diff, and nothing from older Hubs', () => {
+    expect(mapReviewSummary(summary({ diffOnly: 'reads_failed' }))?.diffOnly).toBe('reads_failed');
+    expect(mapReviewSummary(summary({ diffOnly: null }))).not.toHaveProperty('diffOnly');
+    expect(mapReviewSummary(summary())).not.toHaveProperty('diffOnly');
+    expect(mapReviewSummary(summary({ diffOnly: 'bogus' }))).not.toHaveProperty('diffOnly');
   });
 });
 

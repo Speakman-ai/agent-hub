@@ -342,6 +342,41 @@ describe('<OnDemandReviewBlock /> Ask agent to fix', () => {
   });
 });
 
+describe('<OnDemandReviewBlock /> diff-only marker', () => {
+  const texts = (renderer: any): string =>
+    renderer.root
+      .findAll((n: any) => n.type === 'Text')
+      .map((n: any) => [].concat(n.props.children).join(''))
+      .join('\n');
+  const withDiffOnly = (diffOnly: unknown) => ({
+    metadata: {
+      ...reviewMessage.metadata,
+      review: { ...reviewMessage.metadata.review, diffOnly },
+    },
+  });
+
+  it.each([
+    [
+      'no_access',
+      'Diff-only review: the reviewer could not read the worktree, so it did not check the code around the change.',
+    ],
+    [
+      'reads_failed',
+      'Diff-only review: the reviewer sandbox refused every file read, so it did not check the code around the change.',
+    ],
+  ])('says the review read only the diff (%s)', (diffOnly, label) => {
+    expect(texts(render(<OnDemandReviewBlock message={withDiffOnly(diffOnly)} />))).toContain(
+      label,
+    );
+  });
+
+  it('shows no marker when the reviewer read the worktree', () => {
+    expect(texts(render(<OnDemandReviewBlock message={withDiffOnly(null)} />))).not.toMatch(
+      /Diff-only/,
+    );
+  });
+});
+
 describe('onDemandAskAgent', () => {
   const send = vi.fn();
   const viewer = (id: string) => ({ clientMachineId: null, viewerUserId: id });

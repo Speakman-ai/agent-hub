@@ -12,7 +12,9 @@ import {
   finishOnDemandReview,
   insertOnDemandReview,
   listOnDemandFindings,
+  updateOnDemandReview,
 } from '../on-demand-review/store.js';
+import { OnDemandReviewSchema } from './on-demand-review.js';
 import { FinalizeShipStateResponseSchema } from './finalize.openapi.js';
 
 let request: supertest.Agent;
@@ -123,6 +125,19 @@ describe('on-demand review routes', () => {
       findings: [{ path: 'src/a.ts', lineStart: 4, lineEnd: 6, severity: 5 }],
     });
     expect(res.body.history).toHaveLength(1);
+  });
+
+  it('returns why the review read only the diff, matching the schema', async () => {
+    const sessionId = seedSession();
+    const { reviewId } = seedReview(sessionId);
+    let res = await request.get(`/api/sessions/${sessionId}/on-demand-review`).expect(200);
+    expect(res.body.review.diffOnly).toBeNull();
+    expect(OnDemandReviewSchema.safeParse(res.body.review).success).toBe(true);
+    updateOnDemandReview(getDb(), reviewId, { diff_only: 'reads_failed' });
+    res = await request.get(`/api/sessions/${sessionId}/on-demand-review`).expect(200);
+    expect(res.body.review.diffOnly).toBe('reads_failed');
+    expect(res.body.history[0].diffOnly).toBe('reads_failed');
+    expect(OnDemandReviewSchema.safeParse(res.body.review).success).toBe(true);
   });
 
   it('takes replies on on-demand findings without an outcome, and refuses disputes', async () => {

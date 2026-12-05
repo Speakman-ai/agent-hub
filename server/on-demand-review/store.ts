@@ -47,6 +47,8 @@ export interface OnDemandReviewRow {
   base_chosen: number;
   /** The remote whose copy was the base, when `base_source` is `remote`. */
   base_remote: string | null;
+  /** `no_access` or `reads_failed`: the reviewer read only the diff. Null otherwise. */
+  diff_only: string | null;
 }
 
 export interface OnDemandFindingRow {

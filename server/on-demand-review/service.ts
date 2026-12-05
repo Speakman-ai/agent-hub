@@ -85,6 +85,7 @@ import {
   onDemandBaseLabel,
   type OnDemandReviewBranches,
 } from '../../shared/utils/onDemandReview.js';
+import { diffOnlyReviewLabel } from '../../shared/utils/finalizeTimeline.js';
 import { reviewBranchNameProblem } from '../../shared/utils/reviewBranchName.js';
 import { orderReviewBranches } from './branches.js';
 import {
@@ -658,7 +659,10 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
       }
       if (cancelled()) throw new OnDemandReviewError('cancelled');
       const busy = busyAtStart || (deps.sessionBusy?.(sessionId) ?? false);
-      updateOnDemandReview(db, reviewId, { changes_in_progress: busy ? 1 : 0 });
+      updateOnDemandReview(db, reviewId, {
+        changes_in_progress: busy ? 1 : 0,
+        diff_only: result.diffOnly?.reason ?? null,
+      });
       finishOnDemandReview(db, reviewId, {
         status: result.verdict === 'approved' ? 'approved' : 'changes_requested',
         verdict: result.verdict,
@@ -672,6 +676,7 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
       });
       const review = readOnDemandReview(db, reviewId)!;
       const extras = [
+        diffOnlyReviewLabel(review.diffOnly),
         review.partial
           ? `Part of the diff was too large to include (${plural(diff.omittedFileCount, 'file')} left out of the attached patch); the reviewer covered what fit and was told to read the rest.`
           : null,

@@ -406,6 +406,57 @@ describe('on-demand review service', () => {
     expect(service.latest(sessionId)?.ranOn).toBe('Laptop');
   });
 
+  it('records why a review read only the diff, on the Hub and on a machine', async () => {
+    const diffOnlyReviewer = (reason: 'no_access' | 'reads_failed') =>
+      vi.fn(
+        async (): Promise<ReviewerRunResult> => ({
+          verdict: 'approved',
+          threads: [],
+          diffOnly: { reason, detail: null },
+        }),
+      );
+    const local = setup({ runReviewer: diffOnlyReviewer('no_access') });
+    const localSession = seedSession();
+    await (
+      local.service.start({ sessionId: localSession, userId: OWNER }) as { done: Promise<void> }
+    ).done;
+    expect(local.service.latest(localSession)?.diffOnly).toBe('no_access');
+    expect(notes(localSession).at(-1)!.content).toContain(
+      'Diff-only review: the reviewer could not read the worktree',
+    );
+    expect(buildFinalizeShipState(getDb(), getStmts(), localSession).onDemandReview?.diffOnly).toBe(
+      'no_access',
+    );
+
+    const { registry } = fakeRegistry();
+    const machine = setup({
+      isLocalServer: () => false,
+      desktop: { registry, defaultBranch: async () => 'main' },
+      runReviewer: diffOnlyReviewer('reads_failed'),
+    });
+    const machineSession = seedSession({ desktop: true });
+    await (
+      machine.service.start({ sessionId: machineSession, userId: OWNER }) as {
+        done: Promise<void>;
+      }
+    ).done;
+    expect(machine.service.latest(machineSession)).toMatchObject({
+      ranOn: 'Laptop',
+      diffOnly: 'reads_failed',
+    });
+  });
+
+  it('reports no diff-only reason when the reviewer read the worktree', async () => {
+    const { service } = setup();
+    const sessionId = seedSession();
+    await (service.start({ sessionId, userId: OWNER }) as { done: Promise<void> }).done;
+    expect(service.latest(sessionId)?.diffOnly).toBeNull();
+    expect(notes(sessionId).at(-1)!.content).not.toContain('Diff-only');
+    expect(
+      buildFinalizeShipState(getDb(), getStmts(), sessionId).onDemandReview?.diffOnly,
+    ).toBeNull();
+  });
+
   it('refuses a desktop-run session whose machine is offline', () => {
     const { registry } = fakeRegistry(false);
     const { service, runReviewer } = setup({ isLocalServer: () => false, desktop: { registry } });

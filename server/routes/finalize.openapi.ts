@@ -1011,6 +1011,10 @@ const ShipStateOnDemandReviewSchema = z.object({
   findingCount: z.number().int(),
   partial: z.boolean(),
   changesInProgress: z.boolean(),
+  diffOnly: z.enum(['no_access', 'reads_failed']).nullable().openapi({
+    description:
+      'Why the reviewer read only the diff: `no_access` (it could not read the worktree) or `reads_failed` (its sandbox refused every file read). Null when it read the worktree, and on older reviews.',
+  }),
 });
 
 export const FinalizeShipStateResponseSchema = registerComponent(

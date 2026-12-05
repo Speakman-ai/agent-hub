@@ -77,6 +77,10 @@ export const OnDemandReviewSchema = registerComponent(
         description:
           'Set when the engine could not start where the review runs: the engines that passed the start check there, for Review with another engine. May be empty.',
       }),
+      diffOnly: z.enum(['no_access', 'reads_failed']).nullable().openapi({
+        description:
+          'Why the reviewer read only the diff: `no_access` (it could not read the worktree) or `reads_failed` (its sandbox refused every file read). Null when it read the worktree, and on older reviews.',
+      }),
       findings: z.array(OnDemandFindingSchema),
     })
     .openapi({

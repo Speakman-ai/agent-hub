@@ -55,6 +55,8 @@ export interface OnDemandReviewSummary {
    * that can, for Review with another engine (may be empty).
    */
   engineChoices: string[] | null;
+  /** Why the reviewer read only the diff; null when it read the worktree. */
+  diffOnly: 'no_access' | 'reads_failed' | null;
   findings: OnDemandFindingSummary[];
 }
 
@@ -95,6 +97,8 @@ export function summarizeOnDemandReview(
     changesInProgress: row.changes_in_progress === 1,
     engine: row.engine ?? null,
     engineChoices: engineChoices(row.engine_choices),
+    diffOnly:
+      row.diff_only === 'no_access' || row.diff_only === 'reads_failed' ? row.diff_only : null,
     findings: findings.map((f) => ({
       id: f.id,
       path: f.file_path || null,
