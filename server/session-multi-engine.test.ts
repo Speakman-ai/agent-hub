@@ -523,3 +523,41 @@ describe('normalizeSessionMultiEngine', () => {
     expect(normalizeSessionMultiEngine('grok-cli')).toBe('grok-cli');
   });
 });
+
+describe('codex advisor sandbox flags', () => {
+  const bins = {
+    claude: '/bin/claude',
+    cursor: '/bin/cursor',
+    gemini: '/bin/gemini',
+    codex: '/bin/codex',
+    grok: '/bin/grok',
+  };
+  const plan = (extra: Record<string, unknown>) =>
+    buildSessionMultiSpawnArgs({
+      engine: 'codex-cli',
+      model: '',
+      systemPrompt: 'sys',
+      userPrompt: 'user',
+      bins,
+      advisory: true,
+      codexDangerBypass: true,
+      ...extra,
+    });
+
+  it('uses the read-only sandbox by default, ignoring the bypass setting', () => {
+    const { args } = plan({});
+    expect(args).toEqual(expect.arrayContaining(['--sandbox', 'read-only']));
+    expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+  });
+
+  it('drops the CLI sandbox for a guarded advisor (the caller adds Landlock)', () => {
+    const { args } = plan({ advisoryGuarded: true });
+    expect(args).toContain('--dangerously-bypass-approvals-and-sandbox');
+    expect(args).not.toContain('read-only');
+  });
+
+  it('ignores advisoryGuarded on a non-advisory turn', () => {
+    const { args } = plan({ advisory: false, codexDangerBypass: false, advisoryGuarded: true });
+    expect(args).toContain('--full-auto');
+  });
+});

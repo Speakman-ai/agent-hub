@@ -113,6 +113,32 @@ describe('checkReviewerReadAccess', () => {
     },
   );
 
+  it.skipIf(process.platform !== 'linux')(
+    'shares one probe of each kind between turns that start together',
+    async () => {
+      const { fn, calls } = probeSpawn(DENIED_THEN({ stdout: '{"name":"demo"}\n', code: 0 }));
+      const [a, b, c] = await Promise.all([
+        checkReviewerReadAccess(base(fn)),
+        checkReviewerReadAccess(base(fn)),
+        checkReviewerReadAccess(base(fn)),
+      ]);
+      expect([a.mode, b.mode, c.mode]).toEqual(['guarded', 'guarded', 'guarded']);
+      expect(calls.filter((x) => x.bin === '/fake/codex')).toHaveLength(1);
+      expect(calls.filter((x) => x.bin === 'python3')).toHaveLength(1);
+    },
+  );
+
+  it('does not keep an inconclusive probe shared after it settles', async () => {
+    const { fn, mock } = probeSpawn({
+      stderr: "error: unrecognized subcommand 'sandbox'",
+      code: 2,
+    });
+    await Promise.all([checkReviewerReadAccess(base(fn)), checkReviewerReadAccess(base(fn))]);
+    expect(mock).toHaveBeenCalledTimes(1);
+    await checkReviewerReadAccess(base(fn));
+    expect(mock).toHaveBeenCalledTimes(2);
+  });
+
   it('fails as unreadable when the sandbox is denied and Landlock cannot enforce read-only', async () => {
     const { fn } = probeSpawn(
       DENIED_THEN({

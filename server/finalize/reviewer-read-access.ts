@@ -170,9 +170,35 @@ export type SandboxProbeResult =
 const PROBE_TIMEOUT_MS = 20_000;
 const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
 const probeCache = new Map<string, { at: number; result: SandboxProbeResult }>();
+// Turns that start together (several advisors in one room) share one probe
+// per key instead of each spawning their own.
+const probeInFlight = new Map<string, Promise<SandboxProbeResult>>();
 
 export function resetReviewerReadCheckCache(): void {
   probeCache.clear();
+  probeInFlight.clear();
+}
+
+async function cachedProbe(
+  key: string,
+  now: () => number,
+  run: () => Promise<SandboxProbeResult>,
+  shouldCache: (r: SandboxProbeResult) => boolean,
+): Promise<SandboxProbeResult> {
+  const cached = probeCache.get(key);
+  if (cached && now() - cached.at < PROBE_CACHE_TTL_MS) return cached.result;
+  const pending = probeInFlight.get(key);
+  if (pending) return pending;
+  const p = run()
+    .then((result) => {
+      if (shouldCache(result)) probeCache.set(key, { at: now(), result });
+      return result;
+    })
+    .finally(() => {
+      probeInFlight.delete(key);
+    });
+  probeInFlight.set(key, p);
+  return p;
 }
 
 /** Run a probe command; `ok` when it exits 0 having printed the start of `expected`. */
@@ -443,21 +469,19 @@ export async function checkReviewerReadAccess(args: {
   }
   // Guarded mode only where the kernel enforces it; otherwise fail closed.
   const guarded = async (sandboxError?: string): Promise<ReadAccessDecision> => {
-    const key = `landlock:${process.platform}`;
-    const cachedLl = probeCache.get(key);
-    let ll: SandboxProbeResult;
-    if (cachedLl && now() - cachedLl.at < PROBE_CACHE_TTL_MS) {
-      ll = cachedLl.result;
-    } else {
-      ll = await probeLandlockLauncher({
-        cwd: args.cwd,
-        file,
-        expected,
-        env: args.env,
-        spawnFn: args.spawnFn,
-      });
-      probeCache.set(key, { at: now(), result: ll });
-    }
+    const ll = await cachedProbe(
+      `landlock:${process.platform}`,
+      now,
+      () =>
+        probeLandlockLauncher({
+          cwd: args.cwd,
+          file,
+          expected,
+          env: args.env,
+          spawnFn: args.spawnFn,
+        }),
+      () => true,
+    );
     if (ll.status === 'ok') {
       return { mode: 'guarded', file, ...(sandboxError ? { sandboxError } : {}) };
     }
@@ -470,23 +494,21 @@ export async function checkReviewerReadAccess(args: {
   };
   if (args.setting === 'guarded') return guarded();
 
-  const key = `${process.platform}:${args.codexBin}`;
-  const cached = probeCache.get(key);
-  let result: SandboxProbeResult;
-  if (cached && now() - cached.at < PROBE_CACHE_TTL_MS) {
-    result = cached.result;
-  } else {
-    result = await probeCodexSandboxRead({
-      codexBin: args.codexBin,
-      cwd: args.cwd,
-      file,
-      expected,
-      env: args.env,
-      spawnFn: args.spawnFn,
-    });
+  const result = await cachedProbe(
+    `${process.platform}:${args.codexBin}`,
+    now,
+    () =>
+      probeCodexSandboxRead({
+        codexBin: args.codexBin,
+        cwd: args.cwd,
+        file,
+        expected,
+        env: args.env,
+        spawnFn: args.spawnFn,
+      }),
     // An inconclusive probe says nothing about the host; try again next time.
-    if (result.status !== 'inconclusive') probeCache.set(key, { at: now(), result });
-  }
+    (r) => r.status !== 'inconclusive',
+  );
   if (result.status === 'ok') return { mode: 'sandbox', file };
   if (result.status === 'inconclusive') {
     args.log?.(

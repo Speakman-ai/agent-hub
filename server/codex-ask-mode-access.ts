@@ -36,12 +36,23 @@ export type CodexAskModeAccess =
   | { mode: 'guarded'; sandboxError?: string }
   | { mode: 'unusable'; message: string };
 
-export function askModeUnreadableMessage(reason: string): string {
+/** Who the read-only turn belongs to: an Ask Mode chat turn or a multi-agent advisor. */
+export type CodexReadOnlyTurnKind = 'ask-mode' | 'advisor';
+
+export function askModeUnreadableMessage(
+  reason: string,
+  kind: CodexReadOnlyTurnKind = 'ask-mode',
+): string {
+  const who = kind === 'advisor' ? 'An advisor' : 'Ask Mode';
+  const until =
+    kind === 'advisor'
+      ? 'Until then, give this advisor another engine.'
+      : 'Until then, switch this session to another engine or turn Ask Mode off.';
   return (
-    `Ask Mode cannot read files on this Hub with the Codex engine: ${reason}. ` +
+    `${who} cannot read files on this Hub with the Codex engine: ${reason}. ` +
     'An operator can allow unprivileged user namespaces in the Hub container so the Codex sandbox starts, ' +
     'or run the Hub on a Linux kernel with Landlock enabled so the guarded read-only mode can be used ' +
-    '(askModeSandboxMode must be auto or guarded). Until then, switch this session to another engine or turn Ask Mode off.'
+    `(askModeSandboxMode must be auto or guarded). ${until}`
   );
 }
 
@@ -53,7 +64,9 @@ export async function resolveCodexAskModeAccess(args: {
   check?: typeof checkReviewerReadAccess;
   spawnFn?: typeof spawn;
   log?: (msg: string) => void;
+  kind?: CodexReadOnlyTurnKind;
 }): Promise<CodexAskModeAccess> {
+  const kind = args.kind ?? 'ask-mode';
   // Nothing to read (an empty folder): no probe is possible, keep the CLI sandbox.
   if (!pickReadCheckFile(args.cwd)) return { mode: 'sandbox' };
   const check = args.check ?? checkReviewerReadAccess;
@@ -66,7 +79,7 @@ export async function resolveCodexAskModeAccess(args: {
       env: args.env,
       spawnFn: args.spawnFn,
       log: args.log,
-      subject: 'the Ask Mode session',
+      subject: kind === 'advisor' ? 'the advisor' : 'the Ask Mode session',
       settingName: 'askModeSandboxMode',
     });
     if (decision.mode === 'guarded') {
@@ -78,6 +91,6 @@ export async function resolveCodexAskModeAccess(args: {
     return { mode: 'sandbox' };
   } catch (err) {
     if (!isReviewerWorktreeUnreadableError(err)) throw err;
-    return { mode: 'unusable', message: askModeUnreadableMessage(err.reason) };
+    return { mode: 'unusable', message: askModeUnreadableMessage(err.reason, kind) };
   }
 }

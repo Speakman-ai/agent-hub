@@ -11,6 +11,8 @@ import { mergeProjectSecretsSpawnEnv } from './project-secrets-spawn.js';
 import { mergeProjectAwsSpawnEnv } from './project-aws-spawn.js';
 import { getSessionOwner, getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
 import { createStreamParser } from './stream-parser.js';
+import { coerceAskModeSandboxMode, resolveCodexAskModeAccess } from './codex-ask-mode-access.js';
+import { landlockLaunch } from './finalize/reviewer-read-access.js';
 import {
   buildSessionMultiSpawnArgs,
   resolveAdvisorEngineAndModel,
@@ -642,6 +644,41 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
     mergeProjectAwsSpawnEnv(spawnEnv, sessionProject, { ownerUserId: actingUserId ?? null });
   }
 
+  // Codex advisors use Codex's read-only sandbox. Where it cannot start
+  // (no user namespaces for bwrap), run without it under the Landlock
+  // launcher; where neither works, fail instead of answering blind.
+  let codexGuarded = false;
+  if (engine === 'codex-cli') {
+    let unreadable: string | null = null;
+    try {
+      const access = await resolveCodexAskModeAccess({
+        cwd,
+        setting: coerceAskModeSandboxMode(config.askModeSandboxMode),
+        codexBin: d.getCodexBin(),
+        env: spawnEnv,
+        log: (m) => console.warn(m),
+        kind: 'advisor',
+      });
+      if (access.mode === 'unusable' && !roundState.cancelled) unreadable = access.message;
+      codexGuarded = access.mode === 'guarded';
+    } catch (err: unknown) {
+      unreadable = err instanceof Error ? err.message : String(err);
+    }
+    if (unreadable) {
+      console.warn(`[multi-agent] advisor ${advisor.id} session=${sessionId}: ${unreadable}`);
+      persistAdvisorFailure(d, S, {
+        sessionId,
+        advisor,
+        assistantMsgId,
+        engine,
+        model,
+        errMsg: unreadable,
+        cancelled: roundState.cancelled,
+      });
+      return false;
+    }
+  }
+
   let failed = false;
   const result = await new Promise<string>((resolve, reject) => {
     const timeout = config.conferenceTimeoutMs;
@@ -690,6 +727,7 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
           cursorSandboxBypass: config.cursorSandboxBypass !== false,
           codexProfile: config.codexProfile,
           advisory: true,
+          advisoryGuarded: codexGuarded,
           sessionId,
           cwd,
           codexEnv: spawnEnv,
@@ -713,17 +751,40 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
       let spawnErrored = false;
 
       const childStdin: 'ignore' | 'pipe' = stdinPrompt !== null ? 'pipe' : 'ignore';
+      let childEnv = extraEnv ? { ...spawnEnv, ...extraEnv } : spawnEnv;
+      // Guarded: Codex's own sandbox is off, so the kernel (Landlock) keeps
+      // the worktree read-only. Each turn gets its own scratch dir.
+      if (codexGuarded) {
+        const launch = landlockLaunch(bin, args, childEnv);
+        bin = launch.bin;
+        args = launch.args;
+        childEnv = launch.env;
+        const prevCleanup = systemPromptFileCleanup;
+        systemPromptFileCleanup = () => {
+          prevCleanup?.();
+          launch.cleanup();
+        };
+      }
       const snapshotHold = roomSnapshot ? await roomSnapshot.hold(cwd) : null;
+      // Stop pressed during an await above (access probe, Cursor auth warm,
+      // snapshot hold) found no process to kill: do not launch one now.
+      if (roundState.cancelled) {
+        void snapshotHold?.release();
+        systemPromptFileCleanup?.();
+        reject(new Error('Cancelled'));
+        return;
+      }
       let proc: ChildProcess;
       try {
         proc = spawn(bin, args, {
           cwd,
-          env: extraEnv ? { ...spawnEnv, ...extraEnv } : spawnEnv,
+          env: childEnv,
           stdio: [childStdin, 'pipe', 'pipe'],
           detached: true,
         }) as ChildProcess;
       } catch (err) {
         void snapshotHold?.release();
+        systemPromptFileCleanup?.();
         throw err;
       }
       // `close` follows `error` too, but release on both so neither path is missed.
