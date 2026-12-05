@@ -47,6 +47,8 @@ import {
   type WorktreePathResult,
 } from './code-mode-worktree-path.js';
 import type { PanelTab } from '../shared/utils/panelRoute.js';
+import { isEditorCommand, type EditorCommandId } from './code-mode-editor-protocol.js';
+import type { CodeModePane } from './code-mode-shortcuts.js';
 
 /** What the window's status area shows while the editor is not up. */
 export type CodeModeStatus =
@@ -73,6 +75,17 @@ export interface CodeModeWindowHandle {
   loadEditor(url: string): Promise<void>;
   /** Collapse the Agent Hub panel (the editor takes the full width), or reopen it. */
   togglePanel(): void;
+  /** Move keyboard focus from the editor to the panel, or back. */
+  switchFocus(): void;
+  /** The pane with keyboard focus while the window is focused; null otherwise. */
+  focusedPane(): CodeModePane | null;
+  /**
+   * Checked when the window is asked to close. `needed` answers at once (no
+   * check when false); `confirm` asks and resolves true when it may close.
+   */
+  setCloseGuard(guard: { needed(): boolean; confirm(): Promise<boolean> }): void;
+  /** Windows and Linux: drop the app menu bar the app put back on this window. */
+  removeMenuBar(): void;
   /** Show the panel, switched to `tab` (opened on `target` when given), and focus it. */
   focusPanelTab(tab: PanelTab, target?: EditorPanelTarget): void;
   /** Bring the editor view to the front and give it keyboard focus. */
@@ -139,6 +152,13 @@ export interface CodeModeWindowsDeps {
   workspaces?: Pick<CodeModeWorkspaces, 'write' | 'remove'>;
   /** Defaults to the realpath check in code-mode-worktree-path.ts. */
   resolvePath?: (worktree: string, requested: string) => Promise<WorktreePathResult>;
+  /**
+   * Asks about unsaved files before windows close or the app quits; resolves
+   * true when they may. Without it windows close without asking.
+   */
+  confirmClose?(sessionIds: () => string[], quitting: boolean): Promise<boolean>;
+  /** A window's editor became ready or stopped being ready (the macOS menu follows it). */
+  onEditorReadyChange?(): void;
   log?: (message: string) => void;
   wait?: (ms: number) => Promise<void>;
 }
@@ -198,14 +218,20 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   // Opens still resolving their folder, so a double click makes one window.
   const opening = new Map<string, { promise: Promise<EntryResult>; retry: boolean }>();
   let lastFocused: Entry | null = null;
+  // Set once a quit was confirmed, so the windows it closes do not ask again.
+  let quitConfirmed = false;
 
   /** Start the editor, or join the start already running; null when the window closed. */
   function start(entry: Entry): Promise<OpenResult | null> {
     if (entry.closed) return Promise.resolve(null);
     if (entry.run) return entry.run;
+    const wasReady = entry.outcome?.ok === true;
+    entry.outcome = null;
+    if (wasReady) deps.onEditorReadyChange?.();
     const run = runStart(entry).then((outcome) => {
       entry.run = null;
       entry.outcome = outcome;
+      if (outcome?.ok) deps.onEditorReadyChange?.();
       return outcome;
     });
     entry.run = run;
@@ -379,6 +405,12 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       void deps.epicProgress?.refresh(entry.sessionId);
     });
     win.onRetry(() => void start(entry));
+    win.setCloseGuard({
+      // An editor that never came up has nothing unsaved to ask about.
+      needed: () =>
+        !quitConfirmed && !!deps.confirmClose && entry.outcome?.ok === true && !entry.closed,
+      confirm: () => deps.confirmClose!(() => (isLive(entry) ? [entry.sessionId] : []), false),
+    });
     const followed = {
       sessionId: target.sessionId,
       hubUrl: target.hubUrl,
@@ -475,6 +507,14 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return true;
   }
 
+  /** Move focus between the session window's editor and panel; false when it has no window. */
+  function switchFocus(sessionId: string): boolean {
+    const entry = liveEntry(sessionId);
+    if (!entry) return false;
+    entry.win.switchFocus();
+    return true;
+  }
+
   /** Focus a session's window with its panel on `tab` (and `target`); false when it has no window. */
   function focusPanelTab(sessionId: string, tab: PanelTab, target?: EditorPanelTarget): boolean {
     const entry = liveEntry(sessionId);
@@ -536,6 +576,80 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     }
   }
 
+  /**
+   * Before the app quits: ask about unsaved files in every window whose
+   * editor is up. True when the quit may go ahead; the windows it then closes
+   * do not ask again.
+   */
+  async function confirmQuit(): Promise<boolean> {
+    if (quitConfirmed) return true;
+    // Read again after each dialog: windows that open or get edits meanwhile are checked too.
+    if (deps.confirmClose && !(await deps.confirmClose(readySessions, true))) return false;
+    quitConfirmed = true;
+    return true;
+  }
+
+  /** Sessions whose window shows a running editor, and so may hold unsaved files. */
+  function readySessions(): string[] {
+    return [...windows.values()]
+      .filter((e) => isLive(e) && e.outcome?.ok === true)
+      .map((e) => e.sessionId);
+  }
+
+  /**
+   * The update restart already checked the editors and is stopping them: the
+   * windows it closes must not ask again (their editors can no longer answer).
+   */
+  function skipCloseChecks(): void {
+    quitConfirmed = true;
+  }
+
+  /** Bring the session's window forward with its editor focused, e.g. for a Save As dialog. */
+  function focusEditor(sessionId: string): boolean {
+    const entry = liveEntry(sessionId);
+    if (!entry) return false;
+    entry.win.focusEditor();
+    return true;
+  }
+
+  /** Close the session's window through its unsaved files check; false when it has none. */
+  function closeWindow(sessionId: string): boolean {
+    const entry = liveEntry(sessionId);
+    if (!entry) return false;
+    entry.win.close();
+    return true;
+  }
+
+  /** Ask the session's editor to run an allowlisted command; the window's editor gets focus. */
+  async function runCommand(sessionId: string, command: EditorCommandId): Promise<OpenResult> {
+    if (!isEditorCommand(command))
+      return { ok: false, error: 'That editor command is not allowed.' };
+    const entry = liveEntry(sessionId);
+    if (!entry) return { ok: false, error: 'The Code mode window for this session is closed.' };
+    const push = deps.editorBridge?.push;
+    if (!push) return { ok: false, error: 'The editor is not connected to Agent Hub.' };
+    if (entry.outcome?.ok !== true) return { ok: false, error: 'The editor is not ready yet.' };
+    entry.win.focusEditor();
+    const result = await push(sessionId, { type: 'runCommand', command });
+    return result.ok ? { ok: true } : result;
+  }
+
+  /** The focused Code mode window, for the macOS menu bar; null when none has focus. */
+  function focused(): { sessionId: string; pane: CodeModePane | null; ready: boolean } | null {
+    const entry = [...windows.values()].find((e) => isLive(e) && e.win.isFocused());
+    if (!entry) return null;
+    return {
+      sessionId: entry.sessionId,
+      pane: entry.win.focusedPane(),
+      ready: entry.outcome?.ok === true,
+    };
+  }
+
+  /** Windows and Linux: the app menu was set again; keep it off Code mode windows. */
+  function removeMenuBars(): void {
+    for (const entry of windows.values()) if (isLive(entry)) entry.win.removeMenuBar();
+  }
+
   /** The worktree of the session's open window; null when it has none. */
   function folderOf(sessionId: string): string | null {
     return liveEntry(sessionId)?.folder ?? null;
@@ -552,6 +666,15 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     sendSelection,
     askAgent: (sessionId: string, prompt: AgentPrompt) => sendSelection(sessionId, prompt),
     retryOfflinePanels,
+    confirmQuit,
+    skipCloseChecks,
+    focusEditor,
+    readySessions,
+    switchFocus,
+    closeWindow,
+    runCommand,
+    focused,
+    removeMenuBars,
     /** Session ids with an open window; a worktree removal waits while one is open. */
     sessions: () => [...windows.values()].filter(isLive).map((e) => e.sessionId),
   };

@@ -126,6 +126,27 @@ describe('editor bridge messages', () => {
     });
   });
 
+  it("closes the session's window when the extension asks (Close Editor with no tabs)", async () => {
+    const closeWindow = vi.fn((sessionId: string) => sessionId === TARGET.sessionId);
+    const bridge = createEditorBridge({
+      focusPanelTab: vi.fn(() => true),
+      loadContext: vi.fn(),
+      closeWindow,
+      newToken: () => 'token-1',
+    });
+    bridge.register(TARGET);
+    expect(await bridge.handle('token-1', { type: 'closeWindow' })).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect(closeWindow).toHaveBeenCalledWith(TARGET.sessionId);
+    closeWindow.mockReturnValueOnce(false);
+    expect(await bridge.handle('token-1', { type: 'closeWindow' })).toMatchObject({
+      status: 404,
+      body: { ok: false, error: 'no-window' },
+    });
+  });
+
   it('rejects unknown messages and tabs', async () => {
     const { bridge } = setup();
     bridge.register(TARGET);

@@ -38,6 +38,25 @@ export function unsavedFileNames(
   return names;
 }
 
+/**
+ * Dirty editor tabs that point at a file. Custom editors (an image or binary
+ * editor from an extension) keep their own document, which is neither a text
+ * document nor a notebook, so their tab is the only place their unsaved state
+ * shows. Text and notebook tabs repeat documents already listed; names are
+ * deduplicated.
+ */
+export function dirtyTabDocuments(): { isDirty: boolean; uri: vscode.Uri }[] {
+  const out: { isDirty: boolean; uri: vscode.Uri }[] = [];
+  for (const group of vscode.window.tabGroups?.all ?? []) {
+    for (const tab of group.tabs as readonly { isDirty?: boolean; input: unknown }[]) {
+      if (!tab.isDirty) continue;
+      const uri = (tab.input as { uri?: unknown } | null)?.uri;
+      if (uri instanceof vscode.Uri) out.push({ isDirty: true, uri });
+    }
+  }
+  return out;
+}
+
 export function registerUnsavedFiles(deps: {
   send: BridgeSend | null;
   folder: string | undefined;
@@ -47,15 +66,20 @@ export function registerUnsavedFiles(deps: {
       if (!deps.send) return;
       if (query.save) {
         try {
-          // Untitled files are left alone (saving them would open a dialog);
-          // they are reported as unsaved below.
-          await vscode.workspace.saveAll(false);
+          // Untitled files need a Save As dialog: only when the person is
+          // there to answer it (closing a window or quitting). Otherwise, and
+          // when they cancel a dialog, they are reported as unsaved below.
+          await vscode.workspace.saveAll(query.untitled === true);
         } catch {
           // Whatever stayed unsaved is reported.
         }
       }
       const files = unsavedFileNames(
-        [...vscode.workspace.notebookDocuments, ...vscode.workspace.textDocuments],
+        [
+          ...vscode.workspace.notebookDocuments,
+          ...vscode.workspace.textDocuments,
+          ...dirtyTabDocuments(),
+        ],
         deps.folder,
       );
       try {

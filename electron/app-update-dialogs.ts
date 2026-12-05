@@ -169,3 +169,48 @@ export function installFailedDialog(message: string): UpdateDialog {
     type: 'warning',
   };
 }
+
+/** Save All (0), Don't Save (1) or Cancel (2), before closing a Code mode window or quitting. */
+export function closeUnsavedDialog(editors: EditorUnsaved[], quitting: boolean): UpdateDialog {
+  const files = editors.flatMap((e) => e.files);
+  return {
+    type: 'warning',
+    message:
+      files.length === 1
+        ? 'A file in Code mode has unsaved changes'
+        : `${files.length} files in Code mode have unsaved changes`,
+    detail: `${summarizeNames(files)}\n\nSave them before ${
+      quitting ? 'Agent Hub quits' : 'the window closes'
+    }? Changes you do not save are lost.`,
+    buttons: ['Save All', "Don't Save", 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+  };
+}
+
+/** Close anyway (0) or Cancel (1). */
+export function closeUnreachableDialog(count: number, quitting: boolean): UpdateDialog {
+  return {
+    type: 'warning',
+    message:
+      count === 1
+        ? 'Could not check a Code mode window for unsaved files'
+        : `Could not check ${count} Code mode windows for unsaved files`,
+    detail: `Its editor did not answer. ${quitting ? 'Quitting' : 'Closing'} may lose unsaved changes there.`,
+    buttons: [quitting ? 'Quit anyway' : 'Close anyway', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+  };
+}
+
+/** After Save All left files unsaved; the close or quit stops. */
+export function closeSaveFailedDialog(editors: EditorUnsaved[]): UpdateDialog {
+  const files = editors.flatMap((e) => e.files);
+  return {
+    ...info(
+      'Some files are still unsaved',
+      `${summarizeNames(files)}\n\nSave or close them in Code mode, then try again.`,
+    ),
+    type: 'warning',
+  };
+}

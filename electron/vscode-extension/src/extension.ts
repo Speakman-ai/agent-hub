@@ -38,6 +38,7 @@ import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { registerRefSearch } from './ref-search.js';
 import { registerUnsavedFiles } from './unsaved-files.js';
+import { runEditorCommand, vscodeEditorCommandsDeps } from './editor-commands.js';
 import { streamAi } from './ai-client.js';
 import { registerAiGuard, type AiGuard } from './ai-guard.js';
 import type { GitApiLike } from './git-ignore.js';
@@ -286,7 +287,9 @@ export function activate(
     else if (event.type === 'epicProgress') epic.onState(event.state);
     else if (event.type === 'refQuery') void refSearch.onQuery(event.query);
     else if (event.type === 'unsavedQuery') void unsaved.onQuery(event.query);
-    else if (event.type === 'aiProviders') aiGuard.setProviders(event.state);
+    else if (event.type === 'runCommand') {
+      void runEditorCommand(event.command, vscodeEditorCommandsDeps(send));
+    } else if (event.type === 'aiProviders') aiGuard.setProviders(event.state);
     else if (event.type === 'automatedTurn') {
       automated = event.state;
       renderAutomated();

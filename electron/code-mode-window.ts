@@ -16,7 +16,17 @@ import { BrowserWindow, WebContentsView, shell } from 'electron';
 import { promises as fsp, readFileSync } from 'fs';
 import path from 'path';
 import type { CodeModeStatus, CodeModeWindowHandle } from './code-mode-windows.js';
-import type { ComposerInsert, EditorPanelTarget } from './code-mode-editor-protocol.js';
+import type {
+  ComposerInsert,
+  EditorCommandId,
+  EditorPanelTarget,
+} from './code-mode-editor-protocol.js';
+import {
+  routeKey,
+  type CodeModePane,
+  type CodeModeShellAction,
+  type KeyInput,
+} from './code-mode-shortcuts.js';
 import type { CodeModeHub } from './code-mode-bridge.js';
 import {
   CODE_MODE_INSERT_CHANNEL,
@@ -40,6 +50,9 @@ export const CODE_MODE_SHELL_CHANNELS = {
   dragStart: 'code-mode-shell:drag-start',
   dragEnd: 'code-mode-shell:drag-end',
 } as const;
+
+/** Shell keys the window handles itself; the rest go to `onAppShortcut`. */
+type WindowShellAction = 'switchFocus' | 'togglePanel' | 'closeWindow';
 
 export const CODE_MODE_PARTITION = 'persist:code-mode';
 export const DIVIDER_WIDTH = 6;
@@ -146,8 +159,19 @@ export function createCodeModeWindow(opts: {
   panelWidth: PanelWidthStore;
   /** Called once the window is first shown. */
   onShown?: (win: BrowserWindow) => void;
+  /** Defaults to `process.platform`. */
+  platform?: NodeJS.Platform;
+  /** Whether the editor extension is connected, so a routed key can reach it. */
+  editorConnected?: () => boolean;
+  /** Run an allowlisted editor command through the extension. */
+  runCommand?: (command: EditorCommandId) => void;
+  /** Keys that act on the app rather than this window (Cloud mode, Code mode, Quit). */
+  onAppShortcut?: (action: Exclude<CodeModeShellAction, WindowShellAction>) => void;
+  /** Keyboard focus moved between the editor and the panel. */
+  onPaneFocus?: () => void;
   log?: (message: string) => void;
 }): CodeModeWindowHandle {
+  const platform = opts.platform ?? process.platform;
   const log = opts.log ?? (() => {});
   const win = new BrowserWindow({
     width: 1400,
@@ -199,6 +223,13 @@ export function createCodeModeWindow(opts: {
   let panelState: PanelLoadState = { state: 'loading' };
   let lastStatus: CodeModeStatus = { state: 'resolving' };
   const retryListeners: Array<() => void> = [];
+  // The pane with keyboard focus (null while the window's own page has it),
+  // and the last one that had it, which gets focus back after a dialog.
+  let pane: CodeModePane | null = null;
+  let lastPane: CodeModePane = 'editor';
+  let closeGuard: { needed(): boolean; confirm(): Promise<boolean> } | null = null;
+  let closeAllowed = false;
+  let closeAsking = false;
   // Selections that arrived while the panel page was loading.
   let pendingInserts: ComposerInsert[] = [];
 
@@ -227,6 +258,7 @@ export function createCodeModeWindow(opts: {
       panelWidth: panelWidth(),
       divider: DIVIDER_WIDTH,
       collapsed,
+      focused: collapsed ? null : pane,
     });
   };
   const sendStatus = () => {
@@ -281,6 +313,98 @@ export function createCodeModeWindow(opts: {
     // did-fail-load reports the failure; the rejection carries nothing more.
     panel.webContents.loadURL(url).catch(() => {});
   }
+
+  function setPane(next: CodeModePane | null) {
+    if (next) lastPane = next;
+    if (pane === next) return;
+    pane = next;
+    layout();
+    opts.onPaneFocus?.();
+  }
+
+  /** Give keyboard focus to `target`; false when that pane cannot take it now. */
+  function focusPane(target: CodeModePane): boolean {
+    if (win.isDestroyed()) return false;
+    if (target === 'editor') {
+      if (!editorAttached) return false;
+      editor.webContents.focus();
+      return true;
+    }
+    if (collapsed) {
+      collapsed = false;
+      layout();
+    }
+    if (!panelAttached) return false;
+    panel.webContents.focus();
+    return true;
+  }
+
+  /** One key moves focus between editor and panel; the window's page takes it when neither can. */
+  function switchFocus() {
+    if (win.isDestroyed()) return;
+    const target: CodeModePane = pane === 'panel' ? 'editor' : 'panel';
+    if (!focusPane(target)) win.webContents.focus();
+  }
+
+  // Back from a dialog or a panel toggle, the pane that had focus gets it
+  // again, so typing never lands on the window's own page.
+  function restorePaneFocus() {
+    if (win.isDestroyed()) return;
+    if (editor.webContents.isFocused() || panel.webContents.isFocused()) return;
+    if (!focusPane(lastPane)) focusPane(lastPane === 'editor' ? 'panel' : 'editor');
+  }
+
+  function runShell(action: CodeModeShellAction) {
+    if (action === 'switchFocus') switchFocus();
+    else if (action === 'togglePanel') handle.togglePanel();
+    else if (action === 'closeWindow') handle.close();
+    else opts.onAppShortcut?.(action);
+  }
+
+  // Every key in the window passes here before its page or the menu sees it.
+  const onKey = (keyPane: CodeModePane) => (event: { preventDefault(): void }, input: KeyInput) => {
+    const route = routeKey(input, {
+      platform,
+      pane: keyPane,
+      editorConnected: editorAttached && (opts.editorConnected?.() ?? false),
+    });
+    if (route.action === 'pass') return;
+    event.preventDefault();
+    if (route.action === 'route') opts.runCommand?.(route.command);
+    else runShell(route.shell);
+  };
+  editor.webContents.on('before-input-event', onKey('editor'));
+  panel.webContents.on('before-input-event', onKey('panel'));
+  // The window's own page stands in for the editor while it is not up.
+  win.webContents.on('before-input-event', onKey('editor'));
+  editor.webContents.on('focus', () => setPane('editor'));
+  panel.webContents.on('focus', () => setPane('panel'));
+  win.webContents.on('focus', () => setPane(null));
+  win.on('focus', restorePaneFocus);
+
+  // Closing asks about unsaved files first. The check is synchronous when
+  // nothing needs asking, so a quit that was already confirmed is never held.
+  win.on('close', (e) => {
+    if (closeAllowed || !closeGuard?.needed()) return;
+    e.preventDefault();
+    if (closeAsking) return;
+    closeAsking = true;
+    void closeGuard
+      .confirm()
+      .catch(() => false)
+      .then((ok) => {
+        closeAsking = false;
+        if (win.isDestroyed()) return;
+        if (ok) {
+          closeAllowed = true;
+          win.close();
+        } else restorePaneFocus();
+      });
+  });
+
+  // On Windows and Linux the editor's own menu bar is the window's menu bar;
+  // the app menu would make a second one above it.
+  if (platform !== 'darwin') win.removeMenu();
 
   win.on('resize', layout);
   win.webContents.on('did-finish-load', () => {
@@ -397,7 +521,7 @@ export function createCodeModeWindow(opts: {
   loadPanel(DEFAULT_PANEL_TAB);
   layout();
 
-  return {
+  const handle: CodeModeWindowHandle = {
     focus() {
       if (win.isDestroyed()) return;
       if (win.isMinimized()) win.restore();
@@ -441,8 +565,17 @@ export function createCodeModeWindow(opts: {
       if (win.isDestroyed()) return;
       collapsed = !collapsed;
       layout();
-      if (collapsed && editorAttached) editor.webContents.focus();
-      else if (!collapsed && panelAttached) panel.webContents.focus();
+      if (collapsed) {
+        if (!focusPane('editor')) win.webContents.focus();
+      } else if (!focusPane('panel')) restorePaneFocus();
+    },
+    switchFocus,
+    focusedPane: () => (win.isDestroyed() || !win.isFocused() ? null : pane),
+    setCloseGuard(guard) {
+      closeGuard = guard;
+    },
+    removeMenuBar() {
+      if (platform !== 'darwin' && !win.isDestroyed()) win.removeMenu();
     },
     focusPanelTab(tab, target) {
       if (win.isDestroyed()) return;
@@ -486,4 +619,5 @@ export function createCodeModeWindow(opts: {
       if (!win.isDestroyed()) win.close();
     },
   };
+  return handle;
 }

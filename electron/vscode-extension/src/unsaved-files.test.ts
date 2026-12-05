@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
-import { mockState, resetVscodeMock } from '../test/vscode-mock.js';
+import { mockState, resetVscodeMock, window as mockWindow } from '../test/vscode-mock.js';
 import { registerUnsavedFiles, unsavedFileNames } from './unsaved-files.js';
 
 const folder = '/work/session';
@@ -55,6 +55,56 @@ describe('unsaved files for the update restart', () => {
       type: 'unsavedAnswer',
       answer: { queryId: 'q2', files: ['Untitled-1'] },
     });
+  });
+
+  it('on close or quit, saves untitled files too through their Save As dialogs', async () => {
+    mockState.textDocuments.push(doc('untitled', 'Untitled-1', true));
+    const send = vi.fn(async () => ({ ok: true as const }));
+    await registerUnsavedFiles({ send, folder }).onQuery({
+      queryId: 'q5',
+      save: true,
+      untitled: true,
+    });
+    expect(vscode.workspace.saveAll).toHaveBeenCalledWith(true);
+  });
+
+  it('reports a dirty custom editor that has no text document or notebook', async () => {
+    const custom = vscode.Uri.file(`${folder}/assets/logo.png`);
+    mockWindow.tabGroups.all = [
+      {
+        tabs: [
+          { input: { uri: custom, viewType: 'imageEditor' }, isDirty: true },
+          { input: { uri: vscode.Uri.file(`${folder}/clean.png`) }, isDirty: false },
+          { input: {}, isDirty: true },
+        ],
+      },
+    ];
+    try {
+      const send = vi.fn(async () => ({ ok: true as const }));
+      await registerUnsavedFiles({ send, folder }).onQuery({ queryId: 'q6', save: false });
+      expect(send).toHaveBeenCalledWith({
+        type: 'unsavedAnswer',
+        answer: { queryId: 'q6', files: ['assets/logo.png'] },
+      });
+    } finally {
+      mockWindow.tabGroups.all = [];
+    }
+  });
+
+  it('lists a file open as text once, even with its tab dirty too', async () => {
+    const uri = vscode.Uri.file(`${folder}/a.ts`);
+    mockState.textDocuments.push({ uri, isDirty: true });
+    mockWindow.tabGroups.all = [{ tabs: [{ input: { uri }, isDirty: true }] }];
+    try {
+      const send = vi.fn(async () => ({ ok: true as const }));
+      await registerUnsavedFiles({ send, folder }).onQuery({ queryId: 'q7', save: false });
+      expect(send).toHaveBeenCalledWith({
+        type: 'unsavedAnswer',
+        answer: { queryId: 'q7', files: ['a.ts'] },
+      });
+    } finally {
+      mockWindow.tabGroups.all = [];
+    }
   });
 
   it('reports a notebook with only notebook-level edits, once, and saves it', async () => {
