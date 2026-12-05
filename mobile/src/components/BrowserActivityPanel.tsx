@@ -13,6 +13,7 @@ import {
   mergeBrowserTimelineRows,
 } from '@shared/utils/browserActivityTimeline';
 import { colors } from '../theme/colors';
+import { serverAssetSource } from '../utils/config';
 function runningGlyph(row: any, streaming: any) {
   const pending = !!streaming && row.phase === 'running';
   if (pending) return { char: '\u2022', color: colors.blue400 };
@@ -87,7 +88,7 @@ export default function BrowserActivityPanel({ timelineEntries, streaming, scree
                   ) : null}
                   {shot ? (
                     <Image
-                      source={{ uri: shot }}
+                      source={serverAssetSource(shot)}
                       accessibilityLabel="Browser screenshot preview"
                       style={styles.shot}
                       resizeMode="contain"

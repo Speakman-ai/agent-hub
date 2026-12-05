@@ -24,7 +24,10 @@ vi.mock('lucide-react-native', () => ({
   X: 'X',
 }));
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
-vi.mock('../utils/config', () => ({ getServerBaseUrl: () => 'https://hub.example' }));
+vi.mock('../utils/config', () => ({
+  getServerBaseUrl: () => 'https://hub.example',
+  serverAssetSource: (uri: string) => ({ uri }),
+}));
 vi.mock('../utils/api', () => ({
   api: { getSessionPreviewState, mintSessionPreviewTicket, startSessionPreview },
 }));

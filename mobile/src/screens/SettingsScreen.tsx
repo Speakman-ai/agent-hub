@@ -227,13 +227,15 @@ function OrganizationsSection() {
         autoCorrect={false}
         keyboardType="url"
       />
-      <Text style={[styles.inputLabel, { marginTop: 12 }]}>API Key (optional)</Text>
+      <Text style={[styles.inputLabel, { marginTop: 12 }]}>
+        API key or pairing token (optional)
+      </Text>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <TextInput
           style={[styles.textInput, { flex: 1 }]}
           value={form.apiKey}
           onChangeText={(v: any) => setForm((f: any) => ({ ...f, apiKey: v }))}
-          placeholder="Enter API key if required"
+          placeholder="API key, or a desktop app pairing token"
           placeholderTextColor={colors.gray600}
           secureTextEntry={!showApiKey}
           autoCapitalize="none"

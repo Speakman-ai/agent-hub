@@ -13,7 +13,7 @@ import {
 import { Circle, Globe, KeyRound, RotateCw, Square, Wand2, X } from 'lucide-react-native';
 import MobileRoutineDialog from './MobileRoutineDialog';
 import { colors } from '../theme/colors';
-import { getBrowserWsUrl } from '../utils/config';
+import { getBrowserWsUrl, serverAssetSource } from '../utils/config';
 import {
   BROWSER_LOGIN_BANNER_HINT,
   BROWSER_PANE_WAITING_HINT,
@@ -474,7 +474,7 @@ export default function MobileBrowserPane({
       >
         {live && frame && rendered.width > 0 && viewOnly ? (
           <Image
-            source={{ uri: browserPaneFrameSrc(frame) }}
+            source={serverAssetSource(browserPaneFrameSrc(frame))}
             style={{ width: rendered.width, height: rendered.height }}
             resizeMode="contain"
             accessibilityLabel="Live view of the agent's desktop"
@@ -487,7 +487,7 @@ export default function MobileBrowserPane({
             testID="mobile-browser-frame"
           >
             <Image
-              source={{ uri: browserPaneFrameSrc(frame) }}
+              source={serverAssetSource(browserPaneFrameSrc(frame))}
               style={{ width: rendered.width, height: rendered.height }}
               resizeMode="contain"
             />

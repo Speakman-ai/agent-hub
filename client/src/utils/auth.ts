@@ -11,6 +11,8 @@
  *     header on every request (matching how X-API-Key works today).
  */
 
+import { isPairingRequiredBody, PairingRequiredError } from './localPairing';
+
 const STORAGE_KEY = 'agent-hub-jwt';
 
 /**
@@ -292,16 +294,28 @@ export async function updateEmail({ baseUrl, email }: any) {
  *   disable (only for tests). Stops the auth gate from spinning forever when the
  *   API is unreachable (e.g. Vite dev proxy to a server that is not running).
  */
-export async function getAuthStatus(baseUrl: any, { timeoutMs = 15_000 }: any = {}) {
+export async function getAuthStatus(
+  baseUrl: any,
+  {
+    timeoutMs = 15_000,
+    headers = {},
+  }: { timeoutMs?: number; headers?: Record<string, string> } = {},
+) {
   const useTimeout = timeoutMs > 0;
   const controller = useTimeout ? new AbortController() : null;
   const timer = useTimeout && controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(`${baseUrl}/auth/status`, {
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...headers },
       ...(controller ? { signal: controller.signal } : {}),
     });
-    if (!res.ok) throw new Error(`Auth status failed: ${res.status}`);
+    if (!res.ok) {
+      if (res.status === 401) {
+        const body = await res.json().catch(() => null);
+        if (isPairingRequiredBody(res.status, body)) throw new PairingRequiredError();
+      }
+      throw new Error(`Auth status failed: ${res.status}`);
+    }
     return res.json();
   } catch (err: any) {
     if (controller && err?.name === 'AbortError') {

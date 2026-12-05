@@ -13167,6 +13167,43 @@ components:
         - suggestedCommitMessage
         - handoff
         - lastFailure
+    LocalNetworkStatus:
+      type: object
+      properties:
+        networkAccess:
+          type: boolean
+          description: Whether other devices may reach the desktop server (with the pairing token).
+        boundHost:
+          type: string
+          description: Address the server is listening on now.
+        port:
+          type: integer
+        restartRequired:
+          type: boolean
+          description: True when the setting needs an app restart to change the bind address.
+        pairingTokenSet:
+          type: boolean
+        pairingTokenCreatedAt:
+          type: string
+          nullable: true
+        upgradeNoticePending:
+          type: boolean
+          description: An upgrade kept network access on and the owner has not seen the notice.
+        addresses:
+          type: array
+          items:
+            type: string
+          description: URLs other devices can use to reach this machine. Empty when access is off.
+      required:
+        - networkAccess
+        - boundHost
+        - port
+        - restartRequired
+        - pairingTokenSet
+        - pairingTokenCreatedAt
+        - upgradeNoticePending
+        - addresses
+      description: Desktop app network access state. Loopback callers only.
     ProjectLinkErrorResponse:
       type: object
       properties:
@@ -51299,6 +51336,178 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CloudFinalizeErrorResponse"
+  /api/local-network:
+    get:
+      tags:
+        - Desktop
+      summary: Read desktop network access and pairing state
+      responses:
+        "200":
+          description: Current state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalNetworkStatus"
+        "403":
+          description: Caller is not on loopback.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Not the desktop app (local mode).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+    put:
+      tags:
+        - Desktop
+      summary: Turn desktop network access on or off, or dismiss the upgrade notice
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                networkAccess:
+                  type: boolean
+                dismissUpgradeNotice:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalNetworkStatus"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Caller is not on loopback.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Not the desktop app (local mode).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/local-network/pairing-token:
+    post:
+      tags:
+        - Desktop
+      summary: Generate a new pairing token, replacing the old one
+      responses:
+        "200":
+          description: The new token and updated state.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/LocalNetworkStatus"
+                  - type: object
+                    properties:
+                      token:
+                        type: string
+                        description: "The new pairing token. Shown once: the server keeps only its hash."
+                    required:
+                      - token
+                description: Desktop app network access state. Loopback callers only.
+        "403":
+          description: Caller is not on loopback.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Not the desktop app (local mode).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/local-network/pair:
+    post:
+      tags:
+        - Desktop
+      summary: Pair this device with the desktop app using its pairing token
+      description: Sets an HttpOnly, SameSite=Strict cookie holding the token so the web client on another device is admitted.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+              required:
+                - token
+      responses:
+        "204":
+          description: Paired. The response sets the pairing cookie.
+        "401":
+          description: Token does not match.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Not the desktop app (local mode).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/local/projects/{projectId}/remote-link/check:
     get:
       tags:

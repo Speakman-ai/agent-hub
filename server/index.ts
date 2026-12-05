@@ -10,7 +10,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { createServer } from 'http';
 import createWebSocket from './websocket.js';
 import cors from 'cors';
-import { corsOptions } from './cors-config.js';
+import { corsOptions, getAllowedOrigins } from './cors-config.js';
 import { createJsonCompression } from './http-compression.js';
 import { exec } from 'child_process';
 import type { ChildProcess } from 'child_process';
@@ -447,6 +447,18 @@ import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
 import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
+import createLocalNetworkRoutes from './routes/local-network.js';
+import {
+  createLocalNetworkGate,
+  createSettingsCache,
+  installUpgradeGuard,
+  localMachineIdentity,
+} from './local-network.js';
+import {
+  devClientOrigins,
+  isLoopbackAddress,
+  resolveLocalBindHost,
+} from '../shared/utils/localNetwork.js';
 import createLocalRunningTurnsRoutes from './routes/local-running-turns.js';
 import {
   getLiveViewDesktopRuntime,
@@ -469,7 +481,7 @@ import createGoogleChatEventsRoutes from './routes/google-chat-events.js';
 import createGoogleChatAccountRoutes from './routes/google-chat-account.js';
 import { startChatSubscriptionMaintenance } from './google-chat-events.js';
 import type { AddressInfo } from 'net';
-import { setActualPort } from './server-port.js';
+import { getActualPort, setActualPort } from './server-port.js';
 
 import { drainIdleQueuedSessions, isSessionChatBusy } from './session-chat-busy.js';
 
@@ -654,10 +666,32 @@ import type {
 const __dirname: string = path.dirname(fileURLToPath(import.meta.url));
 const execAsync = promisify(exec);
 const PORT: number = config.port;
-// Bind address for the HTTP listener. Defaults to `0.0.0.0` (all interfaces),
-// which is what LAN / server deployments want. Set AGENT_HUB_HOST=127.0.0.1
-// (or `host` in config.json) to restrict the API to loopback on shared hosts.
-const HOST: string = config.host;
+// Bind address for the HTTP listener. Deployments default to `0.0.0.0` (set
+// AGENT_HUB_HOST=127.0.0.1 or `host` in config.json to restrict). The desktop
+// app (local mode) binds loopback unless its network access setting is on,
+// whatever AGENT_HUB_HOST says, because local mode has no login.
+const LOCAL_MODE = isLocalBundledServer();
+const localNetworkSettings = createSettingsCache(config.dataDir);
+const HOST: string = resolveLocalBindHost({
+  localMode: LOCAL_MODE,
+  networkAccess: LOCAL_MODE && localNetworkSettings.get().networkAccess,
+  configuredHost: config.host,
+});
+const localNetworkGate = createLocalNetworkGate({
+  settings: localNetworkSettings.get,
+  identity: localMachineIdentity,
+  extraOrigins: () => [
+    ...getAllowedOrigins(),
+    ...devClientOrigins(process.env.PORT, getActualPort()),
+  ],
+  serverPort: () => getActualPort(),
+  devClientPorts: () => {
+    const ports = [3050];
+    const clientPort = Number(process.env.PORT);
+    if (Number.isInteger(clientPort) && clientPort > 0) ports.push(clientPort);
+    return ports;
+  },
+});
 
 let CLAUDE_BIN: string = config.claudeBin;
 let CURSOR_BIN: string = config.cursorBin;
@@ -974,6 +1008,9 @@ app.set('trust proxy', trustProxyValueFromEnv());
 // before they reach the router, where Express's `decode_param` would
 // throw an unhandled `URIError`. See ./uri-error-handler.ts.
 app.use(uriDecodeGuard);
+// Desktop app: Host allowlist and loopback-or-paired rule, ahead of every
+// route including the git transport and webhook routers below.
+if (LOCAL_MODE) app.use(localNetworkGate.middleware(cors(corsOptions)));
 
 // PR environment ingress: `pr-<n>--<project>.<previewSubdomainBase>` is
 // reverse-proxied to the environment's upstream. Before CORS and the body
@@ -3063,6 +3100,30 @@ app.use(createLocalCloudFinalizeRoutes(routeDeps));
 setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
 app.use(createDesktopRuntimeRoutes());
 app.use(
+  createLocalNetworkRoutes({
+    localMode: () => LOCAL_MODE,
+    dataDir: config.dataDir,
+    settings: localNetworkSettings.get,
+    invalidate: localNetworkSettings.invalidate,
+    boundHost: () => HOST,
+    configuredHost: () => config.host,
+    port: () => getActualPort(),
+    reachableAddresses: () => {
+      const { localAddresses, localHostnames } = localMachineIdentity();
+      const port = getActualPort();
+      const hosts = [
+        ...localAddresses.filter((a) => !isLoopbackAddress(a) && !a.includes(':')),
+        ...localHostnames.filter((h) => h.endsWith('.local')),
+      ];
+      return hosts.map((h) => `http://${h}:${port}`);
+    },
+    revokePairedConnections: () => {
+      const closed = localNetworkGate.revokePairedSockets();
+      if (closed > 0) console.log(`[local-network] Closed ${closed} paired connection(s).`);
+    },
+  }),
+);
+app.use(
   createLocalRunningTurnsRoutes({
     // Desktop-runner turns count from setup on, and reviews run outside activeProcesses.
     runningSessionIds: () =>
@@ -3091,6 +3152,11 @@ app.use(createGoogleChatEventsRoutes(routeDeps));
 app.use(createGoogleChatAccountRoutes(routeDeps));
 
 const server = createServer(app);
+// Desktop app: Host, Origin and pairing checks on every WebSocket upgrade,
+// before any upgrade listener (chat, terminal, screencast, preview, runner).
+if (LOCAL_MODE) {
+  installUpgradeGuard(server, localNetworkGate.checkUpgrade, localNetworkGate.trackPairedSocket);
+}
 const drainingLock = new Set<string>();
 const MAX_QUEUE_SIZE = 10;
 
@@ -3983,6 +4049,13 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     const actualPort = (server.address() as AddressInfo).port;
     setActualPort(actualPort);
     console.log(`Agent Hub server running on http://localhost:${actualPort} (bind ${HOST})`);
+    if (LOCAL_MODE) {
+      console.log(
+        isLoopbackAddress(HOST)
+          ? '[local-network] Network access off: listening on loopback only.'
+          : `[local-network] Network access on: listening on ${HOST}; other devices need the pairing token.`,
+      );
+    }
     console.log(`Loaded ${getProjects().length} projects, ${allAgents().length} agents`);
 
     // Container desktops: registers the backend when selected (or when

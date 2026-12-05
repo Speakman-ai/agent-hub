@@ -33,6 +33,8 @@ import {
   parsePrEnvironmentHost,
   type PrEnvironmentHostTarget,
 } from './preview-subdomain-host.js';
+import { withHubSetCookies } from './proxy-set-cookie.js';
+import { stripPairingCredentials, stripPairingFromPath } from '../local-network.js';
 import { claimUpgrade } from '../upgrade-claim.js';
 import {
   stripAccessCookies,
@@ -315,14 +317,16 @@ export function upstreamHeaders(
     }
     out[lower] = value;
   }
+  // A desktop's pairing token is an Owner credential; the app never sees it.
+  const headers = stripPairingCredentials(out);
   const priorXff = firstHeader(req.headers['x-forwarded-for']);
   if (opts.clientIp) {
-    out['x-forwarded-for'] = priorXff ? `${priorXff}, ${opts.clientIp}` : opts.clientIp;
+    headers['x-forwarded-for'] = priorXff ? `${priorXff}, ${opts.clientIp}` : opts.clientIp;
   }
   const host = firstHeader(req.headers.host);
-  if (host) out['x-forwarded-host'] = host;
-  out['x-forwarded-proto'] = opts.proto;
-  return out;
+  if (host) headers['x-forwarded-host'] = host;
+  headers['x-forwarded-proto'] = opts.proto;
+  return headers;
 }
 
 function responseHeaders(res: IncomingMessage): Record<string, string | string[]> {
@@ -441,7 +445,7 @@ export function createPrEnvironmentProxyMiddleware(deps: PrEnvironmentProxyDeps)
     headerTimer.unref?.();
     proxyReq.on('response', (proxyRes) => {
       clearTimeout(headerTimer);
-      res.writeHead(proxyRes.statusCode ?? 502, responseHeaders(proxyRes));
+      res.writeHead(proxyRes.statusCode ?? 502, withHubSetCookies(res, responseHeaders(proxyRes)));
       // writeHead() only buffers. The header deadline is already cleared, so
       // an app that flushes headers and then waits (SSE, long poll) must get
       // them to the browser now, not with its first body chunk.
@@ -489,7 +493,9 @@ export function buildUpgradeRequest(
   req: IncomingMessage,
   opts: { clientIp: string | undefined; proto: string },
 ): string {
-  const lines = [`${req.method ?? 'GET'} ${req.url || '/'} HTTP/${req.httpVersion || '1.1'}`];
+  const lines = [
+    `${req.method ?? 'GET'} ${stripPairingFromPath(req.url || '/')} HTTP/${req.httpVersion || '1.1'}`,
+  ];
   const headers = upstreamHeaders(req, opts);
   for (const [key, value] of Object.entries(headers)) {
     for (const v of Array.isArray(value) ? value : [value]) lines.push(`${key}: ${v}`);

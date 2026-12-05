@@ -11,7 +11,7 @@ import { WebView } from 'react-native-webview';
 import { Maximize2, Minimize2, Monitor, RefreshCw, X } from 'lucide-react-native';
 import { colors } from '../theme/colors';
 import { api } from '../utils/api';
-import { getServerBaseUrl } from '../utils/config';
+import { getServerBaseUrl, serverAssetSource } from '../utils/config';
 import {
   previewEventUrl,
   previewPaneStatus,
@@ -74,6 +74,8 @@ function SessionPreviewPane({
   // target only when it changes and the user is not mid-edit.
   const urlEditing = useRef(false);
   const [src, setSrc] = useState('');
+  // One object per URL so a re-render does not hand the WebView a new source.
+  const webSource = useMemo(() => serverAssetSource(src), [src]);
   const webRef = useRef<any>(null);
   const manualUrlRef = useRef<string | null>(null);
   const seenServerUrl = useRef('');
@@ -262,7 +264,7 @@ function SessionPreviewPane({
           <WebView
             ref={webRef}
             key={src}
-            source={{ uri: src }}
+            source={webSource}
             style={styles.web}
             testID="mobile-preview-webview"
             originWhitelist={['*']}

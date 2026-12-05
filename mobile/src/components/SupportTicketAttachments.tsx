@@ -16,6 +16,7 @@ import {
   formatAttachmentSize,
   uploadSupportTicketAttachments,
 } from '../utils/supportTicketAttachments';
+import { serverAssetSource } from '../utils/config';
 
 // Files attached to a support ticket: tap to open, long-press to remove, and
 // "Add files" picks several documents at once (web parity).
@@ -79,7 +80,7 @@ export default function SupportTicketAttachments({ projectId, ticket, onUpdated 
             accessibilityHint="Long-press to remove"
           >
             {isImage && url ? (
-              <Image source={{ uri: url }} style={styles.thumb} resizeMode="cover" />
+              <Image source={serverAssetSource(url)} style={styles.thumb} resizeMode="cover" />
             ) : (
               <View style={[styles.thumb, styles.fileIcon]}>
                 <Text style={styles.fileIconText}>FILE</Text>

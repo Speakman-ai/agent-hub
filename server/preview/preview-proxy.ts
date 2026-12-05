@@ -6,6 +6,8 @@
  * WebSocket upgrades (Vite HMR, Angular live reload) are tunneled on the
  * same path prefix.
  */
+import { withHubSetCookies } from './proxy-set-cookie.js';
+import { stripPairingCredentials, stripPairingFromPath } from '../local-network.js';
 import { isUpgradeClaimed } from '../upgrade-claim.js';
 import http from 'node:http';
 import type { Server } from 'node:http';
@@ -172,13 +174,48 @@ export function shouldRewriteHtmlResponse(
   return encoding === '' || encoding === 'identity';
 }
 
+/**
+ * The Origin to send upstream. The proxy moves the request to another Host
+ * (the dev server), so a request that was same-origin for the Hub (the
+ * viewer's page origin names the Host it requested) is sent as same-origin
+ * for the upstream: its Origin is rewritten to the upstream's own. Any other
+ * Origin, a foreign site included, passes through untouched, so an upstream
+ * that checks Origin (Agent Hub previewing itself in local mode, CSRF
+ * middleware) still refuses it. This works for every name the Hub is reached
+ * by (public URL, LAN IP, Tailscale name) without a list of them.
+ */
+export function upstreamOrigin(
+  req: IncomingMessage,
+  upstreamHost: string,
+  port: number,
+): string | undefined {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || !origin) return undefined;
+  let originAuthority: string;
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return origin;
+    originAuthority = url.host.toLowerCase();
+  } catch {
+    return origin;
+  }
+  const requestHost = (req.headers.host ?? '').toLowerCase();
+  const sameOrigin =
+    originAuthority === requestHost ||
+    // A default port is omitted from Origin but may be present in Host.
+    `${originAuthority}:${origin.startsWith('https:') ? '443' : '80'}` === requestHost;
+  return sameOrigin ? `http://${upstreamHost}:${port}` : origin;
+}
+
 export function upstreamRequestHeaders(
   req: IncomingMessage,
   host: string,
   port: number,
 ): Record<string, string | string[]> {
-  const headers = copyHeaders(req);
+  const headers = stripPairingCredentials(copyHeaders(req));
   headers.host = `${host}:${port}`;
+  const origin = upstreamOrigin(req, host, port);
+  if (origin) headers.origin = origin;
   // Ask the upstream for an identity encoding. We rewrite `<base href>` into
   // HTML documents, which requires reading the body as text — a gzipped body
   // would be edited as binary garbage. The upstream is a dev server one hop
@@ -286,7 +323,7 @@ function proxyHttp(
 
       if (!shouldRewriteHtml) {
         if (!res.headersSent) {
-          res.writeHead(proxyRes.statusCode ?? 502, responseHeaders);
+          res.writeHead(proxyRes.statusCode ?? 502, withHubSetCookies(res, responseHeaders));
         }
         proxyRes.pipe(res);
         return;
@@ -305,7 +342,7 @@ function proxyHttp(
         delete responseHeaders['content-length'];
         responseHeaders['content-length'] = String(body.length);
         if (!res.headersSent) {
-          res.writeHead(proxyRes.statusCode ?? 502, responseHeaders);
+          res.writeHead(proxyRes.statusCode ?? 502, withHubSetCookies(res, responseHeaders));
         }
         res.end(body);
       });
@@ -376,11 +413,20 @@ function buildUpgradeRequestLines(
   upstreamHost: string,
   port: number,
 ): string {
-  const lines = [`${req.method ?? 'GET'} ${path} HTTP/${req.httpVersion || '1.1'}`];
-  for (const [key, value] of Object.entries(req.headers)) {
+  const lines = [
+    `${req.method ?? 'GET'} ${stripPairingFromPath(path)} HTTP/${req.httpVersion || '1.1'}`,
+  ];
+  const forwarded = stripPairingCredentials(
+    Object.fromEntries(
+      Object.entries(req.headers).filter(
+        (e): e is [string, string | string[]] => e[1] !== undefined,
+      ),
+    ),
+  );
+  for (const [key, value] of Object.entries(forwarded)) {
     if (value === undefined) continue;
     const lower = key.toLowerCase();
-    if (lower === 'host') continue;
+    if (lower === 'host' || lower === 'origin') continue;
     if (Array.isArray(value)) {
       for (const v of value) lines.push(`${key}: ${v}`);
     } else {
@@ -388,6 +434,8 @@ function buildUpgradeRequestLines(
     }
   }
   lines.push(`Host: ${upstreamHost}:${port}`);
+  const origin = upstreamOrigin(req, upstreamHost, port);
+  if (origin) lines.push(`Origin: ${origin}`);
   lines.push('Connection: Upgrade');
   lines.push('');
   return `${lines.join('\r\n')}\r\n`;

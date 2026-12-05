@@ -4,6 +4,10 @@ import LoginScreen from './LoginScreen';
 import InviteAcceptPage from './InviteAcceptPage';
 import ResetPasswordPage from './ResetPasswordPage';
 import BrandLogo from './BrandLogo';
+import PairingScreen from './PairingScreen';
+import NetworkAccessNotice from './NetworkAccessNotice';
+import { isElectron } from '../utils/isElectron';
+import { PairingRequiredError, pairingHeaderForApiKey } from '../utils/localPairing';
 import {
   isAuthenticated,
   getAuthStatus,
@@ -66,7 +70,9 @@ export default function AuthGate({ children }: any) {
     let cancelled = false;
     (async () => {
       try {
-        const res = await getAuthStatus(getApiBase());
+        const res = await getAuthStatus(getApiBase(), {
+          headers: pairingHeaderForApiKey(getConnectionConfig().apiKey),
+        });
         if (cancelled) return;
         if (res.devAutoLogin?.user?.email) {
           setToken({
@@ -85,6 +91,10 @@ export default function AuthGate({ children }: any) {
         });
       } catch (err: any) {
         if (cancelled) return;
+        if (err instanceof PairingRequiredError) {
+          setStatus({ state: 'pairing', required: false, activeOrgIsLocal: true });
+          return;
+        }
         const config = getConnectionConfig();
         if (config.mode === 'remote' && config.remoteUrl) {
           // Remote mode with an unreachable server — surface it so the
@@ -115,6 +125,10 @@ export default function AuthGate({ children }: any) {
       cancelled = true;
     };
   }, [nonce]);
+
+  if (status.state === 'pairing') {
+    return <PairingScreen onPaired={() => setNonce((n: any) => n + 1)} />;
+  }
 
   if (status.state === 'loading') {
     if (resetToken) {
@@ -229,6 +243,14 @@ export default function AuthGate({ children }: any) {
     );
   }
 
+  if (isElectron() && status.activeOrgIsLocal) {
+    return (
+      <>
+        {children}
+        <NetworkAccessNotice />
+      </>
+    );
+  }
   return children;
 }
 

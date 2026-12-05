@@ -111,6 +111,7 @@ import { DESKTOP_SETUP_CHANNELS } from './desktop-setup-channels.js';
 import { RECENT_FOLDERS_ADD_CHANNEL, createRecentFolders } from './recent-folders.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
 import { safeStorageCipher } from './key-cipher.js';
+import { desktopServerHost } from './local-network-host.js';
 import { createAiProviderStore } from './ai-provider-store.js';
 import { createAiProviderGateway } from './ai-provider-auth.js';
 import { createAiModelGateway } from './ai-model-gateway.js';
@@ -970,6 +971,8 @@ function launchServerProcess() {
     ELECTRON: '1',
     AGENT_HUB_MODE: 'local',
     AGENT_HUB_DATA_DIR: USER_DATA,
+    // Loopback unless the owner turned on network access in Settings.
+    AGENT_HUB_HOST: desktopServerHost(USER_DATA, process.env.AGENT_HUB_HOST),
     AGENT_HUB_SERVE_CLIENT: isDev ? '' : path.join(ROOT, 'client', 'dist'),
   };
 

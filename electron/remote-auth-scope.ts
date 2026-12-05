@@ -8,6 +8,8 @@
  * it was issued for, and the injector only sends it back to that origin.
  */
 
+import { LOCAL_PAIRING_HEADER, looksLikePairingToken } from '../shared/utils/localNetwork.js';
+
 export interface RemoteConnection {
   mode: string;
   remoteUrl: string;
@@ -108,7 +110,16 @@ export function remoteAuthHeaders(params: {
   const remote = urlOrigin(connection.remoteUrl);
   if (!remote || requestOrigin(requestUrl) !== remote) return {};
   if (isAuthRecordUnexpired(authRecord, params.now) && authRecord.origin === remote) {
-    return { Authorization: `Bearer ${authRecord.token}` };
+    // A desktop pairing token kept in the API key field rides along with the
+    // login: the desktop checks pairing before any login, on every request,
+    // including the page's images, media, iframes and downloads, which the
+    // renderer cannot add headers to itself.
+    return looksLikePairingToken(connection.apiKey)
+      ? {
+          Authorization: `Bearer ${authRecord.token}`,
+          [LOCAL_PAIRING_HEADER]: connection.apiKey.trim(),
+        }
+      : { Authorization: `Bearer ${authRecord.token}` };
   }
   if (connection.apiKey) return { 'X-API-Key': connection.apiKey };
   return {};

@@ -37,6 +37,7 @@ import { getVoterKey } from '../utils/voterKey';
 import { hasRole } from '../utils/auth';
 import VotingScaffolderModal from './VotingScaffolderModal';
 import SupportTicketAttachments from '../components/SupportTicketAttachments';
+import { serverAssetSource } from '../utils/config';
 const SEVERITY_COLOR: Record<string, any> = {
   critical: colors.red500,
   high: colors.rose400,
@@ -310,7 +311,11 @@ function TicketCard({
           onPress={() => Linking.openURL(screenshotUrl).catch(() => {})}
           testID="ticket-screenshot"
         >
-          <Image source={{ uri: screenshotUrl }} style={styles.screenshot} resizeMode="contain" />
+          <Image
+            source={serverAssetSource(screenshotUrl)}
+            style={styles.screenshot}
+            resizeMode="contain"
+          />
         </TouchableOpacity>
       ) : null}
 
@@ -1558,7 +1563,7 @@ export default function CustomerSupportScreen({ route, navigation }: any) {
           </View>
           {screenshotUrl ? (
             <Image
-              source={{ uri: screenshotUrl }}
+              source={serverAssetSource(screenshotUrl)}
               style={styles.detailScreenshot}
               resizeMode="contain"
             />

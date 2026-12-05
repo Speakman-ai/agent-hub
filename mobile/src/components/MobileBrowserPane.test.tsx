@@ -24,6 +24,7 @@ vi.mock('./MobileRoutineDialog', () => ({ default: 'MobileRoutineDialog' }));
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
 vi.mock('../utils/config', () => ({
   getBrowserWsUrl: (id: string) => `wss://hub.test/api/sessions/${id}/browser/ws`,
+  serverAssetSource: (uri: string) => ({ uri }),
 }));
 
 class FakeSocket {
