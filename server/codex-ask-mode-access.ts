@@ -10,7 +10,8 @@
  * - `sandbox`: Codex's own read-only sandbox works here; spawn as before.
  * - `guarded`: Codex runs without its sandbox, launched under the Landlock
  *   launcher (`landlockLaunch`), so the kernel refuses every write outside
- *   Codex's home, a per-turn scratch dir and /dev. Enforcement is in place
+ *   a per-turn scratch dir and /dev; Codex gets a shadow home there and the
+ *   Hub copies back only rollouts and a token refresh. Enforcement is in place
  *   on the live worktree, decided per turn, so there is no copy to go stale.
  * - `unusable`: neither works; the turn fails with {@link CodexAskModeAccess}
  *   `message` instead of running blind.

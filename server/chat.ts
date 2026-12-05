@@ -5758,7 +5758,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // because Codex's own sandbox is off.
       let childEnv = spawnEnv;
       if (codexAskModeGuarded) {
-        const launch = landlockLaunch(bin, args, spawnEnv);
+        // Rollouts come back to the real Codex home so the next turn resumes.
+        const launch = landlockLaunch(bin, args, spawnEnv, {
+          resumeThreadId: isNewEngineSession ? null : engineSessionId,
+          keepRollouts: true,
+        });
         bin = launch.bin;
         args = launch.args;
         childEnv = launch.env;

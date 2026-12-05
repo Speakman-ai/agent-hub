@@ -293,18 +293,17 @@ describe('tool result accounting', () => {
 });
 
 describe('landlockLaunch', () => {
-  it('wraps the command so only Codex home, a scratch dir and /dev are writable', () => {
+  it('wraps the command so only a scratch dir and /dev are writable', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'll-home-'));
     fs.mkdirSync(path.join(home, '.codex'));
     try {
       const l = landlockLaunch('/fake/codex', ['exec', '-'], { HOME: home, PATH: '/usr/bin' });
-      const scratch = l.env.TMPDIR!;
+      const scratch = path.dirname(l.env.TMPDIR!);
+      expect(l.env.CODEX_HOME).toBe(path.join(scratch, 'codex-home'));
       expect(l.bin).toBe('python3');
       expect(l.args).toEqual([
         '-I',
         LANDLOCK_EXEC_PATH,
-        '--rw',
-        path.join(home, '.codex'),
         '--rw',
         scratch,
         '--rw',
