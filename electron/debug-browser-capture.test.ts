@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import { createMaskingStore } from './debug-browser-masking.js';
 
 import {
   DEFAULT_CAPTURE_LIMITS,
@@ -103,10 +104,12 @@ function limitsWith(
 
 function setup(limits?: CaptureLimits) {
   let clock = 1_000_000;
-  const recorder = createCaptureRecorder({ limits, now: () => clock, log: () => {} });
+  // The person's setting, kept outside the recorder as in the app.
+  const masking = createMaskingStore(null);
+  const recorder = createCaptureRecorder({ limits, now: () => clock, log: () => {}, masking });
   const wc = new FakeWebContents();
   recorder.addTab(1, wc);
-  return { recorder, wc, dbg: wc.debugger, tick: (ms: number) => (clock += ms) };
+  return { recorder, masking, wc, dbg: wc.debugger, tick: (ms: number) => (clock += ms) };
 }
 
 function request(
@@ -1018,21 +1021,79 @@ describe('masking', () => {
       `http://localhost:3000/api?access_token=${encodeURIComponent(MASK)}&page=1`,
     );
     expect(recorder.getRequest(1, 'r1')!.requestHeaders.Authorization).toBe(`Bearer ${MASK}`);
-    expect(recorder.isMasked('localhost')).toBe(true);
+    expect(recorder.isMasked('http://localhost:3000')).toBe(true);
   });
 
-  it('keeps the values for the human view and when masking is off for the site', () => {
-    const { recorder } = withSecrets();
+  it('keeps the values for the human view and when masking is off for the site', async () => {
+    const { recorder, masking } = withSecrets();
     expect(network(recorder, 'human')[0].requestHeaders.Authorization).toBe('Bearer secret');
-    recorder.setMasking('LOCALHOST', false);
+    await masking.unmask('http://localhost:3000');
     expect(network(recorder, 'agent')[0].requestHeaders.Authorization).toBe('Bearer secret');
-    recorder.setMasking('localhost', true);
+    expect(recorder.getRequest(1, 'r1')!.requestHeaders.Authorization).toBe('Bearer secret');
+    expect(recorder.isMasked('http://localhost:3000')).toBe(false);
+    await masking.mask('http://localhost:3000');
     expect(network(recorder, 'agent')[0].requestHeaders.Authorization).toBe(`Bearer ${MASK}`);
+    expect(network(recorder, 'human')[0].requestHeaders.Authorization).toBe('Bearer secret');
   });
 
-  it('keeps another site masked in a redirect to an unmasked site', () => {
-    const { recorder, dbg } = setup();
-    recorder.setMasking('localhost', false);
+  it('follows the setting at read time, for records captured before and after it changed', async () => {
+    const { recorder, masking, dbg } = withSecrets();
+    await masking.unmask('http://localhost:3000');
+    // Captured while unmasked, then masked again: hidden on the next read.
+    dbg.event('Network.requestWillBeSentExtraInfo', {
+      requestId: 'r2',
+      headers: { Authorization: 'Bearer later' },
+    });
+    request(dbg, 'r2', 'http://localhost:3000/me');
+    expect(network(recorder, 'agent')[1].requestHeaders.Authorization).toBe('Bearer later');
+    await masking.resetAll();
+    const agent = network(recorder, 'agent');
+    expect(agent.map((r) => r.requestHeaders.Authorization)).toEqual([
+      `Bearer ${MASK}`,
+      `Bearer ${MASK}`,
+    ]);
+  });
+
+  it('treats another port and a subdomain as different sites', async () => {
+    const { recorder, masking, dbg } = setup();
+    await masking.unmask('http://localhost:3000');
+    for (const [id, url] of [
+      ['a', 'http://localhost:3000/x'],
+      ['b', 'http://localhost:5173/x'],
+      ['c', 'https://localhost:3000/x'],
+      ['d', 'http://app.localhost:3000/x'],
+    ]) {
+      dbg.event('Network.requestWillBeSentExtraInfo', {
+        requestId: id,
+        headers: { Authorization: 'Bearer s' },
+      });
+      request(dbg, id, url);
+    }
+    expect(network(recorder, 'agent').map((r) => r.requestHeaders.Authorization)).toEqual([
+      'Bearer s',
+      `Bearer ${MASK}`,
+      `Bearer ${MASK}`,
+      `Bearer ${MASK}`,
+    ]);
+  });
+
+  it('masks loopback sites unless the person turned masking off', () => {
+    const recorder = createCaptureRecorder();
+    for (const site of ['http://localhost:3000', 'http://127.0.0.1:8080', 'http://[::1]:5173']) {
+      expect(recorder.isMasked(site)).toBe(true);
+    }
+  });
+
+  it('has no way to change masking: only the person can, from the toolbar', () => {
+    const { recorder } = setup();
+    const names = Object.keys(recorder);
+    expect(names).toContain('isMasked');
+    expect(names.filter((n) => /mask/i.test(n))).toEqual(['isMasked']);
+  });
+
+  it('keeps another site masked in a redirect to an unmasked site', async () => {
+    const { recorder, masking, dbg } = setup();
+    await masking.unmask('http://localhost:3000');
     request(dbg, 'r1', 'https://auth.example.com/login?code=abc');
     dbg.event('Network.requestWillBeSentExtraInfo', {
       requestId: 'r1',
@@ -1062,9 +1123,9 @@ describe('masking', () => {
     expect(rec.redirects[0].responseHeaders.Location).toBe('http://localhost:3000/cb?code=abc');
   });
 
-  it('keeps a late redirect ExtraInfo on its own hop, masked for its own site', () => {
-    const { recorder, dbg } = setup();
-    recorder.setMasking('local.test', false);
+  it('keeps a late redirect ExtraInfo on its own hop, masked for its own site', async () => {
+    const { recorder, masking, dbg } = setup();
+    await masking.unmask('https://local.test');
     request(dbg, 'r1', 'https://auth.test/login');
     // The next hop starts before either ExtraInfo of the first hop arrives.
     request(dbg, 'r1', 'https://local.test/home', {
@@ -1192,14 +1253,14 @@ describe('masking', () => {
     expect(network(recorder)[0].responseHeaders['set-cookie']).toBe('s=1');
   });
 
-  it('masks the :path pseudo-header unless the request site is unmasked', () => {
-    const { recorder, dbg } = setup();
+  it('masks the :path pseudo-header unless the request site is unmasked', async () => {
+    const { recorder, masking, dbg } = setup();
     const raw = { ':method': 'GET', ':path': '/callback?code=TEST_SECRET', ':scheme': 'https' };
     request(dbg, 'r1', 'https://auth.example.com/callback?code=TEST_SECRET');
     dbg.event('Network.requestWillBeSentExtraInfo', { requestId: 'r1', headers: raw });
     request(dbg, 'r2', 'http://localhost:3000/callback?code=TEST_SECRET');
     dbg.event('Network.requestWillBeSentExtraInfo', { requestId: 'r2', headers: raw });
-    recorder.setMasking('localhost', false);
+    await masking.unmask('http://localhost:3000');
     const [masked, unmasked] = network(recorder, 'agent');
     expect(masked.url).toBe(`https://auth.example.com/callback?code=${encodeURIComponent(MASK)}`);
     expect(masked.requestHeaders[':path']).toBe(`/callback?code=${encodeURIComponent(MASK)}`);

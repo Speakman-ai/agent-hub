@@ -957,6 +957,8 @@ export type BrowserCommand =
   | { op: 'closeTab'; tabId: number }
   | { op: 'activate'; tabId: number }
   | { op: 'navigate'; url: string }
+  /** Open the credentials menu for the active tab's site, at `anchor` in the window page. */
+  | { op: 'masking'; anchor: { x: number; y: number } | null }
   | {
       op: 'back' | 'forward' | 'reload' | 'stop' | 'devtools' | 'hide' | 'orientation' | 'capture';
     };
@@ -982,6 +984,18 @@ export function parseBrowserCommand(raw: unknown): BrowserCommand | null {
   }
   if (r.op === 'navigate' && typeof r.url === 'string' && r.url.length <= 8192) {
     return { op: 'navigate', url: r.url };
+  }
+  if (r.op === 'masking') {
+    // Only a menu position: which site, and whether to unmask, are main's to decide.
+    const a = r.anchor as Record<string, unknown> | null | undefined;
+    const ok = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v < 1e5;
+    return {
+      op: 'masking',
+      anchor:
+        a && ok(a.x) && ok(a.y)
+          ? { x: Math.round(a.x as number), y: Math.round(a.y as number) }
+          : null,
+    };
   }
   if (typeof r.op === 'string' && SIMPLE_OPS.has(r.op)) {
     return { op: r.op as 'back' };

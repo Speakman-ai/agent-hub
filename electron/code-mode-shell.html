@@ -297,6 +297,21 @@
       #browser-capture[data-state='detached'] .dot {
         background: #f59e0b;
       }
+      #browser-masking {
+        white-space: nowrap;
+        color: #9ca3af;
+      }
+      #browser-masking[data-state='off'] {
+        color: #111827;
+        background: #f59e0b;
+        font-weight: 600;
+      }
+      #browser-masking[data-state='off']:hover {
+        background: #fbbf24;
+      }
+      .browser-tab.unmasked {
+        box-shadow: inset 0 -2px 0 #f59e0b;
+      }
       #browser-message {
         max-width: 40%;
         color: #fca5a5;
@@ -394,6 +409,16 @@
               hidden
             >
               <span class="dot"></span><span id="browser-capture-label">Rec</span>
+            </button>
+            <button
+              id="browser-masking"
+              class="icon-button"
+              type="button"
+              aria-haspopup="menu"
+              data-state="on"
+              hidden
+            >
+              Masked
             </button>
             <button id="browser-devtools" class="icon-button" type="button" title="Open DevTools">
               DevTools
@@ -635,6 +660,7 @@
             title: 'Recording is interrupted and resumes on its own. Click to pause.',
           },
         };
+        const maskingButton = document.getElementById('browser-masking');
         const orientationButton = document.getElementById('browser-orientation');
         const empty = document.getElementById('browser-empty');
         const crashed = document.getElementById('browser-crashed');
@@ -703,6 +729,7 @@
           el.setAttribute('aria-selected', String(active));
           el.classList.toggle('active', active);
           el.classList.toggle('loading', !!tab.loading);
+          el.classList.toggle('unmasked', !!tab.unmasked);
           el.title = tab.url || tab.title;
           if (entry.title.textContent !== tab.title) entry.title.textContent = tab.title;
           // Main sends favicons as data URLs only; this page never fetches a URL a site chose.
@@ -793,12 +820,30 @@
             captureButton.setAttribute('aria-pressed', String(captureState !== 'paused'));
             captureLabel.textContent = copy.label;
           }
+          renderMasking(tab);
           empty.hidden = !!(tab && (tab.url || tab.crashed));
           crashed.hidden = !(tab && tab.crashed);
           if (tab && tab.crashed) {
             crashedTitle.textContent =
               tab.crashed === 'unresponsive' ? 'This page is not responding' : 'This page stopped';
           }
+        }
+
+        // Whether the agent sees this site's login headers, cookies and tokens.
+        // Main decides and changes it; this only shows the state and asks for the menu.
+        function renderMasking(tab) {
+          const m = browserState.masking;
+          const others = m && m.unmaskedSites ? m.unmaskedSites.length : 0;
+          maskingButton.hidden = !m || !((tab && tab.url) || others);
+          if (maskingButton.hidden) return;
+          const off = !!(m.site && !m.masked);
+          maskingButton.dataset.state = off ? 'off' : 'on';
+          maskingButton.textContent = off ? 'Credentials visible' : 'Masked';
+          maskingButton.title = off
+            ? `The agent can read login headers, cookies and tokens for ${m.site}. Click to hide them.`
+            : `Login headers, cookies and tokens are hidden from the agent${
+                others ? `. ${others} site${others === 1 ? '' : 's'} show them` : ''
+              }. Click to choose.`;
         }
 
         api.onBrowser((state) => {
@@ -845,6 +890,10 @@
         });
         devtools.addEventListener('click', () => send({ op: 'devtools' }));
         captureButton.addEventListener('click', () => send({ op: 'capture' }));
+        maskingButton.addEventListener('click', () => {
+          const r = maskingButton.getBoundingClientRect();
+          send({ op: 'masking', anchor: { x: r.left, y: r.bottom } });
+        });
         orientationButton.addEventListener('click', () => send({ op: 'orientation' }));
         document.getElementById('browser-hide').addEventListener('click', () => {
           send({ op: 'hide' });

@@ -398,8 +398,8 @@ export function maskSetCookie(value: string): string {
 }
 
 /**
- * Whether the person let the agent see credentials of `site` (a lower-case
- * host name). Each credential is judged by the site it belongs to: headers by
+ * Whether the person let the agent see credentials of `site` (an origin, see
+ * `captureSiteOf`). Each credential is judged by the site it belongs to: headers by
  * the URL of the request or response they were sent with, a URL by its own
  * host. A record that spans sites (a redirect, a cross-origin request) is
  * never unmasked as a whole.
@@ -473,8 +473,13 @@ export function maskUrl(
 ): string {
   if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) {
     if (!url || /^\/\//.test(url)) {
-      // Scheme-relative: the host is in the reference itself.
-      return url ? maskUrl(`https:${url}`, unmasked).slice('https:'.length) : url;
+      if (!url) return url;
+      // Scheme-relative: the host is in the reference, the scheme comes from
+      // `base`. With no known scheme the site is unknown, so nothing is unmasked.
+      const scheme = /^(https?|wss?):/i.exec(base ?? '')?.[0].toLowerCase();
+      return maskUrl(`${scheme ?? 'https:'}${url}`, scheme ? unmasked : NONE_UNMASKED).slice(
+        (scheme ?? 'https:').length,
+      );
     }
     if (base && unmasked(captureSiteOf(base))) return url;
     return maskRelativeUrl(url);
@@ -611,13 +616,31 @@ export function maskCaptureRecord<T extends CaptureRecord>(
   }
 }
 
-/** A site key for the masking setting: the lower-case host name, or '' when there is none. */
+const SITE_SCHEME: Record<string, string> = {
+  'http:': 'http:',
+  'https:': 'https:',
+  'ws:': 'http:',
+  'wss:': 'https:',
+};
+
+/**
+ * The site key for the masking setting: the origin (scheme, lower-case host
+ * and port, default port left out), so two dev servers on different ports
+ * are different sites and a subdomain is its own site. A WebSocket URL counts
+ * as the http(s) origin it shares a host and port with. '' for anything that
+ * is not an http(s) or ws(s) URL.
+ */
 export function captureSiteOf(url: string): string {
+  let parsed: URL;
   try {
-    return new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    parsed = new URL(url);
   } catch {
     return '';
   }
+  const scheme = SITE_SCHEME[parsed.protocol];
+  if (!scheme || !parsed.hostname) return '';
+  // ws and http share default port 80, wss and https 443, so `host` carries over.
+  return `${scheme}//${parsed.host.toLowerCase()}`;
 }
 
 // ------------------------------------------------------- console arguments

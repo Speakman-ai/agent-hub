@@ -740,4 +740,21 @@ describe('commands from the window page', () => {
       expect(parseBrowserCommand(bad)).toBeNull();
     }
   });
+  it('carries only a menu position for masking, never a site or a value', () => {
+    expect(
+      parseBrowserCommand({
+        op: 'masking',
+        anchor: { x: 10.4, y: 40 },
+        site: 'https://bank.example',
+        masked: false,
+      }),
+    ).toEqual({ op: 'masking', anchor: { x: 10, y: 40 } });
+    expect(parseBrowserCommand({ op: 'masking', anchor: { x: -1, y: 'a' } })).toEqual({
+      op: 'masking',
+      anchor: null,
+    });
+    for (const op of ['unmask', 'mask', 'setMasking', 'resetAll']) {
+      expect(parseBrowserCommand({ op, site: 'http://localhost:3000' })).toBeNull();
+    }
+  });
 });

@@ -163,12 +163,18 @@ const { createCodeModeWindow, CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_C
   await import('./code-mode-window.js');
 const { createCodeModePanelRegistry } = await import('./code-mode-panel.js');
 const { DEBUG_BROWSER_PARTITION, INTERNAL_PORT_MESSAGE } = await import('./debug-browser.js');
+const { createMaskingStore } = await import('./debug-browser-masking.js');
+type MaskingMenuItem = import('./debug-browser-masking.js').MaskingMenuItem;
+type MaskingAction = Extract<MaskingMenuItem, { type: 'action' }>['action'];
 
 const HUB = 'https://example.com/hub';
 
 const runCommand = vi.fn();
 
-function open(platform: NodeJS.Platform = 'darwin') {
+function open(
+  platform: NodeJS.Platform = 'darwin',
+  extra: Partial<Parameters<typeof createCodeModeWindow>[0]> = {},
+) {
   FakeView.all = [];
   const saved: Array<[string, unknown]> = [];
   let orientation: 'side' | 'bottom' = 'side';
@@ -199,6 +205,7 @@ function open(platform: NodeJS.Platform = 'darwin') {
     platform,
     editorConnected: () => true,
     runCommand,
+    ...extra,
   });
   const [editor, panel] = FakeView.all;
   const tabs = () => FakeView.all.slice(2);
@@ -444,5 +451,129 @@ describe('Code mode debug browser in the window', () => {
     // Closing the tab drops what it recorded.
     handle.debugBrowser()!.closeTab(1);
     expect(capture.attachState(1)).toBeNull();
+  });
+
+  describe('credentials masking per site', () => {
+    function withMasking(store = createMaskingStore(null)) {
+      const menus: Array<{ items: MaskingMenuItem[]; pick: (a: MaskingAction) => void }> = [];
+      const confirm = vi.fn(async (_win: unknown, _site: string) => true);
+      const opened = open('darwin', {
+        masking: store,
+        maskingUi: {
+          menu: (_win, items, pick) => menus.push({ items, pick }),
+          confirm,
+        },
+      });
+      const choose = async (label: string) => {
+        command(opened.win, { op: 'masking', anchor: { x: 10, y: 40 } });
+        const menu = menus.at(-1)!;
+        const item = menu.items.find((i) => i.type === 'action' && i.label === label);
+        if (!item || item.type !== 'action') throw new Error(`no menu item ${label}`);
+        menu.pick(item.action);
+        await new Promise((r) => setTimeout(r, 0));
+      };
+      return { ...opened, store, menus, confirm, choose };
+    }
+
+    function secretRequest(dbg: FakeWebContents['debugger'], url: string) {
+      dbg.emit('message', {}, 'Network.requestWillBeSentExtraInfo', {
+        requestId: 'r1',
+        headers: { Authorization: 'Bearer real' },
+      });
+      dbg.emit('message', {}, 'Network.requestWillBeSent', {
+        requestId: 'r1',
+        loaderId: 'l1',
+        documentURL: url,
+        request: { url, method: 'GET', headers: {} },
+        timestamp: 1,
+        wallTime: 1,
+        type: 'Fetch',
+      });
+    }
+
+    const agentAuth = (handle: ReturnType<typeof open>['handle']) =>
+      (handle.browserCapture()!.query(1, 'network', { noMarkers: true })!.records[0] as any)
+        .requestHeaders.Authorization;
+
+    it('is on by default, loopback included, and turned off for the tab site after confirming', async () => {
+      const { handle, tabs, win, confirm, choose, store } = withMasking();
+      handle.openInBrowser('localhost:3000');
+      secretRequest(tabs()[0].webContents.debugger, 'http://localhost:3000/api');
+      expect(agentAuth(handle)).not.toContain('real');
+      expect((lastBrowser(win) as any).masking).toEqual({
+        site: 'http://localhost:3000',
+        masked: true,
+        unmaskedSites: [],
+      });
+
+      await choose('Show credentials to the agent...');
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm.mock.calls[0][1]).toBe('http://localhost:3000');
+      expect(store.isMasked('http://localhost:3000')).toBe(false);
+      expect(agentAuth(handle)).toBe('Bearer real');
+      expect((lastBrowser(win) as any).masking).toMatchObject({ masked: false });
+      expect((lastBrowser(win) as any).tabs[0]).toMatchObject({ unmasked: true });
+
+      await choose('Hide credentials from the agent');
+      expect(agentAuth(handle)).not.toContain('real');
+      // The human view never changes.
+      expect(
+        (
+          handle.browserCapture()!.query(1, 'network', { noMarkers: true }, 'human')!
+            .records[0] as any
+        ).requestHeaders.Authorization,
+      ).toBe('Bearer real');
+      // Turning it off again for the same site does not ask twice.
+      await choose('Show credentials to the agent...');
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(agentAuth(handle)).toBe('Bearer real');
+      await choose('Reset all');
+      expect(agentAuth(handle)).not.toContain('real');
+    });
+
+    it('stays masked when the person cancels the confirmation', async () => {
+      const { handle, tabs, confirm, choose, store } = withMasking();
+      confirm.mockResolvedValueOnce(false);
+      handle.openInBrowser('localhost:3000');
+      secretRequest(tabs()[0].webContents.debugger, 'http://localhost:3000/api');
+      await choose('Show credentials to the agent...');
+      expect(store.unmaskedSites()).toEqual([]);
+      expect(agentAuth(handle)).not.toContain('real');
+    });
+
+    it('applies a change made in one window to every other window at once', async () => {
+      const store = createMaskingStore(null);
+      const first = withMasking(store);
+      first.handle.openInBrowser('localhost:3000');
+      const second = withMasking(store);
+      second.handle.openInBrowser('localhost:3000');
+      secretRequest(second.tabs()[0].webContents.debugger, 'http://localhost:3000/api');
+      await first.choose('Show credentials to the agent...');
+      expect((lastBrowser(second.win) as any).masking).toMatchObject({ masked: false });
+      expect(agentAuth(second.handle)).toBe('Bearer real');
+      // A closed window stops listening.
+      second.win.close();
+      await store.mask('http://localhost:3000');
+      expect((lastBrowser(first.win) as any).masking).toMatchObject({ masked: true });
+    });
+
+    it('lets the page ask only for the menu: a site or a value in the command changes nothing', async () => {
+      const { handle, win, menus, store } = withMasking();
+      handle.openInBrowser('localhost:3000');
+      for (const payload of [
+        { op: 'unmask', site: 'http://localhost:3000' },
+        { op: 'setMasking', site: 'http://localhost:3000', masked: false },
+        { op: 'masking', site: 'https://bank.example', masked: false },
+      ]) {
+        command(win, payload);
+      }
+      expect(store.unmaskedSites()).toEqual([]);
+      // The menu offers the active tab's own site, as main computed it.
+      expect(menus.at(-1)!.items).toContainEqual({
+        type: 'action',
+        label: 'Show credentials to the agent...',
+        action: { op: 'unmask', site: 'http://localhost:3000' },
+      });
+    });
   });
 });

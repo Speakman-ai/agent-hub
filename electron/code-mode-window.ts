@@ -53,6 +53,14 @@ import {
   type TabView,
 } from './debug-browser.js';
 import { createCaptureRecorder, type CaptureWebContents } from './debug-browser-capture.js';
+import {
+  createMaskingStore,
+  maskingMenuItems,
+  unmaskWithConfirmation,
+  type MaskingMenuItem,
+  type MaskingStore,
+} from './debug-browser-masking.js';
+import { captureSiteOf } from '../shared/utils/devtoolsCapture.js';
 import type { BrowserKeyAction } from './code-mode-shortcuts.js';
 
 export const CODE_MODE_SHELL_CHANNELS = {
@@ -347,6 +355,26 @@ export function createCodeModeWindow(opts: {
   browserSplit?: Pick<BrowserSplitStore, 'get' | 'setSize' | 'setOrientation'>;
   /** The app's own loopback ports, which the browser refuses to open. */
   internalPorts?: () => readonly number[];
+  /**
+   * Sites whose credentials the agent may see, shared by every window and
+   * saved by main; without it the setting lives in this window's memory.
+   */
+  masking?: Pick<
+    MaskingStore,
+    'isMasked' | 'unmaskedSites' | 'needsConfirmation' | 'unmask' | 'mask' | 'resetAll' | 'onChange'
+  >;
+  /** Native UI for the credentials menu; without it the toolbar control does nothing. */
+  maskingUi?: {
+    /** Show `items` as a menu at `anchor` (window page coordinates); `pick` runs the chosen action. */
+    menu(
+      win: BrowserWindow,
+      items: MaskingMenuItem[],
+      pick: (action: Extract<MaskingMenuItem, { type: 'action' }>['action']) => void,
+      anchor: { x: number; y: number } | null,
+    ): void;
+    /** Ask before the agent first sees `site`'s credentials. */
+    confirm(win: BrowserWindow, site: string): Promise<boolean>;
+  };
   /** Fetch a tab's favicon through the browser partition, as a data URL. */
   loadFavicon?: (url: string) => Promise<string | null>;
   /** Called once the window is first shown. */
@@ -430,8 +458,10 @@ export function createCodeModeWindow(opts: {
   let browserLayout: BrowserLayout | null = null;
   const browserSplit = opts.browserSplit ?? memoryBrowserSplit();
 
+  // The person's choice of sites shown unmasked; the recorder only reads it.
+  const masking = opts.masking ?? createMaskingStore(null, { log });
   // Records each tab's console, errors and traffic for the agent's tools.
-  const capture = createCaptureRecorder({ log });
+  const capture = createCaptureRecorder({ log, masking });
 
   const browser = createDebugBrowser({
     captureStatus: (tabId) => {
@@ -518,7 +548,47 @@ export function createCodeModeWindow(opts: {
   };
   function sendBrowserState(state: BrowserState = browser.state()) {
     if (win.isDestroyed()) return;
-    win.webContents.send(CODE_MODE_SHELL_CHANNELS.browser, { ...state, visible: browserShown });
+    const active = state.tabs.find((t) => t.id === state.activeId);
+    const site = active ? captureSiteOf(active.url) || null : null;
+    win.webContents.send(CODE_MODE_SHELL_CHANNELS.browser, {
+      ...state,
+      // A tab whose site the person unmasked is marked in the strip too.
+      tabs: state.tabs.map((t) => {
+        const s = captureSiteOf(t.url);
+        return { ...t, unmasked: !!s && !masking.isMasked(s) };
+      }),
+      masking: {
+        site,
+        masked: site ? masking.isMasked(site) : true,
+        unmaskedSites: masking.unmaskedSites(),
+      },
+      visible: browserShown,
+    });
+  }
+  const stopMaskingWatch = masking.onChange(() => sendBrowserState());
+
+  /** The credentials menu: every change to the setting is the person's, made here in main. */
+  function showMaskingMenu(anchor: { x: number; y: number } | null) {
+    const ui = opts.maskingUi;
+    if (!ui || win.isDestroyed()) return;
+    const state = browser.state();
+    const active = state.tabs.find((t) => t.id === state.activeId);
+    const site = active ? captureSiteOf(active.url) || null : null;
+    ui.menu(
+      win,
+      maskingMenuItems(site, masking),
+      (action) => {
+        const done = (p: Promise<unknown>) =>
+          p.catch((err: unknown) => {
+            log(`[code-mode] changing masking failed: ${(err as Error)?.message ?? err}`);
+          });
+        if (action.op === 'unmask') {
+          void done(unmaskWithConfirmation(masking, action.site, (s) => ui.confirm(win, s)));
+        } else if (action.op === 'mask') void done(masking.mask(action.site));
+        else void done(masking.resetAll());
+      },
+      anchor,
+    );
   }
   const sendStatus = () => {
     if (!win.isDestroyed()) win.webContents.send(CODE_MODE_SHELL_CHANNELS.status, lastStatus);
@@ -841,6 +911,9 @@ export function createCodeModeWindow(opts: {
         else capture.pause(active);
         break;
       }
+      case 'masking':
+        showMaskingMenu(command.anchor);
+        break;
       case 'hide':
         toggleBrowser(false);
         break;
@@ -924,6 +997,7 @@ export function createCodeModeWindow(opts: {
     opts.panels.unregister(panelId);
     browser.dispose();
     capture.dispose();
+    stopMaskingWatch();
     if (!editor.webContents.isDestroyed()) editor.webContents.close();
     if (!panel.webContents.isDestroyed()) panel.webContents.close();
   });
