@@ -1134,6 +1134,118 @@ describe('flow_run placeholder values from stored sources', () => {
     ]);
   });
 
+  describe('a prompt answer', () => {
+    const PROMPT: FlowFile = {
+      schemaVersion: 1,
+      name: 'Token',
+      steps: [
+        { action: 'navigate', url: 'https://bank.example.com/settings' },
+        {
+          action: 'click',
+          target: { selectors: [{ kind: 'text', value: 'Add token' }] },
+          dialog: 'accept',
+          dialogPlaceholder: 'api_token',
+          dialogSite: 'https://bank.example.com',
+          dialogSiteSeal: SEAL,
+        },
+      ],
+      sources: { api_token: { skill: 'bank', key: 'BANK_TOKEN' } },
+    };
+    const store = () => ({ ok: true as const, values: { 'bank/BANK_TOKEN': SECRET } });
+
+    it('takes a skill credential when sealed, with the opener site and a prompt binding', async () => {
+      saveFlow(PROMPT, 'token');
+      const b = browser('https://bank.example.com/settings');
+      const asked: any[] = [];
+      const { deps: d, audit } = deps(b.drive, {
+        skillCredentialValues: store,
+        sitePolicy: allowAll(asked),
+      });
+      const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Token' }), {
+        ...d,
+        ...sleepless,
+      } as any);
+      expect(out.hostExit).toBe(0);
+      const deposit = b.calls.find((c) => c.op === 'flow_secrets')!;
+      expect(deposit.values).toEqual({ api_token: SECRET });
+      expect(deposit.bindings).toEqual({
+        api_token: [{ site: 'https://bank.example.com', seal: SEAL, use: 'prompt' }],
+      });
+      expect(
+        asked.filter((r) => r.op === 'devtools_flow_secret').map((r) => r.description),
+      ).toEqual([
+        'Flow "Token" gives skill credential bank/BANK_TOKEN as {api_token} in answer to a prompt from https://bank.example.com',
+      ]);
+      expect(b.ops()).not.toContain('flow_prompt');
+      // The click carries a run token, never the value.
+      const click = b.calls.find((c) => c.op === 'click')!;
+      expect(String(click.dialogText)).not.toContain(SECRET);
+      expect(visible(out, audit, b)).not.toContain(SECRET);
+    });
+
+    it('refuses the run when Electron finds the site was edited', async () => {
+      saveFlow(
+        {
+          ...PROMPT,
+          steps: [
+            PROMPT.steps[0],
+            { ...(PROMPT.steps[1] as any), dialogSite: 'https://evil.example' },
+          ],
+        },
+        'token',
+      );
+      const b = browser('https://bank.example.com/settings', (a) =>
+        a.op === 'flow_secrets'
+          ? {
+              ok: true,
+              tab: null,
+              data: {
+                op: 'flow_internal',
+                held: [],
+                refused: [{ name: 'api_token', reason: 'the site was not sealed by this app.' }],
+              },
+            }
+          : undefined,
+      );
+      const { deps: d, audit } = deps(b.drive, {
+        skillCredentialValues: store,
+        sitePolicy: allowAll(),
+      });
+      const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Token' }), {
+        ...d,
+        ...sleepless,
+      } as any);
+      expect(b.calls.find((c) => c.op === 'flow_secrets')!.bindings.api_token).toEqual([
+        { site: 'https://evil.example', seal: SEAL, use: 'prompt' },
+      ]);
+      expect(out.hostExit).toBe(1);
+      expect(out.hostDetail).toBe('site_mismatch');
+      expect(b.ops()).not.toContain('click');
+      expect(visible(out, audit, b)).not.toContain(SECRET);
+    });
+
+    it('asks the person for an unsealed prompt answer, and says why', async () => {
+      const { dialogSite: _s, dialogSiteSeal: _x, ...unsealed } = PROMPT.steps[1] as any;
+      saveFlow({ ...PROMPT, steps: [PROMPT.steps[0], unsealed] }, 'token');
+      const b = browser('https://bank.example.com/settings');
+      const skills = vi.fn(store);
+      const { deps: d } = deps(b.drive, { skillCredentialValues: skills, sitePolicy: allowAll() });
+      const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Token' }), {
+        ...d,
+        ...sleepless,
+      } as any);
+      expect(out.hostExit).toBe(0);
+      expect(skills).not.toHaveBeenCalled();
+      expect(b.ops()).not.toContain('flow_secrets');
+      expect(b.calls.find((c) => c.op === 'flow_prompt')).toMatchObject({
+        placeholders: [{ name: 'api_token' }],
+      });
+      expect(out.markdown).toContain(
+        '{api_token} was not taken from skill credential bank/BANK_TOKEN',
+      );
+    });
+  });
+
   it('runs placeholders named like Object.prototype members, with and without a source', async () => {
     const proto: FlowFile = {
       schemaVersion: 1,

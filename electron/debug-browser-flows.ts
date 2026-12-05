@@ -25,8 +25,10 @@
  *
  * Sites: each fill keeps the origin of the page it was typed on (from
  * Chromium, never the page), and a secret fill is sealed to it with the app's
- * key (flow-site-seal.ts). A stored value is held only with its sealed sites
- * and released only for a page at one of them.
+ * key (flow-site-seal.ts). A recorded prompt answer keeps the origin of the
+ * document that opened the prompt (an iframe's own, not the top page's) and is
+ * sealed to it as a prompt answer. A stored value is held only with its sealed
+ * sites, per use, and released only for a field, or a prompt, at one of them.
  */
 import { nameDict, ownValue } from '../shared/utils/nameDict.js';
 import { promises as fsp } from 'fs';
@@ -48,6 +50,7 @@ import {
   type FlowPromptState,
   type FlowRecordEvent,
   type FlowFile,
+  type FlowSealUse,
   type FlowSiteBinding,
   type FlowStep,
   isFlowSiteOrigin,
@@ -343,8 +346,25 @@ function webOrigin(url: unknown): string | null {
 }
 
 /**
+ * The origin of the document that opened a JavaScript dialog, from Chromium's
+ * event: the top page's origin when its main frame opened it, otherwise the
+ * opening frame's URL (a cross-origin iframe can open a prompt, and its answer
+ * belongs to that iframe's site, not the page around it). Null when the frame
+ * has no http(s) URL of its own (about:blank, srcdoc): such a prompt is
+ * answered only by the person.
+ */
+export function dialogOpenerOrigin(
+  params: { frameId?: unknown; url?: unknown } | null | undefined,
+  mainFrameId: string | null,
+  pageOrigin: string | null,
+): string | null {
+  if (typeof params?.frameId === 'string' && params.frameId === mainFrameId) return pageOrigin;
+  return webOrigin(params?.url);
+}
+
+/**
  * Each secret fill and each recorded prompt answer with a site gets the app's
- * seal over (placeholder, site); others lose any seal.
+ * seal over (placeholder, site, use); others lose any seal.
  */
 export function sealFlowSteps(steps: FlowStep[], sealer: FlowSiteSealer | undefined): FlowStep[] {
   return steps.map((step) => {
@@ -365,7 +385,10 @@ export function sealFlowSteps(steps: FlowStep[], sealer: FlowSiteSealer | undefi
       const { dialogSiteSeal: _old, ...rest } = s;
       s =
         sealer && rest.dialogPlaceholder && rest.dialogSite
-          ? { ...rest, dialogSiteSeal: sealer.seal(rest.dialogPlaceholder, rest.dialogSite) }
+          ? {
+              ...rest,
+              dialogSiteSeal: sealer.seal(rest.dialogPlaceholder, rest.dialogSite, 'prompt'),
+            }
           : rest;
     }
     return s as FlowStep;
@@ -671,7 +694,7 @@ export function createFlowRecorder(deps: FlowRecorderDeps) {
             ? {
                 type: params.type,
                 message: typeof params.message === 'string' ? params.message : '',
-                origin: pageOrigin,
+                origin: dialogOpenerOrigin(params, mainFrameId, pageOrigin),
               }
             : null;
         return;
@@ -914,8 +937,8 @@ function isLoopbackOrigin(origin: string): boolean {
 
 interface RunEntry {
   values: Map<string, string>;
-  /** Sites a held value may be typed on; a name absent here is the person's own value. */
-  sites: Map<string, Set<string>>;
+  /** Sites a held value may be used on, per use; a name absent here is the person's own value. */
+  sites: Map<string, Record<FlowSealUse, Set<string>>>;
   createdAt: number;
   prompt: { flow: string; fields: FlowPlaceholder[]; state: FlowPromptState } | null;
 }
@@ -963,21 +986,22 @@ export function createFlowRunSecrets(
         }
         const own = ownValue(bindings, k);
         const list = Array.isArray(own) ? own : [];
-        const sites = new Set<string>();
+        const sites: Record<FlowSealUse, Set<string>> = { fill: new Set(), prompt: new Set() };
         const bad: string[] = [];
         for (const b of list) {
           if (!isFlowSiteOrigin(b?.site) || typeof b.seal !== 'string') continue;
-          if (!deps.sealer || !deps.sealer.verify(k, b.site, b.seal)) {
+          const use: FlowSealUse = b.use === 'prompt' ? 'prompt' : 'fill';
+          if (!deps.sealer || !deps.sealer.verify(k, b.site, b.seal, use)) {
             bad.push(b.site);
             continue;
           }
-          sites.add(b.site);
+          sites[use].add(b.site);
           // A loopback origin the run moved the flow to stands in for the sealed one.
           if (typeof b.rebasedTo === 'string' && isLoopbackOrigin(b.rebasedTo)) {
-            sites.add(b.rebasedTo);
+            sites[use].add(b.rebasedTo);
           }
         }
-        if (bad.length || !sites.size) {
+        if (bad.length || !(sites.fill.size || sites.prompt.size)) {
           refused.push({
             name: k,
             reason: bad.length
@@ -1036,25 +1060,40 @@ export function createFlowRunSecrets(
       return null;
     },
     /**
-     * The value a run token stands for, to type on a page at `origin`: a
-     * stored value only on one of its sealed sites. `refused` says why not.
+     * The value a run token stands for, to type on a page at `origin` (or, for
+     * a prompt, to answer a prompt the document at `origin` opened): a stored
+     * value only on one of the sites sealed for that use. `refused` says why not.
      */
     value(
       runId: string,
       name: string,
       origin: string | null | undefined,
+      use: FlowSealUse = 'fill',
     ): { value: string } | { value?: undefined; refused?: string } {
       expire();
       const r = runs.get(runId);
       const v = r?.values.get(name);
       if (v === undefined) return {};
-      const sites = r!.sites.get(name);
+      const sites = r!.sites.get(name)?.[use];
       if (sites && !(origin && sites.has(origin))) {
+        const where = sites.size ? [...sites].join(' or ') : null;
         return {
-          refused: `The stored value for {${name}} is only typed on ${[...sites].join(' or ')}, where the person recorded the field; this page is ${origin ?? 'not on a site'}.`,
+          refused:
+            use === 'prompt'
+              ? where
+                ? `The stored value for {${name}} only answers a prompt opened by a page at ${where}, where the person answered it when recording; this prompt was opened by ${origin ?? 'a page with no site'}, so it is not sent. Answer the prompt in the Browser view, or record the flow again.`
+                : `The stored value for {${name}} was not recorded as a prompt's answer, so it is not sent to this prompt. Answer the prompt in the Browser view, or record the flow again.`
+              : where
+                ? `The stored value for {${name}} is only typed on ${where}, where the person recorded the field; this page is ${origin ?? 'not on a site'}.`
+                : `The stored value for {${name}} was not recorded for a field, so it is not typed here.`,
         };
       }
       return { value: v };
+    },
+    /** Whether the run holds a value for `name` at all. */
+    holds(runId: string, name: string): boolean {
+      expire();
+      return runs.get(runId)?.values.has(name) ?? false;
     },
     end(runId: string): void {
       const had = runs.get(runId)?.prompt?.state === 'waiting';

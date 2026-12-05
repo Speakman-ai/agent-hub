@@ -559,14 +559,18 @@ async function resolveStoredValues(
   for (const name of Object.keys(values)) {
     const src = plan.get(name)!.src;
     for (const b of ownValue(bindings, name) ?? []) {
-      const key = `${describeFlowSecretSource(src)}\n${b.site}`;
+      const key = `${describeFlowSecretSource(src)}\n${b.site}\n${b.use ?? 'fill'}`;
       if (asked.has(key) || classifyDevtoolsOrigin(b.site) === 'loopback') continue;
       asked.add(key);
+      const what = `${describeFlowSecretSource(src)} as {${name}}`;
       const check = {
         kind: 'secret' as const,
         action: 'devtools_flow_secret',
         url: `${b.site}/`,
-        description: `Flow "${flow.name}" types ${describeFlowSecretSource(src)} as {${name}} into a field on ${b.site}`,
+        description:
+          b.use === 'prompt'
+            ? `Flow "${flow.name}" gives ${what} in answer to a prompt from ${b.site}`
+            : `Flow "${flow.name}" types ${what} into a field on ${b.site}`,
       };
       const verdict = deps.sitePolicy
         ? await deps.sitePolicy.authorize(check)
