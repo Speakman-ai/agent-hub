@@ -120,6 +120,12 @@ export interface BuildSessionMultiSpawnArgsInput {
   /** When true, force read-only / ask-mode spawn (advisor turns). */
   advisory?: boolean;
   /**
+   * Codex advisor on a host where Codex's read-only sandbox cannot start
+   * (see codex-ask-mode-access.ts): spawn without it. The caller MUST launch
+   * the plan under `landlockLaunch`, which keeps the worktree read-only.
+   */
+  advisoryGuarded?: boolean;
+  /**
    * Finalize in-session reviewer turn: read-only. Auto-approve stays on so
    * headless engines do not block on a tool-approval that never arrives.
    * The unified diff is attached out of band (`reviewCorpus`); the reviewer
@@ -384,6 +390,7 @@ export function buildSessionMultiSpawnArgs(
     } else {
       appendCodexExecSandboxFlags(args, {
         askMode: advisory,
+        askModeGuarded: advisory && !reviewerReadOnly && !!input.advisoryGuarded,
         dangerBypass: !advisory && !!codexDangerBypass,
       });
     }

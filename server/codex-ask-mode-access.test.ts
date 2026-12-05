@@ -24,6 +24,19 @@ afterEach(() => {
 const base = { setting: 'auto' as const, codexBin: '/fake/codex', env: { PATH: '/usr/bin' } };
 
 describe('resolveCodexAskModeAccess', () => {
+  it('names the advisor in the message and probe subject for advisor turns', async () => {
+    const check = vi.fn(async () => {
+      throw new ReviewerWorktreeUnreadableError('Landlock is not available');
+    });
+    const r = await resolveCodexAskModeAccess({ ...base, cwd: dir, check, kind: 'advisor' });
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ subject: 'the advisor' }));
+    expect(r.mode === 'unusable' && r.message).toBe(
+      askModeUnreadableMessage('Landlock is not available', 'advisor'),
+    );
+    expect(r.mode === 'unusable' && r.message).toMatch(/^An advisor cannot read files/);
+    expect(r.mode === 'unusable' && r.message).toContain('give this advisor another engine');
+  });
+
   it('keeps the Codex sandbox when the probe passes (also what a macOS machine sees)', async () => {
     const check = vi.fn(async () => ({ mode: 'sandbox' as const, file: 'package.json' }));
     const r = await resolveCodexAskModeAccess({ ...base, cwd: dir, check });
