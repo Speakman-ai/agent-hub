@@ -33,6 +33,9 @@ import type {
   RunnerScreencastStateFrame,
   RunnerVerifyEvidenceFrame,
   RunnerVerifyRecordFrame,
+  RunnerSitePolicyFrame,
+  RunnerSiteApprovalFrame,
+  RunnerSiteApprovalCancelFrame,
   RunnerWorkspaceFrame,
   RunnerWorktreeCleanupResultFrame,
   RunnerWorktreeCleanupConfirmFrame,
@@ -111,6 +114,7 @@ export interface DesktopRunnerRegistryEvents {
   preview: [{ userId: string; machineId: string; frame: RunnerPreviewStatusFrame }];
   screencast: [{ userId: string; machineId: string; frame: RunnerScreencastFrameUp }];
   verify: [{ userId: string; machineId: string; frame: RunnerVerifyFrame }];
+  'site-policy': [{ userId: string; machineId: string; frame: RunnerSitePolicyRequestFrame }];
   workspace: [{ userId: string; machineId: string; frame: RunnerWorkspaceFrame }];
   cleanup: [{ userId: string; machineId: string; frame: RunnerWorktreeCleanupResultFrame }];
   'cleanup-confirm': [
@@ -123,6 +127,10 @@ export type RunnerScreencastFrameUp =
   | RunnerScreencastFrame
   | RunnerScreencastInputResultFrame;
 export type RunnerVerifyFrame = RunnerVerifyRecordFrame | RunnerVerifyEvidenceFrame;
+export type RunnerSitePolicyRequestFrame =
+  | RunnerSitePolicyFrame
+  | RunnerSiteApprovalFrame
+  | RunnerSiteApprovalCancelFrame;
 
 interface PendingTurn {
   sessionId: string;
@@ -483,6 +491,11 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'verify-evidence':
         this.emit('verify', { userId, machineId, frame });
         return;
+      case 'site-policy':
+      case 'site-approval':
+      case 'site-approval-cancel':
+        this.emit('site-policy', { userId, machineId, frame });
+        return;
       case 'workspace':
         this.emit('workspace', { userId, machineId, frame });
         return;
@@ -617,6 +630,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       turnId,
       ...rest,
       ...(sessionName ? { sessionName } : {}),
+      // The machine judges devtools reads by this Hub's site policy only when
+      // something here answers its requests.
+      ...(this.listenerCount('site-policy') > 0 ? { sitePolicy: true } : {}),
     });
     if (!sent) {
       const pending = entry.turns.get(turnId);
@@ -1011,6 +1027,16 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     if (!entry) return 'offline';
     if (!entry.info.capabilities?.includes('session-cleanup')) return 'unsupported';
     return entry.transport.send(frame) ? 'sent' : 'offline';
+  }
+
+  /** Answer a runner's site policy or approval request. False when the machine went away. */
+  sendSitePolicyReply(
+    userId: string,
+    machineId: string,
+    frame: Extract<HubToRunnerFrame, { type: 'site-policy-reply' | 'site-approval-reply' }>,
+  ): boolean {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    return entry ? entry.transport.send(frame) : false;
   }
 
   /** Answer a runner's verify request. False when the machine went away. */

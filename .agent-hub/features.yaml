@@ -852,7 +852,7 @@ features:
       total, dropped from the buffer), say when recording is paused or detached and show navigation and
       gap markers, and suggest a filter when results are cut. Cookie values, credential headers and
       secret-looking storage values are masked. Local dev origins are open; on other sites a blocked site
-      refuses every op, records made on a blocked site are withheld, and an "ask" site asks the human before storage or body reads (a body by its own request's site). A cloud session running on the desktop reads only local dev origins until its Hub's site policy can be checked there. A session with no
+      refuses every op, records made on a blocked site are withheld, and an "ask" site asks the human before storage or body reads (a body by its own request's site). For a cloud session running on the desktop the session owner's policy on the Hub decides, and its approval appears on the Hub (Code mode panel, web and mobile); if the Hub cannot be reached or is too old, only local dev origins are read. A session with no
       Code mode window gets an error telling it to open the Browser view; a session not running in the
       desktop app gets "not available here". A session only ever reads its own window.
     route: /#/chat
@@ -870,6 +870,7 @@ features:
       - shared/utils/devtoolsTool.ts
       - electron/debug-browser-inspect.ts
       - server/devtools/**
+      - server/desktop-runner/hub-site-policy.ts
 
   - id: code-mode-window
     name: Code mode (VS Code editor on a desktop-run or local-server session)

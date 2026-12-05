@@ -469,6 +469,7 @@ import {
 import { browserLoginHandoffDeps } from './browser-login-broadcast.js';
 import { approvalGranted, runApprovalReActStep } from './approval-requests.js';
 import { createBrowserDomainGate } from './browser-domain-policy.js';
+import { devtoolsSitePolicyFor } from './devtools/devtools-site-policy.js';
 import {
   runPreviewReActStep,
   type PreviewVerificationDeps,
@@ -7396,21 +7397,27 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               }
 
               if (action.tool === 'devtools' && action.devtools) {
+                const devtoolsContext = getDevtoolsContext();
                 const d = await runDevtoolsReActStep(sessionId, action.devtools, {
-                  context: getDevtoolsContext(),
-                  // A cloud session run here: its Hub's site policy is not available.
-                  hubPolicyUnavailable: isCloudRunLocalSession(sessionId),
-                  gate: createBrowserDomainGate(
-                    {
-                      sessionId,
-                      ownerUserId: session!.owner_user_id ?? null,
-                      agentId: agent.id,
-                      agentName: agent.name,
-                      projectId: project?.id ?? null,
-                      sessionName: session!.name ?? null,
-                    },
-                    { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
-                  ),
+                  context: devtoolsContext,
+                  sitePolicy: devtoolsSitePolicyFor({
+                    sessionId,
+                    cloudRun: isCloudRunLocalSession(sessionId),
+                    hub: devtoolsContext?.hubSitePolicy ?? null,
+                    isCancelled: () => isReactChainCancelRequested(sessionId),
+                    localGate: () =>
+                      createBrowserDomainGate(
+                        {
+                          sessionId,
+                          ownerUserId: session!.owner_user_id ?? null,
+                          agentId: agent.id,
+                          agentName: agent.name,
+                          projectId: project?.id ?? null,
+                          sessionName: session!.name ?? null,
+                        },
+                        { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                      ),
+                  }),
                   saveScreenshot: (imageBase64, mime) =>
                     screenshotObservationLines(
                       saveBrowserScreenshot({

@@ -18,12 +18,27 @@ import {
   type DevtoolsTabInfo,
 } from '../../shared/utils/devtoolsTool.js';
 import type { BrowserDomainGate } from '../browser-domain-policy.js';
+import {
+  gateSnapshot,
+  hubDevtoolsSitePolicy,
+  localDevtoolsSitePolicy,
+  type DevtoolsSitePolicy,
+} from './devtools-site-policy.js';
 import type {
   CaptureRecord,
   ConsoleRecord,
   ExceptionRecord,
   NetworkRecord,
 } from '../../shared/utils/devtoolsCapture.js';
+
+/** The policy the step gets: the local gate's, or an unreachable Hub's for a cloud session. */
+function policyOf(opts: {
+  gate?: BrowserDomainGate;
+  hubPolicyUnavailable?: boolean;
+}): DevtoolsSitePolicy | undefined {
+  if (opts.hubPolicyUnavailable) return hubDevtoolsSitePolicy('s-1', null);
+  return opts.gate ? localDevtoolsSitePolicy(opts.gate) : undefined;
+}
 
 const LOCAL = 'http://localhost:5173/app?token=abc';
 const SHOP = 'https://shop.example.com/cart';
@@ -150,9 +165,8 @@ async function step(
   const audit = vi.fn();
   const out = await runDevtoolsReActStep('s-1', action(raw), {
     context: { drive },
-    gate: opts.gate,
+    sitePolicy: policyOf(opts),
     saveScreenshot: opts.save,
-    hubPolicyUnavailable: opts.hubPolicyUnavailable,
     audit,
   });
   return { out, drive, audit };
@@ -611,7 +625,7 @@ describe('devtools step: site policy', () => {
     );
     await runDevtoolsReActStep('s-1', action({ op: 'network_detail', id: 5 }), {
       context: { drive },
-      gate,
+      sitePolicy: localDevtoolsSitePolicy(gate),
       audit: vi.fn(),
     });
     const reads = drive.mock.calls.filter((c) => c[1].op === 'network_detail');
@@ -636,7 +650,7 @@ describe('devtools step: site policy', () => {
     );
     const out = await runDevtoolsReActStep('s-1', action({ op: 'network_detail', id: 5 }), {
       context: { drive },
-      gate: askGate(true),
+      sitePolicy: localDevtoolsSitePolicy(askGate(true)),
       audit: vi.fn(),
     });
     expect(out).toMatchObject({ hostExit: 1, hostDetail: 'tab_changed' });
@@ -647,7 +661,7 @@ describe('devtools step: site policy', () => {
     const remote = { hubPolicyUnavailable: true };
     const tab = await step({ op: 'dom', selector: 'p' }, listing, { url: SHOP, ...remote });
     expect(tab.out).toMatchObject({ hostExit: 1, hostDetail: 'hub_policy_unavailable' });
-    expect(tab.out.markdown).toContain('cloud Hub');
+    expect(tab.out.markdown).toContain("session's Hub could not be reached");
     expect(tab.drive).toHaveBeenCalledTimes(1);
     const body = await step(
       { op: 'network_detail', id: 1 },
@@ -752,6 +766,96 @@ describe('devtools step: records from other sites', () => {
   });
 });
 
+describe('devtools step: the policy after an approval wait', () => {
+  const APP = 'https://app.example.org/checkout';
+  const SHOP_API = 'https://shop.example.com/api/1';
+
+  /**
+   * A Hub-like policy: the human blocks `blockDuringWait` while the approval
+   * waits, then allows it. `failAfter` makes the post-approval read fail.
+   */
+  function changingPolicy(blockDuringWait: string, failAfter = false) {
+    const blocked = new Set<string>();
+    let reads = 0;
+    const policy: DevtoolsSitePolicy = {
+      snapshot: vi.fn(async () => {
+        reads++;
+        if (failAfter && reads > 1) {
+          return { applies: true, blockedBy: () => null, unavailable: 'the Hub went away' };
+        }
+        const now = new Set(blocked);
+        return {
+          applies: true,
+          blockedBy: (u: string) => (now.has(new URL(u).hostname) ? new URL(u).hostname : null),
+        };
+      }),
+      authorize: vi.fn(async () => {
+        blocked.add(blockDuringWait);
+        return { proceed: true as const, host: null };
+      }),
+    };
+    return policy;
+  }
+
+  function bodyRead(policy: DevtoolsSitePolicy) {
+    const tab = tabInfo(1, APP);
+    const rec = netRec(5, { url: SHOP_API, documentUrl: APP, pageUrl: APP, initiator: undefined });
+    const drive = fakeDrive([tab], (a) =>
+      ok(tab, {
+        op: 'network_detail',
+        record: rec,
+        body:
+          a.op === 'network_detail' && a.body !== 'none'
+            ? { status: 'ok', body: 'card=4242', mimeType: 'text/plain', size: 9, truncated: false }
+            : null,
+        bodyPart: 'response',
+      }),
+    );
+    const run = runDevtoolsReActStep('s-1', action({ op: 'network_detail', id: 5 }), {
+      context: { drive },
+      sitePolicy: policy,
+      audit: vi.fn(),
+    });
+    return { run, drive };
+  }
+
+  it('refuses a body when the page that made the request was blocked during the wait', async () => {
+    const { run, drive } = bodyRead(changingPolicy('app.example.org'));
+    const out = await run;
+    expect(out).toMatchObject({ hostExit: 1, hostDetail: 'blocked_domain' });
+    expect(out.markdown).not.toContain('4242');
+    const bodyReads = drive.mock.calls.filter(
+      (c) => c[1].op === 'network_detail' && (c[1] as { body?: string }).body !== 'none',
+    );
+    expect(bodyReads).toEqual([]);
+  });
+
+  it('fails closed when the policy cannot be read again after approval', async () => {
+    const { run, drive } = bodyRead(changingPolicy('nothing.example', true));
+    const out = await run;
+    expect(out).toMatchObject({ hostExit: 1, hostDetail: 'hub_policy_unavailable' });
+    expect(
+      drive.mock.calls.some(
+        (c) => c[1].op === 'network_detail' && (c[1] as { body?: string }).body !== 'none',
+      ),
+    ).toBe(false);
+  });
+
+  it('refuses storage when its tab site was blocked during the wait', async () => {
+    const tab = tabInfo(1, APP);
+    const drive = fakeDrive([tab], () =>
+      ok(tab, { op: 'storage', origin: 'https://app.example.org', masked: true, totals: {} }),
+    );
+    const out = await runDevtoolsReActStep('s-1', action({ op: 'storage' }), {
+      context: { drive },
+      sitePolicy: changingPolicy('app.example.org'),
+      audit: vi.fn(),
+    });
+    expect(out).toMatchObject({ hostExit: 1, hostDetail: 'blocked_domain' });
+    expect(drive.mock.calls.some((c) => c[1].op === 'storage')).toBe(false);
+  });
+});
+
 describe('devtools step: tabs on refused sites', () => {
   it('shows only the host of a tab the session may not read', async () => {
     const tabs = [tabInfo(1, LOCAL), tabInfo(2, 'https://shop.example.com/orders/42?t=1', false)];
@@ -760,7 +864,7 @@ describe('devtools step: tabs on refused sites', () => {
     });
     const out = await runDevtoolsReActStep('s-1', action({ op: 'tabs' }), {
       context: { drive },
-      hubPolicyUnavailable: true,
+      sitePolicy: hubDevtoolsSitePolicy('s-1', null),
       audit: vi.fn(),
     });
     expect(out.markdown).toContain('2 [recording] (not readable here) · https://shop.example.com/');
@@ -791,7 +895,7 @@ describe('devtools step: every URL and the document origin', () => {
       initiator: { type: 'script', url: null, line: null, column: null, stack: [evilFrame] },
     });
     expect(recordUrls(rec).map((u) => u.value)).toContain('https://evil.example.com/lib.js');
-    expect(recordRefusal(rec, { gate: evilGate() })).toEqual({
+    expect(recordRefusal(rec, gateSnapshot(evilGate()))).toEqual({
       site: 'evil.example.com',
       reason: 'blocked',
     });
@@ -827,7 +931,7 @@ describe('devtools step: every URL and the document origin', () => {
     const out = await runDevtoolsReActStep('s-1', action({ op: 'accessibility' }), {
       context: { drive },
       audit: vi.fn(),
-      ...opts,
+      sitePolicy: policyOf(opts),
     });
     return { out, drive };
   }
@@ -913,7 +1017,7 @@ describe('devtools step: frames in screenshots', () => {
     const drive = fakeDrive([tab], () => ok({ ...tab, frameOrigins: after }, shot));
     const out = await runDevtoolsReActStep('s-1', action({ op: 'screenshot' }), {
       context: { drive },
-      gate: gate(),
+      sitePolicy: localDevtoolsSitePolicy(gate()),
       saveScreenshot: save,
       audit: vi.fn(),
     });
@@ -960,7 +1064,7 @@ describe('devtools step: nothing checked, nothing read', () => {
     gate.blockedBy = () => 'evil.example.com';
     const out = await runDevtoolsReActStep('s-1', action({ op: 'storage' }), {
       context: { drive },
-      gate,
+      sitePolicy: localDevtoolsSitePolicy(gate),
       audit: vi.fn(),
     });
     expect(out).toMatchObject({ hostExit: 1, hostDetail: 'no_tab' });
@@ -1001,7 +1105,7 @@ describe('devtools step: frames in the accessibility tree', () => {
     );
     return runDevtoolsReActStep('s-1', action({ op: 'accessibility' }), {
       context: { drive },
-      gate: gate(),
+      sitePolicy: localDevtoolsSitePolicy(gate()),
       audit: vi.fn(),
     });
   };
@@ -1067,11 +1171,11 @@ describe('devtools step: records are judged by who produced them', () => {
       stack: null,
       contextOrigin: null,
     };
-    expect(recordRefusal(request, { gate: gate() })).toMatchObject({ reason: 'blocked' });
-    expect(recordRefusal(fromBrowser, { gate: gate() })).toMatchObject({ reason: 'blocked' });
-    expect(recordRefusal({ ...request, documentUrl: null }, { gate: gate() })).toMatchObject({
+    expect(recordRefusal(request, gateSnapshot(gate()))).toMatchObject({ reason: 'blocked' });
+    expect(recordRefusal(fromBrowser, gateSnapshot(gate()))).toMatchObject({ reason: 'blocked' });
+    expect(recordRefusal({ ...request, documentUrl: null }, gateSnapshot(gate()))).toMatchObject({
       reason: 'unknown_origin',
     });
-    expect(recordRefusal({ ...request, documentUrl: `${APP}` }, { gate: gate() })).toBeNull();
+    expect(recordRefusal({ ...request, documentUrl: `${APP}` }, gateSnapshot(gate()))).toBeNull();
   });
 });

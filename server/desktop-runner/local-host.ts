@@ -65,6 +65,8 @@ import {
   type ReviewReplyEvent,
   type ReviewTurnSpec,
   type HubVerifyReplyFrame,
+  type HubSiteApprovalReplyFrame,
+  type HubSitePolicyReplyFrame,
   type HubWorktreeCleanupFrame,
   type HubWorktreeCleanupConfirmedFrame,
   WORKTREE_CLEANUP_CONFIRM_TIMEOUT_MS,
@@ -97,6 +99,13 @@ import {
 } from './local-worktree.js';
 import { createLocalCodeModeFolders } from './local-code-mode-folder.js';
 import type { DevtoolsRequest, DevtoolsResult } from '../../shared/utils/devtoolsTool.js';
+import type {
+  DevtoolsSiteCheck,
+  HubSiteAuthorizeResult,
+  HubSitePolicyClient,
+  HubSitePolicyLookup,
+} from '../devtools/devtools-site-policy.js';
+import { APPROVAL_TIMEOUT_MS } from '../approval-requests.js';
 import { LocalFinalizeGitError } from './local-finalize-git.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
@@ -330,6 +339,15 @@ export interface LocalRunnerHostDeps {
   devtoolsOpTimeoutMs?: number;
   /** How long to wait for the Hub to answer a verify request. */
   verifyTimeoutMs?: number;
+  /** How long to wait for the Hub's site policy entries. */
+  sitePolicyTimeoutMs?: number;
+  /**
+   * How long to wait for a site approval. The Hub times the human out itself
+   * (24 hours); this only catches a Hub that never answers.
+   */
+  siteApprovalTimeoutMs?: number;
+  /** How often a waiting site approval checks whether its turn was stopped. */
+  siteApprovalCancelPollMs?: number;
   /**
    * Run a Finalize reviewer turn with the local CLI of `engine`, read-only,
    * as its own conversation in `cwd`. Resolves with the reply text. Absent:
@@ -513,6 +531,29 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
+  const sitePolicyTimeoutMs = deps.sitePolicyTimeoutMs ?? 15_000;
+  const siteApprovalTimeoutMs = deps.siteApprovalTimeoutMs ?? APPROVAL_TIMEOUT_MS + 10 * 60_000;
+  const siteApprovalCancelPollMs = deps.siteApprovalCancelPollMs ?? 1_000;
+  type SitePending =
+    | {
+        kind: 'policy';
+        hubKey: string;
+        sessionId: string;
+        resolve: (r: HubSitePolicyLookup) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    | {
+        kind: 'approval';
+        hubKey: string;
+        sessionId: string;
+        resolve: (r: HubSiteAuthorizeResult) => void;
+        timer: ReturnType<typeof setTimeout>;
+        poll: ReturnType<typeof setInterval> | null;
+      };
+  const pendingSite = new Map<string, SitePending>();
+  // Sessions whose Hub said, on their latest turn, that it answers site
+  // policy requests; keyed to that Hub.
+  const sitePolicyHubs = new Map<string, string>();
   const snapshotter = createTurnSnapshotter({
     send: (msg) => deps.send(msg),
     timeoutMs: deps.turnSnapshotTimeoutMs,
@@ -1509,6 +1550,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         event: { type: 'conversation_reset', sessionId },
       });
     }
+    if (frame.sitePolicy) sitePolicyHubs.set(sessionId, hubKey);
+    else sitePolicyHubs.delete(sessionId);
     const existing = deps.getSession(sessionId);
     if (frame.cliSessionId && !existing?.engine_session_id) {
       deps.setEngineSessionId(sessionId, frame.cliSessionId);
@@ -1849,6 +1892,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       clearTimeout(p.timer);
       p.resolve({ ok: false, error: 'The connection to the Hub ended before it answered.' });
     }
+    for (const [requestId, p] of [...pendingSite]) {
+      if (p.hubKey === key)
+        settleSite(requestId, 'the connection to the Hub ended before it answered');
+    }
     // An unconfirmed removal does not run.
     for (const [cleanupId, p] of [...pendingConfirms]) {
       if (p.hubKey === key) settleConfirm(cleanupId, 'stop');
@@ -1907,6 +1954,127 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
           }
         : { ok: false, error: frame.error || 'The Hub refused the request.' },
     );
+  }
+
+  function settleSite(requestId: string, error: string, stopped = false) {
+    const p = pendingSite.get(requestId);
+    if (!p) return;
+    pendingSite.delete(requestId);
+    clearTimeout(p.timer);
+    if (p.kind === 'approval') {
+      if (p.poll) clearInterval(p.poll);
+      p.resolve({ ok: false, error, ...(stopped ? { stopped } : {}) });
+    } else {
+      p.resolve({ ok: false, error });
+    }
+  }
+
+  /** The Hub link of a session whose Hub answers site policy requests, or null. */
+  function sitePolicyLink(sessionId: string): { hubUrl: string } | null {
+    const link = sessionLink(sessionId);
+    const hubKey = sitePolicyHubs.get(sessionId);
+    return link && hubKey && hubKeyOf(link) === hubKey ? link : null;
+  }
+
+  const sitePolicy: HubSitePolicyClient = {
+    supported: (sessionId) => sitePolicyHubs.has(sessionId),
+    lookup(sessionId) {
+      const link = sitePolicyLink(sessionId);
+      if (!link) {
+        return Promise.resolve({ ok: false, error: 'this session is not connected to its Hub' });
+      }
+      const requestId = randomUUID();
+      return new Promise<HubSitePolicyLookup>((resolve) => {
+        const timer = setTimeout(
+          () => settleSite(requestId, 'the Hub did not answer in time'),
+          sitePolicyTimeoutMs,
+        );
+        pendingSite.set(requestId, {
+          kind: 'policy',
+          hubKey: hubKeyOf(link),
+          sessionId,
+          resolve,
+          timer,
+        });
+        out(link.hubUrl, { type: 'site-policy', requestId, sessionId });
+      });
+    },
+    authorize(sessionId, check: DevtoolsSiteCheck, opts = {}) {
+      const link = sitePolicyLink(sessionId);
+      if (!link) {
+        return Promise.resolve({ ok: false, error: 'this session is not connected to its Hub' });
+      }
+      const requestId = randomUUID();
+      return new Promise<HubSiteAuthorizeResult>((resolve) => {
+        const timer = setTimeout(
+          () => settleSite(requestId, 'the Hub did not answer in time'),
+          siteApprovalTimeoutMs,
+        );
+        const poll = opts.isCancelled
+          ? setInterval(() => {
+              if (!opts.isCancelled!() || !pendingSite.has(requestId)) return;
+              out(link.hubUrl, { type: 'site-approval-cancel', requestId, sessionId });
+              settleSite(requestId, 'the turn was stopped while it waited for approval', true);
+            }, siteApprovalCancelPollMs)
+          : null;
+        poll?.unref?.();
+        pendingSite.set(requestId, {
+          kind: 'approval',
+          hubKey: hubKeyOf(link),
+          sessionId,
+          resolve,
+          timer,
+          poll,
+        });
+        out(link.hubUrl, {
+          type: 'site-approval',
+          requestId,
+          sessionId,
+          kind: check.kind,
+          action: check.action,
+          url: check.url,
+          description: check.description.slice(0, 300),
+        });
+      });
+    },
+  };
+
+  function sitePolicyReply(
+    hub: { hubUrl: string },
+    frame: HubSitePolicyReplyFrame | HubSiteApprovalReplyFrame,
+  ) {
+    const p = pendingSite.get(frame.requestId);
+    if (!p || p.hubKey !== hubKeyOf(hub) || p.sessionId !== frame.sessionId) return;
+    const want = frame.type === 'site-policy-reply' ? 'policy' : 'approval';
+    if (p.kind !== want) return;
+    if (!frame.ok) {
+      settleSite(frame.requestId, frame.error || 'the Hub refused the request');
+      return;
+    }
+    pendingSite.delete(frame.requestId);
+    clearTimeout(p.timer);
+    if (p.kind === 'policy' && frame.type === 'site-policy-reply') {
+      p.resolve({ ok: true, entries: frame.entries });
+      return;
+    }
+    if (p.kind === 'approval' && frame.type === 'site-approval-reply') {
+      if (p.poll) clearInterval(p.poll);
+      p.resolve({
+        ok: true,
+        result: frame.proceed
+          ? { proceed: true, host: null, ...(frame.notice ? { notice: frame.notice } : {}) }
+          : {
+              proceed: false,
+              markdown:
+                frame.markdown ||
+                '## Devtools refused\n\nThe Hub refused this op. Tell the human in chat what you could not do.',
+              hostDetail: frame.hostDetail || 'refused',
+              summary: 'Refused by the Hub',
+              halt:
+                frame.halt || `devtools op refused by the Hub (${frame.hostDetail || 'refused'})`,
+            },
+      });
+    }
   }
 
   /**
@@ -2394,6 +2562,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'verify-reply':
         verifyReply(hub, frame);
         break;
+      case 'site-policy-reply':
+      case 'site-approval-reply':
+        sitePolicyReply(hub, frame);
+        break;
       case 'push-branch':
         void pushBranch(hub, frame);
         break;
@@ -2438,6 +2610,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     busySessionIds: (): string[] => [...busySessions],
     drivePreview,
     driveDevtools,
+    /** Site policy and approvals of desktop-run sessions, from their Hub. */
+    sitePolicy,
     /** Ask main for a turn snapshot (Code mode's Agent changes view); local chat turns use it too. */
     snapshotTurn,
     /** Preview verify through the session's Hub. */

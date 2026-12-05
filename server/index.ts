@@ -419,6 +419,7 @@ import {
   setDesktopPreviewHub,
 } from './desktop-runner/hub-preview.js';
 import { createDesktopVerifyHub } from './desktop-runner/hub-verify.js';
+import { createDesktopSitePolicyHub } from './desktop-runner/hub-site-policy.js';
 import { createDesktopWorkspaceHub } from './desktop-runner/hub-workspace.js';
 import {
   ensureLocalSessionWorktree,
@@ -3427,6 +3428,19 @@ createDesktopVerifyHub({
   list: (sessionId) => listVerificationEvidence(stmts!, sessionId),
 });
 
+// Devtools ops of desktop-run sessions follow the owner's site policy here,
+// and their approvals are raised here, where the person sees them.
+createDesktopSitePolicyHub({
+  registry: desktopRunnerRegistry,
+  getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+  ownerOf: getSessionOwner,
+  agentOf: (agentId) => {
+    const found = findAgent(agentId);
+    return found ? { name: found.agent.name ?? null, projectId: found.project?.id ?? null } : null;
+  },
+  broadcast,
+});
+
 // Desktop-run sessions report the branch their machine has checked out; the
 // header shows it and the Finalize hand-off pushes it.
 // Desktop-run sessions that are archived, deleted or handed off: the machine
@@ -3731,7 +3745,12 @@ localTurnSnapshots = localRunnerHost
   ? createLocalTurnSnapshots(localRunnerHost.snapshotTurn)
   : null;
 // The devtools tool reads the debug browser of a session's Code mode window.
-if (localRunnerHost) setDevtoolsContext({ drive: localRunnerHost.driveDevtools });
+if (localRunnerHost) {
+  setDevtoolsContext({
+    drive: localRunnerHost.driveDevtools,
+    hubSitePolicy: localRunnerHost.sitePolicy,
+  });
+}
 if (localRunnerHost?.preview) {
   const localPreview = localRunnerHost.preview;
   setLocalPreviewContext({
