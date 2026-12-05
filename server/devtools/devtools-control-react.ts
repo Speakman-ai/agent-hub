@@ -46,9 +46,9 @@ import {
   type SiteRefusal,
 } from './devtools-react.js';
 import {
-  NETWORK_PRESETS,
-  DEVICE_PRESETS,
   controlBadgeText,
+  emulationText,
+  throttleText,
   describeInterceptRule,
   devtoolsApprovalAction,
   devtoolsControlOpKind,
@@ -152,27 +152,8 @@ function statusLines(s: DevtoolsControlStatus): string[] {
     s.rules.length ? `Interception rules (${s.rules.length}):` : 'Interception rules: none.',
   );
   for (const r of s.rules) lines.push(`  ${describeInterceptRule(r)} · ${r.hits} hit(s)`);
-  const e = s.emulation;
-  const emu = [
-    e.device ? `device ${DEVICE_PRESETS[e.device]?.label ?? e.device}` : null,
-    e.viewport && !e.device
-      ? `viewport ${e.viewport.width}x${e.viewport.height}@${e.viewport.deviceScaleFactor}x${e.viewport.mobile ? ' mobile' : ''}`
-      : null,
-    e.userAgent !== undefined && !e.device ? `user agent ${cut(e.userAgent, 60)}` : null,
-    e.touch !== undefined && !e.device ? `touch ${e.touch ? 'on' : 'off'}` : null,
-    e.locale ? `locale ${e.locale}` : null,
-    e.timezone ? `time zone ${e.timezone}` : null,
-    e.geolocation ? `geolocation ${e.geolocation.latitude},${e.geolocation.longitude}` : null,
-  ].filter(Boolean);
-  lines.push(`Emulation: ${emu.length ? emu.join(', ') : 'none'}.`);
-  const net = s.throttle.network;
-  const thr = [
-    net
-      ? `network ${net.preset ? (NETWORK_PRESETS[net.preset]?.label ?? net.preset) : `custom (latency ${net.latency} ms)`}`
-      : null,
-    s.throttle.cpuRate ? `CPU ${s.throttle.cpuRate}x` : null,
-  ].filter(Boolean);
-  lines.push(`Throttling: ${thr.length ? thr.join(', ') : 'none'}.`);
+  lines.push(`Emulation: ${emulationText(s.emulation)}.`);
+  lines.push(`Throttling: ${throttleText(s.throttle)}.`);
   if (s.dialog) lines.push(`Open dialog: ${s.dialog.type} "${cut(s.dialog.message, 200)}".`);
   const badge = controlBadgeText(s);
   if (badge)

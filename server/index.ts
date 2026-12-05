@@ -3752,6 +3752,15 @@ if (localRunnerHost) {
   setDevtoolsContext({
     drive: localRunnerHost.driveDevtools,
     hubSitePolicy: localRunnerHost.sitePolicy,
+    hubUrlOf: localRunnerHost.hubUrlOf,
+    saveArtifact: async (sessionId, input) =>
+      saveSessionArtifact(routeDeps, {
+        sessionId,
+        filename: input.filename,
+        contentType: input.contentType,
+        body: input.body,
+        createdBy: input.createdBy,
+      }),
   });
 }
 if (localRunnerHost?.preview) {

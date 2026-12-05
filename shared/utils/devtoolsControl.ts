@@ -1569,3 +1569,33 @@ export interface DevtoolsControlData {
   /** For new_tab and switch_tab: the tab the agent works in now. */
   tab?: DevtoolsTabInfo;
 }
+
+/** What a tab's emulation overrides are, in words ("none" when there are none). */
+export function emulationText(e: EmulationState): string {
+  const emu = [
+    e.device ? `device ${DEVICE_PRESETS[e.device]?.label ?? e.device}` : null,
+    e.viewport && !e.device
+      ? `viewport ${e.viewport.width}x${e.viewport.height}@${e.viewport.deviceScaleFactor}x${e.viewport.mobile ? ' mobile' : ''}`
+      : null,
+    e.userAgent !== undefined && !e.device
+      ? `user agent ${e.userAgent.length > 60 ? `${e.userAgent.slice(0, 60)}…` : e.userAgent}`
+      : null,
+    e.touch !== undefined && !e.device ? `touch ${e.touch ? 'on' : 'off'}` : null,
+    e.locale ? `locale ${e.locale}` : null,
+    e.timezone ? `time zone ${e.timezone}` : null,
+    e.geolocation ? `geolocation ${e.geolocation.latitude},${e.geolocation.longitude}` : null,
+  ].filter(Boolean);
+  return emu.length ? emu.join(', ') : 'none';
+}
+
+/** What a tab's throttling is, in words ("none" when there is none). */
+export function throttleText(t: ThrottleState): string {
+  const net = t.network;
+  const thr = [
+    net
+      ? `network ${net.preset ? (NETWORK_PRESETS[net.preset]?.label ?? net.preset) : `custom (latency ${net.latency} ms)`}`
+      : null,
+    t.cpuRate ? `CPU ${t.cpuRate}x` : null,
+  ].filter(Boolean);
+  return thr.length ? thr.join(', ') : 'none';
+}

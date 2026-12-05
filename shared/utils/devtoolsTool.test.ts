@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEVTOOLS_READ_OPS,
+  isDevtoolsPerfOp,
   isSecretStorageEntry,
   isSensitiveDevtoolsRead,
   parseDevtoolsAction,
@@ -321,5 +322,53 @@ describe('webOriginOf and tabSiteOrigin', () => {
     expect(tabSiteOrigin({ url: 'http://localhost:3000/a', documentOrigin: null })).toBe(
       'http://localhost:3000',
     );
+  });
+});
+
+describe('performance ops', () => {
+  it('parses trace and coverage framing, defaulting to a reload', () => {
+    expect(parseDevtoolsAction({ op: 'trace' })).toEqual({
+      ok: true,
+      action: { op: 'trace', mode: 'reload' },
+    });
+    expect(
+      parseDevtoolsAction({ op: 'trace', url: 'http://localhost:3000/x', settleMs: 99999 }),
+    ).toEqual({
+      ok: true,
+      action: { op: 'trace', mode: 'navigate', url: 'http://localhost:3000/x', settleMs: 10_000 },
+    });
+    expect(parseDevtoolsAction({ op: 'coverage', mode: 'start', durationMs: 5 })).toEqual({
+      ok: true,
+      action: { op: 'coverage', mode: 'start', durationMs: 1000 },
+    });
+    expect(parseDevtoolsAction({ op: 'trace', mode: 'start', durationMs: 600_000 })).toMatchObject({
+      action: { durationMs: 60_000 },
+    });
+    expect(parseDevtoolsAction({ op: 'trace', mode: 'stop', tab: 2 })).toEqual({
+      ok: true,
+      action: { op: 'trace', mode: 'stop', tab: 2 },
+    });
+  });
+
+  it('rejects a navigate without an http(s) URL and unknown modes', () => {
+    expect(parseDevtoolsAction({ op: 'trace', mode: 'navigate' })).toMatchObject({ ok: false });
+    expect(parseDevtoolsAction({ op: 'trace', url: 'file:///etc/passwd' })).toMatchObject({
+      ok: false,
+    });
+    expect(parseDevtoolsAction({ op: 'coverage', mode: 'forever' })).toMatchObject({ ok: false });
+  });
+
+  it('heap collects garbage unless told not to, and is a sensitive read', () => {
+    const on = parseDevtoolsAction({ op: 'heap' });
+    expect(on).toEqual({ ok: true, action: { op: 'heap', gc: true } });
+    expect(parseDevtoolsAction({ op: 'heap', gc: false })).toEqual({
+      ok: true,
+      action: { op: 'heap', gc: false },
+    });
+    expect(on.ok && isSensitiveDevtoolsRead(on.action)).toBe(true);
+    const trace = parseDevtoolsAction({ op: 'trace' });
+    expect(trace.ok && isSensitiveDevtoolsRead(trace.action)).toBe(false);
+    expect(isDevtoolsPerfOp('coverage')).toBe(true);
+    expect(isDevtoolsPerfOp('dom')).toBe(false);
   });
 });
