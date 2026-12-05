@@ -1,6 +1,6 @@
 name: Desktop installers (Windows, Linux)
 
-# Called by release-prod.yml and release-all.yml after the release is tagged,
+# Called by release-all.yml after the release is tagged,
 # in parallel with the macOS build. Each platform is its own job, so a failure
 # on one never blocks the other, the macOS build or the server rollout. A
 # failed platform can be rebuilt by hand with

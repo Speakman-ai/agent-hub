@@ -8,8 +8,8 @@
 #   code-server/     our code-server editor builds and their manifest
 # Those three prefixes are public-read; nothing else in the bucket is.
 #
-# The release workflows (release-all.yml, release-prod.yml,
-# desktop-installers.yml, editor-build.yml) assume the role through the
+# The release workflows (release-all.yml, desktop-installers.yml,
+# editor-build.yml) assume the role through the
 # AWS_DEPLOY_ROLE_ARN GitHub Variable and upload to the bucket named by the
 # AGENT_HUB_RELEASE_BUCKET GitHub Variable. The Terraform job feeds that same
 # Variable in as release_bucket_name, so the bucket Terraform manages is the

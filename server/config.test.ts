@@ -203,23 +203,6 @@ describe('config.ts ↔ cursor-agent + codex CLI install parity', () => {
     const ud = fs.readFileSync(userDataTpl, 'utf8');
     expect(ud).toMatch(/ensure-codex\.sh/);
   });
-
-  it('all three deploy workflows invoke scripts/ensure-cursor-agent.sh', () => {
-    const workflows = [
-      path.join(repoRoot, '.github', 'workflows', 'deploy-dev.yml'),
-      path.join(repoRoot, '.github', 'workflows', 'deploy-prod-2.yml'),
-      path.join(repoRoot, '.github', 'workflows', 'release-prod.yml'),
-    ];
-    for (const wf of workflows) {
-      const body = fs.readFileSync(wf, 'utf8');
-      expect(body, `${path.basename(wf)} should invoke ensure-cursor-agent.sh`).toMatch(
-        /scripts\/ensure-cursor-agent\.sh/,
-      );
-      expect(body, `${path.basename(wf)} should invoke ensure-codex.sh`).toMatch(
-        /scripts\/ensure-codex\.sh/,
-      );
-    }
-  });
 });
 
 describe('config.ts — cursor-agent model merge (config.json load path)', () => {

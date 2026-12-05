@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Ensure the OpenAI Codex CLI is installed for the current user.
 #
-# Invoked from the deploy workflows (deploy-dev.yml, deploy-prod-2.yml,
-# release-prod.yml) inside the SSM inner script — runs as the app user with
-# NVM sourced. Terraform bootstrap paths use root `npm install -g` instead
-# (system Node, /usr/local/bin).
+# Run as the app user with NVM sourced, by Terraform user_data on PM2
+# bootstrap or by hand on a pm2 host. Other Terraform bootstrap paths use root
+# `npm install -g` instead (system Node, /usr/local/bin).
 #
 # Idempotent:
 #   - If ~/.local/bin/codex exists and reports a version, do nothing.
