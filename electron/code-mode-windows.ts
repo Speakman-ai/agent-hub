@@ -20,6 +20,7 @@
  * Electron specifics live behind `CodeModeWindowHandle` (see
  * code-mode-window.ts), so this module runs under plain Node in tests.
  */
+import type { FlowRunSecrets } from './debug-browser-flows.js';
 import path from 'path';
 import {
   CodeServerError,
@@ -96,6 +97,8 @@ export interface CodeModeWindowHandle {
   browserControl(): BrowserControl | null;
   /** The agent's JavaScript debugger on the debug browser; null once closed. */
   browserDebugger(): BrowserDebugger | null;
+  /** Placeholder values of flow runs in the debug browser; null once closed. */
+  flowSecrets?(): FlowRunSecrets | null;
   /** The pane with keyboard focus while the window is focused; null otherwise. */
   focusedPane(): CodeModePane | null;
   /**
@@ -146,6 +149,8 @@ export interface CodeModeWindowsDeps {
     hubUrl: string;
     projectId: string;
     hub: CodeModeHub;
+    /** The session folder on this machine; recorded browser flows are saved in it. */
+    folder?: string;
   }): CodeModeWindowHandle;
   /** Gives each window a token for the editor extension to reach main with. */
   editorBridge?: {
@@ -398,6 +403,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       hubUrl: target.hubUrl,
       projectId: target.projectId,
       hub: target.hub ?? 'remote',
+      folder: resolved.folder,
     });
     const entry: Entry = {
       key,
@@ -574,6 +580,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     control: BrowserControl | null;
     debugger: BrowserDebugger | null;
     folder: string | null;
+    flowSecrets: FlowRunSecrets | null;
   } | null {
     const key = hubUrl ? codeModeWindowKey(hubUrl, sessionId) : null;
     for (const entry of windows.values()) {
@@ -587,6 +594,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
             control: entry.win.browserControl(),
             debugger: entry.win.browserDebugger(),
             folder: entry.folder || null,
+            flowSecrets: entry.win.flowSecrets?.() ?? null,
           }
         : null;
     }

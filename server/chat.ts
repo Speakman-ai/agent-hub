@@ -1,4 +1,5 @@
 import { logToolError } from './tool-errors.js';
+import { consumeSessionCredentialRequest } from './session-credential-requests.js';
 import {
   desktopRunnerSystemPromptFor,
   desktopRunnerSessionModeFor,
@@ -7495,6 +7496,22 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                       }),
                       mime,
                     ),
+                  flows: {
+                    worktree: effectiveCwd,
+                    // Credential requests of this server's sessions; a desktop-run
+                    // session's requests live on its Hub, so its runs ask the person.
+                    credentialValues: (requestId) => {
+                      if (isCloudRunLocalSession(sessionId)) return null;
+                      try {
+                        return (
+                          consumeSessionCredentialRequest(sessionId, requestId)?.values ?? null
+                        );
+                      } catch {
+                        return null;
+                      }
+                    },
+                    isCancelled: () => isReactChainCancelRequested(sessionId),
+                  },
                 });
                 assistantContextToAppend = assistantContextToAppend
                   ? `${assistantContextToAppend}\n\n${d.markdown}`

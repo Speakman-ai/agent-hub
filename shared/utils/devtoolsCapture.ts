@@ -369,6 +369,10 @@ const SECRET_PARAMS = new Set([
 
 const SECRET_PARAM_PATTERN = /(^|[-_])(token|secret|password|api[-_]?key|signature)($|[-_])/i;
 
+/** The secret parameter rules as data, for code generated elsewhere (flow exports) to apply the same check. */
+export const SECRET_PARAM_NAMES: readonly string[] = [...SECRET_PARAMS];
+export const SECRET_PARAM_PATTERN_SOURCE = SECRET_PARAM_PATTERN.source;
+
 export function isSecretHeader(name: string): boolean {
   const lower = name.toLowerCase();
   return SECRET_HEADERS.has(lower) || SECRET_HEADER_PATTERN.test(lower);

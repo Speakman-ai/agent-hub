@@ -376,6 +376,137 @@
       .browser-tab.unmasked {
         box-shadow: inset 0 -2px 0 #f59e0b;
       }
+      #browser-flow-record {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+      }
+      #browser-flow-record .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        border: 1px solid #9ca3af;
+      }
+      #browser-flow-record[data-state='recording'] {
+        background: #7f1d1d;
+        color: #fee2e2;
+        font-weight: 600;
+      }
+      #browser-flow-record[data-state='recording'] .dot {
+        border-radius: 50%;
+        border-color: #ef4444;
+        background: #ef4444;
+      }
+      #browser-flow {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 3px 6px;
+        background: #0b1120;
+        border-bottom: 1px solid #1f2937;
+        min-height: 0;
+        overflow: hidden;
+      }
+      #browser-flow[hidden],
+      #browser-flow [hidden] {
+        display: none;
+      }
+      .flow-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 26px;
+        flex: none;
+        min-width: 0;
+      }
+      #browser-flow-status {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: #e5e7eb;
+      }
+      #browser-flow[data-state='recording'] #browser-flow-status {
+        color: #fca5a5;
+        font-weight: 600;
+      }
+      #browser-flow input {
+        height: 22px;
+        padding: 0 6px;
+        border: 1px solid #374151;
+        border-radius: 4px;
+        background: #030712;
+        color: #f3f4f6;
+        font: inherit;
+        min-width: 0;
+      }
+      #browser-flow-steps {
+        display: flex;
+        gap: 4px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: thin;
+      }
+      .flow-step {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        flex: none;
+        max-width: 280px;
+        padding: 0 2px 0 6px;
+        border-radius: 10px;
+        background: #1f2937;
+        color: #d1d5db;
+      }
+      .flow-step span {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .flow-step .icon-button {
+        min-width: 18px;
+        height: 18px;
+        line-height: 18px;
+        padding: 0 4px;
+      }
+      /* The bar grows for up to four fields; more scroll, and Run flow and Cancel stay in view. */
+      #browser-flow {
+        flex: 1;
+      }
+      #browser-flow-prompt {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+      }
+      #browser-flow-fields {
+        flex: 0 1 auto;
+        min-height: 0;
+        max-height: 112px;
+        overflow-y: auto;
+      }
+      .flow-field {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        flex: none;
+      }
+      .flow-field label {
+        width: 40%;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: #d1d5db;
+      }
+      .flow-field input {
+        flex: 1;
+      }
       #browser-message {
         max-width: 40%;
         color: #fca5a5;
@@ -487,6 +618,16 @@
               </button>
             </span>
             <button
+              id="browser-flow-record"
+              class="icon-button"
+              type="button"
+              data-testid="browser-flow-record"
+              title="Record your clicks and typing in this tab as a flow the agent can run"
+              hidden
+            >
+              <span class="dot"></span><span id="browser-flow-record-label">Record</span>
+            </button>
+            <button
               id="browser-capture"
               class="icon-button"
               type="button"
@@ -520,6 +661,30 @@
               &#215;
             </button>
           </form>
+          <div id="browser-flow" data-testid="browser-flow" aria-live="polite" hidden>
+            <div class="flow-row">
+              <span id="browser-flow-status"></span>
+              <form id="browser-flow-name-form" class="flow-row" autocomplete="off" hidden>
+                <input
+                  id="browser-flow-name"
+                  type="text"
+                  maxlength="120"
+                  placeholder="Name this flow"
+                  aria-label="Flow name"
+                />
+                <button id="browser-flow-save" class="icon-button" type="submit">Save</button>
+              </form>
+              <button id="browser-flow-discard" class="icon-button" type="button">Discard</button>
+            </div>
+            <ol id="browser-flow-steps" class="flow-row" aria-label="Recorded steps"></ol>
+            <form id="browser-flow-prompt" autocomplete="off" hidden>
+              <div id="browser-flow-fields"></div>
+              <div class="flow-row">
+                <button id="browser-flow-run" class="icon-button" type="submit">Run flow</button>
+                <button id="browser-flow-cancel" class="icon-button" type="button">Cancel</button>
+              </div>
+            </form>
+          </div>
         </div>
         <div id="browser-content">
           <div id="browser-empty">
@@ -611,6 +776,7 @@
         const browserArea = document.getElementById('browser');
         const browserDivider = document.getElementById('browser-divider');
 
+        const chromeEl = document.getElementById('browser-chrome');
         function place(el, rect) {
           el.style.left = `${rect.x}px`;
           el.style.top = `${rect.y}px`;
@@ -638,6 +804,7 @@
           browserDivider.hidden = !b;
           if (b) {
             place(browserArea, b.rect);
+            chromeEl.style.height = b.chrome.height + 'px';
             place(browserDivider, b.divider);
             const bottom = b.orientation === 'bottom';
             browserDivider.classList.toggle('bottom', bottom);
@@ -913,6 +1080,7 @@
           }
           renderMasking(tab);
           renderControl(tab);
+          renderFlow(tab);
           empty.hidden = !!(tab && (tab.url || tab.crashed));
           crashed.hidden = !(tab && tab.crashed);
           if (tab && tab.crashed) {
@@ -943,6 +1111,130 @@
           controlLabel.textContent = c.badge;
           controlEl.title = ['Changed by the agent on this tab:'].concat(c.detail || []).join('\n');
         }
+
+        // Flow recording: the Record button, the steps captured so far, naming the
+        // flow, and the values a flow run asks the person for. Main keeps the state.
+        const flowRecord = document.getElementById('browser-flow-record');
+        const flowRecordLabel = document.getElementById('browser-flow-record-label');
+        const flowBar = document.getElementById('browser-flow');
+        const flowStatus = document.getElementById('browser-flow-status');
+        const flowNameForm = document.getElementById('browser-flow-name-form');
+        const flowName = document.getElementById('browser-flow-name');
+        const flowDiscard = document.getElementById('browser-flow-discard');
+        const flowSteps = document.getElementById('browser-flow-steps');
+        const flowPrompt = document.getElementById('browser-flow-prompt');
+        const flowFields = document.getElementById('browser-flow-fields');
+        let flowPromptRun = null;
+
+        function renderFlow(tab) {
+          const f = browserState.flow || { state: 'idle', steps: [], message: null, prompt: null };
+          flowRecord.hidden = !(tab && tab.url) && f.state === 'idle';
+          flowRecord.dataset.state = f.state;
+          flowRecord.disabled = f.state === 'naming';
+          flowRecordLabel.textContent = f.state === 'recording' ? 'Stop' : 'Record';
+          flowRecord.title =
+            f.state === 'recording'
+              ? 'Stop recording and name the flow'
+              : 'Record your clicks and typing in this tab as a flow the agent can run';
+          const showing = f.state !== 'idle' || !!f.message || !!f.prompt;
+          flowBar.hidden = !showing;
+          if (!showing) return;
+          flowBar.dataset.state = f.state;
+          const count = f.steps.length + ' step' + (f.steps.length === 1 ? '' : 's');
+          let status = f.message || '';
+          if (f.prompt)
+            status = 'The flow "' + f.prompt.flow + '" needs these values. They are not saved.';
+          else if (f.state === 'recording')
+            status = 'Recording · ' + count + (f.message ? ' · ' + f.message : '');
+          else if (f.state === 'naming')
+            status = f.message || 'Recorded ' + count + '. Name it to save.';
+          flowStatus.textContent = status;
+          flowStatus.title = status;
+          flowNameForm.hidden = f.state !== 'naming' || !!f.prompt;
+          flowDiscard.hidden = f.state === 'idle' || !!f.prompt;
+          flowSteps.hidden = !!f.prompt || f.state === 'idle';
+          if (!flowSteps.hidden) renderFlowSteps(f.steps);
+          flowPrompt.hidden = !f.prompt;
+          if (f.prompt && flowPromptRun !== f.prompt.runId) {
+            flowPromptRun = f.prompt.runId;
+            flowFields.replaceChildren();
+            for (const field of f.prompt.fields) {
+              const row = document.createElement('div');
+              row.className = 'flow-field';
+              const id = 'flow-field-' + field.name;
+              const label = document.createElement('label');
+              label.htmlFor = id;
+              label.textContent = field.label + ' {' + field.name + '}';
+              const input = document.createElement('input');
+              input.type = 'password';
+              input.id = id;
+              input.name = field.name;
+              input.autocomplete = 'off';
+              row.append(label, input);
+              flowFields.append(row);
+            }
+            const first = flowFields.querySelector('input');
+            if (first) first.focus();
+          }
+          if (!f.prompt) {
+            flowPromptRun = null;
+            flowFields.replaceChildren();
+          }
+        }
+
+        function renderFlowSteps(steps) {
+          flowSteps.replaceChildren();
+          steps.forEach((step, index) => {
+            const li = document.createElement('li');
+            li.className = 'flow-step';
+            const text = document.createElement('span');
+            text.textContent = index + 1 + '. ' + step.text;
+            li.title = step.text;
+            li.append(text);
+            if (step.canPlaceholder) {
+              const hide = document.createElement('button');
+              hide.type = 'button';
+              hide.className = 'icon-button';
+              hide.textContent = 'Ask';
+              hide.title = 'Do not save this value; ask for it when the flow runs';
+              hide.addEventListener('click', () => send({ op: 'flowPlaceholder', index }));
+              li.append(hide);
+            }
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'icon-button';
+            del.textContent = '×';
+            del.title = 'Delete this step';
+            del.addEventListener('click', () => send({ op: 'flowDeleteStep', index }));
+            li.append(del);
+            flowSteps.append(li);
+          });
+          flowSteps.scrollLeft = flowSteps.scrollWidth;
+        }
+
+        flowRecord.addEventListener('click', () => send({ op: 'flowRecord' }));
+        flowDiscard.addEventListener('click', () => send({ op: 'flowDiscard' }));
+        flowNameForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const name = flowName.value.trim();
+          if (!name) {
+            flowName.focus();
+            return;
+          }
+          send({ op: 'flowSave', name });
+          flowName.value = '';
+        });
+        flowPrompt.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const values = {};
+          for (const input of flowFields.querySelectorAll('input'))
+            values[input.name] = input.value;
+          send({ op: 'flowPromptAnswer', values });
+          for (const input of flowFields.querySelectorAll('input')) input.value = '';
+        });
+        document.getElementById('browser-flow-cancel').addEventListener('click', () => {
+          send({ op: 'flowPromptCancel' });
+        });
 
         // Whether the agent sees this site's login headers, cookies and tokens.
         // Main decides and changes it; this only shows the state and asks for the menu.

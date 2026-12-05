@@ -161,6 +161,7 @@ export const TYPE_MAX_CHARS = 10_000;
 /** Longer text goes in with one insertText instead of key by key. */
 export const TYPE_KEY_BY_KEY_CHARS = 200;
 export const UPLOAD_MAX_FILES = 10;
+export const SELECT_MAX_VALUES = 50;
 export const INTERCEPT_MAX_RULES = 20;
 export const INTERCEPT_MAX_DELAY_MS = 30_000;
 export const INTERCEPT_MAX_BODY_CHARS = 512 * 1024;
@@ -720,6 +721,8 @@ interface InputCommon extends TabArg {
   index?: number;
   timeoutMs?: number;
   dialog?: DialogPolicy;
+  /** With "dialog":"accept": the text typed into a prompt the op opens. */
+  dialogText?: string;
 }
 
 export type DevtoolsControlAction =
@@ -730,6 +733,11 @@ export type DevtoolsControlAction =
       button: 'left' | 'right' | 'middle';
       clickCount: number;
       modifiers: ModifierName[];
+      /**
+       * A checkbox, radio or switch (or its label) should end in this state:
+       * not clicked when it already is, and checked after the click.
+       */
+      ensure?: 'checked' | 'unchecked';
     } & InputCommon)
   | ({ op: 'hover' } & InputCommon)
   | ({
@@ -739,12 +747,25 @@ export type DevtoolsControlAction =
       clear: boolean;
       /** Press Enter afterwards. */
       submit: boolean;
+      /**
+       * The text is a secret (a flow placeholder value): nothing typed is
+       * read back into the result. Set by Electron main when it swaps a run
+       * token for the value; the agent's parser never produces it.
+       */
+      secret?: boolean;
       target?: string;
       index?: number;
       timeoutMs?: number;
       dialog?: DialogPolicy;
+      /** With "dialog":"accept": the text typed into a prompt the op opens. */
+      dialogText?: string;
     } & TabArg)
-  | ({ op: 'select'; values: string[] } & InputCommon)
+  | ({
+      op: 'select';
+      values: string[];
+      /** Match option values only, never labels (recorded flows, whose options can share a label). */
+      exact?: boolean;
+    } & InputCommon)
   | ({
       op: 'scroll';
       direction: 'up' | 'down' | 'left' | 'right' | 'top' | 'bottom';
@@ -762,6 +783,8 @@ export type DevtoolsControlAction =
       index?: number;
       timeoutMs?: number;
       dialog?: DialogPolicy;
+      /** With "dialog":"accept": the text typed into a prompt the op opens. */
+      dialogText?: string;
     } & TabArg)
   | ({ op: 'upload'; files: string[] } & InputCommon)
   | ({ op: 'dialog'; accept: boolean; promptText?: string } & TabArg)
@@ -922,6 +945,17 @@ function asList(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [v];
 }
 
+export const DIALOG_TEXT_MAX_CHARS = 10_000;
+
+/** "dialogText": what to type into a prompt the op opens; only with "dialog":"accept". */
+function dialogTextArg(raw: Record<string, unknown>): { dialogText?: string } | string {
+  if (raw.dialogText === undefined) return {};
+  if (typeof raw.dialogText !== 'string' || raw.dialogText.length > DIALOG_TEXT_MAX_CHARS)
+    return 'dialogText must be text';
+  if (dialogPolicy(raw.dialog) !== 'accept') return 'dialogText needs "dialog":"accept"';
+  return { dialogText: raw.dialogText };
+}
+
 function dialogPolicy(v: unknown): DialogPolicy | undefined | null {
   if (v === undefined) return undefined;
   if (v === true || v === 'accept') return 'accept';
@@ -962,6 +996,8 @@ function inputCommon(
   if (!target) return `devtools ${op} requires target (CSS, XPath or visible text)`;
   const dialog = dialogPolicy(raw.dialog);
   if (dialog === null) return `devtools ${op} dialog must be accept, dismiss or leave`;
+  const text = dialogTextArg(raw);
+  if (typeof text === 'string') return `devtools ${op} ${text}`;
   const index = n(raw.index);
   return {
     ...tab,
@@ -969,6 +1005,7 @@ function inputCommon(
     ...(index !== undefined ? { index: Math.max(0, Math.floor(index)) } : {}),
     timeoutMs: timeoutArg(raw, CONTROL_DEFAULT_TIMEOUT_MS, CONTROL_MAX_TIMEOUT_MS),
     ...(dialog ? { dialog } : {}),
+    ...text,
   };
 }
 
@@ -1234,7 +1271,23 @@ export function parseDevtoolsControlAction(
         mods.push(mod);
       }
       const clickCount = raw.double === true ? 2 : clampInt(raw.clickCount ?? raw.clicks, 1, 3, 1);
-      return ok({ op, ...c, button: b, clickCount, modifiers: mods });
+      const ensure =
+        raw.ensure === 'checked' || raw.checked === true
+          ? 'checked'
+          : raw.ensure === 'unchecked' || raw.checked === false
+            ? 'unchecked'
+            : raw.ensure === undefined
+              ? undefined
+              : null;
+      if (ensure === null) return bad('devtools click ensure must be checked or unchecked');
+      return ok({
+        op,
+        ...c,
+        button: b,
+        clickCount,
+        modifiers: mods,
+        ...(ensure ? { ensure } : {}),
+      });
     }
     case 'hover': {
       const c = inputCommon(raw, tab, op);
@@ -1248,6 +1301,8 @@ export function parseDevtoolsControlAction(
       const target = s(raw.target ?? raw.selector);
       const dialog = dialogPolicy(raw.dialog);
       if (dialog === null) return bad('devtools type dialog must be accept, dismiss or leave');
+      const dialogText = dialogTextArg(raw);
+      if (typeof dialogText === 'string') return bad(`devtools type ${dialogText}`);
       const index = n(raw.index);
       return ok({
         op,
@@ -1259,6 +1314,7 @@ export function parseDevtoolsControlAction(
         ...(index !== undefined ? { index: Math.max(0, Math.floor(index)) } : {}),
         timeoutMs: timeoutArg(raw, CONTROL_DEFAULT_TIMEOUT_MS, CONTROL_MAX_TIMEOUT_MS),
         ...(dialog ? { dialog } : {}),
+        ...dialogText,
       });
     }
     case 'select': {
@@ -1267,8 +1323,20 @@ export function parseDevtoolsControlAction(
       const values = asList(raw.values ?? raw.value ?? raw.option)
         .map((v) => rawStr(v))
         .filter((v): v is string => v !== undefined);
-      if (!values.length) return bad('devtools select requires value (an option value or label)');
-      return ok({ op, ...c, values: values.slice(0, 50) });
+      // An explicit empty list clears a multiple select's selection.
+      const clearing = Array.isArray(raw.values) && raw.values.length === 0;
+      if (!values.length && !clearing)
+        return bad(
+          'devtools select requires value (an option value or label), or "values":[] to clear a multiple select',
+        );
+      if (values.length > SELECT_MAX_VALUES)
+        return bad(`devtools select takes at most ${SELECT_MAX_VALUES} values`);
+      return ok({
+        op,
+        ...c,
+        values,
+        ...(raw.exact === true ? { exact: true } : {}),
+      });
     }
     case 'scroll': {
       const d = s(raw.direction)?.toLowerCase() ?? (s(raw.target ?? raw.selector) ? 'down' : '');
@@ -1324,6 +1392,8 @@ export function parseDevtoolsControlAction(
       const target = s(raw.target ?? raw.selector);
       const dialog = dialogPolicy(raw.dialog);
       if (dialog === null) return bad('devtools press dialog must be accept, dismiss or leave');
+      const dialogText = dialogTextArg(raw);
+      if (typeof dialogText === 'string') return bad(`devtools press ${dialogText}`);
       const index = n(raw.index);
       return ok({
         op,
@@ -1334,6 +1404,7 @@ export function parseDevtoolsControlAction(
         ...(index !== undefined ? { index: Math.max(0, Math.floor(index)) } : {}),
         timeoutMs: timeoutArg(raw, CONTROL_DEFAULT_TIMEOUT_MS, CONTROL_MAX_TIMEOUT_MS),
         ...(dialog ? { dialog } : {}),
+        ...dialogText,
       });
     }
     case 'upload': {

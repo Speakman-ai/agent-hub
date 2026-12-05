@@ -1,0 +1,75 @@
+/**
+ * Recorded flow "Log in and add item", exported from the Agent Hub debug browser.
+ * Signs in and adds one item.
+ *
+ * Needs these environment variables:
+ *   FLOW_PASSWORD: textbox "Password"
+ * Set FLOW_BASE_URL to run against another origin than http://localhost:3000.
+ */
+
+import { test, expect } from '../fixtures.js';
+
+const BASE_URL = process.env.FLOW_BASE_URL ?? 'http://localhost:3000';
+
+// Where a URL leads: path, query and fragment, with secret parameters and value
+// fragments dropped, as the recording kept it.
+const SECRET_PARAMS = new Set(['access_token', 'id_token', 'refresh_token', 'token', 'auth', 'auth_token', 'authorization', 'api_key', 'apikey', 'api-key', 'key', 'client_secret', 'secret', 'password', 'passwd', 'pwd', 'code', 'session', 'sessionid', 'session_id', 'sid', 'sig', 'signature', 'x-amz-signature', 'x-amz-credential', 'x-amz-security-token', 'x-goog-signature', 'x-goog-credential']);
+const SECRET_PARAM = new RegExp('(^|[-_])(token|secret|password|api[-_]?key|signature)($|[-_])', 'i');
+const isSecret = (key: string) => SECRET_PARAMS.has(key.toLowerCase()) || SECRET_PARAM.test(key.toLowerCase());
+function safeFragment(hash: string): string {
+  if (!hash || hash === '#') return hash;
+  const frag = hash.slice(1);
+  const q = frag.indexOf('?');
+  if (q >= 0) {
+    const params = new URLSearchParams(frag.slice(q + 1));
+    let removed = false;
+    for (const key of [...params.keys()]) {
+      if (isSecret(key)) {
+        params.delete(key);
+        removed = true;
+      }
+    }
+    if (!removed) return hash;
+    const rest = params.toString();
+    return `#${frag.slice(0, q)}${rest ? `?${rest}` : ''}`;
+  }
+  if (frag.includes('=')) {
+    for (const key of new URLSearchParams(frag).keys()) if (isSecret(key)) return '';
+  }
+  return hash;
+}
+function flowRoute(url: string): string {
+  const u = new URL(url);
+  u.username = '';
+  u.password = '';
+  for (const key of [...u.searchParams.keys()]) {
+    if (isSecret(key)) u.searchParams.delete(key);
+  }
+  u.hash = safeFragment(u.hash);
+  const safe = new URL(u.toString());
+  return `${safe.pathname || '/'}${safe.search}${safe.hash}`;
+}
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Set ${name} to run this test.`);
+  return value;
+}
+
+test('Log in and add item', async ({ page }) => {
+  await page.goto(`${BASE_URL}/login?next=%2Fhome`);
+  await page.getByLabel('Email', { exact: true }).fill('ana@example.com');
+  await page.getByLabel('Password', { exact: true }).fill(required('FLOW_PASSWORD'));
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect.poll(() => flowRoute(page.url())).toBe('/items');
+  await page.getByTestId('new-item').fill('Milk');
+  await page.getByTestId('new-item').press('Enter');
+  await page.locator('select[name="list"]').selectOption('Groceries');
+  await page.getByLabel('Done', { exact: true }).check();
+  const popupPromise = page.waitForEvent('popup');
+  await page.getByRole('link', { name: 'Help', exact: true }).click();
+  const popup = await popupPromise;
+  await expect.poll(() => flowRoute(popup.url())).toBe('/help');
+  await popup.locator('#search').fill('it\'s "quoted"');
+  await popup.goto('https://docs.example.com/x');
+});

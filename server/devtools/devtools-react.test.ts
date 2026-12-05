@@ -1,3 +1,4 @@
+import { DEVTOOLS_FLOW_OPS } from '../../shared/utils/devtoolsFlows.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEVTOOLS_NOT_HERE_MARKDOWN,
@@ -709,9 +710,12 @@ describe('devtools prompt section', () => {
     expect(full).toContain('<agenthub:react>');
     for (const op of DEVTOOLS_DEBUGGER_OPS) expect(full, op).toContain(op);
     for (const op of DEVTOOLS_CONTROL_OPS) expect(full, op).toMatch(new RegExp(`\\b${op}\\b`));
+    for (const op of DEVTOOLS_FLOW_OPS) expect(full, op).toContain(`"op":"${op}"`);
+    expect(full).toContain('Never ask for these values in chat');
     const short = devtoolsPromptSection(false);
     expect(short.length).toBeLessThan(560);
     expect(short).toContain('network_detail');
+    expect(short).toContain('flow_run');
   });
 });
 

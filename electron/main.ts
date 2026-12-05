@@ -627,7 +627,7 @@ const codeModeWindows = createCodeModeWindows({
             remoteProjectId: target.projectId,
           },
     ),
-  createWindow: ({ sessionId, title, hubUrl, projectId, hub }) => {
+  createWindow: ({ sessionId, title, hubUrl, projectId, hub, folder }) => {
     ensureDebugBrowserSession();
     return createCodeModeWindow({
       sessionId,
@@ -635,6 +635,7 @@ const codeModeWindows = createCodeModeWindows({
       hubUrl,
       projectId,
       hub,
+      ...(folder ? { folder } : {}),
       shellHtml: path.join(__dirname, 'code-mode-shell.html'),
       shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
       panelPreload: path.join(__dirname, 'preload.cjs'),

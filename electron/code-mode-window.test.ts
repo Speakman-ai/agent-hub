@@ -16,6 +16,10 @@ import {
   createBrowserSplitStore,
   createPanelWidthStore,
   editorBounds,
+  FLOW_BAR_HEIGHT,
+  FLOW_PROMPT_ROW_HEIGHT,
+  FLOW_PROMPT_VISIBLE_ROWS,
+  flowBarHeight,
   type Rect,
 } from './code-mode-window.js';
 
@@ -260,5 +264,18 @@ describe('shell page wiring', () => {
     // Tabs that do not fit stay reachable: the strip scrolls and keeps the active tab in view.
     expect(html).toMatch(/#browser-tabs \{[^}]*overflow-x: auto/);
     expect(html).toContain("scrollIntoView({ block: 'nearest', inline: 'nearest' })");
+  });
+});
+
+describe('flowBarHeight', () => {
+  const idle = { state: 'idle', message: null, prompt: null };
+  it('grows for the recording bar and for up to four prompt fields', () => {
+    expect(flowBarHeight(idle)).toBe(0);
+    expect(flowBarHeight({ ...idle, state: 'recording' })).toBe(FLOW_BAR_HEIGHT);
+    const fields = (n: number) => ({ ...idle, prompt: { fields: Array.from({ length: n }) } });
+    expect(flowBarHeight(fields(2))).toBe(FLOW_BAR_HEIGHT + 2 * FLOW_PROMPT_ROW_HEIGHT);
+    expect(flowBarHeight(fields(9))).toBe(
+      FLOW_BAR_HEIGHT + FLOW_PROMPT_VISIBLE_ROWS * FLOW_PROMPT_ROW_HEIGHT,
+    );
   });
 });

@@ -67,8 +67,8 @@ function shell() {
     },
   });
   const doc = dom.window.document;
-  const push = (tabs: Tab[], activeId: number, masking?: unknown) =>
-    onBrowser({ tabs, activeId, message: null, visible: true, masking });
+  const push = (tabs: Tab[], activeId: number, masking?: unknown, flow?: unknown) =>
+    onBrowser({ tabs, activeId, message: null, visible: true, masking, flow });
   const tabEl = (id: number) => doc.querySelector(`[data-tab-id="${id}"]`) as HTMLElement;
   return { dom, doc, push, tabEl, browserCommand };
 }
@@ -252,5 +252,79 @@ describe('the browser tab strip in the window page', () => {
     push([tab(1, { favicon: 'data:image/png;base64,AQID' })], 1);
     expect(tabEl(1).querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,AQID');
     expect(tabEl(1).children).toHaveLength(3);
+  });
+});
+
+describe('flow recording in the window page', () => {
+  const idle = { state: 'idle', tabId: null, steps: [], message: null, prompt: null };
+
+  it('records, lists steps the person can delete or turn into placeholders, and saves by name', () => {
+    const { push, doc, browserCommand } = shell();
+    const record = doc.getElementById('browser-flow-record') as HTMLButtonElement;
+    const bar = doc.getElementById('browser-flow') as HTMLElement;
+    push([tab(1)], 1, undefined, idle);
+    expect(record.hidden).toBe(false);
+    expect(bar.hidden).toBe(true);
+    record.click();
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'flowRecord' });
+    const steps = [
+      { text: 'Go to http://localhost:3001/', canPlaceholder: false },
+      { text: 'Fill textbox "Email" with "a@b.c"', canPlaceholder: true },
+    ];
+    push([tab(1)], 1, undefined, { ...idle, state: 'recording', tabId: 1, steps });
+    expect(bar.hidden).toBe(false);
+    expect(doc.getElementById('browser-flow-record-label')!.textContent).toBe('Stop');
+    expect(doc.getElementById('browser-flow-status')!.textContent).toBe('Recording · 2 steps');
+    const chips = doc.querySelectorAll('.flow-step');
+    expect(chips).toHaveLength(2);
+    (chips[1].querySelector('button[title^="Do not save"]') as HTMLButtonElement).click();
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'flowPlaceholder', index: 1 });
+    (chips[0].querySelector('button[title="Delete this step"]') as HTMLButtonElement).click();
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'flowDeleteStep', index: 0 });
+
+    push([tab(1)], 1, undefined, { ...idle, state: 'naming', tabId: 1, steps });
+    const form = doc.getElementById('browser-flow-name-form') as HTMLFormElement;
+    expect(form.hidden).toBe(false);
+    expect(record.disabled).toBe(true);
+    (doc.getElementById('browser-flow-name') as HTMLInputElement).value = 'Login';
+    form.dispatchEvent(new doc.defaultView!.Event('submit', { cancelable: true }));
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'flowSave', name: 'Login' });
+    expect(bar.textContent).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it('scrolls a long prompt and keeps Run flow and Cancel outside the scrolled list', () => {
+    const { push, doc } = shell();
+    const fields = Array.from({ length: 6 }, (_, i) => ({ name: `v${i}`, label: `Value ${i}` }));
+    push([tab(1)], 1, undefined, { ...idle, prompt: { runId: 'r2', flow: 'Many', fields } });
+    const list = doc.getElementById('browser-flow-fields')!;
+    expect(list.querySelectorAll('input')).toHaveLength(6);
+    const style = doc.defaultView!.getComputedStyle(list);
+    expect(style.overflowY).toBe('auto');
+    expect(style.maxHeight).toBe('112px');
+    expect(list.contains(doc.getElementById('browser-flow-run'))).toBe(false);
+  });
+
+  it('asks for placeholder values in masked fields and sends them once', () => {
+    const { push, doc, browserCommand } = shell();
+    push([tab(1)], 1, undefined, {
+      ...idle,
+      prompt: { runId: 'r1', flow: 'Login', fields: [{ name: 'password', label: 'Password' }] },
+    });
+    const prompt = doc.getElementById('browser-flow-prompt') as HTMLFormElement;
+    expect(prompt.hidden).toBe(false);
+    expect(doc.getElementById('browser-flow-status')!.textContent).toContain(
+      '"Login" needs these values',
+    );
+    const input = prompt.querySelector('input[name="password"]') as HTMLInputElement;
+    expect(input.type).toBe('password');
+    input.value = 'hunter2';
+    prompt.dispatchEvent(new doc.defaultView!.Event('submit', { cancelable: true }));
+    expect(browserCommand).toHaveBeenLastCalledWith({
+      op: 'flowPromptAnswer',
+      values: { password: 'hunter2' },
+    });
+    expect(input.value).toBe('');
+    (doc.getElementById('browser-flow-cancel') as HTMLButtonElement).click();
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'flowPromptCancel' });
   });
 });

@@ -169,7 +169,7 @@ function setup(overrides: Partial<CodeModeWindowsDeps> = {}) {
 }
 
 describe('Code mode windows', () => {
-  it('gives the window its Hub and project, so the panel can load the session there', async () => {
+  it('gives the window its Hub, project and folder, so the panel loads the session there and flows save in it', async () => {
     const h = setup();
     await h.manager.open(TARGET);
     expect(h.created).toEqual([
@@ -179,6 +179,7 @@ describe('Code mode windows', () => {
         hubUrl: TARGET.hubUrl,
         projectId: 'proj',
         hub: 'remote',
+        folder: '/work/proj/session-s-1',
       },
     ]);
   });

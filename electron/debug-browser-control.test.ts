@@ -22,11 +22,15 @@ import {
   FILE_INPUT_INFO,
   FOCUS_ELEMENT,
   READ_FIELD,
+  CHECKED_STATE,
+  MASK_SECRET_FIELD,
   RESOLVE_TARGET,
   SERIALIZE_VALUE,
 } from './debug-browser-page-scripts.js';
 import { parseKeyChord, type DevtoolsControlAction } from '../shared/utils/devtoolsControl.js';
 import { parseDevtoolsAction, type DevtoolsResult } from '../shared/utils/devtoolsTool.js';
+import { flowSecretToken } from '../shared/utils/devtoolsFlows.js';
+import { createFlowRunSecrets } from './debug-browser-flows.js';
 
 const ORIGIN = 'http://localhost:3000';
 
@@ -61,6 +65,10 @@ function fakeWorld(
     onSleep?: () => void;
     /** A real pause instead of the virtual clock, for waits that must block. */
     realSleep?: boolean;
+    /** The page refuses the secret-field mask. */
+    maskFails?: boolean;
+    /** A checkbox target's state; a click toggles it unless `stuck`. */
+    checkbox?: { checked: boolean | null; stuck?: boolean };
   } = {},
 ) {
   let clock = 1_000_000;
@@ -98,6 +106,10 @@ function fakeWorld(
           }
           if (fn === FOCUS_ELEMENT) return { result: { value: { focused: true, had: true } } };
           if (fn === READ_FIELD) return { result: { value: { value: 'hello', chars: 5 } } };
+          if (fn === MASK_SECRET_FIELD) return { result: { value: { ok: !opts.maskFails } } };
+          if (fn === CHECKED_STATE) {
+            return { result: { value: { checked: opts.checkbox?.checked ?? null } } };
+          }
           if (fn === FILE_INPUT_FOR) return { result: { objectId: 'file-1' } };
           if (fn === FILE_INPUT_INFO) return { result: { value: { multiple: false } } };
           if (fn === SERIALIZE_VALUE) return { result: { value: { text: '{"a":1}', chars: 7 } } };
@@ -112,6 +124,16 @@ function fakeWorld(
           }
           return { result: { value: { length: 1, y: 0, max: 0 } } };
         }
+        case 'Input.dispatchMouseEvent':
+          if (
+            params.type === 'mouseReleased' &&
+            opts.checkbox &&
+            !opts.checkbox.stuck &&
+            opts.checkbox.checked !== null
+          ) {
+            opts.checkbox.checked = !opts.checkbox.checked;
+          }
+          return {};
         case 'Page.getLayoutMetrics':
           return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 } };
         default:
@@ -242,6 +264,29 @@ describe('input ops', () => {
       ['mouseReleased', 50, 60, 1],
     ]);
     expect(r.page).toMatchObject({ url: `${ORIGIN}/form`, navigated: false });
+  });
+
+  it('makes a checkbox checked or unchecked: clicks only when needed and checks the result', async () => {
+    const box = { checked: true as boolean | null };
+    const w = fakeWorld({ checkbox: box });
+    const same = ok(
+      await w.control.run(act({ op: 'click', target: '#done', ensure: 'checked' }), 1),
+    );
+    expect(same.summary).toContain('already checked; not clicked');
+    expect(w.inputs()).toHaveLength(0);
+    const flip = ok(await w.control.run(act({ op: 'click', target: '#done', checked: false }), 1));
+    expect(flip.summary).toContain('unchecked now');
+    expect(box.checked).toBe(false);
+    const stuck = fakeWorld({ checkbox: { checked: false, stuck: true } });
+    const r = await stuck.control.run(act({ op: 'click', target: '#done', ensure: 'checked' }), 1);
+    expect(r).toMatchObject({ ok: false, code: 'failed' });
+    const plain = fakeWorld({ checkbox: { checked: null } });
+    const notBox = await plain.control.run(
+      act({ op: 'click', target: '#a', ensure: 'checked' }),
+      1,
+    );
+    expect(notBox).toMatchObject({ ok: false, code: 'not_interactable' });
+    expect(plain.inputs()).toHaveLength(0);
   });
 
   it('double clicks with modifiers', async () => {
@@ -484,6 +529,26 @@ describe('JavaScript dialogs', () => {
     expect(w.sent.find((s) => s.method === 'Page.handleJavaScriptDialog')!.params).toEqual({
       accept: true,
     });
+  });
+
+  it('types the given text into a prompt the op opens and accepts', async () => {
+    const w = fakeWorld();
+    w.hooks.set('Input.dispatchMouseEvent', (p) => {
+      if (p.type === 'mouseReleased')
+        w.emit('Page.javascriptDialogOpening', { type: 'prompt', message: 'Name?', url: ORIGIN });
+      return {};
+    });
+    ok(
+      await w.control.run(
+        act({ op: 'click', target: '#rename', dialog: 'accept', dialogText: 'Groceries' }),
+        1,
+      ),
+    );
+    expect(w.sent.find((s) => s.method === 'Page.handleJavaScriptDialog')!.params).toEqual({
+      accept: true,
+      promptText: 'Groceries',
+    });
+    expect(parseDevtoolsAction({ op: 'click', target: '#x', dialogText: 'a' }).ok).toBe(false);
   });
 
   it('stops at a confirm instead of hanging, and names it', async () => {
@@ -2170,5 +2235,75 @@ describe('interception in out-of-process iframes and service workers', () => {
       w.sent.filter((s) => s.method === 'Network.setBypassServiceWorker').at(-1)!.params,
     ).toEqual({ bypass: false });
     expect(w.control.tabControl(1).badge).toBeNull();
+  });
+});
+
+describe('flow placeholder values through the router', () => {
+  it('types the held value and never reads a non-password field back into the result', async () => {
+    const w = fakeWorld({ info: { ...READY, desc: 'input#otp', tag: 'input', editable: true } });
+    const secrets = createFlowRunSecrets();
+    secrets.deposit('run-12345678', { otp: 'hello' });
+    const router = createDevtoolsRouter({
+      inspector: { run: vi.fn() },
+      resolve: () => ({
+        browser: w.browser,
+        control: w.control,
+        folder: null,
+        flowSecrets: secrets,
+      }),
+    });
+    const type = (text: string) =>
+      router.run({
+        sessionId: 's1',
+        hubUrl: null,
+        action: JSON.parse(JSON.stringify(act({ op: 'type', target: '#otp', text }))),
+      });
+    const r = ok(await type(flowSecretToken('run-12345678', 'otp')));
+    expect(r.summary).toBe('Typed 5 character(s) into input#otp. The field holds 5 character(s).');
+    expect(JSON.stringify(r)).not.toContain('hello');
+    const typed = w.sent
+      .filter((s) => s.method === 'Input.dispatchKeyEvent' && s.params.type === 'keyDown')
+      .map((s) => s.params.key)
+      .join('');
+    expect(typed).toBe('hello');
+    // Ordinary typing still reports what the field holds.
+    expect(ok(await type('abc')).summary).toContain('The field now holds "hello"');
+  });
+});
+
+describe('masking fields that receive a held secret', () => {
+  const masks = (w: ReturnType<typeof fakeWorld>) =>
+    w.sent.filter(
+      (s) =>
+        s.method === 'Runtime.callFunctionOn' && s.params.functionDeclaration === MASK_SECRET_FIELD,
+    );
+  const keys = (w: ReturnType<typeof fakeWorld>) =>
+    w.sent.filter((s) => s.method === 'Input.dispatchKeyEvent');
+  const field = { ...READY, desc: 'input#otp', tag: 'input', editable: true };
+
+  it('masks the field before typing a held secret, never for ordinary typing', async () => {
+    const w = fakeWorld({ info: field });
+    ok(
+      await w.control.run(
+        { ...act({ op: 'type', target: '#otp', text: 'abc' }), secret: true } as any,
+        1,
+      ),
+    );
+    expect(masks(w)).toHaveLength(1);
+    const maskAt = w.sent.indexOf(masks(w)[0]);
+    expect(w.sent.findIndex((s) => s.method === 'Input.dispatchKeyEvent')).toBeGreaterThan(maskAt);
+    const plain = fakeWorld({ info: field });
+    ok(await plain.control.run(act({ op: 'type', target: '#q', text: 'abc' }), 1));
+    expect(masks(plain)).toHaveLength(0);
+  });
+
+  it('does not type a held secret into a field it could not mask', async () => {
+    const w = fakeWorld({ info: field, maskFails: true });
+    const r = await w.control.run(
+      { ...act({ op: 'type', target: '#otp', text: 'abc' }), secret: true } as any,
+      1,
+    );
+    expect(r).toMatchObject({ ok: false, code: 'failed' });
+    expect(keys(w)).toHaveLength(0);
   });
 });
