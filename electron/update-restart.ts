@@ -13,6 +13,8 @@
  * quit guard asks before a quit would stop a running turn.
  */
 
+import { checkUnsavedEditors } from './code-mode-unsaved-files.js';
+
 export interface RunningTurn {
   sessionId: string;
   name: string | null;
@@ -91,54 +93,23 @@ export function createUpdateRestart(deps: UpdateRestartDeps) {
     deps.onWaiting?.(on);
   }
 
-  /**
-   * Check the editors once. `clean`: nothing unsaved and no dialog shown.
-   * `prompted`: a dialog was shown and the person went on (saved, or accepted
-   * editors that did not answer), so the caller checks everything again.
-   * `cancel`: stop. Editors already accepted as unreachable count as clean.
-   */
-  async function checkEditors(
+  /** Check the editors once; see `checkUnsavedEditors`. */
+  function checkEditors(
     acceptedUnreachable: Set<string>,
   ): Promise<'clean' | 'prompted' | 'cancel'> {
-    const sessions = deps.editorSessions();
-    if (!sessions.length) return 'clean';
-    const checks = await Promise.all(
-      sessions.map(async (sessionId) => ({
-        sessionId,
-        check: await deps.unsavedFiles(sessionId, false),
-      })),
+    return checkUnsavedEditors(
+      deps.editorSessions(),
+      {
+        unsavedFiles: deps.unsavedFiles,
+        ask: {
+          unsaved: deps.ask.unsaved,
+          unreachable: async (count) =>
+            (await deps.ask.unreachable(count)) === 'restart' ? 'continue' : 'cancel',
+          saveFailed: deps.ask.saveFailed,
+        },
+      },
+      acceptedUnreachable,
     );
-    const dirty = checks
-      .filter((c) => c.check.ok && c.check.files.length)
-      .map((c) => ({ sessionId: c.sessionId, files: (c.check as { files: string[] }).files }));
-    const unreachable = checks
-      .filter((c) => !c.check.ok && !acceptedUnreachable.has(c.sessionId))
-      .map((c) => c.sessionId);
-    if (!dirty.length && !unreachable.length) return 'clean';
-    if (dirty.length) {
-      if ((await deps.ask.unsaved(dirty)) !== 'save') return 'cancel';
-      const after = await Promise.all(
-        dirty.map(async ({ sessionId }) => ({
-          sessionId,
-          check: await deps.unsavedFiles(sessionId, true),
-        })),
-      );
-      const left = after
-        .map((a) => ({
-          sessionId: a.sessionId,
-          files: a.check.ok ? a.check.files : ['(the editor did not answer)'],
-        }))
-        .filter((a) => a.files.length);
-      if (left.length) {
-        await deps.ask.saveFailed(left);
-        return 'cancel';
-      }
-    }
-    if (unreachable.length) {
-      if ((await deps.ask.unreachable(unreachable.length)) !== 'restart') return 'cancel';
-      for (const id of unreachable) acceptedUnreachable.add(id);
-    }
-    return 'prompted';
   }
 
   /** Running turns, or null when the list could not be read (never taken as "none"). */

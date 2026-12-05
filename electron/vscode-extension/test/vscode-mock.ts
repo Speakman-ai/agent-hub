@@ -762,7 +762,7 @@ export const window = {
     mockState.activeEditorListeners.push(listener);
     return disposable();
   }),
-  tabGroups: { all: [] as Array<{ tabs: Array<{ input: unknown }> }> },
+  tabGroups: { all: [] as Array<{ tabs: Array<{ input: unknown; isDirty?: boolean }> }> },
   createStatusBarItem: vi.fn((id: string, alignment: number, priority: number) => {
     const item: MockStatusBarItem = {
       id,

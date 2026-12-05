@@ -116,7 +116,9 @@ export type EditorBridgeRequest =
   /** Open the desktop app's Settings on AI providers, where editor AI keys are entered. */
   | { type: 'openAiProviders' }
   /** Whether a provider is set up for each editor AI purpose; makes no model request. */
-  | { type: 'aiProviders' };
+  | { type: 'aiProviders' }
+  /** Close the window (after the unsaved files check); sent by Close Editor with no tabs open. */
+  | { type: 'closeWindow' };
 
 /** Per editor AI purpose: a provider, key and model are set up in Settings, AI providers. */
 export interface AiProvidersReady {
@@ -328,7 +330,69 @@ export type EditorBridgeEventBody =
   /** Which files are unsaved (after saving them all, with `save`); answered with `unsavedAnswer`. */
   | { type: 'unsavedQuery'; query: UnsavedQuery }
   /** AI provider settings changed in the desktop app (or the extension reconnected). */
-  | { type: 'aiProviders'; state: AiProvidersReady };
+  | { type: 'aiProviders'; state: AiProvidersReady }
+  /** Run one editor command from `EDITOR_COMMANDS` (a menu item or a routed shortcut). */
+  | { type: 'runCommand'; command: EditorCommandId };
+
+/**
+ * Close the active editor tab, or with no tab open ask main to close the
+ * window. The extension's own command; not a VS Code one.
+ */
+export const CLOSE_EDITOR_OR_WINDOW = 'agentHub.closeEditorOrWindow';
+
+/**
+ * The only editor commands main may ask the extension to run. Main sends
+ * them for the Code mode menu bar and routed shortcuts; anything else is
+ * refused on both sides, so the bridge is never a general command runner.
+ */
+export const EDITOR_COMMANDS = [
+  CLOSE_EDITOR_OR_WINDOW,
+  'undo',
+  'redo',
+  'editor.action.selectAll',
+  'workbench.action.files.newUntitledFile',
+  'workbench.action.files.openFile',
+  'workbench.action.files.save',
+  'workbench.action.files.saveAs',
+  'workbench.action.files.saveAll',
+  'workbench.action.files.revert',
+  'actions.find',
+  'editor.action.startFindReplaceAction',
+  'workbench.action.findInFiles',
+  'workbench.action.replaceInFiles',
+  'editor.action.commentLine',
+  'editor.action.blockComment',
+  'editor.action.smartSelect.expand',
+  'editor.action.smartSelect.shrink',
+  'editor.action.copyLinesUpAction',
+  'editor.action.copyLinesDownAction',
+  'editor.action.moveLinesUpAction',
+  'editor.action.moveLinesDownAction',
+  'editor.action.insertCursorAbove',
+  'editor.action.insertCursorBelow',
+  'editor.action.addSelectionToNextFindMatch',
+  'editor.action.selectHighlights',
+  'workbench.action.showCommands',
+  'workbench.action.quickOpen',
+  'workbench.action.showAllSymbols',
+  'workbench.view.explorer',
+  'workbench.view.search',
+  'workbench.view.scm',
+  'workbench.view.extensions',
+  'workbench.actions.view.problems',
+  'workbench.action.terminal.toggleTerminal',
+  'workbench.action.toggleSidebarVisibility',
+  'workbench.action.togglePanel',
+  'workbench.action.toggleZenMode',
+  'workbench.action.openSettings',
+  'workbench.action.openGlobalKeybindings',
+] as const;
+
+export type EditorCommandId = (typeof EDITOR_COMMANDS)[number];
+
+export function isEditorCommand(value: unknown): value is EditorCommandId {
+  return typeof value === 'string' && (EDITOR_COMMANDS as readonly string[]).includes(value);
+}
 
 /** An automated turn running on the session on this computer, for the status bar. */
 export interface AutomatedTurnState {
@@ -590,6 +654,8 @@ export function parseEditorBridgeRequest(
         ? { ok: true, value: { type: 'unsavedAnswer', answer } }
         : { ok: false, message: 'answer must be an unsaved files answer.' };
     }
+    case 'closeWindow':
+      return { ok: true, value: { type: 'closeWindow' } };
     case 'reviewedFile': {
       if (typeof r.commit !== 'string' || !COMMIT_RE.test(r.commit)) {
         return { ok: false, message: 'commit must be a commit sha.' };
@@ -716,6 +782,9 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (r.type === 'unsavedQuery') {
     const query = parseUnsavedQuery(r.query);
     return query ? { type: 'unsavedQuery', id: r.id, query } : null;
+  }
+  if (r.type === 'runCommand') {
+    return isEditorCommand(r.command) ? { type: 'runCommand', id: r.id, command: r.command } : null;
   }
   if (r.type !== 'openFile') return null;
   if (typeof r.path !== 'string' || !r.path || r.path.length > MAX_PATH_LENGTH) return null;
@@ -1611,6 +1680,12 @@ export interface UnsavedQuery {
   queryId: string;
   /** Save every unsaved file first, then report what is still unsaved. */
   save: boolean;
+  /**
+   * With `save`, also save untitled files, each through its Save As dialog
+   * (closing a window or quitting, where the person is there to answer).
+   * A dialog the person cancels leaves that file unsaved.
+   */
+  untitled?: true;
 }
 
 export interface UnsavedAnswer {
@@ -1624,7 +1699,9 @@ export function parseUnsavedQuery(raw: unknown): UnsavedQuery | null {
   const r = raw as Record<string, unknown>;
   if (typeof r.queryId !== 'string' || !QUERY_ID_RE.test(r.queryId)) return null;
   if (typeof r.save !== 'boolean') return null;
-  return { queryId: r.queryId, save: r.save };
+  return r.untitled === true && r.save
+    ? { queryId: r.queryId, save: r.save, untitled: true }
+    : { queryId: r.queryId, save: r.save };
 }
 
 /**

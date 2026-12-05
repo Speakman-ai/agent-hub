@@ -19,6 +19,7 @@ import {
   Menu,
   nativeImage,
   Tray,
+  webContents,
   type MenuItemConstructorOptions,
 } from 'electron';
 import os from 'os';
@@ -68,6 +69,7 @@ import {
   adaptMenuForPlatform,
   fileMenuTemplate,
   helpMenuTemplate,
+  openRecentItems,
   viewModeMenuItems,
 } from './app-menu.js';
 import {
@@ -92,11 +94,19 @@ import {
   saveFailedDialog,
   unreachableEditorsDialog,
   unsavedDialog,
+  closeUnsavedDialog,
+  closeUnreachableDialog,
+  closeSaveFailedDialog,
   type UpdateDialog,
 } from './app-update-dialogs.js';
 import { UNCONFIGURED_FEED_URL, UPDATE_FEED_PLATFORMS } from './update-feed.mjs';
 import { createUpdateQuitGuard, createUpdateRestart, type RunningTurn } from './update-restart.js';
-import { createUnsavedFilesQuery } from './code-mode-unsaved-files.js';
+import {
+  createCodeModeCloseGuard,
+  createUnsavedFilesQuery,
+  createUnsavedQuitGuard,
+} from './code-mode-unsaved-files.js';
+import { codeModeMenuTemplate, type CodeModeShellAction } from './code-mode-shortcuts.js';
 import { DESKTOP_SETUP_CHANNELS } from './desktop-setup-channels.js';
 import { RECENT_FOLDERS_ADD_CHANNEL, createRecentFolders } from './recent-folders.js';
 import { createRemoteHubKeystore } from './remote-hub-keystore.js';
@@ -527,10 +537,19 @@ const codeModeWindows = createCodeModeWindows({
       panels: codeModePanels,
       panelWidth: codeModePanelWidth,
       onShown: (win) => void editorImportWindows.offerOnce(win),
+      // Read at call time: the bridge is created below.
+      editorConnected: () => editorBridge.connected(sessionId),
+      runCommand: (command) => void codeModeWindows.runCommand(sessionId, command),
+      onAppShortcut: runAppShortcut,
       log: (message) => console.log(message),
     }),
   // Each window's workspace file carries its bridge settings; windows on one folder share a server.
   workspaces: codeModeWorkspaces,
+  confirmClose: (sessionIds, quitting) => confirmCodeModeClose(sessionIds, quitting),
+  // The macOS menu bar enables the editor items once the editor is up.
+  onEditorReadyChange: () => {
+    if (process.platform === 'darwin' && app.isReady()) buildMenu();
+  },
   // Read at call time: the followers are created below.
   shipState: {
     start: (target) => shipStateFollowers.start(target),
@@ -565,6 +584,7 @@ const editorBridge = createEditorBridge({
   // Read at call time: the search is created right below.
   refAnswer: (sessionId, answer) => codeModeRefSearch.answer(sessionId, answer),
   unsavedAnswer: (sessionId, answer) => codeModeUnsavedFiles.answer(sessionId, answer),
+  closeWindow: (sessionId) => codeModeWindows.closeWindow(sessionId),
   openAiProviders: async () => (await openSettingsView('settings:ai-providers')) !== 'none',
   aiProviders: () => aiProviderGateway.readiness(),
   focusPanelTab: (sessionId, tab, target) => codeModeWindows.focusPanelTab(sessionId, tab, target),
@@ -1939,6 +1959,66 @@ ipcMain.handle('agenthub-probe-remote', (_event, rawUrl, rawApiKey) =>
   probeRemoteConnection(rawUrl, rawApiKey),
 );
 
+// Closing a Code mode window, or quitting with some open, asks about unsaved
+// files first through the same editor check the update restart uses.
+function confirmCodeModeClose(sessionIds: () => string[], quitting: boolean): Promise<boolean> {
+  return createCodeModeCloseGuard({
+    unsavedFiles: (sessionId, save) => {
+      if (!save) return codeModeUnsavedFiles.query(sessionId, false);
+      // New files get their Save As dialog in the editor, so show it.
+      codeModeWindows.focusEditor(sessionId);
+      return codeModeUnsavedFiles.query(sessionId, true, { untitled: true });
+    },
+    ask: {
+      unsaved: async (editors) => {
+        const choice = await showUpdateDialog(closeUnsavedDialog(editors, quitting));
+        return choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel';
+      },
+      unreachable: async (count) =>
+        (await showUpdateDialog(closeUnreachableDialog(count, quitting))) === 0
+          ? 'continue'
+          : 'cancel',
+      saveFailed: async (editors) => {
+        await showUpdateDialog(closeSaveFailedDialog(editors));
+      },
+    },
+  })(sessionIds);
+}
+
+/** Bring back the Hub window (View > Cloud mode). */
+function showCloudMode(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/** View > Code mode: the Hub page opens its current session, or the last Code mode window comes forward. */
+function showCodeMode(): void {
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  routeCodeModeMenu({
+    mainPageUrl: win ? win.webContents.getURL() : null,
+    isBridgePage: (origin) =>
+      isAllowedBridgeOrigin(origin, {
+        remoteBases: configuredRemoteBases(),
+        localOrigins: localUiOrigins(),
+      }) ||
+      (!!origin && isLocalUiHub(origin)),
+    sendToMainPage: () => win?.webContents.send(CODE_MODE_MENU_CHANNEL),
+    focusLast: () => codeModeWindows.focusLast(),
+  });
+}
+
+/** Keys a Code mode window passes on because they act on the app (no menu bar carries them there). */
+function runAppShortcut(action: CodeModeShellAction): void {
+  if (action === 'cloudMode') showCloudMode();
+  else if (action === 'codeMode') showCodeMode();
+  else if (action === 'quit') app.quit();
+}
+
 // Notification IPC handlers
 
 const notifHandlers = createNotificationHandlers(() => mainWindow);
@@ -2017,6 +2097,9 @@ const updateRestart = createUpdateRestart({
     // new turn lands on this machine while code-server stops; the Hub holds
     // them and delivers after the app reconnects on relaunch.
     desktopRunner.stopAll();
+    // The editors were checked above and are about to stop; the windows the
+    // install closes must not ask them again.
+    codeModeWindows.skipCloseChecks();
     // The same clean stop the quit path does, done first so the quit that
     // installs is not held back by a before-quit handler.
     let timer: NodeJS.Timeout | undefined;
@@ -2143,7 +2226,101 @@ const holdQuitForStagedUpdate = createUpdateQuitGuard({
 
 // App menu
 
+/**
+ * macOS menu bar while a Code mode window has focus: the editor's File, Edit,
+ * Selection and View entries (see code-mode-shortcuts.ts), with the app's own
+ * items around them.
+ */
+function codeModeAppMenu(sessionId: string): MenuItemConstructorOptions[] {
+  const editorMenus = codeModeMenuTemplate(
+    {
+      focusedPane: () => codeModeWindows.focused()?.pane ?? null,
+      editorReady: () => codeModeWindows.readySessions().includes(sessionId),
+      runCommand: (command) => void codeModeWindows.runCommand(sessionId, command),
+      shell: (action) => {
+        if (action === 'closeWindow') codeModeWindows.closeWindow(sessionId);
+        else if (action === 'togglePanel') codeModeWindows.togglePanel();
+        else if (action === 'switchFocus') codeModeWindows.switchFocus(sessionId);
+        else runAppShortcut(action);
+      },
+      panelEdit: (action) => {
+        const wc = webContents.getFocusedWebContents();
+        if (!wc) return;
+        if (action === 'undo') wc.undo();
+        else if (action === 'redo') wc.redo();
+        else wc.selectAll();
+      },
+    },
+    {
+      File: [
+        {
+          label: 'Open Folder…',
+          click: () => mainWindow?.webContents.send(OPEN_FOLDER_CHANNEL),
+        },
+        {
+          label: 'Open Recent',
+          submenu: openRecentItems({
+            folders: recentFolders.list(),
+            onOpen: openRecentFolder,
+            onClear: () => {
+              void recentFolders.clear();
+              buildMenu();
+            },
+          }),
+        },
+        {
+          label: 'Import Editor Settings…',
+          click: () => editorImportWindows.open('menu', BrowserWindow.getFocusedWindow()),
+        },
+      ],
+      View: [
+        { label: 'Cloud mode', accelerator: 'CmdOrCtrl+Shift+1', click: showCloudMode },
+        { label: 'Code mode', accelerator: 'CmdOrCtrl+Shift+2', click: showCodeMode },
+      ],
+    },
+  );
+  const view = editorMenus.find((m) => m.label === 'View');
+  if (view && Array.isArray(view.submenu)) {
+    view.submenu.push(
+      { type: 'separator' },
+      { role: 'toggleDevTools' },
+      { role: 'zoomIn' },
+      { role: 'zoomOut' },
+      // Cmd+0 stays with the editor (focus the side bar).
+      { role: 'resetZoom', accelerator: 'CmdOrCtrl+num0' },
+      { role: 'togglefullscreen' },
+    );
+  }
+  return [
+    {
+      label: 'Agent Hub',
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    ...editorMenus,
+    { label: 'Automation', submenu: automationMenuTemplate(automationMenuEntries) },
+    // No Close here: Cmd+W belongs to the editor (File > Close Editor).
+    { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'front' }] },
+    helpMenuTemplate({
+      onSetUp: () => void openSettingsView('desktop-setup').catch(() => {}),
+      onCheckForUpdates: () => void checkForUpdatesFromMenu(),
+    }),
+  ];
+}
+
 function buildMenu() {
+  const focusedCodeMode = process.platform === 'darwin' ? codeModeWindows.focused() : null;
+  if (focusedCodeMode) {
+    Menu.setApplicationMenu(Menu.buildFromTemplate(codeModeAppMenu(focusedCodeMode.sessionId)));
+    return;
+  }
   const template: MenuItemConstructorOptions[] = [
     {
       label: 'Agent Hub',
@@ -2178,31 +2355,10 @@ function buildMenu() {
       submenu: [
         ...viewModeMenuItems(
           {
-            onCloudMode: () => {
-              if (!mainWindow || mainWindow.isDestroyed()) {
-                createWindow();
-                return;
-              }
-              if (mainWindow.isMinimized()) mainWindow.restore();
-              mainWindow.show();
-              mainWindow.focus();
-            },
+            onCloudMode: showCloudMode,
             // The Hub page knows the current session; it opens it, or falls
             // back to the last Code mode window when that session has none.
-            onCodeMode: () => {
-              const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
-              routeCodeModeMenu({
-                mainPageUrl: win ? win.webContents.getURL() : null,
-                isBridgePage: (origin) =>
-                  isAllowedBridgeOrigin(origin, {
-                    remoteBases: configuredRemoteBases(),
-                    localOrigins: localUiOrigins(),
-                  }) ||
-                  (!!origin && isLocalUiHub(origin)),
-                sendToMainPage: () => win?.webContents.send(CODE_MODE_MENU_CHANNEL),
-                focusLast: () => codeModeWindows.focusLast(),
-              });
-            },
+            onCodeMode: showCodeMode,
             onToggleHubPanel: () => {
               codeModeWindows.togglePanel();
             },
@@ -2237,6 +2393,8 @@ function buildMenu() {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(adaptMenuForPlatform(template, process.platform, 'Agent Hub')),
   );
+  // Windows and Linux put the app menu on every window; Code mode windows use the editor's.
+  codeModeWindows.removeMenuBars();
 }
 
 // Lifecycle
@@ -2294,8 +2452,20 @@ app.on('browser-window-created', (_event, win) => {
   });
 });
 
+// macOS: the menu bar follows the focused window (Code mode or the Hub).
+app.on('browser-window-focus', () => {
+  if (process.platform === 'darwin') buildMenu();
+});
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
+});
+
+// Unsaved files in Code mode editors are asked about before anything stops.
+const holdQuitForUnsavedEditors = createUnsavedQuitGuard({
+  needed: () => codeModeWindows.readySessions().length > 0,
+  confirm: () => codeModeWindows.confirmQuit(),
+  quit: () => app.quit(),
 });
 
 const holdQuitForCodeServers = createCodeServerQuitGuard({
@@ -2309,6 +2479,7 @@ app.on('before-quit', (event) => {
   if (!installingUpdate) {
     // A staged update installs on this quit; ask first when turns are running.
     if (!holdQuitForStagedUpdate(event)) return;
+    if (!holdQuitForUnsavedEditors(event)) return;
     if (!holdQuitForCodeServers(event)) return;
   }
   appUpdater.dispose();

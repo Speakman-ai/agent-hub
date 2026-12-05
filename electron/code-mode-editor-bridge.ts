@@ -170,6 +170,8 @@ export interface EditorBridgeDeps {
   refAnswer?(sessionId: string, answer: RefAnswer): boolean;
   /** The extension's answer to an `unsavedQuery` event; false when no query waits for it. */
   unsavedAnswer?(sessionId: string, answer: UnsavedAnswer): boolean;
+  /** Close the session's Code mode window through its unsaved files check. */
+  closeWindow?(sessionId: string): boolean;
   log?: (message: string) => void;
   newToken?: () => string;
   holdMs?: number;
@@ -393,6 +395,12 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     }
     if (msg.type === 'unsavedAnswer') {
       deps.unsavedAnswer?.(target.sessionId, msg.answer);
+      return { status: 200, body: { ok: true } };
+    }
+    if (msg.type === 'closeWindow') {
+      if (!deps.closeWindow?.(target.sessionId)) {
+        return fail(404, 'no-window', 'The Code mode window for this session is closed.');
+      }
       return { status: 200, body: { ok: true } };
     }
     if (msg.type === 'context') {

@@ -88,6 +88,13 @@
       body.dragging {
         cursor: col-resize;
       }
+      /* Which pane has keyboard focus: an accent edge on the divider, on that pane's side. */
+      body[data-focus='editor'] #divider {
+        box-shadow: inset 2px 0 0 #3b82f6;
+      }
+      body[data-focus='panel'] #divider {
+        box-shadow: inset -2px 0 0 #3b82f6;
+      }
       body.collapsed #layout {
         grid-template-columns: 1fr 0 0;
       }
@@ -211,6 +218,7 @@
           root.style.setProperty('--panel-width', `${layout.panelWidth}px`);
           root.style.setProperty('--divider', `${layout.divider}px`);
           document.body.classList.toggle('collapsed', !!layout.collapsed);
+          document.body.dataset.focus = layout.focused || '';
         });
         api.onPanel((panel) => {
           const offline = panel.state === 'offline';

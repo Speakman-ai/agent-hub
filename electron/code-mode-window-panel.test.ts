@@ -29,6 +29,10 @@ class FakeWebContents extends EventEmitter {
   }
   focus() {
     this.focused += 1;
+    this.emit('focus');
+  }
+  isFocused() {
+    return false;
   }
   isDestroyed() {
     return this.closed;
@@ -95,6 +99,17 @@ class FakeWindow extends EventEmitter {
   show() {}
   focus() {}
   restore() {}
+  removeMenu() {
+    this.menuRemoved = true;
+  }
+  menuRemoved = false;
+  close() {
+    const e = { defaultPrevented: false, preventDefault: () => (e.defaultPrevented = true) };
+    this.emit('close', e);
+    if (e.defaultPrevented) return;
+    this.destroyed = true;
+    this.emit('closed');
+  }
 }
 
 const openExternal = vi.fn(async (_url: string) => {});
@@ -349,5 +364,147 @@ describe('selections into the panel composer', () => {
     const before = editor.webContents.focused;
     handle.focusEditor();
     expect(editor.webContents.focused).toBe(before + 1);
+  });
+});
+
+describe('Code mode window keys, focus and close', () => {
+  function openWith(extra: Record<string, unknown> = {}) {
+    FakeView.all = [];
+    const runCommand = vi.fn();
+    const onAppShortcut = vi.fn();
+    const handle = createCodeModeWindow({
+      sessionId: 's-1',
+      title: 'repo (Code mode)',
+      hubUrl: HUB,
+      projectId: 'proj',
+      hub: 'remote',
+      shellHtml: '/shell.html',
+      shellPreload: '/shell-preload.cjs',
+      panelPreload: '/preload.cjs',
+      panels: createCodeModePanelRegistry(),
+      panelWidth: { get: () => 400, set: async () => {} },
+      platform: 'darwin',
+      editorConnected: () => true,
+      runCommand,
+      onAppShortcut,
+      ...extra,
+    });
+    const [editor, panel] = FakeView.all;
+    return { handle, editor, panel, win: FakeWindow.last, runCommand, onAppShortcut };
+  }
+
+  function press(wc: FakeWebContents, code: string, mods: Record<string, boolean> = {}) {
+    const event = { prevented: false, preventDefault: () => (event.prevented = true) };
+    for (const l of wc.listeners('before-input-event') as Listener[]) {
+      l(event, {
+        type: 'keyDown',
+        code,
+        meta: false,
+        control: false,
+        alt: false,
+        shift: false,
+        ...mods,
+      });
+    }
+    return event.prevented;
+  }
+
+  async function ready(h: ReturnType<typeof openWith>) {
+    await h.handle.loadEditor('http://127.0.0.1:4000/');
+  }
+
+  it('routes Cmd+W in the editor to Close Editor and swallows it', async () => {
+    const h = openWith();
+    await ready(h);
+    expect(press(h.editor.webContents, 'KeyW', { meta: true })).toBe(true);
+    expect(h.runCommand).toHaveBeenCalledWith('agentHub.closeEditorOrWindow');
+    expect(h.win.destroyed).toBe(false);
+  });
+
+  it('leaves Cmd+P, Cmd+Shift+P and Ctrl+backtick to the editor', async () => {
+    const h = openWith();
+    await ready(h);
+    expect(press(h.editor.webContents, 'KeyP', { meta: true })).toBe(false);
+    expect(press(h.editor.webContents, 'KeyP', { meta: true, shift: true })).toBe(false);
+    expect(press(h.editor.webContents, 'Backquote', { control: true })).toBe(false);
+    expect(h.runCommand).not.toHaveBeenCalled();
+  });
+
+  it('closes the window on Cmd+W while the editor is still loading', () => {
+    const h = openWith();
+    expect(press(h.win.webContents, 'KeyW', { meta: true })).toBe(true);
+    expect(h.win.destroyed).toBe(true);
+  });
+
+  it('moves focus between editor and panel with one key and shows which has it', async () => {
+    const h = openWith();
+    await ready(h);
+    fire(h.panel.webContents, 'did-finish-load');
+    h.editor.webContents.focus();
+    expect(h.win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout)).toMatchObject({
+      focused: 'editor',
+    });
+    const panelFocus = h.panel.webContents.focused;
+    expect(press(h.editor.webContents, 'KeyP', { meta: true, alt: true })).toBe(true);
+    expect(h.panel.webContents.focused).toBe(panelFocus + 1);
+    expect(h.handle.focusedPane()).toBe('panel');
+    expect(h.win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout)).toMatchObject({
+      focused: 'panel',
+    });
+    const editorFocus = h.editor.webContents.focused;
+    expect(press(h.panel.webContents, 'KeyP', { meta: true, alt: true })).toBe(true);
+    expect(h.editor.webContents.focused).toBe(editorFocus + 1);
+    expect(h.handle.focusedPane()).toBe('editor');
+  });
+
+  it('gives focus back to the last pane when the window regains it, never leaving it on the shell page', async () => {
+    const h = openWith();
+    await ready(h);
+    fire(h.panel.webContents, 'did-finish-load');
+    h.panel.webContents.focus();
+    h.win.webContents.emit('focus');
+    expect(h.handle.focusedPane()).toBeNull();
+    const before = h.panel.webContents.focused;
+    h.win.emit('focus');
+    expect(h.panel.webContents.focused).toBe(before + 1);
+  });
+
+  it('hands Cloud mode and Quit to the app on Linux, and drops the app menu bar there', () => {
+    const h = openWith({ platform: 'linux' });
+    expect(h.win.menuRemoved).toBe(true);
+    expect(press(h.panel.webContents, 'Digit1', { control: true, shift: true })).toBe(true);
+    expect(press(h.panel.webContents, 'KeyQ', { control: true })).toBe(true);
+    expect(h.onAppShortcut.mock.calls.map((c) => c[0])).toEqual(['cloudMode', 'quit']);
+  });
+
+  it('keeps the macOS menu bar', () => {
+    expect(openWith().win.menuRemoved).toBe(false);
+  });
+
+  it('holds a close until the unsaved files check answers; Cancel keeps the window', async () => {
+    const h = openWith();
+    let answer!: (ok: boolean) => void;
+    h.handle.setCloseGuard({
+      needed: () => true,
+      confirm: () => new Promise<boolean>((r) => (answer = r)),
+    });
+    h.handle.close();
+    expect(h.win.destroyed).toBe(false);
+    answer(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.win.destroyed).toBe(false);
+    h.handle.close();
+    answer(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.win.destroyed).toBe(true);
+  });
+
+  it('closes at once when the guard has nothing to ask, so a confirmed quit is not held', () => {
+    const h = openWith();
+    const confirm = vi.fn(async () => true);
+    h.handle.setCloseGuard({ needed: () => false, confirm });
+    h.handle.close();
+    expect(h.win.destroyed).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
   });
 });

@@ -43,6 +43,10 @@ interface FakeWindow extends CodeModeWindowHandle {
   panelCalls: string[];
   inserted: ComposerInsert[];
   panelOffline: boolean;
+  closeGuard: { needed(): boolean; confirm(): Promise<boolean> } | null;
+  pane: 'editor' | 'panel' | null;
+  /** Close as the user would: through the close guard. */
+  requestClose(): Promise<boolean>;
 }
 
 function fakeWindow(log: string[]): FakeWindow {
@@ -58,6 +62,23 @@ function fakeWindow(log: string[]): FakeWindow {
     panelCalls: [],
     inserted: [],
     panelOffline: false,
+    closeGuard: null,
+    pane: null,
+    switchFocus: () => {
+      w.panelCalls.push('switch');
+    },
+    focusedPane: () => w.pane,
+    setCloseGuard: (guard) => {
+      w.closeGuard = guard;
+    },
+    removeMenuBar: () => {
+      w.panelCalls.push('remove-menu');
+    },
+    requestClose: async () => {
+      if (w.closeGuard?.needed() && !(await w.closeGuard.confirm())) return false;
+      w.close();
+      return true;
+    },
     focusEditor: () => {
       w.panelCalls.push('editor');
     },
@@ -940,5 +961,120 @@ describe('windows across Hubs', () => {
     const h = setup();
     await h.manager.open(LOCAL);
     expect(h.resolveFolder).toHaveBeenCalledWith(expect.objectContaining({ hub: 'local' }));
+  });
+});
+
+describe('Code mode window close, quit and routed commands', () => {
+  function guarded(answer = true) {
+    const push = vi.fn(async () => ({ ok: true as const }));
+    const confirmClose = vi.fn(async (_sessions: () => string[], _quitting: boolean) => answer);
+    const onEditorReadyChange = vi.fn();
+    const ctx = setup({
+      editorBridge: {
+        register: () => ({ settings: Promise.resolve({}), revoke: vi.fn() }),
+        push,
+      },
+      confirmClose,
+      onEditorReadyChange,
+    });
+    return { ...ctx, push, confirmClose, onEditorReadyChange };
+  }
+
+  it('asks about unsaved files before a window with a running editor closes', async () => {
+    const { manager, windows, confirmClose } = guarded(false);
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(await windows[0].requestClose()).toBe(false);
+    expect(confirmClose.mock.calls[0][1]).toBe(false);
+    expect((confirmClose.mock.calls[0][0] as () => string[])()).toEqual(['s-1']);
+    expect(windows[0].isDestroyed()).toBe(false);
+    confirmClose.mockResolvedValue(true);
+    expect(await windows[0].requestClose()).toBe(true);
+  });
+
+  it('closes a window whose editor never came up without asking', async () => {
+    const { manager, windows, confirmClose, runtime } = guarded(false);
+    runtime.startCodeServer.mockRejectedValueOnce(new Error('boom'));
+    await manager.open(TARGET);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(await windows[0].requestClose()).toBe(true);
+    expect(confirmClose).not.toHaveBeenCalled();
+  });
+
+  it('asks once on quit for every window with a running editor; those windows then close without asking', async () => {
+    const { manager, windows, confirmClose } = guarded(true);
+    await manager.open({ ...TARGET, waitForEditor: true });
+    await manager.open({ ...TARGET, sessionId: 's-2', waitForEditor: true });
+    expect(manager.readySessions()).toEqual(['s-1', 's-2']);
+    expect(await manager.confirmQuit()).toBe(true);
+    expect(confirmClose.mock.calls[0][1]).toBe(true);
+    // The list is read again after each dialog, so a window opened meanwhile is in it.
+    await manager.open({ ...TARGET, sessionId: 's-3', waitForEditor: true });
+    expect((confirmClose.mock.calls[0][0] as () => string[])()).toEqual(['s-1', 's-2', 's-3']);
+    expect(windows[0].closeGuard?.needed()).toBe(false);
+  });
+
+  it('windows closed by the update install do not ask their stopped editors again', async () => {
+    const { manager, windows, confirmClose } = guarded(false);
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(windows[0].closeGuard?.needed()).toBe(true);
+    manager.skipCloseChecks();
+    expect(await windows[0].requestClose()).toBe(true);
+    expect(confirmClose).not.toHaveBeenCalled();
+  });
+
+  it('Cancel on quit keeps every window guarded', async () => {
+    const { manager, windows } = guarded(false);
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(await manager.confirmQuit()).toBe(false);
+    expect(windows[0].closeGuard?.needed()).toBe(true);
+  });
+
+  it('closes the window when the extension asks (Close Editor with no tabs), through the guard', async () => {
+    const { manager, windows } = guarded(true);
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(manager.closeWindow('s-1')).toBe(true);
+    expect(manager.closeWindow('nope')).toBe(false);
+    expect(windows[0].isDestroyed()).toBe(true);
+  });
+
+  it('pushes an allowlisted command and focuses the editor', async () => {
+    const { manager, windows, push } = guarded();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(await manager.runCommand('s-1', 'workbench.action.quickOpen')).toEqual({ ok: true });
+    expect(push).toHaveBeenCalledWith('s-1', {
+      type: 'runCommand',
+      command: 'workbench.action.quickOpen',
+    });
+    expect(windows[0].panelCalls).toContain('editor');
+  });
+
+  it('refuses a command not on the allowlist without pushing', async () => {
+    const { manager, push } = guarded();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    const result = await manager.runCommand(
+      's-1',
+      'workbench.action.terminal.sendSequence' as never,
+    );
+    expect(result).toMatchObject({ ok: false });
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('reports the focused window and its pane, and tells the menu when the editor is ready', async () => {
+    const { manager, windows, onEditorReadyChange } = guarded();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    expect(onEditorReadyChange).toHaveBeenCalled();
+    expect(manager.focused()).toBeNull();
+    windows[0].hasFocus = true;
+    windows[0].pane = 'panel';
+    expect(manager.focused()).toEqual({ sessionId: 's-1', pane: 'panel', ready: true });
+    expect(manager.switchFocus('s-1')).toBe(true);
+    expect(windows[0].panelCalls).toContain('switch');
+  });
+
+  it('keeps the app menu bar off Code mode windows', async () => {
+    const { manager, windows } = guarded();
+    await manager.open(TARGET);
+    manager.removeMenuBars();
+    expect(windows[0].panelCalls).toContain('remove-menu');
   });
 });

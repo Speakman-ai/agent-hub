@@ -1898,7 +1898,9 @@ describe('unpatched advisories (containment guards)', () => {
           'without SameSite cookie restrictions (GHSA-2p8c-gr87-2676)',
       },
       {
-        pattern: /loadExtension|\.extensions\b/,
+        // `workbench.view.extensions` is a VS Code command id the Code mode menu sends to
+        // the editor (a string), not Electron's session.extensions API.
+        pattern: /loadExtension|(?<!workbench\.view)\.extensions\b/,
         advisory:
           'the shell now loads extensions, whose tabs.query leaks tab URLs on electron < 42.11.1 ' +
           '(GHSA-98mx-cjp9-gchm)',
