@@ -198,6 +198,7 @@ import {
   type CodeModeOpenResult,
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
+import { lazyFlowSiteSealer } from './flow-site-seal.js';
 import { createHubShipStateFetcher, createShipStateFollowers } from './code-mode-ship-state.js';
 import {
   createEpicProgressFollowers,
@@ -613,6 +614,8 @@ function ensureDebugBrowserSession(): (url: string) => Promise<boolean> {
 const codeModeWorkspaces = createCodeModeWorkspaces(path.join(USER_DATA, 'code-server', 'windows'));
 // No window is open yet; files here are leftovers of a run that did not close them.
 void codeModeWorkspaces.clear().catch(() => {});
+// Seals recorded flows' secret fields to the site they were typed on.
+const flowSiteSealer = lazyFlowSiteSealer(path.join(app.getPath('userData'), 'flow-seal.key'));
 const codeModeWindows = createCodeModeWindows({
   runtime: codeServerRuntime,
   resolveFolder: (target) =>
@@ -648,6 +651,7 @@ const codeModeWindows = createCodeModeWindows({
       browserSplit: codeModeBrowserSplit,
       masking: debugBrowserMasking,
       maskingUi: debugBrowserMaskingUi,
+      flowSealer: flowSiteSealer,
       internalPorts: appInternalPorts,
       setGeolocationAllowed: (webContentsId, allowed) => {
         if (allowed) geolocationTabs.add(webContentsId);

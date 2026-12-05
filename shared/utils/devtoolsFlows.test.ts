@@ -5,6 +5,7 @@ import {
   FLOW_MAX_STEPS,
   FLOW_SCHEMA_VERSION,
   applyFlowEdit,
+  flowPlaceholderBindings,
   chooseFlowSelectors,
   createFlowStepBuilder,
   describeFlowStep,
@@ -843,3 +844,182 @@ function exportedRoute(): (url: string) => string {
     url: string,
   ) => string;
 }
+
+describe('placeholder sites and sources', () => {
+  const SEAL = 'c2VhbGVkLWJ5LXRoZS1hcHAtZm9yLXRoaXMtc2l0ZQ';
+  const pw = (extra: Record<string, unknown> = {}) => ({
+    action: 'fill',
+    target: { selectors: [{ kind: 'label', value: 'Password' }] },
+    placeholder: 'password',
+    ...extra,
+  });
+  const flow = (steps: unknown[], extra: Record<string, unknown> = {}) =>
+    parseFlowFile({ schemaVersion: 1, name: 'F', steps, ...extra });
+
+  it('keeps a fill site and seal, and refuses ones that are not', () => {
+    const ok = flow([pw({ site: 'https://a.example', siteSeal: SEAL })]);
+    expect(ok.ok && ok.flow.steps[0]).toMatchObject({ site: 'https://a.example', siteSeal: SEAL });
+    expect(flow([pw({ site: 'https://a.example/path' })]).ok).toBe(false);
+    expect(flow([pw({ site: 'javascript:alert(1)' })]).ok).toBe(false);
+    expect(flow([pw({ siteSeal: SEAL })]).ok).toBe(false);
+    const valueFill = { ...pw(), placeholder: undefined, value: 'v', site: 'https://a.example' };
+    expect(flow([{ ...valueFill, siteSeal: SEAL }]).ok).toBe(false);
+  });
+
+  it('keeps a prompt answer site and seal only with a dialogPlaceholder', () => {
+    const click = {
+      action: 'click',
+      target: { selectors: [{ kind: 'text', value: 'Go' }] },
+      dialog: 'accept',
+    };
+    const ok = flow([
+      {
+        ...click,
+        dialogPlaceholder: 'token',
+        dialogSite: 'https://a.example',
+        dialogSiteSeal: SEAL,
+      },
+    ]);
+    expect(ok.ok && ok.flow.steps[0]).toMatchObject({
+      dialogSite: 'https://a.example',
+      dialogSiteSeal: SEAL,
+    });
+    expect(flow([{ ...click, dialogSite: 'https://a.example' }]).ok).toBe(false);
+    expect(flow([{ ...click, dialogPlaceholder: 'token', dialogSite: 'nope' }]).ok).toBe(false);
+  });
+
+  it('records the page origin with a prompt answer', () => {
+    const b = createFlowStepBuilder();
+    b.add({ type: 'navigate', url: 'https://a.example/', typed: true, ts: 0 });
+    b.add({
+      type: 'click',
+      el: { tag: 'button', role: 'button', name: 'Go', roleCount: 1 },
+      ts: 1,
+    });
+    b.add({ type: 'dialog', accepted: true, prompt: 'Token', ts: 2, origin: 'https://a.example' });
+    expect(b.steps()[1]).toMatchObject({
+      dialog: 'accept',
+      dialogPlaceholder: 'token',
+      dialogSite: 'https://a.example',
+    });
+  });
+
+  it('validates sources: names only, of placeholders the flow has', () => {
+    const ok = flow([pw()], { sources: { password: { skill: 'acme', key: 'ACME_PASSWORD' } } });
+    expect(ok.ok && ok.flow.sources).toEqual({ password: { skill: 'acme', key: 'ACME_PASSWORD' } });
+    expect(flow([pw()], { sources: { other: { field: 'x' } } })).toMatchObject({
+      ok: false,
+      errors: ['"sources": the flow has no placeholder {other}'],
+    });
+    // A value is never a source.
+    expect(flow([pw()], { sources: { password: { value: 'hunter2' } } }).ok).toBe(false);
+    expect(flow([pw()], { sources: { password: { skill: 'acme', key: 'bad key' } } }).ok).toBe(
+      false,
+    );
+  });
+
+  it('parses flow_run sources and flow_edit source changes', () => {
+    expect(
+      parseDevtoolsFlowAction('flow_run', {
+        name: 'F',
+        sources: { password: { skill: 'acme', key: 'K' } },
+      }),
+    ).toMatchObject({ ok: true, action: { sources: { password: { skill: 'acme', key: 'K' } } } });
+    expect(parseDevtoolsFlowAction('flow_run', { name: 'F', sources: { password: 'x' } }).ok).toBe(
+      false,
+    );
+    const edit = parseDevtoolsFlowAction('flow_edit', {
+      name: 'F',
+      sources: { password: null },
+    });
+    expect(edit).toMatchObject({ ok: true, action: { sources: { password: null } } });
+    const parsed = flow([pw()], { sources: { password: { field: 'pw' } } });
+    if (!parsed.ok || !edit.ok) throw new Error('setup');
+    const cleared = applyFlowEdit(parsed.flow, edit.action as any);
+    expect(cleared.ok && cleared.flow.sources).toBeUndefined();
+  });
+
+  it('binds a placeholder only when every use has a sealed site', () => {
+    const steps = [
+      { action: 'navigate' as const, url: 'https://a.example/login' },
+      pw({ site: 'https://a.example', siteSeal: SEAL }),
+      pw({ site: 'https://b.example', siteSeal: SEAL }),
+      { ...pw(), placeholder: 'otp', site: 'https://a.example' },
+      {
+        action: 'click' as const,
+        target: { selectors: [{ kind: 'text' as const, value: 'Go' }] },
+        dialog: 'accept' as const,
+        dialogPlaceholder: 'answer',
+      },
+    ];
+    const r = flowPlaceholderBindings(
+      steps as any,
+      'https://a.example',
+      'http://localhost:5173',
+      (o) => o.startsWith('http://localhost'),
+    );
+    expect(r.bindings).toEqual({
+      password: [
+        { site: 'https://a.example', seal: SEAL, rebasedTo: 'http://localhost:5173' },
+        { site: 'https://b.example', seal: SEAL },
+      ],
+    });
+    expect(r.unbound.sort()).toEqual(['answer', 'otp']);
+    // A prompt answer sealed to its page is bound like a fill.
+    const sealed = flowPlaceholderBindings(
+      [{ ...steps[4], dialogSite: 'https://a.example', dialogSiteSeal: SEAL }] as any,
+      null,
+      undefined,
+      () => false,
+    );
+    expect(sealed).toEqual({
+      bindings: { answer: [{ site: 'https://a.example', seal: SEAL }] },
+      unbound: [],
+    });
+    // A base URL off loopback moves nothing.
+    const off = flowPlaceholderBindings(
+      steps as any,
+      'https://a.example',
+      'https://c.example',
+      () => false,
+    );
+    expect(off.bindings.password[0]).not.toHaveProperty('rebasedTo');
+  });
+
+  it('records the origin main gives a typed field on its fill', () => {
+    const b = createFlowStepBuilder();
+    b.add({ type: 'navigate', url: 'https://a.example/login', typed: true, ts: 0 });
+    b.add({
+      type: 'input',
+      el: { tag: 'input', type: 'password', label: 'Password', labelCount: 1, editable: true },
+      value: null,
+      ts: 1,
+      origin: 'https://a.example',
+    });
+    expect(b.steps()[1]).toMatchObject({ placeholder: 'password', site: 'https://a.example' });
+  });
+
+  it('handles placeholders named like Object.prototype members', () => {
+    for (const name of ['constructor', 'toString', 'hasOwnProperty', 'valueOf']) {
+      const parsed = flow(
+        [
+          {
+            action: 'fill',
+            target: { selectors: [{ kind: 'label', value: 'P' }] },
+            placeholder: name,
+            site: 'https://a.example',
+            siteSeal: SEAL,
+          },
+        ],
+        { sources: { [name]: { skill: 'acme', key: 'K' } } },
+      );
+      if (!parsed.ok) throw new Error(parsed.errors.join('; '));
+      expect(parsed.flow.sources).toEqual({ [name]: { skill: 'acme', key: 'K' } });
+      const r = flowPlaceholderBindings(parsed.flow.steps, null, undefined, () => false);
+      expect(r.bindings[name]).toEqual([{ site: 'https://a.example', seal: SEAL }]);
+      // Without one in the flow, no source is read from the prototype either.
+      const bare = flow([{ ...parsed.flow.steps[0] }]);
+      expect(bare.ok && bare.flow.sources).toBeUndefined();
+    }
+  });
+});

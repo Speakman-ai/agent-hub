@@ -375,6 +375,32 @@ export function mergeDecryptedSkillCredentialsIntoEnv(
   maybeTouchLastUsedBulk(touchedRowIds, nowMs);
 }
 
+/**
+ * One stored value, decrypted: null when the user has none for the key (or
+ * it cannot be decrypted). The caller checks the key is declared and allowed.
+ */
+export function readUserSkillCredentialValue(
+  userId: string,
+  skillId: string,
+  keyName: string,
+): string | null {
+  const row = getOrgsDb()
+    .prepare(
+      'SELECT id, value_enc FROM user_skill_credentials WHERE user_id = ? AND skill_id = ? AND key_name = ? LIMIT 1',
+    )
+    .get(userId, skillId, keyName) as { id: string; value_enc: string } | undefined;
+  if (!row) return null;
+  let val: string;
+  try {
+    val = decryptSecret(row.value_enc).trim();
+  } catch {
+    return null;
+  }
+  if (!val) return null;
+  maybeTouchLastUsedBulk([row.id], Date.now());
+  return val;
+}
+
 function maybeTouchLastUsedBulk(rowIds: string[], nowMs: number): void {
   if (rowIds.length === 0) return;
   const db = getOrgsDb();

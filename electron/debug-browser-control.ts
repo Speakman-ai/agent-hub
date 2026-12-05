@@ -24,6 +24,7 @@
  * returns as soon as a confirm or prompt opens, naming it; the `dialog` op
  * or an op's `dialog` argument answers it.
  */
+import { nameDict } from '../shared/utils/nameDict.js';
 import { AsyncLocalStorage } from 'async_hooks';
 import { createHash } from 'crypto';
 import {
@@ -100,6 +101,7 @@ import {
   FLOW_MAX_PLACEHOLDERS,
   isDevtoolsFlowInternalOp,
   parseFlowSecretToken,
+  type FlowSiteBinding,
   type DevtoolsFlowInternalAction,
   type DevtoolsFlowInternalData,
 } from '../shared/utils/devtoolsFlows.js';
@@ -3221,28 +3223,29 @@ export function createDevtoolsRouter(deps: {
       // A flow run types a placeholder: the value main holds for the run, never sent by the server.
       const token = parseFlowSecretToken(action.text);
       if (token) {
-        const value = target.flowSecrets?.value(token.runId, token.name);
-        if (value === undefined) {
+        // The site the server checked; the op refuses to run if the tab is elsewhere.
+        const held = target.flowSecrets?.value(token.runId, token.name, req.expectOrigin);
+        if (held?.value === undefined) {
           return fail(
-            'bad_request',
-            `No value is held for placeholder {${token.name}} in this run.`,
+            held?.refused ? 'refused' : 'bad_request',
+            held?.refused ?? `No value is held for placeholder {${token.name}} in this run.`,
           );
         }
-        pinned = { ...action, text: value, secret: true };
+        pinned = { ...action, text: held.value, secret: true };
       }
     }
     if ('dialogText' in pinned && typeof pinned.dialogText === 'string') {
       // The same for a prompt's answer the run asks for: typed into the prompt, never sent.
       const token = parseFlowSecretToken(pinned.dialogText);
       if (token) {
-        const value = target.flowSecrets?.value(token.runId, token.name);
-        if (value === undefined) {
+        const held = target.flowSecrets?.value(token.runId, token.name, req.expectOrigin);
+        if (held?.value === undefined) {
           return fail(
-            'bad_request',
-            `No value is held for placeholder {${token.name}} in this run.`,
+            held?.refused ? 'refused' : 'bad_request',
+            held?.refused ?? `No value is held for placeholder {${token.name}} in this run.`,
           );
         }
-        pinned = { ...pinned, dialogText: value } as DevtoolsControlAction;
+        pinned = { ...pinned, dialogText: held.value } as DevtoolsControlAction;
       }
     }
     const tabId = pinned.op === 'new_tab' ? null : (pinned.tab ?? target.browser.state().activeId);
@@ -3280,11 +3283,19 @@ export function createDevtoolsRouter(deps: {
     const ok = (data: DevtoolsFlowInternalData): DevtoolsResult => ({ ok: true, tab: null, data });
     switch (a.op) {
       case 'flow_secrets': {
-        const values: Record<string, string> = {};
+        const values = nameDict<string>();
         for (const [k, v] of Object.entries(isRecord(a.values) ? a.values : {})) {
           if (typeof v === 'string' && v.length <= 10_000) values[k] = v;
         }
-        return ok({ op: 'flow_internal', held: secrets.deposit(a.runId, values) });
+        const bindings = isRecord(a.bindings)
+          ? (a.bindings as Record<string, FlowSiteBinding[]>)
+          : undefined;
+        const r = secrets.deposit(a.runId, values, bindings);
+        return ok({
+          op: 'flow_internal',
+          held: r.held,
+          ...(r.refused.length ? { refused: r.refused } : {}),
+        });
       }
       case 'flow_prompt': {
         const fields = (Array.isArray(a.placeholders) ? a.placeholders : [])

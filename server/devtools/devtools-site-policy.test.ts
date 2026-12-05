@@ -145,6 +145,18 @@ const TABLE: Record<DevtoolsActionKind, Record<keyof typeof SITES, Outcome>> = {
     remembered: 'run',
     noSite: 'refuse',
   },
+  // A stored secret typed by a flow run asks like evaluate, unless the site is allowed.
+  secret: {
+    loopback: 'run',
+    localhostName: 'run',
+    blocked: 'refuse',
+    blockedSubdomain: 'refuse',
+    ask: 'ask',
+    allowed: 'run',
+    unlisted: 'ask',
+    remembered: 'run',
+    noSite: 'refuse',
+  },
   evaluate: {
     loopback: 'run',
     localhostName: 'run',

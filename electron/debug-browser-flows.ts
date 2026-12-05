@@ -18,11 +18,17 @@
  * folder.
  *
  * Run secrets: when the agent runs a flow, the local server hands main the
- * placeholder values (from a credential request) or asks the person for them
- * here; main holds them for that run only and types them where the server
- * sends a run token instead of text. Ending the run, closing the window or
- * the run's age limit drops them.
+ * placeholder values (from a credential request or a skill credential) or
+ * asks the person for them here; main holds them for that run only and types
+ * them where the server sends a run token instead of text. Ending the run,
+ * closing the window or the run's age limit drops them.
+ *
+ * Sites: each fill keeps the origin of the page it was typed on (from
+ * Chromium, never the page), and a secret fill is sealed to it with the app's
+ * key (flow-site-seal.ts). A stored value is held only with its sealed sites
+ * and released only for a page at one of them.
  */
+import { nameDict, ownValue } from '../shared/utils/nameDict.js';
 import { promises as fsp } from 'fs';
 import { holdDomain } from '../shared/utils/devtoolsControl.js';
 import path from 'path';
@@ -42,7 +48,11 @@ import {
   type FlowPromptState,
   type FlowRecordEvent,
   type FlowFile,
+  type FlowSiteBinding,
+  type FlowStep,
+  isFlowSiteOrigin,
 } from '../shared/utils/devtoolsFlows.js';
+import type { FlowSiteSealer } from './flow-site-seal.js';
 import {
   FLOW_RECORDER_BINDING,
   FLOW_RECORDER_SCRIPT,
@@ -221,7 +231,7 @@ export function parseFlowCommand(raw: unknown): FlowCommand | null {
         : null;
     case 'flowPromptAnswer': {
       if (!isObj(raw.values)) return null;
-      const values: Record<string, string> = {};
+      const values = nameDict<string>();
       for (const [k, v] of Object.entries(raw.values).slice(0, FLOW_MAX_PLACEHOLDERS)) {
         if (/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k) && typeof v === 'string' && v.length <= 10_000)
           values[k] = v;
@@ -317,6 +327,49 @@ export interface FlowRecorderDeps {
   now?: () => number;
   save?: typeof saveFlowFile;
   log?: (message: string) => void;
+  /** Seals secret fills to their site when saved, and checks seals when a run holds values. */
+  sealer?: FlowSiteSealer;
+}
+
+/** An http(s) page's origin, or null. */
+function webOrigin(url: unknown): string | null {
+  if (typeof url !== 'string') return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Each secret fill and each recorded prompt answer with a site gets the app's
+ * seal over (placeholder, site); others lose any seal.
+ */
+export function sealFlowSteps(steps: FlowStep[], sealer: FlowSiteSealer | undefined): FlowStep[] {
+  return steps.map((step) => {
+    let s = step as FlowStep & {
+      siteSeal?: string;
+      dialogPlaceholder?: string;
+      dialogSite?: string;
+      dialogSiteSeal?: string;
+    };
+    if (s.action === 'fill') {
+      const { siteSeal: _old, ...rest } = s;
+      s =
+        sealer && rest.placeholder && rest.site
+          ? { ...rest, siteSeal: sealer.seal(rest.placeholder, rest.site) }
+          : rest;
+    }
+    if ('dialogSite' in s || 'dialogSiteSeal' in s) {
+      const { dialogSiteSeal: _old, ...rest } = s;
+      s =
+        sealer && rest.dialogPlaceholder && rest.dialogSite
+          ? { ...rest, dialogSiteSeal: sealer.seal(rest.dialogPlaceholder, rest.dialogSite) }
+          : rest;
+    }
+    return s as FlowStep;
+  });
 }
 
 export interface FlowStepView {
@@ -377,8 +430,14 @@ export function createFlowRecorder(deps: FlowRecorderDeps) {
   };
   let chosenFiles: { ts: number; relative: string[] | null } | null = null;
   /** The JavaScript dialog open in the recorded tab, if any. */
-  let openDialog: { type: string; message: string } | null = null;
-  const secrets = createFlowRunSecrets({ now, onChange: () => deps.onChange() });
+  let openDialog: { type: string; message: string; origin: string | null } | null = null;
+  const secrets = createFlowRunSecrets({
+    now,
+    onChange: () => deps.onChange(),
+    ...(deps.sealer ? { sealer: deps.sealer } : {}),
+  });
+  /** The recorded tab's main document origin, from Chromium: the site fills are typed on. */
+  let pageOrigin: string | null = null;
 
   function add(ev: FlowRecordEvent) {
     if (ev.type === 'file') {
@@ -556,6 +615,11 @@ export function createFlowRecorder(deps: FlowRecorderDeps) {
     scriptId = typeof added?.identifier === 'string' ? added.identifier : null;
     const tree = await c.command(id, 'Page.getFrameTree');
     mainFrameId = tree?.frameTree?.frame?.id ?? null;
+    const top = tree?.frameTree?.frame;
+    if (top?.url !== undefined) {
+      pageOrigin =
+        (isFlowSiteOrigin(top.securityOrigin) ? top.securityOrigin : null) ?? webOrigin(top.url);
+    }
     if (mainFrameId) {
       const world = await c.command(id, 'Page.createIsolatedWorld', {
         frameId: mainFrameId,
@@ -573,13 +637,21 @@ export function createFlowRecorder(deps: FlowRecorderDeps) {
       const mainNavigation =
         method === 'Page.frameNavigated' && params?.frame && !params.frame.parentId;
       // Bookkeeping first: the main frame's id is needed whoever navigated.
-      if (mainNavigation) mainFrameId = params.frame.id ?? mainFrameId;
+      if (mainNavigation) {
+        mainFrameId = params.frame.id ?? mainFrameId;
+        // Whoever navigated, later typing happens on this page's site, so the
+        // origin is kept even while an agent op holds the tab.
+        pageOrigin =
+          (isFlowSiteOrigin(params.frame.securityOrigin) ? params.frame.securityOrigin : null) ??
+          webOrigin(params.frame.url);
+      }
       // One boundary for everything recorded: while an agent op holds the tab,
       // nothing that happens in it (input, file choices, navigations) is the person's.
       if (deps.agentHolds(id)) return;
       if (method === 'Runtime.bindingCalled' && params?.name === FLOW_RECORDER_BINDING) {
         const ev = parseFlowPageEvent(params.payload, now());
-        if (ev) add(ev);
+        if (ev?.type === 'input') add(pageOrigin ? { ...ev, origin: pageOrigin } : ev);
+        else if (ev) add(ev);
         return;
       }
       if (mainNavigation) {
@@ -599,6 +671,7 @@ export function createFlowRecorder(deps: FlowRecorderDeps) {
             ? {
                 type: params.type,
                 message: typeof params.message === 'string' ? params.message : '',
+                origin: pageOrigin,
               }
             : null;
         return;
@@ -618,6 +691,7 @@ export function createFlowRecorder(deps: FlowRecorderDeps) {
             ...(opened.type === 'prompt' && params.result
               ? { prompt: opened.message.slice(0, 80) }
               : {}),
+            ...(opened.origin ? { origin: opened.origin } : {}),
             ts: now(),
           });
         }
@@ -665,6 +739,7 @@ export function createFlowRecorder(deps: FlowRecorderDeps) {
     builder = createFlowStepBuilder();
     state = 'recording';
     tabId = id;
+    pageOrigin = webOrigin(url);
     message = null;
     startedAt = new Date(now()).toISOString();
     // The page the person starts on is the flow's first step.
@@ -708,7 +783,7 @@ export function createFlowRecorder(deps: FlowRecorderDeps) {
         schemaVersion: FLOW_SCHEMA_VERSION,
         name,
         recordedAt: startedAt,
-        steps: recording.steps(),
+        steps: sealFlowSteps(recording.steps(), deps.sealer),
       };
       saving = recording;
       let r: Awaited<ReturnType<typeof save>>;
@@ -823,8 +898,24 @@ export type FlowRecorder = ReturnType<typeof createFlowRecorder>;
 
 // ------------------------------------------------------------- run secrets
 
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host === '::1' ||
+      /^127(\.\d{1,3}){3}$/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
 interface RunEntry {
   values: Map<string, string>;
+  /** Sites a held value may be typed on; a name absent here is the person's own value. */
+  sites: Map<string, Set<string>>;
   createdAt: number;
   prompt: { flow: string; fields: FlowPlaceholder[]; state: FlowPromptState } | null;
 }
@@ -834,7 +925,9 @@ interface RunEntry {
  * back to the server: the server sends a run token as the text of a `type`
  * op, and `resolveText` swaps the value in just before the op runs.
  */
-export function createFlowRunSecrets(deps: { now?: () => number; onChange?: () => void } = {}) {
+export function createFlowRunSecrets(
+  deps: { now?: () => number; onChange?: () => void; sealer?: FlowSiteSealer } = {},
+) {
   const now = deps.now ?? Date.now;
   const runs = new Map<string, RunEntry>();
   const expire = () => {
@@ -844,16 +937,59 @@ export function createFlowRunSecrets(deps: { now?: () => number; onChange?: () =
     expire();
     let r = runs.get(runId);
     if (!r) {
-      r = { values: new Map(), createdAt: now(), prompt: null };
+      r = { values: new Map(), sites: new Map(), createdAt: now(), prompt: null };
       runs.set(runId, r);
     }
     return r;
   };
   return {
-    deposit(runId: string, values: Record<string, string>): string[] {
+    /**
+     * Hold values for a run. With `bindings` (stored values), each value is
+     * held only with the sites whose seal checks out, and is typed only on a
+     * page at one of them; a value with no good site is refused, with why.
+     */
+    deposit(
+      runId: string,
+      values: Record<string, string>,
+      bindings?: Record<string, FlowSiteBinding[]>,
+    ): { held: string[]; refused: Array<{ name: string; reason: string }> } {
       const r = entry(runId);
-      for (const [k, v] of Object.entries(values)) r.values.set(k, v);
-      return [...r.values.keys()];
+      const refused: Array<{ name: string; reason: string }> = [];
+      for (const [k, v] of Object.entries(values)) {
+        if (!bindings) {
+          r.values.set(k, v);
+          r.sites.delete(k);
+          continue;
+        }
+        const own = ownValue(bindings, k);
+        const list = Array.isArray(own) ? own : [];
+        const sites = new Set<string>();
+        const bad: string[] = [];
+        for (const b of list) {
+          if (!isFlowSiteOrigin(b?.site) || typeof b.seal !== 'string') continue;
+          if (!deps.sealer || !deps.sealer.verify(k, b.site, b.seal)) {
+            bad.push(b.site);
+            continue;
+          }
+          sites.add(b.site);
+          // A loopback origin the run moved the flow to stands in for the sealed one.
+          if (typeof b.rebasedTo === 'string' && isLoopbackOrigin(b.rebasedTo)) {
+            sites.add(b.rebasedTo);
+          }
+        }
+        if (bad.length || !sites.size) {
+          refused.push({
+            name: k,
+            reason: bad.length
+              ? `the site this flow types it on (${bad.join(', ')}) was not sealed by this app when the person recorded it: the flow was edited to point there, or recorded on another computer. The stored value is not sent there.`
+              : 'the flow has no recorded site for it, so the stored value is not sent.',
+          });
+          continue;
+        }
+        r.values.set(k, v);
+        r.sites.set(k, sites);
+      }
+      return { held: [...r.values.keys()], refused };
     },
     /** Ask the person for values in the Browser view; one prompt at a time. */
     ask(runId: string, flow: string, fields: FlowPlaceholder[]): FlowPromptState {
@@ -876,8 +1012,11 @@ export function createFlowRunSecrets(deps: { now?: () => number; onChange?: () =
         if (!values) r.prompt.state = 'cancelled';
         else {
           for (const f of r.prompt.fields) {
-            const v = values[f.name];
-            if (typeof v === 'string' && v) r.values.set(f.name, v);
+            const v = ownValue(values, f.name);
+            if (typeof v === 'string' && v) {
+              r.values.set(f.name, v);
+              r.sites.delete(f.name);
+            }
           }
           r.prompt.state = r.prompt.fields.every((f) => r.values.has(f.name)) ? 'ready' : 'waiting';
         }
@@ -896,10 +1035,26 @@ export function createFlowRunSecrets(deps: { now?: () => number; onChange?: () =
       }
       return null;
     },
-    /** The value a run token stands for; undefined when the run holds none. */
-    value(runId: string, name: string): string | undefined {
+    /**
+     * The value a run token stands for, to type on a page at `origin`: a
+     * stored value only on one of its sealed sites. `refused` says why not.
+     */
+    value(
+      runId: string,
+      name: string,
+      origin: string | null | undefined,
+    ): { value: string } | { value?: undefined; refused?: string } {
       expire();
-      return runs.get(runId)?.values.get(name);
+      const r = runs.get(runId);
+      const v = r?.values.get(name);
+      if (v === undefined) return {};
+      const sites = r!.sites.get(name);
+      if (sites && !(origin && sites.has(origin))) {
+        return {
+          refused: `The stored value for {${name}} is only typed on ${[...sites].join(' or ')}, where the person recorded the field; this page is ${origin ?? 'not on a site'}.`,
+        };
+      }
+      return { value: v };
     },
     end(runId: string): void {
       const had = runs.get(runId)?.prompt?.state === 'waiting';

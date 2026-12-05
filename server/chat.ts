@@ -1,5 +1,4 @@
 import { logToolError } from './tool-errors.js';
-import { consumeSessionCredentialRequest } from './session-credential-requests.js';
 import {
   desktopRunnerSystemPromptFor,
   desktopRunnerSessionModeFor,
@@ -132,7 +131,7 @@ import { getSessionOwner } from './session-ownership.js';
 import { sessionOwnerHasOnePassword } from './onepassword-session.js';
 import { serverAgentPrefsForUser } from './hub-assistant.js';
 import {
-  serverAgentSkillScopeForUser,
+  serverAgentSkillScopeForSession,
   widenAllowedSkills,
   type ServerAgentSkillScope,
 } from './server-agent-skills.js';
@@ -478,6 +477,11 @@ import { browserLoginHandoffDeps } from './browser-login-broadcast.js';
 import { approvalGranted, runApprovalReActStep } from './approval-requests.js';
 import { createBrowserDomainGate } from './browser-domain-policy.js';
 import { devtoolsSitePolicyFor } from './devtools/devtools-site-policy.js';
+import { hubFlowValues } from './devtools/devtools-flows.js';
+import {
+  consumeCredentialRequestForFlow,
+  readSkillCredentialsForFlow,
+} from './flow-secret-sources.js';
 import {
   runPreviewReActStep,
   type PreviewVerificationDeps,
@@ -3951,9 +3955,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         });
       const paths = resolveProjectPaths(project as Project, agent as Agent);
       // Server Agent sessions add the owner's chosen skills to the Hub set.
-      const serverAgentSkills = isHubModeActive(session!)
-        ? serverAgentSkillScopeForUser(sessOwnerUid)
-        : null;
+      const serverAgentSkills = serverAgentSkillScopeForSession(session!, sessOwnerUid);
       const skillAllowlist = widenAllowedSkills((agent as Agent).allowedSkills, serverAgentSkills);
       const skillPaths = {
         skillsDir: paths.skillsDir,
@@ -7498,18 +7500,31 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                     ),
                   flows: {
                     worktree: effectiveCwd,
-                    // Credential requests of this server's sessions; a desktop-run
-                    // session's requests live on its Hub, so its runs ask the person.
-                    credentialValues: (requestId) => {
-                      if (isCloudRunLocalSession(sessionId)) return null;
-                      try {
-                        return (
-                          consumeSessionCredentialRequest(sessionId, requestId)?.values ?? null
-                        );
-                      } catch {
-                        return null;
-                      }
-                    },
+                    // A desktop-run session's credential requests and its owner's
+                    // skill credentials live on its Hub, which hands them to its machine.
+                    credentialValues: (requestId) =>
+                      isCloudRunLocalSession(sessionId)
+                        ? hubFlowValues(devtoolsContext?.hubFlowSecrets, sessionId, {
+                            kind: 'credential-request',
+                            credentialRequestId: requestId,
+                          })
+                        : consumeCredentialRequestForFlow(sessionId, requestId),
+                    skillCredentialValues: (refs) =>
+                      isCloudRunLocalSession(sessionId)
+                        ? hubFlowValues(devtoolsContext?.hubFlowSecrets, sessionId, {
+                            kind: 'skill',
+                            refs,
+                          })
+                        : readSkillCredentialsForFlow({
+                            ownerId: session!.owner_user_id ?? null,
+                            agentId: agent.id,
+                            project: project ?? null,
+                            extraSkills: serverAgentSkillScopeForSession(
+                              session!,
+                              session!.owner_user_id ?? null,
+                            ),
+                            refs,
+                          }),
                     isCancelled: () => isReactChainCancelRequested(sessionId),
                   },
                 });
