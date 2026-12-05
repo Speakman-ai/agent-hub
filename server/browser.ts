@@ -271,6 +271,41 @@ export type BrowserToolOpActivityEvent =
 
 const opActivityListeners = new Set<(ev: BrowserToolOpActivityEvent) => void>();
 
+/** Work a launch waits for before returning the browser, each bounded by this. */
+export const BROWSER_LAUNCH_HOOK_TIMEOUT_MS = 3000;
+const launchHooks = new Set<(session: BrowserSession) => Promise<unknown>>();
+
+/**
+ * Run `hook` on every launched browser before the launch returns it, so the
+ * first op runs after it (the page recorder must be listening before the
+ * first navigation). Bounded and best effort: a slow or failing hook never
+ * fails the launch. Returns the unregister.
+ */
+export function addBrowserLaunchHook(
+  hook: (session: BrowserSession) => Promise<unknown>,
+): () => void {
+  launchHooks.add(hook);
+  return () => {
+    launchHooks.delete(hook);
+  };
+}
+
+async function runLaunchHooks(session: BrowserSession): Promise<void> {
+  await Promise.all(
+    [...launchHooks].map((hook) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        Promise.resolve()
+          .then(() => hook(session))
+          .catch((err: unknown) => console.warn(`[browser] launch hook failed: ${String(err)}`)),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, BROWSER_LAUNCH_HOOK_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    }),
+  );
+}
+
 /**
  * Observe browser sessions entering / leaving the registry. Used by the live
  * screencast feed so a viewer pane opened before the agent's first `browser`
@@ -493,18 +528,38 @@ export async function launchBrowserSession(
 ): Promise<BrowserSession> {
   const pinnedId = opts.id;
   if (pinnedId) {
-    const hit = sessions.get(pinnedId);
-    if (hit) return hit;
+    // In flight first: a browser registered but still running its launch
+    // hooks is returned to every caller only once they finish.
     let inflight = launchInFlight.get(pinnedId);
     if (!inflight) {
-      inflight = performLaunchBrowserSession(opts).finally(() => {
+      const hit = sessions.get(pinnedId);
+      if (hit) return hit;
+      inflight = launchWithHooks(opts).finally(() => {
         launchInFlight.delete(pinnedId);
       });
       launchInFlight.set(pinnedId, inflight);
     }
     return inflight;
   }
-  return performLaunchBrowserSession(opts);
+  return launchWithHooks(opts);
+}
+
+/**
+ * Launch, then run the launch hooks. The hooks run after the launch gave
+ * back its construction reservation, so the browser counts once (as live)
+ * against capacity meanwhile, and under a hold so the capacity reclaim of
+ * an overlapping launch never closes it before it is returned.
+ */
+async function launchWithHooks(opts: BrowserSessionOptions): Promise<BrowserSession> {
+  const session = await performLaunchBrowserSession(opts);
+  if (launchHooks.size === 0) return session;
+  const release = holdBrowserSessionOpen(session.id);
+  try {
+    await runLaunchHooks(session);
+  } finally {
+    release();
+  }
+  return session;
 }
 
 async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise<BrowserSession> {

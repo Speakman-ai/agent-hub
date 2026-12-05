@@ -868,9 +868,45 @@ features:
       - Cookie values on the public site show as [masked]; with an "ask" policy on that site an approval card appears before storage is read
     paths:
       - shared/utils/devtoolsTool.ts
+      - shared/utils/devtoolsInspector.ts
+      - shared/utils/devtoolsRecorder.ts
       - electron/debug-browser-inspect.ts
       - server/devtools/**
       - server/desktop-runner/hub-site-policy.ts
+
+  - id: cloud-browser-inspect
+    name: Inspection ops on the agent browser and preview (cloud sessions)
+    aliases: [browser console, preview console, browser network, preview errors, cloud devtools, inspect preview]
+    description: >-
+      The `browser` and `preview` ReAct tools read what their page recorded, with the same op names,
+      arguments and observation format as the desktop `devtools` tool: console, errors, network,
+      network_detail (headers, timing, initiator, request or response body), dom (outer HTML, box model,
+      computed styles, matched rules), accessibility and storage (cookies, localStorage, sessionStorage,
+      IndexedDB names). Each agent browser and preview drive browser records from the moment it opens,
+      within small per-page buffers and a Hub-wide cap of recording pages; a browser stopped to stay under
+      the cap restarts on its next read and says earlier events were not recorded. Credential headers,
+      cookie values and secret-looking storage values are always masked. On the web surface a blocked site
+      is refused and an "ask" site asks the human before storage or body reads, and a page a click took to a
+      local or private address is not read; the preview reads only its own configured origin, so a page that
+      left the preview is refused and records made by other documents are withheld.
+      Interception, the debugger, performance and memory ops answer that they are desktop-only. A read
+      with no open browser says to navigate first instead of opening one.
+    route: /#/chat
+    steps:
+      - In a cloud session with a dev server configured, ask the agent to open the preview on a page that logs a console error and makes a failing request
+      - Ask the agent what is wrong with the page
+      - Ask it for the headers of the failing request
+      - Ask it to intercept a request
+      - Open "Session actions", then "Agent browser" while it reads
+    proof:
+      - The reply cites the console error and the failed request it read with preview errors and network
+      - The network_detail observation shows Authorization and Cookie values as [masked]
+      - The intercept answer says it is available only in the desktop app's debug browser
+      - The Agent browser pane keeps streaming the page during the reads
+    paths:
+      - server/browser-devtools.ts
+      - shared/utils/devtoolsRecorder.ts
+      - shared/utils/devtoolsInspector.ts
 
   - id: code-mode-window
     name: Code mode (VS Code editor on a desktop-run or local-server session)

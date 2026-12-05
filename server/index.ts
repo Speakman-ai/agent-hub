@@ -551,6 +551,7 @@ import { PtySession } from './terminal/pty-session.js';
 import { buildTerminalShellEnv } from './terminal/terminal-shell-env.js';
 import { attachTerminalWebSocket } from './terminal/terminal-websocket.js';
 import { attachBrowserScreencastWebSocket } from './browser-screencast-websocket.js';
+import { installCloudCapture } from './browser-devtools.js';
 import { browserDemoRecorder, demoRecordingFilename } from './browser-demo-recorder.js';
 import { saveSessionArtifact } from './artifacts/save-session-artifact.js';
 import { createAgentPaneFeedHost, defaultAgentPaneBrowserSource } from './agent-pane-screencast.js';
@@ -3523,6 +3524,8 @@ browserDemoRecorder.configure({
     return { id: view.id, filename: view.filename, url: view.url };
   },
 });
+// Agent and preview browsers record console, errors and network for the inspection ops.
+installCloudCapture();
 const browserScreencastWebSocket = attachBrowserScreencastWebSocket(server, {
   feedHost: agentPaneFeedHost,
   // The preview window is on the owner's machine: only the owner may watch or drive it.

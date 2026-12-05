@@ -193,6 +193,20 @@ describe('buildEnrichedPrompt — first message gating', () => {
     expect(prompt).toMatch(/available on every engine/i);
   });
 
+  it('documents the inspection ops under the browser and preview tools', () => {
+    const prompt = buildEnrichedPrompt(
+      makeProject({ prEnv: { devServer: { startCommand: 'npm run dev' } } }),
+      makeAgent({ browserToolsEnabled: true }),
+      { isFirstMessage: true },
+    );
+    expect(prompt).toContain('Inspect (`browser`)');
+    expect(prompt).toContain('Inspect (`preview`)');
+    expect(prompt).toContain('{"tool":"preview","op":"errors"}');
+    expect(prompt).toMatch(
+      /interception, the JavaScript debugger, performance and memory exist only in the desktop app/,
+    );
+  });
+
   it('keeps the Preview screenshots callout on follow-up turns when browser tools are off', () => {
     const prompt = buildEnrichedPrompt(
       makeProject({ prEnv: { devServer: { startCommand: 'npm run dev' } } }),

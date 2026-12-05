@@ -211,6 +211,13 @@ export interface NetworkRecord extends RecordBase {
   redirects: NetworkRedirect[];
   /** The document the request was made for (Network.requestWillBeSent documentURL). */
   documentUrl: string | null;
+  /**
+   * A frame's document load (a navigation): type Document with the request
+   * id equal to its loader id, as Chromium reports it at capture. Its tab and
+   * target URLs are the page being left, not where it came from. Kept across
+   * redirects, which reuse the request id. Absent on other requests.
+   */
+  navigation?: true;
   target: CaptureTarget;
 }
 
