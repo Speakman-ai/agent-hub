@@ -46,6 +46,12 @@ provider "aws" {
   region = var.aws_region
 }
 
+# ECR Public's API exists only in us-east-1, whatever region the stack is in.
+provider "aws" {
+  alias  = "ecr_public"
+  region = "us-east-1"
+}
+
 # Cross-account provider for writing this env's NS delegation into the ROOT
 # account's apex zone (e.g. example.com in 111122223333). Only used when
 # create_route53_zone = true (prod owns its own delegated subdomain zone). The

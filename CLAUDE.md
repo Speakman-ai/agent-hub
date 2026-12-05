@@ -399,10 +399,10 @@ ci.yaml jobs with `runs-on: ubuntu-24.04` execute inside **privileged DinD runne
 
 ### Runner image
 
-- **Image**: `agent-hub/finalize-runner:ubuntu-24.04` (local dev) or `public.ecr.aws/h9t4v7h0/agent-hub-finalize-runner:main` (prod)
+- **Image**: `agent-hub/finalize-runner:ubuntu-24.04` (local dev) or `<registry>/agent-hub-finalize-runner:<tag>` (prod). `<registry>` is the `ECR_REGISTRY` GitHub Variable (default `public.ecr.aws/h9t4v7h0`), the one value CI, Terraform (`agent_hub_image_registry`) and the Hub host (`/etc/agent-hub/image-registry`) read; moving it is in `docs/deployment/ecr-registry-cutover.md`.
 - **Build (local only)**: `server/finalize/runner/build.sh`
 - **CI + deploy**: pushed alongside the server image on every merge to `main` (`.github/workflows/ecr-publish-rollout-docker-dev.yml`). EC2 user-data and `agenthub-server-run.sh` pull the runner on every Hub restart and set `FINALIZE_RUNNER_IMAGE_UBUNTU_24_04` on the Hub container.
-- **One-time ECR setup**: create the `agent-hub-finalize-runner` public repo (see `ops/terraform/ecr-public.tf` runbook). Extend the GitHub OIDC push policy if Terraform is not applied yet.
+- **ECR repos**: Terraform creates the server, runner and desktop repos where `manage_ecr_public_repositories = true` (prod), and the `agent-hub-ci-ecr-push` role in `ops/terraform/github-oidc.tf` may push to them (see `ops/terraform/ecr-public.tf`).
 - **Formal-verify jobs**: the image ships a headless OpenJDK 21 JRE (`RUNNER_JRE_VERSION` in the Dockerfile) for TLC, used by this repo's `formal-verify` job and by any project's job from the bundled `create-formal-verification` skill. The skill's `install-jre.sh` (pinned Temurin, Linux x64) is the fallback on images or hosts without Java. A failed job prints a `::formal-verify-report::` line that Finalize renders as a counterexample trace (`server/formal/finalize-trace.ts`).
 
 ### How it works
