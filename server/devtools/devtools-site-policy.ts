@@ -29,7 +29,11 @@ import {
 import { normalizeBrowserLoginDomain } from '../browser-login-handoff.js';
 import { hostWithinDomain } from '../approvals-store.js';
 import { isLoopbackHost } from '../loopback-host.js';
-import { devtoolsKindIsControl, type DevtoolsActionKind } from '../../shared/utils/devtoolsTool.js';
+import {
+  devtoolsKindIsControl,
+  devtoolsKindIsGated,
+  type DevtoolsActionKind,
+} from '../../shared/utils/devtoolsTool.js';
 import type { SitePolicyEntry } from '../../shared/utils/desktopRunnerProtocol.js';
 
 /** What the synchronous site checks of one op read. */
@@ -82,9 +86,9 @@ export function classifyDevtoolsOrigin(url: string): DevtoolsOriginClass {
 
 /**
  * What the gate is asked for an action: `open` on loopback, `no_site` for a
- * page with no site to judge, else the gate request. Reads only meet block
- * rules; sensitive reads also meet ask rules; control kinds ask everywhere
- * the human has not allowed.
+ * page with no site to judge, else the gate request. Reads and navigations
+ * only meet block rules; sensitive reads and input also meet ask rules;
+ * control kinds ask everywhere the human has not allowed.
  */
 export function devtoolsGateRequest(
   check: DevtoolsSiteCheck,
@@ -96,7 +100,7 @@ export function devtoolsGateRequest(
   return {
     op: check.action,
     url: check.url,
-    gated: check.kind !== 'read',
+    gated: devtoolsKindIsGated(check.kind),
     ...(control ? { askUnlessAllowed: true } : {}),
     description: check.description,
   };

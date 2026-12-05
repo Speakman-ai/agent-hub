@@ -322,6 +322,8 @@ export function configureDebugBrowserSession(
     localAddresses?: () => readonly string[];
     downloadsDir: string;
     appName: string;
+    /** A permission granted to one tab beyond the fixed set (geolocation while the agent emulates one). */
+    allowPermission?: (webContentsId: number, permission: string) => boolean;
   },
 ): (url: string) => Promise<boolean> {
   const blocked = createInternalAddressFilter({
@@ -329,10 +331,16 @@ export function configureDebugBrowserSession(
     localAddresses: opts.localAddresses ?? machineAddresses,
     resolveHost: (host) => ses.resolveHost(host),
   });
-  ses.setPermissionRequestHandler((_wc, permission, callback) =>
-    callback(debugBrowserPermission(permission)),
+  const extra = (wc: unknown, permission: string) => {
+    const id = (wc as { id?: unknown } | null)?.id;
+    return typeof id === 'number' && !!opts.allowPermission?.(id, permission);
+  };
+  ses.setPermissionRequestHandler((wc, permission, callback) =>
+    callback(debugBrowserPermission(permission) || extra(wc, permission)),
   );
-  ses.setPermissionCheckHandler((_wc, permission) => debugBrowserPermission(permission));
+  ses.setPermissionCheckHandler(
+    (wc, permission) => debugBrowserPermission(permission) || extra(wc, permission),
+  );
   ses.setUserAgent(debugBrowserUserAgent(ses.getUserAgent(), opts.appName));
   ses.on('will-download', (_e, item) => {
     // No save path set: Electron asks with a save dialog.
@@ -518,6 +526,18 @@ export interface BrowserTabState {
    * (debug-browser-capture.ts); absent when nothing records this browser.
    */
   capture?: 'recording' | 'paused' | 'detached' | null;
+  /**
+   * What the agent changed on the tab (interception, emulation, throttling)
+   * in a few words, and whether it is acting on it now; absent when nothing
+   * drives this browser.
+   */
+  control?: {
+    badge: string | null;
+    detail: string[];
+    acting: boolean;
+    /** An agent op holds the tab: the overlay covers it and offers Take over. */
+    holding?: boolean;
+  } | null;
 }
 
 export interface BrowserState {
@@ -543,6 +563,8 @@ export interface DebugBrowserDeps {
   localAddresses?(): readonly string[];
   /** A tab's recording state for the toolbar indicator. */
   captureStatus?(tabId: number): BrowserTabState['capture'];
+  /** A tab's agent control state for the toolbar badge. */
+  controlStatus?(tabId: number): BrowserTabState['control'];
   /** Called whenever tabs, the active tab or the message change. Tabs may be empty. */
   onState(state: BrowserState): void;
   /** A tab's content got keyboard focus. */
@@ -563,7 +585,19 @@ interface Tab {
   blank: boolean;
 }
 
-export type DebugBrowserEvent = 'tab-created' | 'tab-navigated' | 'tab-closed';
+export type DebugBrowserEvent = 'tab-created' | 'tab-navigated' | 'tab-closed' | 'tab-input';
+
+/** Input events that mean a person is using a tab (not mere pointer moves). */
+const HUMAN_INPUT_TYPES = new Set([
+  'mouseDown',
+  'mouseUp',
+  'mouseWheel',
+  'keyDown',
+  'rawKeyDown',
+  'char',
+  'touchStart',
+  'gestureScrollBegin',
+]);
 
 export function createDebugBrowser(deps: DebugBrowserDeps) {
   const log = deps.log ?? (() => {});
@@ -585,7 +619,10 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
 
   function tabState(tab: Tab): BrowserTabState {
     const wc = tab.view.webContents;
-    const capture = deps.captureStatus ? { capture: deps.captureStatus(tab.id) ?? null } : {};
+    const capture = {
+      ...(deps.captureStatus ? { capture: deps.captureStatus(tab.id) ?? null } : {}),
+      ...(deps.controlStatus ? { control: deps.controlStatus(tab.id) ?? null } : {}),
+    };
     if (!live(tab)) {
       return {
         id: tab.id,
@@ -748,6 +785,11 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
       if (tab.crashed === 'unresponsive') updateTab(tab, { crashed: null });
     });
     wc.on('focus', () => deps.onFocus?.());
+    wc.on('input-event', (_e: unknown, input: { type?: string }) => {
+      if (input && typeof input.type === 'string' && HUMAN_INPUT_TYPES.has(input.type)) {
+        events.emit('tab-input', { id: tab.id, type: input.type });
+      }
+    });
     wc.on('destroyed', () => removeTab(tab.id));
     if (deps.onKey) wc.on('before-input-event', deps.onKey);
   }
@@ -859,6 +901,56 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
 
   const closeTab = (id: number) => removeTab(id);
 
+  /**
+   * Load a URL in one tab (the agent's navigate), through the same refusals
+   * as the address bar: the app's own ports and non-web schemes never load.
+   */
+  function navigateTab(id: number, text: string): { ok: true } | { ok: false; message: string } {
+    if (disposed) return { ok: false, message: 'The browser is closed.' };
+    const tab = find(id);
+    if (!tab || !live(tab)) return { ok: false, message: `No tab ${id}.` };
+    const normalized = normalizeBrowserInput(text);
+    if (!normalized.ok) return { ok: false, message: normalized.message };
+    const refused = refusal(normalized.url);
+    if (refused) return { ok: false, message: refused };
+    load(tab, normalized.url);
+    return { ok: true };
+  }
+
+  /** Back, forward or reload in one tab; false when there is nowhere to go. */
+  function historyTab(id: number, step: 'back' | 'forward' | 'reload'): boolean {
+    const tab = find(id);
+    if (!tab || !live(tab)) return false;
+    const wc = tab.view.webContents;
+    if (step === 'reload') {
+      if (tab.blank) return false;
+      wc.reload();
+      updateTab(tab, { crashed: null });
+      return true;
+    }
+    const can =
+      step === 'back' ? wc.navigationHistory.canGoBack() : wc.navigationHistory.canGoForward();
+    if (!can) return false;
+    if (step === 'back') wc.navigationHistory.goBack();
+    else wc.navigationHistory.goForward();
+    return true;
+  }
+
+  /** A new active tab, loading `text` when given; the same refusals and tab limit as the strip. */
+  function openTab(text?: string): { ok: true; tabId: number } | { ok: false; message: string } {
+    if (disposed) return { ok: false, message: 'The browser is closed.' };
+    if (text === undefined) {
+      const id = newTab();
+      return id === null
+        ? {
+            ok: false,
+            message: `The browser holds ${MAX_BROWSER_TABS} tabs. Close one to open another.`,
+          }
+        : { ok: true, tabId: id };
+    }
+    return open(text, { newTab: true });
+  }
+
   function withActive(fn: (tab: Tab, wc: TabWebContents) => void): boolean {
     const tab = find(activeId);
     if (!tab || !live(tab)) return false;
@@ -871,6 +963,9 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
     open,
     newTab,
     closeTab,
+    navigateTab,
+    historyTab,
+    openTab,
     activate,
     state,
     /** Tabs in strip order. */
@@ -957,6 +1052,8 @@ export type BrowserCommand =
   | { op: 'closeTab'; tabId: number }
   | { op: 'activate'; tabId: number }
   | { op: 'navigate'; url: string }
+  /** The person clears what the agent changed on a tab (interception, emulation, throttling). */
+  | { op: 'resetControl'; tabId: number }
   /** Open the credentials menu for the active tab's site, at `anchor` in the window page. */
   | { op: 'masking'; anchor: { x: number; y: number } | null }
   | {
@@ -979,7 +1076,10 @@ export function parseBrowserCommand(raw: unknown): BrowserCommand | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   if (r.op === 'newTab') return { op: 'newTab' };
-  if ((r.op === 'closeTab' || r.op === 'activate') && Number.isInteger(r.tabId)) {
+  if (
+    (r.op === 'closeTab' || r.op === 'activate' || r.op === 'resetControl') &&
+    Number.isInteger(r.tabId)
+  ) {
     return { op: r.op, tabId: r.tabId as number };
   }
   if (r.op === 'navigate' && typeof r.url === 'string' && r.url.length <= 8192) {

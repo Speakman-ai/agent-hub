@@ -7,6 +7,7 @@ import {
   type InspectorCapture,
 } from './debug-browser-inspect.js';
 import type { BrowserTabState } from './debug-browser.js';
+import { holdDomain } from './debug-browser-control.js';
 import type {
   CaptureAttachState,
   CaptureRecord,
@@ -307,6 +308,16 @@ describe('debug browser inspector: page reads', () => {
     expect(methods.filter((m) => !m.startsWith('Page.')).at(-1)).toBe('DOM.disable');
     expect(methods.at(-1)).toBe('Page.getFrameTree');
     expect(methods).toContain('Page.disable');
+  });
+
+  it("leaves Page on when the agent's control ops hold it for dialogs", async () => {
+    const t = setup({ commands: dom });
+    holdDomain(t.capture, 1, 'Page', true);
+    okData(await t.run({ op: 'dom', selector: '.card' }));
+    const methods = t.sent.map((s) => s.method);
+    expect(methods).toContain('DOM.disable');
+    expect(methods).not.toContain('Page.disable');
+    holdDomain(t.capture, 1, 'Page', false);
   });
 
   it('reports no match, a bad index and invalid CSS', async () => {

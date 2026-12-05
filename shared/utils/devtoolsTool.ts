@@ -22,6 +22,13 @@ import type {
   StatusClass,
 } from './devtoolsCapture.js';
 import { MASK, isSecretParam } from './devtoolsCapture.js';
+import {
+  DEVTOOLS_CONTROL_OPS,
+  isDevtoolsControlOp,
+  parseDevtoolsControlAction,
+  type DevtoolsControlAction,
+  type DevtoolsControlData,
+} from './devtoolsControl.js';
 
 export const DEVTOOLS_TOOL = 'devtools';
 
@@ -38,8 +45,8 @@ export const DEVTOOLS_READ_OPS = [
 ] as const;
 export type DevtoolsReadOp = (typeof DEVTOOLS_READ_OPS)[number];
 
-/** Every op the tool accepts. */
-export const DEVTOOLS_OPS: readonly string[] = [...DEVTOOLS_READ_OPS];
+/** Every op the tool accepts: reads, then control ops (devtoolsControl.ts). */
+export const DEVTOOLS_OPS: readonly string[] = [...DEVTOOLS_READ_OPS, ...DEVTOOLS_CONTROL_OPS];
 export const DEVTOOLS_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_OPS);
 
 /**
@@ -48,6 +55,10 @@ export const DEVTOOLS_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_OPS);
  * - `read`: plain reads. Refused on a blocked site, free elsewhere.
  * - `read_sensitive`: storage and request or response bodies. An `ask` site
  *   raises an approval.
+ * - `navigate`: loading a URL; judged by the destination, refused on a
+ *   blocked site, free elsewhere.
+ * - `input`: clicks, typing, key presses, uploads and dialog answers, like
+ *   the cloud browser tool's click and type: an `ask` site raises an approval.
  * - `evaluate`, `write_storage`, `intercept`, `pause`: script evaluation,
  *   cookie or storage writes, request interception or modification, pausing
  *   the page in the JS debugger. They ask on every site the human has not
@@ -56,6 +67,8 @@ export const DEVTOOLS_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_OPS);
 export const DEVTOOLS_ACTION_KINDS = [
   'read',
   'read_sensitive',
+  'navigate',
+  'input',
   'evaluate',
   'write_storage',
   'intercept',
@@ -69,7 +82,12 @@ export function isDevtoolsActionKind(v: unknown): v is DevtoolsActionKind {
 
 /** Kinds that change the page or what it sends; they need an allowed site or an approval. */
 export function devtoolsKindIsControl(kind: DevtoolsActionKind): boolean {
-  return kind !== 'read' && kind !== 'read_sensitive';
+  return kind !== 'read' && kind !== 'read_sensitive' && kind !== 'navigate' && kind !== 'input';
+}
+
+/** Kinds an `ask` site raises an approval for; the rest only meet block rules. */
+export function devtoolsKindIsGated(kind: DevtoolsActionKind): boolean {
+  return kind !== 'read' && kind !== 'navigate';
 }
 
 /**
@@ -220,7 +238,8 @@ export type DevtoolsAction =
     } & TabArg)
   | ({ op: 'accessibility'; selector?: string; maxNodes?: number } & TabArg)
   | ({ op: 'storage'; kinds: StorageKind[]; filter?: string } & TabArg)
-  | ({ op: 'screenshot'; mode: 'viewport' | 'full' | 'element'; selector?: string } & TabArg);
+  | ({ op: 'screenshot'; mode: 'viewport' | 'full' | 'element'; selector?: string } & TabArg)
+  | DevtoolsControlAction;
 
 export type DevtoolsParseResult =
   | { ok: true; action: DevtoolsAction }
@@ -368,6 +387,7 @@ export function parseDevtoolsAction(
     }
     since = s;
   }
+  if (isDevtoolsControlOp(op)) return parseDevtoolsControlAction(op, raw, tabArg);
   const text = str(raw.text);
   switch (op) {
     case 'tabs':
@@ -564,6 +584,9 @@ export function isSensitiveDevtoolsRead(action: DevtoolsAction): boolean {
 // ------------------------------------------------------------- results
 
 export type DevtoolsErrorCode =
+  | 'busy'
+  | 'refused'
+  | 'not_interactable'
   | 'no_window'
   | 'not_here'
   | 'no_tab'
@@ -627,6 +650,11 @@ export interface DevtoolsListData<T extends CaptureRecord = CaptureRecord> {
   /** Entries the buffer dropped to its limits. */
   dropped: number;
   lastId: number;
+  /**
+   * network: requests the agent's interception rules acted on, by protocol
+   * request id, with what was done (`r1 stub 200`).
+   */
+  intercepted?: Record<string, string>;
 }
 
 export interface DevtoolsBoxModel {
@@ -725,7 +753,8 @@ export type DevtoolsOkData =
   | ({ op: 'dom' } & DevtoolsDomData)
   | ({ op: 'accessibility' } & DevtoolsAxData)
   | ({ op: 'storage' } & DevtoolsStorageData)
-  | ({ op: 'screenshot' } & DevtoolsScreenshotData);
+  | ({ op: 'screenshot' } & DevtoolsScreenshotData)
+  | DevtoolsControlData;
 
 export type DevtoolsResult =
   | {
