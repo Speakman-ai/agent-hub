@@ -111,6 +111,10 @@ export interface SessionRow {
   finalize_automation_set_by?: string | null;
   /** Who last set `session_mode` through the session PATCH. */
   session_mode_set_by?: string | null;
+  /** Counts every mode change, never cleared; guards a turn's conversation-id writes. */
+  conversation_generation?: number | null;
+  /** Counts mode changes not yet delivered to a desktop app as a new conversation; 0 when none. */
+  conversation_reset_pending?: number | null;
   /** Claude Code session id the SideBar's first turn forks (`--fork-session`). */
   fork_from_engine_session_id?: string | null;
   /** Per-parent SideBar creation order (1, 2, …). */
@@ -2536,6 +2540,8 @@ export interface Stmts {
   updateSessionModel: Stmt;
   updateSessionEngineSessionId: Stmt;
   updateSessionPendingSkillContext: Stmt;
+  clearSessionConversationResetPending: Stmt;
+  setSessionEngineSessionIdForGeneration: Stmt;
   updateSessionAutoShipOnComplete: Stmt;
   updateSessionFinalizeAutomation: Stmt;
   setSessionFinalizeAutomationSetBy: Stmt;
@@ -5262,8 +5268,11 @@ export interface RouteDeps {
   allAgents: () => EnrichedAgent[];
   saveProjects: () => void;
   handleChat: (ws: unknown, msg: ChatMessage) => Promise<void>;
-  /** Stop a session's in-flight turn and clear its queue (the chat Stop button). */
-  handleCancel?: (sessionId: string) => void;
+  /**
+   * Stop a session's in-flight turn and clear its queue (the chat Stop button).
+   * `mode_change` records that a session mode switch stopped the run.
+   */
+  handleCancel?: (sessionId: string, reason?: 'user_cancel' | 'mode_change') => void;
   lastDispatchedReviewId: Map<string, number>;
   scheduleAutonomousEpic: (projectId: string, epic: KanbanEpicRow) => void;
   autonomousCrons: Map<string, unknown>;

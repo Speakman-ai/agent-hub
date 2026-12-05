@@ -12,6 +12,7 @@
  * engine/model and the system prompt it built. The session uses the cloud
  * session id, so the board/wiki proxy and the terminal key off the same id.
  */
+import { buildRunCancelledSystemMessage } from '../process-termination.js';
 import { randomUUID } from 'node:crypto';
 import {
   classifyEngineStartFailure,
@@ -230,7 +231,7 @@ export interface LocalRunnerHostDeps {
     sessionId: string;
     content: string;
   }): Promise<void>;
-  handleCancel(sessionId: string): void;
+  handleCancel(sessionId: string, reason?: 'mode_change'): void;
   /** A CLI is running or a message is queued for the session. */
   isSessionBusy(sessionId: string): boolean;
   addBroadcastTap(tap: (data: Record<string, unknown>) => void): () => void;
@@ -238,7 +239,12 @@ export interface LocalRunnerHostDeps {
    * Use the Hub's prompt and workspace access for this session's spawns,
    * continuations included. Null access derives it from the local row.
    */
-  setSystemPrompt(sessionId: string, prompt: string, access: DesktopTurnAccess | null): void;
+  setSystemPrompt(
+    sessionId: string,
+    prompt: string,
+    access: DesktopTurnAccess | null,
+    opts?: { sessionMode?: string | null },
+  ): void;
   /**
    * Where skill placeholders in a Hub prompt resolve: this app's bundled
    * default skills, and the root of the per-session cache for files the Hub
@@ -425,6 +431,13 @@ class HostError extends Error {
   }
 }
 
+/** Whether a relayed broadcast is the transcript line explaining a stop for `reason`. */
+function isCancelLineFor(data: Record<string, unknown>, reason: 'mode_change'): boolean {
+  if (data.type !== 'message') return false;
+  const message = data.message as { role?: unknown; content?: unknown } | undefined;
+  return message?.role === 'system' && message.content === buildRunCancelledSystemMessage(reason);
+}
+
 export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   const idlePollMs = deps.idlePollMs ?? 500;
   const idleChecks = deps.idleChecks ?? 3;
@@ -444,6 +457,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     folder: string | null;
     /** Stops a review turn's CLI; chat turns cancel through the session instead. */
     abort?: () => void;
+    /** Why the Hub cancelled the turn, when it said. */
+    cancelReason?: 'mode_change';
+    /** A cancel line for `cancelReason` went to the Hub during the turn. */
+    cancelExplained?: boolean;
   }
   const turns = new Map<string, TurnState>();
   const busySessions = new Set<string>();
@@ -1398,6 +1415,18 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       else fail('failed', (err as Error)?.message || 'Could not prepare the session.');
       return;
     }
+    // The mode changed on the Hub: the previous conversation holds the old
+    // mode's instructions, so this turn starts a new one with the Hub prompt.
+    if (frame.newConversation) {
+      deps.setEngineSessionId(sessionId, null);
+      // Tells the Hub the reset took effect; a turn refused above never says so.
+      out(hub.hubUrl, {
+        type: 'event',
+        turnId,
+        sessionId,
+        event: { type: 'conversation_reset', sessionId },
+      });
+    }
     const existing = deps.getSession(sessionId);
     if (frame.cliSessionId && !existing?.engine_session_id) {
       deps.setEngineSessionId(sessionId, frame.cliSessionId);
@@ -1427,6 +1456,22 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const relay = (f: RunnerToHubFrame) => {
       if (!state.detached) out(hub.hubUrl, f);
     };
+    // A cancel that lands before the chat starts is honoured here: nothing on
+    // this machine writes a cancel line for it, so the reason goes back to the
+    // Hub to write.
+    // Checked synchronously so a turn that was not cancelled starts without
+    // extra ticks.
+    const cancelledBeforeChat = () => state.cancelled || state.detached;
+    const reportStoppedBeforeChat = async () => {
+      await endSnapshot();
+      relay({
+        type: 'turn-done',
+        turnId,
+        sessionId,
+        cancelled: true,
+        ...(state.cancelReason ? { unexplainedCancel: state.cancelReason } : {}),
+      });
+    };
     try {
       // Only awaited when there is a check, so a turn without one starts as before.
       const unavailable = deps.enginePreflight
@@ -1442,8 +1487,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         });
         return;
       }
-      if (deps.enginePreflight && (state.cancelled || state.detached)) {
-        relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
+      if (deps.enginePreflight && cancelledBeforeChat()) {
+        await reportStoppedBeforeChat();
         return;
       }
       const { folder, note } =
@@ -1453,8 +1498,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       if (!state.detached && deps.prepareWorktree) {
         await reportWorkspace(hub.hubUrl, sessionId, folder, note);
       }
-      if (state.cancelled || state.detached) {
-        relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
+      if (cancelledBeforeChat()) {
+        await reportStoppedBeforeChat();
         return;
       }
       if (preview && folder) {
@@ -1463,7 +1508,13 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       await snapshotTurn('start', sessionId, turnId, folder);
       snapshotted = true;
-      deps.setSystemPrompt(sessionId, localSystemPrompt(frame, folder), frame.access ?? null);
+      if (cancelledBeforeChat()) {
+        await reportStoppedBeforeChat();
+        return;
+      }
+      deps.setSystemPrompt(sessionId, localSystemPrompt(frame, folder), frame.access ?? null, {
+        sessionMode: frame.sessionMode ?? null,
+      });
       // An error that looks like the engine failing to start or sign in is
       // held until the turn ends and confirmed, so the Hub never shows the
       // CLI's raw output for it.
@@ -1481,6 +1532,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
             heldError ??= { event, looksLike };
             return;
           }
+        }
+        if (state.cancelReason && isCancelLineFor(data, state.cancelReason)) {
+          state.cancelExplained = true;
         }
         relay({ type: 'event', turnId, sessionId, event });
       });
@@ -1532,6 +1586,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         turnId,
         sessionId,
         ...(state.cancelled ? { cancelled: true } : {}),
+        // A cancel that landed when nothing here could explain it (after the
+        // chat ended, while the workspace or snapshot was being reported):
+        // the Hub writes the line instead.
+        ...(state.cancelled && state.cancelReason && !state.cancelExplained
+          ? { unexplainedCancel: state.cancelReason }
+          : {}),
       });
     } catch (err) {
       await endSnapshot();
@@ -1553,16 +1613,18 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
-  function cancelTurn(state: TurnState) {
+  function cancelTurn(state: TurnState, reason?: 'mode_change') {
     if (state.cancelled) return;
     state.cancelled = true;
+    if (reason) state.cancelReason = reason;
     if (state.abort) state.abort();
+    else if (reason) deps.handleCancel(state.sessionId, reason);
     else deps.handleCancel(state.sessionId);
   }
 
-  function cancel(hub: { hubUrl: string }, turnId: string) {
+  function cancel(hub: { hubUrl: string }, turnId: string, reason?: 'mode_change') {
     const state = turns.get(turnKey(hubKeyOf(hub), turnId));
-    if (state) cancelTurn(state);
+    if (state) cancelTurn(state, reason);
   }
 
   async function openPty(hub: { hubUrl: string; hubId: string | null }, frame: HubPtyOpenFrame) {
@@ -2220,7 +2282,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         void runTurn(hub, frame);
         break;
       case 'cancel':
-        cancel(hub, frame.turnId);
+        cancel(hub, frame.turnId, frame.reason);
         break;
       case 'pty-open':
         void openPty(hub, frame);

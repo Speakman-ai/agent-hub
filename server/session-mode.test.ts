@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  sessionModeChanged,
+  buildSessionModeTurnNotice,
   SESSION_MODES,
   DEFAULT_SESSION_MODE,
   isSessionMode,
@@ -333,5 +335,107 @@ describe('epicModeDispatchError', () => {
     expect(epicModeDispatchError({ session_mode: 'chat' })).toBeNull();
     expect(epicModeDispatchError({ session_mode: 'orchestrate' })).toBeNull();
     expect(epicModeDispatchError(undefined)).toBeNull();
+  });
+});
+
+describe('sessionModeChanged', () => {
+  it('is false when the normalized mode and ask_mode match', () => {
+    expect(sessionModeChanged({ session_mode: null }, { session_mode: 'chat' })).toBe(false);
+    expect(sessionModeChanged({ session_mode: 'consult' }, { session_mode: 'consult' })).toBe(
+      false,
+    );
+  });
+
+  it('is true when the mode or ask_mode differs', () => {
+    expect(sessionModeChanged({ session_mode: 'chat' }, { session_mode: 'consult' })).toBe(true);
+    expect(
+      sessionModeChanged(
+        { session_mode: 'chat', ask_mode: 1 },
+        { session_mode: 'chat', ask_mode: 0 },
+      ),
+    ).toBe(true);
+  });
+});
+
+describe('buildSessionModeTurnNotice', () => {
+  it('names the current mode and tells the agent to check it every turn', () => {
+    const notice = buildSessionModeTurnNotice({ session_mode: 'consult' });
+    expect(notice).toContain('**Consult** mode (`consult`)');
+    expect(notice).toContain('every turn');
+  });
+
+  it('reads unknown or missing modes as Build', () => {
+    expect(buildSessionModeTurnNotice({ session_mode: null })).toContain('**Build** mode (`chat`)');
+  });
+});
+
+describe('a mode change resets the CLI conversation', () => {
+  async function sessionWithConversation(mode = 'chat'): Promise<string> {
+    await import('./test/setup.js');
+    const { getStmts } = await import('./db.js');
+    const stmts = getStmts();
+    const id = `mode-reset-${Math.random().toString(36).slice(2)}`;
+    stmts.createSession.run(id, 'agent-x', 'S', 'codex-cli', 'auto', 0, 0, 1);
+    stmts.updateSessionMode.run(mode, id);
+    stmts.updateSessionEngineSessionId.run('thread-1', id);
+    return id;
+  }
+
+  it('drops the conversation id and flags the reset when the mode changes', async () => {
+    const id = await sessionWithConversation();
+    const { getStmts } = await import('./db.js');
+    getStmts().updateSessionMode.run('consult', id);
+    expect(getStmts().getSession.get(id)).toMatchObject({
+      session_mode: 'consult',
+      engine_session_id: null,
+      conversation_reset_pending: 1,
+    });
+  });
+
+  it('flags no reset for a session with no conversation yet', async () => {
+    await import('./test/setup.js');
+    const { getStmts } = await import('./db.js');
+    const stmts = getStmts();
+    const id = `mode-reset-new-${Math.random().toString(36).slice(2)}`;
+    stmts.createSession.run(id, 'agent-x', 'S', 'codex-cli', 'auto', 0, 0, 1);
+    stmts.updateSessionMode.run('orchestrate', id);
+    expect(stmts.getSession.get(id)).toMatchObject({ conversation_reset_pending: 0 });
+  });
+
+  it('counts each switch, and clears only the count a desktop turn delivered', async () => {
+    const id = await sessionWithConversation();
+    const { getStmts } = await import('./db.js');
+    const stmts = getStmts();
+    stmts.updateSessionMode.run('consult', id);
+    // The turn that will deliver this reset reads 1; the user switches again.
+    stmts.updateSessionEngineSessionId.run('thread-2', id);
+    stmts.updateSessionMode.run('chat', id);
+    stmts.clearSessionConversationResetPending.run(id, 1);
+    expect(stmts.getSession.get(id)).toMatchObject({ conversation_reset_pending: 2 });
+    stmts.clearSessionConversationResetPending.run(id, 2);
+    expect(stmts.getSession.get(id)).toMatchObject({ conversation_reset_pending: 0 });
+  });
+
+  it('drops a SideBar fork source with the conversation', async () => {
+    const id = await sessionWithConversation();
+    const { getDb, getStmts } = await import('./db.js');
+    getDb()
+      .prepare('UPDATE sessions SET fork_from_engine_session_id = ? WHERE id = ?')
+      .run('parent-thread', id);
+    getStmts().updateSessionMode.run('consult', id);
+    expect(getStmts().getSession.get(id)).toMatchObject({
+      engine_session_id: null,
+      fork_from_engine_session_id: null,
+    });
+  });
+
+  it('keeps the conversation when the same mode is written again', async () => {
+    const id = await sessionWithConversation('consult');
+    const { getStmts } = await import('./db.js');
+    getStmts().updateSessionMode.run('consult', id);
+    expect(getStmts().getSession.get(id)).toMatchObject({
+      engine_session_id: 'thread-1',
+      conversation_reset_pending: 0,
+    });
   });
 });

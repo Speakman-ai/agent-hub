@@ -1,6 +1,7 @@
 import { logToolError } from './tool-errors.js';
 import {
   desktopRunnerSystemPromptFor,
+  desktopRunnerSessionModeFor,
   desktopRunnerTurnAccessFor,
   desktopRunnerWorktreeFor,
   isCloudRunLocalSession,
@@ -256,12 +257,16 @@ import {
   buildSidebarSeedContext,
 } from './session-sidebar.js';
 import { buildHubModePreamble } from './hub-mode-prompt.js';
+import { launchCancelDecision, type ModeSnapshot } from './session-chat-cancel.js';
 import {
   isSkillBuilderModeActive,
   isConsultBehaviorActive,
   isOrchestrateModeActive,
   isQaModeActive,
   resolveCliWorkspaceAccess,
+  buildSessionModeTurnNotice,
+  buildSessionModeTurnTag,
+  normalizeSessionMode,
 } from './session-mode.js';
 import {
   formatEpicSpecDecisionsForContext,
@@ -323,7 +328,9 @@ import {
 } from './session-worktree-lock.js';
 import {
   appendRunCancelledSystemMessage,
+  consumeSessionTermination,
   finalizeChatRunAfterTermination,
+  broadcastRunTerminated,
   formatChatExitLog,
   markSessionTermination,
   resolveChatTerminationOnClose,
@@ -428,6 +435,7 @@ import {
   clearReactChainCancel,
   isReactChainCancelRequested,
   requestReactChainCancel,
+  takeReactChainCancelNotice,
 } from './react-chain-cancel.js';
 import { formatOuterOrchestrationPromptAppend } from './orchestration.js';
 import {
@@ -3030,8 +3038,40 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     return getWsAuthUserId(ws as unknown as AuthStampedWs | null) ?? null;
   }
 
+  /**
+   * A chain cancelled while no CLI was running (host actions, the gap before
+   * the next continuation) gets no close-handler cancel line; post the
+   * recorded reason here. One-shot, so a later check never repeats it.
+   */
+  function postReactChainCancelNotice(sessionId: string): void {
+    const reason = takeReactChainCancelNotice(sessionId);
+    if (reason) appendRunCancelledSystemMessage({ stmts, broadcast }, sessionId, reason);
+  }
+
+  /**
+   * Put back pending context a turn read but never delivered (stopped or
+   * failed before launch). It goes ahead of anything queued since, and is
+   * merged rather than written over it.
+   */
+  function restoreUndeliveredPendingContext(sessionId: string, undelivered: string): void {
+    try {
+      const latest = stmts.getSession.get(sessionId) as SessionRow | undefined;
+      if (!latest) return;
+      const newer = latest.pending_skill_context?.trim() || '';
+      const merged = mergePendingContextWithCap(undelivered, newer);
+      stmts.updateSessionPendingSkillContext.run(merged || null, sessionId);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[chat] could not restore pending context for ${sessionId}: ${message}`);
+    }
+  }
+
   async function handleChat(ws: WebSocketLike | null, msg: InternalChatMessage): Promise<void> {
     let turnStartLockHeld = false;
+    // Pending context (skill injections, a mode-change notice) is cleared from
+    // the row when the turn reads it. Until a CLI actually receives it, it is
+    // held here; any exit before that puts it back (see `finally`).
+    let undeliveredPendingContext: string | null = null;
     // Cloud Finalize folder reservation for this turn (see admitAgentTurn).
     let releaseCloudReservation: () => void = () => {};
     const { sessionId } = msg;
@@ -3056,6 +3096,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // that supersedes any pending Stop, so clear the stale flag.
       if (isAutoContinuation) {
         if (isReactChainCancelRequested(sessionId)) {
+          postReactChainCancelNotice(sessionId);
           clearReactChainCancel(sessionId);
           console.info(
             `[auto-continuation] session ${sessionId}: run cancelled by user; dropping continuation.`,
@@ -4061,10 +4102,22 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           _getEnrichedAgent: getEnrichedAgent,
         },
       );
-      const { suffix: pendingSkillSuffix, forceSystemPromptThisTurn } =
-        consumePendingSkillInjection(session!.pending_skill_context, () =>
+      // Read the pending value from the row now, not from the snapshot taken
+      // before the awaits above: a writer may have changed it since, and the
+      // read and the clear must cover the same value. better-sqlite3 is
+      // synchronous, so nothing runs between them.
+      const pendingNow =
+        (stmts.getSession.get(sessionId) as SessionRow | undefined)?.pending_skill_context ?? null;
+      const { suffix: pendingSkillSuffix, forceSystemPromptThisTurn: pendingForcesSystemPrompt } =
+        consumePendingSkillInjection(pendingNow, () =>
           stmts.updateSessionPendingSkillContext.run(null, sessionId),
         );
+      if (pendingForcesSystemPrompt) {
+        undeliveredPendingContext = pendingNow?.trim() || null;
+      }
+      // A mode change needs no force here: it resets the CLI conversation
+      // (see the trigger in db.ts), so the turn starts fresh with the prompt.
+      const forceSystemPromptThisTurn = pendingForcesSystemPrompt;
       if (pendingSkillSuffix) {
         ({ cliContent, enrichedPrompt } = routePendingContext({
           resumingEngineSession: !!session!.engine_session_id,
@@ -4302,6 +4355,69 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         })}`;
       }
 
+      enrichedPrompt += `\n\n${buildSessionModeTurnNotice(session!)}`;
+      // The system prompt is skipped on resumed CLI threads, so the mode also
+      // rides on every CLI message, tagged where the CLI runs:
+      // - a Hub turn sent to a desktop app that takes `turn-mode` is tagged
+      //   there, from the mode on the frame;
+      // - on that desktop app, the Hub's mode tags the message and every
+      //   follow-up; with no mode from the Hub (an older Hub), its message
+      //   already carries the tag;
+      // - everything else is tagged here from the session row.
+      const hubModeHere = desktopRunnerSessionModeFor(sessionId);
+      const runningHubTurnHere = desktopRunnerSystemPromptFor(sessionId) !== undefined;
+      const machineTagsIt =
+        !!desktopTarget &&
+        desktopRunnerRegistry.supports(
+          getSessionOwner(sessionId) ?? '',
+          desktopTarget.machineId,
+          'turn-mode',
+        );
+      if (hubModeHere !== undefined) {
+        cliContent = `${cliContent}\n\n${buildSessionModeTurnTag({ session_mode: hubModeHere })}`;
+      } else if (!runningHubTurnHere && !machineTagsIt) {
+        cliContent = `${cliContent}\n\n${buildSessionModeTurnTag(session!)}`;
+      }
+      // What the prompt was built for; re-checked against the stored row right
+      // before the CLI launches.
+      const turnModeSnapshot: ModeSnapshot = {
+        session_mode: session!.session_mode,
+        ask_mode: session!.ask_mode,
+      };
+      /**
+       * The gate every launch passes (local CLI spawn and desktop dispatch).
+       * Setup awaits a lot after the prompt is built; a Stop or mode switch
+       * landing there has no process to signal, so this is where it is
+       * honoured. True means the turn was closed and must not launch.
+       */
+      const stoppedBeforeLaunch = (): boolean => {
+        const launch = launchCancelDecision({
+          builtFor: turnModeSnapshot,
+          current: stmts.getSession.get(sessionId) as SessionRow | undefined,
+          chainCancelled: isReactChainCancelRequested(sessionId),
+          takeNotice: () => takeReactChainCancelNotice(sessionId),
+        });
+        if (!launch.cancel) return false;
+        console.info(
+          `[chat] session ${sessionId}: turn stopped before launch (${launch.reason ?? 'cancelled'})`,
+        );
+        if (launch.reason) {
+          appendRunCancelledSystemMessage({ stmts, broadcast }, sessionId, launch.reason);
+        }
+        broadcastRunTerminated(broadcast, sessionId);
+        try {
+          notifyFinalizeSessionSpawnFailed(sessionId, {
+            terminationReason: launch.reason ?? 'user_cancel',
+          });
+        } catch {}
+        try {
+          stmts.deleteActiveTask.run(sessionId);
+        } catch {}
+        recomputeSessionState(stmts, sessionId, { agentId, broadcast });
+        drainQueue(sessionId);
+        return true;
+      };
+
       let linkedEpicForBudgets: KanbanEpicRow | null = null;
       try {
         const cardRow = (stmts as Stmts).getKanbanCardBySession?.get(sessionId) as
@@ -4402,6 +4518,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       }
       // Desktop-run session: the owner's machine runs the turn with this prompt.
       if (desktopTarget) {
+        if (stoppedBeforeLaunch()) return;
+        // The reset this turn delivers, read now (past the gate); a switch made
+        // while it runs counts up again and stays due.
+        const deliveredReset = Number(
+          (stmts.getSession.get(sessionId) as SessionRow | undefined)?.conversation_reset_pending ??
+            0,
+        );
         const desktopOwner = getSessionOwner(sessionId);
         if (!desktopOwner) {
           if (msg._desktopTurnSource?.kind === 'poller') {
@@ -4448,6 +4571,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             message: cliContent,
             content,
             systemPrompt: enrichedPrompt,
+            // The mode changed since the machine's last turn: it starts a new
+            // CLI conversation, as a Hub turn would.
+            newConversation: deliveredReset > 0,
+            // Cleared only when the machine confirms it dropped its
+            // conversation id, and only the reset this turn carried.
+            onConversationReset: () => {
+              try {
+                stmts.clearSessionConversationResetPending.run(sessionId, deliveredReset);
+              } catch {}
+            },
+            sessionMode: normalizeSessionMode(session!.session_mode),
             cliSessionId: session!.engine_session_id || null,
             devServer: localDevServerSpecFromConfig((project as Project).prEnv?.devServer),
             // The machine applies the mode's read-only flags and git block;
@@ -4484,6 +4618,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           },
         );
         noteDesktopWorkerTurn?.(sessionId, desktopOutcome, desktopSource?.kind ?? null);
+        // Only a finished turn proves the machine's CLI got the pending context.
+        if (desktopOutcome.status === 'completed') undeliveredPendingContext = null;
         // A turn that never ran gives a finished worker's slot back.
         if (desktopTurnNeverRan(desktopOutcome)) slot.restore?.();
         // The Hub's turn end runs auto-commit, which starts Finalize
@@ -4508,6 +4644,22 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       let engineSessionId: string | null = session!.engine_session_id || null;
       const isNewEngineSession = !engineSessionId;
+      // The conversation this turn belongs to. Its id writes below apply only
+      // while no mode change has happened since; a mode change drops the
+      // conversation, and a late write must not bring it back.
+      const conversationGeneration = Number(session!.conversation_generation ?? 0);
+      const recordConversationId = (id: string): void => {
+        stmts.setSessionEngineSessionIdForGeneration.run(id, sessionId, conversationGeneration);
+      };
+      // Claude names a new conversation after the id it is given. The
+      // session's first conversation takes the session id; a later one (a mode
+      // or engine change dropped the previous) needs its own, because the old
+      // conversation still holds that name on disk.
+      const claudeNewConversationId = isNewEngineSession
+        ? priorMessages.some((m) => m.role === 'user' || m.role === 'assistant')
+          ? uuidv4()
+          : sessionId
+        : null;
 
       // Same cwd as the later `spawn` (worktree path when isolation is on) so
       // `cursor-agent create-chat` and `--resume` agree on repo root / `.cursor`.
@@ -4851,7 +5003,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (engine === 'cursor-agent' && !engineSessionId) {
         try {
           engineSessionId = await createCursorChat(effectiveCwd, sessionCliEnv);
-          stmts.updateSessionEngineSessionId.run(engineSessionId, sessionId);
+          recordConversationId(engineSessionId);
         } catch (err: unknown) {
           const errMessage = err instanceof Error ? err.message : String(err);
           console.error(errMessage);
@@ -5421,9 +5573,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           ...disableNativeSkillToolArgs({ codeMutationTools: cliAccess.blockCodeMutationTools }),
         ];
         if (sidebarForkFrom) {
-          args.push(...claudeSidebarForkArgs(sidebarForkFrom, sessionId));
+          args.push(
+            ...claudeSidebarForkArgs(sidebarForkFrom, claudeNewConversationId ?? sessionId),
+          );
         } else if (isNewEngineSession) {
-          args.push('--session-id', sessionId);
+          args.push('--session-id', claudeNewConversationId ?? sessionId);
         } else {
           args.push('--resume', engineSessionId!);
         }
@@ -5807,6 +5961,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           : (beginLocalTurnSnapshot?.(sessionId, assistantMsgId, effectiveCwd) ?? null);
       const ownSnapshot = beginningSnapshot ? await beginningSnapshot : null;
       const turnSnapshot = roomHold ? { end: () => roomHold.release() } : ownSnapshot;
+      if (stoppedBeforeLaunch()) {
+        void turnSnapshot?.end();
+        systemPromptFileCleanup?.();
+        return;
+      }
       let proc: ReturnType<typeof spawn>;
       try {
         proc = spawn(bin, args, {
@@ -5846,6 +6005,22 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         },
       };
       trackChild(proc);
+      // `spawn()` returning is not delivery: a missing or non-executable
+      // binary still returns a child and reports `error` later, after this
+      // function's `finally` has run. The child's own events own the
+      // undelivered context from here: `spawn` confirms the CLI started with
+      // it, an `error` before that puts it back for the next turn.
+      const launchPendingContext = undeliveredPendingContext;
+      undeliveredPendingContext = null;
+      let cliStarted = false;
+      cliIo.onSpawned(() => {
+        cliStarted = true;
+      });
+      cliIo.onError(() => {
+        if (!cliStarted && launchPendingContext) {
+          restoreUndeliveredPendingContext(sessionId, launchPendingContext);
+        }
+      });
 
       const S = stmts;
 
@@ -6002,7 +6177,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         ) {
           engineSessionId = event.sessionId;
           try {
-            S.updateSessionEngineSessionId.run(event.sessionId, sessionId);
+            recordConversationId(event.sessionId);
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
             console.warn('[chat] Failed to persist codex engine_session_id:', message);
@@ -6025,7 +6200,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         ) {
           engineSessionId = event.sessionId;
           try {
-            S.updateSessionEngineSessionId.run(event.sessionId, sessionId);
+            recordConversationId(event.sessionId);
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
             console.warn('[chat] Failed to persist claude engine_session_id:', message);
@@ -6293,6 +6468,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // If spawn already failed with ENOENT/EACCES/etc, the 'error' listener
         // has already saved a clearer message. Bail out before we clobber it.
         if (spawnErrored) {
+          // A Stop recorded against this turn ends with it; it must not label
+          // a later turn's termination.
+          consumeSessionTermination(sessionId);
           // A spawn failure is an errored turn: keep the Finalize automation
           // gate closed (fail-closed) until some later turn closes cleanly.
           try {
@@ -6362,6 +6540,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             }),
           );
           appendRunCancelledSystemMessage({ stmts: S, broadcast }, sessionId, termination.reason);
+          // This line explains the stop; drop the chain's copy of the reason.
+          takeReactChainCancelNotice(sessionId);
         }
 
         if (termination) {
@@ -6463,7 +6643,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             if (conflict) {
               engineSessionId = conflict.sessionId;
               try {
-                S.updateSessionEngineSessionId.run(conflict.sessionId, sessionId);
+                recordConversationId(conflict.sessionId);
               } catch (err: unknown) {
                 const message = err instanceof Error ? err.message : String(err);
                 console.warn(
@@ -6782,6 +6962,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           try {
             S.updateSessionLastTurnError.run(null, sessionId);
           } catch {}
+
           // A clean turn on this engine proves its quota/credentials recovered,
           // so drop it from the cross-turn failover skip-list. Keeps the map
           // from permanently blacklisting an engine whose window has reset.
@@ -7781,6 +7962,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // process to kill) still cancels the chain: never schedule the next
         // turn once cancel is requested, regardless of budget.
         const chainCancelled = isReactChainCancelRequested(sessionId);
+        if (chainCancelled) postReactChainCancelNotice(sessionId);
         shouldAutoContinue = budgetResult.ok && !chainCancelled && !awaitingUserInput;
 
         // Epic mode: the turn ends with the epic ready but the agent did not
@@ -7871,7 +8053,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
         if (engine === 'claude-code' && isNewEngineSession) {
           try {
-            S.updateSessionEngineSessionId.run(sessionId, sessionId);
+            recordConversationId(claudeNewConversationId ?? sessionId);
           } catch {}
         }
 
@@ -8523,6 +8705,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         drainQueue(sessionId);
       });
     } finally {
+      if (undeliveredPendingContext) {
+        restoreUndeliveredPendingContext(sessionId, undeliveredPendingContext);
+      }
       releaseCloudReservation();
       if (turnStartLockHeld) {
         releaseSessionWorktreeLock(sessionId, 'turn-start');

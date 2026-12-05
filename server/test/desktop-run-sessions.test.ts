@@ -17,6 +17,7 @@ let projectId: string;
 const broadcasts: Record<string, unknown>[] = [];
 let registration: RunnerRegistration;
 let currentRegistration: RunnerRegistration;
+let switchlessRegistration: RunnerRegistration;
 let getStmtsRef: typeof import('../db.js').getStmts;
 
 const as = (user: string) => ({ 'x-test-user': user });
@@ -88,6 +89,18 @@ beforeAll(async () => {
       machineName: 'Alice Studio',
       appVersion: '2.0.0',
       folders: [{ remoteProjectId: projectId, folderName: 'desktop-run' }],
+      capabilities: ['turn-access', 'turn-mode'],
+    },
+    { send: () => true, close: () => {} },
+  );
+  // An app that runs read-only turns but predates mode switches.
+  switchlessRegistration = desktopRunnerRegistry.register(
+    {
+      userId: 'alice',
+      machineId: 'mac-4',
+      machineName: 'Alice Laptop',
+      appVersion: '1.5.0',
+      folders: [{ remoteProjectId: projectId, folderName: 'desktop-run' }],
       capabilities: ['turn-access'],
     },
     { send: () => true, close: () => {} },
@@ -98,6 +111,7 @@ beforeAll(async () => {
 afterAll(() => {
   registration?.unregister();
   currentRegistration?.unregister();
+  switchlessRegistration?.unregister();
 });
 
 async function createDesktopSession(machineId = 'mac-1'): Promise<Record<string, unknown>> {
@@ -308,8 +322,27 @@ describe('session modes on a desktop-run session', () => {
     await patch(session.id, { ask_mode: true }).expect(400);
     const orch = await patch(session.id, { session_mode: 'orchestrate' }).expect(400);
     expect(orch.body.message).toMatch(/^Update the Agent Hub desktop app/);
-    // Skill Builder needs no read-only access, so the older app can run it.
-    await patch(session.id, { session_mode: 'skill-builder' }).expect(200);
+    // Skill Builder needs no read-only access, but an app this old cannot
+    // take any mode switch.
+    const sb = await patch(session.id, { session_mode: 'skill-builder' }).expect(400);
+    expect(sb.body.message).toMatch(/to switch modes/);
+  });
+
+  it('tells an app that cannot carry a mode switch to update, and leaves the mode', async () => {
+    const session = await createDesktopSession('mac-4');
+    const res = await patch(session.id, { session_mode: 'skill-builder' }).expect(400);
+    expect(res.body.message).toMatch(
+      /^Update the Agent Hub desktop app on this machine to switch modes/,
+    );
+    await request
+      .put(`/api/sessions/${session.id}/ask-mode`)
+      .set(as('alice'))
+      .send({ enabled: true })
+      .expect(400);
+    const row = getStmtsRef().getSession.get(session.id) as { session_mode: string };
+    expect(row.session_mode).toBe('chat');
+    // Re-sending the current mode is not a switch.
+    await patch(session.id, { session_mode: 'chat' }).expect(200);
   });
 });
 

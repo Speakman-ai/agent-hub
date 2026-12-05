@@ -51,6 +51,14 @@ export const DESKTOP_RUN_UPDATE_APP_REFUSAL =
   'Update the Agent Hub desktop app on this machine to use this mode: the installed version cannot run read-only turns.';
 
 /**
+ * Shown when the desktop app connected for the session is too old to take a
+ * mode switch: it would keep the previous mode's instructions in a resumed
+ * conversation and could not say why a running turn stopped.
+ */
+export const DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL =
+  'Update the Agent Hub desktop app on this machine to switch modes: the installed version keeps the previous mode in a running conversation.';
+
+/**
  * Why `mode` (a `session_mode` value) is closed for a desktop-run session, or
  * null when it is open. Unknown values are treated as chat.
  */

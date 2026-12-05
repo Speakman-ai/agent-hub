@@ -108,3 +108,37 @@ describe('desktop-run mode changes', () => {
     expect(refusal(undefined)).toBeNull();
   });
 });
+
+describe('mode switches on an app without turn-mode', () => {
+  const change = (nextMode: string | undefined, askMode?: boolean) =>
+    desktopRunModeChangeRefusal({
+      existing: chat,
+      nextMode,
+      askMode,
+      workflowProject: false,
+      runnerSupportsTurnAccess: true,
+      runnerSupportsTurnMode: false,
+    });
+
+  it('refuses a switch to another mode, and ask mode', () => {
+    expect(change('skill-builder')).toMatch(/to switch modes/);
+    expect(change(undefined, true)).toMatch(/to switch modes/);
+  });
+
+  it('accepts the current mode again', () => {
+    expect(change('chat')).toBeNull();
+    expect(change(undefined, false)).toBeNull();
+  });
+
+  it('allows the switch while the machine is offline; the next turn checks again', () => {
+    expect(
+      desktopRunModeChangeRefusal({
+        existing: chat,
+        nextMode: 'skill-builder',
+        workflowProject: false,
+        runnerSupportsTurnAccess: null,
+        runnerSupportsTurnMode: null,
+      }),
+    ).toBeNull();
+  });
+});

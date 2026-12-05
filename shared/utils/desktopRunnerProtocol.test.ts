@@ -132,6 +132,50 @@ describe('desktop runner protocol', () => {
       parseRunnerToHubFrame({ type: 'pty-data', sessionId: 's', data: 'not base64!' }).ok,
     ).toBe(false);
     expect(parseHubToRunnerFrame({ type: 'cancel', turnId: '../etc' }).ok).toBe(false);
+    expect(parseHubToRunnerFrame({ type: 'cancel', turnId: 't1', reason: 'mode_change' })).toEqual({
+      ok: true,
+      frame: { type: 'cancel', turnId: 't1', reason: 'mode_change' },
+    });
+    expect(
+      parseRunnerToHubFrame({
+        type: 'turn-done',
+        turnId: 't1',
+        sessionId: 's1',
+        cancelled: true,
+        unexplainedCancel: 'mode_change',
+      }),
+    ).toEqual({
+      ok: true,
+      frame: {
+        type: 'turn-done',
+        turnId: 't1',
+        sessionId: 's1',
+        cancelled: true,
+        unexplainedCancel: 'mode_change',
+      },
+    });
+    const parsedTurn = parseHubToRunnerFrame({
+      type: 'turn',
+      turnId: 't1',
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      agentId: 'a1',
+      engine: 'codex-cli',
+      model: null,
+      message: 'hi',
+      systemPrompt: 'P',
+      newConversation: true,
+      sessionMode: 'consult',
+    });
+    expect(parsedTurn.ok && parsedTurn.frame).toMatchObject({
+      newConversation: true,
+      sessionMode: 'consult',
+    });
+    // An unknown reason is dropped, leaving a plain Stop.
+    expect(parseHubToRunnerFrame({ type: 'cancel', turnId: 't1', reason: 'other' })).toEqual({
+      ok: true,
+      frame: { type: 'cancel', turnId: 't1' },
+    });
     expect(parseRunnerToHubFrame({ type: 'runner-settings', automatedTurns: 'no' }).ok).toBe(false);
     expect(
       parseRunnerToHubFrame({ type: 'runner-settings', automatedTurns: true, workerSessionCap: 0 })
@@ -530,6 +574,7 @@ describe('screencast and verify frames', () => {
       'finalize-local',
       'review-working-tree',
       'review-branches',
+      'turn-mode',
     ]);
   });
 });

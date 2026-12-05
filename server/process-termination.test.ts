@@ -45,6 +45,13 @@ describe('process-termination', () => {
     expect(consumeSessionTermination(sessionId)).toBeNull();
   });
 
+  it('resolveChatTerminationOnClose drops a marker when the process exited on its own', () => {
+    const sessionId = 'sess-clean-exit-marker';
+    markSessionTermination(sessionId, 'mode_change');
+    expect(resolveChatTerminationOnClose(sessionId, 0, null)).toBeNull();
+    expect(consumeSessionTermination(sessionId)).toBeNull();
+  });
+
   it('resolveChatTerminationOnClose falls back to unknown_signal', () => {
     const sessionId = `term-unknown-${randomUUID()}`;
     const resolved = resolveChatTerminationOnClose(sessionId, 143, null);

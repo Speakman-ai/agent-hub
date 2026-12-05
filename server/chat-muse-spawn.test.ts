@@ -6,6 +6,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import type { ActiveChatProcess } from './active-chat-process.js';
 import { getStmts } from './db.js';
+import { buildSessionModeTurnTag } from './session-mode.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { Agent, EnrichedAgent, MessageRow, Project, SessionRow } from './types.js';
 
@@ -158,8 +159,11 @@ describe('muse-code chat spawn', () => {
 
     const second = await runTurn('Now add a test', 1);
     expect(second.args[second.args.indexOf('--session-id') + 1]).toBe(museSessionId);
-    // Muse's own session store holds the Hub rules, so turn two sends only the turn.
-    expect(second.prompt.trim()).toBe('Now add a test');
+    // Muse's own session store holds the Hub rules, so turn two sends only the
+    // turn and its one-line mode tag.
+    expect(second.prompt.trim()).toBe(
+      `Now add a test\n\n${buildSessionModeTurnTag({ session_mode: 'chat' })}`,
+    );
 
     const assistant = (getStmts().getMessages.all(sessionId) as MessageRow[]).filter(
       (m) => m.role === 'assistant',

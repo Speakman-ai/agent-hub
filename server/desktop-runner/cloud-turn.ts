@@ -20,6 +20,12 @@ import {
 } from '../../shared/utils/engineStartFailure.js';
 import { v4 as uuidv4 } from 'uuid';
 import { wrapGuestChatProcess, type ActiveChatProcess } from '../active-chat-process.js';
+import { takeReactChainCancelNotice } from '../react-chain-cancel.js';
+import {
+  buildRunCancelledSystemMessage,
+  consumeSessionTermination,
+  peekSessionTermination,
+} from '../process-termination.js';
 import type { BroadcastFn } from '../types.js';
 import type {
   DesktopTurnAccess,
@@ -27,7 +33,10 @@ import type {
   TurnAutomation,
   TurnSentFrom,
 } from '../../shared/utils/desktopRunnerProtocol.js';
-import { DESKTOP_RUN_UPDATE_APP_REFUSAL } from '../../shared/utils/desktopRunModes.js';
+import {
+  DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL,
+  DESKTOP_RUN_UPDATE_APP_REFUSAL,
+} from '../../shared/utils/desktopRunModes.js';
 import {
   DesktopRunnerTurnError,
   type DesktopRunnerRegistry,
@@ -79,6 +88,20 @@ export interface DesktopTurnArgs {
   devServer?: LocalDevServerSpec | null;
   /** Workspace access from the session's mode; null or absent runs unrestricted. */
   access?: DesktopTurnAccess | null;
+  /** Sent only to runners that list `turn-mode` (see the frame field). */
+  sessionMode?: string;
+  /**
+   * The mode changed since the machine's last turn, so it must start a new CLI
+   * conversation. Only an app with `turn-mode` does; an older one would resume
+   * the previous mode's conversation and is refused until it updates.
+   */
+  newConversation?: boolean;
+  /**
+   * Called when the machine reports it dropped its conversation id for this
+   * turn (a `conversation_reset` event). Only that confirms a reset: a turn
+   * can reach the machine and still be refused before it applies one.
+   */
+  onConversationReset?: () => void;
   /** What started the turn when automation did; sent to the machine and stored on replies. */
   automation?: TurnAutomation | null;
   /** For a typed message: the device it came from, sent to the machine for its notice. */
@@ -171,6 +194,9 @@ function errorText(err: unknown, machine: string): string {
  * `delivered` is false when the machine never got the turn (refused before
  * sending, or the send itself failed), true when it failed while running.
  */
+/** Event a desktop app sends on a turn's stream once it has dropped its conversation id. */
+export const CONVERSATION_RESET_EVENT = 'conversation_reset';
+
 export type DesktopRunnerTurnOutcome =
   | { status: 'completed' }
   | { status: 'cancelled' }
@@ -249,6 +275,10 @@ export async function runDesktopRunnerTurn(
   const onEvent = (event: Record<string, unknown>) => {
     const type = str(event.type);
     if (!type || event.sessionId !== sessionId || LOCAL_STATE_EVENTS.has(type)) return;
+    if (type === CONVERSATION_RESET_EVENT) {
+      args.onConversationReset?.();
+      return;
+    }
     if (type === 'stream') {
       const messageId = str(event.messageId);
       if (messageId) {
@@ -295,6 +325,20 @@ export async function runDesktopRunnerTurn(
     deps.recomputeState(sessionId);
     return { status: 'failed', disconnected: false, delivered: false };
   }
+  if (
+    args.newConversation &&
+    deps.registry.getRunner(args.ownerUserId, target.machineId) &&
+    !deps.registry.supports(args.ownerUserId, target.machineId, 'turn-mode')
+  ) {
+    if (args.onUndelivered) {
+      args.onUndelivered({
+        code: 'update_app',
+        reason: DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL,
+      });
+    } else fail(DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL);
+    deps.recomputeState(sessionId);
+    return { status: 'failed', disconnected: false, delivered: false };
+  }
   // An app too old to resolve placeholders keeps the Hub paths it always got.
   const skillPaths =
     args.skillRoots && deps.registry.supports(args.ownerUserId, target.machineId, 'skill-paths')
@@ -315,6 +359,11 @@ export async function runDesktopRunnerTurn(
       cliSessionId: args.cliSessionId,
       ...(args.devServer ? { devServer: args.devServer } : {}),
       ...(args.access ? { access: args.access } : {}),
+      ...(args.newConversation ? { newConversation: true } : {}),
+      ...(args.sessionMode &&
+      deps.registry.supports(args.ownerUserId, target.machineId, 'turn-mode')
+        ? { sessionMode: args.sessionMode }
+        : {}),
       ...(args.automation ? { automation: args.automation } : {}),
       ...(args.sentFrom && !args.automation ? { sentFrom: args.sentFrom } : {}),
       ...(skillPaths?.skillFiles.length ? { skillFiles: skillPaths.skillFiles } : {}),
@@ -333,7 +382,13 @@ export async function runDesktopRunnerTurn(
     return { status: 'failed', disconnected: offline, delivered: false };
   }
 
-  const handle = wrapGuestChatProcess(() => turn.cancel());
+  // The cancel path records its reason before killing; forward a mode change
+  // so the machine's cancel line names it instead of a plain Stop.
+  const handle = wrapGuestChatProcess(() =>
+    peekSessionTermination(sessionId) === 'mode_change'
+      ? turn.cancel('mode_change')
+      : turn.cancel(),
+  );
   deps.activeProcesses.set(sessionId, handle);
   try {
     deps.stmts.insertActiveTask.run(
@@ -355,11 +410,27 @@ export async function runDesktopRunnerTurn(
   let outcome: DesktopRunnerTurnOutcome = { status: 'completed' };
   try {
     for await (const event of turn.events) onEvent(event);
-    const { cancelled, stoppedOnMachine } = await turn.done;
+    const { cancelled, stoppedOnMachine, unexplainedCancel } = await turn.done;
     storePartials();
     if (cancelled && stoppedOnMachine) {
       const id = uuidv4();
       const content = `Stopped on ${machineLabel(target)} from the desktop app.`;
+      storeMessage({ id, role: 'system', content });
+      deps.broadcast({
+        type: 'message',
+        message: {
+          id,
+          session_id: sessionId,
+          role: 'system',
+          content,
+          created_at: new Date().toISOString(),
+        },
+      });
+    }
+    if (cancelled && unexplainedCancel) {
+      // The machine stopped the turn before its chat ran, so it wrote no line.
+      const id = uuidv4();
+      const content = buildRunCancelledSystemMessage(unexplainedCancel);
       storeMessage({ id, role: 'system', content });
       deps.broadcast({
         type: 'message',
@@ -388,7 +459,15 @@ export async function runDesktopRunnerTurn(
         : errorText(err, machineLabel(target)),
     );
   } finally {
-    if (deps.activeProcesses.get(sessionId) === handle) deps.activeProcesses.delete(sessionId);
+    // The machine explained the stop, or reported it unexplained above; drop
+    // the Hub-side record so a later turn's close does not read it.
+    if (deps.activeProcesses.get(sessionId) === handle) {
+      deps.activeProcesses.delete(sessionId);
+      consumeSessionTermination(sessionId);
+      // The machine explains the stop (or reports it unexplained above), so
+      // the chain's copy of the reason is not posted on the Hub.
+      takeReactChainCancelNotice(sessionId);
+    }
     try {
       deps.stmts.deleteActiveTask.run(sessionId);
     } catch {

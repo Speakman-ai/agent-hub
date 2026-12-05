@@ -25,6 +25,12 @@ import {
   requestReactChainCancel,
 } from './react-chain-cancel.js';
 
+const appendRunCancelledSystemMessageMock = vi.hoisted(() => vi.fn());
+vi.mock('./process-termination.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./process-termination.js')>();
+  return { ...actual, appendRunCancelledSystemMessage: appendRunCancelledSystemMessageMock };
+});
+
 vi.mock('./per-user-cli-spawn.js', () => ({
   EngineAuthRequiredError: class EngineAuthRequiredError extends Error {},
   resolveSessionCliSpawnEnv: vi.fn(() => ({})),
@@ -67,6 +73,7 @@ describe('handleChat — ReAct chain-cancel entry gate', () => {
 
   beforeEach(() => {
     sessionId = `sess-${randomUUID().slice(0, 8)}`;
+    appendRunCancelledSystemMessageMock.mockClear();
   });
 
   afterEach(() => {
@@ -91,6 +98,44 @@ describe('handleChat — ReAct chain-cancel entry gate', () => {
     expect(drainQueue).toHaveBeenCalledWith(sessionId);
     // Flag consumed so a later genuine turn is not wrongly suppressed.
     expect(isReactChainCancelRequested(sessionId)).toBe(false);
+  });
+
+  it('posts the mode-change cancel line once when a mode switch drops the continuation', async () => {
+    const { handler } = stubChatDeps();
+    requestReactChainCancel(sessionId, 'mode_change');
+    const continuation = {
+      type: 'chat' as const,
+      agentId,
+      sessionId,
+      content: 'auto-continue prompt',
+      _autoContinuation: true,
+      _continuationDepth: 1,
+    };
+
+    await handler.handleChat(null, continuation);
+    requestReactChainCancel(sessionId);
+    await handler.handleChat(null, continuation);
+
+    expect(appendRunCancelledSystemMessageMock).toHaveBeenCalledTimes(1);
+    expect(appendRunCancelledSystemMessageMock).toHaveBeenCalledWith(
+      expect.anything(),
+      sessionId,
+      'mode_change',
+    );
+  });
+
+  it('posts no cancel line for a plain Stop between turns', async () => {
+    const { handler } = stubChatDeps();
+    requestReactChainCancel(sessionId);
+    await handler.handleChat(null, {
+      type: 'chat',
+      agentId,
+      sessionId,
+      content: 'auto-continue prompt',
+      _autoContinuation: true,
+      _continuationDepth: 1,
+    });
+    expect(appendRunCancelledSystemMessageMock).not.toHaveBeenCalled();
   });
 
   it('lets an auto-continuation proceed when no cancel is pending', async () => {

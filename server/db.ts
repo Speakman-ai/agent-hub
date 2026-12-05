@@ -2804,6 +2804,32 @@ function initDb(dataDir: string): void {
     db.exec("ALTER TABLE sessions ADD COLUMN session_mode TEXT NOT NULL DEFAULT 'chat'");
   }
 
+  // A mode change starts a new CLI conversation. A resumed conversation keeps
+  // the previous mode's instructions (several engines are sent only the new
+  // message on resume), so every change of session_mode, from any writer,
+  // drops the conversation id: the next Hub turn starts fresh with the current
+  // mode's full prompt and the transcript. A SideBar's fork source goes too:
+  // forking applies to its first conversation only, and the new one gets its
+  // own id. `conversation_reset_pending` tells
+  // a desktop app, which keeps its own conversation id, to do the same on the
+  // next turn it receives.
+  try {
+    db.exec(
+      'ALTER TABLE sessions ADD COLUMN conversation_reset_pending INTEGER NOT NULL DEFAULT 0',
+    );
+  } catch (_e) {
+    /* already exists */
+  }
+  // Counts every mode change and is never cleared. A turn records it when it
+  // starts, and its conversation-id writes apply only while it is unchanged,
+  // so a late write (an init event, the end of a turn that ran on through
+  // host actions) cannot bring back a conversation a mode change dropped.
+  try {
+    db.exec('ALTER TABLE sessions ADD COLUMN conversation_generation INTEGER NOT NULL DEFAULT 0');
+  } catch (_e) {
+    /* already exists */
+  }
+
   // Backfill: scheduled-task (cron) sessions are consult-only — read-only
   // log/Q&A threads, never a build/ship surface (see runCronJob in
   // heartbeat.ts). Cron sessions created before the consult tagging shipped
@@ -3812,6 +3838,32 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE sessions ADD COLUMN fork_from_engine_session_id TEXT DEFAULT NULL');
   }
+
+  // Mode-change conversation reset (see conversation_reset_pending above).
+  // Created after every column it touches exists.
+  // The flag counts up only when there may be a conversation to reset: the
+  // Hub holds its id, or the session has messages (a desktop app's
+  // conversation id stays on the machine, and a turn may have started one
+  // before any reply). It is a counter, not a boolean, so
+  // a desktop turn clears only the reset it delivered and a switch made while
+  // that turn ran stays due. Recreated so its body follows this code.
+  db.exec(`
+    DROP TRIGGER IF EXISTS trg_sessions_mode_change_resets_conversation;
+    CREATE TRIGGER trg_sessions_mode_change_resets_conversation
+    AFTER UPDATE OF session_mode ON sessions
+    WHEN COALESCE(OLD.session_mode, 'chat') IS NOT COALESCE(NEW.session_mode, 'chat')
+    BEGIN
+      UPDATE sessions SET
+        engine_session_id = NULL,
+        fork_from_engine_session_id = NULL,
+        conversation_generation = conversation_generation + 1,
+        conversation_reset_pending = CASE
+          WHEN OLD.engine_session_id IS NOT NULL
+            OR EXISTS (SELECT 1 FROM messages WHERE session_id = NEW.id AND role IN ('user', 'assistant'))
+          THEN conversation_reset_pending + 1 ELSE conversation_reset_pending END
+      WHERE id = NEW.id;
+    END;
+  `);
   // Per-parent creation order of SideBars, so clients can tell a newer one
   // from a stale response about an older one (ids are random UUIDs).
   try {
@@ -6211,6 +6263,16 @@ function initDb(dataDir: string): void {
     updateSessionEngineSessionId: db.prepare(
       "UPDATE sessions SET engine_session_id = ?, updated_at = datetime('now') WHERE id = ?",
     ),
+    // Clears the reset a desktop turn delivered (the counter it read), never
+    // one requested after it.
+    clearSessionConversationResetPending: db.prepare(
+      'UPDATE sessions SET conversation_reset_pending = 0 WHERE id = ? AND conversation_reset_pending = ?',
+    ),
+    // A turn's conversation-id write: applies only if no mode change happened
+    // since the turn started (see conversation_generation).
+    setSessionEngineSessionIdForGeneration: db.prepare(
+      "UPDATE sessions SET engine_session_id = ?, updated_at = datetime('now') WHERE id = ? AND conversation_generation = ?",
+    ),
     updateSessionPendingSkillContext: db.prepare(
       "UPDATE sessions SET pending_skill_context = ?, updated_at = datetime('now') WHERE id = ?",
     ),
@@ -6401,6 +6463,8 @@ function initDb(dataDir: string): void {
     clearSessionForkSource: db.prepare(
       'UPDATE sessions SET fork_from_engine_session_id = NULL WHERE id = ?',
     ),
+    // A change of mode also resets the CLI conversation (see the
+    // trg_sessions_mode_change_resets_conversation trigger).
     updateSessionMode: db.prepare(
       "UPDATE sessions SET session_mode = ?, updated_at = datetime('now') WHERE id = ?",
     ),

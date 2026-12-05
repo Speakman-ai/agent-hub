@@ -1,5 +1,7 @@
 import type { ActiveChatProcess } from './active-chat-process.js';
 import { markSessionTermination } from './process-termination.js';
+import type { ProcessTerminationReason } from './process-termination.js';
+import { sessionModeChanged } from './session-mode.js';
 import { requestReactChainCancel } from './react-chain-cancel.js';
 import { abortBrowserLogin } from './browser-login-handoff.js';
 import { abortApprovalsForSession } from './approval-requests.js';
@@ -12,6 +14,8 @@ export interface SessionChatCancelDeps {
   activeProcesses: Map<string, ActiveChatProcess>;
   /** Injectable for tests; defaults to `setTimeout`. */
   scheduleEscalation?: (fn: () => void, ms: number) => unknown;
+  /** Recorded so the close handler explains why the run stopped. Defaults to `user_cancel`. */
+  reason?: Extract<ProcessTerminationReason, 'user_cancel' | 'mode_change'>;
 }
 
 /**
@@ -32,23 +36,54 @@ export interface SessionChatCancelDeps {
  */
 export function cancelSessionChatRun(deps: SessionChatCancelDeps): void {
   const { sessionId, activeProcesses } = deps;
-  requestReactChainCancel(sessionId);
+  const proc = activeProcesses.get(sessionId);
+  // The reason rides on the chain flag whether or not a process is still
+  // registered: a registered process may already have exited (its close
+  // handler is still cleaning up) and will not report a signal. Whichever path
+  // writes the cancel line takes the notice, so it is written once.
+  requestReactChainCancel(sessionId, deps.reason);
   // A turn parked on a sign-in handoff or an approval has no CLI to kill;
   // release it.
   abortBrowserLogin(sessionId, 'stopped');
   abortApprovalsForSession(sessionId, 'stopped');
-  const proc = activeProcesses.get(sessionId);
   if (!proc) return;
-  markSessionTermination(sessionId, 'user_cancel');
-  console.info(`[chat] user_cancel: sending SIGTERM session=${sessionId}`);
+  const reason = deps.reason ?? 'user_cancel';
+  markSessionTermination(sessionId, reason);
+  console.info(`[chat] ${reason}: sending SIGTERM session=${sessionId}`);
   proc.kill('SIGTERM');
 
   const schedule = deps.scheduleEscalation ?? ((fn, ms) => setTimeout(fn, ms).unref?.());
   schedule(() => {
     if (activeProcesses.get(sessionId) !== proc) return;
     console.warn(
-      `[chat] user_cancel: SIGTERM ignored after ${CANCEL_SIGKILL_GRACE_MS}ms, escalating to SIGKILL session=${sessionId}`,
+      `[chat] ${reason}: SIGTERM ignored after ${CANCEL_SIGKILL_GRACE_MS}ms, escalating to SIGKILL session=${sessionId}`,
     );
     proc.kill('SIGKILL');
   }, CANCEL_SIGKILL_GRACE_MS);
+}
+
+export type ModeSnapshot = { session_mode?: string | null; ask_mode?: number | null };
+
+/**
+ * Decide, right before a turn launches its CLI, whether it must not launch.
+ * Turn setup awaits a lot (worktree, RAG, snapshots); a Stop or mode switch
+ * landing there has no CLI to signal, so this is the last point to honour it.
+ *
+ * - the stored mode differs from the one the prompt was built for: stop with
+ *   `mode_change`, whoever changed it;
+ * - the chain was cancelled: stop, with the reason recorded on the flag (none
+ *   for a plain Stop or an org revocation, which explain themselves).
+ */
+export function launchCancelDecision(input: {
+  builtFor: ModeSnapshot;
+  current: ModeSnapshot | undefined;
+  chainCancelled: boolean;
+  takeNotice: () => ProcessTerminationReason | null;
+}): { cancel: false } | { cancel: true; reason: ProcessTerminationReason | null } {
+  const notice = input.chainCancelled ? input.takeNotice() : null;
+  if (input.current && sessionModeChanged(input.builtFor, input.current)) {
+    return { cancel: true, reason: 'mode_change' };
+  }
+  if (input.chainCancelled) return { cancel: true, reason: notice };
+  return { cancel: false };
 }

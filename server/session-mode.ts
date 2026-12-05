@@ -385,3 +385,59 @@ export function resolveCliWorkspaceAccess(args: {
     blockGitWrites: isOrchestrateModeActive(session) || scopingPlanOnly,
   };
 }
+
+/**
+ * Whether a session row's effective mode differs between two snapshots. A run
+ * started under one mode must not keep going under another, so the mode routes
+ * stop the in-flight turn when this is true.
+ */
+export function sessionModeChanged(
+  before: { session_mode?: string | null; ask_mode?: number | null },
+  after: { session_mode?: string | null; ask_mode?: number | null },
+): boolean {
+  return (
+    normalizeSessionMode(before.session_mode) !== normalizeSessionMode(after.session_mode) ||
+    Number(before.ask_mode ?? 0) !== Number(after.ask_mode ?? 0)
+  );
+}
+
+const SESSION_MODE_LABELS: Record<SessionMode, string> = {
+  chat: 'Build',
+  design: 'Design',
+  scoping: 'Epic mode',
+  'skill-builder': 'Skill Builder',
+  consult: 'Consult',
+  orchestrate: 'Orchestrate',
+  hub: 'Hub',
+  qa: 'QA',
+  'no-guardrails': 'No Guardrails',
+};
+
+/** Picker label for a stored mode value. Unknown values read as Build. */
+export function sessionModeLabel(mode: string | null | undefined): string {
+  return SESSION_MODE_LABELS[normalizeSessionMode(mode)];
+}
+
+/**
+ * Stamped into every turn's prompt, auto-continuations included. The
+ * transcript may hold instructions from an earlier mode (a resumed CLI keeps
+ * its history), so the agent is told which mode this turn runs in and that
+ * it overrides older mode instructions.
+ */
+export function buildSessionModeTurnNotice(session: { session_mode?: string | null }): string {
+  const mode = normalizeSessionMode(session.session_mode);
+  return [
+    '## Current session mode',
+    `This turn runs in **${sessionModeLabel(mode)}** mode (\`${mode}\`). Check this section at the start of every turn: the user can switch modes between turns, and the current mode's rules override instructions from earlier turns that ran in a different mode. Switching modes stops the run in progress, so a new turn always starts here.`,
+  ].join('\n');
+}
+
+/**
+ * One line added to the user message of every turn. The system prompt is not
+ * re-sent on a resumed CLI thread, so this is what tells the model the mode
+ * on every turn, on every engine.
+ */
+export function buildSessionModeTurnTag(session: { session_mode?: string | null }): string {
+  const mode = normalizeSessionMode(session.session_mode);
+  return `[Agent Hub: this turn runs in ${sessionModeLabel(mode)} mode (\`${mode}\`). Its rules override instructions from earlier turns in another mode.]`;
+}
