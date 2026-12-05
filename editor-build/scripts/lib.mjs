@@ -374,20 +374,35 @@ export function parseManifest(text) {
 
 /**
  * The values electron/code-server-release.ts needs, as TypeScript to paste
- * over CODE_SERVER_VERSION and CODE_SERVER_ASSETS.
+ * over CODE_SERVER_UPSTREAM_VERSION, CODE_SERVER_REVISION and
+ * CODE_SERVER_ASSETS. URLs are left out on purpose: the bucket name embeds
+ * the account id, and the app takes the bucket from its build configuration.
  */
 export function renderReleaseTs(manifest) {
+  const tag = TAG_RE.exec(manifest.upstream?.tag ?? '');
+  if (!tag) fail(`manifest upstream.tag must look like v1.2.3, got '${manifest.upstream?.tag}'.`);
+  const revision = manifest.revision;
+  if (!Number.isInteger(revision) || revision < 1)
+    fail('manifest revision must be a positive integer.');
+  const version = `${tag[1]}-ah${revision}`;
+  if (manifest.version !== version) {
+    fail(
+      `manifest version '${manifest.version}' does not match its tag and revision (${version}).`,
+    );
+  }
   const lines = [
-    `export const CODE_SERVER_VERSION = '${manifest.version}';`,
+    `export const CODE_SERVER_UPSTREAM_VERSION = '${tag[1]}';`,
+    `export const CODE_SERVER_REVISION = ${revision};`,
     '',
     'export const CODE_SERVER_ASSETS: Record<CodeServerTarget, CodeServerAsset> = {',
   ];
   for (const t of TARGETS) {
     const a = manifest.assets[t.appTarget];
+    if (!a.name.includes(`-${version}-`))
+      fail(`manifest asset ${t.appTarget} is not from ${version}.`);
     lines.push(
       `  '${t.appTarget}': {`,
       `    name: '${a.name}',`,
-      `    url: '${a.url}',`,
       `    sha256: '${a.sha256}',`,
       `    size: ${a.size},`,
       '  },',

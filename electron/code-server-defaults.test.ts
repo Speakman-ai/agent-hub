@@ -41,7 +41,6 @@ describe('code-server defaults', () => {
       'workbench.startupEditor': 'none',
       'workbench.welcomePage.walkthroughs.openOnInstall': false,
       'workbench.secondarySideBar.defaultVisibility': 'hidden',
-      'chat.agentsControl.enabled': false,
       'extensions.ignoreRecommendations': true,
       'workbench.tips.enabled': false,
       'chat.disableAIFeatures': true,

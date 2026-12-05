@@ -1,11 +1,14 @@
 /**
  * Agent Hub defaults for the Code mode editor.
  *
- * Stock code-server shows upstream defaults that do not belong here: the
- * built-in Copilot chat, Restricted Mode on every folder, the welcome page
- * with Coder's ad, and its own name in the title. These tables are what the
- * runtime changes, each with what it hides and why. Every entry was checked
- * by running the pinned release headless and reading its UI, so a version
+ * Our code-server build (editor-build/) already removes what configuration
+ * cannot reach: the built-in chat and Copilot entry points, the product name
+ * in menus and About, the web walkthrough and the Accounts entry. What is
+ * left is upstream behaviour that configuration can change: Restricted Mode on
+ * every folder, the welcome page with Coder's ad, code-server in the title,
+ * an empty secondary side bar. These tables are what the runtime changes,
+ * each with what it hides and why. Every entry was checked by running the
+ * pinned build headless with and without it and reading its UI, so a version
  * bump must re-check them: code-server-defaults.test.ts fails until
  * DEFAULTS_VERIFIED_ON matches CODE_SERVER_VERSION.
  *
@@ -25,7 +28,7 @@
  *   folder's own .vscode/settings.json cannot set a window-scoped setting
  *   such as chat.disableAIFeatures: VS Code applies only resource-scoped
  *   folder settings in a workspace opened from a file. Checked headless on
- *   4.146.0 with a folder setting it false.
+ *   stock 4.146.0 with a folder setting it false.
  *
  * Defaults contributed by the bundled extension (configurationDefaults) were
  * tried first and rejected: they register after the startup editor is
@@ -35,8 +38,8 @@ import { promises as fsp } from 'fs';
 import path from 'path';
 import { parse, type ParseError } from 'jsonc-parser';
 
-/** The code-server version the tables below were checked against. */
-export const DEFAULTS_VERIFIED_ON = '4.146.0';
+/** The code-server build the tables below were checked against. */
+export const DEFAULTS_VERIFIED_ON = '4.146.0-ah2';
 
 export interface LaunchFlagDefault {
   /** Argv entries, flag first. */
@@ -54,7 +57,7 @@ export const DEFAULT_LAUNCH_FLAGS: readonly LaunchFlagDefault[] = [
   {
     argv: ['--app-name', 'Agent Hub'],
     hides: 'the name code-server in the page title',
-    why: 'Replaces the {{app}} placeholder code-server uses for its product name in titles.',
+    why: 'Our build renames the product, but the window title still comes from this flag, which defaults to code-server.',
   },
   {
     argv: ['--disable-getting-started-override'],
@@ -81,7 +84,7 @@ export const ENFORCED_SETTINGS: readonly SettingDefault[] = [
     value: true,
     hides:
       'Copilot chat view and secondary side bar, the Toggle Chat and Agent Status title bar items, the Copilot status bar item, the sign-in prompts, and Copilot inline suggestions',
-    why: 'Editor AI in Code mode is bring-your-own-key through Agent Hub, and the agent lives in the Hub panel. Disables the built-in Copilot Chat extension; inline suggestions from other extensions keep working.',
+    why: 'Editor AI in Code mode is bring-your-own-key through Agent Hub, and the agent lives in the Hub panel. Our build already defaults it to true and removes the chat entry points even when it is false; enforced as well so a future build that misses one stays covered. Inline suggestions from other extensions, including our Tab completions, keep working.',
   },
 ];
 
@@ -103,13 +106,7 @@ export const DEFAULT_SETTINGS: readonly SettingDefault[] = [
     key: 'workbench.secondarySideBar.defaultVisibility',
     value: 'hidden',
     hides: 'an empty secondary side bar on a new workspace',
-    why: 'Upstream opens it for the chat view, which is off here.',
-  },
-  {
-    key: 'chat.agentsControl.enabled',
-    value: false,
-    hides: 'the Agent Status entry in the title bar',
-    why: 'Agent sessions are run from the Agent Hub panel.',
+    why: 'Upstream opens it for the chat view; our build has no chat view, and the side bar still opens empty without this.',
   },
   {
     key: 'extensions.ignoreRecommendations',

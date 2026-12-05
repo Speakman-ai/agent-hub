@@ -199,17 +199,43 @@ permissions are listed in `docs/deployment/OIDC-SETUP.md`.
 
 Builds published before the move to the current AWS account remain in the
 old bucket, `agent-hub-prod-releases`, in the previous account. They were not
-copied and this account cannot read them; the first build in the new bucket is
-the revision `electron/code-server-release.ts` should point at.
+copied and this account cannot read them.
 
-To point the app at a published build:
+## Pointing the desktop app at a build
+
+The last step of every bump, after the workflow has published:
 
 ```sh
 node editor-build/scripts/editor-build.mjs release-ts manifest.json
 ```
 
-prints `CODE_SERVER_VERSION` and `CODE_SERVER_ASSETS` to paste into
-`electron/code-server-release.ts`.
+prints `CODE_SERVER_UPSTREAM_VERSION`, `CODE_SERVER_REVISION` and
+`CODE_SERVER_ASSETS` (file name, SHA-256 and size per target, no URLs) to
+paste over the same constants in `electron/code-server-release.ts`. Fetch the
+manifest from `code-server/<version>/manifest.json` in the release bucket.
+`electron/code-server-release.test.ts` fails if the pasted block and what
+`release-ts` would print disagree, or a target is missing. Then re-verify the
+defaults table (`electron/code-server-defaults.ts`, `DEFAULTS_VERIFIED_ON`).
+
+The app never has the bucket name in source. A packaged build takes the
+bucket root from its update feed (`<root>/desktop/stable` in
+`app-update.yml`, which the release scripts write from
+`AGENT_HUB_RELEASE_BUCKET`) and downloads
+`<root>/code-server/<version>/<file>`. A build made without the release
+scripts has no feed, and Code mode reports that its editor is not configured.
+An unpackaged run (`npm run dev:local`) reads `AGENT_HUB_EDITOR_DOWNLOAD_BASE`
+(an https root, or http on localhost, laid out like the bucket), else
+`AGENT_HUB_RELEASE_BUCKET` and `AGENT_HUB_RELEASE_REGION`. There is no other
+source and no fallback to Coder's release: whatever serves the file, it must
+match the pinned SHA-256.
+
+On the first Code mode open after an app update that moves the pin, the app
+downloads the new build, and once it has started removes the older version
+directories under `<userData>/code-server/` (Coder's stock build included).
+The profile (`user-data`, `extensions`, `data`) is shared across versions and
+kept: our patches leave `applicationName` and `dataFolderName` alone, so no
+storage path moves. Offline on that first open, the download fails, Code mode
+says so and the session opens in chat; the old version is not run.
 
 ## macOS signing
 

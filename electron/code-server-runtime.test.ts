@@ -54,6 +54,7 @@ import {
   readBundledExtension,
   createCodeServerRuntime,
   sha256Hex,
+  staleInstallDirs,
   type CodeServerProgress,
 } from './code-server-runtime.js';
 import {
@@ -114,8 +115,10 @@ let fetchMock: ReturnType<typeof vi.fn>;
 let downloadBody: Uint8Array<ArrayBuffer>;
 let healthy: boolean;
 
+const DOWNLOAD_BASE = 'https://releases-test.s3.us-east-2.amazonaws.com';
+
 function assetUrl() {
-  return CODE_SERVER_ASSETS['linux-x64'].url;
+  return `${DOWNLOAD_BASE}/code-server/${CODE_SERVER_VERSION}/${CODE_SERVER_ASSETS['linux-x64'].name}`;
 }
 
 function runtime(overrides: Partial<Parameters<typeof createCodeServerRuntime>[0]> = {}) {
@@ -124,6 +127,7 @@ function runtime(overrides: Partial<Parameters<typeof createCodeServerRuntime>[0
     platform: 'linux',
     arch: 'x64',
     fetch: fetchMock as unknown as typeof fetch,
+    downloadBase: { configured: true, baseUrl: DOWNLOAD_BASE, source: 'release-feed' },
     env: { PATH: '/usr/bin', CODE_SERVER_HOST: '0.0.0.0', PORT: '80', PASSWORD: 'leak' },
     socketDir: path.join(tmp, 'sock'),
     healthTimeoutMs: 500,
@@ -284,7 +288,71 @@ describe('ensureCodeServer', () => {
       .ensureCodeServer()
       .catch((e: unknown) => e)) as CodeServerError;
     expect(err.code).toBe('download');
-    expect(err.message).toBe('Could not download the code editor (HTTP 503 from github.com).');
+    expect(err.message).toBe(
+      'Could not download the code editor (HTTP 503 from releases-test.s3.us-east-2.amazonaws.com).',
+    );
+  });
+
+  it('never falls back to another source when ours cannot be fetched', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('.tar.gz')) throw new TypeError('fetch failed');
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const err = (await runtime()
+      .ensureCodeServer()
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('download');
+    expect(err.message).toMatch(/Could not download the code editor: fetch failed/);
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls).toEqual([assetUrl()]);
+    expect(urls.join(' ')).not.toMatch(/github|coder/);
+  });
+
+  it('does not keep or fall back to a cached stock build when ours fails its checksum', async () => {
+    const root = path.join(tmp, 'code-server');
+    const stock = path.join(root, '4.146.0');
+    mkdirSync(path.join(stock, 'lib'), { recursive: true });
+    writeFileSync(path.join(stock, 'lib', 'node'), '');
+    writeFileSync(path.join(stock, '.agent-hub-sha256'), 'cf7e82ca\n');
+    downloadBody = new Uint8Array(1024).fill(1);
+    const err = (await runtime()
+      .ensureCodeServer()
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('checksum');
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual([assetUrl()]);
+    expect(spawnMock).not.toHaveBeenCalled();
+    // The failed upgrade leaves the old install alone; only a successful start removes it.
+    expect(existsSync(stock)).toBe(true);
+  });
+
+  it('reports a build without a download location as not configured, without fetching', async () => {
+    const err = (await runtime({
+      downloadBase: { configured: false, reason: 'Code mode’s editor is not configured.' },
+    })
+      .ensureCodeServer()
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err).toBeInstanceOf(CodeServerError);
+    expect(err.code).toBe('not-configured');
+    expect(err.message).toBe('Code mode’s editor is not configured.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('treats a missing download location as not configured', async () => {
+    const err = (await runtime({ downloadBase: undefined })
+      .ensureCodeServer()
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('not-configured');
+    expect(err.message).toMatch(/not configured in this build/);
+  });
+
+  it('still runs an installed build when the download location is not configured', async () => {
+    await runtime().ensureCodeServer();
+    fetchMock.mockClear();
+    const install = await runtime({
+      downloadBase: { configured: false, reason: 'not configured' },
+    }).ensureCodeServer();
+    expect(install.version).toBe(CODE_SERVER_VERSION);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('refuses a platform without a build', async () => {
@@ -470,6 +538,108 @@ describe('startCodeServer', () => {
       .catch((e: unknown) => e)) as CodeServerError;
     expect(err.code).toBe('folder');
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('upgrade from a cached stock install', () => {
+  const STOCK = '4.146.0';
+
+  /** What an app on Coder's stock build leaves under <userData>/code-server. */
+  function seedStockInstall() {
+    const root = path.join(tmp, 'code-server');
+    const stock = path.join(root, STOCK);
+    mkdirSync(path.join(stock, 'lib'), { recursive: true });
+    writeFileSync(path.join(stock, 'lib', 'node'), '');
+    writeFileSync(
+      path.join(stock, '.agent-hub-sha256'),
+      'cf7e82ca5fe1df664d43a43d900c3c9710f8f3403a5e8d0e18f6a12d10d7401b\n',
+    );
+    mkdirSync(path.join(root, '4.145.0.partial'), { recursive: true });
+    const profile = {
+      settings: path.join(root, 'user-data', 'User', 'settings.json'),
+      keybindings: path.join(root, 'user-data', 'User', 'keybindings.json'),
+      state: path.join(root, 'user-data', 'User', 'globalStorage', 'state.vscdb'),
+      extension: path.join(root, 'extensions', 'acme.theme-1.0.0', 'package.json'),
+      extensionsJson: path.join(root, 'extensions', 'extensions.json'),
+      log: path.join(root, 'data', 'code-server', 'coder-logs', 'x.log'),
+    };
+    const contents: Record<string, string> = {
+      settings: '{ "editor.fontSize": 15 }',
+      keybindings: '[]',
+      state: 'sqlite bytes',
+      extension: '{ "name": "theme", "version": "1.0.0" }',
+      extensionsJson: '[]',
+      log: 'old log',
+    };
+    for (const [key, file] of Object.entries(profile)) {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, contents[key]);
+    }
+    return { root, stock, profile, contents };
+  }
+
+  it('downloads ours with progress, starts it, then removes the stock install and keeps the profile', async () => {
+    const { root, stock, profile, contents } = seedStockInstall();
+    const progress: CodeServerProgress[] = [];
+    const logs: string[] = [];
+    const rt = runtime({ log: (m) => logs.push(m) });
+    const instance = await rt.startCodeServer({
+      folder: workFolder(),
+      onProgress: (p) => progress.push(p),
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(assetUrl(), expect.anything());
+    expect(progress.filter((p) => p.phase === 'download').length).toBeGreaterThan(1);
+    const [cmd] = spawnMock.mock.calls[0] as unknown as [string];
+    expect(cmd).toBe(path.join(root, CODE_SERVER_VERSION, 'lib', 'node'));
+    expect(instance.port).toBeGreaterThan(0);
+
+    await vi.waitFor(() => {
+      expect(existsSync(stock)).toBe(false);
+      expect(existsSync(path.join(root, '4.145.0.partial'))).toBe(false);
+    });
+    expect(existsSync(path.join(root, CODE_SERVER_VERSION, 'lib', 'node'))).toBe(true);
+    for (const [key, file] of Object.entries(profile)) {
+      expect(readFileSync(file, 'utf8')).toBe(contents[key]);
+    }
+    expect(existsSync(path.join(root, 'config.yaml'))).toBe(true);
+    expect(logs).toContain(`code-server: removed the old editor install ${STOCK}`);
+  });
+
+  it('keeps the old install until ours has started', async () => {
+    const { stock } = seedStockInstall();
+    healthy = false;
+    const err = (await runtime()
+      .startCodeServer({ folder: workFolder() })
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err.code).toBe('timeout');
+    expect(existsSync(stock)).toBe(true);
+  });
+
+  it('offline on the first open after the update: reports the download failure and never runs the stock build', async () => {
+    const { stock } = seedStockInstall();
+    fetchMock.mockImplementation(async () => {
+      throw new TypeError('fetch failed');
+    });
+    const err = (await runtime()
+      .startCodeServer({ folder: workFolder() })
+      .catch((e: unknown) => e)) as CodeServerError;
+    expect(err).toBeInstanceOf(CodeServerError);
+    expect(err.code).toBe('download');
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(existsSync(stock)).toBe(true);
+  });
+
+  it('lists only editor install dirs as stale', async () => {
+    const { root } = seedStockInstall();
+    mkdirSync(path.join(root, CODE_SERVER_VERSION), { recursive: true });
+    mkdirSync(path.join(root, '4.140.0-ah1'), { recursive: true });
+    mkdirSync(path.join(root, 'downloads'), { recursive: true });
+    writeFileSync(path.join(root, '4.0.0'), 'a file, not an install');
+    expect(
+      (await staleInstallDirs(root, CODE_SERVER_VERSION)).map((d) => path.basename(d)),
+    ).toEqual(['4.140.0-ah1', '4.145.0.partial', STOCK]);
+    expect(await staleInstallDirs(path.join(tmp, 'missing'), CODE_SERVER_VERSION)).toEqual([]);
   });
 });
 
