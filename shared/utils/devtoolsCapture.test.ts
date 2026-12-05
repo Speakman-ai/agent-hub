@@ -131,6 +131,7 @@ describe('maskCaptureRecord', () => {
         responseHeaders: { 'Set-Cookie': 'c=3' },
       },
     ],
+    documentUrl: 'http://localhost:3000/?token=doc',
     target: { sessionId: null, type: 'page', url: 'http://localhost:3000/' },
   };
 
@@ -141,6 +142,7 @@ describe('maskCaptureRecord', () => {
     expect(masked.url).toBe(`https://api.example.com/?token=${M}`);
     expect(masked.pageUrl).toBe(`http://localhost:3000/?token=${M}`);
     expect(masked.initiator?.url).toBe(`http://localhost:3000/app.js?key=${M}`);
+    expect(masked.documentUrl).toBe(`http://localhost:3000/?token=${M}`);
     expect(masked.redirects[0]).toEqual({
       url: `https://api.example.com/old?code=${M}`,
       status: 302,

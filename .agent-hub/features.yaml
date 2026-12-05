@@ -837,6 +837,40 @@ features:
       - shared/utils/desktopRunWorkspace.ts
       - mobile/src/screens/ChatScreen.tsx
 
+  - id: devtools-agent-tool
+    name: Agent devtools tool (inspect the Code mode debug browser)
+    aliases: [devtools tool, debug browser inspect, agent console errors, agent network requests, inspect browser]
+    description: >-
+      Desktop app only. When a session has a Code mode window open on this machine, its prompt documents
+      the `devtools` ReAct tool and the agent can read the window's debug browser: open tabs, console
+      messages (by level, text, since), uncaught errors and unhandled rejections with stacks, network
+      requests (by status or class, resource type, URL substring or glob, method, failed, since), one
+      request's headers, timing, initiator and request or response body, an element's outer HTML, box
+      model, computed styles and matched CSS rules, the accessibility tree (whole page or a selector),
+      cookies, localStorage, sessionStorage and IndexedDB names, and viewport, full-page or element
+      screenshots saved to a file with the page's visible text. Observations start with counts (shown,
+      total, dropped from the buffer), say when recording is paused or detached and show navigation and
+      gap markers, and suggest a filter when results are cut. Cookie values, credential headers and
+      secret-looking storage values are masked. Local dev origins are open; on other sites a blocked site
+      refuses every op, records made on a blocked site are withheld, and an "ask" site asks the human before storage or body reads (a body by its own request's site). A cloud session running on the desktop reads only local dev origins until its Hub's site policy can be checked there. A session with no
+      Code mode window gets an error telling it to open the Browser view; a session not running in the
+      desktop app gets "not available here". A session only ever reads its own window.
+    route: /#/chat
+    steps:
+      - Open a session in Code mode in the desktop app and open the Browser view (CmdOrCtrl+Alt+U)
+      - Load a local app with a console error and a failing request in the Browser view
+      - Ask the agent why the page is blank
+      - Ask it for the computed styles of an element and for a full-page screenshot
+      - Open a public site in another tab and ask the agent to read its cookies
+    proof:
+      - The agent's reply cites the console error and the failed request it read with devtools errors and network
+      - The dom observation lists the element's box and styles, and the screenshot observation names a saved image path with the page text
+      - Cookie values on the public site show as [masked]; with an "ask" policy on that site an approval card appears before storage is read
+    paths:
+      - shared/utils/devtoolsTool.ts
+      - electron/debug-browser-inspect.ts
+      - server/devtools/**
+
   - id: code-mode-window
     name: Code mode (VS Code editor on a desktop-run or local-server session)
     aliases: [code mode, open in code mode, code-server, vs code editor, editor window, cloud mode]

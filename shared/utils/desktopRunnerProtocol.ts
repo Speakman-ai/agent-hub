@@ -79,6 +79,13 @@ export const DESKTOP_RUNNER_IPC_PREVIEW_OP = 'agenthub:desktop-runner:preview-op
 /** Main to server: the result of one preview op (`{ type, id, result }`). */
 export const DESKTOP_RUNNER_IPC_PREVIEW_RESULT = 'agenthub:desktop-runner:preview-result';
 /**
+ * Server to main: one `devtools` op on the debug browser of a session's Code
+ * mode window (`{ type, id, request: DevtoolsRequest }`, see devtoolsTool.ts).
+ */
+export const DESKTOP_RUNNER_IPC_DEVTOOLS_OP = 'agenthub:desktop-runner:devtools-op';
+/** Main to server: `{ type, id, result: DevtoolsResult }`. */
+export const DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT = 'agenthub:desktop-runner:devtools-result';
+/**
  * Server to main: push a session's checked branch (`DesktopRunnerPushRequest`).
  * Main holds the Hub key, so main runs the push and answers the Hub itself.
  */

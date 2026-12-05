@@ -35,6 +35,8 @@ import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_OUT,
+  DESKTOP_RUNNER_IPC_DEVTOOLS_OP,
+  DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT,
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
   parsePreviewExclusionsMessage,
@@ -94,6 +96,7 @@ import {
   type RemoveLocalWorktreeResult,
 } from './local-worktree.js';
 import { createLocalCodeModeFolders } from './local-code-mode-folder.js';
+import type { DevtoolsRequest, DevtoolsResult } from '../../shared/utils/devtoolsTool.js';
 import { LocalFinalizeGitError } from './local-finalize-git.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
@@ -133,6 +136,13 @@ export interface HostPreviewOpMessage extends LocalPreviewDriveRequest {
   id: string;
   /** The Hub the session belongs to; null when this machine no longer knows it. */
   hubUrl: string | null;
+}
+
+/** Server to main: run one devtools op on a session's debug browser. */
+export interface HostDevtoolsOpMessage {
+  type: typeof DESKTOP_RUNNER_IPC_DEVTOOLS_OP;
+  id: string;
+  request: DevtoolsRequest;
 }
 
 /** Server to main: the folder Code mode opens, or why there is none. */
@@ -264,6 +274,7 @@ export interface LocalRunnerHostDeps {
     msg:
       | HostOutboundMessage
       | HostPreviewOpMessage
+      | HostDevtoolsOpMessage
       | DesktopRunnerPushRequest
       | HostCodeModeFolderResult
       | TurnSnapshotMessage,
@@ -315,6 +326,8 @@ export interface LocalRunnerHostDeps {
   ) => LocalPreviewManager | null;
   /** How long a preview op may take in Electron before it fails. */
   previewOpTimeoutMs?: number;
+  /** How long a devtools op may take in Electron before it is reported as timed out. */
+  devtoolsOpTimeoutMs?: number;
   /** How long to wait for the Hub to answer a verify request. */
   verifyTimeoutMs?: number;
   /**
@@ -485,6 +498,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     { resolve: (r: LocalPreviewDriveResult) => void; timer: ReturnType<typeof setTimeout> }
   >();
   const previewOpTimeoutMs = deps.previewOpTimeoutMs ?? 90_000;
+  const devtoolsOpTimeoutMs = deps.devtoolsOpTimeoutMs ?? 30_000;
+  const pendingDevtools = new Map<
+    string,
+    { op: string; resolve: (r: DevtoolsResult) => void; timer: ReturnType<typeof setTimeout> }
+  >();
   const verifyTimeoutMs = deps.verifyTimeoutMs ?? 30_000;
   const pendingVerify = new Map<
     string,
@@ -974,6 +992,70 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       ...(typeof r.imageBase64 === 'string' ? { imageBase64: r.imageBase64 } : {}),
       ...(typeof r.url === 'string' || r.url === null ? { url: r.url } : {}),
     });
+  }
+
+  /**
+   * Run one devtools op on the debug browser of the session's Code mode
+   * window. The request names the session's Hub (null for a session of this
+   * server), so main only ever looks in that session's own window.
+   */
+  function driveDevtools(
+    sessionId: string,
+    action: DevtoolsRequest['action'],
+    opts: { expectOrigin?: string | null; expectRequestUrl?: string } = {},
+  ): Promise<DevtoolsResult> {
+    const id = randomUUID();
+    const op = action.op;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingDevtools.delete(id);
+        resolve({
+          ok: false,
+          op,
+          code: 'timeout',
+          error: 'The desktop app did not answer the devtools op in time.',
+        });
+      }, devtoolsOpTimeoutMs);
+      pendingDevtools.set(id, { op, resolve, timer });
+      const request: DevtoolsRequest = {
+        sessionId,
+        hubUrl: sessionLink(sessionId)?.hubUrl ?? null,
+        action,
+        ...(opts.expectOrigin !== undefined ? { expectOrigin: opts.expectOrigin } : {}),
+        ...(opts.expectRequestUrl !== undefined ? { expectRequestUrl: opts.expectRequestUrl } : {}),
+      };
+      try {
+        deps.send({ type: DESKTOP_RUNNER_IPC_DEVTOOLS_OP, id, request });
+      } catch (err) {
+        clearTimeout(timer);
+        pendingDevtools.delete(id);
+        resolve({
+          ok: false,
+          op,
+          code: 'failed',
+          error: (err as Error).message || 'IPC send failed.',
+        });
+      }
+    });
+  }
+
+  function devtoolsResult(raw: { id?: unknown; result?: unknown }) {
+    if (typeof raw.id !== 'string') return;
+    const pending = pendingDevtools.get(raw.id);
+    if (!pending) return;
+    pendingDevtools.delete(raw.id);
+    clearTimeout(pending.timer);
+    const r = raw.result as Partial<DevtoolsResult> | null | undefined;
+    if (!r || typeof r !== 'object' || typeof r.ok !== 'boolean') {
+      pending.resolve({
+        ok: false,
+        op: pending.op,
+        code: 'failed',
+        error: 'Malformed devtools result.',
+      });
+      return;
+    }
+    pending.resolve(r as DevtoolsResult);
   }
 
   /** Snapshot the turn's folder in main; a no-op unless snapshotTurns is on. */
@@ -2263,6 +2345,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       previewResult(raw as { id?: unknown; result?: unknown });
       return true;
     }
+    if (closed.type === DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT) {
+      devtoolsResult(raw as { id?: unknown; result?: unknown });
+      return true;
+    }
     const msg = raw as Partial<HostInboundMessage>;
     if (msg.type !== DESKTOP_RUNNER_IPC_IN || typeof msg.hubUrl !== 'string' || !msg.frame) {
       return false;
@@ -2351,6 +2437,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     /** Sessions with a Hub turn running here, from setup to the end (reviews too). */
     busySessionIds: (): string[] => [...busySessions],
     drivePreview,
+    driveDevtools,
     /** Ask main for a turn snapshot (Code mode's Agent changes view); local chat turns use it too. */
     snapshotTurn,
     /** Preview verify through the session's Hub. */

@@ -1111,3 +1111,28 @@ describe('Code mode window close, quit and routed commands', () => {
     expect(windows[0].panelCalls).toContain('remove-menu');
   });
 });
+
+describe('Code mode windows: debug browser lookup for agent tools', () => {
+  it("returns only the asking session's own window, on the Hub it asked from", async () => {
+    const h = setup();
+    await h.manager.open(TARGET);
+    await h.manager.open({ ...TARGET, sessionId: 's-local', hub: 'local' });
+    const browsers = h.windows.map((w, i) => {
+      const browser = { id: i } as never;
+      w.debugBrowser = () => browser;
+      return browser;
+    });
+    expect(h.manager.debugBrowserFor('s-1', TARGET.hubUrl)?.browser).toBe(browsers[0]);
+    // The Hub is matched by origin.
+    expect(h.manager.debugBrowserFor('s-1', `${TARGET.hubUrl}/`)?.browser).toBe(browsers[0]);
+    // Another Hub, another session, or no Hub (a local session) never reach it.
+    expect(h.manager.debugBrowserFor('s-1', 'https://other.example.com')).toBeNull();
+    expect(h.manager.debugBrowserFor('s-1', null)).toBeNull();
+    expect(h.manager.debugBrowserFor('s-2', TARGET.hubUrl)).toBeNull();
+    // A local session's window is found without a Hub, and only that way.
+    expect(h.manager.debugBrowserFor('s-local', null)?.browser).toBe(browsers[1]);
+    expect(h.manager.debugBrowserFor('s-local', TARGET.hubUrl)).toBeNull();
+    h.windows[0].close();
+    expect(h.manager.debugBrowserFor('s-1', TARGET.hubUrl)).toBeNull();
+  });
+});

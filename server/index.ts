@@ -439,6 +439,7 @@ import {
   nodeLocalPreviewDeps,
   setLocalPreviewContext,
 } from './desktop-runner/local-preview.js';
+import { setDevtoolsContext } from './devtools/devtools-react.js';
 import { SELECTABLE_ENGINES, type SupportedEngine } from './engine-availability.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { verifyApiKey as verifyPersonalApiKey } from './api-keys-store.js';
@@ -3729,6 +3730,8 @@ const localRunnerHost = attachLocalRunnerHostIpc(
 localTurnSnapshots = localRunnerHost
   ? createLocalTurnSnapshots(localRunnerHost.snapshotTurn)
   : null;
+// The devtools tool reads the debug browser of a session's Code mode window.
+if (localRunnerHost) setDevtoolsContext({ drive: localRunnerHost.driveDevtools });
 if (localRunnerHost?.preview) {
   const localPreview = localRunnerHost.preview;
   setLocalPreviewContext({

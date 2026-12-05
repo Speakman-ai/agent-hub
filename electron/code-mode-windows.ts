@@ -553,6 +553,26 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return liveEntry(sessionId)?.win.browserCapture() ?? null;
   }
 
+  /**
+   * The debug browser and recorder of one session's window, for agent tools.
+   * `hubUrl` names the Hub the session belongs to; null means a session of
+   * this app's own local server. A tool only ever reaches the window of the
+   * session that asked, on the Hub it asked from.
+   */
+  function debugBrowserFor(
+    sessionId: string,
+    hubUrl: string | null,
+  ): { browser: DebugBrowser; capture: CaptureRecorder | null } | null {
+    const key = hubUrl ? codeModeWindowKey(hubUrl, sessionId) : null;
+    for (const entry of windows.values()) {
+      if (entry.sessionId !== sessionId || !isLive(entry)) continue;
+      if (key ? entry.hub !== 'remote' || entry.key !== key : entry.hub !== 'local') continue;
+      const browser = entry.win.debugBrowser();
+      return browser ? { browser, capture: entry.win.browserCapture() } : null;
+    }
+    return null;
+  }
+
   /** Move focus to the next pane of the session's window; false when it has no window. */
   function switchFocus(sessionId: string): boolean {
     const entry = liveEntry(sessionId);
@@ -710,6 +730,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     openInBrowser,
     browserOf,
     captureOf,
+    debugBrowserFor,
     focusPanelTab,
     isFocused,
     openFile,

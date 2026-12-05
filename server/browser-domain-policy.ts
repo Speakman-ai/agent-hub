@@ -168,6 +168,14 @@ export interface BrowserGateRequest {
    * `"null"` when opaque, null or absent when it could not be read.
    */
   pageOrigin?: string | null;
+  /**
+   * Treat the op as one that changes or exposes something, so an `ask` site
+   * raises an approval, whatever its name (devtools storage and body reads).
+   * Defaults to `isGatedBrowserOp(op)`.
+   */
+  gated?: boolean;
+  /** What the approval card says the op does; defaults to a click / type description. */
+  description?: string;
 }
 
 export type BrowserGateResult =
@@ -199,6 +207,7 @@ export function describeBrowserBlock(by: string): string {
 }
 
 function describeOp(req: BrowserGateRequest): string {
+  if (req.description) return req.description.slice(0, 300);
   const target = (req.target ?? '').trim().slice(0, 200) || 'the page';
   if (req.op === 'type') {
     const text = (req.text ?? '').slice(0, TYPED_TEXT_PREVIEW_CHARS);
@@ -276,7 +285,7 @@ export function createBrowserDomainGate(
   };
 
   const gate = async (req: BrowserGateRequest): Promise<BrowserGateResult> => {
-    const gated = isGatedBrowserOp(req.op);
+    const gated = req.gated ?? isGatedBrowserOp(req.op);
     const urlHost = req.url ? normalizeBrowserLoginDomain(req.url) : null;
     // about:blank popups and srcdoc frames inherit their creator's origin;
     // data: documents are opaque. Act on them as the creator's site, or ask.

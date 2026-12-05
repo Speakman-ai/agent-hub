@@ -220,6 +220,53 @@ describe('attaching', () => {
   });
 });
 
+describe('commands for page reads', () => {
+  it('reports every protocol event of the tab to a watcher until it unsubscribes', () => {
+    const { recorder, dbg } = setup();
+    const seen: Array<[string, string | undefined]> = [];
+    const stop = recorder.watchProtocol(1, (method, _params, sessionId) =>
+      seen.push([method, sessionId]),
+    );
+    dbg.event('Page.frameAttached', { frameId: 'f' });
+    dbg.event('Target.attachedToTarget', {
+      sessionId: 'child',
+      targetInfo: { type: 'iframe', url: 'https://x.example.com/' },
+    });
+    dbg.event('Page.frameNavigated', { frame: { id: 'f' } }, 'child');
+    expect(seen).toEqual([
+      ['Page.frameAttached', undefined],
+      ['Target.attachedToTarget', undefined],
+      ['Page.frameNavigated', 'child'],
+    ]);
+    expect(recorder.childTargets(1)).toEqual([
+      { sessionId: 'child', type: 'iframe', url: 'https://x.example.com/' },
+    ]);
+    stop();
+    dbg.event('Page.frameDetached', { frameId: 'f' });
+    expect(seen).toHaveLength(3);
+  });
+
+  it('sends a command to a child session', async () => {
+    const { recorder, dbg } = setup();
+    await recorder.command(1, 'Page.enable', {}, 'child');
+    expect(dbg.sent('Page.enable').at(-1)).toMatchObject({ sessionId: 'child' });
+  });
+
+  it("sends on the recorder's own client while recording, and refuses otherwise", async () => {
+    const { recorder, dbg } = setup();
+    dbg.responses['DOM.getDocument'] = () => ({ root: { nodeId: 1 } });
+    await expect(recorder.command(1, 'DOM.getDocument', { depth: 0 })).resolves.toEqual({
+      root: { nodeId: 1 },
+    });
+    expect(dbg.sent('DOM.getDocument')[0].params).toEqual({ depth: 0 });
+    expect(dbg.attachCalls).toHaveLength(1);
+    await expect(recorder.command(9, 'DOM.getDocument')).rejects.toThrow('not recorded');
+    recorder.pause(1);
+    await expect(recorder.command(1, 'DOM.getDocument')).rejects.toThrow('paused');
+    expect(dbg.sent('DOM.getDocument')).toHaveLength(1);
+  });
+});
+
 describe('network requests', () => {
   it('assembles one record from the event sequence, with timing and initiator', () => {
     const { recorder, dbg } = setup();
@@ -1763,5 +1810,87 @@ describe('robustness', () => {
     recorder.dispose();
     expect(dbg.attached).toBe(false);
     expect(recorder.attachState(1)).toBeNull();
+  });
+});
+
+describe('provenance', () => {
+  const consoleFrom = (dbg: any, executionContextId: number, text: string, sessionId?: string) =>
+    dbg.event(
+      'Runtime.consoleAPICalled',
+      {
+        type: 'log',
+        args: [{ type: 'string', value: text }],
+        executionContextId,
+        timestamp: Date.now() + 60_000,
+        stackTrace: {
+          callFrames: [
+            {
+              functionName: 'log',
+              url: 'https://app.example.test/shared.js',
+              lineNumber: 0,
+              columnNumber: 0,
+            },
+          ],
+        },
+      },
+      sessionId,
+    );
+
+  it('records the origin of the context that logged, and keeps it after the frame goes', () => {
+    const { recorder, dbg } = setup();
+    dbg.event('Runtime.executionContextCreated', {
+      context: { id: 1, origin: 'https://app.example.test', auxData: { frameId: 'main' } },
+    });
+    dbg.event('Runtime.executionContextCreated', {
+      context: { id: 7, origin: 'https://blocked.example.test', auxData: { frameId: 'f' } },
+    });
+    consoleFrom(dbg, 7, 'from the iframe');
+    consoleFrom(dbg, 1, 'from the page');
+    consoleFrom(dbg, 99, 'from an unknown context');
+    // The iframe is removed: its context goes, its message stays labelled.
+    dbg.event('Runtime.executionContextDestroyed', { executionContextId: 7 });
+    const recs = recorder.query(1, 'console', { noMarkers: true })!.records as any[];
+    expect(recs.map((r) => [r.text, r.contextOrigin])).toEqual([
+      ['from the iframe', 'https://blocked.example.test'],
+      ['from the page', 'https://app.example.test'],
+      ['from an unknown context', null],
+    ]);
+    consoleFrom(dbg, 7, 'after it went');
+    expect(
+      (recorder.query(1, 'console', { noMarkers: true })!.records.at(-1) as any).contextOrigin,
+    ).toBeNull();
+  });
+
+  it('keys contexts by session and forgets them on a clear or a detach', () => {
+    const { recorder, dbg } = setup();
+    dbg.event(
+      'Runtime.executionContextCreated',
+      { context: { id: 1, origin: 'https://worker.example.test' } },
+      'worker-session',
+    );
+    consoleFrom(dbg, 1, 'main context 1');
+    consoleFrom(dbg, 1, 'worker context 1', 'worker-session');
+    dbg.event('Runtime.executionContextsCleared', {}, 'worker-session');
+    consoleFrom(dbg, 1, 'after clear', 'worker-session');
+    const recs = recorder.query(1, 'console', { noMarkers: true })!.records as any[];
+    expect(recs.map((r) => r.contextOrigin)).toEqual([null, 'https://worker.example.test', null]);
+    expect(recorder.stats().sideBytes[1]).toBe(0);
+  });
+
+  it('records the origin of a thrown exception and the document of a request', () => {
+    const { recorder, dbg } = setup();
+    dbg.event('Runtime.executionContextCreated', {
+      context: { id: 3, origin: 'https://blocked.example.test' },
+    });
+    dbg.event('Runtime.exceptionThrown', {
+      timestamp: Date.now() + 60_000,
+      exceptionDetails: { exceptionId: 1, text: 'Uncaught Error: x', executionContextId: 3 },
+    });
+    const [exc] = recorder.query(1, 'exceptions', { noMarkers: true })!.records as any[];
+    expect(exc.contextOrigin).toBe('https://blocked.example.test');
+    request(dbg, 'r1', 'https://app.example.test/api', {
+      documentURL: 'https://blocked.example.test/frame',
+    });
+    expect(network(recorder)[0].documentUrl).toBe('https://blocked.example.test/frame');
   });
 });
