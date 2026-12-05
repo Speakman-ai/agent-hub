@@ -461,8 +461,14 @@ export async function runDevtoolsControlStep(
     );
     if (notice) lines.splice(3, 0, notice);
     lines.push(...trailer(tab));
+    const data = r.data as DevtoolsControlData;
     return done(
-      { markdown: finish(lines.join('\n')), hostExit: 0, hostDetail: op },
+      {
+        markdown: finish(lines.join('\n')),
+        hostExit: 0,
+        hostDetail: op,
+        ...(data.dialog ? { dialogOpen: true } : {}),
+      },
       'ok',
       tab?.url ?? at,
     );

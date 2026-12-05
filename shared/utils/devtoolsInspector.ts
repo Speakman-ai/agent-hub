@@ -99,6 +99,8 @@ export interface InspectorTabState {
   title: string;
   url: string;
   loading: boolean;
+  /** The tab whose page opened this one. */
+  openerId?: number | null;
 }
 
 export const NO_BROWSER_MESSAGE =
@@ -412,6 +414,7 @@ export function createDebugBrowserInspector(deps: InspectorDeps) {
       active: t.id === activeId,
       loading: t.loading,
       capture: capture?.attachState(t.id) ?? null,
+      ...(typeof t.openerId === 'number' ? { openerId: t.openerId } : {}),
     };
   }
 

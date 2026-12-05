@@ -214,8 +214,38 @@ export const FOCUS_ELEMENT = `function (mode) {
 }`;
 
 /** What a field (`this`) holds after typing; passwords are not read back. */
+/**
+ * Whether a checkbox, radio or switch (`this`, or the control of a label
+ * `this`) is checked: the input's own state, else aria-checked. Null when it
+ * is none of these.
+ */
+export const CHECKED_STATE = `function () {
+  const el = this.tagName === 'LABEL' && this.control ? this.control : this;
+  if (el.tagName === 'INPUT' && /^(checkbox|radio)$/i.test(el.type || '')) return { checked: !!el.checked };
+  const aria = el.getAttribute && el.getAttribute('aria-checked');
+  if (aria === 'true' || aria === 'false') return { checked: aria === 'true' };
+  return { checked: null };
+}`;
+
+/**
+ * Mark a field (`this`) as holding a flow's secret value: its text is drawn
+ * as dots whatever its type becomes later, so screenshots show no value, and
+ * control ops that read the field back report only its length. The value
+ * itself is untouched; the page holds it like anything typed into it.
+ */
+export const MASK_SECRET_FIELD = `function () {
+  // Marked in this isolated world (the page cannot see or clear it), so every
+  // later read of the field by a control op treats it as secret.
+  this.__agentHubSecret = true;
+  this.style.setProperty('-webkit-text-security', 'disc', 'important');
+  return { ok: this.style.getPropertyValue('-webkit-text-security') === 'disc' || this.style.cssText.indexOf('text-security') >= 0 };
+}`;
+
 export const READ_FIELD = `function () {
-  if (this.tagName === 'INPUT' && String(this.type).toLowerCase() === 'password') return { password: true, chars: String(this.value).length };
+  if (this.__agentHubSecret || (this.tagName === 'INPUT' && String(this.type).toLowerCase() === 'password')) {
+    const v = typeof this.value === 'string' ? this.value : (this.innerText || '');
+    return { password: true, chars: String(v).length };
+  }
   const v = typeof this.value === 'string' ? this.value : (this.innerText || '');
   return { value: v.slice(0, 200), chars: v.length };
 }`;
@@ -224,15 +254,16 @@ export const READ_FIELD = `function () {
  * Choose options of a select (`this`) by value or visible label, exact
  * first, then ignoring case, and fire input and change as a person's choice would.
  */
-export const SELECT_OPTIONS = `function (values) {
+export const SELECT_OPTIONS = `function (values, exact) {
   if (this.tagName !== 'SELECT') return { ok: false, error: 'not a select element' };
   const opts = Array.from(this.options);
   const label = (o) => String(o.label || o.textContent || '').replace(/\\s+/g, ' ').trim();
   const chosen = [];
+  if (!values.length && !this.multiple) return { ok: false, error: 'a single-choice select always has an option chosen; it cannot be cleared' };
   for (const want of values) {
     const w = String(want);
-    const hit = opts.find((o) => o.value === w) || opts.find((o) => label(o) === w) ||
-      opts.find((o) => o.value.toLowerCase() === w.toLowerCase() || label(o).toLowerCase() === w.toLowerCase());
+    const hit = exact ? opts.find((o) => o.value === w) : (opts.find((o) => o.value === w) || opts.find((o) => label(o) === w) ||
+      opts.find((o) => o.value.toLowerCase() === w.toLowerCase() || label(o).toLowerCase() === w.toLowerCase()));
     if (!hit) return { ok: false, error: 'no option ' + JSON.stringify(w), options: opts.slice(0, 40).map((o) => label(o) + (o.value !== label(o) ? ' (' + o.value + ')' : '')) };
     if (hit.disabled) return { ok: false, error: 'option ' + JSON.stringify(label(hit)) + ' is disabled' };
     chosen.push(hit);

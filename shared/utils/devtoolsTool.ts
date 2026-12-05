@@ -39,6 +39,14 @@ import {
   type DevtoolsDebuggerAction,
   type DevtoolsDebuggerData,
 } from './devtoolsDebugger.js';
+import {
+  DEVTOOLS_FLOW_OPS,
+  isDevtoolsFlowOp,
+  parseDevtoolsFlowAction,
+  type DevtoolsFlowAction,
+  type DevtoolsFlowInternalAction,
+  type DevtoolsFlowInternalData,
+} from './devtoolsFlows.js';
 
 export const DEVTOOLS_TOOL = 'devtools';
 
@@ -63,12 +71,13 @@ export function isDevtoolsPerfOp(op: string): op is DevtoolsPerfOp {
   return (DEVTOOLS_PERF_OPS as readonly string[]).includes(op);
 }
 
-/** Every op the tool accepts: reads, control ops (devtoolsControl.ts), measuring ops, then debugger ops (devtoolsDebugger.ts). */
+/** Every op the tool accepts: reads, control ops (devtoolsControl.ts), measuring ops, debugger ops (devtoolsDebugger.ts), then recorded flows (devtoolsFlows.ts). */
 export const DEVTOOLS_OPS: readonly string[] = [
   ...DEVTOOLS_READ_OPS,
   ...DEVTOOLS_CONTROL_OPS,
   ...DEVTOOLS_PERF_OPS,
   ...DEVTOOLS_DEBUGGER_OPS,
+  ...DEVTOOLS_FLOW_OPS,
 ];
 export const DEVTOOLS_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_OPS);
 
@@ -286,7 +295,8 @@ export type DevtoolsAction =
       gc: boolean;
       /** Diff against the tab's previous snapshot taken this turn. */
       compare?: 'previous';
-    } & TabArg);
+    } & TabArg)
+  | DevtoolsFlowAction;
 
 /**
  * How a trace or coverage run is framed: around a reload of the tab, around
@@ -495,6 +505,7 @@ export function parseDevtoolsAction(
   }
   if (isDevtoolsControlOp(op)) return parseDevtoolsControlAction(op, raw, tabArg);
   if (isDevtoolsDebuggerOp(op)) return parseDevtoolsDebuggerAction(op, raw, tabArg);
+  if (isDevtoolsFlowOp(op)) return parseDevtoolsFlowAction(op, raw);
   const text = str(raw.text);
   switch (op) {
     case 'tabs':
@@ -744,6 +755,8 @@ export interface DevtoolsTabInfo {
   documentOrigin?: string | null;
   /** Security origins of the child frames (iframes); null when they could not be read. */
   frameOrigins?: string[] | null;
+  /** The tab whose page opened this one (a popup), as Chromium reported it; absent otherwise. */
+  openerId?: number | null;
 }
 
 /**
@@ -977,7 +990,8 @@ export type DevtoolsOkData =
   | ({ op: 'screenshot' } & DevtoolsScreenshotData)
   | DevtoolsControlData
   | DevtoolsPerfData
-  | DevtoolsDebuggerData;
+  | DevtoolsDebuggerData
+  | DevtoolsFlowInternalData;
 
 export type DevtoolsResult =
   | {
@@ -1002,7 +1016,7 @@ export interface DevtoolsRequest {
    * `probe` answers whether the session has a Code mode window; `end_turn`
    * stops and discards the session's running trace and coverage.
    */
-  action: DevtoolsAction | { op: 'probe' } | { op: 'end_turn' };
+  action: DevtoolsAction | { op: 'probe' } | { op: 'end_turn' } | DevtoolsFlowInternalAction;
   /**
    * The origin the server checked policy for. Electron refuses the op when
    * the tab is on another origin by the time it runs.

@@ -45,6 +45,8 @@ import {
   isDevtoolsDebuggerOp,
   type DevtoolsDebuggerAction,
 } from '../../shared/utils/devtoolsDebugger.js';
+import { runDevtoolsFlowStep, type FlowStepDeps } from './devtools-flows.js';
+import { isDevtoolsFlowOp, type DevtoolsFlowAction } from '../../shared/utils/devtoolsFlows.js';
 import {
   isDevtoolsControlOp,
   type DevtoolsControlAction,
@@ -139,6 +141,11 @@ export interface DevtoolsStepOutcome {
   hostDetail: string;
   /** The site policy refused the op; the rest of the batch must not run. */
   haltRemaining?: string;
+  /**
+   * A control op that ran: whether it left a JavaScript dialog open, which
+   * means the action stopped at the dialog instead of completing.
+   */
+  dialogOpen?: boolean;
 }
 
 export interface DevtoolsStepDeps {
@@ -165,6 +172,8 @@ export interface DevtoolsStepDeps {
   audit?: typeof logBrowserToolAudit;
   /** The tool the ops run under; the Code mode debug browser when absent. */
   surface?: DevtoolsSurface;
+  /** Recorded flows: the session folder and where placeholder values come from. */
+  flows?: Pick<FlowStepDeps, 'worktree' | 'credentialValues' | 'isCancelled'>;
 }
 
 /**
@@ -464,7 +473,7 @@ export async function devtoolsAvailableFor(
 export function devtoolsPromptSection(firstMessage: boolean): string {
   if (!firstMessage) {
     return `\n\n## Debug browser (devtools tool)
-This session's Code mode window has a debug browser. Use \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Read: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`. Drive and change: \`navigate\`, \`click\`, \`type\`, \`press\`, \`wait\`, \`evaluate\`, \`intercept\`, \`emulate\`, \`throttle\` and more; \`status\` lists what is active. Measure: \`trace\`, \`heap\`, \`coverage\`. Debug: \`set_breakpoint\`, \`scope\`, \`resume\`.`;
+This session's Code mode window has a debug browser. Use \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Read: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`. Drive and change: \`navigate\`, \`click\`, \`type\`, \`press\`, \`wait\`, \`evaluate\`, \`intercept\`, \`emulate\`, \`throttle\` and more; \`status\` lists what is active. Measure: \`trace\`, \`heap\`, \`coverage\`. Debug: \`set_breakpoint\`, \`scope\`, \`resume\`. Flows: \`flow_list\`, \`flow_run\`.`;
   }
   return `\n\n## Debug browser (devtools tool)
 This session's Code mode window has a debug browser (the **Browser view**) that records console, errors and network over the DevTools protocol, and that you can drive. Use the \`devtools\` ReAct tool (naked \`<agenthub:react>\` block, never a code fence). Every op takes optional \`tab\` (an id from \`tabs\`; default the active tab). List ops take \`limit\` and \`since\` (a record id, \`"5m"\`, or an ISO time); results show newest last with counts and a hint when cut.
@@ -495,6 +504,11 @@ Debug JavaScript (lines are 1-based; locations are worktree files through source
 - \`{"op":"set_breakpoint","file":"src/App.tsx","line":42,"condition":"user.id === 3"}\` (or \`"url":"*/assets/app*.js"\` for a script by URL); \`"log":"total is {total}"\` makes a logpoint that writes \`[logpoint b1] …\` to the console without pausing. Breakpoints and exception pausing are removed when your turn ends unless you pass \`"keep":true\`. \`{"op":"breakpoints"}\` lists them, \`{"op":"remove_breakpoint","id":"b1"}\` (or \`"all":true\`) removes them. \`{"op":"pause_on_exceptions","state":"uncaught|all|none"}\`, \`{"op":"pause"}\`.
 - Trigger the code (click, navigate), then \`{"op":"wait_for_pause","timeoutMs":10000}\`: where it stopped and the source around it. \`{"op":"call_stack"}\`, \`{"op":"scope","frame":0}\` (locals and closures; \`"path":"user.address"\` expands one value, \`"globals":["store"]\` reads globals; secret-looking names are masked), \`{"op":"evaluate_on_frame","frame":0,"expression":"items.length"}\`, \`step_over\`, \`step_into\`, \`step_out\`, \`{"op":"resume"}\`. Library code is skipped when stepping (\`{"op":"debugger","blackbox":false}\` to step into it).
 - A paused page never stays frozen: it resumes on its own after 60 s with no debugger op from you (\`{"op":"debugger","pauseTimeoutSec":120}\`, at most 300), when your turn ends, and when the human presses Resume or Reset in the Browser view, which shows "Paused by agent". Your next result tells you when that happened. While paused, clicks, typing and evaluate are refused: resume first.
+Recorded flows (the person records them with the Record button in the Browser view; files in \`.agent-hub/flows/\` of the session folder, which you may also edit directly; they are validated on load):
+- \`{"op":"flow_list"}\`, \`{"op":"flow_show","name":"Login"}\` (steps, selectors and the placeholders each run asks for).
+- \`{"op":"flow_run","name":"Login","from":3,"baseUrl":"http://localhost:5173"}\`: runs each step as the control ops above (same policy and approvals per step) and answers in one line when it passes; on failure it names the step and why, with a screenshot and the console errors and failed requests since the run started. Rerun it while you fix a bug. A step that stops at a confirm or prompt fails, unless it carries the person's recorded answer (\`"dialog":"accept"\` or \`"dismiss"\`, a prompt's answer recorded as a placeholder, \`"dialogPlaceholder"\`, asked for like any other, or \`"dialogText"\` written by you; settable with flow_edit). Placeholders (passwords and other secrets) are never in the file: by default the person types them in the Browser view when the run asks; or emit an \`agenthub:credential-request\` whose field keys are the placeholder names and pass its requestId as \`"credentials"\`. Never ask for these values in chat, and never read them back from the page (evaluate, accessibility, dom).
+- \`{"op":"flow_edit","name":"Login","remove":[4]}\`, \`"insert":{"at":2,"step":{…}}\`, \`"replace":{"step":3,"with":{…}}\`, \`"placeholder":{"step":2,"name":"email"}\`, \`"steps":[…]\`, \`"rename"\`, \`"description"\`.
+- \`{"op":"flow_export","name":"Login","path":"e2e/tests/login.spec.ts","overwrite":false}\`: writes a Playwright test into the session folder (the repo's test folder when no path), reading placeholders from \`FLOW_<NAME>\` environment variables; it never replaces a file unless \`overwrite\` is true.
 Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken. Local dev origins are open. Other sites follow the human's site policy: a blocked site refuses every op, clicks and typing on an "ask" site wait for approval, and evaluate, cookie and storage writes and interception wait for approval on any site the human has not allowed. The human sees the browser. While your op runs, the tab is covered so their input cannot mix with yours, and they can press Take over: your op then stops (busy), and so do ops you queued for that tab. Each op has about 27 s from arriving to answering.`;
 }
 
@@ -822,6 +836,8 @@ export function formatDevtoolsData(
     case 'heap':
     case 'coverage':
       return [head, '', ...formatPerfData(data)];
+    case 'flow_internal':
+      return [head];
     default:
       return [head, '', data.summary];
   }
@@ -911,6 +927,14 @@ export async function runDevtoolsReActStep(
     });
     return out;
   };
+  if (isDevtoolsFlowOp(op) && surface === DEBUG_BROWSER_SURFACE) {
+    // Listing, showing, editing and exporting read files; only a run needs the window.
+    const out = await runDevtoolsFlowStep(sessionId, action as DevtoolsFlowAction, {
+      ...deps,
+      ...deps.flows,
+    });
+    return done(out, `flow ${out.hostDetail}`, null);
+  }
   if (!deps.context) {
     return done(
       { markdown: DEVTOOLS_NOT_HERE_MARKDOWN, hostExit: 2, hostDetail: 'devtools_not_here' },

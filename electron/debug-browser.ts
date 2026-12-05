@@ -519,6 +519,8 @@ export interface BrowserTabState {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** The tab whose page opened this one (a popup); null for the person's own tabs. */
+  openerId?: number | null;
   /** The page's process is gone or hung; the pane offers Reload. */
   crashed: 'gone' | 'unresponsive' | null;
   /**
@@ -585,6 +587,8 @@ interface Tab {
   crashed: 'gone' | 'unresponsive' | null;
   /** Nothing loaded yet: the pane shows its hint instead of a white page. */
   blank: boolean;
+  /** The tab whose page opened this one (a popup); null for the person's own tabs. */
+  openerId: number | null;
 }
 
 export type DebugBrowserEvent = 'tab-created' | 'tab-navigated' | 'tab-closed' | 'tab-input';
@@ -635,6 +639,7 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
         canGoBack: false,
         canGoForward: false,
         crashed: 'gone',
+        openerId: tab.openerId,
         ...capture,
       };
     }
@@ -649,6 +654,7 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
       canGoBack: wc.navigationHistory.canGoBack(),
       canGoForward: wc.navigationHistory.canGoForward(),
       crashed: tab.crashed,
+      openerId: tab.openerId,
       ...capture,
     };
   }
@@ -730,7 +736,7 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
         action: 'allow',
         // The popup becomes a tab and keeps its opener, so sign-in popups work.
         createWindow: (options) => {
-          const child = addTab(options.webContents);
+          const child = addTab(options.webContents, tab.id);
           // Chromium made the page and fills the adopted contents itself, maybe
           // with no navigation at all (window.open('') then document.write).
           if (options.webContents) child.blank = false;
@@ -796,7 +802,8 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
     if (deps.onKey) wc.on('before-input-event', deps.onKey);
   }
 
-  function addTab(adopt?: unknown): Tab {
+  /** `openerId`: the tab whose page opened this one (a popup); absent for the person's own new tabs. */
+  function addTab(adopt?: unknown, openerId?: number): Tab {
     const view = deps.createView(adopt);
     const tab: Tab = {
       id: nextId++,
@@ -805,10 +812,11 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
       faviconUrl: null,
       crashed: null,
       blank: true,
+      openerId: openerId ?? null,
     };
     tabs.push(tab);
     wire(tab);
-    events.emit('tab-created', { id: tab.id });
+    events.emit('tab-created', { id: tab.id, openerId: openerId ?? null });
     return tab;
   }
 

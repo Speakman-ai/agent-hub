@@ -163,6 +163,19 @@ describe('debug browser inspector: routing and errors', () => {
     expect(t.resolve).toHaveBeenLastCalledWith('s-1', null);
   });
 
+  it('names the tab that opened a popup in the tabs list', async () => {
+    const t = setup({
+      tabs: [
+        tab(1, 'http://localhost:3000/'),
+        { ...tab(2, 'http://localhost:3000/help'), openerId: 1 },
+      ],
+    });
+    const data = okData(await t.run({ op: 'tabs' })) as {
+      tabs: Array<{ id: number; openerId?: number }>;
+    };
+    expect(data.tabs.map((x) => x.openerId)).toEqual([undefined, 1]);
+  });
+
   it('says to open the Browser view when the session has no window', async () => {
     const t = setup({ noWindow: true });
     expect(await t.run({ op: 'console' })).toEqual({

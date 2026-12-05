@@ -623,6 +623,12 @@ describe('tab bookkeeping', () => {
     expect(views[1].adopted).toBe(popup);
     expect(last().tabs).toHaveLength(2);
     expect(last().activeId).toBe(2);
+    // The popup names the tab that opened it; the person's own tabs name none.
+    expect(last().tabs.map((t) => t.openerId)).toEqual([null, 1]);
+    const created: unknown[] = [];
+    browser.events.on('tab-created', (e: unknown) => created.push(e));
+    browser.open('https://other.example.com', { newTab: true });
+    expect(created).toEqual([{ id: 3, openerId: null }]);
   });
 
   it('shows an adopted popup that Chromium fills without navigating', () => {

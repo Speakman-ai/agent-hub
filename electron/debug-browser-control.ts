@@ -78,6 +78,8 @@ import {
   FOCUS_FRAME,
   POINT_FRAME,
   READ_FIELD,
+  MASK_SECRET_FIELD,
+  CHECKED_STATE,
   READY_STATE,
   RESOLVE_TARGET,
   SCROLL_POSITION,
@@ -92,6 +94,14 @@ import {
   type DevtoolsDebuggerAction,
 } from '../shared/utils/devtoolsDebugger.js';
 import type { BrowserDebugger } from './debug-browser-debugger.js';
+import {
+  FLOW_MAX_PLACEHOLDERS,
+  isDevtoolsFlowInternalOp,
+  parseFlowSecretToken,
+  type DevtoolsFlowInternalAction,
+  type DevtoolsFlowInternalData,
+} from '../shared/utils/devtoolsFlows.js';
+import type { FlowRunSecrets } from './debug-browser-flows.js';
 
 /** The person's input this recent means they are using the tab. */
 export const HUMAN_IDLE_MS = 1500;
@@ -370,6 +380,11 @@ export function reachText(r: InterceptReach): string {
 }
 
 /** The default answer to a dialog: alerts and leave-page prompts go through; questions wait for the agent. */
+/** The prompt text an op carries for a prompt it opens and accepts. */
+function dialogTextOf(a: DevtoolsControlAction): string | undefined {
+  return 'dialogText' in a && typeof a.dialogText === 'string' ? a.dialogText : undefined;
+}
+
 export function dialogAnswer(
   dialog: DevtoolsDialogInfo,
   policy: DialogPolicy | undefined,
@@ -1378,6 +1393,8 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     handled: Array<DevtoolsDialogInfo & { accepted: boolean }>,
     body: () => Promise<T>,
     decide: (d: DevtoolsDialogInfo) => boolean | null = (d) => answerFor(tc, d, policy),
+    /** Typed into a prompt this op opens, when it accepts it. */
+    promptText?: string,
   ): Promise<T> {
     // Dialog events arrive outside the op's async context; answer within it,
     // so the answer meets the op's checks (site, Reset, takeover, still running).
@@ -1394,7 +1411,8 @@ export function createBrowserControl(deps: BrowserControlDeps) {
         return;
       }
       handled.push({ ...d, accepted: answer });
-      const send = () => answerDialog(tc, answer);
+      const send = () =>
+        answerDialog(tc, answer, answer && d.type === 'prompt' ? promptText : undefined);
       (scope ? opScope.run(scope, send) : send()).catch((err: unknown) => {
         log(`[control] answering a dialog failed: ${(err as Error)?.message ?? err}`);
       });
@@ -2117,444 +2135,514 @@ export function createBrowserControl(deps: BrowserControlDeps) {
           );
         }
         handled.push({ ...tc.dialog, accepted: answer });
-        await answerDialog(tc, answer);
+        await answerDialog(
+          tc,
+          answer,
+          answer && tc.dialog.type === 'prompt' ? dialogTextOf(a) : undefined,
+        );
       }
-      return withDialogs(tc, policy, handled, async () => {
-        switch (a.op) {
-          case 'click': {
-            const info = await waitTarget(
-              tc,
-              a.target,
-              a.index,
-              a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-              { enabled: true, uncovered: true },
-            );
-            await clickAt(tabId, info.center!.x, info.center!.y, a);
-            await settle(tabId, mark);
-            const verb =
-              a.clickCount === 2
-                ? 'Double-clicked'
-                : a.button === 'right'
-                  ? 'Right-clicked'
-                  : 'Clicked';
-            return data(
-              `${verb} ${info.desc}${info.count > 1 ? ` (match ${(a.index ?? 0) + 1} of ${info.count})` : ''}.`,
-            );
-          }
-          case 'hover': {
-            const info = await waitTarget(
-              tc,
-              a.target,
-              a.index,
-              a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-              { uncovered: true },
-            );
-            await mouse(tabId, { type: 'mouseMoved', x: info.center!.x, y: info.center!.y });
-            await opSleep(100);
-            return data(`Hovered over ${info.desc}.`);
-          }
-          case 'type': {
-            // One path with or without a target: find the field, focus it,
-            // clear it unless appending, type, read it back.
-            let desc: string;
-            let objectId: string;
-            if (a.target) {
+      return withDialogs(
+        tc,
+        policy,
+        handled,
+        async () => {
+          switch (a.op) {
+            case 'click': {
               const info = await waitTarget(
                 tc,
                 a.target,
                 a.index,
                 a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-                { enabled: true, editable: true },
+                { enabled: true, uncovered: true },
               );
-              desc = info.desc ?? a.target;
-              objectId = await elementObject(tc, a.target, a.index);
-            } else {
-              await assertInputLands(tabId);
-              const active = await callInPage(tc, ACTIVE_ELEMENT, [], { byValue: false });
-              if (!active?.objectId) {
-                throw new ControlError(
-                  'not_interactable',
-                  'No text field has keyboard focus, so nothing was typed. Pass "target" (the field), or click it first.',
-                );
+              const checkedNow = async (): Promise<boolean | null> => {
+                const objectId = await elementObject(tc, a.target, a.index);
+                const r = await callInPage(tc, CHECKED_STATE, [], { objectId });
+                return typeof r?.checked === 'boolean' ? r.checked : null;
+              };
+              if (a.ensure) {
+                const want = a.ensure === 'checked';
+                const before = await checkedNow();
+                if (before === null) {
+                  throw new ControlError(
+                    'not_interactable',
+                    `${info.desc} is not a checkbox, radio or switch, so it cannot be made ${a.ensure}.`,
+                  );
+                }
+                if (before === want) {
+                  await release(tc);
+                  return data(`${info.desc} is already ${a.ensure}; not clicked.`);
+                }
               }
-              objectId = active.objectId as string;
-              const field = await callInPage(tc, FIELD_INFO, [], { objectId });
-              desc = `the focused ${field?.desc ?? 'element'}`;
-              if (!field?.editable || field.disabled || field.readonly) {
-                throw new ControlError(
-                  'not_interactable',
-                  `${desc} does not take typed text (${field?.disabled ? 'disabled' : field?.readonly ? 'read-only' : 'not a text field'}), so nothing was typed. Use {"op":"press"} for keys.`,
-                );
+              await clickAt(tabId, info.center!.x, info.center!.y, a);
+              await settle(tabId, mark);
+              if (a.ensure) {
+                const after = await checkedNow().catch(() => null);
+                await release(tc);
+                if (after !== (a.ensure === 'checked')) {
+                  throw new ControlError(
+                    'failed',
+                    `${info.desc} is not ${a.ensure} after the click.`,
+                  );
+                }
+                return data(`Clicked ${info.desc}; it is ${a.ensure} now.`);
               }
-            }
-            // Replace selects what the field holds; append puts the caret at its end.
-            const focus = await callInPage(tc, FOCUS_ELEMENT, [a.clear ? 'clear' : 'end'], {
-              objectId,
-            });
-            if (!focus?.focused) {
-              throw new ControlError(
-                'not_interactable',
-                `${desc} did not take keyboard focus, so nothing was typed.`,
+              const verb =
+                a.clickCount === 2
+                  ? 'Double-clicked'
+                  : a.button === 'right'
+                    ? 'Right-clicked'
+                    : 'Clicked';
+              return data(
+                `${verb} ${info.desc}${info.count > 1 ? ` (match ${(a.index ?? 0) + 1} of ${info.count})` : ''}.`,
               );
             }
-            if (a.clear && focus.had) {
-              await keyEvents(
-                tabId,
-                chordEvents({ modifiers: [], key: keyDefinition('Backspace')! }),
-              );
-            }
-            // A field that cannot place its caret from script (email, number
-            // inputs) gets there with the End key.
-            if (!a.clear && focus.atEnd === false) {
-              await keyEvents(tabId, chordEvents({ modifiers: [], key: keyDefinition('End')! }));
-            }
-            await typeText(tabId, a.text);
-            let after = '';
-            const v = await callInPage(tc, READ_FIELD, [], { objectId }).catch(() => null);
-            if (v?.password) after = ` The field holds ${v.chars} character(s).`;
-            else if (v && typeof v.value === 'string') {
-              after = ` The field now holds ${JSON.stringify(cutText(v.value, 120))}${v.chars > 120 ? ` (${v.chars} chars)` : ''}.`;
-            }
-            if (a.submit)
-              await keyEvents(tabId, chordEvents({ modifiers: [], key: keyDefinition('Enter')! }));
-            await release(tc);
-            await settle(tabId, mark);
-            return data(
-              `Typed ${a.text.length} character(s) into ${desc}${a.submit ? ' and pressed Enter' : ''}.${after}`,
-            );
-          }
-          case 'select': {
-            const info = await waitTarget(
-              tc,
-              a.target,
-              a.index,
-              a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-              { enabled: true, attachedOnly: true },
-            );
-            if (info.tag !== 'select') {
-              throw new ControlError(
-                'not_interactable',
-                `${info.desc} is not a <select>. For a custom dropdown, click it, then click the option.`,
-              );
-            }
-            const objectId = await elementObject(tc, a.target, a.index);
-            const r = await callInPage(tc, SELECT_OPTIONS, [a.values], { objectId });
-            await release(tc);
-            if (!r?.ok) {
-              throw new ControlError(
-                'no_match',
-                `${info.desc}: ${r?.error ?? 'could not choose'}.${r?.options ? ` Options: ${r.options.join('; ')}` : ''}`,
-              );
-            }
-            await settle(tabId, mark);
-            return data(
-              `Selected ${r.chosen.map((c: string) => JSON.stringify(c)).join(', ')} in ${info.desc}.`,
-            );
-          }
-          case 'press': {
-            let desc = '';
-            if (a.target) {
+            case 'hover': {
               const info = await waitTarget(
                 tc,
                 a.target,
                 a.index,
                 a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-                { enabled: true },
+                { uncovered: true },
               );
-              const objectId = await elementObject(tc, a.target, a.index);
-              const focus = await callInPage(tc, FOCUS_ELEMENT, ['keep'], { objectId });
-              await release(tc);
-              // Keys go to whatever has focus: if the target did not take it,
-              // they would land on another element (Enter submitting another form).
+              await mouse(tabId, { type: 'mouseMoved', x: info.center!.x, y: info.center!.y });
+              await opSleep(100);
+              return data(`Hovered over ${info.desc}.`);
+            }
+            case 'type': {
+              // One path with or without a target: find the field, focus it,
+              // clear it unless appending, type, read it back.
+              let desc: string;
+              let objectId: string;
+              if (a.target) {
+                const info = await waitTarget(
+                  tc,
+                  a.target,
+                  a.index,
+                  a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
+                  { enabled: true, editable: true },
+                );
+                desc = info.desc ?? a.target;
+                objectId = await elementObject(tc, a.target, a.index);
+              } else {
+                await assertInputLands(tabId);
+                const active = await callInPage(tc, ACTIVE_ELEMENT, [], { byValue: false });
+                if (!active?.objectId) {
+                  throw new ControlError(
+                    'not_interactable',
+                    'No text field has keyboard focus, so nothing was typed. Pass "target" (the field), or click it first.',
+                  );
+                }
+                objectId = active.objectId as string;
+                const field = await callInPage(tc, FIELD_INFO, [], { objectId });
+                desc = `the focused ${field?.desc ?? 'element'}`;
+                if (!field?.editable || field.disabled || field.readonly) {
+                  throw new ControlError(
+                    'not_interactable',
+                    `${desc} does not take typed text (${field?.disabled ? 'disabled' : field?.readonly ? 'read-only' : 'not a text field'}), so nothing was typed. Use {"op":"press"} for keys.`,
+                  );
+                }
+              }
+              if (a.secret) {
+                // A held secret is masked before it is typed, so no screenshot of
+                // the page shows it afterwards, even if the page reveals the field.
+                const masked = await callInPage(tc, MASK_SECRET_FIELD, [], { objectId }).catch(
+                  () => null,
+                );
+                if (!masked?.ok) {
+                  throw new ControlError(
+                    'failed',
+                    `${desc} could not be masked, so the held value was not typed into it.`,
+                  );
+                }
+              }
+              // Replace selects what the field holds; append puts the caret at its end.
+              const focus = await callInPage(tc, FOCUS_ELEMENT, [a.clear ? 'clear' : 'end'], {
+                objectId,
+              });
               if (!focus?.focused) {
                 throw new ControlError(
                   'not_interactable',
-                  `${info.desc} does not take keyboard focus, so no keys were sent. Target a focusable element (a field, button or link), or click it first.`,
+                  `${desc} did not take keyboard focus, so nothing was typed.`,
                 );
               }
-              desc = ` in ${info.desc}`;
+              if (a.clear && focus.had) {
+                await keyEvents(
+                  tabId,
+                  chordEvents({ modifiers: [], key: keyDefinition('Backspace')! }),
+                );
+              }
+              // A field that cannot place its caret from script (email, number
+              // inputs) gets there with the End key.
+              if (!a.clear && focus.atEnd === false) {
+                await keyEvents(tabId, chordEvents({ modifiers: [], key: keyDefinition('End')! }));
+              }
+              await typeText(tabId, a.text);
+              let after = '';
+              const v = await callInPage(tc, READ_FIELD, [], { objectId }).catch(() => null);
+              if (v?.password || a.secret)
+                after = ` The field holds ${v?.chars ?? 0} character(s).`;
+              else if (v && typeof v.value === 'string') {
+                after = ` The field now holds ${JSON.stringify(cutText(v.value, 120))}${v.chars > 120 ? ` (${v.chars} chars)` : ''}.`;
+              }
+              if (a.submit)
+                await keyEvents(
+                  tabId,
+                  chordEvents({ modifiers: [], key: keyDefinition('Enter')! }),
+                );
+              await release(tc);
+              await settle(tabId, mark);
+              return data(
+                `Typed ${a.text.length} character(s) into ${desc}${a.submit ? ' and pressed Enter' : ''}.${after}`,
+              );
             }
-            for (const chord of a.keys) await keyEvents(tabId, chordEvents(chord));
-            await settle(tabId, mark);
-            return data(`Pressed ${a.keyNames.join(', ')}${desc}.`);
-          }
-          case 'scroll': {
-            const step = a.amount ?? 600;
-            let point: { x: number; y: number };
-            let what = 'the page';
-            let objectId: string | undefined;
-            if (a.target) {
-              const info = await waitTarget(tc, a.target, a.index, CONTROL_DEFAULT_TIMEOUT_MS, {});
-              point = info.center!;
-              what = info.desc ?? a.target;
-              objectId = await elementObject(tc, a.target, a.index);
-            } else point = await viewportCenter(tabId);
-            if (a.direction === 'top' || a.direction === 'bottom') {
+            case 'select': {
+              const info = await waitTarget(
+                tc,
+                a.target,
+                a.index,
+                a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
+                { enabled: true, attachedOnly: true },
+              );
+              if (info.tag !== 'select') {
+                throw new ControlError(
+                  'not_interactable',
+                  `${info.desc} is not a <select>. For a custom dropdown, click it, then click the option.`,
+                );
+              }
+              const objectId = await elementObject(tc, a.target, a.index);
+              const r = await callInPage(tc, SELECT_OPTIONS, [a.values, !!a.exact], { objectId });
+              await release(tc);
+              if (!r?.ok) {
+                throw new ControlError(
+                  'no_match',
+                  `${info.desc}: ${r?.error ?? 'could not choose'}.${r?.options ? ` Options: ${r.options.join('; ')}` : ''}`,
+                );
+              }
+              await settle(tabId, mark);
+              return data(
+                r.chosen.length
+                  ? `Selected ${r.chosen.map((c: string) => JSON.stringify(c)).join(', ')} in ${info.desc}.`
+                  : `Cleared the selection in ${info.desc}.`,
+              );
+            }
+            case 'press': {
+              let desc = '';
+              if (a.target) {
+                const info = await waitTarget(
+                  tc,
+                  a.target,
+                  a.index,
+                  a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
+                  { enabled: true },
+                );
+                const objectId = await elementObject(tc, a.target, a.index);
+                const focus = await callInPage(tc, FOCUS_ELEMENT, ['keep'], { objectId });
+                await release(tc);
+                // Keys go to whatever has focus: if the target did not take it,
+                // they would land on another element (Enter submitting another form).
+                if (!focus?.focused) {
+                  throw new ControlError(
+                    'not_interactable',
+                    `${info.desc} does not take keyboard focus, so no keys were sent. Target a focusable element (a field, button or link), or click it first.`,
+                  );
+                }
+                desc = ` in ${info.desc}`;
+              }
+              for (const chord of a.keys) await keyEvents(tabId, chordEvents(chord));
+              await settle(tabId, mark);
+              return data(`Pressed ${a.keyNames.join(', ')}${desc}.`);
+            }
+            case 'scroll': {
+              const step = a.amount ?? 600;
+              let point: { x: number; y: number };
+              let what = 'the page';
+              let objectId: string | undefined;
+              if (a.target) {
+                const info = await waitTarget(
+                  tc,
+                  a.target,
+                  a.index,
+                  CONTROL_DEFAULT_TIMEOUT_MS,
+                  {},
+                );
+                point = info.center!;
+                what = info.desc ?? a.target;
+                objectId = await elementObject(tc, a.target, a.index);
+              } else point = await viewportCenter(tabId);
+              if (a.direction === 'top' || a.direction === 'bottom') {
+                const pos = await callInPage(
+                  tc,
+                  SCROLL_TO_EDGE,
+                  [a.direction],
+                  objectId ? { objectId } : {},
+                );
+                await release(tc);
+                return data(
+                  `Scrolled ${what} to the ${a.direction} (y ${pos?.y ?? '?'} of ${pos?.max ?? '?'}).`,
+                );
+              }
+              const dx = a.direction === 'left' ? -step : a.direction === 'right' ? step : 0;
+              const dy = a.direction === 'up' ? -step : a.direction === 'down' ? step : 0;
+              await wheel(tabId, point.x, point.y, dx, dy);
+              await opSleep(150);
               const pos = await callInPage(
                 tc,
-                SCROLL_TO_EDGE,
-                [a.direction],
+                SCROLL_POSITION,
+                [],
                 objectId ? { objectId } : {},
-              );
+              ).catch(() => null);
               await release(tc);
               return data(
-                `Scrolled ${what} to the ${a.direction} (y ${pos?.y ?? '?'} of ${pos?.max ?? '?'}).`,
+                `Scrolled ${what} ${a.direction} by ${step}px${pos ? ` (y ${pos.y} of ${pos.maxY})` : ''}.`,
               );
             }
-            const dx = a.direction === 'left' ? -step : a.direction === 'right' ? step : 0;
-            const dy = a.direction === 'up' ? -step : a.direction === 'down' ? step : 0;
-            await wheel(tabId, point.x, point.y, dx, dy);
-            await opSleep(150);
-            const pos = await callInPage(
-              tc,
-              SCROLL_POSITION,
-              [],
-              objectId ? { objectId } : {},
-            ).catch(() => null);
-            await release(tc);
-            return data(
-              `Scrolled ${what} ${a.direction} by ${step}px${pos ? ` (y ${pos.y} of ${pos.maxY})` : ''}.`,
-            );
-          }
-          case 'upload': {
-            const root = worktree;
-            if (!root)
-              throw new ControlError(
-                'failed',
-                "This session's worktree is not on this computer, so there is nothing to upload from.",
+            case 'upload': {
+              const root = worktree;
+              if (!root)
+                throw new ControlError(
+                  'failed',
+                  "This session's worktree is not on this computer, so there is nothing to upload from.",
+                );
+              const paths: string[] = [];
+              for (const f of a.files) {
+                const r = await resolvePath(root, f);
+                if (!r.ok)
+                  throw new ControlError(
+                    'refused',
+                    `${r.error} Uploads come only from files inside the session worktree.`,
+                  );
+                paths.push(r.path);
+              }
+              const info = await waitTarget(
+                tc,
+                a.target,
+                a.index,
+                a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
+                { attachedOnly: true },
               );
-            const paths: string[] = [];
-            for (const f of a.files) {
-              const r = await resolvePath(root, f);
-              if (!r.ok)
+              const el = await elementObject(tc, a.target, a.index);
+              const input = await callInPage(tc, FILE_INPUT_FOR, [], {
+                objectId: el,
+                byValue: false,
+              });
+              if (!input?.objectId) {
+                throw new ControlError(
+                  'not_interactable',
+                  `${info.desc} is not a file input and holds none. Target the <input type="file"> or its label.`,
+                );
+              }
+              const meta = await callInPage(tc, FILE_INPUT_INFO, [], { objectId: input.objectId });
+              if (paths.length > 1 && !meta?.multiple) {
+                throw new ControlError(
+                  'bad_request',
+                  `${info.desc} takes one file; ${paths.length} were given.`,
+                );
+              }
+              await pageCmd(tabId, 'DOM.setFileInputFiles', {
+                files: paths,
+                objectId: input.objectId,
+              });
+              await release(tc);
+              await settle(tabId, mark);
+              return data(
+                `Attached ${a.files.map((f) => JSON.stringify(f)).join(', ')} to ${info.desc}.`,
+              );
+            }
+            case 'wait':
+              return data(await waitFor(tc, a));
+            case 'evaluate': {
+              const r = await evaluate(tc, a);
+              return data(
+                r.exception
+                  ? 'The script threw.'
+                  : `Evaluated ${a.expression.length} character(s) of script${r.frame ? ` in frame ${r.frame.id} (${r.frame.origin ?? 'no site'}${r.frame.outOfProcess ? ', out of process' : ''})` : ''}.`,
+                r,
+              );
+            }
+            case 'set_cookie': {
+              const url2 = await cookieUrl(tc);
+              checkCookieDomain(tc, a.domain);
+              const res = await pageCmd(tabId, 'Network.setCookie', {
+                name: a.name,
+                value: a.value,
+                url: url2,
+                ...(a.domain ? { domain: a.domain } : {}),
+                ...(a.path ? { path: a.path } : {}),
+                ...(a.expires !== undefined ? { expires: a.expires } : {}),
+                ...(a.httpOnly !== undefined ? { httpOnly: a.httpOnly } : {}),
+                ...(a.secure !== undefined ? { secure: a.secure } : {}),
+                ...(a.sameSite ? { sameSite: a.sameSite } : {}),
+              });
+              if (res && res.success === false) {
+                throw new ControlError(
+                  'bad_request',
+                  `The browser refused cookie ${a.name} for ${tc.docOrigin} (its domain, path, Secure or SameSite settings do not fit the site).`,
+                );
+              }
+              return data(
+                `Set cookie ${a.name} (${a.value.length} chars) for ${tc.docOrigin}${a.domain ? ` on domain ${a.domain}` : ''}.`,
+              );
+            }
+            case 'delete_cookie': {
+              const url2 = await cookieUrl(tc);
+              checkCookieDomain(tc, a.domain);
+              await pageCmd(tabId, 'Network.deleteCookies', {
+                name: a.name,
+                url: url2,
+                ...(a.domain ? { domain: a.domain } : {}),
+                ...(a.path ? { path: a.path } : {}),
+              });
+              return data(`Deleted cookie ${a.name} of ${tc.docOrigin}.`);
+            }
+            case 'set_storage':
+            case 'remove_storage': {
+              await cookieUrl(tc);
+              const r = await callInPage(tc, STORAGE_WRITE, [
+                a.kind,
+                a.op === 'set_storage' ? 'set' : 'remove',
+                a.key,
+                a.op === 'set_storage' ? a.value : '',
+              ]);
+              const where = a.kind === 'local' ? 'localStorage' : 'sessionStorage';
+              return data(
+                a.op === 'set_storage'
+                  ? `Set ${where} ${JSON.stringify(cutText(a.key, 80))} (${a.value.length} chars) for ${tc.docOrigin}; it holds ${r?.length ?? '?'} item(s).`
+                  : `Removed ${where} ${JSON.stringify(cutText(a.key, 80))} of ${tc.docOrigin}.`,
+              );
+            }
+            case 'clear_storage': {
+              await cookieUrl(tc);
+              const origin = tc.docOrigin!;
+              const done: string[] = [];
+              const kinds = a.kinds.includes('all') ? (['all'] as const) : a.kinds;
+              for (const k of kinds) {
+                if (k === 'all') {
+                  await pageCmd(tabId, 'Storage.clearDataForOrigin', {
+                    origin,
+                    storageTypes: 'all',
+                  });
+                  await callInPage(tc, STORAGE_WRITE, ['session', 'clear', '', '']).catch(() => {});
+                  done.push('all site data (cookies, storage, IndexedDB, caches, service workers)');
+                } else if (k === 'cookies') {
+                  const list = await siteCookies(tc);
+                  for (const c of list) {
+                    await pageCmd(tabId, 'Network.deleteCookies', {
+                      name: c.name,
+                      domain: c.domain,
+                      path: c.path,
+                    });
+                  }
+                  done.push(`${list.length} cookie(s)`);
+                } else {
+                  await callInPage(tc, STORAGE_WRITE, [k, 'clear', '', '']);
+                  done.push(k === 'local' ? 'localStorage' : 'sessionStorage');
+                }
+              }
+              return data(`Cleared ${done.join(', ')} of ${origin}.`);
+            }
+            case 'intercept': {
+              assertPage(tc);
+              const rule = await interceptorOf(tc).add(a.rule, tc.docOrigin);
+              return data(`Added interception rule ${describeInterceptRule(rule)}.`, {
+                details: [
+                  `It applies while this tab shows ${rule.origin ?? 'this page'}, to requests of the page, of its out-of-process iframes and of its workers and service workers (whatever their own site); others pass untouched. In the page's own frames, page loads (Document requests) are touched only for ${rule.origin ?? 'this page'} itself.`,
+                  ...serviceWorkerNote(tc, false),
+                ],
+                status: statusFor(tc),
+              });
+            }
+            case 'intercept_list':
+              return data(`${tc.interceptor?.list().length ?? 0} interception rule(s).`, {
+                details: serviceWorkerNote(tc, true),
+                status: statusFor(tc),
+              });
+            case 'bypass_service_worker': {
+              assertPage(tc);
+              await pageCmd(tabId, 'Network.setBypassServiceWorker', { bypass: a.on });
+              tc.swBypass = a.on;
+              changed();
+              return data(
+                a.on
+                  ? 'Page requests of this tab now skip its service worker and go to the network, where interception rules see them. The page may behave differently (no offline cache). Turn it off with {"op":"bypass_service_worker","on":false} or {"op":"reset"}.'
+                  : 'Page requests of this tab go through its service worker again.',
+                { status: statusFor(tc) },
+              );
+            }
+            case 'frames': {
+              if (a.frame) {
+                const f = (await resolveFrame(tc, a.frame, 'agenthub-frames')).info;
+                await cmd(tabId, 'Runtime.releaseObjectGroup', {
+                  objectGroup: 'agenthub-frames',
+                }).catch(() => {});
+                return data(`Frame ${f.id}.`, { frames: [f] });
+              }
+              const frames = await listFrames(tc);
+              return data(`${frames.length} frame(s), page first.`, { frames });
+            }
+            case 'intercept_remove': {
+              const n = tc.interceptor ? await tc.interceptor.remove(a.id) : 0;
+              if (!n && a.id !== 'all') {
+                throw new ControlError(
+                  'bad_request',
+                  `No rule ${a.id} on this tab. List them with {"op":"intercept_list"}.`,
+                );
+              }
+              return data(`Removed ${n} interception rule(s).`, { status: statusFor(tc) });
+            }
+            case 'throttle': {
+              const lines: string[] = [];
+              await throttle(tc, a, lines);
+              return data(lines.join(' '), { status: statusFor(tc) });
+            }
+            case 'emulate': {
+              const lines: string[] = [];
+              await emulate(tc, a, lines);
+              return data(lines.join(' ') || 'Emulation unchanged.', {
+                details: tc.emulation.viewport
+                  ? [
+                      'The Browser view shows the page at the emulated size; it may be cut or scaled to fit.',
+                    ]
+                  : undefined,
+                status: statusFor(tc),
+              });
+            }
+            case 'clear_cache':
+              await cmd(tabId, 'Network.clearBrowserCache', {});
+              return data("Cleared the debug browser's HTTP cache (every site).");
+            case 'dialog': {
+              if (!tc.dialog)
+                throw new ControlError('bad_request', 'No dialog is open on this tab.');
+              const d = tc.dialog;
+              if ((d.type === 'confirm' || d.type === 'prompt') && !dialogFromTabSite(tc, d)) {
                 throw new ControlError(
                   'refused',
-                  `${r.error} Uploads come only from files inside the session worktree.`,
+                  `The ${d.type} dialog comes from a frame of another site (${webOriginOf(d.url) ?? 'unknown'}), which the site policy was not checked for. Ask the human to answer it.`,
                 );
-              paths.push(r.path);
-            }
-            const info = await waitTarget(
-              tc,
-              a.target,
-              a.index,
-              a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-              { attachedOnly: true },
-            );
-            const el = await elementObject(tc, a.target, a.index);
-            const input = await callInPage(tc, FILE_INPUT_FOR, [], {
-              objectId: el,
-              byValue: false,
-            });
-            if (!input?.objectId) {
-              throw new ControlError(
-                'not_interactable',
-                `${info.desc} is not a file input and holds none. Target the <input type="file"> or its label.`,
-              );
-            }
-            const meta = await callInPage(tc, FILE_INPUT_INFO, [], { objectId: input.objectId });
-            if (paths.length > 1 && !meta?.multiple) {
-              throw new ControlError(
-                'bad_request',
-                `${info.desc} takes one file; ${paths.length} were given.`,
-              );
-            }
-            await pageCmd(tabId, 'DOM.setFileInputFiles', {
-              files: paths,
-              objectId: input.objectId,
-            });
-            await release(tc);
-            await settle(tabId, mark);
-            return data(
-              `Attached ${a.files.map((f) => JSON.stringify(f)).join(', ')} to ${info.desc}.`,
-            );
-          }
-          case 'wait':
-            return data(await waitFor(tc, a));
-          case 'evaluate': {
-            const r = await evaluate(tc, a);
-            return data(
-              r.exception
-                ? 'The script threw.'
-                : `Evaluated ${a.expression.length} character(s) of script${r.frame ? ` in frame ${r.frame.id} (${r.frame.origin ?? 'no site'}${r.frame.outOfProcess ? ', out of process' : ''})` : ''}.`,
-              r,
-            );
-          }
-          case 'set_cookie': {
-            const url2 = await cookieUrl(tc);
-            checkCookieDomain(tc, a.domain);
-            const res = await pageCmd(tabId, 'Network.setCookie', {
-              name: a.name,
-              value: a.value,
-              url: url2,
-              ...(a.domain ? { domain: a.domain } : {}),
-              ...(a.path ? { path: a.path } : {}),
-              ...(a.expires !== undefined ? { expires: a.expires } : {}),
-              ...(a.httpOnly !== undefined ? { httpOnly: a.httpOnly } : {}),
-              ...(a.secure !== undefined ? { secure: a.secure } : {}),
-              ...(a.sameSite ? { sameSite: a.sameSite } : {}),
-            });
-            if (res && res.success === false) {
-              throw new ControlError(
-                'bad_request',
-                `The browser refused cookie ${a.name} for ${tc.docOrigin} (its domain, path, Secure or SameSite settings do not fit the site).`,
-              );
-            }
-            return data(
-              `Set cookie ${a.name} (${a.value.length} chars) for ${tc.docOrigin}${a.domain ? ` on domain ${a.domain}` : ''}.`,
-            );
-          }
-          case 'delete_cookie': {
-            const url2 = await cookieUrl(tc);
-            checkCookieDomain(tc, a.domain);
-            await pageCmd(tabId, 'Network.deleteCookies', {
-              name: a.name,
-              url: url2,
-              ...(a.domain ? { domain: a.domain } : {}),
-              ...(a.path ? { path: a.path } : {}),
-            });
-            return data(`Deleted cookie ${a.name} of ${tc.docOrigin}.`);
-          }
-          case 'set_storage':
-          case 'remove_storage': {
-            await cookieUrl(tc);
-            const r = await callInPage(tc, STORAGE_WRITE, [
-              a.kind,
-              a.op === 'set_storage' ? 'set' : 'remove',
-              a.key,
-              a.op === 'set_storage' ? a.value : '',
-            ]);
-            const where = a.kind === 'local' ? 'localStorage' : 'sessionStorage';
-            return data(
-              a.op === 'set_storage'
-                ? `Set ${where} ${JSON.stringify(cutText(a.key, 80))} (${a.value.length} chars) for ${tc.docOrigin}; it holds ${r?.length ?? '?'} item(s).`
-                : `Removed ${where} ${JSON.stringify(cutText(a.key, 80))} of ${tc.docOrigin}.`,
-            );
-          }
-          case 'clear_storage': {
-            await cookieUrl(tc);
-            const origin = tc.docOrigin!;
-            const done: string[] = [];
-            const kinds = a.kinds.includes('all') ? (['all'] as const) : a.kinds;
-            for (const k of kinds) {
-              if (k === 'all') {
-                await pageCmd(tabId, 'Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
-                await callInPage(tc, STORAGE_WRITE, ['session', 'clear', '', '']).catch(() => {});
-                done.push('all site data (cookies, storage, IndexedDB, caches, service workers)');
-              } else if (k === 'cookies') {
-                const list = await siteCookies(tc);
-                for (const c of list) {
-                  await pageCmd(tabId, 'Network.deleteCookies', {
-                    name: c.name,
-                    domain: c.domain,
-                    path: c.path,
-                  });
-                }
-                done.push(`${list.length} cookie(s)`);
-              } else {
-                await callInPage(tc, STORAGE_WRITE, [k, 'clear', '', '']);
-                done.push(k === 'local' ? 'localStorage' : 'sessionStorage');
               }
+              await answerDialog(tc, a.accept, a.promptText);
+              handled.push({ ...d, accepted: a.accept });
+              await settle(tabId, mark);
+              return data(`${a.accept ? 'Accepted' : 'Dismissed'} the ${d.type} dialog.`);
             }
-            return data(`Cleared ${done.join(', ')} of ${origin}.`);
-          }
-          case 'intercept': {
-            assertPage(tc);
-            const rule = await interceptorOf(tc).add(a.rule, tc.docOrigin);
-            return data(`Added interception rule ${describeInterceptRule(rule)}.`, {
-              details: [
-                `It applies while this tab shows ${rule.origin ?? 'this page'}, to requests of the page, of its out-of-process iframes and of its workers and service workers (whatever their own site); others pass untouched. In the page's own frames, page loads (Document requests) are touched only for ${rule.origin ?? 'this page'} itself.`,
-                ...serviceWorkerNote(tc, false),
-              ],
-              status: statusFor(tc),
-            });
-          }
-          case 'intercept_list':
-            return data(`${tc.interceptor?.list().length ?? 0} interception rule(s).`, {
-              details: serviceWorkerNote(tc, true),
-              status: statusFor(tc),
-            });
-          case 'bypass_service_worker': {
-            assertPage(tc);
-            await pageCmd(tabId, 'Network.setBypassServiceWorker', { bypass: a.on });
-            tc.swBypass = a.on;
-            changed();
-            return data(
-              a.on
-                ? 'Page requests of this tab now skip its service worker and go to the network, where interception rules see them. The page may behave differently (no offline cache). Turn it off with {"op":"bypass_service_worker","on":false} or {"op":"reset"}.'
-                : 'Page requests of this tab go through its service worker again.',
-              { status: statusFor(tc) },
-            );
-          }
-          case 'frames': {
-            if (a.frame) {
-              const f = (await resolveFrame(tc, a.frame, 'agenthub-frames')).info;
-              await cmd(tabId, 'Runtime.releaseObjectGroup', {
-                objectGroup: 'agenthub-frames',
-              }).catch(() => {});
-              return data(`Frame ${f.id}.`, { frames: [f] });
+            case 'status':
+              return data('Interception, emulation and throttling on this tab.', {
+                details: serviceWorkerNote(tc, true),
+                status: statusFor(tc),
+              });
+            case 'reset': {
+              const cleared = await clearAll(tc);
+              return data(cleared.length ? `Reset ${cleared.join(', ')}.` : 'Nothing was active.', {
+                status: statusFor(tc),
+              });
             }
-            const frames = await listFrames(tc);
-            return data(`${frames.length} frame(s), page first.`, { frames });
+            default:
+              throw new ControlError('bad_request', `Op ${a.op} does not run on a tab.`);
           }
-          case 'intercept_remove': {
-            const n = tc.interceptor ? await tc.interceptor.remove(a.id) : 0;
-            if (!n && a.id !== 'all') {
-              throw new ControlError(
-                'bad_request',
-                `No rule ${a.id} on this tab. List them with {"op":"intercept_list"}.`,
-              );
-            }
-            return data(`Removed ${n} interception rule(s).`, { status: statusFor(tc) });
-          }
-          case 'throttle': {
-            const lines: string[] = [];
-            await throttle(tc, a, lines);
-            return data(lines.join(' '), { status: statusFor(tc) });
-          }
-          case 'emulate': {
-            const lines: string[] = [];
-            await emulate(tc, a, lines);
-            return data(lines.join(' ') || 'Emulation unchanged.', {
-              details: tc.emulation.viewport
-                ? [
-                    'The Browser view shows the page at the emulated size; it may be cut or scaled to fit.',
-                  ]
-                : undefined,
-              status: statusFor(tc),
-            });
-          }
-          case 'clear_cache':
-            await cmd(tabId, 'Network.clearBrowserCache', {});
-            return data("Cleared the debug browser's HTTP cache (every site).");
-          case 'dialog': {
-            if (!tc.dialog) throw new ControlError('bad_request', 'No dialog is open on this tab.');
-            const d = tc.dialog;
-            if ((d.type === 'confirm' || d.type === 'prompt') && !dialogFromTabSite(tc, d)) {
-              throw new ControlError(
-                'refused',
-                `The ${d.type} dialog comes from a frame of another site (${webOriginOf(d.url) ?? 'unknown'}), which the site policy was not checked for. Ask the human to answer it.`,
-              );
-            }
-            await answerDialog(tc, a.accept, a.promptText);
-            handled.push({ ...d, accepted: a.accept });
-            await settle(tabId, mark);
-            return data(`${a.accept ? 'Accepted' : 'Dismissed'} the ${d.type} dialog.`);
-          }
-          case 'status':
-            return data('Interception, emulation and throttling on this tab.', {
-              details: serviceWorkerNote(tc, true),
-              status: statusFor(tc),
-            });
-          case 'reset': {
-            const cleared = await clearAll(tc);
-            return data(cleared.length ? `Reset ${cleared.join(', ')}.` : 'Nothing was active.', {
-              status: statusFor(tc),
-            });
-          }
-          default:
-            throw new ControlError('bad_request', `Op ${a.op} does not run on a tab.`);
-        }
-      });
+        },
+        undefined,
+        dialogTextOf(a),
+      );
     }
   }
 
@@ -3063,6 +3151,8 @@ export interface DevtoolsWindowTarget {
   debugger?: BrowserDebugger | null;
   /** The session's worktree on this machine. */
   folder: string | null;
+  /** Placeholder values of the window's flow runs (debug-browser-flows.ts). */
+  flowSecrets?: FlowRunSecrets | null;
 }
 
 /**
@@ -3083,6 +3173,7 @@ export function createDevtoolsRouter(deps: {
   async function run(req: DevtoolsRequest): Promise<DevtoolsResult> {
     const rawOp = (req?.action as { op?: unknown } | undefined)?.op;
     if (isDevtoolsDebuggerOp(rawOp)) return runDebugger(req, rawOp);
+    if (isDevtoolsFlowInternalOp(rawOp)) return runFlowInternal(req);
     if (!isDevtoolsControlOp(rawOp)) {
       const r = await deps.inspector.run(req);
       if (r.ok && r.data.op === 'network') {
@@ -3120,14 +3211,108 @@ export function createDevtoolsRouter(deps: {
       );
     }
     if (!target.control) return fail('not_attached', 'Nothing drives this browser.');
-    const tabId = action.op === 'new_tab' ? null : (action.tab ?? target.browser.state().activeId);
-    if (tabId !== null && PAUSE_BLOCKED_OPS.has(action.op) && target.debugger?.isPaused(tabId)) {
+    let pinned = action;
+    if (action.op === 'type') {
+      // A flow run types a placeholder: the value main holds for the run, never sent by the server.
+      const token = parseFlowSecretToken(action.text);
+      if (token) {
+        const value = target.flowSecrets?.value(token.runId, token.name);
+        if (value === undefined) {
+          return fail(
+            'bad_request',
+            `No value is held for placeholder {${token.name}} in this run.`,
+          );
+        }
+        pinned = { ...action, text: value, secret: true };
+      }
+    }
+    if ('dialogText' in pinned && typeof pinned.dialogText === 'string') {
+      // The same for a prompt's answer the run asks for: typed into the prompt, never sent.
+      const token = parseFlowSecretToken(pinned.dialogText);
+      if (token) {
+        const value = target.flowSecrets?.value(token.runId, token.name);
+        if (value === undefined) {
+          return fail(
+            'bad_request',
+            `No value is held for placeholder {${token.name}} in this run.`,
+          );
+        }
+        pinned = { ...pinned, dialogText: value } as DevtoolsControlAction;
+      }
+    }
+    const tabId = pinned.op === 'new_tab' ? null : (pinned.tab ?? target.browser.state().activeId);
+    if (tabId !== null && PAUSE_BLOCKED_OPS.has(pinned.op) && target.debugger?.isPaused(tabId)) {
       return fail(
         'busy',
-        `The page is paused in your debugger, so ${action.op} would wait until it runs again. Resume it first with {"op":"resume"}.`,
+        `The page is paused in your debugger, so ${pinned.op} would wait until it runs again. Resume it first with {"op":"resume"}.`,
       );
     }
-    return target.control.run(action, tabId, req.expectOrigin, { worktree: target.folder });
+    return target.control.run(pinned, tabId, req.expectOrigin, { worktree: target.folder });
+  }
+
+  /** The local server's flow-run bookkeeping: hold values, ask the person, end the run. */
+  async function runFlowInternal(req: DevtoolsRequest): Promise<DevtoolsResult> {
+    const a = req.action as DevtoolsFlowInternalAction;
+    const fail = (code: DevtoolsErrorCode, error: string): DevtoolsResult => ({
+      ok: false,
+      op: a.op,
+      code,
+      error,
+    });
+    if (!SESSION_ID_RE.test(req?.sessionId ?? ''))
+      return fail('bad_request', 'Invalid session id.');
+    if (typeof a.runId !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(a.runId)) {
+      return fail('bad_request', 'Invalid run id.');
+    }
+    const target = deps.resolve(req.sessionId, typeof req.hubUrl === 'string' ? req.hubUrl : null);
+    const secrets = target?.flowSecrets;
+    if (!target || !secrets) {
+      return fail(
+        'no_window',
+        'This session has no Code mode window on this computer, so a flow cannot run. Ask the human to open the session in Code mode.',
+      );
+    }
+    const ok = (data: DevtoolsFlowInternalData): DevtoolsResult => ({ ok: true, tab: null, data });
+    switch (a.op) {
+      case 'flow_secrets': {
+        const values: Record<string, string> = {};
+        for (const [k, v] of Object.entries(isRecord(a.values) ? a.values : {})) {
+          if (typeof v === 'string' && v.length <= 10_000) values[k] = v;
+        }
+        return ok({ op: 'flow_internal', held: secrets.deposit(a.runId, values) });
+      }
+      case 'flow_prompt': {
+        const fields = (Array.isArray(a.placeholders) ? a.placeholders : [])
+          .filter(
+            (p) =>
+              isRecord(p) &&
+              typeof p.name === 'string' &&
+              /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(p.name),
+          )
+          .map((p) => ({
+            name: p.name,
+            label: typeof p.label === 'string' ? p.label.slice(0, 120) : p.name,
+            secret: true,
+          }));
+        if (!fields.length) return fail('bad_request', 'No placeholders to ask for.');
+        // All of them or none: asking for some would let the run start without the rest.
+        if (fields.length > FLOW_MAX_PLACEHOLDERS) {
+          return fail('bad_request', `A flow asks for at most ${FLOW_MAX_PLACEHOLDERS} values.`);
+        }
+        const flow = typeof a.flow === 'string' ? a.flow.slice(0, 120) : 'flow';
+        return ok({ op: 'flow_internal', state: secrets.ask(a.runId, flow, fields) });
+      }
+      case 'flow_prompt_status':
+        return ok({
+          op: 'flow_internal',
+          state: secrets.promptState(a.runId),
+          held: secrets.held(a.runId),
+        });
+      case 'flow_end':
+        secrets.end(a.runId);
+        return ok({ op: 'flow_internal' });
+    }
+    return fail('bad_request', 'Unknown flow op.');
   }
 
   async function runDebugger(req: DevtoolsRequest, op: string): Promise<DevtoolsResult> {
@@ -3158,3 +3343,7 @@ export function createDevtoolsRouter(deps: {
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+function isRecord(v: unknown): v is Record<string, any> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}

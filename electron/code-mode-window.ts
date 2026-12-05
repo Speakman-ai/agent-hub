@@ -17,7 +17,7 @@
  * divider is dragged the views are hidden and the page tracks the pointer;
  * the final size is saved under userData.
  */
-import { BrowserWindow, WebContentsView, shell } from 'electron';
+import { BrowserWindow, WebContentsView, dialog, shell } from 'electron';
 import { promises as fsp, readFileSync } from 'fs';
 import path from 'path';
 import type { CodeModeStatus, CodeModeWindowHandle } from './code-mode-windows.js';
@@ -53,6 +53,12 @@ import {
   type TabView,
 } from './debug-browser.js';
 import { createCaptureRecorder, type CaptureWebContents } from './debug-browser-capture.js';
+import {
+  createFlowRecorder,
+  parseFlowCommand,
+  type FlowCommand,
+  type FlowRecorder,
+} from './debug-browser-flows.js';
 import { createBrowserControl, type BrowserControl } from './debug-browser-control.js';
 import { createAgentOverlay, type OverlayView } from './debug-browser-overlay.js';
 import { createBrowserDebugger, type BrowserDebugger } from './debug-browser-debugger.js';
@@ -112,6 +118,26 @@ export type BrowserOrientation = 'side' | 'bottom';
 
 /** Height of the browser's tab strip and address bar, drawn by the window's own page. */
 export const BROWSER_CHROME_HEIGHT = 72;
+/** The flow recording bar under the address bar, and each prompt row it adds. */
+export const FLOW_BAR_HEIGHT = 64;
+export const FLOW_PROMPT_ROW_HEIGHT = 30;
+/** Prompt fields the bar grows for; more scroll inside it (the shell caps the list at the same height). */
+export const FLOW_PROMPT_VISIBLE_ROWS = 4;
+
+/** Extra toolbar height for the flow bar in a given state. */
+export function flowBarHeight(view: {
+  state: string;
+  message: string | null;
+  prompt: { fields: unknown[] } | null;
+}): number {
+  if (view.prompt) {
+    return (
+      FLOW_BAR_HEIGHT +
+      FLOW_PROMPT_ROW_HEIGHT * Math.min(view.prompt.fields.length, FLOW_PROMPT_VISIBLE_ROWS)
+    );
+  }
+  return view.state !== 'idle' || view.message ? FLOW_BAR_HEIGHT : 0;
+}
 export const MIN_BROWSER_WIDTH = 320;
 export const MIN_BROWSER_HEIGHT = 200;
 const MIN_EDITOR_HEIGHT = 160;
@@ -124,6 +150,8 @@ export interface BrowserSplit {
   orientation: BrowserOrientation;
   /** Saved width beside the editor and height below it. */
   sizes: Record<BrowserOrientation, number>;
+  /** Height the toolbar grows by for the flow recording bar. */
+  chromeExtra?: number;
 }
 
 export interface BrowserLayout {
@@ -222,7 +250,7 @@ export function codeModeLayout(
     divider = { x: 0, y: editorHeight, width: workWidth, height: DIVIDER_WIDTH };
     rect = { x: 0, y: editorHeight + DIVIDER_WIDTH, width: workWidth, height: h };
   }
-  const chromeHeight = Math.min(BROWSER_CHROME_HEIGHT, rect.height);
+  const chromeHeight = Math.min(BROWSER_CHROME_HEIGHT + (browser.chromeExtra ?? 0), rect.height);
   return {
     editor,
     panel,
@@ -378,6 +406,8 @@ export function createCodeModeWindow(opts: {
     /** Ask before the agent first sees `site`'s credentials. */
     confirm(win: BrowserWindow, site: string): Promise<boolean>;
   };
+  /** The session folder on this machine; flows recorded in the browser are saved in it. */
+  folder?: string;
   /** Fetch a tab's favicon through the browser partition, as a data URL. */
   loadFavicon?: (url: string) => Promise<string | null>;
   /** The agent emulates a location in a tab: the browser profile grants that tab geolocation meanwhile. */
@@ -471,6 +501,8 @@ export function createCodeModeWindow(opts: {
   let control: BrowserControl | null = null;
   // The agent's JavaScript debugger; created once the browser exists.
   let browserDebugger: BrowserDebugger | null = null;
+  // The person's flow recording; created once the browser exists.
+  let flows: FlowRecorder | null = null;
 
   const browser = createDebugBrowser({
     captureStatus: (tabId) => {
@@ -545,6 +577,45 @@ export function createCodeModeWindow(opts: {
     onChange: () => sendBrowserState(),
     log,
   });
+  // The person's Record button: their run-through saved as a flow the agent can rerun.
+  const recorder = createFlowRecorder({
+    capture,
+    folder: () => opts.folder ?? null,
+    // The app shows the file chooser while recording, so the flow keeps each file's path.
+    chooseFiles: async ({ multiple, defaultPath }) => {
+      if (win.isDestroyed()) return null;
+      const r = await dialog.showOpenDialog(win, {
+        ...(defaultPath ? { defaultPath } : {}),
+        properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
+      });
+      return r.canceled ? null : r.filePaths;
+    },
+    agentHolds: (tabId) => {
+      const c = control?.tabControl(tabId);
+      return !!c && (c.acting || !!c.holding);
+    },
+    onChange: () => {
+      // The flow bar shows or goes: the tab view moves under the toolbar.
+      const extra = barHeight();
+      if (extra !== lastFlowBar) {
+        lastFlowBar = extra;
+        layout();
+      }
+      sendBrowserState();
+    },
+    log,
+  });
+  flows = recorder;
+  let lastFlowBar = 0;
+  function barHeight() {
+    return flowBarHeight(recorder.view());
+  }
+  browser.events.on(
+    'tab-created',
+    ({ id, openerId }: { id: number; openerId?: number | null }) =>
+      void recorder.tabCreated(id, openerId ?? null),
+  );
+  browser.events.on('tab-closed', ({ id }: { id: number }) => recorder.tabClosed(id));
   // While an agent op holds the active tab, a cover with Take over sits on it.
   let browserContentBounds: Rect | null = null;
   const overlay = createAgentOverlay({
@@ -593,6 +664,8 @@ export function createCodeModeWindow(opts: {
   });
   browser.events.on('tab-input', ({ id }: { id: number }) => control?.noteHumanInput(id));
   capture.onState(({ tabId }) => {
+    // A detach or reattach loses what the flow recorder set up in the page.
+    flows?.connectionChanged(tabId);
     control?.connectionChanged(tabId);
     browserDebugger?.connectionChanged(tabId);
     sendBrowserState();
@@ -616,7 +689,9 @@ export function createCodeModeWindow(opts: {
   const layout = () => {
     if (win.isDestroyed()) return;
     const [width, height] = win.getContentSize();
-    const split = browserShown ? { visible: true, ...browserSplit.get() } : null;
+    const split = browserShown
+      ? { visible: true, ...browserSplit.get(), chromeExtra: lastFlowBar }
+      : null;
     const bounds = codeModeLayout({ width, height }, panelWidth(), collapsed, split);
     browserLayout = bounds.browser;
     editor.setBounds(bounds.editor);
@@ -653,6 +728,7 @@ export function createCodeModeWindow(opts: {
         masked: site ? masking.isMasked(site) : true,
         unmaskedSites: masking.unmaskedSites(),
       },
+      flow: flows?.view() ?? null,
       visible: browserShown,
     });
   }
@@ -970,8 +1046,22 @@ export function createCodeModeWindow(opts: {
     if (browserChromeFocused) setPane('browser');
   });
   win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.browserCommand, (_e, raw: unknown) => {
+    if (win.isDestroyed()) return;
+    const flowCommand = parseFlowCommand(raw);
+    if (flowCommand) {
+      runFlowCommand(flowCommand);
+      return;
+    }
     const command = parseBrowserCommand(raw);
-    if (!command || win.isDestroyed()) return;
+    if (!command) return;
+    if (
+      command.op === 'navigate' ||
+      command.op === 'back' ||
+      command.op === 'forward' ||
+      command.op === 'reload'
+    ) {
+      recorder.noteTypedNavigation();
+    }
     switch (command.op) {
       case 'newTab':
         runBrowserKey('newTab');
@@ -1036,6 +1126,37 @@ export function createCodeModeWindow(opts: {
       }
     }
   });
+
+  function runFlowCommand(command: FlowCommand) {
+    const fail = (err: unknown) =>
+      log(`[code-mode] flow ${command.op} failed: ${(err as Error)?.message ?? err}`);
+    switch (command.op) {
+      case 'flowRecord': {
+        const state = browser.state();
+        const active = state.tabs.find((t) => t.id === state.activeId) ?? null;
+        void recorder.toggle(active ? { id: active.id, url: active.url } : null).catch(fail);
+        break;
+      }
+      case 'flowSave':
+        void recorder.save(command.name).catch(fail);
+        break;
+      case 'flowDiscard':
+        recorder.discard();
+        break;
+      case 'flowDeleteStep':
+        recorder.deleteStep(command.index);
+        break;
+      case 'flowPlaceholder':
+        recorder.toPlaceholder(command.index);
+        break;
+      case 'flowPromptAnswer':
+        recorder.secrets.answer(command.values);
+        break;
+      case 'flowPromptCancel':
+        recorder.secrets.answer(null);
+        break;
+    }
+  }
 
   // Links out of the editor go to the browser; the view stays on code-server.
   editor.webContents.setWindowOpenHandler(({ url }) => {
@@ -1103,6 +1224,7 @@ export function createCodeModeWindow(opts: {
     opts.panels.unregister(panelId);
     control?.dispose();
     browserDebugger?.dispose();
+    recorder.dispose();
     overlay.dispose();
     browser.dispose();
     capture.dispose();
@@ -1178,6 +1300,7 @@ export function createCodeModeWindow(opts: {
     browserCapture: () => (win.isDestroyed() ? null : capture),
     browserControl: () => (win.isDestroyed() ? null : control),
     browserDebugger: () => (win.isDestroyed() ? null : browserDebugger),
+    flowSecrets: () => (win.isDestroyed() ? null : recorder.secrets),
     focusedPane: () => (win.isDestroyed() || !win.isFocused() ? null : pane),
     setCloseGuard(guard) {
       closeGuard = guard;

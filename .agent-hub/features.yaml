@@ -928,6 +928,49 @@ features:
       - server/devtools/**
       - server/desktop-runner/hub-site-policy.ts
 
+  - id: debug-browser-flows
+    name: Record and replay browser flows (Code mode debug browser)
+    aliases: [record flow, replay flow, browser flows, flow_run, recorded steps, export playwright test, flow recorder]
+    description: >-
+      Desktop app only. The Record button in the Code mode Browser view toolbar records the person's
+      navigation, clicks, typing, selections, checkbox changes, file choices and Enter or Escape in the
+      active tab (following a popup the page opens) as steps with stable selectors: a test id, role and
+      name, label, placeholder, stable id, name attribute, then a short CSS path, each step keeping up to
+      two fallbacks. Typing becomes one fill per field with the final value, and a navigation right after a
+      step becomes that step's expected URL. While recording, a bar under the toolbar lists the steps; each
+      can be deleted, and a typed value can be turned into a placeholder. On Stop the person names the flow
+      and it is saved to .agent-hub/flows/<name>.json in the session folder. Values typed into password
+      fields and other secret-looking fields (one-time codes, card fields, secret names) are never stored;
+      the step keeps a named placeholder. The agent lists, shows, edits, runs and exports flows with the
+      devtools tool (flow_list, flow_show, flow_edit, flow_run, flow_export). A run uses the control ops
+      one by one, so the site policy and approvals apply to every step; it can start from a step and run
+      against another origin. Placeholder values come from a credential request the person filled in
+      (sessions of the desktop app's own server) or the person types them into masked fields in the
+      Browser view when the run asks; they never appear in the flow file, the run's output, the audit log or a screenshot. A passing run answers in one line with
+      its duration; a failing run names the step and why (not found with the nearest matches and the
+      selectors tried, timeout, navigation, refused), with a screenshot and the console errors, uncaught
+      errors and failed requests since the run started. flow_export writes a Playwright test into the
+      repo's test folder (or a given path inside the session folder, never over an existing file unless
+      asked), reading placeholders from FLOW_<NAME> environment variables.
+    route: /#/chat
+    steps:
+      - Open a session in Code mode in the desktop app and open the Browser view
+      - Load a local app with a login form, press Record, sign in and add an item, then press Stop and name the flow
+      - Open .agent-hub/flows/<name>.json in the editor
+      - Ask the agent to run the flow
+      - Break the app so a step fails and ask the agent to run it again
+      - Ask the agent to export the flow as a Playwright test and run it
+    proof:
+      - The recording bar lists each step as it happens and the saved file has the steps with selectors and a {password} placeholder, and no password
+      - The run asks for the password in a masked field in the Browser view, then the agent answers that the flow passed with its duration
+      - The failing run names the step, why it failed, the saved screenshot path, and the console error or failed request from that point
+      - The exported spec file appears in the repo's e2e folder and passes with FLOW_PASSWORD set
+    paths:
+      - shared/utils/devtoolsFlows.ts
+      - electron/debug-browser-flows.ts
+      - electron/code-mode-shell.html
+      - server/devtools/devtools-flows.ts
+
   - id: cloud-browser-inspect
     name: Inspection ops on the agent browser and preview (cloud sessions)
     aliases: [browser console, preview console, browser network, preview errors, cloud devtools, inspect preview]
