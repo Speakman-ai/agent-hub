@@ -27,6 +27,10 @@ So a seccomp filter closes every route to attribute changes, everywhere
   'v' (FS_IOC_SETVERSION) and btrfs (0x94) families;
 - syscalls from any other architecture, so a 32-bit or x32 variant cannot
   slip past it.
+It also refuses creating AF_UNIX sockets (socketpair stays allowed):
+Landlock below ABI 6 does not scope Unix socket connects, so a process could
+otherwise ask a daemon it can reach (the Docker socket) to write for it, for
+example by bind-mounting a protected dir into a container.
 Data changes that need a writable fd (write, ftruncate, fallocate, the
 copy and clone ioctls) are already refused by Landlock outside --rw dirs.
 """
@@ -65,11 +69,15 @@ IO_URING = [425, 426, 427]  # io_uring_setup, io_uring_enter, io_uring_register
 INODE_IOCTL_TYPES = [0x66, 0x58, 0x76, 0x94]
 IOC_WRITE_BIT = 0x40000000
 
-# machine -> (audit arch, ioctl syscall number, attribute-changing syscalls)
+AF_UNIX = 1
+
+# machine -> (audit arch, ioctl syscall number, socket syscall number,
+#             attribute-changing syscalls)
 ARCHES = {
     "x86_64": (
         0xC000003E,
         16,
+        41,
         IO_URING + [
             76,  # truncate
             90, 91, 268, 452,  # chmod, fchmod, fchmodat, fchmodat2
@@ -82,6 +90,7 @@ ARCHES = {
     "aarch64": (
         0xC00000B7,
         29,
+        198,
         IO_URING + [
             45,  # truncate
             52, 53, 452,  # fchmod, fchmodat, fchmodat2
@@ -102,7 +111,7 @@ def install_metadata_filter(libc):
     arch = ARCHES.get(os.uname().machine)
     if arch is None:
         fail("no seccomp filter for %s" % os.uname().machine)
-    audit_arch, nr_ioctl, denied = arch
+    audit_arch, nr_ioctl, nr_socket, denied = arch
     ld_w_abs, jeq_k, jge_k, jset_k, and_k, ret_k = 0x20, 0x15, 0x35, 0x45, 0x54, 0x06
     deny = bpf(ret_k, 0, 0, SECCOMP_RET_ERRNO_EPERM)
     allow = bpf(ret_k, 0, 0, SECCOMP_RET_ALLOW)
@@ -116,6 +125,14 @@ def install_metadata_filter(libc):
     ]
     for nr in denied:
         insns += [bpf(jeq_k, 0, 1, nr), deny]
+    # socket(AF_UNIX, ...): refuse, anything else is allowed.
+    insns += [
+        bpf(jeq_k, 0, 4, nr_socket),
+        bpf(ld_w_abs, 0, 0, 16),  # low 32 bits of seccomp_data.args[0], the domain
+        bpf(jeq_k, 0, 1, AF_UNIX),
+        deny,
+        allow,
+    ]
     # ioctl: refuse write-direction commands of the inode-attribute families.
     insns += [
         bpf(jeq_k, 1, 0, nr_ioctl),

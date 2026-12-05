@@ -287,6 +287,8 @@ import {
   appendCodexExecSandboxFlags,
   appendCodexShellEnvironmentPolicyArgs,
 } from './codex-exec-sandbox.js';
+import { coerceAskModeSandboxMode, resolveCodexAskModeAccess } from './codex-ask-mode-access.js';
+import { landlockLaunch } from './finalize/reviewer-read-access.js';
 import {
   createCodexFileChangeEventHandler,
   type CodexDiffOptions,
@@ -5086,6 +5088,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // Hub rules into `-p` — but kept as the seam for any future file-backed
       // engine env.)
       let extraChildEnv: Record<string, string> | null = null;
+      // Codex Ask Mode on a host where Codex's read-only sandbox cannot start:
+      // run without it, under the Landlock launcher. Decided per turn.
+      let codexAskModeGuarded = false;
+      // Set when an Ask Mode turn has no way to read files read-only here.
+      let askModeUnreadable: string | null = null;
       // A SideBar runs in its parent's checkout but owns none of it: no commit
       // reminder, no hook config written into the parent's tree.
       const sidebarTurn = isSidebarSession(session);
@@ -5296,8 +5303,20 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           args.push('resume', engineSessionId);
         }
         args.push('--json', '--skip-git-repo-check');
+        if (isAskMode) {
+          const access = await resolveCodexAskModeAccess({
+            cwd: effectiveCwd,
+            setting: coerceAskModeSandboxMode(config.askModeSandboxMode),
+            codexBin: CODEX_BIN,
+            env: sessionCliEnv,
+            log: (m) => console.warn(m),
+          });
+          if (access.mode === 'unusable') askModeUnreadable = access.message;
+          codexAskModeGuarded = access.mode === 'guarded';
+        }
         appendCodexExecSandboxFlags(args, {
           askMode: isAskMode,
+          askModeGuarded: codexAskModeGuarded,
           dangerBypass: !!config.codexDangerBypass,
           awsSsoEnabled: awsSsoEnabledForProject,
           resume: !isNewEngineSession && !!engineSessionId,
@@ -5718,6 +5737,38 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         return;
       }
 
+      if (askModeUnreadable) {
+        console.error(`[chat] session ${sessionId}: ${askModeUnreadable}`);
+        saveErrorMessage(sessionId, assistantMsgId, engine, model, askModeUnreadable);
+        broadcast({
+          type: 'error',
+          messageId: assistantMsgId,
+          sessionId,
+          error: askModeUnreadable,
+        });
+        try {
+          stmts.deleteActiveTask.run(sessionId);
+        } catch {}
+        recomputeSessionState(stmts, sessionId, { agentId, broadcast });
+        drainQueue(sessionId);
+        return;
+      }
+
+      // Guarded Ask Mode: the kernel (Landlock) keeps the worktree read-only
+      // because Codex's own sandbox is off.
+      let childEnv = spawnEnv;
+      if (codexAskModeGuarded) {
+        const launch = landlockLaunch(bin, args, spawnEnv);
+        bin = launch.bin;
+        args = launch.args;
+        childEnv = launch.env;
+        const prevCleanup = systemPromptFileCleanup;
+        systemPromptFileCleanup = () => {
+          prevCleanup?.();
+          launch.cleanup();
+        };
+      }
+
       const cliTurnStartMs = Date.now();
 
       type CliIo = {
@@ -5756,7 +5807,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       try {
         proc = spawn(bin, args, {
           cwd: effectiveCwd,
-          env: spawnEnv,
+          env: childEnv,
           stdio: [childStdin, 'pipe', 'pipe'],
           // Run as its own process-group leader so killProcessGroup(proc) reaches
           // grandchildren (bash → npm → vitest workers) on cancel/shutdown.

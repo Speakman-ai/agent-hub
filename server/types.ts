@@ -4644,6 +4644,13 @@ export interface AppConfig {
    */
   reviewerSandboxMode?: 'auto' | 'sandbox' | 'guarded';
   /**
+   * The same choice for Codex Ask Mode turns (see codex-ask-mode-access.ts),
+   * with the same probe and cache as the reviewer. `sandbox` never falls
+   * back: a host where Codex's sandbox cannot start fails the turn with a
+   * readable message. Env `AGENT_HUB_ASK_MODE_SANDBOX`.
+   */
+  askModeSandboxMode?: 'auto' | 'sandbox' | 'guarded';
+  /**
    * Backend for agent desktops. Desktops always run in containers, so `auto`
    * and `container` behave the same. Configure via `desktopRuntime` in
    * config.json or env `AGENT_HUB_DESKTOP_RUNTIME`.

@@ -658,6 +658,10 @@ const config: AppConfig = {
     resolve('AGENT_HUB_REVIEWER_SANDBOX', 'reviewerSandboxMode', 'auto'),
   ),
 
+  askModeSandboxMode: coerceReviewerSandboxMode(
+    resolve('AGENT_HUB_ASK_MODE_SANDBOX', 'askModeSandboxMode', 'auto'),
+  ),
+
   // Backend for agent desktops (the `computer` tool). Desktops always run in
   // containers; see server/desktop/desktop-runtime-selection.ts.
   desktopRuntime: coerceDesktopRuntimeMode(

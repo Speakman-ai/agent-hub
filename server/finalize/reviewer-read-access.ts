@@ -279,7 +279,8 @@ export function probeCodexSandboxRead(args: {
  * Prove the Landlock launcher works here, under the same writable dirs as a
  * real launch: `file` reads, creating a file outside them is refused, and
  * truncating or chmod-ing an existing file outside them is refused (the
- * seccomp half: Landlock never covers chmod, and below ABI 3 not truncate). The write attempts run
+ * seccomp half: Landlock never covers chmod, and below ABI 3 not truncate), and
+ * creating a Unix socket is refused (a daemon could write for it). The write attempts run
  * in subshells or separate processes, because a failed redirection on the
  * `:` special builtin would end a POSIX shell. Anything else fails closed.
  */
@@ -318,6 +319,7 @@ export async function probeLandlockLauncher(args: {
           'if (: > "$2") 2>/dev/null; then echo "landlock did not refuse a write" >&2; exit 3; fi',
           `if python3 -I -c 'import os, sys; os.truncate(sys.argv[1], 0)' "$3" 2>/dev/null; then echo "truncate was not refused" >&2; exit 4; fi`,
           `if python3 -I -c 'import os, sys; os.chmod(sys.argv[1], 0o755)' "$3" 2>/dev/null; then echo "chmod was not refused" >&2; exit 5; fi`,
+          `if python3 -I -c 'import socket; socket.socket(socket.AF_UNIX)' 2>/dev/null; then echo "unix sockets were not refused" >&2; exit 6; fi`,
         ].join('\n'),
         'sh',
         args.file,
@@ -409,8 +411,14 @@ export async function checkReviewerReadAccess(args: {
   spawnFn?: typeof spawn;
   log?: (msg: string) => void;
   now?: () => number;
+  /** Who is kept read-only, for error text: `the reviewer` by default. */
+  subject?: string;
+  /** The setting that forced `sandbox`, for error text. */
+  settingName?: string;
 }): Promise<ReadAccessDecision> {
   const now = args.now ?? (() => Date.now());
+  const subject = args.subject ?? 'the reviewer';
+  const settingName = args.settingName ?? 'the reviewer sandbox mode';
   const file = pickReadCheckFile(args.cwd, args.preferredFiles ?? []);
   if (!file) {
     throw new ReviewerWorktreeUnreadableError(`no readable file found in ${args.cwd}`);
@@ -456,8 +464,8 @@ export async function checkReviewerReadAccess(args: {
     const why = ll.status === 'denied' || ll.status === 'inconclusive' ? firstLine(ll.error) : '';
     throw new ReviewerWorktreeUnreadableError(
       sandboxError
-        ? `Codex's read-only sandbox cannot run on this host (${sandboxError}), and the Landlock fallback that keeps the reviewer read-only is unavailable (${why})`
-        : `the guarded reviewer mode needs Landlock to keep the reviewer read-only, and it is unavailable (${why})`,
+        ? `Codex's read-only sandbox cannot run on this host (${sandboxError}), and the Landlock fallback that keeps ${subject} read-only is unavailable (${why})`
+        : `the guarded mode needs Landlock to keep ${subject} read-only, and it is unavailable (${why})`,
     );
   };
   if (args.setting === 'guarded') return guarded();
@@ -488,7 +496,7 @@ export async function checkReviewerReadAccess(args: {
   }
   if (args.setting === 'sandbox') {
     throw new ReviewerWorktreeUnreadableError(
-      `Codex's read-only sandbox cannot run on this host (${firstLine(result.error)}), and the reviewer sandbox mode is set to sandbox, so there is no fallback`,
+      `Codex's read-only sandbox cannot run on this host (${firstLine(result.error)}), and ${settingName} is set to sandbox, so there is no fallback`,
     );
   }
   args.log?.(
