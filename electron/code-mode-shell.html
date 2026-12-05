@@ -280,6 +280,23 @@
       #browser-address.refused {
         border-color: #f87171;
       }
+      #browser-capture {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      #browser-capture .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #6b7280;
+      }
+      #browser-capture[data-state='recording'] .dot {
+        background: #ef4444;
+      }
+      #browser-capture[data-state='detached'] .dot {
+        background: #f59e0b;
+      }
       #browser-message {
         max-width: 40%;
         color: #fca5a5;
@@ -369,6 +386,15 @@
             />
             <span id="browser-spinner" hidden></span>
             <span id="browser-message" role="status"></span>
+            <button
+              id="browser-capture"
+              class="icon-button"
+              type="button"
+              aria-pressed="true"
+              hidden
+            >
+              <span class="dot"></span><span id="browser-capture-label">Rec</span>
+            </button>
             <button id="browser-devtools" class="icon-button" type="button" title="Open DevTools">
               DevTools
             </button>
@@ -595,6 +621,20 @@
         const forward = document.getElementById('browser-forward');
         const reload = document.getElementById('browser-reload');
         const devtools = document.getElementById('browser-devtools');
+        const captureButton = document.getElementById('browser-capture');
+        const captureLabel = document.getElementById('browser-capture-label');
+        const CAPTURE_COPY = {
+          recording: {
+            label: 'Rec',
+            title:
+              "The agent can read this tab's console, errors and network traffic. Click to pause.",
+          },
+          paused: { label: 'Paused', title: 'Recording is paused for this tab. Click to resume.' },
+          detached: {
+            label: 'Rec',
+            title: 'Recording is interrupted and resumes on its own. Click to pause.',
+          },
+        };
         const orientationButton = document.getElementById('browser-orientation');
         const empty = document.getElementById('browser-empty');
         const crashed = document.getElementById('browser-crashed');
@@ -744,6 +784,15 @@
           reload.title = loading ? 'Stop' : 'Reload';
           reload.disabled = !tab || !tab.url;
           devtools.disabled = !tab || !tab.url;
+          const captureState = tab && tab.capture;
+          captureButton.hidden = !captureState;
+          if (captureState) {
+            const copy = CAPTURE_COPY[captureState] || CAPTURE_COPY.recording;
+            captureButton.dataset.state = captureState;
+            captureButton.title = copy.title;
+            captureButton.setAttribute('aria-pressed', String(captureState !== 'paused'));
+            captureLabel.textContent = copy.label;
+          }
           empty.hidden = !!(tab && (tab.url || tab.crashed));
           crashed.hidden = !(tab && tab.crashed);
           if (tab && tab.crashed) {
@@ -795,6 +844,7 @@
           send({ op: tab && tab.loading ? 'stop' : 'reload' });
         });
         devtools.addEventListener('click', () => send({ op: 'devtools' }));
+        captureButton.addEventListener('click', () => send({ op: 'capture' }));
         orientationButton.addEventListener('click', () => send({ op: 'orientation' }));
         document.getElementById('browser-hide').addEventListener('click', () => {
           send({ op: 'hide' });

@@ -50,6 +50,7 @@ import type { PanelTab } from '../shared/utils/panelRoute.js';
 import { isEditorCommand, type EditorCommandId } from './code-mode-editor-protocol.js';
 import type { CodeModePane } from './code-mode-shortcuts.js';
 import type { DebugBrowser } from './debug-browser.js';
+import type { CaptureRecorder } from './debug-browser-capture.js';
 
 /** What the window's status area shows while the editor is not up. */
 export type CodeModeStatus =
@@ -87,6 +88,8 @@ export interface CodeModeWindowHandle {
   ): { ok: true } | { ok: false; message: string };
   /** The window's debug browser, for tools that inspect its tabs; null once closed. */
   debugBrowser(): DebugBrowser | null;
+  /** What the debug browser's tabs did (console, errors, network), by tab id; null once closed. */
+  browserCapture(): CaptureRecorder | null;
   /** The pane with keyboard focus while the window is focused; null otherwise. */
   focusedPane(): CodeModePane | null;
   /**
@@ -545,6 +548,11 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return liveEntry(sessionId)?.win.debugBrowser() ?? null;
   }
 
+  /** The recorder of the session's debug browser; null when it has no window. */
+  function captureOf(sessionId: string): CaptureRecorder | null {
+    return liveEntry(sessionId)?.win.browserCapture() ?? null;
+  }
+
   /** Move focus to the next pane of the session's window; false when it has no window. */
   function switchFocus(sessionId: string): boolean {
     const entry = liveEntry(sessionId);
@@ -701,6 +709,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     toggleBrowser,
     openInBrowser,
     browserOf,
+    captureOf,
     focusPanelTab,
     isFocused,
     openFile,

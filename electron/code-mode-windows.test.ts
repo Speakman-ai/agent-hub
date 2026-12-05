@@ -105,6 +105,7 @@ function fakeWindow(log: string[]): FakeWindow {
         : { ok: true };
     },
     debugBrowser: () => null,
+    browserCapture: () => null,
     focusPanelTab: (tab, target) => {
       w.panelCalls.push(target ? `tab ${tab} ${JSON.stringify(target)}` : `tab ${tab}`);
     },

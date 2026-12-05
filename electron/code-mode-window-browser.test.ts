@@ -14,6 +14,20 @@ class FakeWebContents extends EventEmitter {
   openHandler: ((d: { url: string }) => { action: string }) | null = null;
   session = { cookies: { set: vi.fn(async () => {}) } };
   devtools: unknown[] = [];
+  debugger = Object.assign(new EventEmitter(), {
+    attached: false,
+    attach(this: { attached: boolean }) {
+      this.attached = true;
+    },
+    detach(this: EventEmitter & { attached: boolean }) {
+      this.attached = false;
+      this.emit('detach', {}, 'target closed');
+    },
+    isAttached(this: { attached: boolean }) {
+      return this.attached;
+    },
+    sendCommand: vi.fn(async () => ({})),
+  });
   reload = vi.fn();
   stop = vi.fn();
   navigationHistory = {
@@ -399,5 +413,36 @@ describe('Code mode debug browser in the window', () => {
     win.close();
     expect(tabs().every((t) => t.webContents.closed)).toBe(true);
     expect(handle.debugBrowser()).toBeNull();
+    expect(handle.browserCapture()).toBeNull();
+  });
+
+  it('records each tab and shows and toggles recording from the toolbar', () => {
+    const { handle, tabs, win } = open();
+    handle.openInBrowser('localhost:3000');
+    const dbg = tabs()[0].webContents.debugger;
+    expect(dbg.attached).toBe(true);
+    expect(dbg.sendCommand).toHaveBeenCalledWith('Runtime.enable', {});
+    const capture = handle.browserCapture()!;
+    expect(capture.attachState(1)?.state).toBe('recording');
+    expect(lastBrowser(win).tabs[0]).toMatchObject({ capture: 'recording' });
+
+    dbg.emit('message', {}, 'Runtime.consoleAPICalled', {
+      type: 'error',
+      args: [{ type: 'string', value: 'boom' }],
+    });
+    expect(capture.query(1, 'console', { noMarkers: true })!.records).toEqual([
+      expect.objectContaining({ level: 'error', text: 'boom' }),
+    ]);
+
+    command(win, { op: 'capture' });
+    expect(dbg.attached).toBe(false);
+    expect(lastBrowser(win).tabs[0]).toMatchObject({ capture: 'paused' });
+    command(win, { op: 'capture' });
+    expect(dbg.attached).toBe(true);
+    expect(lastBrowser(win).tabs[0]).toMatchObject({ capture: 'recording' });
+
+    // Closing the tab drops what it recorded.
+    handle.debugBrowser()!.closeTab(1);
+    expect(capture.attachState(1)).toBeNull();
   });
 });
