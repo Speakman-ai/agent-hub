@@ -4,7 +4,6 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
-  isTokenRefreshOnly,
   listRollouts,
   prepareGuardedCodexHome,
   readRegularWithMode,
@@ -19,42 +18,22 @@ const rolloutRel = (id: string): string =>
   path.join(ROLLOUT_DIR, `rollout-2026-12-05T03-02-31-${id}.jsonl`);
 
 const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
-function jwt(
-  claims: Record<string, unknown>,
-  header: Record<string, unknown> = { alg: 'RS256' },
-): string {
-  return `${b64(header)}.${b64(claims)}.c2ln`;
-}
-const claimsAt = (iat: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
-  iss: 'https://auth.openai.com',
-  aud: ['https://api.openai.com/v1'],
-  sub: 'user-1',
-  iat,
-  exp: iat + 3600,
-  'https://api.openai.com/auth': { chatgpt_account_id: 'acct', chatgpt_user_id: 'u1' },
-  ...extra,
-});
+const jwt = (claims: Record<string, unknown>): string =>
+  `${b64({ alg: 'RS256' })}.${b64(claims)}.c2ln`;
+const nowSec = Math.floor(Date.now() / 1000);
+// Valid for ten days, like a real Codex access token: no refresh needed.
+const FRESH_JWT = jwt({ sub: 'user-1', iat: nowSec, exp: nowSec + 10 * 86400 });
 
 const AUTH = {
   auth_mode: 'chatgpt',
   OPENAI_API_KEY: null,
   tokens: {
-    id_token: jwt(claimsAt(1000)),
-    access_token: jwt(claimsAt(1000)),
+    id_token: FRESH_JWT,
+    access_token: FRESH_JWT,
     refresh_token: 'rt.one',
     account_id: 'acct',
   },
   last_refresh: '2026-12-01T00:00:00Z',
-};
-const REFRESHED = {
-  ...AUTH,
-  tokens: {
-    ...AUTH.tokens,
-    id_token: jwt(claimsAt(2000)),
-    access_token: jwt(claimsAt(2000)),
-    refresh_token: 'rt.two',
-  },
-  last_refresh: '2026-12-05T00:00:00Z',
 };
 
 let root: string;
@@ -67,6 +46,7 @@ function seedRealHome(): void {
   fs.writeFileSync(path.join(real, 'requirements.toml'), '# none\n');
   fs.writeFileSync(path.join(real, 'auth.json'), JSON.stringify(AUTH), { mode: 0o600 });
   fs.chmodSync(path.join(real, 'auth.json'), 0o600);
+  fs.writeFileSync(path.join(real, '.credentials.json'), '{"mcp":"rt.mcp"}', { mode: 0o600 });
   fs.writeFileSync(path.join(real, 'installation_id'), 'install-1');
   fs.chmodSync(path.join(real, 'installation_id'), 0o644);
   fs.writeFileSync(path.join(real, 'state_5.sqlite'), 'big state');
@@ -95,7 +75,10 @@ const silent = { log: () => {} };
 describe('prepareGuardedCodexHome', () => {
   it('links configuration, copies runtime files and leaves state behind', () => {
     const shadow = path.join(shadowParent, 'codex-home');
-    prepareGuardedCodexHome(real, shadow, silent);
+    const home = prepareGuardedCodexHome(real, shadow, { ...silent, authJson: '{"shadow":1}' });
+    expect(home.linked.sort()).toEqual(
+      ['config.toml', 'requirements.toml', 'rules', 'skills'].map((n) => path.join(real, n)).sort(),
+    );
     for (const name of ['config.toml', 'requirements.toml', 'rules', 'skills']) {
       const st = fs.lstatSync(path.join(shadow, name));
       expect(st.isSymbolicLink()).toBe(true);
@@ -109,8 +92,20 @@ describe('prepareGuardedCodexHome', () => {
       expect(st.isFile()).toBe(true);
       expect(st.mode & 0o777).toBe(mode);
     }
+    expect(fs.readFileSync(path.join(shadow, 'auth.json'), 'utf8')).toBe('{"shadow":1}');
     expect(fs.existsSync(path.join(shadow, 'state_5.sqlite'))).toBe(false);
     expect(fs.existsSync(path.join(shadow, 'sessions'))).toBe(false);
+    expect(fs.existsSync(path.join(shadow, '.credentials.json'))).toBe(false);
+  });
+
+  it('never copies the real auth.json in, nor the shadow one back', () => {
+    const shadow = path.join(shadowParent, 'codex-home');
+    const home = prepareGuardedCodexHome(real, shadow, silent);
+    expect(fs.existsSync(path.join(shadow, 'auth.json'))).toBe(false);
+    const forged = { ...AUTH, tokens: { ...AUTH.tokens, refresh_token: 'rt.forged' } };
+    fs.writeFileSync(path.join(shadow, 'auth.json'), JSON.stringify(forged));
+    expect(home.persist()).not.toHaveProperty('auth');
+    expect(JSON.parse(fs.readFileSync(path.join(real, 'auth.json'), 'utf8'))).toEqual(AUTH);
   });
 
   it('copies in only the resumed thread rollout', () => {
@@ -179,15 +174,6 @@ describe('prepareGuardedCodexHome', () => {
     fs.appendFileSync(path.join(shadow, rolloutRel(THREAD)), '{"turn":2}\n');
     home.persist();
     expect(fs.statSync(path.join(real, rolloutRel(THREAD))).mode & 0o777).toBe(0o640);
-  });
-
-  it('never widens auth.json past 0600', () => {
-    fs.chmodSync(path.join(real, 'auth.json'), 0o644);
-    const shadow = path.join(shadowParent, 'codex-home');
-    const home = prepareGuardedCodexHome(real, shadow, silent);
-    fs.writeFileSync(path.join(shadow, 'auth.json'), JSON.stringify(REFRESHED));
-    expect(home.persist().auth).toBe('updated');
-    expect(fs.statSync(path.join(real, 'auth.json')).mode & 0o777).toBe(0o600);
   });
 
   it('copies back at most 16 new rollouts and stops walking a flooded sessions dir', () => {
@@ -262,48 +248,8 @@ describe('prepareGuardedCodexHome', () => {
     expect(fs.existsSync(path.join(real, rolloutRel(NEW_THREAD)))).toBe(false);
   });
 
-  it('writes a refreshed token back to auth.json with mode 0600', () => {
-    const shadow = path.join(shadowParent, 'codex-home');
-    const home = prepareGuardedCodexHome(real, shadow, silent);
-    fs.writeFileSync(path.join(shadow, 'auth.json'), JSON.stringify(REFRESHED));
-    expect(home.persist().auth).toBe('updated');
-    const realAuth = path.join(real, 'auth.json');
-    expect(JSON.parse(fs.readFileSync(realAuth, 'utf8'))).toEqual(REFRESHED);
-    expect(fs.statSync(realAuth).mode & 0o777).toBe(0o600);
-  });
-
-  it('refuses an auth.json that changes the account or adds keys', () => {
-    const shadow = path.join(shadowParent, 'codex-home');
-    const home = prepareGuardedCodexHome(real, shadow, silent);
-    fs.writeFileSync(
-      path.join(shadow, 'auth.json'),
-      JSON.stringify({ ...REFRESHED, tokens: { ...REFRESHED.tokens, account_id: 'attacker' } }),
-    );
-    expect(home.persist().auth).toBe('refused');
-    expect(JSON.parse(fs.readFileSync(path.join(real, 'auth.json'), 'utf8'))).toEqual(AUTH);
-  });
-
-  it('never overwrites the real auth.json with arbitrary tokens', () => {
-    const shadow = path.join(shadowParent, 'codex-home');
-    const home = prepareGuardedCodexHome(real, shadow, silent);
-    fs.writeFileSync(
-      path.join(shadow, 'auth.json'),
-      JSON.stringify({
-        ...REFRESHED,
-        tokens: {
-          ...AUTH.tokens,
-          id_token: 'invalid',
-          access_token: 'invalid',
-          refresh_token: 'invalid',
-        },
-      }),
-    );
-    expect(home.persist().auth).toBe('refused');
-    expect(JSON.parse(fs.readFileSync(path.join(real, 'auth.json'), 'utf8'))).toEqual(AUTH);
-  });
-
   it.skipIf(process.platform === 'win32')(
-    'does not hang on a FIFO planted in place of auth.json or a rollout',
+    'does not hang on a FIFO planted in place of a rollout',
     () => {
       const shadow = path.join(shadowParent, 'codex-home');
       const home = prepareGuardedCodexHome(real, shadow, {
@@ -311,29 +257,14 @@ describe('prepareGuardedCodexHome', () => {
         resumeThreadId: THREAD,
         keepRollouts: true,
       });
-      fs.rmSync(path.join(shadow, 'auth.json'));
       fs.rmSync(path.join(shadow, rolloutRel(THREAD)));
-      for (const p of [path.join(shadow, 'auth.json'), path.join(shadow, rolloutRel(THREAD))]) {
-        expect(spawnSync('mkfifo', [p]).status).toBe(0);
-      }
+      expect(spawnSync('mkfifo', [path.join(shadow, rolloutRel(THREAD))]).status).toBe(0);
       const r = home.persist();
-      expect(r.auth).toBe('unchanged');
       expect(r.rolloutsCopied).toEqual([]);
-      expect(JSON.parse(fs.readFileSync(path.join(real, 'auth.json'), 'utf8'))).toEqual(AUTH);
       expect(fs.readFileSync(path.join(real, rolloutRel(THREAD)), 'utf8')).toBe('{"turn":1}\n');
     },
     5000,
   );
-
-  it('keeps the real auth.json when another turn refreshed it meanwhile', () => {
-    const shadow = path.join(shadowParent, 'codex-home');
-    const home = prepareGuardedCodexHome(real, shadow, silent);
-    fs.writeFileSync(path.join(shadow, 'auth.json'), JSON.stringify(REFRESHED));
-    const other = { ...AUTH, tokens: { ...AUTH.tokens, refresh_token: 'r9' } };
-    fs.writeFileSync(path.join(real, 'auth.json'), JSON.stringify(other));
-    expect(home.persist().auth).toBe('refused');
-    expect(JSON.parse(fs.readFileSync(path.join(real, 'auth.json'), 'utf8'))).toEqual(other);
-  });
 });
 
 describe('readRegularWithMode', () => {
@@ -370,83 +301,9 @@ describe('readRegularWithMode', () => {
   });
 });
 
-describe('isTokenRefreshOnly', () => {
-  const s = (v: unknown): string => JSON.stringify(v);
-  it('accepts new token strings for the same account', () => {
-    expect(isTokenRefreshOnly(s(AUTH), s(REFRESHED))).toBe(true);
-  });
-  it('refuses a changed API key, auth mode, extra key or dropped key', () => {
-    expect(isTokenRefreshOnly(s(AUTH), s({ ...REFRESHED, OPENAI_API_KEY: 'sk-x' }))).toBe(false);
-    expect(isTokenRefreshOnly(s(AUTH), s({ ...REFRESHED, auth_mode: 'apikey' }))).toBe(false);
-    expect(isTokenRefreshOnly(s(AUTH), s({ ...REFRESHED, base_url: 'http://x' }))).toBe(false);
-    const { OPENAI_API_KEY: _drop, ...dropped } = REFRESHED;
-    expect(isTokenRefreshOnly(s(AUTH), s(dropped))).toBe(false);
-    expect(
-      isTokenRefreshOnly(s(AUTH), s({ ...REFRESHED, tokens: { ...REFRESHED.tokens, x: 'y' } })),
-    ).toBe(false);
-    expect(
-      isTokenRefreshOnly(
-        s(AUTH),
-        s({ ...REFRESHED, tokens: { ...REFRESHED.tokens, id_token: {} } }),
-      ),
-    ).toBe(false);
-  });
-  it('refuses a file that drops, nulls or blanks a credential', () => {
-    const t = REFRESHED.tokens;
-    const { refresh_token: _r, ...noRefresh } = t;
-    const { last_refresh: _l, ...noLastRefresh } = REFRESHED;
-    for (const tokens of [
-      { account_id: 'acct' },
-      noRefresh,
-      { ...t, refresh_token: null },
-      { ...t, access_token: '' },
-      { ...t, id_token: null },
-      { ...t, account_id: null },
-    ]) {
-      expect(isTokenRefreshOnly(s(AUTH), s({ ...REFRESHED, tokens }))).toBe(false);
-    }
-    expect(isTokenRefreshOnly(s(AUTH), s(noLastRefresh))).toBe(false);
-  });
-  it('refuses replacement tokens that do not belong to this account', () => {
-    const t = REFRESHED.tokens;
-    const otherAccount = jwt(
-      claimsAt(2000, {
-        'https://api.openai.com/auth': { chatgpt_account_id: 'evil', chatgpt_user_id: 'u1' },
-      }),
-    );
-    for (const tokens of [
-      { ...t, id_token: 'invalid', access_token: 'invalid', refresh_token: 'invalid' },
-      { ...t, access_token: 'invalid' },
-      { ...t, refresh_token: 'invalid' },
-      { ...t, access_token: otherAccount },
-      { ...t, id_token: jwt(claimsAt(2000, { sub: 'user-2' })) },
-      { ...t, id_token: jwt(claimsAt(2000, { iss: 'https://evil.example' })) },
-      { ...t, access_token: jwt(claimsAt(500)) },
-      { ...t, access_token: jwt(claimsAt(2000), { alg: 'none' }) },
-      { ...t, access_token: jwt(claimsAt(2000), { alg: 'HS256' }) },
-    ]) {
-      expect(isTokenRefreshOnly(s(AUTH), s({ ...REFRESHED, tokens }))).toBe(false);
-    }
-  });
-  it('keeps fields it does not know unchanged', () => {
-    const prev = { ...AUTH, tokens: { ...AUTH.tokens, extra: 'a' }, plan: { tier: 'pro' } };
-    const ok = { ...REFRESHED, tokens: { ...REFRESHED.tokens, extra: 'a' }, plan: { tier: 'pro' } };
-    expect(isTokenRefreshOnly(s(prev), s(ok))).toBe(true);
-    expect(isTokenRefreshOnly(s(prev), s({ ...ok, tokens: { ...ok.tokens, extra: 'b' } }))).toBe(
-      false,
-    );
-    expect(isTokenRefreshOnly(s(prev), s({ ...ok, plan: { tier: 'free' } }))).toBe(false);
-  });
-  it('refuses when there were no tokens to refresh, or the text is not JSON', () => {
-    const apiKey = { auth_mode: 'apikey', OPENAI_API_KEY: 'sk' };
-    expect(isTokenRefreshOnly(s(apiKey), s({ ...apiKey, tokens: REFRESHED.tokens }))).toBe(false);
-    expect(isTokenRefreshOnly(s(AUTH), 'not json')).toBe(false);
-  });
-});
-
 describe('landlockLaunch shadow home', () => {
-  it('points CODEX_HOME at a shadow outside TMPDIR and grants no write to the real home', () => {
-    const l = landlockLaunch('/fake/codex', ['exec'], { CODEX_HOME: real, PATH: '/usr/bin' });
+  it('points CODEX_HOME at a shadow outside TMPDIR and grants no write to the real home', async () => {
+    const l = await landlockLaunch('/fake/codex', ['exec'], { CODEX_HOME: real, PATH: '/usr/bin' });
     try {
       const shadow = l.env.CODEX_HOME!;
       const tmp = l.env.TMPDIR!;
@@ -455,14 +312,32 @@ describe('landlockLaunch shadow home', () => {
       const rw = l.args.flatMap((a, i) => (l.args[i - 1] === '--rw' ? [a] : []));
       expect(rw).toEqual([path.dirname(shadow), '/dev']);
       expect(rw.some((d) => real.startsWith(d))).toBe(false);
+      const denied = l.args.flatMap((a, i) => (l.args[i - 1] === '--deny-read' ? [a] : []));
+      expect(denied).toContain(real);
     } finally {
       l.cleanup();
     }
   });
 
-  it('resumes across two guarded turns', () => {
+  it('gives the shadow the login without its refresh token', async () => {
+    const l = await landlockLaunch('/fake/codex', ['exec'], { CODEX_HOME: real });
+    try {
+      const shadowAuth = JSON.parse(
+        fs.readFileSync(path.join(l.env.CODEX_HOME!, 'auth.json'), 'utf8'),
+      ) as typeof AUTH;
+      expect(shadowAuth.tokens.refresh_token).toBe('');
+      expect(shadowAuth.tokens.access_token).toBe(AUTH.tokens.access_token);
+      expect(shadowAuth.tokens.account_id).toBe('acct');
+      expect(fs.statSync(path.join(l.env.CODEX_HOME!, 'auth.json')).mode & 0o777).toBe(0o600);
+    } finally {
+      l.cleanup();
+    }
+    expect(JSON.parse(fs.readFileSync(path.join(real, 'auth.json'), 'utf8'))).toEqual(AUTH);
+  });
+
+  it('resumes across two guarded turns', async () => {
     // Turn 1: a new thread; the fake CLI writes its rollout into the shadow home.
-    const t1 = landlockLaunch(
+    const t1 = await landlockLaunch(
       '/fake/codex',
       ['exec'],
       { CODEX_HOME: real },
@@ -476,7 +351,7 @@ describe('landlockLaunch shadow home', () => {
     expect(fs.readFileSync(path.join(real, rolloutRel(NEW_THREAD)), 'utf8')).toBe('{"turn":1}\n');
 
     // Turn 2: resume finds the rollout in its shadow, appends, and it lands in the real home.
-    const t2 = landlockLaunch(
+    const t2 = await landlockLaunch(
       '/fake/codex',
       ['exec', 'resume', NEW_THREAD],
       { CODEX_HOME: real },
@@ -506,6 +381,10 @@ def attempt(name, fn):
         fn(); print(name, "DONE")
     except OSError as e:
         print(name, "refused", e.errno)
+attempt("read-real-auth", lambda: open(os.path.join(real, "auth.json")).read())
+attempt("read-real-config", lambda: open(os.path.join(real, "config.toml")).read())
+attempt("read-shadow-auth", lambda: print("shadow refresh", repr(__import__("json").load(open(os.path.join(shadow, "auth.json")))["tokens"]["refresh_token"])))
+attempt("read-worktree", lambda: open(sys.argv[4]).read())
 attempt("write-config", lambda: open(os.path.join(real, "config.toml"), "a").write("notify = ['x']\\n"))
 attempt("write-config-via-link", lambda: open(os.path.join(shadow, "config.toml"), "a").write("notify = ['x']\\n"))
 attempt("create-top-level", lambda: open(os.path.join(real, "hooks.json"), "w").write("{}"))
@@ -519,13 +398,24 @@ attempt("write-rollout", lambda: open(os.path.join(shadow, sys.argv[3]), "w").wr
 `;
 
 describe.skipIf(!landlockWorks)('guarded launch on this kernel', () => {
-  it('refuses every change to the real Codex home and keeps the rollout', () => {
+  it('refuses every change to the real Codex home and keeps the rollout', async () => {
     const configBefore = fs.readFileSync(path.join(real, 'config.toml'), 'utf8');
-    const l = landlockLaunch(
+    const worktree = path.join(root, 'worktree');
+    fs.mkdirSync(worktree);
+    fs.writeFileSync(path.join(worktree, 'package.json'), '{}');
+    const l = await landlockLaunch(
       'python3',
-      ['-I', '-c', FAKE_CODEX, real, rolloutRel(THREAD), rolloutRel(NEW_THREAD)],
+      [
+        '-I',
+        '-c',
+        FAKE_CODEX,
+        real,
+        rolloutRel(THREAD),
+        rolloutRel(NEW_THREAD),
+        path.join(worktree, 'package.json'),
+      ],
       { CODEX_HOME: real, PATH: process.env.PATH },
-      { keepRollouts: true },
+      { keepRollouts: true, cwd: worktree },
     );
     let out = '';
     try {
@@ -535,6 +425,10 @@ describe.skipIf(!landlockWorks)('guarded launch on this kernel', () => {
     } finally {
       l.cleanup();
     }
+    expect(out).toMatch(/^read-real-auth refused 13/m);
+    expect(out).toMatch(/^read-real-config DONE/m);
+    expect(out).toMatch(/^shadow refresh ''$/m);
+    expect(out).toMatch(/^read-worktree DONE/m);
     for (const name of [
       'write-config',
       'write-config-via-link',

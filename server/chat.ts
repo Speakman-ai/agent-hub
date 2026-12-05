@@ -5913,10 +5913,26 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       let childEnv = spawnEnv;
       if (codexAskModeGuarded) {
         // Rollouts come back to the real Codex home so the next turn resumes.
-        const launch = landlockLaunch(bin, args, spawnEnv, {
-          resumeThreadId: isNewEngineSession ? null : engineSessionId,
-          keepRollouts: true,
-        });
+        let launch: Awaited<ReturnType<typeof landlockLaunch>>;
+        try {
+          launch = await landlockLaunch(bin, args, spawnEnv, {
+            cwd: effectiveCwd,
+            resumeThreadId: isNewEngineSession ? null : engineSessionId,
+            keepRollouts: true,
+          });
+        } catch (err) {
+          const errText = `Could not start the read-only Codex turn: ${err instanceof Error ? err.message : String(err)}`;
+          console.error(`[chat] session ${sessionId}: ${errText}`);
+          systemPromptFileCleanup?.();
+          saveErrorMessage(sessionId, assistantMsgId, engine, model, errText);
+          broadcast({ type: 'error', messageId: assistantMsgId, sessionId, error: errText });
+          try {
+            stmts.deleteActiveTask.run(sessionId);
+          } catch {}
+          recomputeSessionState(stmts, sessionId, { agentId, broadcast });
+          drainQueue(sessionId);
+          return;
+        }
         bin = launch.bin;
         args = launch.args;
         childEnv = launch.env;

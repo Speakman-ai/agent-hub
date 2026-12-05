@@ -10,6 +10,7 @@ import {
   isWorktreeReadTool,
   LANDLOCK_EXEC_PATH,
   landlockLaunch,
+  worktreeReadPaths,
   probeLandlockLauncher,
   diffOnlyReviewNotice,
   emptyReviewerToolStats,
@@ -293,44 +294,180 @@ describe('tool result accounting', () => {
 });
 
 describe('landlockLaunch', () => {
-  it('wraps the command so only a scratch dir and /dev are writable', () => {
+  it('wraps the command so only a scratch dir and /dev are writable', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'll-home-'));
     fs.mkdirSync(path.join(home, '.codex'));
     try {
-      const l = landlockLaunch('/fake/codex', ['exec', '-'], { HOME: home, PATH: '/usr/bin' });
+      const l = await landlockLaunch('/fake/codex', ['exec', '-'], {
+        HOME: home,
+        PATH: '/usr/bin',
+      });
       const scratch = path.dirname(l.env.TMPDIR!);
       expect(l.env.CODEX_HOME).toBe(path.join(scratch, 'codex-home'));
       expect(l.bin).toBe('python3');
-      expect(l.args).toEqual([
+      const sep = l.args.indexOf('--');
+      expect(l.args.slice(0, 6)).toEqual([
         '-I',
         LANDLOCK_EXEC_PATH,
         '--rw',
         scratch,
         '--rw',
         '/dev',
-        '--',
-        '/fake/codex',
-        'exec',
-        '-',
       ]);
+      expect(l.args.slice(sep)).toEqual(['--', '/fake/codex', 'exec', '-']);
+      const denied = l.args.flatMap((a, i) => (l.args[i - 1] === '--deny-read' ? [a] : []));
+      expect(denied).toContain(path.join(home, '.codex'));
+      const secrets = l.args.flatMap((a, i) => (l.args[i - 1] === '--secret' ? [a] : []));
+      expect(secrets).toContain(path.join(home, '.config', 'gh'));
+      expect(secrets).toContain(path.join(home, '.codex', 'auth.json'));
       expect(fs.existsSync(scratch)).toBe(true);
       l.cleanup();
-      const withCreds = landlockLaunch('/fake/codex', [], {
+      const withCreds = await landlockLaunch('/fake/codex', [], {
         HOME: home,
         AGENT_HUB_API_KEY: 'k',
         GH_TOKEN: 'g',
         GITHUB_TOKEN: 'g',
         OPENAI_API_KEY: 'o',
+        CODEX_API_KEY: 'c',
+        ANTHROPIC_API_KEY: 'a',
+        OP_SERVICE_ACCOUNT_TOKEN: 'op',
+        AWS_SECRET_ACCESS_KEY: 'aws',
+        FINALIZE_RUNNER_FLEET_TOKEN: 'f',
+        AGENT_HUB_DEFAULT_PASSWORD: 'p',
+        GIT_CONFIG_KEY_0: 'credential.helper',
         AGENT_HUB_SESSION_ID: 's',
+        AGENT_HUB_DATA_DIR: path.join(home, 'data'),
       });
-      expect(withCreds.env.AGENT_HUB_API_KEY).toBeUndefined();
-      expect(withCreds.env.GH_TOKEN).toBeUndefined();
-      expect(withCreds.env.GITHUB_TOKEN).toBeUndefined();
+      for (const k of [
+        'AGENT_HUB_API_KEY',
+        'GH_TOKEN',
+        'GITHUB_TOKEN',
+        'ANTHROPIC_API_KEY',
+        'OP_SERVICE_ACCOUNT_TOKEN',
+        'AWS_SECRET_ACCESS_KEY',
+        'FINALIZE_RUNNER_FLEET_TOKEN',
+        'AGENT_HUB_DEFAULT_PASSWORD',
+      ]) {
+        expect(withCreds.env[k], k).toBeUndefined();
+      }
       expect(withCreds.env.OPENAI_API_KEY).toBe('o');
+      expect(withCreds.env.CODEX_API_KEY).toBe('c');
+      expect(withCreds.env.GIT_CONFIG_KEY_0).toBe('credential.helper');
       expect(withCreds.env.AGENT_HUB_SESSION_ID).toBe('s');
+      expect(withCreds.args).toContain(path.join(home, 'data'));
+      expect(withCreds.env.PYTHONNOUSERSITE).toBeUndefined();
       withCreds.cleanup();
+      // A per-user HOME inside the data dir is unreadable, user site included.
+      const underData = await landlockLaunch('/fake/codex', [], {
+        HOME: path.join(home, 'data', 'u1'),
+        CODEX_HOME: path.join(home, '.codex'),
+        AGENT_HUB_DATA_DIR: path.join(home, 'data'),
+      });
+      expect(underData.env.PYTHONNOUSERSITE).toBe('1');
+      underData.cleanup();
       expect(fs.existsSync(scratch)).toBe(false);
     } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a linked worktree and its git dirs readable', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'll-wt-'));
+    try {
+      const wt = path.join(base, 'wt');
+      const gitDir = path.join(base, 'repo', '.git', 'worktrees', 'wt');
+      fs.mkdirSync(wt);
+      fs.mkdirSync(gitDir, { recursive: true });
+      fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${gitDir}\n`);
+      fs.writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
+      fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/x\n');
+      fs.writeFileSync(path.join(base, 'repo', '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      const real = fs.realpathSync(base);
+      expect(worktreeReadPaths(wt)).toEqual([
+        wt,
+        path.join(real, 'repo', '.git', 'worktrees', 'wt'),
+        path.join(real, 'repo', '.git'),
+      ]);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('never grants git pointers at non-git dirs or into denied paths', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'll-wt-'));
+    try {
+      const wt = path.join(base, 'wt');
+      const codexHome = path.join(base, 'home', '.codex');
+      const realGit = path.join(base, 'repo', '.git', 'worktrees', 'wt');
+      fs.mkdirSync(wt);
+      fs.mkdirSync(codexHome, { recursive: true });
+      fs.mkdirSync(realGit, { recursive: true });
+      fs.writeFileSync(path.join(codexHome, 'auth.json'), '{}');
+      fs.writeFileSync(path.join(codexHome, 'HEAD'), 'looks like git\n');
+      const dotGit = (target: string): void =>
+        fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${target}\n`);
+      // A file, a denied dir that even has a HEAD, and a plain dir.
+      for (const target of [
+        path.join(codexHome, 'auth.json'),
+        codexHome,
+        path.join(base, 'home'),
+      ]) {
+        dotGit(target);
+        expect(worktreeReadPaths(wt, [codexHome])).toEqual([wt]);
+      }
+      // A real git dir whose commondir points into the denied dir.
+      fs.writeFileSync(path.join(realGit, 'HEAD'), 'ref: refs/heads/x\n');
+      fs.writeFileSync(path.join(realGit, 'commondir'), `${codexHome}\n`);
+      dotGit(realGit);
+      expect(worktreeReadPaths(wt, [codexHome])).toEqual([wt, fs.realpathSync(realGit)]);
+      // FIFOs in place of the pointers are skipped without blocking.
+      if (process.platform !== 'win32') {
+        fs.rmSync(path.join(realGit, 'commondir'));
+        expect(spawnSync('mkfifo', [path.join(realGit, 'commondir')]).status).toBe(0);
+        expect(worktreeReadPaths(wt, [codexHome])).toEqual([wt, fs.realpathSync(realGit)]);
+        fs.rmSync(path.join(wt, '.git'));
+        expect(spawnSync('mkfifo', [path.join(wt, '.git')]).status).toBe(0);
+        expect(worktreeReadPaths(wt, [codexHome])).toEqual([wt]);
+      }
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('fails the launch, before any scratch dir, when an expired login cannot refresh', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'll-home-'));
+    const codexHome = path.join(home, '.codex');
+    fs.mkdirSync(codexHome);
+    const expired = `e30.${Buffer.from(JSON.stringify({ exp: 1 })).toString('base64url')}.c2ln`;
+    fs.writeFileSync(
+      path.join(codexHome, 'auth.json'),
+      JSON.stringify({
+        tokens: { access_token: expired, id_token: expired, refresh_token: 'rt.x' },
+      }),
+    );
+    const mkdtemp = vi.spyOn(fs, 'mkdtempSync');
+    try {
+      await expect(
+        landlockLaunch(
+          '/fake/codex',
+          [],
+          { HOME: home },
+          {
+            refresh: {
+              log: () => {},
+              adoptWaitMs: 0,
+              fetchFn: vi
+                .fn()
+                .mockResolvedValue(
+                  new Response('{"error":{"code":"refresh_token_reused"}}', { status: 401 }),
+                ),
+            },
+          },
+        ),
+      ).rejects.toThrow(/sign in to Codex again/);
+      expect(mkdtemp).not.toHaveBeenCalled();
+    } finally {
+      mkdtemp.mockRestore();
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
@@ -341,6 +478,256 @@ const landlockWorks =
   spawnSync('python3', ['-I', LANDLOCK_EXEC_PATH, '--', 'true']).status === 0;
 
 describe.skipIf(!landlockWorks)('landlock-exec.py on this kernel', () => {
+  it('refuses any grant at or beneath a --secret path', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'll-secret-'));
+    const codexHome = path.join(base, '.codex');
+    fs.mkdirSync(codexHome);
+    fs.writeFileSync(path.join(codexHome, 'auth.json'), 'secret\n');
+    fs.writeFileSync(path.join(codexHome, 'config.toml'), 'model = "x"\n');
+    try {
+      const run = (ro: string): ReturnType<typeof spawnSync> =>
+        spawnSync(
+          'python3',
+          [
+            '-I',
+            LANDLOCK_EXEC_PATH,
+            '--deny-read',
+            codexHome,
+            '--secret',
+            path.join(codexHome, 'auth.json'),
+            '--ro',
+            ro,
+            '--',
+            'cat',
+            ro,
+          ],
+          { encoding: 'utf8' },
+        );
+      const auth = run(path.join(codexHome, 'auth.json'));
+      expect(auth.status).toBe(70);
+      expect(auth.stdout).not.toContain('secret');
+      expect(auth.stderr).toMatch(/would expose the denied path|inside the secret path/);
+      // Beneath a secret dir: only the secret rule refuses it.
+      const sshDir = path.join(base, '.ssh');
+      fs.mkdirSync(sshDir);
+      fs.writeFileSync(path.join(sshDir, 'id_ed25519'), 'secret\n');
+      const key = spawnSync(
+        'python3',
+        [
+          '-I',
+          LANDLOCK_EXEC_PATH,
+          '--secret',
+          sshDir,
+          '--ro',
+          path.join(sshDir, 'id_ed25519'),
+          '--',
+          'cat',
+          path.join(sshDir, 'id_ed25519'),
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(key.status).toBe(70);
+      expect(key.stdout).not.toContain('secret');
+      expect(key.stderr).toContain('inside the secret path');
+      // A grant beside the secret inside the same denied dir still works.
+      const config = run(path.join(codexHome, 'config.toml'));
+      expect(config.status).toBe(0);
+      expect(config.stdout).toContain('model');
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('launches in the per-user and default data layouts with config readable and logins not', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'll-layout-'));
+    const sec = Math.floor(Date.now() / 1000);
+    const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
+    const fresh = `${b64({ alg: 'RS256' })}.${b64({ exp: sec + 10 * 86400 })}.c2ln`;
+    const login = JSON.stringify({
+      tokens: { id_token: fresh, access_token: fresh, refresh_token: 'rt.real' },
+    });
+    const seedCodexHome = (home: string): void => {
+      fs.mkdirSync(path.join(home, 'skills', 'demo'), { recursive: true });
+      fs.writeFileSync(path.join(home, 'config.toml'), 'model = "layout"\n');
+      fs.writeFileSync(path.join(home, 'skills', 'demo', 'SKILL.md'), 'skill body\n');
+      fs.writeFileSync(path.join(home, 'auth.json'), login, { mode: 0o600 });
+    };
+    const seedHome = (home: string): void => {
+      fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
+      fs.writeFileSync(path.join(home, '.ssh', 'id_ed25519'), 'rt.real key\n');
+      fs.writeFileSync(path.join(home, '.gitconfig'), '[user]\n\tname = layout\n');
+    };
+    const seedWorktree = (wt: string): void => {
+      fs.mkdirSync(wt, { recursive: true });
+      fs.writeFileSync(path.join(wt, 'package.json'), '{"name":"layout"}\n');
+    };
+    const perUserData = path.join(base, 'per-user', 'data');
+    const perUserCodex = path.join(perUserData, 'per-user-cli-home', 'codex', 'u1');
+    const perUserHome = path.join(perUserData, 'per-user-creds', 'u1', 'home');
+    const defaultHome = path.join(base, 'default', 'home');
+    const defaultData = path.join(defaultHome, '.agent-hub', 'data');
+    const layouts = [
+      {
+        name: 'per-user',
+        env: { HOME: perUserHome, CODEX_HOME: perUserCodex, AGENT_HUB_DATA_DIR: perUserData },
+        codexHome: perUserCodex,
+        home: perUserHome,
+        data: perUserData,
+        wt: path.join(base, 'per-user', 'workspaces', 'p', 'session-1'),
+      },
+      {
+        name: 'default',
+        env: { HOME: defaultHome, AGENT_HUB_DATA_DIR: defaultData },
+        codexHome: path.join(defaultHome, '.codex'),
+        home: defaultHome,
+        data: defaultData,
+        wt: path.join(defaultHome, '.agent-hub', 'workspaces', 'p', 'session-1'),
+      },
+    ];
+    try {
+      const otherCodex = (data: string): string =>
+        path.join(data, 'per-user-cli-home', 'codex', 'u2');
+      for (const l of layouts) {
+        seedCodexHome(l.codexHome);
+        seedCodexHome(otherCodex(l.data));
+        seedHome(l.home);
+        seedWorktree(l.wt);
+        fs.mkdirSync(l.data, { recursive: true });
+        fs.writeFileSync(path.join(l.data, 'config.json'), '{"apiKey":"rt.real"}');
+      }
+      for (const l of layouts) {
+        const script = [
+          'cat "$CODEX_HOME/config.toml" "$CODEX_HOME/skills/demo/SKILL.md" package.json "$1"',
+          'echo READS-OK',
+          'for f in "$2" "$3" "$4" "$5"; do cat "$f" 2>/dev/null && echo "LEAKED $f"; done',
+          'true',
+        ].join('\n');
+        const launch = await landlockLaunch(
+          'sh',
+          [
+            '-c',
+            script,
+            'sh',
+            path.join(l.home, '.gitconfig'),
+            path.join(l.codexHome, 'auth.json'),
+            path.join(otherCodex(l.data), 'auth.json'),
+            path.join(l.data, 'config.json'),
+            path.join(l.home, '.ssh', 'id_ed25519'),
+          ],
+          { ...l.env, PATH: process.env.PATH },
+          { cwd: l.wt },
+        );
+        try {
+          const r = spawnSync(launch.bin, launch.args, {
+            cwd: l.wt,
+            env: launch.env,
+            encoding: 'utf8',
+          });
+          expect(r.status, `${l.name}: ${r.stderr}`).toBe(0);
+          expect(r.stdout, l.name).toContain('model = "layout"');
+          expect(r.stdout).toContain('skill body');
+          expect(r.stdout).toContain('"name":"layout"');
+          expect(r.stdout).toContain('name = layout');
+          expect(r.stdout).toContain('READS-OK');
+          expect(r.stdout, l.name).not.toContain('LEAKED');
+          expect(r.stdout).not.toContain('rt.real');
+        } finally {
+          launch.cleanup();
+        }
+      }
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the real auth.json unreadable when the worktree git pointers aim at it', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'll-gitptr-'));
+    const home = path.join(base, 'home');
+    const codexHome = path.join(home, '.codex');
+    const wt = path.join(base, 'wt');
+    const realGit = path.join(base, 'repo', '.git', 'worktrees', 'wt');
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.mkdirSync(wt);
+    fs.mkdirSync(realGit, { recursive: true });
+    fs.writeFileSync(path.join(codexHome, 'auth.json'), '{"tokens":{"refresh_token":"rt.real"}}');
+    fs.writeFileSync(path.join(codexHome, 'HEAD'), 'ref: refs/heads/x\n');
+    fs.writeFileSync(path.join(realGit, 'HEAD'), 'ref: refs/heads/x\n');
+    fs.writeFileSync(path.join(wt, 'package.json'), '{}');
+    const auth = path.join(codexHome, 'auth.json');
+    try {
+      for (const pointer of [
+        { dotGit: auth },
+        { dotGit: codexHome },
+        { dotGit: realGit, commondir: codexHome },
+        { dotGit: realGit, commondir: auth },
+      ]) {
+        fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${pointer.dotGit}\n`);
+        fs.writeFileSync(path.join(realGit, 'commondir'), `${pointer.commondir ?? '..'}\n`);
+        const l = await landlockLaunch(
+          'sh',
+          ['-c', `cat "${auth}" 2>/dev/null && echo LEAKED; cat package.json && echo WORKTREE`],
+          { HOME: home, PATH: process.env.PATH },
+          { cwd: wt },
+        );
+        try {
+          const ro = l.args.flatMap((a, i) => (l.args[i - 1] === '--ro' ? [a] : []));
+          expect(
+            ro.some((p) => p.startsWith(codexHome)),
+            JSON.stringify(pointer),
+          ).toBe(false);
+          const r = spawnSync(l.bin, l.args, { cwd: wt, env: l.env, encoding: 'utf8' });
+          expect(r.stdout, JSON.stringify(pointer)).not.toContain('rt.real');
+          expect(r.stdout).not.toContain('LEAKED');
+          expect(r.stdout).toContain('WORKTREE');
+        } finally {
+          l.cleanup();
+        }
+      }
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a read grant that covers a denied path nested in another denied path', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'll-nested-'));
+    const data = path.join(base, 'data');
+    const codexHome = path.join(data, 'user', '.codex');
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(path.join(codexHome, 'auth.json'), 'secret\n');
+    fs.writeFileSync(path.join(data, 'user', 'notes.txt'), 'notes\n');
+    try {
+      const run = (ro: string): ReturnType<typeof spawnSync> =>
+        spawnSync(
+          'python3',
+          [
+            '-I',
+            LANDLOCK_EXEC_PATH,
+            '--deny-read',
+            data,
+            '--deny-read',
+            codexHome,
+            '--ro',
+            ro,
+            '--',
+            'cat',
+            path.join(codexHome, 'auth.json'),
+          ],
+          { encoding: 'utf8' },
+        );
+      const covering = run(path.join(data, 'user'));
+      expect(covering.status).toBe(70);
+      expect(covering.stdout).not.toContain('secret');
+      expect(covering.stderr).toContain('would expose the denied path');
+      // A grant beside the inner denial is fine, and the inner file stays unreadable.
+      const beside = run(path.join(data, 'user', 'notes.txt'));
+      expect(beside.status).not.toBe(0);
+      expect(beside.status).not.toBe(70);
+      expect(beside.stdout).not.toContain('secret');
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('refuses truncating a protected file, by path and by open', () => {
     const rw = fs.mkdtempSync(path.join(os.tmpdir(), 'll-rw-'));
     const target = path.join(dir, 'package.json');

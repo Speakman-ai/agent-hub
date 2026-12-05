@@ -774,7 +774,14 @@ ${buildSessionModeTurnNotice(modeRow)} Advisors stay read-only in every mode.`;
       // Guarded: Codex's own sandbox is off, so the kernel (Landlock) keeps
       // the worktree read-only. Each turn gets its own scratch dir.
       if (codexGuarded) {
-        const launch = landlockLaunch(bin, args, childEnv);
+        let launch: Awaited<ReturnType<typeof landlockLaunch>>;
+        try {
+          launch = await landlockLaunch(bin, args, childEnv, { cwd });
+        } catch (err: unknown) {
+          systemPromptFileCleanup?.();
+          reject(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
         bin = launch.bin;
         args = launch.args;
         childEnv = launch.env;

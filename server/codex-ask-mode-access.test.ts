@@ -145,9 +145,14 @@ const landlockWorks =
   spawnSync('python3', ['-I', LANDLOCK_EXEC_PATH, '--', 'true']).status === 0;
 
 /** Run `script` the way a guarded Ask Mode turn launches Codex. */
-function guardedRun(script: string): { stdout: string } {
+async function guardedRun(script: string): Promise<{ stdout: string }> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-mode-home-'));
-  const launch = landlockLaunch('sh', ['-c', script], { HOME: home, PATH: process.env.PATH });
+  const launch = await landlockLaunch(
+    'sh',
+    ['-c', script],
+    { HOME: home, PATH: process.env.PATH },
+    { cwd: dir },
+  );
   try {
     const r = spawnSync(launch.bin, launch.args, { cwd: dir, env: launch.env, encoding: 'utf8' });
     return { stdout: r.stdout };
@@ -158,8 +163,8 @@ function guardedRun(script: string): { stdout: string } {
 }
 
 describe.skipIf(!landlockWorks)('guarded Ask Mode on this kernel', () => {
-  it('reads the worktree but no write into it lands', () => {
-    const { stdout } = guardedRun(
+  it('reads the worktree but no write into it lands', async () => {
+    const { stdout } = await guardedRun(
       [
         'cat package.json',
         'echo x > new.txt 2>/dev/null && echo WROTE',
@@ -176,11 +181,11 @@ describe.skipIf(!landlockWorks)('guarded Ask Mode on this kernel', () => {
     expect(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).toBe('{"name":"demo"}\n');
   });
 
-  it('sees worktree changes made between turns, since there is no copy', () => {
-    expect(guardedRun('cat package.json').stdout).toContain('"name":"demo"');
+  it('sees worktree changes made between turns, since there is no copy', async () => {
+    expect((await guardedRun('cat package.json')).stdout).toContain('"name":"demo"');
     fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"changed"}\n');
     fs.writeFileSync(path.join(dir, 'added.txt'), 'later\n');
-    const second = guardedRun('cat package.json added.txt').stdout;
+    const second = (await guardedRun('cat package.json added.txt')).stdout;
     expect(second).toContain('"name":"changed"');
     expect(second).toContain('later');
   });

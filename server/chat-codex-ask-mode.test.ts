@@ -207,9 +207,12 @@ describe('Codex Ask Mode read access', () => {
     expect(spawn!.bin).toBe('python3');
     const sep = spawn!.args.indexOf('--');
     expect(spawn!.args.slice(0, 2)).toEqual(['-I', LANDLOCK_EXEC_PATH]);
-    const rw = spawn!.args.slice(2, sep).filter((a) => a !== '--rw');
-    // The worktree is never among the writable dirs.
-    expect(rw.some((d) => tmpRoot.startsWith(d) || d.startsWith(tmpRoot))).toBe(false);
+    const flag = (name: string): string[] =>
+      spawn!.args.slice(2, sep).flatMap((a, i, all) => (all[i - 1] === name ? [a] : []));
+    // The worktree is never among the writable dirs, only the readable ones.
+    expect(flag('--rw').some((d) => tmpRoot.startsWith(d) || d.startsWith(tmpRoot))).toBe(false);
+    expect(flag('--ro').some((d) => d.startsWith(tmpRoot))).toBe(true);
+    expect(flag('--deny-read').length).toBeGreaterThan(0);
     expect(spawn!.args[sep + 1]).toBe(FAKE_CLI);
     expect(spawn!.args).toContain('--dangerously-bypass-approvals-and-sandbox');
     expect(spawn!.args.join(' ')).not.toContain('--sandbox read-only');
