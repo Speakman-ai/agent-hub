@@ -41,6 +41,7 @@ import {
   defaultSessionModeForProject,
   isShippingCompatibleSessionMode,
   orchestrateSpawnParentId,
+  sessionModeChanged,
   type SessionMode,
 } from '../session-mode.js';
 import {
@@ -1953,9 +1954,27 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       askMode,
       workflowProject: isWorkflowProject(project),
       runnerSupportsTurnAccess: runner ? !!runner.capabilities?.includes('turn-access') : null,
+      runnerSupportsTurnMode: runner ? !!runner.capabilities?.includes('turn-mode') : null,
     });
     return message ? { error: 'desktop_run_session', message } : null;
   };
+
+  /**
+   * A turn runs with the prompt, skills and tool rules of the mode it started
+   * in. Switching mode mid-run would leave it acting under the old rules, so a
+   * real mode change stops the run (and any ReAct chain or queued messages)
+   * the same way the Stop button does. The next turn reads the new mode.
+   */
+  function stopRunOnModeChange(sessionId: string, before: SessionRow, after: SessionRow): void {
+    if (!sessionModeChanged(before, after)) return;
+    if (deps.handleCancel) {
+      deps.handleCancel(sessionId, 'mode_change');
+      return;
+    }
+    cancelSessionChatRun({ sessionId, activeProcesses, reason: 'mode_change' });
+    stmts.clearSessionQueue.run(sessionId);
+    broadcast({ type: 'queue_updated', sessionId, queue: [] });
+  }
 
   router.patch('/api/sessions/:sessionId', async (req: Request, res: Response) => {
     const parsed = parseBody(PatchSessionRequestSchema, req, res);
@@ -2084,6 +2103,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     persistPatch();
 
     const session = stmts.getSession.get(sessionId) as SessionRow;
+    stopRunOnModeChange(sessionId, existing, session);
     pushParkedRunAfterLevelRaise(sessionId, parsed.finalize_automation);
     const enriched = enrichSessionWithAgents(
       session,
@@ -2798,6 +2818,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
     })();
     const updated = stmts.getSession.get(req.params.sessionId) as SessionRow;
+    stopRunOnModeChange(String(req.params.sessionId), session, updated);
     res.json(enrichSessionForClient(updated, stmts, sessionProject));
   });
 
@@ -2855,6 +2876,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     });
     persistMode();
     const updated = stmts.getSession.get(req.params.sessionId) as SessionRow;
+    stopRunOnModeChange(String(req.params.sessionId), session, updated);
     const enriched = enrichSessionForClient(updated, stmts, sessionProject);
     deps.broadcast({ type: 'session-updated', session: enriched });
     res.json(enriched);

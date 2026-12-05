@@ -151,6 +151,66 @@ describe('handleChat SideBar fork', () => {
     expect(existsSync(path.join(parentWorktree, '.claude', 'settings.json'))).toBe(false);
   });
 
+  it('records the id its fork was given when the SideBar already has messages', async () => {
+    const stmts = getStmts();
+    const agentId = `${prefix}-agent-msgs`;
+    const parentId = `${prefix}-parent-msgs`;
+    const sidebarId = randomUUID();
+    const replyRecord = path.join(dir, 'reply-record.txt');
+    const replyBin = path.join(dir, 'reply.sh');
+    // Records argv and answers like Claude Code, so the turn ends with a reply.
+    writeFileSync(
+      replyBin,
+      `#!/bin/sh\ncat > /dev/null 2>&1\nfor a in "$@"; do printf '%s\\n' "$a" >> "${replyRecord}"; done\n` +
+        `echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'\n` +
+        `echo '{"type":"result","result":"ok"}'\nexit 0\n`,
+    );
+    chmodSync(replyBin, 0o755);
+    stmts.createSession.run(parentId, agentId, 'parent', 'claude-code', 'claude-opus-4-8', 1, 0, 1);
+    stmts.createSession.run(
+      sidebarId,
+      agentId,
+      'sidebar',
+      'claude-code',
+      'claude-opus-4-8',
+      0,
+      0,
+      1,
+    );
+    stmts.updateSessionMode.run('consult', sidebarId);
+    stmts.markSessionAsSidebar.run(parentId, 'parent-cli-id', parentId, sidebarId);
+    // An earlier question, so a fresh conversation would get its own id.
+    stmts.addMessage.run(
+      randomUUID(),
+      sidebarId,
+      'user',
+      'earlier',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    );
+
+    const deps = makeDeps(
+      agentId,
+      vi.fn(async () => undefined),
+    );
+    deps.getClaudeBin = () => replyBin;
+    const { handleChat } = createChatHandler(deps);
+    await handleChat(null, { type: 'chat', agentId, sessionId: sidebarId, content: 'and this?' });
+    await waitFor(() => existsSync(replyRecord) && !deps.activeProcesses.has(sidebarId));
+    await new Promise((r) => setTimeout(r, 1500));
+
+    const argv = readFileSync(replyRecord, 'utf8').trim().split('\n');
+    expect(argv).toContain('--fork-session');
+    const given = argv[argv.indexOf('--session-id') + 1];
+    const row = stmts.getSession.get(sidebarId) as { engine_session_id: string | null };
+    expect(row.engine_session_id).toBe(given);
+  });
+
   it('falls back to the transcript seed once when the parent conversation is missing', async () => {
     const stmts = getStmts();
     const agentId = `${prefix}-agent-fb`;

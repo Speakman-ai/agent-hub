@@ -37,6 +37,7 @@ import type {
   ChatMessage,
 } from './types.js';
 import { findAgent } from './project-model.js';
+import { buildSessionModeTurnNotice, buildSessionModeTurnTag } from './session-mode.js';
 import { createCursorChatBounded } from './cursor-create-chat.js';
 import { warmCursorAuthForSpawn } from './cursor-auth-warm.js';
 import {
@@ -72,6 +73,15 @@ interface MultiAgentDeps {
 interface RoundState {
   proc: ChildProcess | null;
   cancelled: boolean;
+  /** Set when the cancel came from a session mode switch, not a plain Stop. */
+  cancelReason?: 'mode_change';
+}
+
+/** What a stopped advisor's message says, naming a mode switch when that was the cause. */
+function cancelledAdvisorText(roundState: RoundState): string {
+  return roundState.cancelReason === 'mode_change'
+    ? '(stopped: the session mode changed)'
+    : '(cancelled)';
 }
 
 interface WebSocketLike {
@@ -182,10 +192,11 @@ function createAdvisorCursorChat(
   return createCursorChatBounded(cursorBin, { cwd, env });
 }
 
-export function handleMultiAgentCancel(sessionId: string): void {
+export function handleMultiAgentCancel(sessionId: string, reason?: 'mode_change'): void {
   const state = activeMultiAgentRounds.get(sessionId);
   if (state) {
     state.cancelled = true;
+    if (reason) state.cancelReason = reason;
     if (state.proc) killProcessGroup(state.proc, 'SIGTERM');
   }
 }
@@ -516,9 +527,10 @@ function persistAdvisorFailure(
     model: string;
     errMsg: string;
     cancelled: boolean;
+    cancelledText?: string;
   },
 ): void {
-  const result = opts.cancelled ? '(cancelled)' : `Error: ${opts.errMsg}`;
+  const result = opts.cancelled ? (opts.cancelledText ?? '(cancelled)') : `Error: ${opts.errMsg}`;
   if (!opts.cancelled) {
     d.broadcast({
       type: 'error',
@@ -550,6 +562,8 @@ async function runAdvisorTurn(
   const sessionProject = primaryFound?.project;
 
   const enrichedPrompt = d.buildEnrichedPrompt(advisor);
+  // The mode as it stands now; the round may have started before a switch.
+  const modeRow = (S.getSession.get(sessionId) as SessionRow | undefined) ?? session;
   const crossProjectNote =
     advisor.projectId && primary.projectId && advisor.projectId !== primary.projectId
       ? `\nYou are attached from project **${advisor.projectName || advisor.projectId}** but this session's workspace belongs to **${primary.projectName || primary.projectId}**. Review the code at the session cwd, not your home project.\n`
@@ -558,7 +572,9 @@ async function runAdvisorTurn(
 
 ## Multi-Agent Session — Advisory Role
 You are an **advisory participant** in a multi-agent session. The primary agent ("${primary.name}") owns execution.${crossProjectNote}
-**Do not edit files, run mutating shell commands, commit, or push code.** Read the codebase and transcript, then provide context, review, and feedback on the primary agent's changes.`;
+**Do not edit files, run mutating shell commands, commit, or push code.** Read the codebase and transcript, then provide context, review, and feedback on the primary agent's changes.
+
+${buildSessionModeTurnNotice(modeRow)} Advisors stay read-only in every mode.`;
 
   const history = S.getMessages.all(sessionId) as MessageRow[];
   const transcript = history
@@ -569,9 +585,11 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
     })
     .join('\n\n');
 
-  const userPrompt = transcript
-    ? `${transcript}\n\nRespond to the conversation above. You are ${advisor.name} (advisor — read-only).`
-    : 'Review the session context.';
+  const userPrompt = `${
+    transcript
+      ? `${transcript}\n\nRespond to the conversation above. You are ${advisor.name} (advisor — read-only).`
+      : 'Review the session context.'
+  }\n\n${buildSessionModeTurnTag(modeRow)}`;
 
   // Same identity the executor uses: the session owner. WS auth is a fallback
   // for unowned rows. No org-owner fallback.
@@ -631,6 +649,7 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
       model,
       errMsg,
       cancelled: roundState.cancelled,
+      cancelledText: cancelledAdvisorText(roundState),
     });
     return false;
   }
@@ -766,8 +785,8 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
         };
       }
       const snapshotHold = roomSnapshot ? await roomSnapshot.hold(cwd) : null;
-      // Stop pressed during an await above (access probe, Cursor auth warm,
-      // snapshot hold) found no process to kill: do not launch one now.
+      // A Stop or mode switch during an await above (access probe, Cursor auth
+      // warm, snapshot hold) found no process to kill: do not launch one now.
       if (roundState.cancelled) {
         void snapshotHold?.release();
         systemPromptFileCleanup?.();
@@ -878,7 +897,7 @@ You are an **advisory participant** in a multi-agent session. The primary agent 
   }).catch((err: unknown) => {
     failed = true;
     const errMsg = err instanceof Error ? err.message : String(err);
-    if (roundState.cancelled) return '(cancelled)';
+    if (roundState.cancelled) return cancelledAdvisorText(roundState);
     d.broadcast({
       type: 'error',
       sessionId,

@@ -23,7 +23,8 @@ vi.mock('./react-chain-cancel.js', async (importOriginal) => {
   return { ...actual, requestReactChainCancel: requestReactChainCancelMock };
 });
 
-const { cancelSessionChatRun, CANCEL_SIGKILL_GRACE_MS } = await import('./session-chat-cancel.js');
+const { cancelSessionChatRun, launchCancelDecision, CANCEL_SIGKILL_GRACE_MS } =
+  await import('./session-chat-cancel.js');
 
 function wrap(proc: ChildProcess): ActiveChatProcess {
   return wrapHostChildProcess(proc);
@@ -52,6 +53,40 @@ describe('cancelSessionChatRun', () => {
     );
   });
 
+  it('records mode_change when a mode switch stops the run', () => {
+    const sessionId = 'sess-mode-change';
+    const proc = Object.assign(new EventEmitter(), { pid: 98 }) as ChildProcess;
+    cancelSessionChatRun({
+      sessionId,
+      activeProcesses: new Map<string, ActiveChatProcess>([[sessionId, wrap(proc)]]),
+      reason: 'mode_change',
+      scheduleEscalation: () => undefined,
+    });
+    expect(markSessionTerminationMock).toHaveBeenCalledWith(sessionId, 'mode_change');
+    expect(killProcessGroupMock).toHaveBeenCalledWith(proc, 'SIGTERM');
+  });
+
+  it('hands the mode_change reason to the chain whether or not a CLI is registered', () => {
+    cancelSessionChatRun({
+      sessionId: 'sess-idle-mode',
+      activeProcesses: new Map(),
+      reason: 'mode_change',
+    });
+    expect(requestReactChainCancelMock).toHaveBeenCalledWith('sess-idle-mode', 'mode_change');
+
+    requestReactChainCancelMock.mockClear();
+    const proc = Object.assign(new EventEmitter(), { pid: 97 }) as ChildProcess;
+    cancelSessionChatRun({
+      sessionId: 'sess-live-mode',
+      activeProcesses: new Map<string, ActiveChatProcess>([['sess-live-mode', wrap(proc)]]),
+      reason: 'mode_change',
+      scheduleEscalation: () => undefined,
+    });
+    // A registered process may already have exited cleanly and report no
+    // signal, so the chain keeps the reason too.
+    expect(requestReactChainCancelMock).toHaveBeenCalledWith('sess-live-mode', 'mode_change');
+  });
+
   it('always requests a ReAct chain-cancel, including when a proc is active', () => {
     const sessionId = 'sess-chain-cancel';
     const proc = Object.assign(new EventEmitter(), { pid: 7 }) as ChildProcess;
@@ -59,7 +94,7 @@ describe('cancelSessionChatRun', () => {
       sessionId,
       activeProcesses: new Map<string, ActiveChatProcess>([[sessionId, wrap(proc)]]),
     });
-    expect(requestReactChainCancelMock).toHaveBeenCalledWith(sessionId);
+    expect(requestReactChainCancelMock).toHaveBeenCalledWith(sessionId, undefined);
   });
 
   // Regression: "Sessions kill processes but continue to wait". Every terminal
@@ -136,8 +171,59 @@ describe('cancelSessionChatRun', () => {
       sessionId,
       activeProcesses: new Map(),
     });
-    expect(requestReactChainCancelMock).toHaveBeenCalledWith(sessionId);
+    expect(requestReactChainCancelMock).toHaveBeenCalledWith(sessionId, undefined);
     expect(killProcessGroupMock).not.toHaveBeenCalled();
     expect(markSessionTerminationMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('launchCancelDecision', () => {
+  const chat = { session_mode: 'chat', ask_mode: 0 };
+  const none = () => null;
+
+  it('launches when the mode is unchanged and no cancel is pending', () => {
+    expect(
+      launchCancelDecision({
+        builtFor: chat,
+        current: chat,
+        chainCancelled: false,
+        takeNotice: none,
+      }),
+    ).toEqual({ cancel: false });
+  });
+
+  it('stops with mode_change when the stored mode moved, even without a cancel', () => {
+    expect(
+      launchCancelDecision({
+        builtFor: chat,
+        current: { session_mode: 'consult', ask_mode: 0 },
+        chainCancelled: false,
+        takeNotice: none,
+      }),
+    ).toEqual({ cancel: true, reason: 'mode_change' });
+  });
+
+  it('consumes the chain notice so it is not posted twice', () => {
+    const takeNotice = vi.fn(() => 'mode_change' as const);
+    expect(
+      launchCancelDecision({
+        builtFor: chat,
+        current: { session_mode: 'consult' },
+        chainCancelled: true,
+        takeNotice,
+      }),
+    ).toEqual({ cancel: true, reason: 'mode_change' });
+    expect(takeNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops silently for a plain Stop during preparation', () => {
+    expect(
+      launchCancelDecision({
+        builtFor: chat,
+        current: chat,
+        chainCancelled: true,
+        takeNotice: none,
+      }),
+    ).toEqual({ cancel: true, reason: null });
   });
 });

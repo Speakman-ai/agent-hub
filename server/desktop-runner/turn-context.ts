@@ -15,6 +15,10 @@
 import type { DesktopTurnAccess } from '../../shared/utils/desktopRunnerProtocol.js';
 
 const hubPrompts = new Map<string, string>();
+// The Hub session's mode for the running turn. The local row does not carry
+// it, so every CLI message of the turn (ReAct follow-ups too) is tagged from
+// here. Held and cleared with the prompt.
+const hubModes = new Map<string, string>();
 // The workspace access the Hub derived from the session's mode for the
 // running turn. Held with the prompt so ReAct continuations of the same turn
 // keep it, and cleared with it so a mode change applies from the next turn.
@@ -27,8 +31,11 @@ export function setDesktopRunnerSystemPrompt(
   sessionId: string,
   prompt: string,
   access: DesktopTurnAccess | null = null,
+  opts: { sessionMode?: string | null } = {},
 ): void {
   hubPrompts.set(sessionId, prompt);
+  if (opts.sessionMode) hubModes.set(sessionId, opts.sessionMode);
+  else hubModes.delete(sessionId);
   if (access) hubAccess.set(sessionId, { ...access });
   else hubAccess.delete(sessionId);
   cloudRunSessions.add(sessionId);
@@ -48,8 +55,14 @@ export function desktopRunnerSystemPromptFor(sessionId: string): string | undefi
   return hubPrompts.get(sessionId);
 }
 
+/** The Hub session's mode for the running turn, when the Hub sent it. */
+export function desktopRunnerSessionModeFor(sessionId: string): string | undefined {
+  return hubModes.get(sessionId);
+}
+
 export function clearDesktopRunnerSystemPrompt(sessionId: string): void {
   hubPrompts.delete(sessionId);
+  hubModes.delete(sessionId);
   hubAccess.delete(sessionId);
 }
 

@@ -317,6 +317,24 @@ describe('local desktop runner host', () => {
     await vi.waitFor(() => expect(host.busySessionIds()).toEqual([]));
   });
 
+  it('passes a mode-change reason from the cancel frame to the local cancel', async () => {
+    let release!: () => void;
+    const t = makeDeps();
+    t.deps.handleChat = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    t.deps.handleCancel = vi.fn(() => release());
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn()));
+    await vi.waitFor(() => expect(host.activeTurns()).toEqual(['t1']));
+    host.handleMessage(inbound({ type: 'cancel', turnId: 't1', reason: 'mode_change' }));
+    expect(t.deps.handleCancel).toHaveBeenCalledWith('cloud-s1', 'mode_change');
+    await settle(t.sent);
+  });
+
   it('cancel kills the turn and reports it as cancelled', async () => {
     let release!: () => void;
     const t = makeDeps();

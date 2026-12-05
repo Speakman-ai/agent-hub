@@ -3872,10 +3872,10 @@ if (process.env.AGENT_HUB_DISABLE_PUSH_CI !== '1') {
   startDefaultBranchWatcher({ stmts: stmts!, broadcast, getProjects });
 }
 
-function handleCancel(sessionId: string): void {
-  cancelSessionChatRun({ sessionId, activeProcesses });
+function handleCancel(sessionId: string, reason?: 'user_cancel' | 'mode_change'): void {
+  cancelSessionChatRun({ sessionId, activeProcesses, reason });
   dropDesktopHeldTurns(sessionId);
-  handleMultiAgentCancel(sessionId);
+  handleMultiAgentCancel(sessionId, reason === 'mode_change' ? reason : undefined);
   stmts!.clearSessionQueue.run(sessionId);
   broadcast({ type: 'queue_updated', sessionId, queue: [] });
 }

@@ -1,4 +1,5 @@
 import { createLocalRunnerHost, type LocalRunnerHostDeps } from './local-host.js';
+import { buildRunCancelledSystemMessage } from '../process-termination.js';
 import {
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_TURN_SNAPSHOT,
@@ -95,6 +96,149 @@ describe('turn snapshots for Code mode', () => {
       turnId: 't1',
       folder: '/work/repo',
     });
+  });
+
+  it('does not start the chat when a mode change cancels it while the start snapshot is pending', async () => {
+    const t = setup();
+    t.host.handleMessage(inbound);
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:start'));
+    t.host.handleMessage({
+      ...inbound,
+      frame: { type: 'cancel', turnId: 't1', reason: 'mode_change' },
+    });
+    t.answer('start');
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:end'));
+    t.answer('end');
+    await vi.waitFor(() => expect(t.log).toContain('turn-done'));
+    expect(t.log).toEqual(['snapshot:start', 'snapshot:end', 'turn-done']);
+    expect(t.deps.handleChat).not.toHaveBeenCalled();
+    expect(t.sent.find((m) => m.frame?.type === 'turn-done')?.frame).toEqual({
+      type: 'turn-done',
+      turnId: 't1',
+      sessionId: 's1',
+      cancelled: true,
+      unexplainedCancel: 'mode_change',
+    });
+  });
+
+  it('starts a new local conversation when the Hub says the mode changed', async () => {
+    const setSystemPrompt = vi.fn();
+    const setEngineSessionId = vi.fn();
+    const t = setup({ setSystemPrompt, setEngineSessionId });
+    t.host.handleMessage({
+      ...inbound,
+      frame: { ...turn, newConversation: true, sessionMode: 'consult' },
+    });
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:start'));
+    t.answer('start');
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:end'));
+    t.answer('end');
+    await vi.waitFor(() => expect(t.log).toContain('turn-done'));
+    expect(setEngineSessionId).toHaveBeenCalledWith('s1', null);
+    expect(setSystemPrompt).toHaveBeenCalledWith('s1', expect.any(String), null, {
+      sessionMode: 'consult',
+    });
+
+    // Confirms the reset to the Hub, before the turn ends.
+    const frames = t.sent.map(
+      (m) => m.frame as { type: string; event?: { type?: string } } | undefined,
+    );
+    const ack = frames.findIndex(
+      (f) => f?.type === 'event' && f.event?.type === 'conversation_reset',
+    );
+    expect(ack).toBeGreaterThanOrEqual(0);
+    expect(ack).toBeLessThan(frames.findIndex((f) => f?.type === 'turn-done'));
+  });
+
+  it('reports a mode-change cancel that lands after the chat as unexplained', async () => {
+    const t = setup();
+    t.host.handleMessage(inbound);
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:start'));
+    t.answer('start');
+    // The chat has ended and the end snapshot is pending: nothing on this
+    // machine can write the cancel line now.
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:end'));
+    t.host.handleMessage({
+      ...inbound,
+      frame: { type: 'cancel', turnId: 't1', reason: 'mode_change' },
+    });
+    t.answer('end');
+    await vi.waitFor(() => expect(t.log).toContain('turn-done'));
+    expect(t.sent.find((m) => m.frame?.type === 'turn-done')?.frame).toMatchObject({
+      cancelled: true,
+      unexplainedCancel: 'mode_change',
+    });
+  });
+
+  it('does not report the cancel as unexplained when the chat wrote its line', async () => {
+    let tap: ((data: Record<string, unknown>) => void) | null = null;
+    let finishChat!: () => void;
+    const t = setup({
+      addBroadcastTap: (fn) => {
+        tap = fn;
+        return () => {};
+      },
+      handleChat: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishChat = resolve;
+          }),
+      ),
+      // The machine's chat path stops the CLI and writes the cancel line.
+      handleCancel: vi.fn(() => {
+        tap?.({
+          type: 'message',
+          sessionId: 's1',
+          message: { role: 'system', content: buildRunCancelledSystemMessage('mode_change') },
+        });
+        finishChat();
+      }),
+    });
+    t.host.handleMessage(inbound);
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:start'));
+    t.answer('start');
+    await vi.waitFor(() => expect(tap).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 5));
+    t.host.handleMessage({
+      ...inbound,
+      frame: { type: 'cancel', turnId: 't1', reason: 'mode_change' },
+    });
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:end'));
+    t.answer('end');
+    await vi.waitFor(() => expect(t.log).toContain('turn-done'));
+    const done = t.sent.find((m) => m.frame?.type === 'turn-done')?.frame as Record<
+      string,
+      unknown
+    >;
+    expect(done).toMatchObject({ cancelled: true });
+    expect(done.unexplainedCancel).toBeUndefined();
+  });
+
+  it('confirms no reset when it refuses the turn first', async () => {
+    const setEngineSessionId = vi.fn();
+    const t = setup({ setEngineSessionId, isSessionBusy: () => true });
+    t.host.handleMessage({ ...inbound, frame: { ...turn, newConversation: true } });
+    await vi.waitFor(() => expect(t.log).toContain('turn-error'));
+    expect(setEngineSessionId).not.toHaveBeenCalledWith('s1', null);
+    expect(
+      t.sent.some(
+        (m) =>
+          (m.frame as { event?: { type?: string } } | undefined)?.event?.type ===
+          'conversation_reset',
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps the local conversation when the Hub does not ask for a new one', async () => {
+    const setEngineSessionId = vi.fn();
+    const t = setup({ setEngineSessionId });
+    t.host.handleMessage(inbound);
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:start'));
+    t.answer('start');
+    await vi.waitFor(() => expect(t.log).toContain('snapshot:end'));
+    t.answer('end');
+    await vi.waitFor(() => expect(t.log).toContain('turn-done'));
+    expect(setEngineSessionId).not.toHaveBeenCalledWith('s1', null);
   });
 
   it('takes the end snapshot when the turn fails', async () => {

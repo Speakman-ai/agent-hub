@@ -56,6 +56,12 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
    * honours `strictBase` on `review-diff`.
    */
   'review-branches',
+  /**
+   * Takes the session mode on a turn (`sessionMode`) and states it in every
+   * message the turn sends its CLI, follow-ups included, and starts a new CLI
+   * conversation when the turn says the mode changed (`newConversation`).
+   */
+  'turn-mode',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -272,6 +278,12 @@ export interface RunnerTurnDoneFrame {
   cancelled?: boolean;
   /** The person at the machine stopped the turn from the desktop app, not the Hub. */
   stoppedOnMachine?: boolean;
+  /**
+   * The cancel's reason, sent only when the machine stopped the turn before
+   * its chat ran, so nothing on the machine wrote the cancel line and the Hub
+   * writes it instead.
+   */
+  unexplainedCancel?: 'mode_change';
 }
 
 export type TurnErrorCode =
@@ -748,6 +760,19 @@ export interface HubTurnFrame {
    * reviewer's. Sent only to runners that list `review-turn`.
    */
   review?: ReviewTurnSpec | null;
+  /**
+   * The session's mode changed since the machine's last turn: drop the local
+   * CLI conversation id and start a new conversation with `systemPrompt`, as
+   * the Hub does for its own turns. Sent only to runners that list
+   * `turn-mode`.
+   */
+  newConversation?: boolean;
+  /**
+   * The Hub session's mode for this turn. The machine's own session row does
+   * not carry it, so the machine tags each CLI message with this. Sent only to
+   * runners that list `turn-mode`; older apps get the tag in `message`.
+   */
+  sessionMode?: string;
 }
 
 /** The reviewer prompt pieces, built on the Hub. */
@@ -1042,6 +1067,12 @@ export function isSafeRunnerSkillFilePath(p: string): boolean {
 export interface HubCancelFrame {
   type: 'cancel';
   turnId: string;
+  /**
+   * Why the Hub stopped the turn, when it was not a plain Stop. The machine
+   * passes it to its own cancel so the transcript names the cause. Apps that
+   * predate the field drop it and record a plain Stop.
+   */
+  reason?: 'mode_change';
 }
 
 export interface HubPtyOpenFrame {
@@ -1801,6 +1832,9 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         sessionId: id(o, 'sessionId'),
         ...(o.cancelled === true ? { cancelled: true } : {}),
         ...(o.stoppedOnMachine === true ? { stoppedOnMachine: true } : {}),
+        ...(o.cancelled === true && o.unexplainedCancel === 'mode_change'
+          ? { unexplainedCancel: 'mode_change' as const }
+          : {}),
       };
     case 'turn-error': {
       const code = o.code as TurnErrorCode;
@@ -2051,6 +2085,10 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.sentFrom ? { sentFrom: turnSentFrom(o.sentFrom) } : {}),
         ...(o.skillFiles ? { skillFiles: skillFiles(o.skillFiles) } : {}),
         ...(o.review ? { review: reviewTurnSpec(o.review) } : {}),
+        ...(o.newConversation === true ? { newConversation: true } : {}),
+        ...(typeof o.sessionMode === 'string' && /^[a-z][a-z-]{0,31}$/.test(o.sessionMode)
+          ? { sessionMode: o.sessionMode }
+          : {}),
         ...(typeof o.sessionName === 'string' && o.sessionName.trim()
           ? { sessionName: o.sessionName.trim().slice(0, SESSION_NAME_MAX) }
           : {}),
@@ -2089,7 +2127,11 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.changedFiles === true ? { changedFiles: true } : {}),
       };
     case 'cancel':
-      return { type: 'cancel', turnId: id(o, 'turnId') };
+      return {
+        type: 'cancel',
+        turnId: id(o, 'turnId'),
+        ...(o.reason === 'mode_change' ? { reason: 'mode_change' as const } : {}),
+      };
     case 'pty-open':
       return {
         type: 'pty-open',

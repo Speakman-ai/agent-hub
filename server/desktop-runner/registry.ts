@@ -94,8 +94,9 @@ export interface DesktopRunnerTurn {
    * Resolves with whether the runner reported the turn as cancelled, and
    * whether the person at the machine stopped it there.
    */
-  done: Promise<{ cancelled: boolean; stoppedOnMachine?: boolean }>;
-  cancel(): void;
+  done: Promise<DesktopRunnerTurnDone>;
+  /** `reason` rides on the cancel frame so the machine names the cause. */
+  cancel(reason?: 'mode_change'): void;
 }
 
 export type RunnerPtyFrame = PtyDataFrame | RunnerPtyExitFrame | RunnerPtyErrorFrame;
@@ -126,8 +127,15 @@ export type RunnerVerifyFrame = RunnerVerifyRecordFrame | RunnerVerifyEvidenceFr
 interface PendingTurn {
   sessionId: string;
   push(event: Record<string, unknown>): void;
-  finish(cancelled: boolean, stoppedOnMachine?: boolean): void;
+  finish(cancelled: boolean, stoppedOnMachine?: boolean, unexplainedCancel?: 'mode_change'): void;
   fail(err: DesktopRunnerTurnError): void;
+}
+
+export interface DesktopRunnerTurnDone {
+  cancelled: boolean;
+  stoppedOnMachine?: boolean;
+  /** The machine stopped the turn before its chat ran; the Hub explains the stop. */
+  unexplainedCancel?: 'mode_change';
 }
 
 /** What a hand-off push produced: the branch and commit now on the target, or why not. */
@@ -437,7 +445,11 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         const turn = entry.turns.get(frame.turnId);
         if (!turn || turn.sessionId !== frame.sessionId) return;
         entry.turns.delete(frame.turnId);
-        turn.finish(frame.cancelled === true, frame.stoppedOnMachine === true);
+        turn.finish(
+          frame.cancelled === true,
+          frame.stoppedOnMachine === true,
+          frame.unexplainedCancel,
+        );
         return;
       }
       case 'turn-error': {
@@ -567,9 +579,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       throw new DesktopRunnerTurnError('invalid', `Turn ${turnId} is already running.`);
     }
     const stream = createTurnStream();
-    let settle!: (v: { cancelled: boolean; stoppedOnMachine?: boolean }) => void;
+    let settle!: (v: DesktopRunnerTurnDone) => void;
     let reject!: (e: Error) => void;
-    const done = new Promise<{ cancelled: boolean; stoppedOnMachine?: boolean }>((res, rej) => {
+    const done = new Promise<DesktopRunnerTurnDone>((res, rej) => {
       settle = res;
       reject = rej;
     });
@@ -578,9 +590,13 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     entry.turns.set(turnId, {
       sessionId: req.sessionId,
       push: (event) => stream.push(event),
-      finish: (cancelled, stoppedOnMachine) => {
+      finish: (cancelled, stoppedOnMachine, unexplainedCancel) => {
         stream.end(null);
-        settle(cancelled && stoppedOnMachine ? { cancelled, stoppedOnMachine } : { cancelled });
+        settle({
+          cancelled,
+          ...(cancelled && stoppedOnMachine ? { stoppedOnMachine } : {}),
+          ...(cancelled && unexplainedCancel ? { unexplainedCancel } : {}),
+        });
       },
       fail: (err) => {
         stream.end(err);
@@ -612,8 +628,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       sessionId: req.sessionId,
       events: stream.iterator,
       done,
-      cancel: () => {
-        if (entry.turns.has(turnId)) entry.transport.send({ type: 'cancel', turnId });
+      cancel: (reason) => {
+        if (!entry.turns.has(turnId)) return;
+        entry.transport.send({ type: 'cancel', turnId, ...(reason ? { reason } : {}) });
       },
     };
   }

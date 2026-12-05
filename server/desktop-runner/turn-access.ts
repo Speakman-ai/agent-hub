@@ -11,6 +11,7 @@
  * `turn-access` capability.
  */
 import {
+  DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL,
   DESKTOP_RUN_UPDATE_APP_REFUSAL,
   desktopRunModeRefusal,
 } from '../../shared/utils/desktopRunModes.js';
@@ -55,6 +56,13 @@ export interface DesktopRunModeChange {
    * while it is connected, null while it is offline (the turn checks again).
    */
   runnerSupportsTurnAccess: boolean | null;
+  /**
+   * Whether the session's machine takes a mode switch (`turn-mode`): it
+   * re-sends the new mode's prompt to a resumed conversation and names a mode
+   * change when it stops a turn. Null while offline; undefined is treated as
+   * able.
+   */
+  runnerSupportsTurnMode?: boolean | null;
 }
 
 /** Why a desktop-run session may not take this mode change, or null when it may. */
@@ -64,6 +72,12 @@ export function desktopRunModeChangeRefusal(change: DesktopRunModeChange): strin
   const mode = normalizeSessionMode(nextMode ?? existing.session_mode);
   const closed = desktopRunModeRefusal(mode);
   if (nextMode !== undefined && closed) return closed;
+  const switches =
+    mode !== normalizeSessionMode(existing.session_mode) ||
+    (askMode !== undefined && (askMode ? 1 : 0) !== Number(existing.ask_mode ?? 0));
+  if (switches && change.runnerSupportsTurnMode === false) {
+    return DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL;
+  }
   const access = desktopTurnAccess({
     session: {
       session_mode: mode,

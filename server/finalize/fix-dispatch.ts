@@ -908,7 +908,7 @@ export function resolveMaxFixRedispatches(env: NodeJS.ProcessEnv = process.env):
  */
 export function isRecoverableFixTurnFailure(result: FixDispatchResult): boolean {
   if (result.outcome !== 'spawn_failed') return false;
-  return result.terminationReason !== 'user_cancel';
+  return result.terminationReason !== 'user_cancel' && result.terminationReason !== 'mode_change';
 }
 
 export function describeFixTurnFailure(reason: ProcessTerminationReason | undefined): string {

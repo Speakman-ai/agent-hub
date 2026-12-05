@@ -33,6 +33,8 @@
  *     evicted first (insertion-ordered Map) as a backstop against bursts.
  */
 
+import type { ProcessTerminationReason } from './process-termination.js';
+
 /** A flag older than this is considered abandoned and reaped. */
 export const ENTRY_TTL_MS = 10 * 60 * 1000;
 /** Hard ceiling on retained sessions; oldest-first eviction beyond this. */
@@ -41,18 +43,32 @@ export const MAX_TRACKED = 2048;
 /** sessionId → epoch ms the cancel was requested. Insertion-ordered. */
 const cancelledChains = new Map<string, number>();
 
+/**
+ * Why a chain was cancelled while no CLI process was running, so the chain can
+ * explain the stop in the transcript when it notices the flag. A cancel that
+ * hits a live process is explained by the process close handler instead, and
+ * records nothing here.
+ */
+const pendingNotices = new Map<string, ProcessTerminationReason>();
+
 function sweepExpired(now: number): void {
   for (const [id, ts] of cancelledChains) {
     // Map iterates in insertion order, so the first non-expired entry means
     // every later entry is newer — stop early.
     if (now - ts <= ENTRY_TTL_MS) break;
     cancelledChains.delete(id);
+    pendingNotices.delete(id);
   }
 }
 
 /** Mark this session's in-flight ReAct/auto-continuation chain as cancelled. */
-export function requestReactChainCancel(sessionId: string): void {
+export function requestReactChainCancel(
+  sessionId: string,
+  notice?: ProcessTerminationReason,
+): void {
   const now = Date.now();
+  if (notice) pendingNotices.set(sessionId, notice);
+  else pendingNotices.delete(sessionId);
   sweepExpired(now);
   // Re-insert so the entry moves to the newest (last) position.
   cancelledChains.delete(sessionId);
@@ -62,6 +78,7 @@ export function requestReactChainCancel(sessionId: string): void {
     const oldest = cancelledChains.keys().next().value;
     if (oldest === undefined) break;
     cancelledChains.delete(oldest);
+    pendingNotices.delete(oldest);
   }
 }
 
@@ -71,6 +88,7 @@ export function isReactChainCancelRequested(sessionId: string): boolean {
   if (ts === undefined) return false;
   if (Date.now() - ts > ENTRY_TTL_MS) {
     cancelledChains.delete(sessionId);
+    pendingNotices.delete(sessionId);
     return false;
   }
   return true;
@@ -79,6 +97,19 @@ export function isReactChainCancelRequested(sessionId: string): boolean {
 /** Clear the flag — called when a genuine new user/system turn starts. */
 export function clearReactChainCancel(sessionId: string): void {
   cancelledChains.delete(sessionId);
+  pendingNotices.delete(sessionId);
+}
+
+/**
+ * The stop reason recorded for a chain cancelled between CLI turns, returned
+ * once: the first caller that observes the cancelled chain posts it, later
+ * checks get null so the transcript line is never duplicated.
+ */
+export function takeReactChainCancelNotice(sessionId: string): ProcessTerminationReason | null {
+  if (!isReactChainCancelRequested(sessionId)) return null;
+  const notice = pendingNotices.get(sessionId) ?? null;
+  pendingNotices.delete(sessionId);
+  return notice;
 }
 
 /** Test-only: number of currently tracked sessions. */
@@ -89,4 +120,5 @@ export function reactChainCancelTrackedCount(): number {
 /** Test-only: drop all tracked sessions (hermetic test isolation). */
 export function __resetReactChainCancelForTests(): void {
   cancelledChains.clear();
+  pendingNotices.clear();
 }

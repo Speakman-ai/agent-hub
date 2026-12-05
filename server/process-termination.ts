@@ -8,6 +8,7 @@ import type { BroadcastFn, MessageRow, SessionRow, Stmts } from './types.js';
  */
 export type ProcessTerminationReason =
   | 'user_cancel'
+  | 'mode_change'
   | 'chat_interrupt'
   | 'chat_interrupt_queued'
   | 'chat_wall_timeout'
@@ -22,6 +23,11 @@ const pendingBySession = new Map<string, ProcessTerminationReason>();
 
 export function markSessionTermination(sessionId: string, reason: ProcessTerminationReason): void {
   pendingBySession.set(sessionId, reason);
+}
+
+/** The recorded reason without consuming it (a guest turn forwards it to the machine). */
+export function peekSessionTermination(sessionId: string): ProcessTerminationReason | null {
+  return pendingBySession.get(sessionId) ?? null;
 }
 
 export function consumeSessionTermination(sessionId: string): ProcessTerminationReason | null {
@@ -55,6 +61,8 @@ export function terminationReasonLabel(reason: ProcessTerminationReason): string
   switch (reason) {
     case 'user_cancel':
       return 'you cancelled the run (Stop / Cancel)';
+    case 'mode_change':
+      return 'the session mode changed, so the run stopped; send a new message to continue in the new mode';
     case 'chat_interrupt':
       return 'a new message interrupted the current run';
     case 'chat_interrupt_queued':
@@ -280,7 +288,9 @@ export function resolveChatTerminationOnClose(
   code: number | null,
   signal: NodeJS.Signals | null,
 ): ResolvedChatTermination | null {
+  // Consumed on every close: a reason recorded for a process that then exited
+  // on its own must not label a later turn's termination.
+  const recorded = consumeSessionTermination(sessionId);
   if (!isSignalTermination(code, signal)) return null;
-  const reason = consumeSessionTermination(sessionId) ?? 'unknown_signal';
-  return { terminated: true, reason };
+  return { terminated: true, reason: recorded ?? 'unknown_signal' };
 }

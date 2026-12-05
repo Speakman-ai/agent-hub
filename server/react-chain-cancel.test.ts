@@ -108,3 +108,21 @@ describe('react-chain-cancel — memory bound', () => {
     expect(isReactChainCancelRequested(`cap-${MAX_TRACKED + overflow - 1}`)).toBe(true);
   });
 });
+
+describe('takeReactChainCancelNotice', () => {
+  it('returns the recorded reason once, and nothing after a clear', async () => {
+    const m = await import('./react-chain-cancel.js');
+    m.requestReactChainCancel('notice-a', 'mode_change');
+    expect(m.takeReactChainCancelNotice('notice-a')).toBe('mode_change');
+    expect(m.takeReactChainCancelNotice('notice-a')).toBeNull();
+    expect(m.isReactChainCancelRequested('notice-a')).toBe(true);
+
+    m.requestReactChainCancel('notice-b', 'mode_change');
+    m.clearReactChainCancel('notice-b');
+    expect(m.takeReactChainCancelNotice('notice-b')).toBeNull();
+
+    m.requestReactChainCancel('notice-c', 'mode_change');
+    m.requestReactChainCancel('notice-c');
+    expect(m.takeReactChainCancelNotice('notice-c')).toBeNull();
+  });
+});
