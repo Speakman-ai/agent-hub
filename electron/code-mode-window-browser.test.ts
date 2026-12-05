@@ -159,8 +159,13 @@ vi.mock('electron', () => ({
   shell: { openExternal: (url: string) => openExternal(url) },
 }));
 
-const { createCodeModeWindow, CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT } =
-  await import('./code-mode-window.js');
+const {
+  createCodeModeWindow,
+  CODE_MODE_SHELL_CHANNELS,
+  DIVIDER_WIDTH,
+  BROWSER_CHROME_HEIGHT,
+  PROBLEMS_DRAWER_HEIGHT,
+} = await import('./code-mode-window.js');
 const { createCodeModePanelRegistry } = await import('./code-mode-panel.js');
 const { DEBUG_BROWSER_PARTITION, INTERNAL_PORT_MESSAGE } = await import('./debug-browser.js');
 const { createMaskingStore } = await import('./debug-browser-masking.js');
@@ -451,6 +456,48 @@ describe('Code mode debug browser in the window', () => {
     // Closing the tab drops what it recorded.
     handle.debugBrowser()!.closeTab(1);
     expect(capture.attachState(1)).toBeNull();
+  });
+
+  it('opens the Problems drawer from the toolbar, under the page, and opens a frame in the editor', async () => {
+    const openFile = vi.fn(async () => ({ ok: true as const }));
+    const { handle, tabs, win } = open('darwin', { folder: '/work', openFile });
+    handle.openInBrowser('localhost:3000');
+    const page = tabs()[0];
+    const height = () => (page.bounds as { height: number }).height;
+    const before = height();
+    const dbg = page.webContents.debugger;
+    dbg.emit('message', {}, 'Runtime.consoleAPICalled', {
+      type: 'error',
+      args: [{ type: 'string', value: 'boom' }],
+      stackTrace: {
+        callFrames: [{ functionName: 'go', url: 'about:blank', lineNumber: 0, columnNumber: 0 }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    const closed = win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.problems) as {
+      open: boolean;
+      badge: number;
+    };
+    expect(closed).toMatchObject({ open: false, badge: 1 });
+
+    command(win, { op: 'problems' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(height()).toBe(before - PROBLEMS_DRAWER_HEIGHT);
+    const view = win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.problems) as {
+      open: boolean;
+      rows: Array<{ id: number; frame: { path: string | null } | null }>;
+    };
+    expect(view.open).toBe(true);
+    expect(view.rows).toHaveLength(1);
+    // about:blank is not a worktree file: nothing opens.
+    command(win, { op: 'problemsOpen', id: view.rows[0].id });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(openFile).not.toHaveBeenCalled();
+
+    command(win, { op: 'problems' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(height()).toBe(before);
+    expect(handle.browserFrames?.()).not.toBeNull();
   });
 
   it("covers the tab while an agent op holds it, keeps the page's focus on the cover, and Take over stops the op", async () => {

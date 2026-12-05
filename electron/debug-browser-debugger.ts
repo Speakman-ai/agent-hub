@@ -71,7 +71,11 @@ import {
   DESKTOP_RUNNER_IPC_AGENT_ACTIVE,
   DESKTOP_RUNNER_IPC_AGENT_IDLE,
 } from '../shared/utils/desktopRunnerProtocol.js';
-import { createSourceResolver, type SourceResolver } from './debug-browser-sources.js';
+import {
+  createSourceResolver,
+  loadThroughPage,
+  type SourceResolver,
+} from './debug-browser-sources.js';
 import { SERIALIZE_VALUE } from './debug-browser-page-scripts.js';
 import { resolveWorktreePath, type WorktreePathResult } from './code-mode-worktree-path.js';
 
@@ -394,29 +398,12 @@ export function createBrowserDebugger(deps: BrowserDebuggerDeps) {
   async function loadMap(tabId: number, url: string, maxBytes: number): Promise<string | null> {
     if (url.startsWith('data:')) return decodeDataUrl(url);
     try {
-      const tree = await cmd(tabId, 'Page.getFrameTree');
-      const frameId = tree?.frameTree?.frame?.id;
-      const res = await cmd(tabId, 'Network.loadNetworkResource', {
-        ...(frameId ? { frameId } : {}),
+      const text = await loadThroughPage(
+        (method, params) => cmd(tabId, method, params),
         url,
-        options: { disableCache: false, includeCredentials: false },
-      });
-      const r = res?.resource;
-      if (r?.success && r.stream) {
-        let text = '';
-        try {
-          for (;;) {
-            const chunk = await cmd(tabId, 'IO.read', { handle: r.stream, size: 1 << 20 });
-            const data = String(chunk?.data ?? '');
-            text += chunk?.base64Encoded ? Buffer.from(data, 'base64').toString('utf8') : data;
-            if (text.length > maxBytes) return null;
-            if (chunk?.eof || !data) break;
-          }
-        } finally {
-          await cmd(tabId, 'IO.close', { handle: r.stream }).catch(() => {});
-        }
-        return text;
-      }
+        maxBytes,
+      );
+      if (text !== null) return text;
     } catch (err) {
       log(`[debugger] loading ${url} through the page failed: ${(err as Error)?.message ?? err}`);
     }

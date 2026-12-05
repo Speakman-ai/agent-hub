@@ -799,6 +799,8 @@ export interface DevtoolsListData<T extends CaptureRecord = CaptureRecord> {
    * request id, with what was done (`r1 stub 200`).
    */
   intercepted?: Record<string, string>;
+  /** Stack positions the source-map lookup did not resolve in time; they show their URL. */
+  framesUnmapped?: number;
 }
 
 export interface DevtoolsBoxModel {
@@ -983,6 +985,7 @@ export type DevtoolsOkData =
       record: NetworkRecord;
       body: CaptureBodyResult | null;
       bodyPart: 'response' | 'request' | null;
+      framesUnmapped?: number;
     }
   | ({ op: 'dom' } & DevtoolsDomData)
   | ({ op: 'accessibility' } & DevtoolsAxData)

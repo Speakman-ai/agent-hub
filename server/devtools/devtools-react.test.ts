@@ -351,6 +351,91 @@ describe('devtools step: observations', () => {
     expect(out.markdown).not.toContain('Narrow with');
   });
 
+  it('shows stack frames in worktree terms when they map, collapsing library frames', async () => {
+    const mapped = {
+      functionName: 'onClick',
+      url: 'http://localhost:5173/src/App.tsx?t=1',
+      line: 142,
+      column: 17,
+      source: { path: 'src/App.tsx', line: 42, column: 17, name: 'handleClick' },
+    };
+    const lib = {
+      functionName: 'invoke',
+      url: 'http://localhost:5173/node_modules/.vite/deps/react-dom.js',
+      line: 9000,
+      column: 3,
+      library: true,
+    };
+    const exc: ExceptionRecord = {
+      id: 5,
+      ts: Date.parse('2026-12-05T10:00:00Z'),
+      pageUrl: LOCAL,
+      kind: 'exception',
+      type: 'uncaught',
+      message: 'boom',
+      stack: [
+        lib,
+        mapped,
+        lib,
+        lib,
+        { ...mapped, asyncBoundary: 'Promise.then' },
+        { functionName: '', url: 'https://cdn.example.com/w.js', line: 1, column: 9 },
+      ],
+      url: null,
+      line: null,
+      column: null,
+      handledLater: false,
+      contextOrigin: 'http://localhost:5173',
+      target: page,
+    };
+    const con = { ...consoleRec(6, 'Failed'), stack: [lib, mapped] };
+    const { out } = await step(
+      { op: 'errors' },
+      { op: 'errors', records: [exc], total: 1, dropped: 0, lastId: 5, framesUnmapped: 2 },
+    );
+    const md = out.markdown;
+    expect(md).toContain(
+      [
+        '    … 1 library frame',
+        '    at handleClick (src/App.tsx:42:17)',
+        '    … 2 library frames',
+        '    -- async: Promise.then --',
+        '    at handleClick (src/App.tsx:42:17)',
+        '    at https://cdn.example.com/w.js:1:9',
+      ].join('\n'),
+    );
+    expect(md).toContain('2 stack position(s) were not mapped to source files in time');
+    const consoleOut = await step(
+      { op: 'console' },
+      { op: 'console', records: [con], total: 1, dropped: 0, lastId: 6 },
+    );
+    // The line names the first user-code frame, not the library one above it.
+    expect(consoleOut.out.markdown).toContain('Failed (handleClick (src/App.tsx:42:17))');
+    const net = await step(
+      { op: 'network', failed: true },
+      {
+        op: 'network',
+        records: [
+          netRec(8, {
+            status: 500,
+            statusText: 'Server Error',
+            initiator: {
+              type: 'script',
+              url: null,
+              line: null,
+              column: null,
+              stack: [lib, mapped],
+            },
+          }),
+        ],
+        total: 1,
+        dropped: 0,
+        lastId: 8,
+      },
+    );
+    expect(net.out.markdown).toContain('← script handleClick (src/App.tsx:42:17)');
+  });
+
   it('shows request detail with masked headers, timing and the body', async () => {
     const { out } = await step(
       { op: 'network_detail', id: 7 },

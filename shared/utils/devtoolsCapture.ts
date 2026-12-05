@@ -88,6 +88,30 @@ export interface CaptureStackFrame {
   line: number;
   /** 1-based. */
   column: number;
+  /**
+   * The first frame of an async parent stack (the code that scheduled the
+   * call), with what scheduled it: `Promise.then`, `setTimeout`, ...
+   */
+  asyncBoundary?: string;
+  /**
+   * Where the frame is in the session worktree, through the script's source
+   * map. Added at read time, never recorded; absent when it does not map.
+   */
+  source?: CaptureFrameSource;
+  /** Library code (node_modules, bundler runtime, not in the worktree), added at read time. */
+  library?: boolean;
+}
+
+/** A stack frame's place in the session worktree. */
+export interface CaptureFrameSource {
+  /** Worktree-relative, with `/` separators. */
+  path: string;
+  /** 1-based. */
+  line: number;
+  /** 1-based. */
+  column: number;
+  /** The original name at that position, when the map has one. */
+  name: string | null;
 }
 
 interface RecordBase {
@@ -143,6 +167,8 @@ export interface ExceptionRecord extends RecordBase {
   url: string | null;
   line: number | null;
   column: number | null;
+  /** Where `url`, `line` and `column` are in the worktree; added at read time. */
+  source?: CaptureFrameSource;
   /** A rejection that got a handler later. */
   handledLater: boolean;
   /** Security origin of the context that threw; null when not known. */
@@ -171,6 +197,8 @@ export interface NetworkInitiator {
   line: number | null;
   column: number | null;
   stack: CaptureStackFrame[] | null;
+  /** Where `url`, `line` and `column` are in the worktree; added at read time. */
+  source?: CaptureFrameSource;
 }
 
 export interface NetworkRedirect {
@@ -765,19 +793,37 @@ export function formatConsoleArgs(rendered: string[]): string {
   return [text, ...rest.slice(i)].join(' ');
 }
 
-/** A protocol StackTrace (0-based positions) as at most `max` 1-based frames. */
+/**
+ * A protocol StackTrace (0-based positions) as at most `max` 1-based frames,
+ * its async parents (the code that scheduled it) included in order. The
+ * first frame of each parent carries `asyncBoundary`.
+ */
 export function toCaptureStack(stack: unknown, max: number): CaptureStackFrame[] | null {
-  const frames = (stack as { callFrames?: unknown })?.callFrames;
-  if (!Array.isArray(frames) || frames.length === 0) return null;
-  return frames.slice(0, max).map((f) => {
-    const frame = (f ?? {}) as Record<string, unknown>;
-    return {
-      functionName: typeof frame.functionName === 'string' ? frame.functionName : '',
-      url: typeof frame.url === 'string' ? frame.url : '',
-      line: typeof frame.lineNumber === 'number' ? frame.lineNumber + 1 : 0,
-      column: typeof frame.columnNumber === 'number' ? frame.columnNumber + 1 : 0,
-    };
-  });
+  const out: CaptureStackFrame[] = [];
+  let segment = stack as { callFrames?: unknown; description?: unknown; parent?: unknown } | null;
+  let boundary: string | null = null;
+  // Bounded both by frames and by depth: a parent chain is not trusted to end.
+  for (let depth = 0; segment && out.length < max && depth < 32; depth++) {
+    const frames = Array.isArray(segment.callFrames) ? segment.callFrames : [];
+    frames.slice(0, max - out.length).forEach((f, i) => {
+      const frame = (f ?? {}) as Record<string, unknown>;
+      out.push({
+        functionName: typeof frame.functionName === 'string' ? frame.functionName : '',
+        url: typeof frame.url === 'string' ? frame.url : '',
+        line: typeof frame.lineNumber === 'number' ? frame.lineNumber + 1 : 0,
+        column: typeof frame.columnNumber === 'number' ? frame.columnNumber + 1 : 0,
+        ...(i === 0 && boundary !== null ? { asyncBoundary: boundary } : {}),
+      });
+    });
+    const parent = segment.parent as typeof segment | undefined;
+    if (!parent || typeof parent !== 'object') break;
+    boundary =
+      typeof parent.description === 'string' && parent.description
+        ? parent.description.slice(0, 60)
+        : 'async';
+    segment = parent;
+  }
+  return out.length ? out : null;
 }
 
 /** The status class filter of a network query: 1xx..5xx, or failed requests. */
