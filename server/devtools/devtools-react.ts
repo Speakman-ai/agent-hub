@@ -479,7 +479,7 @@ Change (state lasts for the life of the tab across turns; the Browser view shows
 - \`{"op":"throttle","network":"slow3g|fast3g|4g|offline|none","cpu":4}\` (custom network: \`{"latency":300,"download":1600,"upload":750}\` in ms and kbit/s); \`{"op":"emulate","device":"iphone-15|pixel-8|ipad|laptop-1366|desktop-1920","locale":"fr-FR","timezone":"Europe/Paris","geolocation":{"latitude":48.85,"longitude":2.35}}\` (also \`viewport\`, \`userAgent\`, \`touch\`; \`null\` clears one, \`"reset":true\` clears all first); \`clear_cache\`.
 - \`{"op":"status"}\` lists what is active; \`{"op":"reset"}\` clears it.
 - Measure instead of guessing. \`{"op":"trace"}\` reloads the tab and records a performance trace (\`"url":"http://…"\` loads that page instead; \`"settleMs"\` keeps recording after load, default 3000): load timings, FCP, LCP and its element, CLS with the shifted nodes, long tasks with their top functions, blocking time, main-thread time by category, slowest and largest requests. For an interaction: \`{"op":"trace","mode":"start"}\`, do it, then \`{"op":"trace","mode":"stop"}\` (stops by itself after \`durationMs\`, default 15000, max 60000; \`"mode":"cancel"\` discards). One trace runs at a time.
-- \`{"op":"heap"}\`: heap snapshot after a garbage collection (\`"gc":false\` to skip): size by constructor, largest objects by retained size with a retainer path, detached DOM nodes. For a leak, take one, repeat the action, take another and compare.
+- \`{"op":"heap"}\`: heap snapshot after a garbage collection (\`"gc":false\` to skip): size by constructor, largest objects by retained size with a retainer path, detached DOM nodes. For a leak, take one, repeat the action, then \`{"op":"heap","compare":"previous"}\`: per constructor, objects allocated and freed since the tab's previous snapshot this turn, most net growth first, plus new detached DOM nodes (net change only after a reload).
 - \`{"op":"coverage"}\`: JS and CSS bytes used and unused per file around a reload (same \`url\` / \`mode\` options as \`trace\`).
 The raw trace and snapshot are saved to the session's Artifacts panel (not opened); the observation holds the summary.
 Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken. Local dev origins are open. Other sites follow the human's site policy: a blocked site refuses every op, clicks and typing on an "ask" site wait for approval, and evaluate, cookie and storage writes and interception wait for approval on any site the human has not allowed. The human sees the browser. While your op runs, the tab is covered so their input cannot mix with yours, and they can press Take over: your op then stops (busy), and so do ops you queued for that tab. Each op has about 27 s from arriving to answering.`;
@@ -1433,6 +1433,11 @@ async function runPerfStep(
     const redacted = withholdRefusedText(data.summary, policy);
     withheld += redacted.count;
     data = { ...data, summary: redacted.value } as DevtoolsPerfData;
+  }
+  if (data.op === 'heap' && data.compare) {
+    const redacted = withholdRefusedText(data.compare, policy);
+    withheld += redacted.count;
+    data = { ...data, compare: redacted.value };
   }
   const head = `## Devtools: ${op}${data.op !== 'heap' && data.state === 'started' ? ' started' : ''}${tabLabel(tab)}`;
   const lines = [

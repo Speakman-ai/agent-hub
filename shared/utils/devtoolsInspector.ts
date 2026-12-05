@@ -53,7 +53,8 @@ import { isDomainHeld } from './devtoolsControl.js';
 export type PerfCapture = Pick<
   CaptureRecorder,
   'command' | 'watchProtocol' | 'onState' | 'attachState' | 'query' | 'childTargets'
->;
+> &
+  Partial<Pick<CaptureRecorder, 'subscribe'>>;
 
 type PerfAction = Extract<DevtoolsAction, { op: 'trace' | 'coverage' | 'heap' }>;
 
@@ -139,7 +140,7 @@ export type InspectorCapture = Pick<
   | 'childTargets'
 > &
   // Measuring ops follow the tab's attach state to stop a run when it detaches.
-  Partial<Pick<CaptureRecorder, 'onState'>>;
+  Partial<Pick<CaptureRecorder, 'onState' | 'subscribe'>>;
 
 /** Events that mean the main document changed. */
 const MAIN_PAGE_EVENTS = new Set(['Page.navigatedWithinDocument', 'Page.documentOpened']);

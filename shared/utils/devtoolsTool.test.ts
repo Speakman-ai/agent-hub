@@ -361,6 +361,14 @@ describe('performance ops', () => {
   it('heap collects garbage unless told not to, and is a sensitive read', () => {
     const on = parseDevtoolsAction({ op: 'heap' });
     expect(on).toEqual({ ok: true, action: { op: 'heap', gc: true } });
+    expect(parseDevtoolsAction({ op: 'heap', compare: 'previous' })).toEqual({
+      ok: true,
+      action: { op: 'heap', gc: true, compare: 'previous' },
+    });
+    expect(parseDevtoolsAction({ op: 'heap', compare: 'first' })).toMatchObject({
+      ok: false,
+      detail: expect.stringMatching(/compare must be "previous"/),
+    });
     expect(parseDevtoolsAction({ op: 'heap', gc: false })).toEqual({
       ok: true,
       action: { op: 'heap', gc: false },

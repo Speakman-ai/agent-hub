@@ -31,29 +31,36 @@ import {
   type DevtoolsAction,
   type DevtoolsCaptureFile,
   type DevtoolsErrorCode,
+  type DevtoolsHeapCompareResult,
   type DevtoolsPerfData,
   type DevtoolsRunConditions,
   webOriginOf,
 } from '../shared/utils/devtoolsTool.js';
 import {
+  HEAP_BASIS_BYTES_PER_OBJECT,
   TRACE_CATEGORIES,
   buildCoverageSummary,
+  compareHeapSnapshots,
   createHeapSnapshotSummarizer,
   createTraceEventParser,
   createTraceSummarizer,
   type CssRuleUsage,
   type CssSheetHeader,
+  type HeapCompareBasis,
   type JsScriptCoverage,
   type TraceSummary,
 } from '../shared/utils/devtoolsPerf.js';
-import type { NetworkRecord } from '../shared/utils/devtoolsCapture.js';
+import { captureSiteOf, type NetworkRecord } from '../shared/utils/devtoolsCapture.js';
 import { isDomainHeld } from '../shared/utils/devtoolsControl.js';
 import type { CaptureRecorder } from './debug-browser-capture.js';
 
 export type PerfCapture = Pick<
   CaptureRecorder,
   'command' | 'watchProtocol' | 'onState' | 'attachState' | 'query' | 'childTargets'
->;
+> &
+  // Navigations as the recorder logs them (from the page's own events, with
+  // no protocol domain needed): a kept heap basis follows them between snapshots.
+  Partial<Pick<CaptureRecorder, 'subscribe'>>;
 
 export class PerfOpError extends Error {
   constructor(
@@ -107,6 +114,11 @@ export const PERF_LIMITS = {
   heapWriteBacklogBytes: 64 * 1024 * 1024,
   /** DOM nodes (LCP element, shift sources) described after a trace. */
   describeNodes: 8,
+  /**
+   * Memory all kept heap comparison summaries may hold together, across
+   * sessions and tabs; the oldest are dropped past it.
+   */
+  heapKeptMaxBytes: 160 * 1024 * 1024,
 };
 
 /** Capture files under `dir`, named by kind, time and page host. */
@@ -334,6 +346,38 @@ interface HeapOp {
   settled: Promise<void>;
 }
 
+/**
+ * The latest heap snapshot of a tab this turn, kept to compare the next one
+ * with: its compact summary (constructor totals and object ids), never the file.
+ */
+interface HeapKept {
+  key: string;
+  owner: string;
+  tabId: number;
+  capture: PerfCapture;
+  /** The page's site when it was taken; another site drops it. */
+  site: string;
+  basis: HeapCompareBasis;
+  index: number;
+  takenAt: number;
+  /** The tab loaded a document since (same site): objects no longer match by id. */
+  reloaded: boolean;
+  /** Recording paused or detached since, so a reload could have gone unseen. */
+  gap: boolean;
+  /** The result it came from, so discarding that result drops it too. */
+  data: DevtoolsPerfData;
+  offs: Array<() => void>;
+  /**
+   * Gives up the series' HeapProfiler hold. V8 forgets object ids when
+   * HeapProfiler is disabled, so it stays enabled while a basis is kept.
+   */
+  release: () => void;
+}
+
+function formatMb(bytes: number): string {
+  return `${Math.round(bytes / 1024 / 1024)} MB`;
+}
+
 /** What holds domains: a run, or a short-lived holder (a heap snapshot, a node lookup). */
 type HoldOwner = Pick<Run, 'capture' | 'tabId' | 'domains'> & {
   aborted?: string | null;
@@ -369,6 +413,172 @@ export function createDebugBrowserPerf(deps: PerfDeps) {
     { data: DevtoolsPerfData; timer: unknown; tabId: number; capture: PerfCapture }
   >();
   const holdCounts = new Map<object, Map<number, Map<string, number>>>();
+  /** By `${owner}|${tabId}`. */
+  const heapKept = new Map<string, HeapKept>();
+  /**
+   * Turns ended per owner. A heap op still taking or reading its snapshot
+   * when its turn ends must not keep a basis afterwards: it checks that the
+   * count did not move since it started.
+   */
+  const turnsEnded = new Map<string, number>();
+  const turnOf = (owner: string) => turnsEnded.get(owner) ?? 0;
+  /** Per `${owner}|${tabId}`: the read-and-keep step of the latest snapshot, in snapshot order. */
+  const seriesOrder = new Map<string, Promise<void>>();
+
+  // ------------------------------------------------- kept heap summaries
+
+  function dropHeapKept(key: string) {
+    const e = heapKept.get(key);
+    if (!e) return;
+    heapKept.delete(key);
+    e.release();
+    for (const off of e.offs.splice(0)) {
+      try {
+        off();
+      } catch {
+        // a recorder already disposed
+      }
+    }
+  }
+
+  /** Keep a snapshot's basis for the tab, watching for what makes it stale. */
+  function keepHeap(e: Omit<HeapKept, 'offs' | 'reloaded' | 'gap'>) {
+    dropHeapKept(e.key);
+    // With no navigation feed a reload could go unseen: compare totals only.
+    const entry: HeapKept = { ...e, reloaded: false, gap: !e.capture.subscribe, offs: [] };
+    heapKept.set(e.key, entry);
+    entry.offs.push(
+      e.capture.onState(({ tabId, attach }) => {
+        if (tabId !== e.tabId || heapKept.get(e.key) !== entry) return;
+        // A closed tab, or every tab of a closed window.
+        if (attach.state === 'closed') dropHeapKept(e.key);
+        else if (attach.state !== 'recording') entry.gap = true;
+      }),
+      // Not Page.frameNavigated: Page is only enabled while a snapshot is
+      // taken, so between snapshots its events do not arrive.
+      e.capture.subscribe?.((ev) => {
+        if (ev.tabId !== e.tabId || ev.buffer !== 'navigations') return;
+        if (heapKept.get(e.key) !== entry) return;
+        const rec = ev.record;
+        if (rec.kind !== 'navigation' || rec.sameDocument) return;
+        if (captureSiteOf(rec.url) !== entry.site) dropHeapKept(e.key);
+        else entry.reloaded = true;
+      }, 'human') ?? (() => {}),
+    );
+    // Oldest first, until all kept summaries fit.
+    let total = [...heapKept.values()].reduce((n, k) => n + k.basis.bytes, 0);
+    const byAge = [...heapKept.values()].sort((a, b) => a.takenAt - b.takenAt);
+    // The new entry fits on its own (heapSeries checks), so evicting the
+    // others is always enough, whatever order reads finished in.
+    for (const old of byAge) {
+      if (total <= limits.heapKeptMaxBytes) break;
+      if (old === entry) continue;
+      total -= old.basis.bytes;
+      dropHeapKept(old.key);
+    }
+  }
+
+  /**
+   * Compare a new snapshot with the tab's kept one (when asked) and keep the
+   * new one in its place.
+   */
+  function heapSeries(
+    req: PerfRequest & { action: HeapAction },
+    basis: HeapCompareBasis,
+    data: DevtoolsPerfData,
+    release: () => void,
+    takenAt: number,
+  ): {
+    snapshot: NonNullable<Extract<DevtoolsPerfData, { op: 'heap' }>['snapshot']>;
+    compare?: DevtoolsHeapCompareResult;
+  } {
+    const key = `${req.owner}|${req.tabId}`;
+    const site = captureSiteOf(req.tabUrl);
+    let prev = heapKept.get(key) ?? null;
+    let dropped: string | null = null;
+    if (prev && prev.capture !== req.capture) {
+      dropHeapKept(key);
+      prev = null;
+    }
+    if (prev && prev.site !== site) {
+      // Missed by the navigation watch (recording was paused): same rule.
+      dropHeapKept(key);
+      prev = null;
+      dropped = 'the previous snapshot was of another site, so it was dropped';
+    }
+    let compare: DevtoolsHeapCompareResult | undefined;
+    if (req.action.compare === 'previous') {
+      if (prev) {
+        const identityNote = prev.reloaded
+          ? 'the page reloaded or loaded another page of the site between the two snapshots, and objects do not survive that'
+          : prev.gap
+            ? 'recording paused or detached between the two snapshots, so a reload could have gone unseen'
+            : undefined;
+        compare = {
+          state: 'done',
+          previousIndex: prev.index,
+          elapsedMs: Math.max(0, now() - prev.takenAt),
+          comparison: compareHeapSnapshots(
+            prev.basis,
+            basis,
+            identityNote ? { identity: false, identityNote } : {},
+          ),
+        };
+      } else {
+        compare = {
+          state: 'none',
+          reason: dropped ?? 'no earlier snapshot of this tab was taken this turn',
+        };
+      }
+    }
+    const index = (prev?.index ?? 0) + 1;
+    // One basis must fit the limit on its own: ids go first, then the whole basis.
+    const max = limits.heapKeptMaxBytes;
+    let keep: HeapCompareBasis | null = basis;
+    if (keep.bytes > max && keep.objects) {
+      keep = {
+        ...keep,
+        objects: null,
+        objectsNote: `its object ids do not fit the ${formatMb(max)} kept for comparisons`,
+        bytes: keep.bytes - keep.objects.ids.length * HEAP_BASIS_BYTES_PER_OBJECT,
+      };
+    }
+    if (keep.bytes > max) keep = null;
+    if (!keep) {
+      dropHeapKept(key);
+      release();
+      return {
+        snapshot: {
+          index,
+          kept: false,
+          keptNote: `it was not kept for a comparison: its constructor list alone is larger than the ${formatMb(max)} kept for comparisons`,
+        },
+        ...(compare ? { compare } : {}),
+      };
+    }
+    keepHeap({
+      key,
+      owner: req.owner,
+      tabId: req.tabId,
+      capture: req.capture,
+      site,
+      basis: keep,
+      index,
+      takenAt,
+      data,
+      release,
+    });
+    return {
+      snapshot: {
+        index,
+        kept: true,
+        ...(keep.objectsNote
+          ? { keptNote: `a comparison with it will show net change only: ${keep.objectsNote}` }
+          : {}),
+      },
+      ...(compare ? { compare } : {}),
+    };
+  }
 
   // ------------------------------------------------------------ domain holds
 
@@ -1348,28 +1558,80 @@ export function createDebugBrowserPerf(deps: PerfDeps) {
     // and domain changes, run alongside it. On a client that goes away the
     // pending commands reject, so the work always settles.
     heapOwner = req.owner;
+    const turn = turnOf(req.owner);
     const op: HeapOp = { cancelled: false, settled: Promise.resolve() };
+    // Keeps HeapProfiler enabled after the snapshot, for the kept basis.
+    const series: HoldOwner = { capture: req.capture, tabId: req.tabId, domains: [] };
+    let released = false;
+    const releaseSeries = () => {
+      if (released) return;
+      released = true;
+      void req.queue(() => releaseDomains(series, true)).catch(() => releaseDomains(series, false));
+    };
     let file: DevtoolsCaptureFile;
     try {
-      file = await takeHeapSnapshot(req, op);
+      file = await takeHeapSnapshot(req, op, series);
     } catch (err) {
+      releaseSeries();
       void op.settled.then(() => {
         heapOwner = null;
       });
       throw err;
     }
+    const takenAt = now();
+    // Reading and keeping run in snapshot order per tab: the slot is let go
+    // before the file is read, so a later snapshot could otherwise be kept
+    // first and then replaced by this older one. Queued while the slot is
+    // still held, so the order is the order the snapshots were taken in.
+    const key = `${req.owner}|${req.tabId}`;
+    const prior = seriesOrder.get(key) ?? Promise.resolve();
+    let myTurnDone: () => void = () => {};
+    const mine = new Promise<void>((r) => (myTurnDone = r));
+    const tail = prior.then(() => mine);
+    seriesOrder.set(key, tail);
+    void tail.then(() => {
+      if (seriesOrder.get(key) === tail) seriesOrder.delete(key);
+    });
     await op.settled;
     heapOwner = null;
+    await prior;
     try {
-      const summarizer = createHeapSnapshotSummarizer();
+      const summarizer = createHeapSnapshotSummarizer({ compareBasis: true });
       await files.read(file.path, (chunk) => summarizer.write(chunk));
-      return { op: 'heap', gc: req.action.gc, summary: summarizer.end(), file };
+      const data: Extract<DevtoolsPerfData, { op: 'heap' }> = {
+        op: 'heap',
+        gc: req.action.gc,
+        summary: summarizer.end(),
+        file,
+      };
+      const basis = summarizer.basis();
+      // Kept only for the turn that asked, on a tab still recording (a tab
+      // that closed or detached meanwhile has no ids worth keeping).
+      const current =
+        turnOf(req.owner) === turn && req.capture.attachState(req.tabId)?.state === 'recording';
+      if (basis && current) {
+        Object.assign(data, heapSeries(req, basis, data, releaseSeries, takenAt));
+      } else {
+        releaseSeries();
+        if (req.action.compare === 'previous') {
+          data.compare = {
+            state: 'none',
+            reason: current
+              ? 'the snapshot could not be summarized for a comparison'
+              : 'the turn ended or the tab stopped recording while the snapshot was taken',
+          };
+        }
+      }
+      return data;
     } catch (err) {
+      releaseSeries();
       await files.remove(file.path);
       throw new PerfOpError(
         'failed',
         `The heap snapshot could not be read: ${(err as Error)?.message ?? err}`,
       );
+    } finally {
+      myTurnDone();
     }
   }
 
@@ -1383,6 +1645,7 @@ export function createDebugBrowserPerf(deps: PerfDeps) {
   async function takeHeapSnapshot(
     req: PerfRequest & { action: HeapAction },
     op: HeapOp,
+    series: HoldOwner,
   ): Promise<DevtoolsCaptureFile> {
     const holder = { capture: req.capture, tabId: req.tabId, domains: [] as string[] };
     let sink: PerfFileSink | null = null;
@@ -1490,6 +1753,10 @@ export function createDebugBrowserPerf(deps: PerfDeps) {
         `The heap snapshot failed: ${message}`,
       );
     }
+    // Taken before the snapshot's own holds go, so HeapProfiler is never
+    // disabled between snapshots of a series.
+    take(series.capture, series.tabId, 'HeapProfiler');
+    series.domains.push('HeapProfiler');
     try {
       return await sink.close();
     } finally {
@@ -1500,6 +1767,7 @@ export function createDebugBrowserPerf(deps: PerfDeps) {
   }
 
   async function discard(data: DevtoolsPerfData): Promise<void> {
+    for (const e of [...heapKept.values()]) if (e.data === data) dropHeapKept(e.key);
     const file =
       data.op === 'heap'
         ? data.file
@@ -1521,6 +1789,7 @@ export function createDebugBrowserPerf(deps: PerfDeps) {
     },
     /** The owner's turn ended: stop and discard its runs and kept results. */
     async endTurn(owner: string): Promise<void> {
+      turnsEnded.set(owner, turnOf(owner) + 1);
       for (const run of pending) if (run.owner === owner) revoke(run);
       for (const run of [trace, coverage]) {
         if (run && run.owner === owner) {
@@ -1530,6 +1799,7 @@ export function createDebugBrowserPerf(deps: PerfDeps) {
       }
       dropKept(`${owner}|trace`);
       dropKept(`${owner}|coverage`);
+      for (const e of [...heapKept.values()]) if (e.owner === owner) dropHeapKept(e.key);
     },
     /** Delete the file a result names (the result was not delivered). */
     discard,
@@ -1539,6 +1809,13 @@ export function createDebugBrowserPerf(deps: PerfDeps) {
       coverage: coverage ? { owner: coverage.owner, tabId: coverage.tabId } : null,
       heap: heapOwner,
       kept: [...kept.keys()],
+      heapKept: [...heapKept.values()].map((e) => ({
+        owner: e.owner,
+        tabId: e.tabId,
+        index: e.index,
+        reloaded: e.reloaded,
+        gap: e.gap,
+      })),
     }),
   };
 }
