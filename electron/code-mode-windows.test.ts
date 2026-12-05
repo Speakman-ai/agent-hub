@@ -44,7 +44,7 @@ interface FakeWindow extends CodeModeWindowHandle {
   inserted: ComposerInsert[];
   panelOffline: boolean;
   closeGuard: { needed(): boolean; confirm(): Promise<boolean> } | null;
-  pane: 'editor' | 'panel' | null;
+  pane: 'editor' | 'panel' | 'browser' | null;
   /** Close as the user would: through the close guard. */
   requestClose(): Promise<boolean>;
 }
@@ -95,6 +95,16 @@ function fakeWindow(log: string[]): FakeWindow {
     togglePanel: () => {
       w.panelCalls.push('toggle');
     },
+    toggleBrowser: () => {
+      w.panelCalls.push('toggle-browser');
+    },
+    openInBrowser: (url) => {
+      w.panelCalls.push(`browse ${url}`);
+      return url.startsWith('file:')
+        ? { ok: false, message: 'The browser opens web addresses (http and https) only.' }
+        : { ok: true };
+    },
+    debugBrowser: () => null,
     focusPanelTab: (tab, target) => {
       w.panelCalls.push(target ? `tab ${tab} ${JSON.stringify(target)}` : `tab ${tab}`);
     },
@@ -215,6 +225,28 @@ describe('Code mode windows', () => {
     h.windows[0].hasFocus = true;
     expect(h.manager.togglePanel()).toBe(true);
     expect(h.windows[0].panelCalls).toEqual(['toggle']);
+  });
+
+  it('toggles the browser only in the focused Code mode window', async () => {
+    const h = setup();
+    await h.manager.open(TARGET);
+    expect(h.manager.toggleBrowser()).toBe(false);
+    h.windows[0].hasFocus = true;
+    expect(h.manager.toggleBrowser()).toBe(true);
+    expect(h.windows[0].panelCalls).toEqual(['toggle-browser']);
+  });
+
+  it("opens a suggested URL in the session window's browser", async () => {
+    const h = setup();
+    expect(h.manager.openInBrowser('s-1', 'http://localhost:3000/')).toEqual({
+      ok: false,
+      error: 'The Code mode window for this session is closed.',
+    });
+    await h.manager.open(TARGET);
+    expect(h.manager.openInBrowser('s-1', 'http://localhost:3000/')).toEqual({ ok: true });
+    expect(h.manager.openInBrowser('s-1', 'file:///etc/hosts')).toMatchObject({ ok: false });
+    expect(h.windows[0].panelCalls).toContain('browse http://localhost:3000/');
+    expect(h.manager.browserOf('s-1')).toBeNull();
   });
 
   it('focuses a session window on a panel tab, and reports when there is none', async () => {

@@ -8,9 +8,14 @@
  * panel is a second WebContentsView over the slot (see code-mode-panel.ts);
  * when the Hub cannot be reached the slot's offline state shows instead.
  *
- * A WebContentsView sits above the page and takes the mouse, so while the
- * divider is dragged the editor view is hidden and the page tracks the
- * pointer; the final width is saved under userData.
+ * The debug browser (debug-browser.ts) is a third area, beside or below the
+ * editor: the page draws its tab strip and address bar, and the active tab's
+ * WebContentsView is laid over the area under them. Hidden, it takes no room
+ * and its tabs are detached but keep running until the window closes.
+ *
+ * A WebContentsView sits above the page and takes the mouse, so while a
+ * divider is dragged the views are hidden and the page tracks the pointer;
+ * the final size is saved under userData.
  */
 import { BrowserWindow, WebContentsView, shell } from 'electron';
 import { promises as fsp, readFileSync } from 'fs';
@@ -40,6 +45,14 @@ import {
   type PanelLoadState,
 } from './code-mode-panel.js';
 import { DEFAULT_PANEL_TAB, type PanelTab } from '../shared/utils/panelRoute.js';
+import {
+  DEBUG_BROWSER_WEB_PREFERENCES,
+  createDebugBrowser,
+  parseBrowserCommand,
+  type BrowserState,
+  type TabView,
+} from './debug-browser.js';
+import type { BrowserKeyAction } from './code-mode-shortcuts.js';
 
 export const CODE_MODE_SHELL_CHANNELS = {
   status: 'code-mode-shell:status',
@@ -49,10 +62,15 @@ export const CODE_MODE_SHELL_CHANNELS = {
   panelRetry: 'code-mode-shell:panel-retry',
   dragStart: 'code-mode-shell:drag-start',
   dragEnd: 'code-mode-shell:drag-end',
+  browserDragEnd: 'code-mode-shell:browser-drag-end',
+  browser: 'code-mode-shell:browser',
+  browserCommand: 'code-mode-shell:browser-command',
+  browserChromeFocus: 'code-mode-shell:browser-chrome-focus',
+  browserFocusAddress: 'code-mode-shell:browser-focus-address',
 } as const;
 
 /** Shell keys the window handles itself; the rest go to `onAppShortcut`. */
-type WindowShellAction = 'switchFocus' | 'togglePanel' | 'closeWindow';
+type WindowShellAction = 'switchFocus' | 'togglePanel' | 'toggleBrowser' | 'closeWindow';
 
 export const CODE_MODE_PARTITION = 'persist:code-mode';
 export const DIVIDER_WIDTH = 6;
@@ -78,31 +96,184 @@ export function editorBounds(size: { width: number; height: number }, panelWidth
   return codeModeLayout(size, panelWidth, false).editor;
 }
 
+export type BrowserOrientation = 'side' | 'bottom';
+
+/** Height of the browser's tab strip and address bar, drawn by the window's own page. */
+export const BROWSER_CHROME_HEIGHT = 72;
+export const MIN_BROWSER_WIDTH = 320;
+export const MIN_BROWSER_HEIGHT = 200;
+const MIN_EDITOR_HEIGHT = 160;
+export const DEFAULT_BROWSER_SIZE: Record<BrowserOrientation, number> = { side: 560, bottom: 360 };
+
+/** The browser's place in the window: shown or not, its split orientation and its size along it. */
+export interface BrowserSplit {
+  visible: boolean;
+  /** The orientation the user chose. */
+  orientation: BrowserOrientation;
+  /** Saved width beside the editor and height below it. */
+  sizes: Record<BrowserOrientation, number>;
+}
+
+export interface BrowserLayout {
+  /** The orientation used: side falls back to bottom when the editor and browser cannot both fit. */
+  orientation: BrowserOrientation;
+  rect: Rect;
+  /** Tab strip and address bar, drawn by the window's page. */
+  chrome: Rect;
+  /** Where the active tab's page shows. */
+  content: Rect;
+  divider: Rect;
+}
+
+export interface CodeModeLayout {
+  editor: Rect;
+  panel: Rect | null;
+  /** The divider between the editor (or browser) and the panel. */
+  panelDivider: Rect | null;
+  browser: BrowserLayout | null;
+}
+
+function clampBrowserSize(size: unknown, orientation: BrowserOrientation, room: number): number {
+  const fallback = DEFAULT_BROWSER_SIZE[orientation];
+  const n = typeof size === 'number' && Number.isFinite(size) ? size : fallback;
+  const min = orientation === 'side' ? MIN_BROWSER_WIDTH : MIN_BROWSER_HEIGHT;
+  const minEditor = orientation === 'side' ? MIN_EDITOR_WIDTH : MIN_EDITOR_HEIGHT;
+  const max = Math.max(min, room - DIVIDER_WIDTH - minEditor);
+  return Math.round(Math.min(Math.max(n, min), max));
+}
+
+/** Whether the browser can sit beside the editor in a work area `width` wide. */
+export function browserFitsBeside(width: number): boolean {
+  return width >= MIN_EDITOR_WIDTH + DIVIDER_WIDTH + MIN_BROWSER_WIDTH;
+}
+
+/** Clamp a browser size for `orientation` in the area left of the panel. */
+export function clampBrowserSplitSize(
+  size: unknown,
+  orientation: BrowserOrientation,
+  work: { width: number; height: number },
+): number {
+  return clampBrowserSize(size, orientation, orientation === 'side' ? work.width : work.height);
+}
+
 /**
- * Editor and panel bounds. A collapsed panel gives the editor the full width
- * and has no bounds; the divider goes with it.
+ * Editor, browser and panel bounds. The panel keeps the right edge; a
+ * collapsed panel gives its room to the rest and takes its divider with it.
+ * The browser splits what is left with the editor, beside it or below it.
+ * Beside falls back to below when the window is too narrow for both minimum
+ * widths; below always fits the window's minimum height. A hidden browser
+ * takes no room.
  */
 export function codeModeLayout(
   size: { width: number; height: number },
   panelWidth: number,
   collapsed: boolean,
-): { editor: Rect; panel: Rect | null } {
+  browser: BrowserSplit | null = null,
+): CodeModeLayout {
   const height = Math.max(0, size.height);
-  if (collapsed) {
-    return { editor: { x: 0, y: 0, width: Math.max(0, size.width), height }, panel: null };
-  }
-  const panel = clampPanelWidth(panelWidth, size.width);
-  const editorWidth = Math.max(0, size.width - panel - DIVIDER_WIDTH);
-  return {
-    editor: { x: 0, y: 0, width: editorWidth, height },
-    panel: {
-      x: editorWidth + DIVIDER_WIDTH,
+  const width = Math.max(0, size.width);
+  let workWidth = width;
+  let panel: Rect | null = null;
+  let panelDivider: Rect | null = null;
+  if (!collapsed) {
+    const p = clampPanelWidth(panelWidth, width);
+    workWidth = Math.max(0, width - p - DIVIDER_WIDTH);
+    panelDivider = { x: workWidth, y: 0, width: DIVIDER_WIDTH, height };
+    panel = {
+      x: workWidth + DIVIDER_WIDTH,
       y: 0,
-      width: Math.max(0, size.width - editorWidth - DIVIDER_WIDTH),
+      width: Math.max(0, width - workWidth - DIVIDER_WIDTH),
       height,
+    };
+  }
+  if (!browser?.visible) {
+    return { editor: { x: 0, y: 0, width: workWidth, height }, panel, panelDivider, browser: null };
+  }
+  const orientation: BrowserOrientation =
+    browser.orientation === 'side' && browserFitsBeside(workWidth) ? 'side' : 'bottom';
+  // Each orientation has its own saved size, so a narrow window showing the
+  // browser below uses (and a drag there saves) the bottom size.
+  const wanted = browser.sizes[orientation];
+  let editor: Rect;
+  let rect: Rect;
+  let divider: Rect;
+  if (orientation === 'side') {
+    const w = clampBrowserSize(wanted, 'side', workWidth);
+    const editorWidth = Math.max(0, workWidth - w - DIVIDER_WIDTH);
+    editor = { x: 0, y: 0, width: editorWidth, height };
+    divider = { x: editorWidth, y: 0, width: DIVIDER_WIDTH, height };
+    rect = { x: editorWidth + DIVIDER_WIDTH, y: 0, width: w, height };
+  } else {
+    const h = clampBrowserSize(wanted, 'bottom', height);
+    const editorHeight = Math.max(0, height - h - DIVIDER_WIDTH);
+    editor = { x: 0, y: 0, width: workWidth, height: editorHeight };
+    divider = { x: 0, y: editorHeight, width: workWidth, height: DIVIDER_WIDTH };
+    rect = { x: 0, y: editorHeight + DIVIDER_WIDTH, width: workWidth, height: h };
+  }
+  const chromeHeight = Math.min(BROWSER_CHROME_HEIGHT, rect.height);
+  return {
+    editor,
+    panel,
+    panelDivider,
+    browser: {
+      orientation,
+      rect,
+      divider,
+      chrome: { x: rect.x, y: rect.y, width: rect.width, height: chromeHeight },
+      content: {
+        x: rect.x,
+        y: rect.y + chromeHeight,
+        width: rect.width,
+        height: Math.max(0, rect.height - chromeHeight),
+      },
     },
   };
 }
+
+/**
+ * The browser split every Code mode window shares: orientation and a size per
+ * orientation, saved as JSON so switching between side and bottom keeps each.
+ */
+export function createBrowserSplitStore(filePath: string) {
+  type Saved = { orientation: BrowserOrientation; side: number; bottom: number };
+  let cached: Saved | null = null;
+  const num = (v: unknown, fallback: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  function read(): Saved {
+    if (cached) return cached;
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+    cached = {
+      orientation: parsed.orientation === 'bottom' ? 'bottom' : 'side',
+      side: num(parsed.side, DEFAULT_BROWSER_SIZE.side),
+      bottom: num(parsed.bottom, DEFAULT_BROWSER_SIZE.bottom),
+    };
+    return cached;
+  }
+  async function write(next: Saved): Promise<void> {
+    cached = next;
+    await fsp.mkdir(path.dirname(filePath), { recursive: true });
+    await fsp.writeFile(filePath, JSON.stringify(next));
+  }
+  return {
+    get(): { orientation: BrowserOrientation; sizes: Record<BrowserOrientation, number> } {
+      const s = read();
+      return { orientation: s.orientation, sizes: { side: s.side, bottom: s.bottom } };
+    },
+    setSize(orientation: BrowserOrientation, size: number): Promise<void> {
+      return write({ ...read(), [orientation]: size });
+    },
+    setOrientation(orientation: BrowserOrientation): Promise<void> {
+      return write({ ...read(), orientation });
+    },
+  };
+}
+
+export type BrowserSplitStore = ReturnType<typeof createBrowserSplitStore>;
 
 /** The panel width every Code mode window shares, saved as JSON. */
 export function createPanelWidthStore(filePath: string) {
@@ -131,6 +302,20 @@ export function createPanelWidthStore(filePath: string) {
 
 export type PanelWidthStore = ReturnType<typeof createPanelWidthStore>;
 
+function memoryBrowserSplit(): Pick<BrowserSplitStore, 'get' | 'setSize' | 'setOrientation'> {
+  let orientation: BrowserOrientation = 'side';
+  const sizes = { ...DEFAULT_BROWSER_SIZE };
+  return {
+    get: () => ({ orientation, sizes: { ...sizes } }),
+    setSize: async (o, size) => {
+      sizes[o] = size;
+    },
+    setOrientation: async (o) => {
+      orientation = o;
+    },
+  };
+}
+
 function sameOrigin(url: string, origin: string | null): boolean {
   if (!origin) return false;
   try {
@@ -157,6 +342,12 @@ export function createCodeModeWindow(opts: {
   panelPreload: string;
   panels: CodeModePanelRegistry;
   panelWidth: PanelWidthStore;
+  /** The browser split; without it the split lives in memory only. */
+  browserSplit?: Pick<BrowserSplitStore, 'get' | 'setSize' | 'setOrientation'>;
+  /** The app's own loopback ports, which the browser refuses to open. */
+  internalPorts?: () => readonly number[];
+  /** Fetch a tab's favicon through the browser partition, as a data URL. */
+  loadFavicon?: (url: string) => Promise<string | null>;
   /** Called once the window is first shown. */
   onShown?: (win: BrowserWindow) => void;
   /** Defaults to `process.platform`. */
@@ -167,7 +358,7 @@ export function createCodeModeWindow(opts: {
   runCommand?: (command: EditorCommandId) => void;
   /** Keys that act on the app rather than this window (Cloud mode, Code mode, Quit). */
   onAppShortcut?: (action: Exclude<CodeModeShellAction, WindowShellAction>) => void;
-  /** Keyboard focus moved between the editor and the panel. */
+  /** Keyboard focus moved between the editor, the browser and the panel. */
   onPaneFocus?: () => void;
   log?: (message: string) => void;
 }): CodeModeWindowHandle {
@@ -232,6 +423,41 @@ export function createCodeModeWindow(opts: {
   let closeAsking = false;
   // Selections that arrived while the panel page was loading.
   let pendingInserts: ComposerInsert[] = [];
+  let browserShown = false;
+  // The browser's address bar or tab strip (in the window's page) has focus.
+  let browserChromeFocused = false;
+  let browserLayout: BrowserLayout | null = null;
+  const browserSplit = opts.browserSplit ?? memoryBrowserSplit();
+
+  const browser = createDebugBrowser({
+    createView: (adopt) => {
+      const view = new WebContentsView({
+        webPreferences: { ...DEBUG_BROWSER_WEB_PREFERENCES },
+        ...(adopt ? { webContents: adopt as Electron.WebContents } : {}),
+      });
+      view.setBackgroundColor('#ffffff');
+      return view as unknown as TabView;
+    },
+    attach: (view) => {
+      if (!win.isDestroyed()) win.contentView.addChildView(view as unknown as WebContentsView);
+    },
+    detach: (view) => {
+      if (!win.isDestroyed()) win.contentView.removeChildView(view as unknown as WebContentsView);
+    },
+    internalPorts: () => opts.internalPorts?.() ?? [],
+    ...(opts.loadFavicon ? { loadFavicon: opts.loadFavicon } : {}),
+    onState: (state) => {
+      // The last tab went (closed, or closed by its own page): hide the browser.
+      if (browserShown && state.tabs.length === 0) toggleBrowser(false);
+      else sendBrowserState(state);
+    },
+    onFocus: () => {
+      browserChromeFocused = false;
+      setPane('browser');
+    },
+    onKey: (event, input) => onKey('browser')(event, input as KeyInput),
+    log,
+  });
 
   function flushInserts() {
     if (panelState.state !== 'ready' || panel.webContents.isDestroyed()) return;
@@ -251,16 +477,28 @@ export function createCodeModeWindow(opts: {
   const layout = () => {
     if (win.isDestroyed()) return;
     const [width, height] = win.getContentSize();
-    const bounds = codeModeLayout({ width, height }, panelWidth(), collapsed);
+    const split = browserShown ? { visible: true, ...browserSplit.get() } : null;
+    const bounds = codeModeLayout({ width, height }, panelWidth(), collapsed, split);
+    browserLayout = bounds.browser;
     editor.setBounds(bounds.editor);
     syncPanelView(bounds.panel);
+    browser.setBounds(bounds.browser?.content ?? null);
+    browser.setVisible(browserShown);
     win.webContents.send(CODE_MODE_SHELL_CHANNELS.layout, {
       panelWidth: panelWidth(),
       divider: DIVIDER_WIDTH,
       collapsed,
-      focused: collapsed ? null : pane,
+      focused: collapsed && pane === 'panel' ? null : pane,
+      editor: bounds.editor,
+      panel: bounds.panel,
+      panelDivider: bounds.panelDivider,
+      browser: bounds.browser,
     });
   };
+  function sendBrowserState(state: BrowserState = browser.state()) {
+    if (win.isDestroyed()) return;
+    win.webContents.send(CODE_MODE_SHELL_CHANNELS.browser, { ...state, visible: browserShown });
+  }
   const sendStatus = () => {
     if (!win.isDestroyed()) win.webContents.send(CODE_MODE_SHELL_CHANNELS.status, lastStatus);
   };
@@ -322,12 +560,25 @@ export function createCodeModeWindow(opts: {
     opts.onPaneFocus?.();
   }
 
+  /** Focus the browser's address bar in the window's page. */
+  function focusBrowserAddress() {
+    if (win.isDestroyed()) return;
+    win.webContents.focus();
+    win.webContents.send(CODE_MODE_SHELL_CHANNELS.browserFocusAddress);
+  }
+
   /** Give keyboard focus to `target`; false when that pane cannot take it now. */
   function focusPane(target: CodeModePane): boolean {
     if (win.isDestroyed()) return false;
     if (target === 'editor') {
       if (!editorAttached) return false;
       editor.webContents.focus();
+      return true;
+    }
+    if (target === 'browser') {
+      if (!browserShown) return false;
+      // An empty tab or a stopped page has nothing to focus but the address bar.
+      if (!browser.focus()) focusBrowserAddress();
       return true;
     }
     if (collapsed) {
@@ -339,11 +590,15 @@ export function createCodeModeWindow(opts: {
     return true;
   }
 
-  /** One key moves focus between editor and panel; the window's page takes it when neither can. */
+  /** One key cycles focus through editor, browser and panel; the window's page takes it when none can. */
   function switchFocus() {
     if (win.isDestroyed()) return;
-    const target: CodeModePane = pane === 'panel' ? 'editor' : 'panel';
-    if (!focusPane(target)) win.webContents.focus();
+    const order: CodeModePane[] = ['editor', 'browser', 'panel'];
+    const from = order.indexOf(pane ?? 'editor');
+    for (let step = 1; step < order.length; step++) {
+      if (focusPane(order[(from + step) % order.length])) return;
+    }
+    win.webContents.focus();
   }
 
   // Back from a dialog or a panel toggle, the pane that had focus gets it
@@ -351,12 +606,62 @@ export function createCodeModeWindow(opts: {
   function restorePaneFocus() {
     if (win.isDestroyed()) return;
     if (editor.webContents.isFocused() || panel.webContents.isFocused()) return;
-    if (!focusPane(lastPane)) focusPane(lastPane === 'editor' ? 'panel' : 'editor');
+    if (browser.activeWebContents()?.isFocused?.()) return;
+    if (focusPane(lastPane)) return;
+    for (const other of ['editor', 'panel'] as const) if (focusPane(other)) return;
+  }
+
+  function toggleBrowser(show = !browserShown) {
+    if (win.isDestroyed() || show === browserShown) return;
+    browserShown = show;
+    if (show && browser.listTabs().length === 0) browser.newTab();
+    layout();
+    sendBrowserState();
+    if (show) focusPane('browser');
+    else if (pane === 'browser' || browserChromeFocused) {
+      browserChromeFocused = false;
+      if (!focusPane('editor') && !focusPane('panel')) win.webContents.focus();
+    }
+  }
+
+  function runBrowserKey(action: BrowserKeyAction) {
+    switch (action) {
+      case 'newTab':
+        if (browser.newTab() !== null) focusBrowserAddress();
+        break;
+      case 'closeTab': {
+        const active = browser.state().activeId;
+        if (active !== null) browser.closeTab(active);
+        if (browser.listTabs().length === 0) toggleBrowser(false);
+        else focusPane('browser');
+        break;
+      }
+      case 'reload':
+        browser.reload();
+        break;
+      case 'back':
+        browser.back();
+        break;
+      case 'forward':
+        browser.forward();
+        break;
+      case 'focusAddress':
+        focusBrowserAddress();
+        break;
+      case 'devtools':
+        browser.openDevTools();
+        break;
+      case 'nextTab':
+      case 'previousTab':
+        if (browser.cycle(action === 'nextTab' ? 1 : -1)) focusPane('browser');
+        break;
+    }
   }
 
   function runShell(action: CodeModeShellAction) {
     if (action === 'switchFocus') switchFocus();
     else if (action === 'togglePanel') handle.togglePanel();
+    else if (action === 'toggleBrowser') toggleBrowser();
     else if (action === 'closeWindow') handle.close();
     else opts.onAppShortcut?.(action);
   }
@@ -371,15 +676,25 @@ export function createCodeModeWindow(opts: {
     if (route.action === 'pass') return;
     event.preventDefault();
     if (route.action === 'route') opts.runCommand?.(route.command);
+    else if (route.action === 'browser') runBrowserKey(route.browser);
     else runShell(route.shell);
   };
   editor.webContents.on('before-input-event', onKey('editor'));
   panel.webContents.on('before-input-event', onKey('panel'));
-  // The window's own page stands in for the editor while it is not up.
-  win.webContents.on('before-input-event', onKey('editor'));
-  editor.webContents.on('focus', () => setPane('editor'));
-  panel.webContents.on('focus', () => setPane('panel'));
-  win.webContents.on('focus', () => setPane(null));
+  // The window's own page stands in for the editor while it is not up, and
+  // for the browser while its address bar has focus.
+  win.webContents.on('before-input-event', (event, input) =>
+    onKey(browserChromeFocused ? 'browser' : 'editor')(event, input),
+  );
+  editor.webContents.on('focus', () => {
+    browserChromeFocused = false;
+    setPane('editor');
+  });
+  panel.webContents.on('focus', () => {
+    browserChromeFocused = false;
+    setPane('panel');
+  });
+  win.webContents.on('focus', () => setPane(browserChromeFocused ? 'browser' : null));
   win.on('focus', restorePaneFocus);
 
   // Closing asks about unsaved files first. The check is synchronous when
@@ -411,6 +726,7 @@ export function createCodeModeWindow(opts: {
     layout();
     sendStatus();
     sendPanelState();
+    sendBrowserState();
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternalHttp(url);
@@ -436,15 +752,81 @@ export function createCodeModeWindow(opts: {
     dragging = true;
     if (editorAttached) editor.setVisible(false);
     if (panelAttached) panel.setVisible(false);
+    browser.setSuspended(true);
   });
-  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.dragEnd, (_e, width: unknown) => {
+  const endDrag = () => {
     dragging = false;
+    layout();
+    browser.setSuspended(false);
+    if (editorAttached) editor.setVisible(true);
+  };
+  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.dragEnd, (_e, width: unknown) => {
     const next = clampPanelWidth(width, win.getContentSize()[0]);
     opts.panelWidth.set(next).catch((err: unknown) => {
       log(`[code-mode] saving panel width failed: ${(err as Error)?.message ?? err}`);
     });
-    layout();
-    if (editorAttached) editor.setVisible(true);
+    endDrag();
+  });
+  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.browserDragEnd, (_e, size: unknown) => {
+    const current = browserLayout;
+    if (current) {
+      // The saved size belongs to the orientation on screen.
+      const work = {
+        width:
+          current.orientation === 'side' ? current.rect.x + current.rect.width : current.rect.width,
+        height: win.getContentSize()[1],
+      };
+      const next = clampBrowserSplitSize(size, current.orientation, work);
+      browserSplit.setSize(current.orientation, next).catch((err: unknown) => {
+        log(`[code-mode] saving browser size failed: ${(err as Error)?.message ?? err}`);
+      });
+    }
+    endDrag();
+  });
+  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.browserChromeFocus, (_e, focused: unknown) => {
+    browserChromeFocused = focused === true;
+    if (browserChromeFocused) setPane('browser');
+  });
+  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.browserCommand, (_e, raw: unknown) => {
+    const command = parseBrowserCommand(raw);
+    if (!command || win.isDestroyed()) return;
+    switch (command.op) {
+      case 'newTab':
+        runBrowserKey('newTab');
+        break;
+      case 'closeTab':
+        browser.closeTab(command.tabId);
+        break;
+      case 'activate':
+        browser.activate(command.tabId);
+        break;
+      case 'navigate':
+        if (browser.open(command.url).ok) browser.focus();
+        break;
+      case 'back':
+      case 'forward':
+      case 'reload':
+      case 'devtools':
+        runBrowserKey(command.op);
+        break;
+      case 'stop':
+        browser.stop();
+        break;
+      case 'hide':
+        toggleBrowser(false);
+        break;
+      case 'orientation': {
+        const { orientation } = browserSplit.get();
+        // Flip what is on screen: a narrow window already shows side as bottom.
+        const shown = browserLayout?.orientation ?? orientation;
+        const next = shown === 'side' ? 'bottom' : 'side';
+        browserSplit.setOrientation(next).catch((err: unknown) => {
+          log(`[code-mode] saving browser orientation failed: ${(err as Error)?.message ?? err}`);
+        });
+        layout();
+        break;
+      }
+    }
   });
 
   // Links out of the editor go to the browser; the view stays on code-server.
@@ -511,6 +893,7 @@ export function createCodeModeWindow(opts: {
 
   win.on('closed', () => {
     opts.panels.unregister(panelId);
+    browser.dispose();
     if (!editor.webContents.isDestroyed()) editor.webContents.close();
     if (!panel.webContents.isDestroyed()) panel.webContents.close();
   });
@@ -570,6 +953,15 @@ export function createCodeModeWindow(opts: {
       } else if (!focusPane('panel')) restorePaneFocus();
     },
     switchFocus,
+    toggleBrowser: () => toggleBrowser(),
+    openInBrowser(url, openOpts) {
+      if (win.isDestroyed()) return { ok: false, message: 'The Code mode window is closed.' };
+      if (!browserShown) toggleBrowser(true);
+      const opened = browser.open(url, openOpts);
+      if (opened.ok) browser.focus();
+      return opened.ok ? { ok: true } : opened;
+    },
+    debugBrowser: () => (win.isDestroyed() ? null : browser),
     focusedPane: () => (win.isDestroyed() || !win.isFocused() ? null : pane),
     setCloseGuard(guard) {
       closeGuard = guard;

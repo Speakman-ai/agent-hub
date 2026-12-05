@@ -15,21 +15,26 @@
  *   extension to run an allowlisted command (`EDITOR_COMMANDS`). Used where the
  *   web workbench's own binding is missing or wrong inside Electron, such as
  *   Close Editor, which must never fall through to closing the window.
- * - `shell`: window management main runs itself (focus switch, panel toggle,
- *   close and quit through the unsaved files check, Cloud mode).
+ * - `shell`: window management main runs itself (focus switch, panel and
+ *   browser toggles, close and quit through the unsaved files check, Cloud mode).
+ *
+ * While the debug browser has focus, `BROWSER_PANE_SHORTCUTS` gives a few keys
+ * their browser meaning (new tab, close tab, reload, and so on); every other
+ * key except the shell keys goes to the page.
  *
  * Electron runs here only through the menu template types, so this module
  * runs under plain Node in tests.
  */
 import type { MenuItemConstructorOptions } from 'electron';
 import { CLOSE_EDITOR_OR_WINDOW, type EditorCommandId } from './code-mode-editor-protocol.js';
-import { TOGGLE_HUB_PANEL_ACCELERATOR } from './app-menu.js';
+import { TOGGLE_BROWSER_ACCELERATOR, TOGGLE_HUB_PANEL_ACCELERATOR } from './app-menu.js';
 
-export type CodeModePane = 'editor' | 'panel';
+export type CodeModePane = 'editor' | 'panel' | 'browser';
 
 export type CodeModeShellAction =
   | 'switchFocus'
   | 'togglePanel'
+  | 'toggleBrowser'
   | 'cloudMode'
   | 'codeMode'
   | 'closeWindow'
@@ -394,7 +399,7 @@ export const CODE_MODE_SHORTCUTS: readonly CodeModeShortcut[] = [
   // Shell
   {
     id: 'switchFocus',
-    label: 'Switch Focus: Editor and Agent Hub',
+    label: 'Switch Focus: Editor, Browser and Agent Hub',
     mac: 'Cmd+Alt+P',
     other: 'Ctrl+Alt+P',
     handler: 'shell',
@@ -408,6 +413,15 @@ export const CODE_MODE_SHORTCUTS: readonly CodeModeShortcut[] = [
     other: TOGGLE_HUB_PANEL_ACCELERATOR.replace('CmdOrCtrl', 'Ctrl'),
     handler: 'shell',
     shell: 'togglePanel',
+    menu: 'View',
+  },
+  {
+    id: 'toggleBrowser',
+    label: 'Toggle Browser',
+    mac: TOGGLE_BROWSER_ACCELERATOR.replace('CmdOrCtrl', 'Cmd'),
+    other: TOGGLE_BROWSER_ACCELERATOR.replace('CmdOrCtrl', 'Ctrl'),
+    handler: 'shell',
+    shell: 'toggleBrowser',
     menu: 'View',
   },
   // On Windows and Linux a Code mode window has no Electron menu bar, so the
@@ -452,6 +466,41 @@ export function shortcutAccelerator(
   if (shortcut.only === 'other' && platform === 'darwin') return null;
   return platform === 'darwin' ? shortcut.mac : shortcut.other;
 }
+
+export type BrowserKeyAction =
+  | 'newTab'
+  | 'closeTab'
+  | 'reload'
+  | 'back'
+  | 'forward'
+  | 'focusAddress'
+  | 'devtools'
+  | 'nextTab'
+  | 'previousTab';
+
+export interface BrowserPaneShortcut {
+  id: BrowserKeyAction;
+  label: string;
+  mac: string;
+  other: string;
+}
+
+/**
+ * Keys with a browser meaning while the debug browser (a page or its address
+ * bar) has focus. In the editor the same keys keep the editor's meaning:
+ * Cmd/Ctrl+W closes a tab here and an editor there.
+ */
+export const BROWSER_PANE_SHORTCUTS: readonly BrowserPaneShortcut[] = [
+  { id: 'newTab', label: 'New Tab', mac: 'Cmd+T', other: 'Ctrl+T' },
+  { id: 'closeTab', label: 'Close Tab', mac: 'Cmd+W', other: 'Ctrl+W' },
+  { id: 'reload', label: 'Reload', mac: 'Cmd+R', other: 'Ctrl+R' },
+  { id: 'back', label: 'Back', mac: 'Cmd+[', other: 'Ctrl+[' },
+  { id: 'forward', label: 'Forward', mac: 'Cmd+]', other: 'Ctrl+]' },
+  { id: 'focusAddress', label: 'Focus Address Bar', mac: 'Cmd+L', other: 'Ctrl+L' },
+  { id: 'devtools', label: 'Open DevTools', mac: 'Cmd+Alt+I', other: 'Ctrl+Shift+I' },
+  { id: 'nextTab', label: 'Next Tab', mac: 'Cmd+Shift+]', other: 'Ctrl+Shift+]' },
+  { id: 'previousTab', label: 'Previous Tab', mac: 'Cmd+Shift+[', other: 'Ctrl+Shift+[' },
+];
 
 /** The accelerator-to-command map for one platform, for tests and the docs. */
 export function shortcutMap(platform: NodeJS.Platform): Array<{
@@ -561,6 +610,39 @@ export interface KeyInput {
   shift: boolean;
 }
 
+/** Whether the key press is `accelerator` on `platform`. */
+function pressMatches(
+  input: KeyInput,
+  pressed: string,
+  accelerator: string,
+  platform: NodeJS.Platform,
+): boolean {
+  const p = parseAccelerator(accelerator, platform);
+  return (
+    !!p &&
+    p.key === pressed &&
+    p.meta === !!input.meta &&
+    p.control === !!input.control &&
+    p.alt === !!input.alt &&
+    p.shift === !!input.shift
+  );
+}
+
+/** The browser key the press matches on `platform`, if any. */
+export function matchBrowserShortcut(
+  input: KeyInput,
+  platform: NodeJS.Platform,
+): BrowserPaneShortcut | null {
+  if (input.type !== 'keyDown') return null;
+  const pressed = pressedKey(input);
+  if (!pressed) return null;
+  return (
+    BROWSER_PANE_SHORTCUTS.find((s) =>
+      pressMatches(input, pressed, platform === 'darwin' ? s.mac : s.other, platform),
+    ) ?? null
+  );
+}
+
 /** The shortcut whose accelerator the key press matches on `platform`, if any. */
 export function matchShortcut(input: KeyInput, platform: NodeJS.Platform): CodeModeShortcut | null {
   if (input.type !== 'keyDown') return null;
@@ -569,17 +651,7 @@ export function matchShortcut(input: KeyInput, platform: NodeJS.Platform): CodeM
   for (const s of CODE_MODE_SHORTCUTS) {
     const accelerator = shortcutAccelerator(s, platform);
     if (!accelerator) continue;
-    const p = parseAccelerator(accelerator, platform);
-    if (
-      p &&
-      p.key === pressed &&
-      p.meta === !!input.meta &&
-      p.control === !!input.control &&
-      p.alt === !!input.alt &&
-      p.shift === !!input.shift
-    ) {
-      return s;
-    }
+    if (pressMatches(input, pressed, accelerator, platform)) return s;
   }
   return null;
 }
@@ -587,7 +659,8 @@ export function matchShortcut(input: KeyInput, platform: NodeJS.Platform): CodeM
 export type KeyRoute =
   | { action: 'pass' }
   | { action: 'route'; command: EditorCommandId }
-  | { action: 'shell'; shell: CodeModeShellAction };
+  | { action: 'shell'; shell: CodeModeShellAction }
+  | { action: 'browser'; browser: BrowserKeyAction };
 
 /**
  * What main does with a key pressed in one of the window's views, before the
@@ -600,8 +673,12 @@ export function routeKey(
   opts: { platform: NodeJS.Platform; pane: CodeModePane; editorConnected: boolean },
 ): KeyRoute {
   const s = matchShortcut(input, opts.platform);
+  if (s?.handler === 'shell' && s.shell) return { action: 'shell', shell: s.shell };
+  if (opts.pane === 'browser') {
+    const b = matchBrowserShortcut(input, opts.platform);
+    return b ? { action: 'browser', browser: b.id } : { action: 'pass' };
+  }
   if (!s) return { action: 'pass' };
-  if (s.handler === 'shell' && s.shell) return { action: 'shell', shell: s.shell };
   if (opts.pane === 'panel') {
     // On macOS the menu bar carries the panel's meaning of the key.
     if (s.inPanel && opts.platform !== 'darwin') return { action: 'shell', shell: s.inPanel };

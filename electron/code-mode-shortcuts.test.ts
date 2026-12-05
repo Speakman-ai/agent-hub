@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MenuItemConstructorOptions } from 'electron';
 import {
+  BROWSER_PANE_SHORTCUTS,
   CODE_MODE_SHORTCUTS,
   codeModeMenuTemplate,
   matchShortcut,
@@ -350,13 +351,111 @@ describe('macOS menu bar for a focused Code mode window', () => {
   it('runs shell items itself', () => {
     const h = handlers();
     const t = codeModeMenuTemplate(h);
-    byLabel(t, 'View', 'Switch Focus: Editor and Agent Hub').click!(null, null, {});
+    byLabel(t, 'View', 'Switch Focus: Editor, Browser and Agent Hub').click!(null, null, {});
     byLabel(t, 'View', 'Toggle Agent Hub Panel').click!(null, null, {});
+    byLabel(t, 'View', 'Toggle Browser').click!(null, null, {});
     byLabel(t, 'File', 'Close Window').click!(null, null, {});
     expect(h.shell.mock.calls.map((c) => c[0])).toEqual([
       'switchFocus',
       'togglePanel',
+      'toggleBrowser',
       'closeWindow',
     ]);
+  });
+});
+
+describe('debug browser keys', () => {
+  const browserMac = {
+    platform: 'darwin' as const,
+    pane: 'browser' as const,
+    editorConnected: true,
+  };
+  const browserLinux = { ...browserMac, platform: 'linux' as const };
+
+  it('toggles the browser with Cmd/Ctrl+Alt+U from every pane, and the editor does not bind it', () => {
+    for (const pane of ['editor', 'panel', 'browser'] as const) {
+      expect(routeKey(key('KeyU', { ...mac, alt: true }), { ...browserMac, pane })).toEqual({
+        action: 'shell',
+        shell: 'toggleBrowser',
+      });
+      expect(routeKey(key('KeyU', { ...ctrl, alt: true }), { ...browserLinux, pane })).toEqual({
+        action: 'shell',
+        shell: 'toggleBrowser',
+      });
+    }
+    // Not one of the editor keys the table passes to the editor.
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      const toggle = shortcutMap(platform).find((m) => m.id === 'toggleBrowser')!;
+      const editorKeys = shortcutMap(platform).filter((m) => m.handler !== 'shell');
+      expect(editorKeys.map((m) => m.accelerator)).not.toContain(toggle.accelerator);
+    }
+  });
+
+  it('gives tab keys their browser meaning only while the browser has focus', () => {
+    expect(routeKey(key('KeyW', mac), browserMac)).toEqual({
+      action: 'browser',
+      browser: 'closeTab',
+    });
+    expect(routeKey(key('KeyT', ctrl), browserLinux)).toEqual({
+      action: 'browser',
+      browser: 'newTab',
+    });
+    expect(routeKey(key('KeyR', mac), browserMac)).toEqual({
+      action: 'browser',
+      browser: 'reload',
+    });
+    expect(routeKey(key('BracketLeft', mac), browserMac)).toEqual({
+      action: 'browser',
+      browser: 'back',
+    });
+    expect(routeKey(key('KeyL', ctrl), browserLinux)).toEqual({
+      action: 'browser',
+      browser: 'focusAddress',
+    });
+    expect(routeKey(key('KeyI', { ...ctrl, shift: true }), browserLinux)).toEqual({
+      action: 'browser',
+      browser: 'devtools',
+    });
+    expect(routeKey(key('BracketRight', { ...mac, shift: true }), browserMac)).toEqual({
+      action: 'browser',
+      browser: 'nextTab',
+    });
+    expect(routeKey(key('BracketLeft', { ...ctrl, shift: true }), browserLinux)).toEqual({
+      action: 'browser',
+      browser: 'previousTab',
+    });
+    // The editor keeps Cmd+W as Close Editor and Cmd+T as Go to Symbol.
+    const editor = { ...browserMac, pane: 'editor' as const };
+    expect(routeKey(key('KeyW', mac), editor)).toEqual({
+      action: 'route',
+      command: CLOSE_EDITOR_OR_WINDOW,
+    });
+    expect(routeKey(key('KeyT', mac), editor)).toEqual({ action: 'pass' });
+    // Other editor keys go to the page untouched.
+    expect(routeKey(key('KeyP', mac), browserMac)).toEqual({ action: 'pass' });
+    expect(routeKey(key('KeyC', mac), browserMac)).toEqual({ action: 'pass' });
+  });
+
+  it('keeps the shell keys in the browser, and no browser key shadows one', () => {
+    expect(routeKey(key('KeyP', { ...mac, alt: true }), browserMac)).toEqual({
+      action: 'shell',
+      shell: 'switchFocus',
+    });
+    expect(routeKey(key('KeyQ', ctrl), browserLinux)).toEqual({ action: 'shell', shell: 'quit' });
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      const shell = shortcutMap(platform)
+        .filter((m) => m.handler === 'shell')
+        .map((m) => JSON.stringify(parseAccelerator(m.accelerator, platform)));
+      const seen = new Set<string>();
+      for (const b of BROWSER_PANE_SHORTCUTS) {
+        const p = JSON.stringify(
+          parseAccelerator(platform === 'darwin' ? b.mac : b.other, platform),
+        );
+        expect(p, `${b.id} parses on ${platform}`).not.toBe('null');
+        expect(shell, `${b.id} on ${platform}`).not.toContain(p);
+        expect(seen.has(p), `${b.id} collides on ${platform}`).toBe(false);
+        seen.add(p);
+      }
+    }
   });
 });
