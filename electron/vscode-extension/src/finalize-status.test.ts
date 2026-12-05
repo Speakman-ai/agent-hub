@@ -630,3 +630,34 @@ describe('a machine review whose engine could not start', () => {
     ]);
   });
 });
+
+describe('a diff-only review in the Finalize status', () => {
+  const approved = (overrides: Partial<ShipRun> = {}) =>
+    state(
+      run({
+        status: 'ready_to_push',
+        phase: null,
+        active: false,
+        outcome: 'passed',
+        reviewerVerdict: 'approved',
+        level: 'review',
+        ranOn: 'Ana Mac',
+        ...overrides,
+      }),
+    );
+
+  it('marks the status and says why in the tooltip', () => {
+    const view = finalizeStatus(approved({ reviewerDiffOnly: 'reads_failed' }));
+    expect(view.text).toBe('$(check) Finalize: approved on Ana Mac (diff only)');
+    expect(view.tooltip).toContain(
+      'Diff-only review: the reviewer sandbox refused every file read, so it did not check the code around the change.',
+    );
+    expect(view.tooltip).not.toMatch(/[–—]/);
+  });
+
+  it('shows no marker when the review read the worktree', () => {
+    const view = finalizeStatus(approved());
+    expect(view.text).toBe('$(check) Finalize: approved on Ana Mac');
+    expect(view.tooltip).not.toContain('Diff-only');
+  });
+});

@@ -721,3 +721,51 @@ describe('repoRelative', () => {
     );
   });
 });
+
+describe('review turns: read counts for the Hub', () => {
+  const replyOf = (sent: HostOutboundMessage[]) =>
+    frames(sent).find(
+      (f) => f.type === 'event' && (f.event as { type?: string }).type === 'review-reply',
+    ) as { event: Record<string, unknown> } | undefined;
+
+  it('sends the counts on review-reply when the Hub asked for them', async () => {
+    const runReviewTurn = vi.fn(async (args: LocalReviewTurnArgs) => {
+      expect(args.readStats).toBeDefined();
+      args.readStats!.readAttempts = 2;
+      args.readStats!.sandboxDenials = 2;
+      return 'approved';
+    });
+    const t = makeDeps({ runReviewTurn });
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(
+      inbound(
+        reviewTurn({
+          review: {
+            userPrompt: 'REVIEW PROMPT',
+            reviewCorpus: 'CORPUS',
+            tailReminder: 'TAIL',
+            reportReadStats: true,
+          },
+        }),
+      ),
+    );
+    await settled(t.sent);
+    expect(replyOf(t.sent)?.event.readStats).toEqual({
+      readAttempts: 2,
+      readSuccesses: 0,
+      sandboxDenials: 2,
+    });
+  });
+
+  it('sends no counts to a Hub that did not ask', async () => {
+    const runReviewTurn = vi.fn(async (args: LocalReviewTurnArgs) => {
+      expect(args.readStats).toBeUndefined();
+      return 'approved';
+    });
+    const t = makeDeps({ runReviewTurn });
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(reviewTurn()));
+    await settled(t.sent);
+    expect(replyOf(t.sent)?.event).not.toHaveProperty('readStats');
+  });
+});

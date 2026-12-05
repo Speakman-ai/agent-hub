@@ -642,6 +642,10 @@ export async function runReviewerTurn(
     const readAccess = resolveReviewerReadAccessDeps(deps.readAccess);
     let diffOnly: { reason: DiffOnlyReason; detail: string | null } | null = null;
     const toolStatsTotal = emptyReviewerToolStats();
+    // The read counts of the current machine turn; a desktop app too old to
+    // send them leaves the review's reads unknown.
+    const machineTurn: { stats: ReviewerToolStats | null } = { stats: null };
+    let machineReadStatsUnknown = false;
     const ensureReadAccess = async (eng: SupportedEngine): Promise<ReadAccessDecision | null> => {
       if (accessByEngine.has(eng)) return accessByEngine.get(eng) ?? null;
       let decision: ReadAccessDecision | null = null;
@@ -717,6 +721,9 @@ export async function runReviewerTurn(
         signal: args.signal,
         skillRoots: { defaultSkillsDir: DEFAULT_SKILLS_DIR, repoDir: project.cwd || null },
         activeProcesses: reviewerSlot,
+        onReadStats: (stats) => {
+          machineTurn.stats = stats;
+        },
         onText: (content) => {
           if (content.trim()) attemptOutput = true;
           deps.broadcast({
@@ -788,7 +795,11 @@ export async function runReviewerTurn(
     const runOneTurn = async (prompt: string, logSuffix: string): Promise<string> => {
       attemptOutput = false;
       if (desktopReview) {
-        return runOnMachine(desktopReview, prompt);
+        machineTurn.stats = null;
+        const reply = await runOnMachine(desktopReview, prompt);
+        if (machineTurn.stats) addReviewerToolStats(toolStatsTotal, machineTurn.stats);
+        else machineReadStatsUnknown = true;
+        return reply;
       }
       const access = await ensureReadAccess(engine);
       const toolStats = emptyReviewerToolStats();
@@ -1208,8 +1219,16 @@ export async function runReviewerTurn(
     // sandbox refused every one, so it saw only the diff.
     // Without the project's opt-in that is the same failure as a failed read
     // check, so no verdict from the diff alone.
-    if (!diffOnly && !desktopReview && reviewerReadsAllDenied(toolStatsTotal)) {
-      const reason = `its sandbox refused every file read it tried (${toolStatsTotal.sandboxDenials} of ${toolStatsTotal.readAttempts} reads refused)`;
+    // A machine review gets the same rule from the counts its machine sent.
+    if (desktopReview && machineReadStatsUnknown) {
+      log(
+        `[in-session-reviewer] run=${runId}: the desktop app on ${machineLabel(desktopReview.target)} sent no read counts; not checking for a diff-only review`,
+      );
+    } else if (!diffOnly && reviewerReadsAllDenied(toolStatsTotal)) {
+      const refused = `its sandbox refused every file read it tried (${toolStatsTotal.sandboxDenials} of ${toolStatsTotal.readAttempts} reads refused)`;
+      const reason = desktopReview
+        ? `on ${machineLabel(desktopReview.target)}, ${refused}`
+        : refused;
       if (!allowDiffOnly) throw new ReviewerWorktreeUnreadableError(reason);
       diffOnly = { reason: 'reads_failed', detail: null };
       log(`[in-session-reviewer] run=${runId}: ${reason}; project allows a diff-only review`);

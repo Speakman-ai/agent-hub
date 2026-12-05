@@ -232,8 +232,15 @@ export function createLocalReviewTurnRunner(deps: LocalReviewTurnDeps) {
       if (signal.aborted) throw err;
       throw engineFailure(args.engine, err) ?? err;
     }
-    // The machine sends back only the reply, so a turn whose reads were all
-    // refused fails here rather than reaching the Hub as a normal verdict.
+    if (args.readStats) {
+      // The Hub applies its own diff-only rule to these counts.
+      args.readStats.readAttempts = toolStats.readAttempts;
+      args.readStats.readSuccesses = toolStats.readSuccesses;
+      args.readStats.sandboxDenials = toolStats.sandboxDenials;
+      return reply;
+    }
+    // A Hub that did not ask for the counts cannot tell, so a turn whose reads
+    // were all refused fails here rather than reaching it as a normal verdict.
     if (reviewerReadsAllDenied(toolStats)) {
       throw new ReviewTurnError(
         'worktree_unreadable',

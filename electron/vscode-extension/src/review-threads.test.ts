@@ -394,6 +394,24 @@ describe('checks view', () => {
     expect(h.live().map((t) => t.uri.fsPath)).toEqual([A, A]);
   });
 
+  it('marks the Review findings group when the review read only the diff', async () => {
+    const h = harness();
+    const base = state([finding()]);
+    await h.set({ ...base, run: { ...base.run!, reviewerDiffOnly: 'no_access' } });
+    const [group] = h.tree.provider.getChildren() as ChecksNode[];
+    expect(h.tree.provider.getTreeItem(group)).toMatchObject({
+      label: 'Review findings',
+      description: '1 open, diff only',
+      tooltip:
+        'Diff-only review: the reviewer could not read the worktree, so it did not check the code around the change.',
+    });
+    await h.set(base);
+    const [plain] = h.tree.provider.getChildren() as ChecksNode[];
+    const item = h.tree.provider.getTreeItem(plain);
+    expect(item.description).toBe('1 open');
+    expect(item.tooltip).toBeUndefined();
+  });
+
   it('focuses the view from Show review findings', async () => {
     const h = harness();
     await h.command(REVIEW_COMMANDS.showFindings)();

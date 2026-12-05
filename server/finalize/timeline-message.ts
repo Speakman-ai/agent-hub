@@ -354,7 +354,7 @@ export function writeFinalizeReviewRoundTimeline(
     sessionId: args.sessionId,
     kind: 'finalize_review_round',
     content: args.reusedFrom
-      ? `Review · approved on ${args.reusedFrom.machine} · not repeated on the Hub`
+      ? `Review · approved on ${args.reusedFrom.machine} · not repeated on the Hub${diffOnlyLabel}`
       : `Review · round ${args.round} · ${verdictLabel}${diffOnlyLabel}`,
     payload: {
       runId: args.runId,

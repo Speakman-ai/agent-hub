@@ -18,7 +18,8 @@
  *      is one prompt builder and the code diff lives on the Hub as it does
  *      for any session transcript.
  *   3. `runDesktopReviewerTurn` sends the reviewer turn (`turn.review`) and
- *      returns the reply text, streaming it as it arrives.
+ *      returns the reply text, streaming it as it arrives, plus the counts of
+ *      the reviewer's file reads so the Hub can mark a diff-only review.
  *
  * Nothing here ever spawns a CLI on the Hub: a failure is reported, never
  * retried on a Hub engine.
@@ -39,10 +40,12 @@ import {
 } from '../desktop-runner/registry.js';
 import { placeholderRunnerSkillPaths, type HubSkillRoots } from '../desktop-runner/skill-paths.js';
 import { decideDesktopTurn, type DesktopTurnRefusalCode } from '../desktop-runner/turn-policy.js';
-import type {
-  DesktopTurnAccess,
-  ReviewDiffPayload,
-  TurnAutomation,
+import {
+  parseReviewReadStats,
+  type DesktopTurnAccess,
+  type ReviewDiffPayload,
+  type ReviewReadStats,
+  type TurnAutomation,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import type { ReviewerCancelSignal } from './reviewer-dispatch.js';
 import { waitingForMachine, type ReportFinalizePhaseDetail } from './machine-wait.js';
@@ -321,6 +324,11 @@ export interface DesktopReviewerTurnArgs {
   onText(text: string): void;
   /** The session's stop button cancels the turn through this map, as for a Hub spawn. */
   activeProcesses?: Map<string, ActiveChatProcess>;
+  /**
+   * Called once with the reviewer's file read counts when the machine sends
+   * them; an older desktop app sends none, so it is not called.
+   */
+  onReadStats?(stats: ReviewReadStats): void;
 }
 
 /**
@@ -360,6 +368,7 @@ export async function runDesktopReviewerTurn(
         userPrompt: args.userPrompt,
         reviewCorpus: args.reviewCorpus,
         tailReminder: args.tailReminder,
+        ...(args.onReadStats ? { reportReadStats: true } : {}),
         ...(prepared.rememberEngine && prepared.engine === args.engine
           ? { rememberEngine: true }
           : {}),
@@ -396,6 +405,7 @@ export async function runDesktopReviewerTurn(
 
   let streamed = '';
   let reply: string | null = null;
+  let readStats: ReviewReadStats | null = null;
   try {
     for await (const event of turn.events) {
       if (event.type === 'stream' && typeof event.content === 'string') {
@@ -403,6 +413,7 @@ export async function runDesktopReviewerTurn(
         args.onText(streamed);
       } else if (event.type === 'review-reply' && typeof event.text === 'string') {
         reply = event.text;
+        readStats = parseReviewReadStats(event.readStats);
       }
     }
     const result = await turn.done;
@@ -454,6 +465,7 @@ export async function runDesktopReviewerTurn(
       releaseSessionProcessSlot(args.activeProcesses, prepared.sessionId, handle);
     }
   }
+  if (readStats) args.onReadStats?.(readStats);
   return (reply ?? streamed).trim();
 }
 
