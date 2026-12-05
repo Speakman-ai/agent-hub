@@ -5,6 +5,7 @@
  * can work. Shared by web and mobile.
  */
 import { isDesktopRunSession, type DesktopRunSessionFields } from './desktopRunSession.js';
+import { diffOnlyReviewLabel } from './finalizeTimeline.js';
 
 export {
   isReviewBranchName,
@@ -64,6 +65,8 @@ export interface OnDemandReviewSummary {
    * that can, offered as Review with another engine. May be empty.
    */
   engineChoices?: string[] | null;
+  /** Why the reviewer read only the diff; absent or null when it read the worktree. */
+  diffOnly?: 'no_access' | 'reads_failed' | null;
   findings: OnDemandFinding[];
 }
 
@@ -242,7 +245,7 @@ export function onDemandReviewRan(
 export function onDemandReviewNotes(
   review: Pick<
     OnDemandReviewSummary,
-    'status' | 'message' | 'partial' | 'changesInProgress' | 'baseNote'
+    'status' | 'message' | 'partial' | 'changesInProgress' | 'baseNote' | 'diffOnly'
   >,
 ): string[] {
   const ran = onDemandReviewRan(review);
@@ -250,6 +253,7 @@ export function onDemandReviewNotes(
     review.status === 'failed' || review.status === 'cancelled' || review.status === 'no_changes'
       ? review.message
       : null,
+    ran ? diffOnlyReviewLabel(review.diffOnly ?? null) : null,
     ran && review.partial
       ? 'Part of the diff was too large to include; the reviewer covered what fit.'
       : null,

@@ -2516,6 +2516,14 @@ components:
               type: boolean
             changesInProgress:
               type: boolean
+            diffOnly:
+              type: string
+              nullable: true
+              enum:
+                - no_access
+                - reads_failed
+                - null
+              description: "Why the reviewer read only the diff: `no_access` (it could not read the worktree) or `reads_failed` (its sandbox refused every file read). Null when it read the worktree, and on older reviews."
           required:
             - id
             - status
@@ -2530,6 +2538,7 @@ components:
             - findingCount
             - partial
             - changesInProgress
+            - diffOnly
           description: The session's latest on-demand review (a review run on request, outside Finalize); null when it never had one.
       required:
         - run
@@ -16246,6 +16255,14 @@ components:
           items:
             type: string
           description: "Set when the engine could not start where the review runs: the engines that passed the start check there, for Review with another engine. May be empty."
+        diffOnly:
+          type: string
+          nullable: true
+          enum:
+            - no_access
+            - reads_failed
+            - null
+          description: "Why the reviewer read only the diff: `no_access` (it could not read the worktree) or `reads_failed` (its sandbox refused every file read). Null when it read the worktree, and on older reviews."
         findings:
           type: array
           items:
@@ -16296,6 +16313,7 @@ components:
         - changesInProgress
         - engine
         - engineChoices
+        - diffOnly
         - findings
       description: A review of the session's current changes (uncommitted work included) against the base branch, run on the machine the code is on. Not a Finalize run.
     OnDemandReviewError:

@@ -13,6 +13,7 @@ import { reviewBranchNameProblem } from '../shared/utils/reviewBranchName.js';
 import {
   SHIP_BASE_SOURCES,
   withBaseRemote,
+  withOnDemandDiffOnly,
   SHIP_ON_DEMAND_STATUSES,
   type ShipBaseSource,
   type ShipReviewBranches,
@@ -117,6 +118,7 @@ export function mapReviewSummary(raw: unknown): ShipOnDemandReview | null {
     partial: r.partial === true,
     changesInProgress: r.changesInProgress === true,
     ...withEngineChoices(r.engineChoices),
+    ...withOnDemandDiffOnly(r.diffOnly),
   };
 }
 /** Engine ids for Review with another engine; nothing when absent or malformed. */

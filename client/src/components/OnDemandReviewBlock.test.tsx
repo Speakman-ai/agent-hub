@@ -46,6 +46,29 @@ describe('<OnDemandReviewBlock />', () => {
     );
   });
 
+  it.each([
+    [
+      'no_access',
+      'Diff-only review: the reviewer could not read the worktree, so it did not check the code around the change.',
+    ],
+    [
+      'reads_failed',
+      'Diff-only review: the reviewer sandbox refused every file read, so it did not check the code around the change.',
+    ],
+  ])('says the review read only the diff (%s)', (diffOnly, label) => {
+    const meta = JSON.stringify({
+      kind: 'on_demand_review',
+      review: { ...JSON.parse(metadata).review, diffOnly },
+    });
+    render(<OnDemandReviewBlock message={{ metadata: meta }} />);
+    expect(screen.getByText(label)).toBeTruthy();
+  });
+
+  it('shows no diff-only marker when the reviewer read the worktree', () => {
+    const { container } = render(<OnDemandReviewBlock message={{ metadata }} />);
+    expect(container.textContent).not.toMatch(/Diff-only/);
+  });
+
   it('renders nothing for other metadata', () => {
     const { container } = render(<OnDemandReviewBlock message={{ metadata: '{"kind":"x"}' }} />);
     expect(container.textContent).toBe('');

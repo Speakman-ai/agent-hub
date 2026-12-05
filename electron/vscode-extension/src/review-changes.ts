@@ -10,10 +10,11 @@
  * comment threads and checks view entries (review-threads.ts).
  */
 import * as vscode from 'vscode';
-import type {
-  ShipOnDemandReview,
-  ShipReviewBranch,
-  ShipReviewBranches,
+import {
+  shipDiffOnlyLabel,
+  type ShipOnDemandReview,
+  type ShipReviewBranch,
+  type ShipReviewBranches,
 } from '../../code-mode-editor-protocol.js';
 import type { BridgeSend } from './bridge-client.js';
 import { engineLabel } from './finalize-status.js';
@@ -116,6 +117,14 @@ export function branchPickItems(list: ShipReviewBranches, typed = ''): BranchPic
 
 /** The notification for a review that ended; null while it runs. */
 export function reviewSummary(review: ShipOnDemandReview): string | null {
+  const text = reviewResultText(review);
+  if (!text) return null;
+  const ran = review.status === 'approved' || review.status === 'changes_requested';
+  const diffOnly = ran ? shipDiffOnlyLabel(review.diffOnly) : null;
+  return diffOnly ? `${text} ${diffOnly}` : text;
+}
+
+function reviewResultText(review: ShipOnDemandReview): string | null {
   const n = review.findingCount;
   switch (review.status) {
     case 'running':

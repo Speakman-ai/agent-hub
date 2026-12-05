@@ -22,6 +22,7 @@ import { resolveWorktreePath, type WorktreePathResult } from './code-mode-worktr
 import {
   isPlainWebUrl,
   parseShipDiffOnlyReason,
+  withOnDemandDiffOnly,
   FINDING_REPLY_MAX,
   isRelativeWorktreePath,
   SHIP_BASE_SOURCES,
@@ -333,6 +334,7 @@ function mapOnDemandReview(raw: unknown): ShipOnDemandReview | null {
     partial: r.partial === true,
     changesInProgress: r.changesInProgress === true,
     ...withEngineChoices(r.engineChoices),
+    ...withOnDemandDiffOnly(r.diffOnly),
   };
 }
 /** Where the review's base came from; nothing when absent or unknown. */

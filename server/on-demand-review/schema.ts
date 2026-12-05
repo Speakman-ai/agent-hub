@@ -53,8 +53,9 @@ export const ON_DEMAND_REVIEW_SCHEMA_SQL = `
 /**
  * Columns added after the table shipped: the engine the review ran with;
  * when that engine could not start, the engines that can (a JSON list);
- * where the base came from (`remote`, `local`, `none`) and which remote; and whether the
- * person chose the base.
+ * where the base came from (`remote`, `local`, `none`) and which remote; whether the
+ * person chose the base; and why the reviewer read only the diff (`no_access`,
+ * `reads_failed`), null when it read the worktree.
  *
  * `on_demand_review_base_choice` is the branch a session's next review
  * compares against when nobody picks. It is never the session's, card's or
@@ -74,6 +75,7 @@ export function migrateOnDemandReviewColumns(db: {
     ['base_source', 'TEXT'],
     ['base_chosen', 'INTEGER NOT NULL DEFAULT 0'],
     ['base_remote', 'TEXT'],
+    ['diff_only', 'TEXT'],
   ] as const) {
     if (!have.has(name))
       db.prepare(`ALTER TABLE on_demand_reviews ADD COLUMN ${name} ${type}`).run();
