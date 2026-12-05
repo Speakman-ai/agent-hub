@@ -11,6 +11,7 @@ import {
   type PerfRequest,
 } from './debug-browser-perf.js';
 import type { CaptureAttachState, NetworkRecord } from '../shared/utils/devtoolsCapture.js';
+import { createHeapSnapshotSummarizer } from '../shared/utils/devtoolsPerf.js';
 import type { DevtoolsRunConditions } from '../shared/utils/devtoolsTool.js';
 
 type Watcher = (method: string, params: any, sessionId?: string) => void;
@@ -155,6 +156,19 @@ function fakeCapture(over: Record<string, Handler> = {}) {
   const emit = (method: string, params: unknown = {}) => {
     for (const w of [...watchers]) w(method, params, undefined);
   };
+  const subscribers = new Set<(e: { tabId: number; buffer: string; record: any }) => void>();
+  let pageEnabled = 0;
+  /**
+   * A main-frame navigation as Chromium and Electron report it: the
+   * recorder logs it from webContents events always, while the protocol's
+   * Page.frameNavigated arrives only while Page is enabled.
+   */
+  const navigate = (url: string, sameDocument = false) => {
+    if (pageEnabled > 0 && !sameDocument) emit('Page.frameNavigated', { frame: { id: 'F', url } });
+    for (const l of [...subscribers]) {
+      l({ tabId: 1, buffer: 'navigations', record: { kind: 'navigation', url, sameDocument } });
+    }
+  };
   const later = (fn: () => void) => void Promise.resolve().then(fn);
   let readAt = 0;
   const handlers: Record<string, Handler> = {
@@ -180,6 +194,8 @@ function fakeCapture(over: Record<string, Handler> = {}) {
   const capture: PerfCapture = {
     command: vi.fn(async (_tab: number, method: string, params?: object, sessionId?: string) => {
       sent.push(method);
+      if (!sessionId && method === 'Page.enable') pageEnabled = 1;
+      if (!sessionId && method === 'Page.disable') pageEnabled = 0;
       if (sessionId) sentOn.push(`${method}@${sessionId}`);
       if (attach.state !== 'recording') {
         throw new Error(`The tab's DevTools connection is ${attach.state}.`);
@@ -205,6 +221,10 @@ function fakeCapture(over: Record<string, Handler> = {}) {
     }) as never,
     attachState: (() => attach) as never,
     childTargets: (() => children) as never,
+    subscribe: ((l: (e: { tabId: number; buffer: string; record: any }) => void) => {
+      subscribers.add(l);
+      return () => subscribers.delete(l);
+    }) as never,
     query: (() => ({
       records: netRecords,
       dropped: 0,
@@ -222,7 +242,18 @@ function fakeCapture(over: Record<string, Handler> = {}) {
     }
     for (const l of [...stateListeners]) l({ tabId: 1, attach: state });
   };
-  return { capture, sent, emit, setState, watchers, children, sentOn, netRecords };
+  return {
+    capture,
+    sent,
+    emit,
+    navigate,
+    subscribers,
+    setState,
+    watchers,
+    children,
+    sentOn,
+    netRecords,
+  };
 }
 
 /** Timers that fire on demand, except zero-length waits. */
@@ -596,10 +627,15 @@ describe('heap', () => {
       'HeapProfiler.enable',
       'HeapProfiler.collectGarbage',
       'HeapProfiler.takeHeapSnapshot',
-      'HeapProfiler.disable',
       'Page.disable',
     ]);
     expect(t.perf.state().heap).toBeNull();
+    // HeapProfiler stays on while the snapshot is kept for a comparison.
+    expect(t.perf.holds(t.capture, 1, 'HeapProfiler')).toBe(true);
+    await t.perf.endTurn('local|s1');
+    await flush();
+    expect(t.sent.at(-1)).toBe('HeapProfiler.disable');
+    expect(t.perf.holds(t.capture, 1, 'HeapProfiler')).toBe(false);
   });
 
   it('skips garbage collection when asked, and runs one snapshot at a time', async () => {
@@ -1582,5 +1618,417 @@ describe('frame targets that attach while recording', () => {
     await flush();
     const data = await t.run(t.req({ op: 'coverage', mode: 'stop' }));
     expect(data).toMatchObject({ state: 'done', provenanceComplete: false });
+  });
+});
+
+describe('heap comparison with the previous snapshot', () => {
+  /** A snapshot of a root, a Window, Item objects and detached divs, by id. */
+  function snap(items: number[], divs: number[] = []): string {
+    const nodes: number[] = [9, 0, 1, 0, 0, 0, 1, 3, 1, 3, 100, 0, 0, 1];
+    for (const id of items) nodes.push(3, 3, id, 40, 0, 0, 1);
+    for (const id of divs) nodes.push(8, 2, id, 60, 0, 0, 2);
+    return JSON.stringify({
+      snapshot: {
+        meta: {
+          node_fields: [
+            'type',
+            'name',
+            'id',
+            'self_size',
+            'edge_count',
+            'trace_node_id',
+            'detachedness',
+          ],
+          node_types: [
+            [
+              'hidden',
+              'array',
+              'string',
+              'object',
+              'code',
+              'closure',
+              'regexp',
+              'number',
+              'native',
+              'synthetic',
+            ],
+          ],
+          edge_fields: ['type', 'name_or_index', 'to_node'],
+          edge_types: [
+            ['context', 'element', 'property', 'internal', 'hidden', 'shortcut', 'weak'],
+          ],
+        },
+        node_count: nodes.length / 7,
+        edge_count: 0,
+      },
+      nodes,
+      edges: [],
+      strings: ['', 'Window', 'HTMLDivElement', 'Item'],
+    });
+  }
+
+  function series(snapshots: string[]) {
+    let i = 0;
+    const t = setup({
+      'HeapProfiler.takeHeapSnapshot': () => {
+        t.emit('HeapProfiler.addHeapSnapshotChunk', {
+          chunk: snapshots[Math.min(i++, snapshots.length - 1)],
+        });
+        return {};
+      },
+    });
+    const heap = async (action: Record<string, unknown> = {}, owner?: string, tabUrl?: string) => {
+      const r = t.req({ op: 'heap', gc: true, ...action }, owner);
+      if (tabUrl) r.tabUrl = tabUrl;
+      const data = await t.run(r);
+      if (data.op !== 'heap') throw new Error('shape');
+      return data;
+    };
+    return { ...t, heap };
+  }
+
+  it('with nothing kept, takes and keeps the snapshot and says a second call compares', async () => {
+    const t = series([snap([5])]);
+    const data = await t.heap({ compare: 'previous' });
+    expect(data.compare).toEqual({
+      state: 'none',
+      reason: 'no earlier snapshot of this tab was taken this turn',
+    });
+    expect(data.snapshot).toEqual({ index: 1, kept: true });
+    expect(t.perf.state().heapKept).toEqual([
+      { owner: 'local|s1', tabId: 1, index: 1, reloaded: false, gap: false },
+    ]);
+  });
+
+  it('compares by object id with the previous snapshot, plain or compare', async () => {
+    const t = series([snap([5, 7]), snap([5, 9, 11, 13], [21, 23])]);
+    await t.heap();
+    t.clockNow.value += 42_000;
+    const data = await t.heap({ compare: 'previous' });
+    expect(data.snapshot?.index).toBe(2);
+    if (data.compare?.state !== 'done') throw new Error('no comparison');
+    expect(data.compare.previousIndex).toBe(1);
+    expect(data.compare.elapsedMs).toBe(42_000);
+    const c = data.compare.comparison;
+    expect(c.mode).toBe('objects');
+    expect(c.growers.map((g) => [g.name, g.added, g.freed, g.netBytes])).toEqual([
+      ['HTMLDivElement', 2, 0, 120],
+      ['Item', 3, 1, 80],
+    ]);
+    expect(c.newDetached).toEqual({ count: 2, byType: [{ type: 'HTMLDivElement', count: 2 }] });
+    // Only the newest is kept.
+    expect(t.perf.state().heapKept).toHaveLength(1);
+  });
+
+  it('keeps object ids valid across the series: HeapProfiler is not disabled in between', async () => {
+    // Like V8: disabling HeapProfiler forgets object ids, so the next
+    // snapshot numbers every object anew.
+    let epoch = 0;
+    let n = 0;
+    const t = setup({
+      'HeapProfiler.disable': () => {
+        epoch++;
+        return {};
+      },
+      'HeapProfiler.takeHeapSnapshot': () => {
+        const items = n++ === 0 ? [5, 7] : [5, 7, 9];
+        t.emit('HeapProfiler.addHeapSnapshotChunk', {
+          chunk: snap(items.map((id) => id + epoch * 1000)),
+        });
+        return {};
+      },
+    });
+    await t.run(t.req({ op: 'heap', gc: true }));
+    const data = await t.run(t.req({ op: 'heap', gc: true, compare: 'previous' }));
+    if (data.op !== 'heap' || data.compare?.state !== 'done') throw new Error('no comparison');
+    expect(epoch).toBe(0);
+    expect(data.compare.comparison.growers).toEqual([
+      expect.objectContaining({ name: 'Item', added: 1, freed: 0 }),
+    ]);
+    // The previous basis was replaced, not released: still one hold.
+    await t.perf.endTurn('local|s1');
+    await flush();
+    expect(epoch).toBe(1);
+    expect(t.perf.holds(t.capture, 1, 'HeapProfiler')).toBe(false);
+  });
+
+  it('a snapshot whose turn ends while its file is read is not kept', async () => {
+    const t = series([snap([5])]);
+    const read = t.files.read;
+    let resume: () => void = () => {};
+    t.files.read = async (p, on) => {
+      await new Promise<void>((r) => (resume = r));
+      return read(p, on);
+    };
+    const pending = t.heap({ compare: 'previous' });
+    await vi.waitFor(() => expect(t.sent).toContain('HeapProfiler.takeHeapSnapshot'));
+    await flush();
+    await t.perf.endTurn('local|s1');
+    resume();
+    const data = await pending;
+    expect(data.compare).toEqual({
+      state: 'none',
+      reason: 'the turn ended or the tab stopped recording while the snapshot was taken',
+    });
+    expect(data.snapshot).toBeUndefined();
+    await flush();
+    expect(t.perf.state().heapKept).toEqual([]);
+    expect(t.perf.holds(t.capture, 1, 'HeapProfiler')).toBe(false);
+    expect(t.sent.at(-1)).toBe('HeapProfiler.disable');
+  });
+
+  it('a snapshot whose turn ends while Chromium takes it is not kept', async () => {
+    let finish: () => void = () => {};
+    const t = setup({
+      'HeapProfiler.takeHeapSnapshot': () =>
+        new Promise<object>((r) => {
+          finish = () => {
+            t.emit('HeapProfiler.addHeapSnapshotChunk', { chunk: snap([5]) });
+            r({});
+          };
+        }),
+    });
+    const pending = t.run(t.req({ op: 'heap', gc: true }));
+    await vi.waitFor(() => expect(t.sent).toContain('HeapProfiler.takeHeapSnapshot'));
+    await t.perf.endTurn('local|s1');
+    finish();
+    await pending;
+    await flush();
+    expect(t.perf.state().heapKept).toEqual([]);
+    expect(t.perf.holds(t.capture, 1, 'HeapProfiler')).toBe(false);
+  });
+
+  it('keeps snapshots in the order they were taken, whichever read finishes first', async () => {
+    const t = series([snap([5]), snap([5, 7, 9])]);
+    const read = t.files.read;
+    let resumeFirst: () => void = () => {};
+    let reads = 0;
+    t.files.read = async (p, on) => {
+      if (reads++ === 0) await new Promise<void>((r) => (resumeFirst = r));
+      return read(p, on);
+    };
+    const a = t.heap();
+    await vi.waitFor(() => expect(reads).toBe(1));
+    // The slot is free while A's file is read: B is taken now.
+    const b = t.heap({ compare: 'previous' });
+    await vi.waitFor(() =>
+      expect(t.sent.filter((m) => m === 'HeapProfiler.takeHeapSnapshot')).toHaveLength(2),
+    );
+    await flush();
+    resumeFirst();
+    const [first, second] = await Promise.all([a, b]);
+    expect(first.snapshot?.index).toBe(1);
+    expect(second.snapshot?.index).toBe(2);
+    if (second.compare?.state !== 'done') throw new Error('no comparison');
+    expect(second.compare.previousIndex).toBe(1);
+    expect(second.compare.comparison.growers[0]).toMatchObject({ name: 'Item', added: 2 });
+    expect(t.perf.state().heapKept).toEqual([expect.objectContaining({ index: 2 })]);
+  });
+
+  it('a basis larger than the limit on its own keeps totals only, or is not kept at all', async () => {
+    const text = snap([5, 7, 9]);
+    const probe = createHeapSnapshotSummarizer({ compareBasis: true });
+    probe.write(text);
+    probe.end();
+    const full = probe.basis()!;
+    const totalsOnly = full.bytes - full.objects!.ids.length * 17;
+    const run = async (limit: number, snapshots: string[]) => {
+      let i = 0;
+      const t = setup(
+        {
+          'HeapProfiler.takeHeapSnapshot': () => {
+            t.emit('HeapProfiler.addHeapSnapshotChunk', { chunk: snapshots[i++] ?? text });
+            return {};
+          },
+        },
+        { heapKeptMaxBytes: limit },
+      );
+      const heap = async () => {
+        const d = await t.run(t.req({ op: 'heap', gc: true, compare: 'previous' }));
+        if (d.op !== 'heap') throw new Error('shape');
+        return d;
+      };
+      return { t, heap };
+    };
+    {
+      const { t, heap } = await run(totalsOnly + 10, [text, snap([5, 7, 9, 11])]);
+      const first = await heap();
+      expect(first.snapshot).toMatchObject({
+        kept: true,
+        keptNote: expect.stringMatching(/do not fit/),
+      });
+      const second = await heap();
+      if (second.compare?.state !== 'done') throw new Error('no comparison');
+      expect(second.compare.comparison.mode).toBe('aggregate');
+      expect(t.perf.state().heapKept).toHaveLength(1);
+    }
+    {
+      const { t, heap } = await run(totalsOnly - 1, [text]);
+      const first = await heap();
+      expect(first.snapshot).toMatchObject({
+        kept: false,
+        keptNote: expect.stringMatching(/not kept/),
+      });
+      expect(t.perf.state().heapKept).toEqual([]);
+      await flush();
+      expect(t.perf.holds(t.capture, 1, 'HeapProfiler')).toBe(false);
+    }
+  });
+
+  it('keeps the memory cap when an older snapshot of another tab finishes reading last', async () => {
+    const text = snap([5, 7, 9]);
+    const probe = createHeapSnapshotSummarizer({ compareBasis: true });
+    probe.write(text);
+    probe.end();
+    const one = probe.basis()!.bytes;
+    const t = setup(
+      {
+        'HeapProfiler.takeHeapSnapshot': () => {
+          t.emit('HeapProfiler.addHeapSnapshotChunk', { chunk: text });
+          return {};
+        },
+      },
+      { heapKeptMaxBytes: one * 2 },
+    );
+    const read = t.files.read;
+    let resumeA: () => void = () => {};
+    let reads = 0;
+    t.files.read = async (p, on) => {
+      if (reads++ === 0) await new Promise<void>((r) => (resumeA = r));
+      return read(p, on);
+    };
+    // A is taken first on tab 1 and read slowly; B and C on tabs 2 and 3 finish first.
+    const a = t.run(t.req({ op: 'heap', gc: true }, 'local|s1', 1));
+    await vi.waitFor(() => expect(reads).toBe(1));
+    t.clockNow.value += 1;
+    await t.run(t.req({ op: 'heap', gc: true }, 'local|s1', 2));
+    t.clockNow.value += 1;
+    await t.run(t.req({ op: 'heap', gc: true }, 'local|s1', 3));
+    resumeA();
+    await a;
+    const kept = t.perf.state().heapKept;
+    expect(kept).toHaveLength(2);
+    expect(kept.map((e) => e.tabId)).toContain(1);
+  });
+
+  it('the next turn keeps its snapshots again', async () => {
+    const t = series([snap([5]), snap([5, 7])]);
+    await t.perf.endTurn('local|s1');
+    await t.heap();
+    const data = await t.heap({ compare: 'previous' });
+    expect(data.compare?.state).toBe('done');
+  });
+
+  it('drops the kept summary when the turn ends', async () => {
+    const t = series([snap([5]), snap([5, 7])]);
+    await t.heap();
+    await t.perf.endTurn('hub|other');
+    expect(t.perf.state().heapKept).toHaveLength(1);
+    await t.perf.endTurn('local|s1');
+    expect(t.perf.state().heapKept).toEqual([]);
+    expect(t.watchers.size).toBe(0);
+    const data = await t.heap({ compare: 'previous' });
+    expect(data.compare?.state).toBe('none');
+    expect(data.snapshot?.index).toBe(1);
+  });
+
+  it('follows navigations between snapshots, while Page is off: same site is a reload, another site drops it', async () => {
+    const t = series([snap([5]), snap([5, 7]), snap([5, 7, 9])]);
+    await t.heap();
+    // The snapshot's own Page hold is gone: only the recorder's log reports this.
+    expect(t.sent.at(-1)).toBe('Page.disable');
+    t.navigate('http://localhost:3000/next');
+    const same = await t.heap({ compare: 'previous' });
+    if (same.compare?.state !== 'done') throw new Error('no comparison');
+    expect(same.compare.comparison.mode).toBe('aggregate');
+    expect(same.compare.comparison.modeNote).toMatch(/reloaded/);
+    // A fragment or history change keeps the document and its objects.
+    t.navigate('http://localhost:3000/next#a', true);
+    expect(t.perf.state().heapKept).toEqual([expect.objectContaining({ reloaded: false })]);
+    t.navigate('https://example.com/');
+    expect(t.perf.state().heapKept).toEqual([]);
+    expect(t.subscribers.size).toBe(0);
+  });
+
+  it('leaving the site and coming back before the next call still drops it', async () => {
+    const t = series([snap([5]), snap([5, 7])]);
+    await t.heap();
+    t.navigate('https://example.com/');
+    t.navigate('http://localhost:3000/');
+    const data = await t.heap({ compare: 'previous' });
+    expect(data.compare).toEqual({
+      state: 'none',
+      reason: 'no earlier snapshot of this tab was taken this turn',
+    });
+  });
+
+  it('compares totals only when the recorder has no navigation feed', async () => {
+    const t = series([snap([5]), snap([5, 7])]);
+    delete (t.capture as any).subscribe;
+    await t.heap();
+    const data = await t.heap({ compare: 'previous' });
+    if (data.compare?.state !== 'done') throw new Error('no comparison');
+    expect(data.compare.comparison.mode).toBe('aggregate');
+  });
+
+  it('drops it at the next call when the page is on another site (a navigation it missed)', async () => {
+    const t = series([snap([5]), snap([5, 7])]);
+    await t.heap();
+    const data = await t.heap({ compare: 'previous' }, undefined, 'https://example.com/');
+    expect(data.compare).toEqual({
+      state: 'none',
+      reason: 'the previous snapshot was of another site, so it was dropped',
+    });
+  });
+
+  it('drops it when the tab or its window closes', async () => {
+    const t = series([snap([5])]);
+    await t.heap();
+    t.setState({ state: 'closed', since: 5 } as CaptureAttachState);
+    expect(t.perf.state().heapKept).toEqual([]);
+  });
+
+  it('compares aggregates after recording paused in between', async () => {
+    const t = series([snap([5]), snap([5, 7])]);
+    await t.heap();
+    t.setState({ state: 'paused', since: 5 } as CaptureAttachState);
+    t.setState({ state: 'recording', since: 6 } as CaptureAttachState);
+    const data = await t.heap({ compare: 'previous' });
+    if (data.compare?.state !== 'done') throw new Error('no comparison');
+    expect(data.compare.comparison.modeNote).toMatch(/paused or detached/);
+  });
+
+  it('drops it when its result is discarded, and keeps tabs and sessions apart', async () => {
+    const t = series([snap([5]), snap([5, 7])]);
+    const first = await t.heap();
+    await t.heap({}, 'hub|s2');
+    expect(
+      t.perf
+        .state()
+        .heapKept.map((e) => e.owner)
+        .sort(),
+    ).toEqual(['hub|s2', 'local|s1']);
+    await t.perf.discard(first);
+    expect(t.perf.state().heapKept.map((e) => e.owner)).toEqual(['hub|s2']);
+  });
+
+  it('keeps kept summaries under the memory cap, oldest dropped first', async () => {
+    const t = setup(
+      {
+        'HeapProfiler.takeHeapSnapshot': () => {
+          t.emit('HeapProfiler.addHeapSnapshotChunk', { chunk: snap([5, 7, 9]) });
+          return {};
+        },
+      },
+      { heapKeptMaxBytes: 500 },
+    );
+    await t.run(t.req({ op: 'heap', gc: true }, 'a|1'));
+    t.clockNow.value += 1;
+    await t.run(t.req({ op: 'heap', gc: true }, 'b|2'));
+    t.clockNow.value += 1;
+    await t.run(t.req({ op: 'heap', gc: true }, 'c|3'));
+    const owners = t.perf.state().heapKept.map((e) => e.owner);
+    expect(owners).toContain('c|3');
+    expect(owners).not.toContain('a|1');
   });
 });

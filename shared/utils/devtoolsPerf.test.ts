@@ -3,6 +3,8 @@ import {
   buildCoverageSummary,
   buildTraceSummary,
   createHeapSnapshotSummarizer,
+  compareHeapSnapshots,
+  type HeapCompareBasis,
   createTraceEventParser,
   cssSheetUnusedBytes,
   jsScriptUnusedBytes,
@@ -386,6 +388,8 @@ interface FixNode {
   name: string;
   self: number;
   detached?: boolean;
+  /** Object id; by default its position. */
+  id?: number;
   edges?: Array<{ type: string; name: string | number; to: number }>;
 }
 
@@ -401,7 +405,15 @@ function snapshotText(nodes: FixNode[]): string {
   const edgeArr: number[] = [];
   nodes.forEach((n, i) => {
     const edges = n.edges ?? [];
-    nodeArr.push(T[n.type], sid(n.name), i * 2 + 1, n.self, edges.length, 0, n.detached ? 2 : 1);
+    nodeArr.push(
+      T[n.type],
+      sid(n.name),
+      n.id ?? i * 2 + 1,
+      n.self,
+      edges.length,
+      0,
+      n.detached ? 2 : 1,
+    );
     for (const e of edges) {
       const name =
         e.type === 'element' || e.type === 'hidden' ? Number(e.name) : sid(String(e.name));
@@ -1159,5 +1171,217 @@ describe('layout shift windows across loads', () => {
     ];
     const s = buildTraceSummary(ev, { mainFrameId: 'F', window: 'recording' });
     expect(s.cls).toMatchObject({ score: 0.2, shifts: 2, windows: 2 });
+  });
+});
+
+describe('heap snapshot comparison', () => {
+  /** A page with `items` Item objects and `divs` detached divs, ids given. */
+  function page(opts: {
+    items: number[];
+    divs?: number[];
+    attachedDiv?: number;
+    extra?: FixNode[];
+  }): FixNode[] {
+    const nodes: FixNode[] = [
+      {
+        type: 'synthetic',
+        name: '',
+        self: 0,
+        id: 1,
+        edges: [{ type: 'shortcut', name: 'Window', to: 1 }],
+      },
+      { type: 'object', name: 'Window', self: 100, id: 3 },
+    ];
+    for (const id of opts.items) nodes.push({ type: 'object', name: 'Item', self: 40, id });
+    for (const id of opts.divs ?? []) {
+      nodes.push({ type: 'native', name: 'HTMLDivElement', self: 60, id, detached: true });
+    }
+    if (opts.attachedDiv) {
+      nodes.push({ type: 'native', name: 'HTMLDivElement', self: 60, id: opts.attachedDiv });
+    }
+    nodes.push(...(opts.extra ?? []));
+    return nodes;
+  }
+
+  function basisOf(nodes: FixNode[], opts: { maxBasisObjects?: number } = {}): HeapCompareBasis {
+    const s = createHeapSnapshotSummarizer({ compareBasis: true, ...opts });
+    s.write(snapshotText(nodes));
+    s.end();
+    return s.basis()!;
+  }
+
+  it('keeps a basis only when asked', () => {
+    const s = createHeapSnapshotSummarizer();
+    s.write(snapshotText(page({ items: [5] })));
+    s.end();
+    expect(s.basis()).toBeNull();
+  });
+
+  it('matches objects by id: added, freed and kept, by constructor', () => {
+    // Items 5 and 7 survive, 9 is freed, 11/13/15 are new; a Cache object is freed.
+    const before = basisOf(
+      page({ items: [5, 7, 9], extra: [{ type: 'object', name: 'Cache', self: 500, id: 21 }] }),
+    );
+    const after = basisOf(page({ items: [5, 7, 11, 13, 15] }));
+    const c = compareHeapSnapshots(before, after);
+    expect(c.mode).toBe('objects');
+    expect(c.growers).toEqual([
+      {
+        name: 'Item',
+        added: 3,
+        freed: 1,
+        addedBytes: 120,
+        freedBytes: 40,
+        netObjects: 2,
+        netBytes: 80,
+      },
+    ]);
+    expect(c.growerCount).toBe(1);
+    expect(c.shrinkerCount).toBe(1); // Cache
+    expect(c.totals).toMatchObject({ added: 3, freed: 2, addedBytes: 120, freedBytes: 540 });
+    expect(c.totals.netObjects).toBe(1);
+    expect(c.totals.netBytes).toBe(80 - 500);
+  });
+
+  it('counts a surviving object that grew toward its constructor', () => {
+    const before = basisOf(
+      page({ items: [], extra: [{ type: 'array', name: '', self: 100, id: 51 }] }),
+    );
+    const after = basisOf(
+      page({ items: [], extra: [{ type: 'array', name: '', self: 4100, id: 51 }] }),
+    );
+    const c = compareHeapSnapshots(before, after);
+    expect(c.mode).toBe('objects');
+    expect(c.growers).toEqual([
+      {
+        name: '(array)',
+        added: 0,
+        freed: 0,
+        addedBytes: 0,
+        freedBytes: 0,
+        netObjects: 0,
+        netBytes: 4000,
+      },
+    ]);
+    expect(c.totals).toMatchObject({ added: 0, freed: 0, netBytes: 4000 });
+  });
+
+  it('counts churn that nets to zero as neither growth nor shrink', () => {
+    const c = compareHeapSnapshots(
+      basisOf(page({ items: [5, 7] })),
+      basisOf(page({ items: [9, 11] })),
+    );
+    expect(c.growers).toEqual([]);
+    expect(c.shrinkerCount).toBe(0);
+    expect(c.totals).toMatchObject({ added: 2, freed: 2 });
+  });
+
+  it('orders growers by net bytes, then net objects', () => {
+    const before = basisOf(page({ items: [5] }));
+    const after = basisOf(
+      page({
+        items: [5, 7],
+        divs: [31, 33, 35],
+        extra: [
+          { type: 'object', name: 'Big', self: 1000, id: 41 },
+          { type: 'object', name: 'Tiny', self: 0, id: 43 },
+          { type: 'object', name: 'Tiny', self: 0, id: 45 },
+        ],
+      }),
+    );
+    const c = compareHeapSnapshots(before, after);
+    expect(c.growers.map((g) => g.name)).toEqual(['Big', 'HTMLDivElement', 'Item', 'Tiny']);
+    expect(c.growers[3]).toMatchObject({ netObjects: 2, netBytes: 0 });
+  });
+
+  it('reports detached DOM nodes that are new since the previous snapshot', () => {
+    // Div 31 was detached already; 33 is new and detached; 35 existed attached and is now detached.
+    const before = basisOf(page({ items: [], divs: [31], attachedDiv: 35 }));
+    const after = basisOf(
+      page({
+        items: [],
+        divs: [31, 33, 35],
+        extra: [{ type: 'native', name: 'Text', self: 20, id: 37, detached: true }],
+      }),
+    );
+    const c = compareHeapSnapshots(before, after);
+    expect(c.newDetached).toEqual({
+      count: 3,
+      byType: [
+        { type: 'HTMLDivElement', count: 2 },
+        { type: 'Text', count: 1 },
+      ],
+    });
+    expect(c.before.detached).toBe(1);
+    expect(c.after.detached).toBe(4);
+  });
+
+  it('falls back to net change per constructor when object ids were not kept, and says why', () => {
+    const before = basisOf(page({ items: [5, 7, 9] }), { maxBasisObjects: 3 });
+    expect(before.objects).toBeNull();
+    expect(before.objectsNote).toMatch(/more than the 3 whose ids are kept/);
+    const after = basisOf(page({ items: [5, 7, 9, 11], divs: [31] }));
+    const c = compareHeapSnapshots(before, after);
+    expect(c.mode).toBe('aggregate');
+    expect(c.modeNote).toMatch(/more than the 3/);
+    expect(c.newDetached).toBeNull();
+    const item = c.growers.find((g) => g.name === 'Item')!;
+    expect(item).toEqual({
+      name: 'Item',
+      added: null,
+      freed: null,
+      addedBytes: null,
+      freedBytes: null,
+      netObjects: 1,
+      netBytes: 40,
+    });
+    expect(c.after.detached - c.before.detached).toBe(1);
+  });
+
+  it('compares aggregates when the caller says identity does not hold (a reload)', () => {
+    const before = basisOf(page({ items: [5, 7] }));
+    const after = basisOf(page({ items: [105, 107, 109] }));
+    const c = compareHeapSnapshots(before, after, {
+      identity: false,
+      identityNote: 'the page reloaded between the snapshots',
+    });
+    expect(c.mode).toBe('aggregate');
+    expect(c.modeNote).toBe('the page reloaded between the snapshots');
+    expect(c.growers[0]).toMatchObject({ name: 'Item', netObjects: 1, netBytes: 40, added: null });
+  });
+
+  it('keeps object ids sorted whatever order the snapshot lists them in', () => {
+    const b = basisOf(page({ items: [99, 5, 51, 7] }));
+    expect([...b.objects!.ids]).toEqual([1, 3, 5, 7, 51, 99]);
+    expect(b.objects!.cls.length).toBe(6);
+    expect(b.classes.find((c) => c.name === 'Item')).toEqual({
+      name: 'Item',
+      count: 4,
+      selfBytes: 160,
+    });
+    expect(b.bytes).toBeGreaterThan(6 * 17);
+  });
+
+  it('marks detached nodes by name in snapshots without a detachedness field', () => {
+    const strip = (nodes: FixNode[]) => {
+      const old = JSON.parse(snapshotText(nodes));
+      const nf = old.snapshot.meta.node_fields.length;
+      old.snapshot.meta.node_fields = old.snapshot.meta.node_fields.slice(0, nf - 1);
+      old.snapshot.meta.node_types = old.snapshot.meta.node_types.slice(0, nf - 1);
+      old.nodes = old.nodes.filter((_: number, i: number) => i % nf !== nf - 1);
+      old.edges = old.edges.map((v: number, i: number) => (i % 3 === 2 ? (v / nf) * (nf - 1) : v));
+      old.strings = old.strings.map((x: string) =>
+        x === 'HTMLDivElement' ? 'Detached HTMLDivElement' : x,
+      );
+      const s = createHeapSnapshotSummarizer({ compareBasis: true });
+      s.write(JSON.stringify(old));
+      s.end();
+      return s.basis()!;
+    };
+    const c = compareHeapSnapshots(
+      strip(page({ items: [], divs: [31] })),
+      strip(page({ items: [], divs: [31, 33] })),
+    );
+    expect(c.newDetached).toEqual({ count: 1, byType: [{ type: 'HTMLDivElement', count: 1 }] });
   });
 });

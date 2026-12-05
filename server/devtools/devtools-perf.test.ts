@@ -19,7 +19,12 @@ import {
   saveDevtoolsCapture,
   worktreeFileForUrl,
 } from './devtools-captures.js';
-import { COVERAGE_SHOWN_FILES, conditionsText, formatPerfData } from './devtools-perf-format.js';
+import {
+  COVERAGE_SHOWN_FILES,
+  conditionsText,
+  formatPerfData,
+  perfDigFurther,
+} from './devtools-perf-format.js';
 import {
   parseDevtoolsAction,
   type DevtoolsAction,
@@ -28,7 +33,7 @@ import {
   type DevtoolsTabInfo,
 } from '../../shared/utils/devtoolsTool.js';
 import type { NetworkRecord } from '../../shared/utils/devtoolsCapture.js';
-import type { HeapSummary, TraceSummary } from '../../shared/utils/devtoolsPerf.js';
+import type { HeapComparison, HeapSummary, TraceSummary } from '../../shared/utils/devtoolsPerf.js';
 import type { BrowserDomainGate } from '../browser-domain-policy.js';
 import { hubDevtoolsSitePolicy, localDevtoolsSitePolicy } from './devtools-site-policy.js';
 
@@ -1078,5 +1083,183 @@ describe('throttling and emulation set by the control ops', () => {
       conditions: { throttle: { cpuRate: 6 }, emulation: {}, interceptRules: 0 },
     });
     expect(formatPerfData(data)[0]).toContain('throttling CPU 6x');
+  });
+});
+
+describe('heap comparison observation', () => {
+  const comparison = (over: Partial<HeapComparison> = {}): HeapComparison => ({
+    mode: 'objects',
+    before: { totalBytes: 1_000_000, nodes: 9_000, detached: 1 },
+    after: { totalBytes: 1_250_000, nodes: 9_600, detached: 41 },
+    totals: {
+      added: 900,
+      addedBytes: 300_000,
+      freed: 300,
+      freedBytes: 50_000,
+      netObjects: 600,
+      netBytes: 250_000,
+    },
+    growers: Array.from({ length: 15 }, (_, i) => ({
+      name: i === 0 ? 'LeakyItem' : `C${i}`,
+      added: 100 - i,
+      freed: 1,
+      addedBytes: 200_000 - i * 1000,
+      freedBytes: 100,
+      netObjects: 99 - i,
+      netBytes: 199_900 - i * 1000,
+    })),
+    growerCount: 15,
+    shrinkerCount: 4,
+    newDetached: { count: 40, byType: [{ type: 'HTMLDivElement', count: 40 }] },
+    ...over,
+  });
+  const heapData = (
+    compare: Extract<DevtoolsPerfData, { op: 'heap' }>['compare'],
+  ): DevtoolsPerfData => ({
+    op: 'heap',
+    gc: true,
+    file: null,
+    summary: heapSummary,
+    snapshot: { index: 3, kept: true },
+    compare,
+  });
+
+  it('leads with the top growers and says how far apart the snapshots are', () => {
+    const lines = formatPerfData(
+      heapData({ state: 'done', previousIndex: 2, elapsedMs: 42_000, comparison: comparison() }),
+    );
+    expect(lines[0]).toMatch(
+      /^Comparison: snapshot #3 against #2 \(1 snapshot apart, 42 s between them\), objects matched by id\. Garbage was collected/,
+    );
+    expect(lines[1]).toContain(
+      '(+244.1 KB, +600 objects); 900 objects (293.0 KB) allocated, 300 (48.8 KB) freed.',
+    );
+    expect(lines[2]).toMatch(/^Top growers \(12 of 15 that grew, most net bytes first; 4 shrank\)/);
+    expect(lines[3]).toBe(
+      '  LeakyItem: +99 objects, +195.2 KB (+100 new 195.3 KB, -1 freed 100 B)',
+    );
+    const text = lines.join('\n');
+    expect(text).not.toContain('C12');
+    expect(text).toContain('New detached DOM nodes: 40 (HTMLDivElement 40); 41 detached in all.');
+    expect(text).toMatch(/Next: repeat the same action/);
+    // The snapshot's own summary follows.
+    expect(text.indexOf('This snapshot:')).toBeGreaterThan(text.indexOf('Top growers'));
+    expect(text).toContain('Detached DOM nodes: 3');
+  });
+
+  it('says when it compares totals only, and why', () => {
+    const c = comparison({
+      mode: 'aggregate',
+      modeNote: 'the page reloaded between the two snapshots',
+      totals: {
+        ...comparison().totals,
+        added: null,
+        addedBytes: null,
+        freed: null,
+        freedBytes: null,
+      },
+      growers: [
+        {
+          name: 'Item',
+          added: null,
+          freed: null,
+          addedBytes: null,
+          freedBytes: null,
+          netObjects: 3,
+          netBytes: 120,
+        },
+      ],
+      growerCount: 1,
+      newDetached: null,
+    });
+    const text = formatPerfData(
+      heapData({ state: 'done', previousIndex: 2, elapsedMs: 90_500, comparison: c }),
+    ).join('\n');
+    expect(text).toContain(
+      '1 min 31 s between them), constructor totals only (net change, not allocated and freed) because the page reloaded between the two snapshots.',
+    );
+    expect(text).toContain('  Item: +3 objects, +120 B\n');
+    expect(text).toContain('Detached DOM nodes: 1 → 41 (+40).');
+  });
+
+  it('with nothing to compare, says the snapshot is kept for the next call', () => {
+    const text = formatPerfData(
+      heapData({ state: 'none', reason: 'no earlier snapshot of this tab was taken this turn' }),
+    ).join('\n');
+    expect(text).toMatch(
+      /^Comparison: none yet, because no earlier snapshot of this tab was taken this turn\. This snapshot \(#3\) is kept/,
+    );
+    expect(text).toContain('{"tool":"devtools","op":"heap","compare":"previous"}');
+  });
+
+  it('does not promise a baseline when this snapshot was not kept', () => {
+    const turnEnded = {
+      op: 'heap',
+      gc: true,
+      file: null,
+      summary: heapSummary,
+      compare: {
+        state: 'none',
+        reason: 'the turn ended or the tab stopped recording while the snapshot was taken',
+      },
+    } as DevtoolsPerfData;
+    const a = formatPerfData(turnEnded).join('\n');
+    expect(a).not.toContain('is kept');
+    expect(a).toContain(
+      'This snapshot was not kept as a baseline either, so the next comparison has nothing to compare with.',
+    );
+    expect(perfDigFurther(turnEnded)).not.toContain('compare');
+
+    const tooBig = heapData({
+      state: 'none',
+      reason: 'no earlier snapshot of this tab was taken this turn',
+    });
+    if (tooBig.op !== 'heap') throw new Error('shape');
+    tooBig.snapshot = {
+      index: 1,
+      kept: false,
+      keptNote:
+        'it was not kept for a comparison: its constructor list alone is larger than the 160 MB kept for comparisons',
+    };
+    const b = formatPerfData(tooBig).join('\n');
+    expect(b).not.toContain('is kept');
+    expect(b).toContain('not kept as a baseline either: it was not kept for a comparison');
+    // Said once, not repeated as a note.
+    expect(b.match(/constructor list alone/g)).toHaveLength(1);
+
+    const compared = heapData({
+      state: 'done',
+      previousIndex: 1,
+      elapsedMs: 1000,
+      comparison: comparison(),
+    });
+    if (compared.op !== 'heap') throw new Error('shape');
+    compared.snapshot = {
+      index: 2,
+      kept: false,
+      keptNote: 'it was not kept for a comparison: too big',
+    };
+    const c = formatPerfData(compared).join('\n');
+    expect(c).not.toContain('Next: repeat the same action');
+    expect(c).toContain('take a new snapshot with {"tool":"devtools","op":"heap"}');
+  });
+
+  it('withholds grower names that name a refused site, and stays under the size cap', async () => {
+    const tab = tabInfo(LOCAL);
+    const c = comparison();
+    c.growers[0] = { ...c.growers[0], name: 'https://evil.example.com/Leak' };
+    c.growers[1] = { ...c.growers[1], name: 'x'.repeat(50_000) };
+    const data = heapData({ state: 'done', previousIndex: 2, elapsedMs: 1000, comparison: c });
+    const d = drive(tab, () => ({ ok: true, tab, data }));
+    const out = await runDevtoolsReActStep('s-1', action({ op: 'heap', compare: 'previous' }), {
+      context: { drive: d },
+      sitePolicy: localDevtoolsSitePolicy(blockEvil()),
+      audit: vi.fn(),
+    });
+    expect(out.markdown).not.toContain('evil.example.com');
+    expect(out.markdown).toContain('Top growers');
+    expect(Buffer.byteLength(out.markdown, 'utf8')).toBeLessThanOrEqual(
+      DEVTOOLS_OBSERVATION_MAX_BYTES + 200,
+    );
   });
 });

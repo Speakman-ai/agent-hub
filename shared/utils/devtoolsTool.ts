@@ -31,7 +31,7 @@ import {
   type EmulationState,
   type ThrottleState,
 } from './devtoolsControl.js';
-import type { CoverageSummary, HeapSummary, TraceSummary } from './devtoolsPerf.js';
+import type { CoverageSummary, HeapComparison, HeapSummary, TraceSummary } from './devtoolsPerf.js';
 
 export const DEVTOOLS_TOOL = 'devtools';
 
@@ -269,7 +269,13 @@ export type DevtoolsAction =
   | DevtoolsControlAction
   | ({ op: 'trace' } & DevtoolsCaptureArgs & TabArg)
   | ({ op: 'coverage' } & DevtoolsCaptureArgs & TabArg)
-  | ({ op: 'heap'; /** Collect garbage first (default). */ gc: boolean } & TabArg);
+  | ({
+      op: 'heap';
+      /** Collect garbage first (default). */
+      gc: boolean;
+      /** Diff against the tab's previous snapshot taken this turn. */
+      compare?: 'previous';
+    } & TabArg);
 
 /**
  * How a trace or coverage run is framed: around a reload of the tab, around
@@ -656,8 +662,20 @@ export function parseDevtoolsAction(
       if (typeof args === 'string') return { ok: false, detail: args };
       return { ok: true, action: { op, ...tabArg, ...args } };
     }
-    case 'heap':
-      return { ok: true, action: { op, ...tabArg, gc: raw.gc !== false } };
+    case 'heap': {
+      if (raw.compare !== undefined && raw.compare !== 'previous' && raw.compare !== false) {
+        return { ok: false, detail: 'devtools heap compare must be "previous"' };
+      }
+      return {
+        ok: true,
+        action: {
+          op,
+          ...tabArg,
+          gc: raw.gc !== false,
+          ...(raw.compare === 'previous' ? { compare: 'previous' as const } : {}),
+        },
+      };
+    }
   }
   return { ok: false, detail: `devtools op ${op} is not supported` };
 }
@@ -891,7 +909,38 @@ export type DevtoolsPerfData =
       file: DevtoolsCaptureFile | null;
     } & DevtoolsRunInfo)
   | ({ op: 'coverage'; state: 'done'; summary: CoverageSummary } & DevtoolsRunInfo)
-  | { op: 'heap'; gc: boolean; summary: HeapSummary; file: DevtoolsCaptureFile | null };
+  | {
+      op: 'heap';
+      gc: boolean;
+      summary: HeapSummary;
+      file: DevtoolsCaptureFile | null;
+      /** This snapshot's place in the tab's series this turn. */
+      snapshot?: DevtoolsHeapSnapshotInfo;
+      /** Present when `compare` was asked for. */
+      compare?: DevtoolsHeapCompareResult;
+    };
+
+/** A heap snapshot's number in its tab's series, and whether it is kept to compare with. */
+export interface DevtoolsHeapSnapshotInfo {
+  /** 1 for the first snapshot of the tab kept this turn. */
+  index: number;
+  /** Kept for the next comparison (only its summary, never the file). */
+  kept: boolean;
+  /** Why it is kept with net change only, or not kept. */
+  keptNote?: string;
+}
+
+export type DevtoolsHeapCompareResult =
+  | {
+      state: 'done';
+      /** The earlier snapshot's number (see DevtoolsHeapSnapshotInfo.index). */
+      previousIndex: number;
+      /** Time between the two snapshots. */
+      elapsedMs: number;
+      comparison: HeapComparison;
+    }
+  /** Nothing to compare with yet; this snapshot is kept for the next call. */
+  | { state: 'none'; reason: string };
 
 export type DevtoolsOkData =
   | { op: 'tabs'; tabs: DevtoolsTabInfo[] }

@@ -183,9 +183,101 @@ function formatTrace(data: Extract<DevtoolsPerfData, { op: 'trace'; state: 'done
   return lines;
 }
 
+/** Growers listed in a comparison observation. */
+export const HEAP_COMPARE_SHOWN = 12;
+
+function count(n: number): string {
+  return n.toLocaleString('en-US');
+}
+
+function signedBytes(n: number): string {
+  return `${n < 0 ? '-' : '+'}${formatBytes(Math.abs(n))}`;
+}
+
+function signedCount(n: number): string {
+  return `${n < 0 ? '-' : '+'}${count(Math.abs(n))}`;
+}
+
+function secondsText(ms: number): string {
+  const s = ms / 1000;
+  return s < 60
+    ? `${s.toFixed(s < 10 ? 1 : 0)} s`
+    : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+}
+
+/** The comparison part of a heap observation: growers first. */
+function formatHeapCompare(data: Extract<DevtoolsPerfData, { op: 'heap' }>): string[] {
+  const cmp = data.compare;
+  if (!cmp) return [];
+  const index = data.snapshot?.index;
+  if (cmp.state === 'none') {
+    return [
+      `Comparison: none yet, because ${cmp.reason}. ${
+        data.snapshot?.kept
+          ? `This snapshot${index ? ` (#${index})` : ''} is kept: act on the page, then run {"tool":"devtools","op":"heap","compare":"previous"} again to see what grew.`
+          : `${notKeptText(data)} Run {"tool":"devtools","op":"heap"} again to take one that is.`
+      }`,
+    ];
+  }
+  const c = cmp.comparison;
+  const apart = index ? index - cmp.previousIndex : 1;
+  const lines = [
+    `Comparison: snapshot #${index ?? '?'} against #${cmp.previousIndex} (${apart} snapshot${apart === 1 ? '' : 's'} apart, ${secondsText(cmp.elapsedMs)} between them)${c.mode === 'objects' ? ', objects matched by id' : `, constructor totals only (net change, not allocated and freed) because ${c.modeNote ?? 'objects could not be matched'}`}.${data.gc ? ' Garbage was collected before the snapshot, so growth is live memory.' : ' Garbage was not collected first, so growth may include garbage.'}`,
+  ];
+  const t = c.totals;
+  lines.push(
+    `Heap ${formatBytes(c.before.totalBytes)} → ${formatBytes(c.after.totalBytes)} (${signedBytes(t.netBytes)}, ${signedCount(t.netObjects)} objects)${t.added !== null ? `; ${count(t.added)} objects (${formatBytes(t.addedBytes)}) allocated, ${count(t.freed ?? 0)} (${formatBytes(t.freedBytes)}) freed` : ''}.`,
+  );
+  if (c.growers.length) {
+    const shown = c.growers.slice(0, HEAP_COMPARE_SHOWN);
+    lines.push(
+      `Top growers (${shown.length} of ${c.growerCount} that grew, most net bytes first; ${c.shrinkerCount} shrank):`,
+    );
+    for (const g of shown) {
+      const churn =
+        g.added !== null
+          ? ` (+${count(g.added)} new ${formatBytes(g.addedBytes)}, -${count(g.freed ?? 0)} freed ${formatBytes(g.freedBytes)})`
+          : '';
+      lines.push(
+        `  ${oneLine(g.name, 80)}: ${signedCount(g.netObjects)} objects, ${signedBytes(g.netBytes)}${churn}`,
+      );
+    }
+  } else {
+    lines.push(`No constructor grew (${c.shrinkerCount} shrank).`);
+  }
+  if (c.newDetached) {
+    lines.push(
+      c.newDetached.count
+        ? `New detached DOM nodes: ${count(c.newDetached.count)} (${c.newDetached.byType.map((x) => `${x.type} ${x.count}`).join(', ')}); ${count(c.after.detached)} detached in all.`
+        : `New detached DOM nodes: none (${count(c.after.detached)} detached in all).`,
+    );
+  } else {
+    lines.push(
+      `Detached DOM nodes: ${count(c.before.detached)} → ${count(c.after.detached)} (${signedCount(c.after.detached - c.before.detached)}).`,
+    );
+  }
+  lines.push(
+    data.snapshot?.kept
+      ? 'Next: repeat the same action on the page and compare again. A real leak grows on every repetition by about the same amount; growth that stops was a cache or a one-time setup.'
+      : `${notKeptText(data)} To check that the growth is steady, take a new snapshot with {"tool":"devtools","op":"heap"}, repeat the action and compare with that one.`,
+  );
+  return lines;
+}
+
+/** Why no baseline was saved from this snapshot for the next comparison. */
+function notKeptText(data: Extract<DevtoolsPerfData, { op: 'heap' }>): string {
+  const why = data.snapshot?.keptNote;
+  return why
+    ? `This snapshot was not kept as a baseline either: ${why}.`
+    : 'This snapshot was not kept as a baseline either, so the next comparison has nothing to compare with.';
+}
+
 function formatHeap(data: Extract<DevtoolsPerfData, { op: 'heap' }>): string[] {
   const s = data.summary;
+  const compared = formatHeapCompare(data);
+  if (compared.length) compared.push('', 'This snapshot:');
   const lines = [
+    ...compared,
     `Heap: ${formatBytes(s.totalBytes)} in ${s.nodes.toLocaleString('en-US')} objects${data.gc ? ', after a garbage collection' : ' (no garbage collection first)'}. Retained sizes: ${s.retained === 'exact' ? 'exact, from the dominator tree' : `not computed (${s.retainedNote ?? 'unavailable'}); sizes below are shallow`}.`,
   ];
   if (s.detached.count) {
@@ -218,6 +310,9 @@ function formatHeap(data: Extract<DevtoolsPerfData, { op: 'heap' }>): string[] {
     lines.push(
       `  ${oneLine(c.name, 80)} ×${c.count.toLocaleString('en-US')}: ${formatBytes(c.selfBytes)}`,
     );
+  }
+  if (data.snapshot?.keptNote && (data.snapshot.kept || !data.compare)) {
+    lines.push(`Note: ${data.snapshot.keptNote}.`);
   }
   return lines;
 }
@@ -262,7 +357,12 @@ export function perfDigFurther(data: DevtoolsPerfData): string | null {
     return 'Dig further: the trace file has the full timeline; {"tool":"devtools","op":"network_detail","id":<#id>} shows a request.';
   }
   if (data.op === 'heap') {
-    return 'Dig further: the snapshot file shows every retainer; to find a leak, take a snapshot, repeat the action a few times, take another and compare the constructor counts.';
+    if (data.compare) {
+      return 'Dig further: the snapshot file shows every retainer; load it in DevTools Memory next to the earlier one to follow a grower to what holds it.';
+    }
+    return data.snapshot?.kept
+      ? 'Dig further: the snapshot file shows every retainer; to find a leak, repeat the action a few times, then run {"tool":"devtools","op":"heap","compare":"previous"} to see what grew since this snapshot.'
+      : 'Dig further: the snapshot file shows every retainer. It was not kept as a baseline, so a comparison needs a new snapshot first.';
   }
   if (data.op === 'coverage' && data.state === 'done') {
     return 'Dig further: {"tool":"devtools","op":"coverage","mode":"start"} measures one interaction instead of the load.';
@@ -272,8 +372,16 @@ export function perfDigFurther(data: DevtoolsPerfData): string | null {
 
 /** A count summary for the audit log: never content. */
 export function perfAuditDetail(data: DevtoolsPerfData): string {
-  if (data.op === 'heap')
-    return `heap nodes=${data.summary.nodes} bytes=${data.summary.totalBytes}`;
+  if (data.op === 'heap') {
+    const c = data.compare;
+    const cmp =
+      c?.state === 'done'
+        ? ` compare=${c.comparison.mode} vs=${c.previousIndex} netBytes=${c.comparison.totals.netBytes}`
+        : c
+          ? ' compare=none'
+          : '';
+    return `heap nodes=${data.summary.nodes} bytes=${data.summary.totalBytes}${cmp}`;
+  }
   if (data.state === 'started') return `${data.op} started`;
   if (data.state === 'cancelled') return `${data.op} cancelled stopped=${data.stopped}`;
   if (data.op === 'trace') {

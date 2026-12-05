@@ -1080,15 +1080,65 @@ export interface HeapSummary {
 }
 
 /**
+ * Objects whose ids a compare basis keeps, about 17 bytes each. Also the
+ * packing span for sorting by id: ids are below 2^32, so id * 2^21 + index
+ * stays an exact double.
+ */
+export const HEAP_COMPARE_MAX_OBJECTS = 2_000_000;
+/** A basis object's id, class, size and detached flag, in bytes. */
+export const HEAP_BASIS_BYTES_PER_OBJECT = 17;
+const BASIS_INDEX_SPAN = 2 ** 21;
+/** Constructors listed as growers in a comparison. */
+export const HEAP_COMPARE_TOP = 15;
+
+/**
+ * What a later snapshot is compared against: every constructor's count and
+ * size, and, when the snapshot was small enough, every object's id, class,
+ * size and detached flag, sorted by id. Never the snapshot file or its strings.
+ */
+export interface HeapCompareBasis {
+  totalBytes: number;
+  nodes: number;
+  /** Every constructor (class) of the snapshot; `objects.cls` indexes this list. */
+  classes: Array<{ name: string; count: number; selfBytes: number }>;
+  /** Detached DOM objects: native nodes, and JS wrappers counted separately. */
+  detached: { native: number; object: number };
+  objects: {
+    /** Snapshot object ids, ascending. V8 keeps an object's id across snapshots of one page. */
+    ids: Uint32Array;
+    cls: Uint32Array;
+    sizes: Float64Array;
+    /** 1: a detached native DOM node, 2: a detached wrapper object, 0: neither. */
+    detached: Uint8Array;
+  } | null;
+  /** Why `objects` is null. */
+  objectsNote?: string;
+  /** Rough memory the basis holds. */
+  bytes: number;
+}
+
+/**
  * Parse a `.heapsnapshot` (V8 heap snapshot JSON) from text chunks and
  * summarize it. Numbers go straight into typed arrays; only the strings the
  * summary prints are kept, so the snapshot text itself is never held.
  */
 export function createHeapSnapshotSummarizer(
-  opts: { maxNodesForRetained?: number; maxEdgesForRetained?: number } = {},
+  opts: {
+    maxNodesForRetained?: number;
+    maxEdgesForRetained?: number;
+    /** Also build a compact basis for comparing with a later snapshot (see `basis()`). */
+    compareBasis?: boolean;
+    /** Above this many objects the basis keeps no object ids (net change only). */
+    maxBasisObjects?: number;
+  } = {},
 ) {
   const maxNodes = opts.maxNodesForRetained ?? HEAP_MAX_NODES_FOR_RETAINED;
   const maxEdges = opts.maxEdgesForRetained ?? HEAP_MAX_EDGES_FOR_RETAINED;
+  const basisOn = !!opts.compareBasis;
+  const maxBasis = Math.min(
+    opts.maxBasisObjects ?? HEAP_COMPARE_MAX_OBJECTS,
+    HEAP_COMPARE_MAX_OBJECTS,
+  );
 
   type State =
     | 'start'
@@ -1171,6 +1221,48 @@ export function createHeapSnapshotSummarizer(
   let edgeElement = -1;
   let edgeHidden = -1;
 
+  // compare basis: one entry per object, in snapshot order (sorted by id in end())
+  let bCollect = false;
+  let bNote: string | null = null;
+  let bLen = 0;
+  let bIds = new Uint32Array(0);
+  let bKeys = new Uint32Array(0);
+  let bSizes = new Float64Array(0);
+  let bFlags = new Uint8Array(0);
+  let basisOut: HeapCompareBasis | null = null;
+
+  function basisGrow(min: number) {
+    let cap = Math.max(1024, bIds.length);
+    while (cap < min) cap *= 2;
+    cap = Math.min(cap, maxBasis);
+    const grow = <A extends Uint32Array | Float64Array | Uint8Array>(
+      a: A,
+      make: (n: number) => A,
+    ) => {
+      const b = make(cap);
+      b.set(a.subarray(0, bLen));
+      return b;
+    };
+    bIds = grow(bIds, (n) => new Uint32Array(n));
+    bKeys = grow(bKeys, (n) => new Uint32Array(n));
+    bSizes = grow(bSizes, (n) => new Float64Array(n));
+    bFlags = grow(bFlags, (n) => new Uint8Array(n));
+  }
+
+  function basisStop(note: string) {
+    bCollect = false;
+    bNote = note;
+    bLen = 0;
+    bIds = new Uint32Array(0);
+    bKeys = new Uint32Array(0);
+    bSizes = new Float64Array(0);
+    bFlags = new Uint8Array(0);
+  }
+
+  function tooManyForIds(n: number): string {
+    return `the snapshot has ${n.toLocaleString('en-US')} objects, more than the ${maxBasis.toLocaleString('en-US')} whose ids are kept for a comparison`;
+  }
+
   // analysis results (before strings)
   let analysis: {
     wanted: Set<number>;
@@ -1218,6 +1310,14 @@ export function createHeapSnapshotSummarizer(
       selfSizes = new Float64Array(declaredNodes);
       edgesArr = new Uint32Array(declaredEdges * efc);
     }
+    if (basisOn) {
+      if (iId < 0 || nfc === 0) bNote = 'the snapshot has no object ids';
+      else if (declaredNodes > maxBasis) bNote = tooManyForIds(declaredNodes);
+      else {
+        bCollect = true;
+        basisGrow(Math.max(1, declaredNodes));
+      }
+    }
   }
 
   /** Classes: named for objects and native nodes, by type otherwise (DevTools' grouping). */
@@ -1242,6 +1342,25 @@ export function createHeapSnapshotSummarizer(
       // Count native nodes; a wrapper object is counted only when there is no native one.
       const dk = type === typeNative ? name : -1 - name;
       detachedAgg.set(dk, (detachedAgg.get(dk) ?? 0) + 1);
+    }
+    if (bCollect) {
+      if (bLen >= maxBasis) basisStop(tooManyForIds(declaredNodes || nodeCount));
+      else {
+        if (bLen >= bIds.length) basisGrow(bLen + 1);
+        const id = row[iId] ?? 0;
+        bIds[bLen] = Math.min(id, 0xffffffff);
+        bKeys[bLen] = k;
+        bSizes[bLen] = self;
+        bFlags[bLen] =
+          iDetached >= 0 && row[iDetached] === 2
+            ? type === typeNative
+              ? 1
+              : type === typeObject
+                ? 2
+                : 0
+            : 0;
+        bLen++;
+      }
     }
   }
 
@@ -1498,6 +1617,8 @@ export function createHeapSnapshotSummarizer(
       .sort((a, b) => b[1].self - a[1].self)
       .slice(0, HEAP_TOP_CONSTRUCTORS);
     for (const [k] of topClasses) if (k >= 64) wanted.add(k - 64);
+    // A comparison matches constructors by name across snapshots: all of them.
+    if (basisOn) for (const k of classAgg.keys()) if (k >= 64) wanted.add(k - 64);
     const detachedTypes = [...detachedAgg.entries()];
     const native = detachedTypes.filter(([k]) => k >= 0);
     const detachedRows = (native.length ? native : detachedTypes)
@@ -1833,10 +1954,80 @@ export function createHeapSnapshotSummarizer(
         samples: [],
       };
     }
+    if (basisOn) basisOut = buildBasis();
     return summary;
   }
 
-  return { write, end };
+  function buildBasis(): HeapCompareBasis {
+    const keyIdx = new Map<number, number>();
+    const classes: HeapCompareBasis['classes'] = [];
+    let namesBytes = 0;
+    for (const [k, v] of classAgg) {
+      keyIdx.set(k, classes.length);
+      const name = className(k >= 64 ? typeObject : k, k >= 64 ? k - 64 : 0, strings);
+      namesBytes += name.length * 2 + 48;
+      classes.push({ name, count: v.count, selfBytes: v.self });
+    }
+    // Snapshots with no detachedness field mark detached DOM wrappers by name.
+    const byName = iDetached < 0;
+    const detachedClass = byName
+      ? new Uint8Array(classes.length).map((_, i) =>
+          classes[i].name.startsWith('Detached ') ? 1 : 0,
+        )
+      : null;
+    let native = 0;
+    let object = 0;
+    if (byName) {
+      classes.forEach((c, i) => {
+        if (detachedClass![i]) native += c.count;
+      });
+    } else {
+      for (const [dk, c] of detachedAgg) {
+        if (dk >= 0) native += c;
+        else object += c;
+      }
+    }
+    let objects: HeapCompareBasis['objects'] = null;
+    if (bCollect && bLen > 0) {
+      const n = bLen;
+      // Sort by id: the id and the entry's index packed into one exact double.
+      const order = new Float64Array(n);
+      for (let i = 0; i < n; i++) order[i] = bIds[i] * BASIS_INDEX_SPAN + i;
+      order.sort();
+      const ids = new Uint32Array(n);
+      const cls = new Uint32Array(n);
+      const sizes = new Float64Array(n);
+      const flags = new Uint8Array(n);
+      for (let j = 0; j < n; j++) {
+        const id = Math.floor(order[j] / BASIS_INDEX_SPAN);
+        const src = order[j] - id * BASIS_INDEX_SPAN;
+        const c = keyIdx.get(bKeys[src]) ?? 0;
+        ids[j] = id;
+        cls[j] = c;
+        sizes[j] = bSizes[src];
+        flags[j] = detachedClass ? detachedClass[c] : bFlags[src];
+      }
+      objects = { ids, cls, sizes, detached: flags };
+    }
+    const note = objects ? undefined : (bNote ?? 'the snapshot has no objects');
+    basisStop(bNote ?? '');
+    return {
+      totalBytes,
+      nodes: nodeCount,
+      classes,
+      detached: { native, object },
+      objects,
+      ...(note ? { objectsNote: note } : {}),
+      bytes: namesBytes + (objects ? objects.ids.length * HEAP_BASIS_BYTES_PER_OBJECT : 0),
+    };
+  }
+
+  /** The compare basis, after `end()`; null unless `compareBasis` was asked for. */
+  function basis(): HeapCompareBasis | null {
+    return basisOut;
+  }
+
+  return { write, end, basis };
 }
 
 function detachedLabel(name: string | undefined): string {
@@ -1852,6 +2043,187 @@ export function summarizeHeapSnapshotText(
   const s = createHeapSnapshotSummarizer(opts);
   for (const c of chunks) s.write(c);
   return s.end();
+}
+
+// ---------------------------------------------------------- heap comparison
+
+/** One constructor in a comparison; added and freed are null in an aggregate comparison. */
+export interface HeapCompareRow {
+  name: string;
+  added: number | null;
+  freed: number | null;
+  addedBytes: number | null;
+  freedBytes: number | null;
+  /** Change in the constructor's object count. */
+  netObjects: number;
+  /** Change in the constructor's shallow size, surviving objects that grew included. */
+  netBytes: number;
+}
+
+export interface HeapComparison {
+  /**
+   * `objects`: by object id, so each object is new, freed or kept (DevTools'
+   * Comparison view). `aggregate`: per-constructor totals only, net change.
+   */
+  mode: 'objects' | 'aggregate';
+  /** Why the comparison is aggregate only. */
+  modeNote?: string;
+  before: { totalBytes: number; nodes: number; detached: number };
+  after: { totalBytes: number; nodes: number; detached: number };
+  totals: {
+    added: number | null;
+    addedBytes: number | null;
+    freed: number | null;
+    freedBytes: number | null;
+    /** Change in heap size and object count between the snapshots. */
+    netObjects: number;
+    netBytes: number;
+  };
+  /** Constructors that grew, most net bytes first, cut at HEAP_COMPARE_TOP. */
+  growers: HeapCompareRow[];
+  growerCount: number;
+  shrinkerCount: number;
+  /** Detached DOM nodes in the later snapshot that were not detached (or did not exist) before; null in an aggregate comparison. */
+  newDetached: { count: number; byType: Array<{ type: string; count: number }> } | null;
+}
+
+function detachedTotal(b: HeapCompareBasis): number {
+  return b.detached.native || b.detached.object;
+}
+
+/**
+ * Compare two snapshots of one page, `before` taken first. With object ids
+ * on both sides and `identity` not false, objects are matched by id: an id
+ * only in `after` was allocated, one only in `before` was freed. Otherwise
+ * constructors are compared by their totals, which gives net change only.
+ * Constructors are matched by name.
+ */
+export function compareHeapSnapshots(
+  before: HeapCompareBasis,
+  after: HeapCompareBasis,
+  opts: { identity?: boolean; identityNote?: string } = {},
+): HeapComparison {
+  let mode: HeapComparison['mode'] = 'objects';
+  let modeNote: string | undefined;
+  if (opts.identity === false) {
+    mode = 'aggregate';
+    modeNote = opts.identityNote ?? 'objects cannot be matched between the two snapshots';
+  } else if (!before.objects || !after.objects) {
+    mode = 'aggregate';
+    modeNote =
+      (after.objects ? before.objectsNote : after.objectsNote) ?? 'object ids were not kept';
+  }
+  const rows = new Map<string, HeapCompareRow>();
+  const row = (name: string): HeapCompareRow => {
+    let r = rows.get(name);
+    if (!r) {
+      r =
+        mode === 'objects'
+          ? { name, added: 0, freed: 0, addedBytes: 0, freedBytes: 0, netObjects: 0, netBytes: 0 }
+          : {
+              name,
+              added: null,
+              freed: null,
+              addedBytes: null,
+              freedBytes: null,
+              netObjects: 0,
+              netBytes: 0,
+            };
+      rows.set(name, r);
+    }
+    return r;
+  };
+  let newDetached: HeapComparison['newDetached'] = null;
+  const totals: HeapComparison['totals'] = {
+    added: null,
+    addedBytes: null,
+    freed: null,
+    freedBytes: null,
+    netObjects: after.nodes - before.nodes,
+    netBytes: after.totalBytes - before.totalBytes,
+  };
+  if (mode === 'objects') {
+    const A = before.objects!;
+    const B = after.objects!;
+    // Detached native nodes when the later snapshot has any, else wrappers.
+    const want = after.detached.native > 0 ? 1 : 2;
+    const detachedByType = new Map<string, number>();
+    let detachedCount = 0;
+    const noteDetached = (cls: number) => {
+      const t = detachedLabel(after.classes[cls]?.name);
+      detachedByType.set(t, (detachedByType.get(t) ?? 0) + 1);
+      detachedCount++;
+    };
+    let added = 0;
+    let addedBytes = 0;
+    let freed = 0;
+    let freedBytes = 0;
+    let i = 0;
+    let j = 0;
+    while (i < A.ids.length || j < B.ids.length) {
+      if (j >= B.ids.length || (i < A.ids.length && A.ids[i] < B.ids[j])) {
+        const r = row(before.classes[A.cls[i]]?.name ?? '(unknown)');
+        r.freed!++;
+        r.freedBytes! += A.sizes[i];
+        freed++;
+        freedBytes += A.sizes[i];
+        i++;
+      } else if (i >= A.ids.length || B.ids[j] < A.ids[i]) {
+        const r = row(after.classes[B.cls[j]]?.name ?? '(unknown)');
+        r.added!++;
+        r.addedBytes! += B.sizes[j];
+        added++;
+        addedBytes += B.sizes[j];
+        if (B.detached[j] === want) noteDetached(B.cls[j]);
+        j++;
+      } else {
+        if (B.detached[j] === want && A.detached[i] !== want) noteDetached(B.cls[j]);
+        i++;
+        j++;
+      }
+    }
+    Object.assign(totals, { added, addedBytes, freed, freedBytes });
+    newDetached = {
+      count: detachedCount,
+      byType: [...detachedByType]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, HEAP_DETACHED_TYPES)
+        .map(([type, count]) => ({ type, count })),
+    };
+  }
+  // Net change comes from the constructor totals in both modes: an object
+  // that survives can still grow (an array's backing store) or change class,
+  // which allocated minus freed would miss.
+  for (const c of before.classes) {
+    const r = row(c.name);
+    r.netObjects -= c.count;
+    r.netBytes -= c.selfBytes;
+  }
+  for (const c of after.classes) {
+    const r = row(c.name);
+    r.netObjects += c.count;
+    r.netBytes += c.selfBytes;
+  }
+  const all = [...rows.values()];
+  const grew = (r: HeapCompareRow) => r.netBytes > 0 || (r.netBytes === 0 && r.netObjects > 0);
+  const shrank = (r: HeapCompareRow) => r.netBytes < 0 || (r.netBytes === 0 && r.netObjects < 0);
+  const growers = all
+    .filter(grew)
+    .sort(
+      (a, b) =>
+        b.netBytes - a.netBytes || b.netObjects - a.netObjects || (a.name < b.name ? -1 : 1),
+    );
+  return {
+    mode,
+    ...(modeNote ? { modeNote } : {}),
+    before: { totalBytes: before.totalBytes, nodes: before.nodes, detached: detachedTotal(before) },
+    after: { totalBytes: after.totalBytes, nodes: after.nodes, detached: detachedTotal(after) },
+    totals,
+    growers: growers.slice(0, HEAP_COMPARE_TOP),
+    growerCount: growers.length,
+    shrinkerCount: all.filter(shrank).length,
+    newDetached,
+  };
 }
 
 // ================================================================== coverage
