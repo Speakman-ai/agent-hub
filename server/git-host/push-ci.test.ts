@@ -1351,3 +1351,64 @@ describe('merge checks', () => {
     expect(runJobPhase).not.toHaveBeenCalled();
   });
 });
+
+describe('push CI base sha (FINALIZE_BASE_SHA)', () => {
+  /** Clone the hosted repo, commit `file` on `branch`, push it back; returns the new sha. */
+  function pushCommit(project: Project, branch: string, file: string, from?: string): string {
+    const scratch = path.join(os.tmpdir(), `pushci-scratch-${uuidv4().slice(0, 8)}`);
+    execSync(`git clone --quiet ${gitHostRepoPath(project.id)} ${scratch}`, { stdio: 'pipe' });
+    git(scratch, 'config user.email "t@example.com"');
+    git(scratch, 'config user.name "T"');
+    git(scratch, `checkout --quiet -B ${branch} ${from ?? 'origin/main'}`);
+    writeFileSync(path.join(scratch, file), `${file}\n`);
+    git(scratch, 'add -A');
+    git(scratch, `commit --quiet -m ${file}`);
+    git(scratch, `push --quiet origin ${branch}`);
+    return git(scratch, 'rev-parse HEAD');
+  }
+
+  const okPhase = () =>
+    vi.fn(async (_deps: unknown, _opts: Record<string, unknown>) => ({
+      status: 'success' as const,
+      stepResults: [],
+      activeSecondsBilled: 1,
+    }));
+
+  it('passes the previous default-branch tip on a default-branch push', async () => {
+    const { project, headSha: first } = await seedHostedProject();
+    const second = pushCommit(project, 'main', 'next.txt');
+    const runJobPhase = okPhase();
+
+    await maybeRunPushCi(project, ['refs/heads/main'], {
+      stmts,
+      broadcast: () => {},
+      runJobPhase: runJobPhase as never,
+      mergeSecrets: () => {},
+    });
+
+    expect(runJobPhase).toHaveBeenCalledOnce();
+    expect(runJobPhase.mock.calls[0][1]).toMatchObject({ headSha: second, baseSha: first });
+  });
+
+  it('passes the merge base with the base branch on a PR run', async () => {
+    const { project, headSha: branchPoint } = await seedHostedProject();
+    const prHead = pushCommit(project, 'feature', 'feature.txt', branchPoint);
+    // main moves on after the branch point; the base must stay the branch point.
+    pushCommit(project, 'main', 'later-main.txt', branchPoint);
+    const runJobPhase = okPhase();
+
+    await maybeRunPrCi(
+      project,
+      { number: 41, head_branch: 'feature', base_branch: 'main' },
+      {
+        stmts,
+        broadcast: () => {},
+        runJobPhase: runJobPhase as never,
+        mergeSecrets: () => {},
+      },
+    );
+
+    expect(runJobPhase).toHaveBeenCalledOnce();
+    expect(runJobPhase.mock.calls[0][1]).toMatchObject({ headSha: prHead, baseSha: branchPoint });
+  });
+});

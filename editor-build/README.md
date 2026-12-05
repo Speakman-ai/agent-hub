@@ -77,9 +77,24 @@ appends `agent-hub/<name>` lines to upstream's `patches/series`. That makes one
 quilt stack: upstream's patches first, ours after, and `quilt push`/`pop`/
 `refresh` work across both the way upstream works on its own.
 
-It then applies the whole stack with `quilt push -a --fuzz=0` when quilt is
-installed, or with `git apply` per series entry when it is not (upstream's
-Windows build does the same; `git apply` never fuzzes). Any reject fails.
+It then applies the whole stack with `quilt push -a --fuzz 0` (Linux and macOS
+CI), or with `git apply` per series entry (Windows; upstream's Windows build
+does the same and `git apply` never fuzzes). `EDITOR_BUILD_APPLY=quilt|git`
+picks one; unset, quilt is used when installed. Any reject fails, and the error
+lists every `.rej` file.
+
+Tools, checked when each script starts (`scripts/tools.sh`): quilt needs GNU
+patch. On macOS that is Homebrew's `gpatch`, which `apply.sh` puts first on
+`PATH` as `patch`; BSD patch is refused because it asks questions on a bad hunk.
+A missing tool fails in one line with its install command (`brew install quilt
+gpatch coreutils` on macOS, `apt-get install quilt patch` on Linux).
+
+Nothing waits for input: quilt, patch and git run with stdin from `/dev/null`,
+quilt's pager off, `QUILT_PATCH_OPTS=--batch`, no quiltrc, and a time limit
+(GNU `timeout`, `gtimeout` on macOS, else perl's `alarm`). Write `--fuzz 0` as
+two words: Homebrew's quilt is built `--without-getopt`, and its compat getopt
+drops the `0` from `--fuzz=0`, which leaves `quilt push` looping forever before
+it applies anything.
 
 Our patches are written against the tree with upstream's patches applied, as
 `-p1` diffs from the code-server root (`code-server/...` paths, which quilt
@@ -151,7 +166,9 @@ pushes to `main` that change `upstream.json` or `patches/`:
    (`macos-15-intel`, `macos-latest`), **windows** (`windows-2022`): the same
    runners and build steps as upstream's release workflow at the pinned tag,
    then `check-release` on the built release, then `package.sh` writes the
-   tarball, its `.sha256` and a record.
+   tarball, its `.sha256` and a record. Every step has a `timeout-minutes`
+   sized to its normal duration (fetch and apply 10, build 45 to 75), so a hang
+   costs minutes; the job limit is only a backstop.
 3. **publish**: once every target built, checks the checksums, writes
    `manifest.json`, uploads tarballs, checksums and `SHA256SUMS`, then the
    manifest last. Every upload is a conditional PUT (`If-None-Match: *`), so an
