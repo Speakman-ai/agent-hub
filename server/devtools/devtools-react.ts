@@ -49,7 +49,9 @@ import {
   tabSiteOrigin,
   webOriginOf,
   type DevtoolsAction,
+  type DevtoolsCaptureFile,
   type DevtoolsOkData,
+  type DevtoolsPerfData,
   type DevtoolsRequest,
   type DevtoolsResult,
   type DevtoolsTabInfo,
@@ -63,6 +65,17 @@ import type {
   CaptureStackFrame,
   NetworkRecord,
 } from '../../shared/utils/devtoolsCapture.js';
+import { formatPerfData, perfAuditDetail, perfDigFurther } from './devtools-perf-format.js';
+import {
+  captureFileOrigins,
+  discardDevtoolsCapture,
+  originsInText,
+  hubArtifactUpload,
+  saveDevtoolsCapture,
+  worktreeFileForUrl,
+  type DevtoolsArtifactInput,
+  type DevtoolsArtifactUpload,
+} from './devtools-captures.js';
 
 /** Hard cap on one observation. */
 export const DEVTOOLS_OBSERVATION_MAX_BYTES = 24_000;
@@ -70,10 +83,21 @@ const PROBE_TIMEOUT_MS = 2_000;
 const LINE_CHARS = 300;
 const HEADER_VALUE_CHARS = 300;
 
+/**
+ * How long the server waits for a measuring op. Electron's own deadlines are
+ * shorter: a load waits 30 s plus the settle time, Tracing.end 30 s, a heap
+ * snapshot 180 s, and reading the file back comes after.
+ */
+export const DEVTOOLS_PERF_TIMEOUT_MS = {
+  trace: 150_000,
+  coverage: 150_000,
+  heap: 330_000,
+} as const;
+
 export type DevtoolsDriveFn = (
   sessionId: string,
   action: DevtoolsRequest['action'],
-  opts?: { expectOrigin?: string | null; expectRequestUrl?: string },
+  opts?: { expectOrigin?: string | null; expectRequestUrl?: string; timeoutMs?: number },
 ) => Promise<DevtoolsResult>;
 
 /** Process-wide handle, set at boot in the desktop app's local server. Null elsewhere. */
@@ -81,6 +105,13 @@ export interface DevtoolsContext {
   drive: DevtoolsDriveFn;
   /** The line to desktop-run sessions' Hubs, for their site policy and approvals. */
   hubSitePolicy?: HubSitePolicyClient | null;
+  /** The cloud Hub a session run on this machine belongs to. */
+  hubUrlOf?: (sessionId: string) => string | null;
+  /** Store a session artifact on this local server. */
+  saveArtifact?: (
+    sessionId: string,
+    input: DevtoolsArtifactInput & { createdBy: string | null },
+  ) => Promise<{ id: string }>;
 }
 
 let current: DevtoolsContext | null = null;
@@ -115,6 +146,13 @@ export interface DevtoolsStepDeps {
   documents?: DocumentPolicy;
   /** Persist a screenshot; returns observation lines naming the file. */
   saveScreenshot?: (imageBase64: string, mime: string) => string[];
+  /** The session belongs to a cloud Hub (it runs here): its artifacts go to that Hub. */
+  runsForHub?: boolean;
+  agentId?: string | null;
+  /** The session's worktree, to map served URLs to files. */
+  worktreeRoot?: string | null;
+  /** Where traces and heap snapshots are stored; derived from the context when absent. */
+  uploadArtifact?: DevtoolsArtifactUpload | null;
   audit?: typeof logBrowserToolAudit;
   /** The tool the ops run under; the Code mode debug browser when absent. */
   surface?: DevtoolsSurface;
@@ -417,7 +455,7 @@ export async function devtoolsAvailableFor(
 export function devtoolsPromptSection(firstMessage: boolean): string {
   if (!firstMessage) {
     return `\n\n## Debug browser (devtools tool)
-This session's Code mode window has a debug browser. Use \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Read: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`. Drive and change: \`navigate\`, \`click\`, \`type\`, \`press\`, \`wait\`, \`evaluate\`, \`intercept\`, \`emulate\`, \`throttle\` and more; \`status\` lists what is active.`;
+This session's Code mode window has a debug browser. Use \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Read: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`. Drive and change: \`navigate\`, \`click\`, \`type\`, \`press\`, \`wait\`, \`evaluate\`, \`intercept\`, \`emulate\`, \`throttle\` and more; \`status\` lists what is active. Measure: \`trace\`, \`heap\`, \`coverage\`.`;
   }
   return `\n\n## Debug browser (devtools tool)
 This session's Code mode window has a debug browser (the **Browser view**) that records console, errors and network over the DevTools protocol, and that you can drive. Use the \`devtools\` ReAct tool (naked \`<agenthub:react>\` block, never a code fence). Every op takes optional \`tab\` (an id from \`tabs\`; default the active tab). List ops take \`limit\` and \`since\` (a record id, \`"5m"\`, or an ISO time); results show newest last with counts and a hint when cut.
@@ -440,6 +478,10 @@ Change (state lasts for the life of the tab across turns; the Browser view shows
 - \`{"op":"intercept","url":"*/api/users*","method":"GET","type":"Fetch","action":"stub","status":200,"body":{"users":[]},"headers":{"X-A":"1"}}\`: actions \`block\`, \`delay\` (\`delayMs\`), \`modify\` (\`requestHeaders\`, or \`status\`/\`headers\`/\`body\` of the response) and \`stub\`; \`"times":1\` for one use. Rules apply to the tab while it shows the site they were set on; \`intercept_list\` shows ids and hits, \`{"op":"intercept_remove","id":"r1"}\` (or \`"all":true\`) removes them.
 - \`{"op":"throttle","network":"slow3g|fast3g|4g|offline|none","cpu":4}\` (custom network: \`{"latency":300,"download":1600,"upload":750}\` in ms and kbit/s); \`{"op":"emulate","device":"iphone-15|pixel-8|ipad|laptop-1366|desktop-1920","locale":"fr-FR","timezone":"Europe/Paris","geolocation":{"latitude":48.85,"longitude":2.35}}\` (also \`viewport\`, \`userAgent\`, \`touch\`; \`null\` clears one, \`"reset":true\` clears all first); \`clear_cache\`.
 - \`{"op":"status"}\` lists what is active; \`{"op":"reset"}\` clears it.
+- Measure instead of guessing. \`{"op":"trace"}\` reloads the tab and records a performance trace (\`"url":"http://…"\` loads that page instead; \`"settleMs"\` keeps recording after load, default 3000): load timings, FCP, LCP and its element, CLS with the shifted nodes, long tasks with their top functions, blocking time, main-thread time by category, slowest and largest requests. For an interaction: \`{"op":"trace","mode":"start"}\`, do it, then \`{"op":"trace","mode":"stop"}\` (stops by itself after \`durationMs\`, default 15000, max 60000; \`"mode":"cancel"\` discards). One trace runs at a time.
+- \`{"op":"heap"}\`: heap snapshot after a garbage collection (\`"gc":false\` to skip): size by constructor, largest objects by retained size with a retainer path, detached DOM nodes. For a leak, take one, repeat the action, take another and compare.
+- \`{"op":"coverage"}\`: JS and CSS bytes used and unused per file around a reload (same \`url\` / \`mode\` options as \`trace\`).
+The raw trace and snapshot are saved to the session's Artifacts panel (not opened); the observation holds the summary.
 Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken. Local dev origins are open. Other sites follow the human's site policy: a blocked site refuses every op, clicks and typing on an "ask" site wait for approval, and evaluate, cookie and storage writes and interception wait for approval on any site the human has not allowed. The human sees the browser. While your op runs, the tab is covered so their input cannot mix with yours, and they can press Take over: your op then stops (busy), and so do ops you queued for that tab. Each op has about 27 s from arriving to answering.`;
 }
 
@@ -763,6 +805,10 @@ export function formatDevtoolsData(
         '',
         `${data.mode} screenshot, ${data.width}x${data.height} CSS px${data.clipped ? ' (page cut at the full-page height limit)' : ''}.`,
       ];
+    case 'trace':
+    case 'heap':
+    case 'coverage':
+      return [head, '', ...formatPerfData(data)];
     default:
       return [head, '', data.summary];
   }
@@ -806,6 +852,10 @@ function auditDetail(data: DevtoolsOkData): string {
         .join(' ');
     case 'screenshot':
       return `${data.mode} ${data.width}x${data.height}`;
+    case 'trace':
+    case 'heap':
+    case 'coverage':
+      return perfAuditDetail(data);
     default:
       return '';
   }
@@ -876,6 +926,31 @@ export async function runDevtoolsReActStep(
   const withDocuments = (snap: DevtoolsSiteSnapshot): SitePolicy =>
     deps.documents ? { ...snap, documents: deps.documents } : snap;
   let policy = withDocuments(deps.sitePolicy ? await deps.sitePolicy.snapshot() : NO_SITE_POLICY);
+
+  // Cancelling reads nothing, so it needs no tab and no policy check.
+  if ((action.op === 'trace' || action.op === 'coverage') && action.mode === 'cancel') {
+    const r = await drive(sessionId, action, { timeoutMs: 60_000 });
+    if (!r.ok) {
+      return done(
+        {
+          markdown: errorMarkdown(op, r),
+          hostExit: r.code === 'no_window' ? 2 : 1,
+          hostDetail: r.code,
+        },
+        r.code,
+        null,
+      );
+    }
+    return done(
+      {
+        markdown: finish(formatDevtoolsData(action, null, r.data).join('\n')),
+        hostExit: 0,
+        hostDetail: op,
+      },
+      auditDetail(r.data),
+      null,
+    );
+  }
 
   if (op === 'tabs') {
     const r = await drive(sessionId, action);
@@ -1033,6 +1108,18 @@ export async function runDevtoolsReActStep(
     }
   }
 
+  if (pinned.op === 'trace' || pinned.op === 'coverage' || pinned.op === 'heap') {
+    return runPerfStep(sessionId, pinned, target, deps, {
+      policy: () => policy,
+      drive,
+      expect,
+      done,
+      refuse,
+      refused,
+      approve,
+    });
+  }
+
   let r: DevtoolsResult;
   if (pinned.op === 'network_detail' && pinned.body !== 'none') {
     // Read the request without its body first, to judge the body by the
@@ -1135,4 +1222,285 @@ export async function runDevtoolsReActStep(
     auditDetail(r.data),
     r.tab?.url ?? null,
   );
+}
+
+type PerfAction = Extract<DevtoolsAction, { op: 'trace' | 'coverage' | 'heap' }>;
+
+/** The capture file a result carries, if any. */
+function captureFileOf(data: DevtoolsPerfData): DevtoolsCaptureFile | null {
+  if (data.op === 'heap') return data.file;
+  return data.op === 'trace' && data.state === 'done' ? data.file : null;
+}
+
+/** Where this session's traces and snapshots are stored, or null when nowhere. */
+function artifactUploader(
+  sessionId: string,
+  deps: DevtoolsStepDeps,
+): DevtoolsArtifactUpload | null {
+  if (deps.uploadArtifact !== undefined) return deps.uploadArtifact;
+  const ctx = deps.context;
+  if (deps.runsForHub) {
+    const hubUrl = ctx?.hubUrlOf?.(sessionId);
+    return hubUrl ? hubArtifactUpload(hubUrl, sessionId, deps.agentId ?? null) : null;
+  }
+  const save = ctx?.saveArtifact;
+  return save ? (input) => save(sessionId, { ...input, createdBy: deps.agentId ?? null }) : null;
+}
+
+const WITHHELD = '(withheld: a site the policy does not let the agent read)';
+
+export function withholdRefusedText<T>(value: T, policy: SitePolicy): { value: T; count: number } {
+  let count = 0;
+  // The same reader the raw capture files go through, so a site the file
+  // check refuses is refused here too, in every form.
+  const applies = policy.applies || !!policy.unavailable;
+  const refused = (text: string) => {
+    if (!/\\?\/\\?\//.test(text)) return false;
+    const { origins, complete } = originsInText(text);
+    if (!complete && applies) return true;
+    for (const o of origins) if (siteRefusal(o, policy)) return true;
+    return false;
+  };
+  const walk = (v: unknown, depth: number): unknown => {
+    if (typeof v === 'string') {
+      if (!refused(v)) return v;
+      count++;
+      return WITHHELD;
+    }
+    if (depth > 12 || v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = walk(x, depth + 1);
+    return out;
+  };
+  return { value: walk(value, 0) as T, count };
+}
+
+/**
+ * A trace, heap snapshot or coverage run. Its policy: a navigation target is
+ * checked like the tab; a heap snapshot is a sensitive read (approval on an
+ * `ask` site); the result is judged again by every page the tab showed while
+ * recording and by its frames at the end, since a run around a load leaves
+ * the tab on a page the first check never saw. A refused result is discarded
+ * with its file. Requests, script URLs and files of refused sites inside an
+ * allowed result are withheld.
+ */
+async function runPerfStep(
+  sessionId: string,
+  action: PerfAction,
+  target: DevtoolsTabInfo,
+  deps: DevtoolsStepDeps,
+  h: {
+    /** The policy as last read (an approval wait reads it again). */
+    policy: () => SitePolicy;
+    drive: DevtoolsDriveFn;
+    expect: { expectOrigin: string | null };
+    done: (out: DevtoolsStepOutcome, detail: string, url: string | null) => DevtoolsStepOutcome;
+    refuse: (refusal: SiteRefusal, what: string, at: string) => DevtoolsStepOutcome;
+    refused: (
+      verdict: Extract<BrowserGateResult, { proceed: false }>,
+      at: string,
+    ) => DevtoolsStepOutcome;
+    approve: (
+      approvalOp: string,
+      at: string,
+      description: string,
+    ) => Promise<Extract<BrowserGateResult, { proceed: false }> | null>;
+  },
+): Promise<DevtoolsStepOutcome> {
+  const op = action.op;
+  const origin = tabSiteOrigin(target);
+  if (action.op !== 'heap' && action.mode === 'navigate' && action.url) {
+    const refusal = siteRefusal(action.url, h.policy());
+    if (refusal)
+      return h.refuse(refusal, `Loading ${originOf(action.url) ?? action.url}`, action.url);
+  }
+  // A heap snapshot holds the memory of every document in the tab's
+  // renderer, frames included: each document's site is authorized, and the
+  // snapshot is published only if the tab still has no other documents.
+  let heapSites: Set<string> | null = null;
+  if (action.op === 'heap') {
+    const before = framesRefusal(target.frameOrigins, h.policy());
+    if (before) return h.refuse(before, `A frame in tab ${target.id}`, target.url);
+    heapSites = new Set(
+      [origin, ...(target.frameOrigins ?? [])]
+        .map((o) => webOriginOf(o ?? ''))
+        .filter((o): o is string => !!o),
+    );
+    for (const site of heapSites) {
+      const denied = await h.approve(
+        'devtools_heap',
+        `${site}/`,
+        `Take a heap snapshot of a page with ${site} in the debug browser (it holds whatever the page keeps in memory)`,
+      );
+      if (denied) return h.refused(denied, target.url);
+    }
+    const after = tabRefusal(target, h.policy()) ?? framesRefusal(target.frameOrigins, h.policy());
+    if (after) return h.refuse(after, `Tab ${target.id}`, target.url);
+  }
+  const policy = h.policy();
+  let r = await h.drive(sessionId, action, {
+    ...h.expect,
+    timeoutMs: DEVTOOLS_PERF_TIMEOUT_MS[op],
+  });
+  if (r.ok && r.data.op !== op) {
+    r = { ok: false, op, code: 'failed', error: 'The browser answered a different op.' };
+  }
+  if (!r.ok) {
+    return h.done(
+      {
+        markdown: errorMarkdown(op, r),
+        hostExit: r.code === 'no_window' ? 2 : 1,
+        hostDetail: r.code,
+      },
+      r.code,
+      r.tab?.url ?? target.url,
+    );
+  }
+  let data = r.data as DevtoolsPerfData;
+  const tab = r.tab;
+  if (data.op === 'heap' && heapSites && (policy.applies || policy.unavailable)) {
+    // A document that appeared while the snapshot was taken was never authorized.
+    const now = [tab ? tabSiteOrigin(tab) : null, ...(tab?.frameOrigins ?? [null])];
+    const unapproved = now.find((o) => {
+      const site = webOriginOf(o ?? '');
+      return !site || (!heapSites!.has(site) && !isLoopbackPageUrl(site));
+    });
+    if (unapproved !== undefined) {
+      await discardDevtoolsCapture(data.file);
+      return h.refuse(
+        {
+          site: webOriginOf(unapproved ?? '') ?? 'a frame that could not be read',
+          reason: 'unknown_origin',
+        },
+        `The heap snapshot (a document it was not approved for)`,
+        tab?.url ?? target.url,
+      );
+    }
+  }
+  const hasContent = data.op === 'heap' || data.state === 'done';
+  if (hasContent) {
+    const run = data.op !== 'heap' && data.state === 'done' ? data : null;
+    // Provenance that could not be kept whole fails closed while a policy applies.
+    const incomplete: SiteRefusal | null =
+      run && !run.provenanceComplete && (policy.applies || !!policy.unavailable)
+        ? { site: 'documents that could not all be tracked', reason: 'unknown_origin' }
+        : null;
+    const refusal =
+      (tab ? (tabRefusal(tab, policy) ?? framesRefusal(tab.frameOrigins, policy)) : null) ??
+      incomplete ??
+      (run?.documents ?? [])
+        .map((u) => siteRefusal(u, policy))
+        .find((x): x is SiteRefusal => !!x) ??
+      null;
+    if (refusal) {
+      await discardDevtoolsCapture(captureFileOf(data));
+      return h.refuse(refusal, `The ${op} result`, tab?.url ?? target.url);
+    }
+  }
+  // Inside an allowed result, parts that name a refused site are withheld.
+  let withheld = 0;
+  const allowed = (u: string | null | undefined) => {
+    if (!u || !siteRefusal(u, policy)) return true;
+    withheld++;
+    return false;
+  };
+  if (data.op === 'trace' && data.state === 'done') {
+    const keep = (list: NetworkRecord[]) =>
+      list.filter((rec) => {
+        if (!recordRefusal(rec, policy)) return true;
+        withheld++;
+        return false;
+      });
+    data = {
+      ...data,
+      requests: {
+        ...data.requests,
+        slowest: keep(data.requests.slowest),
+        largest: keep(data.requests.largest),
+      },
+    };
+  } else if (data.op === 'coverage' && data.state === 'done') {
+    data = {
+      ...data,
+      summary: { ...data.summary, files: data.summary.files.filter((f) => allowed(f.url)) },
+    };
+  }
+  // Then every string the summary will print (URLs, element labels with an
+  // image's src, function locations, heap constructor names and retainer
+  // paths): one that names a refused site is replaced as a whole.
+  if (data.op === 'heap' || data.state === 'done') {
+    const redacted = withholdRefusedText(data.summary, policy);
+    withheld += redacted.count;
+    data = { ...data, summary: redacted.value } as DevtoolsPerfData;
+  }
+  const head = `## Devtools: ${op}${data.op !== 'heap' && data.state === 'started' ? ' started' : ''}${tabLabel(tab)}`;
+  const lines = [
+    head,
+    '',
+    ...formatPerfData(data, {
+      localFileFor: (u) => worktreeFileForUrl(u, deps.worktreeRoot),
+    }),
+  ];
+  if (withheld) {
+    lines.push(
+      `${withheld} item(s) from sites the policy does not let the agent read were withheld${policy.unavailable ? ` (the site policy could not be read: ${policy.unavailable}; only localhost is shown)` : ''}.`,
+    );
+  }
+  let file = captureFileOf(data);
+  if (file && (policy.applies || policy.unavailable)) {
+    // The raw file holds more than the summary (other frames, other tabs'
+    // processes in a trace, strings in a heap): every site it names is
+    // judged, and a file naming a refused site is not published.
+    const scan = await captureFileOrigins(file.path);
+    const refusedSites = new Set<string>();
+    for (const o of scan.origins) {
+      const r = siteRefusal(o, policy);
+      if (r) refusedSites.add(r.site);
+    }
+    if (refusedSites.size || !scan.complete) {
+      await discardDevtoolsCapture(file);
+      lines.push(
+        `${op === 'heap' ? 'Heap snapshot' : 'Trace'} file: not saved, because it ${
+          refusedSites.size
+            ? `names ${refusedSites.size} site(s) the policy does not let the agent read (a trace records every tab of the browser)`
+            : 'could not be checked in full'
+        }. The summary above is filtered.`,
+      );
+      file = null;
+    }
+  }
+  if (file) {
+    lines.push(
+      ...(await saveDevtoolsCapture(
+        file,
+        op === 'heap' ? 'heap' : 'trace',
+        artifactUploader(sessionId, deps),
+      )),
+    );
+  }
+  const dig = perfDigFurther(data);
+  if (dig) lines.push(dig);
+  lines.push(...(deps.surface ?? DEBUG_BROWSER_SURFACE).trailer(tab));
+  return h.done(
+    { markdown: finish(lines.join('\n')), hostExit: 0, hostDetail: op },
+    perfAuditDetail(data),
+    tab?.url ?? target.url,
+  );
+}
+
+/**
+ * The session's turn ended: stop and discard any trace or coverage it left
+ * running in the debug browser. Never throws.
+ */
+export async function endDevtoolsTurn(
+  sessionId: string,
+  ctx: DevtoolsContext | null = current,
+): Promise<void> {
+  if (!ctx) return;
+  try {
+    await ctx.drive(sessionId, { op: 'end_turn' }, { timeoutMs: 60_000 });
+  } catch {
+    // the desktop app is gone; its runs went with it
+  }
 }

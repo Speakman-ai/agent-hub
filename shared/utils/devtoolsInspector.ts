@@ -23,6 +23,7 @@ import {
   DEVTOOLS_FULL_PAGE_MAX_HEIGHT,
   DEVTOOLS_SCREENSHOT_TEXT_CHARS,
   DEVTOOLS_STORAGE_MAX_ITEMS,
+  isDevtoolsPerfOp,
   parseDevtoolsAction,
   readsChildFrames,
   tabSiteOrigin,
@@ -36,6 +37,8 @@ import {
   type DevtoolsDomData,
   type DevtoolsErrorCode,
   type DevtoolsOkData,
+  type DevtoolsPerfData,
+  type DevtoolsRunConditions,
   type DevtoolsRequest,
   type DevtoolsResult,
   type DevtoolsStorageData,
@@ -45,6 +48,49 @@ import {
 import { MASK, captureSiteOf, type CaptureBodyResult } from './devtoolsCapture.js';
 import type { CaptureRecorder } from './devtoolsRecorder.js';
 import { isDomainHeld } from './devtoolsControl.js';
+
+/** The recorder as a measuring op uses it: it follows the tab's attach state. */
+export type PerfCapture = Pick<
+  CaptureRecorder,
+  'command' | 'watchProtocol' | 'onState' | 'attachState' | 'query' | 'childTargets'
+>;
+
+type PerfAction = Extract<DevtoolsAction, { op: 'trace' | 'coverage' | 'heap' }>;
+
+/**
+ * The runner of the measuring ops (trace, heap, coverage) as the inspector
+ * calls it; the Electron debug browser's is electron/debug-browser-perf.ts.
+ * Its errors carry a `code` (a DevtoolsErrorCode).
+ */
+export interface InspectorPerfRunner {
+  run(req: {
+    owner: string;
+    action: PerfAction;
+    tabId: number;
+    tabUrl: string;
+    capture: PerfCapture;
+    queue: <T>(fn: () => Promise<T>) => Promise<T>;
+    /**
+     * What the control ops have set on a tab (throttling, emulation,
+     * interception): read once, when the recording stops.
+     */
+    conditions?: (tabId: number) => DevtoolsRunConditions;
+  }): Promise<{ data: DevtoolsPerfData; tabId: number; capture: PerfCapture }>;
+  /** Whether a run holds `domain` on the tab, so a page read must leave it enabled. */
+  holds(capture: object, tabId: number, domain: string, sessionId?: string): boolean;
+  endTurn(owner: string): Promise<void>;
+  discard(data: DevtoolsPerfData): Promise<void>;
+  cancel(owner: string, kind: 'trace' | 'coverage'): Promise<DevtoolsPerfData>;
+}
+
+/** An error that names its DevtoolsErrorCode (the perf runner's). */
+function codedError(err: unknown): { code: DevtoolsErrorCode; message: string } | null {
+  if (!(err instanceof Error)) return null;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string'
+    ? { code: code as DevtoolsErrorCode, message: err.message }
+    : null;
+}
 
 /** What the inspector reads of a browser tab. */
 export interface InspectorTabState {
@@ -91,7 +137,9 @@ export type InspectorCapture = Pick<
   | 'isMasked'
   | 'watchProtocol'
   | 'childTargets'
->;
+> &
+  // Measuring ops follow the tab's attach state to stop a run when it detaches.
+  Partial<Pick<CaptureRecorder, 'onState'>>;
 
 /** Events that mean the main document changed. */
 const MAIN_PAGE_EVENTS = new Set(['Page.navigatedWithinDocument', 'Page.documentOpened']);
@@ -133,9 +181,16 @@ export interface InspectorDeps {
   resolve(
     sessionId: string,
     hubUrl: string | null,
-  ): { browser: InspectorBrowser; capture: InspectorCapture | null } | null;
+  ): {
+    browser: InspectorBrowser;
+    capture: InspectorCapture | null;
+    /** The window's control ops, whose per-tab overrides shape a measurement. */
+    control?: { conditionsFor(tabId: number): DevtoolsRunConditions } | null;
+  } | null;
   /** Per-op deadline. */
   timeoutMs?: number;
+  /** Trace, heap and coverage ops; absent, they answer `failed`. */
+  perf?: InspectorPerfRunner;
 }
 
 class OpError extends Error {
@@ -233,7 +288,11 @@ export function createDebugBrowserInspector(deps: InspectorDeps) {
       queues.set(capture, byTab);
     }
     const queue = byTab.get(tabId) ?? { tail: Promise.resolve(), turn: null };
+    let started = false;
+    let gaveUp = false;
     const start = () => {
+      if (gaveUp) return Promise.reject(new OpError('timeout', `${what} gave up waiting.`));
+      started = true;
       const left = deadline - Date.now();
       if (left <= 0) {
         return Promise.reject(
@@ -274,6 +333,69 @@ export function createDebugBrowserInspector(deps: InspectorDeps) {
     void tail.then(() => {
       if (byTab!.get(tabId)?.tail === tail) byTab!.delete(tabId);
     });
+    // The wait is bounded too: a measuring step owns the queue until it is
+    // done (serialOwned), however long that is. Only the wait: a read that
+    // started is bounded by its own deadline above, and its releases finish
+    // before it answers. A read that gave up waiting never runs later.
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(
+        () => {
+          if (started) return;
+          gaveUp = true;
+          reject(new OpError('timeout', `${what} waited for an earlier step and ran out of time.`));
+        },
+        Math.max(0, deadline - Date.now()),
+      );
+      next.then(
+        (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      );
+    });
+  }
+
+  /**
+   * Run a measuring op's protocol step (domain enables and disables, coverage
+   * start and stop) in the tab's queue, owning the queue until the step has
+   * really finished. Unlike `serial`, nothing here is retired on a deadline:
+   * these steps do not check a read turn before each command, so letting the
+   * next read start while one is still running would interleave their
+   * enables and disables. A read queued behind it waits, and times out
+   * waiting if it must, rather than running alongside it. A step on a
+   * client that goes away fails at its next command, so the wait ends.
+   */
+  function serialOwned<T>(
+    capture: InspectorCapture,
+    tabId: number,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    let byTab = queues.get(capture);
+    if (!byTab) {
+      byTab = new Map();
+      queues.set(capture, byTab);
+    }
+    const queue = byTab.get(tabId) ?? { tail: Promise.resolve(), turn: null };
+    const start = async () => {
+      const token = Symbol('devtools perf step');
+      queue.turn = token;
+      try {
+        return await fn();
+      } finally {
+        if (queue.turn === token) queue.turn = null;
+      }
+    };
+    const next = queue.tail.then(start, start);
+    const tail = next.catch(() => {});
+    queue.tail = tail;
+    byTab.set(tabId, queue);
+    void tail.then(() => {
+      if (byTab!.get(tabId)?.tail === tail) byTab!.delete(tabId);
+    });
     return next;
   }
 
@@ -300,6 +422,19 @@ export function createDebugBrowserInspector(deps: InspectorDeps) {
     if (!SESSION_ID_RE.test(req?.sessionId ?? ''))
       return fail('bad_request', 'Invalid session id.');
     const hubUrl = typeof req.hubUrl === 'string' ? req.hubUrl : null;
+    // Runs and kept results belong to the session on its Hub.
+    const owner = `${hubUrl ?? 'local'}|${req.sessionId}`;
+    if (opName === 'end_turn') {
+      await deps.perf?.endTurn(owner);
+      return { ok: true, tab: null, data: { op: 'tabs', tabs: [] } };
+    }
+    // Cancelling touches no page, so it works with no tab or window open.
+    const rawMode = (req.action as { mode?: unknown } | undefined)?.mode;
+    if ((opName === 'trace' || opName === 'coverage') && rawMode === 'cancel') {
+      if (!deps.perf)
+        return fail('failed', 'Performance ops are not available in this app version.');
+      return { ok: true, tab: null, data: await deps.perf.cancel(owner, opName) };
+    }
     const found = deps.resolve(req.sessionId, hubUrl);
     if (!found) return fail('no_window', NO_BROWSER_MESSAGE);
     const { browser, capture } = found;
@@ -344,6 +479,17 @@ export function createDebugBrowserInspector(deps: InspectorDeps) {
     }
     if (!capture) {
       return fail('not_attached', 'Nothing records this browser, so it cannot be inspected.', tab);
+    }
+    if (isDevtoolsPerfOp(action.op)) {
+      return runPerf(
+        action as PerfAction,
+        owner,
+        tab,
+        browser,
+        capture,
+        req,
+        found.control ?? null,
+      );
     }
     // The page the read was authorized for: its origin, and the last
     // navigation the recorder saw. A read that starts or ends on another
@@ -407,6 +553,106 @@ export function createDebugBrowserInspector(deps: InspectorDeps) {
       }
       return fail('failed', message, tab);
     }
+  }
+
+  /**
+   * A trace, heap snapshot or coverage run. Runs around a reload or a
+   * navigation leave the tab on a new page by design, so the answer carries
+   * the tab as it is now and the server judges that page again. A heap
+   * snapshot reads the page the server authorized: it is discarded when the
+   * tab moved on.
+   */
+  async function runPerf(
+    action: PerfAction,
+    owner: string,
+    tab: DevtoolsTabInfo,
+    browser: InspectorBrowser,
+    capture: InspectorCapture,
+    req: DevtoolsRequest,
+    control: { conditionsFor(tabId: number): DevtoolsRunConditions } | null,
+  ): Promise<DevtoolsResult> {
+    const fail = (code: DevtoolsErrorCode, error: string, t: DevtoolsTabInfo | null = tab) =>
+      ({ ok: false, op: action.op, code, error, tab: t }) as const;
+    if (!deps.perf || !capture.onState) {
+      return fail('failed', 'Performance ops are not available in this app version.');
+    }
+    const startMark = capture.query(tab.id, 'navigations', {}, 'human')?.lastId ?? 0;
+    const authorized = req.expectOrigin !== undefined ? req.expectOrigin : tabSiteOrigin(tab);
+    // A heap snapshot holds every document in the renderer: the page is
+    // watched for its whole duration, and any frame change discards it.
+    const frameChanges: string[] = [];
+    const attachedSince = capture.attachState(tab.id)?.since;
+    const unwatchFrames =
+      action.op === 'heap'
+        ? capture.watchProtocol(tab.id, (method, params, sessionId) => {
+            if (pageChanged(method, params, sessionId, true)) frameChanges.push(method);
+          })
+        : () => {};
+    let outcome;
+    try {
+      outcome = await deps.perf.run({
+        owner,
+        action,
+        tabId: tab.id,
+        tabUrl: tab.url,
+        // Same object: domain holds are keyed by the recorder.
+        capture: capture as PerfCapture,
+        queue: (fn) => serialOwned(capture, tab.id, fn),
+        ...(control ? { conditions: (tabId: number) => control.conditionsFor(tabId) } : {}),
+      });
+    } catch (err) {
+      const coded = err instanceof OpError ? err : codedError(err);
+      if (coded) return fail(coded.code, coded.message);
+      const message = (err as Error)?.message || String(err);
+      if (/DevTools connection is (paused|detached|closed)/.test(message)) {
+        return fail('not_attached', notAttachedMessage(tab));
+      }
+      return fail('failed', message);
+    } finally {
+      unwatchFrames();
+    }
+    const { data } = outcome;
+    // The tab the data was recorded on, which a stop may not name: the
+    // server judges that tab's page and frames. When it is gone (or in
+    // another window) nothing about it is known, and a policy refuses it.
+    const sameRecorder = outcome.capture === (capture as PerfCapture);
+    const recordedId = outcome.tabId;
+    const live = sameRecorder ? browser.listTabs().find((t) => t.id === recordedId) : undefined;
+    let now: DevtoolsTabInfo;
+    if (live) {
+      now = {
+        ...tabInfo(live, browser.state().activeId, capture),
+        ...(await frameOrigins(capture, recordedId)),
+      };
+    } else {
+      now = {
+        id: recordedId,
+        url: '',
+        title: '',
+        active: false,
+        loading: false,
+        capture: null,
+        documentOrigin: null,
+        frameOrigins: null,
+      };
+    }
+    if (action.op === 'heap') {
+      const moved =
+        frameChanges.length > 0 ||
+        capture.attachState(tab.id)?.since !== attachedSince ||
+        !live ||
+        tabSiteOrigin(now) !== authorized ||
+        (capture.query(tab.id, 'navigations', {}, 'human')?.lastId ?? 0) !== startMark;
+      if (moved) {
+        await deps.perf.discard(data);
+        return fail(
+          'tab_changed',
+          'The page or one of its frames changed while the heap snapshot was taken, so it was discarded. Run the op again.',
+          now,
+        );
+      }
+    }
+    return { ok: true, tab: now, data };
   }
 
   /**
@@ -581,13 +827,17 @@ export function createDebugBrowserInspector(deps: InspectorDeps) {
     // `cmd` refuses once the turn is over.
     // Registered before it is sent, so a read retired while the enable is
     // pending still turns it off; refused once retired (onEnd throws).
+    // A domain a measuring op holds (a trace waiting for a load, coverage)
+    // stays enabled: disabling it would cut that run short.
     const enable = async (domain: string, sessionId?: string) => {
-      // A domain the agent's control ops keep on (Page, for dialogs) stays on.
-      turn.onEnd(() =>
-        !sessionId && isDomainHeld(capture, tab.id, domain)
-          ? undefined
-          : capture.command(tab.id, `${domain}.disable`, {}, sessionId),
-      );
+      // A domain something else keeps on stays on: Page for the agent's
+      // control ops (dialogs), and any domain a measuring run holds.
+      if (
+        !(!sessionId && isDomainHeld(capture, tab.id, domain)) &&
+        !deps.perf?.holds(capture, tab.id, domain, sessionId)
+      ) {
+        turn.onEnd(() => capture.command(tab.id, `${domain}.disable`, {}, sessionId));
+      }
       await cmd(`${domain}.enable`, {}, sessionId);
     };
     // The page is watched for the whole read, not checked at its two ends:

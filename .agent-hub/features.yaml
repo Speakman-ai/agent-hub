@@ -938,6 +938,43 @@ features:
       - shared/utils/devtoolsRecorder.ts
       - shared/utils/devtoolsInspector.ts
 
+  - id: devtools-agent-perf
+    name: Agent devtools tool measures performance and memory (trace, heap, coverage)
+    aliases: [performance trace, agent trace, heap snapshot, memory leak, detached dom, js coverage, css coverage, lcp, cls, long tasks]
+    description: >-
+      Desktop app only, through the `devtools` ReAct tool on a session's Code mode debug browser.
+      `trace` reloads the tab (or loads a URL) and records a performance trace until load plus a settle
+      time, or records an action window between `start` and `stop` (stops by itself after its duration,
+      at most 60 s). The observation leads with LCP, FCP, CLS, total blocking time and the long-task
+      count, then load timings (TTFB, DOMContentLoaded, load), the LCP element, the largest layout shifts
+      with the nodes that moved, the longest tasks with their top functions by self time (script URL and
+      line), main-thread time by category and the slowest and largest requests. `heap` takes a heap
+      snapshot after a garbage collection and reports size by constructor, the largest objects by exact
+      retained size with a retainer path, and detached DOM nodes by element type with a sample path.
+      `coverage` reports used and unused JS and CSS bytes per file, most unused first. The raw trace and
+      heap snapshot are saved to the session's Artifacts panel (not opened); one over 100 MB stays on
+      the computer and the observation names its path. One trace runs at a time in the app (a second
+      request is told it is busy); runs stop when the tab or window closes, DevTools takes over, the
+      turn ends or their timer fires. Site policy applies as for the other ops: a navigation target and
+      every document the tab showed while recording (frames included) are checked, a raw trace or snapshot that names a refused site is not saved, and a heap snapshot on an "ask" site needs approval.
+    route: /#/chat
+    steps:
+      - Open a session in Code mode in the desktop app and load a local app in the Browser view
+      - Ask the agent to measure the page load
+      - Ask it to check for a memory leak after repeating an action on a page that keeps removed elements in an array
+      - Ask it which CSS and JS is unused on the page
+      - Open the session's Artifacts panel
+    proof:
+      - The trace observation starts with a Headline line (LCP, FCP, CLS, TBT, long tasks) and lists long tasks with function names and file:line
+      - The heap observation lists detached DOM nodes with a retainer path through the leaking array
+      - The coverage observation lists files with unused bytes and percentages, most unused first
+      - The Artifacts panel has a trace .json and a .heapsnapshot that Chrome DevTools loads (Performance and Memory panels)
+    paths:
+      - shared/utils/devtoolsPerf.ts
+      - electron/debug-browser-perf.ts
+      - server/devtools/devtools-perf-format.ts
+      - server/devtools/devtools-captures.ts
+
   - id: code-mode-window
     name: Code mode (VS Code editor on a desktop-run or local-server session)
     aliases: [code mode, open in code mode, code-server, vs code editor, editor window, cloud mode]

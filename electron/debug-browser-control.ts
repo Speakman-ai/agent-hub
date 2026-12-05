@@ -59,6 +59,7 @@ import {
   webOriginOf,
   type DevtoolsErrorCode,
   type DevtoolsRequest,
+  type DevtoolsRunConditions,
   type DevtoolsResult,
   type DevtoolsTabInfo,
 } from '../shared/utils/devtoolsTool.js';
@@ -2621,6 +2622,18 @@ export function createBrowserControl(deps: BrowserControlDeps) {
       const a = acting.get(tabId);
       if (a?.linger) clearTimer(a.linger);
       acting.delete(tabId);
+    },
+    /**
+     * What the control ops have set on a tab now (throttling, emulation,
+     * interception), for measurements taken on it; none when untouched.
+     */
+    conditionsFor(tabId: number): DevtoolsRunConditions {
+      const tc = tabs.get(tabId);
+      return {
+        emulation: { ...(tc?.emulation ?? {}) },
+        throttle: { ...(tc?.throttle ?? {}) },
+        interceptRules: tc?.interceptor?.list().length ?? 0,
+      };
     },
     /** What interception rules did to requests of a tab, by protocol request id. */
     interceptedFor(tabId: number): Record<string, string> {

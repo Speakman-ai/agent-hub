@@ -28,7 +28,10 @@ import {
   parseDevtoolsControlAction,
   type DevtoolsControlAction,
   type DevtoolsControlData,
+  type EmulationState,
+  type ThrottleState,
 } from './devtoolsControl.js';
+import type { CoverageSummary, HeapSummary, TraceSummary } from './devtoolsPerf.js';
 
 export const DEVTOOLS_TOOL = 'devtools';
 
@@ -45,8 +48,20 @@ export const DEVTOOLS_READ_OPS = [
 ] as const;
 export type DevtoolsReadOp = (typeof DEVTOOLS_READ_OPS)[number];
 
-/** Every op the tool accepts: reads, then control ops (devtoolsControl.ts). */
-export const DEVTOOLS_OPS: readonly string[] = [...DEVTOOLS_READ_OPS, ...DEVTOOLS_CONTROL_OPS];
+/** Ops that measure: a trace, a heap snapshot, coverage. Summaries in devtoolsPerf.ts. */
+export const DEVTOOLS_PERF_OPS = ['trace', 'heap', 'coverage'] as const;
+export type DevtoolsPerfOp = (typeof DEVTOOLS_PERF_OPS)[number];
+
+export function isDevtoolsPerfOp(op: string): op is DevtoolsPerfOp {
+  return (DEVTOOLS_PERF_OPS as readonly string[]).includes(op);
+}
+
+/** Every op the tool accepts: reads, control ops (devtoolsControl.ts), then measuring ops. */
+export const DEVTOOLS_OPS: readonly string[] = [
+  ...DEVTOOLS_READ_OPS,
+  ...DEVTOOLS_CONTROL_OPS,
+  ...DEVTOOLS_PERF_OPS,
+];
 export const DEVTOOLS_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_OPS);
 
 /**
@@ -166,6 +181,18 @@ export const DEVTOOLS_FULL_PAGE_MAX_HEIGHT = 8000;
 /** Characters of visible page text returned with a screenshot. */
 export const DEVTOOLS_SCREENSHOT_TEXT_CHARS = 4000;
 
+/** After the load event, a trace or coverage run around a load keeps recording this long. */
+export const DEVTOOLS_SETTLE_DEFAULT_MS = 3000;
+export const DEVTOOLS_SETTLE_MAX_MS = 10_000;
+/** How long a load may take before a trace or coverage run stops waiting for it. */
+export const DEVTOOLS_LOAD_TIMEOUT_MS = 30_000;
+/** A trace started with mode `start` stops by itself after this long. */
+export const DEVTOOLS_TRACE_DEFAULT_MS = 15_000;
+export const DEVTOOLS_TRACE_MAX_MS = 60_000;
+/** Coverage started with mode `start` stops by itself after this long. */
+export const DEVTOOLS_COVERAGE_DEFAULT_MS = 30_000;
+export const DEVTOOLS_COVERAGE_MAX_MS = 120_000;
+
 /** Computed styles returned when `styles` is not given: the ones that explain most layout bugs. */
 export const DEVTOOLS_DEFAULT_STYLES = [
   'display',
@@ -239,7 +266,28 @@ export type DevtoolsAction =
   | ({ op: 'accessibility'; selector?: string; maxNodes?: number } & TabArg)
   | ({ op: 'storage'; kinds: StorageKind[]; filter?: string } & TabArg)
   | ({ op: 'screenshot'; mode: 'viewport' | 'full' | 'element'; selector?: string } & TabArg)
-  | DevtoolsControlAction;
+  | DevtoolsControlAction
+  | ({ op: 'trace' } & DevtoolsCaptureArgs & TabArg)
+  | ({ op: 'coverage' } & DevtoolsCaptureArgs & TabArg)
+  | ({ op: 'heap'; /** Collect garbage first (default). */ gc: boolean } & TabArg);
+
+/**
+ * How a trace or coverage run is framed: around a reload of the tab, around
+ * loading `url` in it, or around an action window between `start` and `stop`
+ * (the run stops by itself after `durationMs`). `cancel` stops a running one
+ * and discards it.
+ */
+export type DevtoolsCaptureMode = 'reload' | 'navigate' | 'start' | 'stop' | 'cancel';
+
+export interface DevtoolsCaptureArgs {
+  mode: DevtoolsCaptureMode;
+  /** navigate: an absolute http(s) URL. */
+  url?: string;
+  /** reload / navigate: keep recording this long after the load event. */
+  settleMs?: number;
+  /** start: stop by itself after this long. */
+  durationMs?: number;
+}
 
 export type DevtoolsParseResult =
   | { ok: true; action: DevtoolsAction }
@@ -273,6 +321,47 @@ function clampLimit(v: unknown, fallback: number): number {
   const n = int(v);
   if (n === undefined) return fallback;
   return Math.min(Math.max(n, 1), DEVTOOLS_LIST_MAX_LIMIT);
+}
+
+function clampMs(v: unknown, min: number, max: number): number | undefined {
+  const n = int(v);
+  return n === undefined ? undefined : Math.min(Math.max(n, min), max);
+}
+
+const CAPTURE_MODES: readonly DevtoolsCaptureMode[] = [
+  'reload',
+  'navigate',
+  'start',
+  'stop',
+  'cancel',
+];
+
+function parseCaptureArgs(op: string, raw: Record<string, unknown>): DevtoolsCaptureArgs | string {
+  const url = str(raw.url);
+  const modeRaw = typeof raw.mode === 'string' ? raw.mode.trim().toLowerCase() : '';
+  const mode = (modeRaw || (url ? 'navigate' : 'reload')) as DevtoolsCaptureMode;
+  if (!CAPTURE_MODES.includes(mode)) {
+    return `devtools ${op} mode must be ${CAPTURE_MODES.join(', ')}`;
+  }
+  if (mode === 'navigate') {
+    let ok = false;
+    try {
+      const u = new URL(url ?? '');
+      ok = u.protocol === 'http:' || u.protocol === 'https:';
+    } catch {
+      ok = false;
+    }
+    if (!ok) return `devtools ${op} mode navigate requires url, an absolute http(s) URL`;
+  }
+  const maxDuration = op === 'trace' ? DEVTOOLS_TRACE_MAX_MS : DEVTOOLS_COVERAGE_MAX_MS;
+  const settleMs = clampMs(raw.settleMs, 0, DEVTOOLS_SETTLE_MAX_MS);
+  const durationMs = clampMs(raw.durationMs, 1000, maxDuration);
+  return {
+    mode,
+    ...(mode === 'navigate' ? { url } : {}),
+    ...((mode === 'reload' || mode === 'navigate') && settleMs !== undefined ? { settleMs } : {}),
+    ...(mode === 'start' && durationMs !== undefined ? { durationMs } : {}),
+  };
 }
 
 const AGO_UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000 };
@@ -561,6 +650,14 @@ export function parseDevtoolsAction(
         action: { op, ...tabArg, mode, ...(mode === 'element' ? { selector } : {}) },
       };
     }
+    case 'trace':
+    case 'coverage': {
+      const args = parseCaptureArgs(op, raw);
+      if (typeof args === 'string') return { ok: false, detail: args };
+      return { ok: true, action: { op, ...tabArg, ...args } };
+    }
+    case 'heap':
+      return { ok: true, action: { op, ...tabArg, gc: raw.gc !== false } };
   }
   return { ok: false, detail: `devtools op ${op} is not supported` };
 }
@@ -575,9 +672,12 @@ export function readsChildFrames(op: string): boolean {
   return op === 'screenshot' || op === 'accessibility';
 }
 
-/** Reads that can expose credentials the page holds: storage values and bodies. */
+/**
+ * Reads that can expose credentials the page holds: storage values, bodies,
+ * and heap snapshots (anything the page keeps in memory).
+ */
 export function isSensitiveDevtoolsRead(action: DevtoolsAction): boolean {
-  if (action.op === 'storage') return true;
+  if (action.op === 'storage' || action.op === 'heap') return true;
   return action.op === 'network_detail' && action.body !== 'none';
 }
 
@@ -596,6 +696,7 @@ export type DevtoolsErrorCode =
   | 'unknown_request'
   | 'bad_request'
   | 'timeout'
+  | 'busy'
   | 'failed';
 
 export interface DevtoolsTabInfo {
@@ -733,6 +834,65 @@ export interface DevtoolsAxData {
   shown: number;
 }
 
+/** A trace or heap snapshot written to disk on the machine running the browser. */
+export interface DevtoolsCaptureFile {
+  path: string;
+  bytes: number;
+  filename: string;
+  contentType: string;
+}
+
+/** What the control ops had set on a recorded tab. */
+export interface DevtoolsRunConditions {
+  emulation: EmulationState;
+  throttle: ThrottleState;
+  /** Interception rules active on the tab. */
+  interceptRules: number;
+}
+
+/** What a trace or coverage run was framed around. */
+interface DevtoolsRunInfo {
+  mode: 'reload' | 'navigate' | 'start';
+  /** The page loaded (reload / navigate). */
+  url: string | null;
+  /** The load event did not fire within DEVTOOLS_LOAD_TIMEOUT_MS. */
+  loadTimedOut?: boolean;
+  /** A `start` run reached its duration and stopped by itself. */
+  autoStopped?: boolean;
+  /** Recording length, ms. */
+  recordedMs: number;
+  /** The tab the data was recorded on. */
+  tabId: number;
+  /**
+   * Web origins of every document the tab showed while recording (main
+   * frame and frames), tracked live: what the data can hold.
+   */
+  documents: string[];
+  /** False when the list could not be kept whole; a policy then refuses the result. */
+  provenanceComplete: boolean;
+  /**
+   * Throttling, emulation and interception set on the tab by the control
+   * ops when the recording stopped; absent when they could not be read.
+   */
+  conditions?: DevtoolsRunConditions;
+}
+
+export type DevtoolsPerfData =
+  | { op: 'trace' | 'coverage'; state: 'started'; stopsInMs: number }
+  | { op: 'trace' | 'coverage'; state: 'cancelled'; stopped: boolean }
+  | ({
+      op: 'trace';
+      state: 'done';
+      summary: TraceSummary;
+      /** Chromium's trace buffer filled; the end of the trace is missing. */
+      dataLoss: boolean;
+      /** From the recorder's network buffer, for the recorded window. */
+      requests: { slowest: NetworkRecord[]; largest: NetworkRecord[]; total: number };
+      file: DevtoolsCaptureFile | null;
+    } & DevtoolsRunInfo)
+  | ({ op: 'coverage'; state: 'done'; summary: CoverageSummary } & DevtoolsRunInfo)
+  | { op: 'heap'; gc: boolean; summary: HeapSummary; file: DevtoolsCaptureFile | null };
+
 export type DevtoolsOkData =
   | { op: 'tabs'; tabs: DevtoolsTabInfo[] }
   | ({ op: 'console' } & DevtoolsListData<
@@ -754,7 +914,8 @@ export type DevtoolsOkData =
   | ({ op: 'accessibility' } & DevtoolsAxData)
   | ({ op: 'storage' } & DevtoolsStorageData)
   | ({ op: 'screenshot' } & DevtoolsScreenshotData)
-  | DevtoolsControlData;
+  | DevtoolsControlData
+  | DevtoolsPerfData;
 
 export type DevtoolsResult =
   | {
@@ -775,8 +936,11 @@ export interface DevtoolsRequest {
   sessionId: string;
   /** The Hub the session belongs to; null for a session of the local server. */
   hubUrl: string | null;
-  /** `probe` answers whether the session has a Code mode window. */
-  action: DevtoolsAction | { op: 'probe' };
+  /**
+   * `probe` answers whether the session has a Code mode window; `end_turn`
+   * stops and discards the session's running trace and coverage.
+   */
+  action: DevtoolsAction | { op: 'probe' } | { op: 'end_turn' };
   /**
    * The origin the server checked policy for. Electron refuses the op when
    * the tab is on another origin by the time it runs.

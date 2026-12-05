@@ -1676,3 +1676,48 @@ describe('the devtools router', () => {
     ).toMatchObject({ ok: false, code: 'no_window' });
   });
 });
+
+describe('the devtools router and measurements', () => {
+  it('passes a trace or coverage result through as the inspector built it', async () => {
+    const w = fakeWorld();
+    const frozen = { emulation: {}, throttle: { cpuRate: 4 }, interceptRules: 0 };
+    const result = {
+      ok: true as const,
+      tab: { id: 1 } as any,
+      data: { op: 'trace', state: 'done', conditions: frozen } as any,
+    };
+    const router = createDevtoolsRouter({
+      inspector: { run: vi.fn(async () => result) },
+      resolve: () => ({ browser: w.browser, control: w.control, folder: null }),
+    });
+    // The tab has no throttling now: the result keeps what the recording ran under.
+    const r = await router.run({
+      sessionId: 's1',
+      hubUrl: null,
+      action: { op: 'trace', mode: 'stop' } as any,
+    });
+    expect((r as any).data.conditions).toEqual(frozen);
+  });
+
+  it('conditionsFor reports what the control ops set on a tab', async () => {
+    const w = fakeWorld();
+    expect(w.control.conditionsFor(1)).toEqual({ emulation: {}, throttle: {}, interceptRules: 0 });
+    const router = createDevtoolsRouter({
+      inspector: { run: vi.fn() },
+      resolve: () => ({ browser: w.browser, control: w.control, folder: null }),
+    });
+    for (const raw of [
+      { op: 'throttle', network: 'slow3g', cpu: 4 },
+      { op: 'emulate', device: 'iphone-15' },
+    ]) {
+      const action = JSON.parse(JSON.stringify(act(raw)));
+      expect(await router.run({ sessionId: 's1', hubUrl: null, action })).toMatchObject({
+        ok: true,
+      });
+    }
+    expect(w.control.conditionsFor(1)).toMatchObject({
+      throttle: { cpuRate: 4, network: { preset: 'slow3g' } },
+      emulation: { device: 'iphone-15' },
+    });
+  });
+});

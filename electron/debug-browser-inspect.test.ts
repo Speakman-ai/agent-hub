@@ -75,6 +75,8 @@ function setup(
     noWindow?: boolean;
     noCapture?: boolean;
     childTargets?: Array<{ sessionId: string; type: string; url: string }>;
+    perf?: NonNullable<Parameters<typeof createDebugBrowserInspector>[0]['perf']>;
+    control?: { conditionsFor(tabId: number): any };
   } = {},
 ) {
   const tabs = opts.tabs ?? [tab(1, 'http://localhost:3000/'), tab(2, 'https://shop.example.com/')];
@@ -130,14 +132,21 @@ function setup(
       return () => watchers.delete(w);
     }) as never,
     childTargets: vi.fn(() => opts.childTargets ?? []),
+    onState: vi.fn(() => () => {}),
   };
   const resolve = vi.fn((_sessionId: string, _hubUrl: string | null) =>
-    opts.noWindow ? null : { browser, capture: opts.noCapture ? null : capture },
+    opts.noWindow
+      ? null
+      : { browser, capture: opts.noCapture ? null : capture, control: opts.control ?? null },
   );
-  const inspector = createDebugBrowserInspector({ resolve, timeoutMs: 200 });
+  const inspector = createDebugBrowserInspector({
+    resolve,
+    timeoutMs: 200,
+    ...(opts.perf ? { perf: opts.perf } : {}),
+  });
   const run = (action: Record<string, unknown>, extra: Partial<DevtoolsRequest> = {}) =>
     inspector.run({ sessionId: 's-1', hubUrl: HUB, action: action as never, ...extra });
-  return { run, resolve, capture, sent, command, emit, attach };
+  return { run, resolve, capture, sent, command, emit, attach, tabs };
 }
 
 const okData = (r: DevtoolsResult) => {
@@ -1054,5 +1063,296 @@ describe('debug browser inspector: a retired read has no effects', () => {
     expect(domEnable).toBeGreaterThanOrEqual(0);
     expect(during.filter((m) => m === 'DOM.disable')).toHaveLength(1);
     expect(domDisable).toBeGreaterThan(during.indexOf('DOM.getOuterHTML'));
+  });
+});
+
+describe('measuring ops', () => {
+  const frameTree = (origin: string) => () => ({
+    frameTree: { frame: { id: 'F', securityOrigin: origin }, childFrames: [] },
+  });
+  /** A perf runner whose `run` answers with data recorded on the asked tab (or `tabId`). */
+  const perf = (
+    over: Partial<Record<'run' | 'holds' | 'endTurn' | 'discard' | 'cancel', unknown>> & {
+      tabId?: number;
+    } = {},
+  ) => {
+    const { tabId, run: inner, ...rest } = over as Record<string, any>;
+    const answer =
+      inner ??
+      (async () => ({ op: 'trace' as const, state: 'started' as const, stopsInMs: 15000 }));
+    return {
+      cancel: vi.fn(async (_o: string, op: string) => ({ op, state: 'cancelled', stopped: true })),
+      holds: vi.fn(() => false),
+      endTurn: vi.fn(async () => {}),
+      discard: vi.fn(async () => {}),
+      ...rest,
+      run: vi.fn(async (req: any) => ({
+        data: await answer(req),
+        tabId: tabId ?? req.tabId,
+        capture: req.capture,
+      })),
+    };
+  };
+
+  it('hands trace, heap and coverage to the perf runner with the session as owner', async () => {
+    const p = perf();
+    const t = setup({
+      perf: p as never,
+      commands: { 'Page.getFrameTree': frameTree('http://localhost:3000') },
+    });
+    const r = await t.run({ op: 'trace', mode: 'start' });
+    expect(r).toMatchObject({ ok: true, data: { op: 'trace', state: 'started' }, tab: { id: 1 } });
+    expect(p.run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: `${HUB}|s-1`,
+        tabId: 1,
+        capture: t.capture,
+        action: { op: 'trace', mode: 'start' },
+      }),
+    );
+  });
+
+  it('reports the tab as it is after a run that navigated', async () => {
+    const tabs = [tab(1, 'http://localhost:3000/')];
+    const p = perf({
+      run: vi.fn(async () => {
+        tabs[0].url = 'http://localhost:4000/next';
+        return { op: 'coverage', state: 'cancelled', stopped: false };
+      }),
+    });
+    const t = setup({
+      perf: p as never,
+      tabs,
+      commands: { 'Page.getFrameTree': () => frameTree(new URL(tabs[0].url).origin)() },
+    });
+    const r = await t.run({ op: 'coverage', mode: 'navigate', url: 'http://localhost:4000/next' });
+    expect(r).toMatchObject({
+      ok: true,
+      tab: { url: 'http://localhost:4000/next', documentOrigin: 'http://localhost:4000' },
+    });
+  });
+
+  it('reports the tab the data was recorded on, not the tab a stop named', async () => {
+    const tabs = [tab(1, 'http://localhost:3000/'), tab(2, 'http://localhost:4000/')];
+    const p = perf({
+      tabId: 2,
+      run: async () => ({ op: 'coverage', state: 'cancelled', stopped: false }),
+    });
+    const t = setup({
+      perf: p as never,
+      tabs,
+      activeId: 1,
+      commands: {
+        'Page.getFrameTree': (_p: unknown) => frameTree('http://localhost:4000')(),
+      },
+    });
+    const r = await t.run({ op: 'coverage', mode: 'stop' });
+    expect(r).toMatchObject({ ok: true, tab: { id: 2, url: 'http://localhost:4000/' } });
+  });
+
+  it('a recording tab that is gone is reported with nothing known about it', async () => {
+    const p = perf({
+      tabId: 7,
+      run: async () => ({ op: 'trace', state: 'cancelled', stopped: false }),
+    });
+    const t = setup({
+      perf: p as never,
+      commands: { 'Page.getFrameTree': frameTree('http://localhost:3000') },
+    });
+    const r = await t.run({ op: 'trace', mode: 'stop' });
+    expect(r).toMatchObject({ ok: true, tab: { id: 7, url: '', frameOrigins: null } });
+  });
+
+  it('discards a heap snapshot when the tab moved to another site meanwhile', async () => {
+    const tabs = [tab(1, 'http://localhost:3000/')];
+    const heap = { op: 'heap', gc: true, summary: {}, file: { path: '/x' } };
+    const p = perf({
+      run: vi.fn(async () => {
+        tabs[0].url = 'http://127.0.0.1:9999/';
+        return heap;
+      }),
+    });
+    const t = setup({
+      perf: p as never,
+      tabs,
+      commands: { 'Page.getFrameTree': () => frameTree(new URL(tabs[0].url).origin)() },
+    });
+    expect(await t.run({ op: 'heap' })).toMatchObject({ ok: false, code: 'tab_changed' });
+    expect(p.discard).toHaveBeenCalledWith(heap);
+  });
+
+  it('maps runner errors to result codes', async () => {
+    const { PerfOpError } = await import('./debug-browser-perf.js');
+    const p = perf({
+      run: vi.fn(async () => {
+        throw new PerfOpError('busy', 'Another session is tracing.');
+      }),
+    });
+    const t = setup({
+      perf: p as never,
+      commands: { 'Page.getFrameTree': frameTree('http://localhost:3000') },
+    });
+    expect(await t.run({ op: 'trace' })).toMatchObject({
+      ok: false,
+      code: 'busy',
+      error: 'Another session is tracing.',
+    });
+    expect(await setup().run({ op: 'heap' })).toMatchObject({ ok: false, code: 'failed' });
+  });
+
+  it('end_turn stops the session\u2019s runs even without a window', async () => {
+    const p = perf();
+    const t = setup({ perf: p as never, noWindow: true });
+    expect(await t.run({ op: 'end_turn' })).toMatchObject({ ok: true });
+    expect(p.endTurn).toHaveBeenCalledWith(`${HUB}|s-1`);
+    expect(await t.run({ op: 'coverage', mode: 'cancel' })).toMatchObject({
+      ok: true,
+      data: { op: 'coverage', state: 'cancelled', stopped: true },
+    });
+    expect(p.cancel).toHaveBeenCalledWith(`${HUB}|s-1`, 'coverage');
+    expect(t.resolve).not.toHaveBeenCalled();
+  });
+
+  it('a page read leaves a domain a run holds enabled', async () => {
+    const p = perf({ holds: vi.fn((_c: unknown, _t: number, d: string) => d === 'DOM') });
+    const t = setup({
+      perf: p as never,
+      commands: {
+        'Page.getFrameTree': frameTree('http://localhost:3000'),
+        'DOM.getDocument': () => ({ root: { nodeId: 1 } }),
+        'DOM.querySelectorAll': () => ({ nodeIds: [5] }),
+        'DOM.getOuterHTML': () => ({ outerHTML: '<p></p>' }),
+        'DOM.getBoxModel': () => ({ model: {} }),
+      },
+    });
+    expect(await t.run({ op: 'dom', selector: 'p', styles: 'none' })).toMatchObject({ ok: true });
+    const methods = t.sent.map((x) => x.method);
+    expect(methods).toContain('DOM.enable');
+    expect(methods).not.toContain('DOM.disable');
+    expect(methods).toContain('Page.disable');
+  });
+});
+
+describe('heap snapshot frame guard', () => {
+  it('discards a snapshot when a frame changed while it was taken', async () => {
+    const heap = { op: 'heap', gc: true, summary: {}, file: { path: '/x' } };
+    let emit: (m: string, p?: unknown, s?: string) => void = () => {};
+    const p = {
+      cancel: vi.fn(),
+      holds: vi.fn(() => false),
+      endTurn: vi.fn(async () => {}),
+      discard: vi.fn(async () => {}),
+      run: vi.fn(async (req: any) => {
+        emit('Page.frameAttached', { frameId: 'child' });
+        return { data: heap, tabId: req.tabId, capture: req.capture };
+      }),
+    };
+    const t = setup({
+      perf: p as never,
+      commands: {
+        'Page.getFrameTree': () => ({
+          frameTree: {
+            frame: { id: 'F', securityOrigin: 'http://localhost:3000' },
+            childFrames: [],
+          },
+        }),
+      },
+    });
+    emit = t.emit;
+    expect(await t.run({ op: 'heap' })).toMatchObject({ ok: false, code: 'tab_changed' });
+    expect(p.discard).toHaveBeenCalledWith(heap);
+  });
+});
+
+describe('measuring steps own the tab queue until they finish', () => {
+  it('a page read never runs while a stalled perf cleanup is still sending commands', async () => {
+    let finishDisable: () => void = () => {};
+    const perfDone = { value: false };
+    const p = {
+      cancel: vi.fn(),
+      holds: vi.fn(() => false),
+      endTurn: vi.fn(async () => {}),
+      discard: vi.fn(async () => {}),
+      run: vi.fn(async (req: any) => {
+        // A cleanup whose CSS.disable answers long after any read deadline.
+        await req.queue(async () => {
+          await req.capture.command(req.tabId, 'CSS.disable', {});
+          await req.capture.command(req.tabId, 'DOM.disable', {});
+        });
+        perfDone.value = true;
+        return {
+          data: { op: 'coverage', state: 'cancelled', stopped: true },
+          tabId: req.tabId,
+          capture: req.capture,
+        };
+      }),
+    };
+    const t = setup({
+      perf: p as never,
+      commands: {
+        'Page.getFrameTree': () => ({
+          frameTree: {
+            frame: { id: 'F', securityOrigin: 'http://localhost:3000' },
+            childFrames: [],
+          },
+        }),
+        'CSS.disable': () => new Promise<object>((r) => (finishDisable = () => r({}))),
+        'DOM.getDocument': () => ({ root: { nodeId: 1 } }),
+        'DOM.querySelectorAll': () => ({ nodeIds: [5] }),
+        'DOM.getOuterHTML': () => ({ outerHTML: '<p></p>' }),
+        'DOM.getBoxModel': () => ({ model: {} }),
+      },
+    });
+    const perfOp = t.run({ op: 'coverage', mode: 'stop' });
+    await vi.waitFor(() => expect(t.sent.map((x) => x.method)).toContain('CSS.disable'));
+    // The read waits behind the stalled step and gives up (timeoutMs 200) without running.
+    const read = await t.run({ op: 'dom', selector: 'p', styles: 'none' });
+    expect(read).toMatchObject({ ok: false, code: 'timeout' });
+    expect(t.sent.map((x) => x.method)).not.toContain('DOM.getDocument');
+    expect(t.sent.map((x) => x.method)).not.toContain('DOM.enable');
+    // The disable finally answers: the step finishes alone, then reads run again.
+    finishDisable();
+    await perfOp;
+    expect(perfDone.value).toBe(true);
+    const methods = t.sent.map((x) => x.method);
+    expect(methods.indexOf('DOM.disable')).toBeGreaterThan(methods.indexOf('CSS.disable'));
+    expect(methods).not.toContain('DOM.enable');
+    expect(await t.run({ op: 'dom', selector: 'p', styles: 'none' })).toMatchObject({ ok: true });
+  });
+});
+
+describe('measuring ops read the control conditions through the runner', () => {
+  it('hands the runner a reader for what the control ops set on the tab', async () => {
+    const run = vi.fn(async (req: any) => ({
+      data: { op: 'trace', state: 'started', stopsInMs: 15000 },
+      tabId: req.tabId,
+      capture: req.capture,
+    }));
+    const control = {
+      conditionsFor: vi.fn(() => ({ emulation: {}, throttle: { cpuRate: 2 }, interceptRules: 0 })),
+    };
+    const t = setup({
+      perf: {
+        run,
+        holds: vi.fn(() => false),
+        endTurn: vi.fn(),
+        discard: vi.fn(),
+        cancel: vi.fn(),
+      } as never,
+      control,
+      commands: {
+        'Page.getFrameTree': () => ({
+          frameTree: { frame: { id: 'F', securityOrigin: 'http://localhost:3000' } },
+        }),
+      },
+    });
+    await t.run({ op: 'trace', mode: 'start' });
+    const passed = run.mock.calls[0][0];
+    expect(passed.conditions(1)).toEqual({
+      emulation: {},
+      throttle: { cpuRate: 2 },
+      interceptRules: 0,
+    });
+    expect(control.conditionsFor).toHaveBeenCalledWith(1);
   });
 });

@@ -11,6 +11,7 @@ import { desktopRunPreviewStep } from './desktop-runner/local-preview-react.js';
 import {
   devtoolsAvailableFor,
   devtoolsPromptSection,
+  endDevtoolsTurn,
   getDevtoolsContext,
   runDevtoolsReActStep,
 } from './devtools/devtools-react.js';
@@ -6674,6 +6675,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // so the session is no longer `working`. Without this the cached
           // `sessions.state` and the sidebar glyph stay stuck until a refetch.
           recomputeSessionState(stmts, sessionId, { agentId, broadcast });
+          // Stopped or interrupted: the turn ends here, and so does any trace
+          // or coverage run it started.
+          void endDevtoolsTurn(sessionId, getDevtoolsContext());
           drainQueue(sessionId);
           return;
         }
@@ -7010,6 +7014,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               }`,
             );
           }
+          // The turn ended with an error: its trace or coverage run ends too.
+          void endDevtoolsTurn(sessionId, getDevtoolsContext());
           drainQueue(sessionId);
           return;
         }
@@ -7458,6 +7464,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                         { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
                       ),
                   }),
+                  // A cloud session run here stores its traces and heap snapshots on its Hub.
+                  runsForHub: isCloudRunLocalSession(sessionId),
+                  agentId: agent.id,
+                  worktreeRoot: effectiveCwd,
                   saveScreenshot: (imageBase64, mime) =>
                     screenshotObservationLines(
                       saveBrowserScreenshot({
@@ -8163,6 +8173,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const chainCancelled = isReactChainCancelRequested(sessionId);
         if (chainCancelled) postReactChainCancelNotice(sessionId);
         shouldAutoContinue = budgetResult.ok && !chainCancelled && !awaitingUserInput;
+        // A trace or coverage run must not outlive the turn that started it.
+        if (!shouldAutoContinue) void endDevtoolsTurn(sessionId, getDevtoolsContext());
 
         // Epic mode: the turn ends with the epic ready but the agent did not
         // ask to start it. Ask here so the person is never left guessing.

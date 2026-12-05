@@ -1043,7 +1043,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   function driveDevtools(
     sessionId: string,
     action: DevtoolsRequest['action'],
-    opts: { expectOrigin?: string | null; expectRequestUrl?: string } = {},
+    opts: { expectOrigin?: string | null; expectRequestUrl?: string; timeoutMs?: number } = {},
   ): Promise<DevtoolsResult> {
     const id = randomUUID();
     const op = action.op;
@@ -1056,7 +1056,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
           code: 'timeout',
           error: 'The desktop app did not answer the devtools op in time.',
         });
-      }, devtoolsOpTimeoutMs);
+      }, opts.timeoutMs ?? devtoolsOpTimeoutMs);
       pendingDevtools.set(id, { op, resolve, timer });
       const request: DevtoolsRequest = {
         sessionId,
@@ -2612,6 +2612,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     driveDevtools,
     /** Site policy and approvals of desktop-run sessions, from their Hub. */
     sitePolicy,
+    /** The cloud Hub of a session this machine runs, or null. */
+    hubUrlOf: (sessionId: string): string | null => sessionLink(sessionId)?.hubUrl ?? null,
     /** Ask main for a turn snapshot (Code mode's Agent changes view); local chat turns use it too. */
     snapshotTurn,
     /** Preview verify through the session's Hub. */

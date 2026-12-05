@@ -160,6 +160,7 @@ import {
 } from '../shared/utils/desktopRunnerProtocol.js';
 import { createDebugBrowserInspector, handleDevtoolsOpMessage } from './debug-browser-inspect.js';
 import { createDevtoolsRouter } from './debug-browser-control.js';
+import { createDebugBrowserPerf, nodePerfFiles } from './debug-browser-perf.js';
 import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
 import {
   createCodeServerQuitGuard,
@@ -976,8 +977,14 @@ const turnChanges = createTurnChanges({
 // dependency-security-guards.test.ts); a hidden window still paints, so
 // capturePage works.
 // The agent's devtools tool: each session reads only its own window's browser.
+// Traces and heap snapshots stream to files here; the bundled server uploads
+// them as session artifacts and removes them.
 const debugBrowserInspector = createDebugBrowserInspector({
   resolve: (sessionId, hubUrl) => codeModeWindows.debugBrowserFor(sessionId, hubUrl),
+  perf: createDebugBrowserPerf({
+    files: nodePerfFiles(path.join(app.getPath('userData'), 'devtools-captures')),
+    log: (message) => console.log(message),
+  }),
 });
 // Reads go to the inspector; control, evaluate and interception ops to the window's controller.
 const devtoolsRouter = createDevtoolsRouter({
