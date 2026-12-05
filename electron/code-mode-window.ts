@@ -52,6 +52,7 @@ import {
   type BrowserState,
   type TabView,
 } from './debug-browser.js';
+import { createCaptureRecorder, type CaptureWebContents } from './debug-browser-capture.js';
 import type { BrowserKeyAction } from './code-mode-shortcuts.js';
 
 export const CODE_MODE_SHELL_CHANNELS = {
@@ -429,7 +430,14 @@ export function createCodeModeWindow(opts: {
   let browserLayout: BrowserLayout | null = null;
   const browserSplit = opts.browserSplit ?? memoryBrowserSplit();
 
+  // Records each tab's console, errors and traffic for the agent's tools.
+  const capture = createCaptureRecorder({ log });
+
   const browser = createDebugBrowser({
+    captureStatus: (tabId) => {
+      const state = capture.attachState(tabId)?.state;
+      return state === 'recording' || state === 'paused' || state === 'detached' ? state : null;
+    },
     createView: (adopt) => {
       const view = new WebContentsView({
         webPreferences: { ...DEBUG_BROWSER_WEB_PREFERENCES },
@@ -458,6 +466,19 @@ export function createCodeModeWindow(opts: {
     onKey: (event, input) => onKey('browser')(event, input as KeyInput),
     log,
   });
+
+  browser.events.on('tab-created', ({ id }: { id: number }) => {
+    const wc = browser.webContentsOf(id);
+    if (!wc) return;
+    try {
+      capture.addTab(id, wc as unknown as CaptureWebContents);
+    } catch (err) {
+      // Recording is optional; the tab works without it.
+      log(`[code-mode] recording tab ${id} failed: ${(err as Error)?.message ?? err}`);
+    }
+  });
+  browser.events.on('tab-closed', ({ id }: { id: number }) => capture.removeTab(id));
+  capture.onState(() => sendBrowserState());
 
   function flushInserts() {
     if (panelState.state !== 'ready' || panel.webContents.isDestroyed()) return;
@@ -812,6 +833,14 @@ export function createCodeModeWindow(opts: {
       case 'stop':
         browser.stop();
         break;
+      case 'capture': {
+        // The person pauses or resumes recording of the active tab.
+        const active = browser.state().activeId;
+        if (active === null) break;
+        if (capture.attachState(active)?.state === 'paused') capture.resume(active);
+        else capture.pause(active);
+        break;
+      }
       case 'hide':
         toggleBrowser(false);
         break;
@@ -894,6 +923,7 @@ export function createCodeModeWindow(opts: {
   win.on('closed', () => {
     opts.panels.unregister(panelId);
     browser.dispose();
+    capture.dispose();
     if (!editor.webContents.isDestroyed()) editor.webContents.close();
     if (!panel.webContents.isDestroyed()) panel.webContents.close();
   });
@@ -962,6 +992,7 @@ export function createCodeModeWindow(opts: {
       return opened.ok ? { ok: true } : opened;
     },
     debugBrowser: () => (win.isDestroyed() ? null : browser),
+    browserCapture: () => (win.isDestroyed() ? null : capture),
     focusedPane: () => (win.isDestroyed() || !win.isFocused() ? null : pane),
     setCloseGuard(guard) {
       closeGuard = guard;

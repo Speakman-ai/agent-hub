@@ -513,6 +513,11 @@ export interface BrowserTabState {
   canGoForward: boolean;
   /** The page's process is gone or hung; the pane offers Reload. */
   crashed: 'gone' | 'unresponsive' | null;
+  /**
+   * Whether the page's activity is being recorded for the agent
+   * (debug-browser-capture.ts); absent when nothing records this browser.
+   */
+  capture?: 'recording' | 'paused' | 'detached' | null;
 }
 
 export interface BrowserState {
@@ -536,6 +541,8 @@ export interface DebugBrowserDeps {
   internalPorts(): readonly number[];
   /** This machine's interface addresses; defaults to os.networkInterfaces(). */
   localAddresses?(): readonly string[];
+  /** A tab's recording state for the toolbar indicator. */
+  captureStatus?(tabId: number): BrowserTabState['capture'];
   /** Called whenever tabs, the active tab or the message change. Tabs may be empty. */
   onState(state: BrowserState): void;
   /** A tab's content got keyboard focus. */
@@ -578,6 +585,7 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
 
   function tabState(tab: Tab): BrowserTabState {
     const wc = tab.view.webContents;
+    const capture = deps.captureStatus ? { capture: deps.captureStatus(tab.id) ?? null } : {};
     if (!live(tab)) {
       return {
         id: tab.id,
@@ -588,6 +596,7 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
         canGoBack: false,
         canGoForward: false,
         crashed: 'gone',
+        ...capture,
       };
     }
     // Pages choose their title and URL; cap what goes to the window page.
@@ -601,6 +610,7 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
       canGoBack: wc.navigationHistory.canGoBack(),
       canGoForward: wc.navigationHistory.canGoForward(),
       crashed: tab.crashed,
+      ...capture,
     };
   }
 
@@ -947,7 +957,9 @@ export type BrowserCommand =
   | { op: 'closeTab'; tabId: number }
   | { op: 'activate'; tabId: number }
   | { op: 'navigate'; url: string }
-  | { op: 'back' | 'forward' | 'reload' | 'stop' | 'devtools' | 'hide' | 'orientation' };
+  | {
+      op: 'back' | 'forward' | 'reload' | 'stop' | 'devtools' | 'hide' | 'orientation' | 'capture';
+    };
 
 const SIMPLE_OPS = new Set([
   'back',
@@ -957,6 +969,7 @@ const SIMPLE_OPS = new Set([
   'devtools',
   'hide',
   'orientation',
+  'capture',
 ]);
 
 /** Validate a command from the shell page; anything malformed is null. */

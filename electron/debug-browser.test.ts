@@ -729,6 +729,7 @@ describe('commands from the window page', () => {
     });
     expect(parseBrowserCommand({ op: 'closeTab', tabId: 2 })).toEqual({ op: 'closeTab', tabId: 2 });
     expect(parseBrowserCommand({ op: 'devtools' })).toEqual({ op: 'devtools' });
+    expect(parseBrowserCommand({ op: 'capture' })).toEqual({ op: 'capture' });
     for (const bad of [
       null,
       'x',

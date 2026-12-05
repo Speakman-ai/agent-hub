@@ -18,6 +18,7 @@ type Tab = {
   canGoBack: boolean;
   canGoForward: boolean;
   crashed: null;
+  capture?: 'recording' | 'paused' | 'detached' | null;
 };
 
 const tab = (id: number, extra: Partial<Tab> = {}): Tab => ({
@@ -66,6 +67,24 @@ function shell() {
 }
 
 describe('the browser tab strip in the window page', () => {
+  it('shows whether the active tab is recorded and toggles it', () => {
+    const { push, doc, browserCommand } = shell();
+    const button = doc.getElementById('browser-capture') as HTMLButtonElement;
+    push([tab(1)], 1);
+    expect(button.hidden).toBe(true);
+    push([tab(1, { capture: 'recording' }), tab(2, { capture: 'paused' })], 1);
+    expect(button.hidden).toBe(false);
+    expect(button.dataset.state).toBe('recording');
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.title).toContain('Click to pause');
+    push([tab(1, { capture: 'recording' }), tab(2, { capture: 'paused' })], 2);
+    expect(button.dataset.state).toBe('paused');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(doc.getElementById('browser-capture-label')!.textContent).toBe('Paused');
+    button.click();
+    expect(browserCommand).toHaveBeenCalledWith({ op: 'capture' });
+  });
+
   it('a click on a tab while the address bar has focus activates that tab', () => {
     const { dom, doc, push, tabEl, browserCommand } = shell();
     push([tab(1), tab(2)], 2);
