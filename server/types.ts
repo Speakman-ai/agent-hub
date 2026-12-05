@@ -2626,6 +2626,8 @@ export interface Stmts {
   getMessageById: Stmt;
   getLastMessage: Stmt;
   getLastAssistantMessage: Stmt;
+  getFirstUserMessage: Stmt;
+  countUserMessages: Stmt;
 
   // Heartbeat logs
   addHeartbeatLog: Stmt;

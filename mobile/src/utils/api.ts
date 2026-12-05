@@ -2564,6 +2564,11 @@ export const api = {
     fetchJSON(
       `/projects/${encodeURIComponent(projectId)}/pulls/${encodeURIComponent(String(prNumber))}/verification`,
     ),
+  /** The session behind a native PR and its first prompt (`{ intent }`, null when none). */
+  getPullIntent: (projectId: string, prNumber: number | string) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/pulls/${encodeURIComponent(String(prNumber))}/intent`,
+    ),
   /** Reset the session worktree to its base and clear `changes_ready`. */
   discardSessionChanges: (sessionId: any) =>
     fetchJSON(`/sessions/${sessionId}/discard-changes`, { method: 'POST' }),

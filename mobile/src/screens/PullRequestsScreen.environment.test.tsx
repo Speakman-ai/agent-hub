@@ -23,6 +23,7 @@ vi.mock('../context/SidebarContext', () => ({ SidebarContext: {} }));
 vi.mock('../components/VerificationEvidenceCard', () => ({
   PullVerificationEvidenceCard: () => null,
 }));
+vi.mock('../components/PullIntentCard', () => ({ PullIntentCard: () => null }));
 vi.mock('../utils/api', () => ({
   api: {
     getPullPreviewState: vi.fn(),

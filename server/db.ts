@@ -6539,6 +6539,12 @@ function initDb(dataDir: string): void {
     getLastAssistantMessage: db.prepare(
       "SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1",
     ),
+    getFirstUserMessage: db.prepare(
+      "SELECT * FROM messages WHERE session_id = ? AND role = 'user' ORDER BY created_at ASC, rowid ASC LIMIT 1",
+    ),
+    countUserMessages: db.prepare(
+      "SELECT COUNT(*) AS count FROM messages WHERE session_id = ? AND role = 'user'",
+    ),
 
     // Heartbeat logs
     addHeartbeatLog: db.prepare(
