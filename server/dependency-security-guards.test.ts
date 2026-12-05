@@ -1571,6 +1571,22 @@ describe('unpatched advisories (containment guards)', () => {
       flags: { dev: true },
       why: 'the fix is only on the days-old minimatch 11 rewrite and eslint, typescript-eslint and electron-builder declare ^3/^5/^9/^10; dev-only lint and packaging globs from committed config',
     },
+    // Patched but incompatible. GHSA-c6wh-w8c3-cv3g (an absolute `ignore`
+    // pattern is skipped when `root`/`cwd` contains braces) is fixed only in
+    // glob 14.0.6. Root's glob 7 copy has two callers, both on the callback
+    // API glob 14 removed: @electron/asar 3.4.1 (pinned exactly by
+    // app-builder-lib) wraps `promisify(glob.glob)` in crawlfs, and rimraf 2
+    // (temp -> electron-winstaller) passes a callback too. Neither passes an
+    // `ignore` option, and their roots are packaging and temp paths.
+    {
+      workspace: 'root',
+      pkg: 'glob',
+      advisory: ['GHSA-c6wh-w8c3-cv3g'],
+      vulnerableRange: '< 14.0.6',
+      dependents: ['@electron/asar', 'rimraf'],
+      flags: { dev: true },
+      why: 'the fix is only on glob 14, which dropped the callback API that @electron/asar 3.4.1 (exact pin from app-builder-lib) and rimraf 2 call; dev-only packaging, and neither caller passes an ignore pattern',
+    },
     {
       workspace: 'server',
       pkg: 'minimatch',
@@ -1583,7 +1599,7 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['glob', 'readdir-glob'],
       why: 'readdir-glob declares minimatch ^5 and the fix is only on 11; no request data is ever used as a pattern',
     },
-    // Patched but incompatible. Thirteen node-tar advisories (PAX header
+    // Patched but incompatible. Twenty node-tar advisories (PAX header
     // parsing, symlink containment escapes, extraction deadlocks and DoS) are
     // fixed only in tar 8, a rewrite to promises and web streams that drops
     // callbacks, Node streams and the `sync` option. node-gyp (`^7.5.4`) and
@@ -1612,6 +1628,9 @@ describe('unpatched advisories (containment guards)', () => {
         'GHSA-gvrf-jx37-rjv5',
         'GHSA-4pf9-5fpx-xmr6',
         'GHSA-p96f-8xj2-g85p',
+        'GHSA-xm6h-2993-3ch9',
+        'GHSA-9239-v992-p74f',
+        'GHSA-9hmx-4f52-v64x',
       ],
       vulnerableRange: '< 8.0.2',
       dependents: ['app-builder-lib', 'node-gyp'],
