@@ -31,8 +31,11 @@ import type { ReadableStream as WebReadableStream } from 'stream/web';
 import {
   CODE_SERVER_ASSETS,
   CODE_SERVER_VERSION,
+  codeServerAssetUrl,
   codeServerTarget,
+  EDITOR_NOT_CONFIGURED_REASON,
   type CodeServerAsset,
+  type EditorDownloadBase,
 } from './code-server-release.js';
 import { EDITOR_BRIDGE_ENV_PREFIX, ENFORCED_SETTINGS_ENV } from './code-mode-editor-protocol.js';
 import {
@@ -44,6 +47,7 @@ import {
 
 export type CodeServerErrorCode =
   | 'unsupported-platform'
+  | 'not-configured'
   | 'download'
   | 'checksum'
   | 'extract'
@@ -102,6 +106,12 @@ export interface CodeServerRuntimeOptions {
   /** Effective arch (arm64 on Apple Silicon even under Rosetta). */
   arch?: string;
   fetch?: typeof fetch;
+  /**
+   * Where the pinned build is downloaded from (resolveEditorDownloadBase).
+   * Missing means not configured: an installed build still runs, a download
+   * fails with `not-configured`.
+   */
+  downloadBase?: EditorDownloadBase;
   env?: NodeJS.ProcessEnv;
   /** Unix session sockets go here; userData paths can exceed the 104-byte socket limit. */
   socketDir?: string;
@@ -169,6 +179,33 @@ export interface CodeServerRuntime {
 
 const LOOPBACK = '127.0.0.1';
 const MARKER = '.agent-hub-sha256';
+/** Install dirs (and their staging dirs) this runtime or an earlier app version created. */
+const VERSION_DIR_RE = /^\d+\.\d+\.\d+(?:-ah\d+)?(?:\.partial)?$/;
+
+/**
+ * Editor installs under rootDir other than `keep`: earlier pinned versions,
+ * including Coder's stock build, and their staging dirs. The profile dirs
+ * (user-data, extensions, data) never match.
+ */
+export async function staleInstallDirs(rootDir: string, keep: string): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await fsp.readdir(rootDir);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const name of names.sort()) {
+    if (name === keep || name === `${keep}.partial` || !VERSION_DIR_RE.test(name)) continue;
+    try {
+      if ((await fsp.lstat(path.join(rootDir, name))).isDirectory())
+        out.push(path.join(rootDir, name));
+    } catch {
+      // Gone already.
+    }
+  }
+  return out;
+}
 const OUTPUT_TAIL_BYTES = 4096;
 const PROGRESS_STEP_BYTES = 1024 * 1024;
 
@@ -522,6 +559,10 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const fetchImpl = options.fetch ?? fetch;
+  const downloadBase: EditorDownloadBase = options.downloadBase ?? {
+    configured: false,
+    reason: EDITOR_NOT_CONFIGURED_REASON,
+  };
   const baseEnv = options.env ?? process.env;
   const socketDir = options.socketDir ?? os.tmpdir();
   const healthTimeoutMs = options.healthTimeoutMs ?? 60_000;
@@ -551,6 +592,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
   let ensuring: Promise<CodeServerInstall> | null = null;
   let preparing: Promise<CodeServerProfileFiles> | null = null;
   let extensionReady: Promise<void> | null = null;
+  let cleanedUp: Promise<void> | null = null;
   const ensureListeners = new Set<CodeServerProgressListener>();
   const shutdown = new AbortController();
 
@@ -573,10 +615,10 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     }
   }
 
-  async function download(asset: CodeServerAsset, dest: string): Promise<string> {
+  async function download(asset: CodeServerAsset, url: string, dest: string): Promise<string> {
     let res: Response;
     try {
-      res = await fetchImpl(asset.url, { redirect: 'follow', signal: shutdown.signal });
+      res = await fetchImpl(url, { redirect: 'follow', signal: shutdown.signal });
     } catch (err) {
       throw new CodeServerError(
         'download',
@@ -587,7 +629,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     if (!res.ok || !res.body) {
       throw new CodeServerError(
         'download',
-        `Could not download the code editor (HTTP ${res.status} from ${new URL(asset.url).host}).`,
+        `Could not download the code editor (HTTP ${res.status} from ${new URL(url).host}).`,
       );
     }
     const totalBytes = Number(res.headers.get('content-length')) || asset.size;
@@ -654,13 +696,19 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
   async function install(asset: CodeServerAsset): Promise<CodeServerInstall> {
     const result = { version: CODE_SERVER_VERSION, installDir, nodePath };
     if (await isInstalled(asset)) return result;
+    // There is no other source: an unconfigured build does not guess one.
+    if (!downloadBase.configured) throw new CodeServerError('not-configured', downloadBase.reason);
 
     const downloadsDir = path.join(rootDir, 'downloads');
     const archive = path.join(downloadsDir, `${asset.name}.part`);
     const staging = `${installDir}.partial`;
     await fsp.mkdir(downloadsDir, { recursive: true });
     try {
-      const digest = await download(asset, archive);
+      const digest = await download(
+        asset,
+        codeServerAssetUrl(downloadBase.baseUrl, asset),
+        archive,
+      );
       emit({ phase: 'verify' });
       if (digest !== asset.sha256) {
         throw new CodeServerError(
@@ -1026,7 +1074,27 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     };
     entry.instance = instance;
     log(`code-server: ready for ${entry.folder} on ${origin} (pid ${instance.pid})`);
+    removeStaleInstalls();
     return instance;
+  }
+
+  /**
+   * Once per app run, after the pinned build has started: delete the installs
+   * it replaced, so an upgrade from Coder's stock build or an earlier
+   * revision frees their space. Never awaited by a start; a dir that cannot
+   * be removed (Windows, a file in use) is retried on the next run.
+   */
+  function removeStaleInstalls(): void {
+    cleanedUp ??= (async () => {
+      for (const dir of await staleInstallDirs(rootDir, CODE_SERVER_VERSION)) {
+        try {
+          await fsp.rm(dir, { recursive: true, force: true });
+          log(`code-server: removed the old editor install ${path.basename(dir)}`);
+        } catch (err) {
+          log(`code-server: could not remove ${dir}: ${errorText(err)}`);
+        }
+      }
+    })();
   }
 
   /**

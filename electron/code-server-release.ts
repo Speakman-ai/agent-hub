@@ -1,15 +1,65 @@
+import { releaseBucketBaseUrl, UPDATE_FEED_PREFIX } from './update-feed.mjs';
+
 /**
- * The code-server release Code mode downloads. Pinned by version and SHA-256
- * so a first launch fetches exactly the bytes reviewed here.
+ * The code-server build Code mode downloads: our own build (editor-build/),
+ * pinned by file name, SHA-256 and size so a first launch fetches exactly the
+ * bytes published by .github/workflows/editor-build.yml.
  *
- * Coder's standalone tarballs bundle their own Node, so the user installs
- * nothing. The hashes are the per-asset digests GitHub publishes on the
- * release (`gh api repos/coder/code-server/releases/tags/v<version>`).
- * To bump: change the version, then copy each tarball's digest from that
- * response, and confirm the Windows asset still ships `lib/node.exe`.
+ * The bucket those files live in is not written here: its name embeds the
+ * AWS account id, which stays out of the repo. A packaged app takes it from
+ * the update feed the release scripts bake into app-update.yml (see
+ * resolveEditorDownloadBase). Whatever serves the bytes, they must match the
+ * hash below.
+ *
+ * To point the app at a new build, run
+ * `node editor-build/scripts/editor-build.mjs release-ts manifest.json` on the
+ * published manifest and paste the output over the constants below.
  */
 
-export const CODE_SERVER_VERSION = '4.146.0';
+// The upstream code-server release our build starts from, our build revision
+// on top of it (`revision` in editor-build/upstream.json), and the files.
+export const CODE_SERVER_UPSTREAM_VERSION = '4.146.0';
+export const CODE_SERVER_REVISION = 2;
+
+export const CODE_SERVER_ASSETS: Record<CodeServerTarget, CodeServerAsset> = {
+  'darwin-arm64': {
+    name: 'code-server-4.146.0-ah2-macos-arm64.tar.gz',
+    sha256: '3e7aa029e9a4c3537b0575c946bd3b9d7efcf9ff015736b2bc8f99558ab4c023',
+    size: 198855181,
+  },
+  'darwin-x64': {
+    name: 'code-server-4.146.0-ah2-macos-amd64.tar.gz',
+    sha256: '32de9e6b9693962320bbabaabc963501cdd1fcf3009af04248d662c44c686392',
+    size: 216662547,
+  },
+  'linux-arm64': {
+    name: 'code-server-4.146.0-ah2-linux-arm64.tar.gz',
+    sha256: '53a8b4da8225e845cde82d8dc154f498daabed7335f8b2575a718691eddcbc26',
+    size: 210314985,
+  },
+  'linux-x64': {
+    name: 'code-server-4.146.0-ah2-linux-amd64.tar.gz',
+    sha256: '4035380e30f027a5b8653c4094974bfa598a3f587900ad33c7c4ddd3643dc348',
+    size: 209136054,
+  },
+  'win32-x64': {
+    name: 'code-server-4.146.0-ah2-windows-amd64.tar.gz',
+    sha256: '7aa3d840d63d99069e125bb53b6f5f2f818f8fc8e650fb58186f60659af796f0',
+    size: 198145480,
+  },
+};
+
+/** `<upstream>-ah<revision>`; also the install directory name under userData. */
+export const CODE_SERVER_VERSION = `${CODE_SERVER_UPSTREAM_VERSION}-ah${CODE_SERVER_REVISION}`;
+
+/** Key prefix of the published builds in the release bucket. */
+export const CODE_SERVER_RELEASE_PREFIX = 'code-server';
+
+/**
+ * Developer override for unpackaged runs: the https root of a bucket (or any
+ * server) laid out like the release bucket. Packaged builds ignore it.
+ */
+export const EDITOR_DOWNLOAD_BASE_ENV = 'AGENT_HUB_EDITOR_DOWNLOAD_BASE';
 
 export type CodeServerTarget =
   | 'darwin-arm64'
@@ -19,56 +69,107 @@ export type CodeServerTarget =
   | 'win32-x64';
 
 export interface CodeServerAsset {
-  /** Release asset file name. */
+  /** File name under `code-server/<version>/` in the release bucket. */
   name: string;
-  url: string;
   sha256: string;
   /** Bytes, used for progress when the response has no Content-Length. */
   size: number;
 }
 
-function asset(os: string, arch: string, sha256: string, size: number): CodeServerAsset {
-  const name = `code-server-${CODE_SERVER_VERSION}-${os}-${arch}.tar.gz`;
-  return {
-    name,
-    url: `https://github.com/coder/code-server/releases/download/v${CODE_SERVER_VERSION}/${name}`,
-    sha256,
-    size,
-  };
+/** Where to fetch an asset from a release bucket root. */
+export function codeServerAssetUrl(baseUrl: string, asset: CodeServerAsset): string {
+  return `${baseUrl.replace(/\/+$/, '')}/${CODE_SERVER_RELEASE_PREFIX}/${CODE_SERVER_VERSION}/${asset.name}`;
 }
 
-export const CODE_SERVER_ASSETS: Record<CodeServerTarget, CodeServerAsset> = {
-  'darwin-arm64': asset(
-    'macos',
-    'arm64',
-    'aaf5fc548965bf9d9142951083877ac7391e13d1b4df3d2dbcfd739231250ea3',
-    247022529,
-  ),
-  'darwin-x64': asset(
-    'macos',
-    'amd64',
-    '57f4df733efc49651c7174eb32cf165c355e56aa96d307bfec5b482d33bfcbb3',
-    270040616,
-  ),
-  'linux-arm64': asset(
-    'linux',
-    'arm64',
-    '3df88f7f1feecce3583ab0109c5f6bf14f90ae3a44939b4257ccd9850ef37a6e',
-    266539939,
-  ),
-  'linux-x64': asset(
-    'linux',
-    'amd64',
-    'cf7e82ca5fe1df664d43a43d900c3c9710f8f3403a5e8d0e18f6a12d10d7401b',
-    266502310,
-  ),
-  'win32-x64': asset(
-    'windows',
-    'amd64',
-    'd56dd8cbd4db4df00d3004fb1d37ca473f0f47dfff7b2d212993ab53a55e46bb',
-    249230679,
-  ),
-};
+export type EditorDownloadBase =
+  | { configured: true; baseUrl: string; source: 'release-feed' | 'env' }
+  | { configured: false; reason: string };
+
+export const EDITOR_NOT_CONFIGURED_REASON =
+  "Code mode's editor is not configured in this build: it was built without the release bucket (AGENT_HUB_RELEASE_BUCKET), so the app does not know where to download the editor from.";
+
+/**
+ * A bucket root URL, or null. https only, except plain http to a loopback
+ * host for a developer serving the files locally. No credentials, query or
+ * fragment.
+ */
+export function normalizeDownloadBase(raw: string | undefined | null): string | null {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return null;
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  return url.href.replace(/\/+$/, '');
+}
+
+/**
+ * The release bucket root a packaged app was built for, from its update feed
+ * URL (`<bucket root>/desktop/stable`, written into app-update.yml by the
+ * release scripts). Null for any other shape.
+ */
+export function downloadBaseFromFeedUrl(feedUrl: string | null): string | null {
+  if (!feedUrl) return null;
+  const suffix = `/${UPDATE_FEED_PREFIX}`;
+  const trimmed = feedUrl.replace(/\/+$/, '');
+  if (!trimmed.endsWith(suffix)) return null;
+  const base = normalizeDownloadBase(trimmed.slice(0, -suffix.length));
+  // `.invalid` is the placeholder feed of a build made without the release scripts.
+  if (!base || !base.startsWith('https://') || new URL(base).hostname.endsWith('.invalid')) {
+    return null;
+  }
+  return base;
+}
+
+/**
+ * Where this app downloads the editor from.
+ *
+ * - Packaged: the bucket the release scripts baked in (the update feed's
+ *   root). The launch environment is never read, as for the updater. A
+ *   build made without the release scripts has no feed and reports that the
+ *   editor is not configured.
+ * - Unpackaged (`npm run dev:local`): `AGENT_HUB_EDITOR_DOWNLOAD_BASE`, else
+ *   the bucket from `AGENT_HUB_RELEASE_BUCKET` / `AGENT_HUB_RELEASE_REGION`.
+ *
+ * Never a guessed default: an unconfigured build fails with a readable
+ * message, and the session opens in chat.
+ */
+export function resolveEditorDownloadBase(input: {
+  isPackaged: boolean;
+  /** resolvePackagedFeedUrl(); null when the build has no feed. */
+  packagedFeedUrl: string | null;
+  env: NodeJS.ProcessEnv;
+}): EditorDownloadBase {
+  if (input.isPackaged) {
+    const base = downloadBaseFromFeedUrl(input.packagedFeedUrl);
+    return base
+      ? { configured: true, baseUrl: base, source: 'release-feed' }
+      : { configured: false, reason: EDITOR_NOT_CONFIGURED_REASON };
+  }
+  const override = input.env[EDITOR_DOWNLOAD_BASE_ENV];
+  if (typeof override === 'string' && override.trim()) {
+    const base = normalizeDownloadBase(override);
+    return base
+      ? { configured: true, baseUrl: base, source: 'env' }
+      : {
+          configured: false,
+          reason: `${EDITOR_DOWNLOAD_BASE_ENV} must be an https URL (or http to localhost) with no credentials, query or fragment.`,
+        };
+  }
+  if ((input.env.AGENT_HUB_RELEASE_BUCKET ?? '').trim()) {
+    const base = normalizeDownloadBase(releaseBucketBaseUrl(input.env));
+    if (base) return { configured: true, baseUrl: base, source: 'env' };
+  }
+  return {
+    configured: false,
+    reason: `${EDITOR_NOT_CONFIGURED_REASON} For a development run, set ${EDITOR_DOWNLOAD_BASE_ENV} or AGENT_HUB_RELEASE_BUCKET.`,
+  };
+}
 
 /**
  * Release target for a Node platform/arch pair, or null when code-server has

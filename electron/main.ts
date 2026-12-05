@@ -60,7 +60,11 @@ import {
   type ScopedAuthRecord,
 } from './remote-auth-scope.js';
 import { resolveEffectiveArch } from './effective-arch.js';
-import { codeModeSupport, codeServerArch } from './code-server-release.js';
+import {
+  codeModeSupport,
+  codeServerArch,
+  resolveEditorDownloadBase,
+} from './code-server-release.js';
 import { probeInstallerUrl } from './release-asset-probe.js';
 import { probeRemoteConnection } from './remote-connection-probe.js';
 import {
@@ -464,8 +468,19 @@ const codeServerArchHere = codeServerArch(
 // openCodeMode, the View menu leaves out its items, and an open is refused.
 const codeModeHere = codeModeSupport(process.platform, codeServerArchHere);
 if (!codeModeHere.supported) console.log(`[code-mode] ${codeModeHere.reason}`);
+// Our editor build lives in the release bucket the app was built for, read
+// from the packaged update feed like the updater does; never a guessed URL.
+const editorDownloadBase = resolveEditorDownloadBase({
+  isPackaged: app.isPackaged,
+  packagedFeedUrl: app.isPackaged
+    ? resolvePackagedFeedUrl(process.resourcesPath, UNCONFIGURED_FEED_URL)
+    : null,
+  env: process.env,
+});
+if (!editorDownloadBase.configured) console.log(`[code-mode] ${editorDownloadBase.reason}`);
 const codeServerRuntime = createCodeServerRuntime({
   rootDir: path.join(USER_DATA, 'code-server'),
+  downloadBase: editorDownloadBase,
   ...(bundledEditorExtension ? { extension: bundledEditorExtension } : {}),
   arch: codeServerArchHere,
   log: (message) => console.log(message),

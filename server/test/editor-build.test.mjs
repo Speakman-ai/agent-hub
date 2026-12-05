@@ -282,7 +282,10 @@ describe('manifest', () => {
 
   it('prints TypeScript for electron/code-server-release.ts', () => {
     const ts = renderReleaseTs(buildManifest(pin, records(), base));
-    expect(ts).toContain("export const CODE_SERVER_VERSION = '4.146.0-ah1';");
+    expect(ts).toContain("export const CODE_SERVER_UPSTREAM_VERSION = '4.146.0';");
+    expect(ts).toContain('export const CODE_SERVER_REVISION = 1;');
+    // The bucket name carries the account id, so no URL is printed.
+    expect(ts).not.toContain('https://');
     expect(ts).toContain(
       'export const CODE_SERVER_ASSETS: Record<CodeServerTarget, CodeServerAsset> = {',
     );
@@ -290,11 +293,18 @@ describe('manifest', () => {
       [
         "  'win32-x64': {",
         "    name: 'code-server-4.146.0-ah1-windows-amd64.tar.gz',",
-        "    url: 'https://releases-test.s3.us-east-2.amazonaws.com/code-server/4.146.0-ah1/code-server-4.146.0-ah1-windows-amd64.tar.gz',",
         `    sha256: '${sha('e')}',`,
         '    size: 1004,',
         '  },',
       ].join('\n'),
+    );
+  });
+
+  it('refuses to print a manifest whose version disagrees with its tag and revision', () => {
+    const m = buildManifest(pin, records(), base);
+    expect(() => renderReleaseTs({ ...m, version: '4.146.0-ah9' })).toThrow(/does not match/);
+    expect(() => renderReleaseTs({ ...m, upstream: { ...m.upstream, tag: 'main' } })).toThrow(
+      /upstream\.tag/,
     );
   });
 
