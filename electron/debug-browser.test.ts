@@ -472,6 +472,32 @@ describe('the browser profile', () => {
     expect(await decide('data:image/png;base64,AAAA')).toBe(false);
   });
 
+  it('grants geolocation only to a tab main allows it for', () => {
+    let check: ((wc: unknown, p: string) => boolean) | null = null;
+    let request: ((wc: unknown, p: string, cb: (g: boolean) => void) => void) | null = null;
+    const ses = {
+      setPermissionRequestHandler: (h: typeof request) => (request = h),
+      setPermissionCheckHandler: (h: typeof check) => (check = h),
+      getUserAgent: () => 'UA',
+      setUserAgent: vi.fn(),
+      on: vi.fn(),
+      resolveHost: async () => ({ endpoints: [] }),
+      webRequest: { onBeforeRequest: vi.fn() },
+    } as unknown as DebugBrowserSession;
+    configureDebugBrowserSession(ses, {
+      internalPorts: () => [],
+      downloadsDir: '/d',
+      appName: 'a',
+      allowPermission: (id, p) => id === 7 && p === 'geolocation',
+    });
+    expect(check!({ id: 7 }, 'geolocation')).toBe(true);
+    expect(check!({ id: 8 }, 'geolocation')).toBe(false);
+    expect(check!({ id: 7 }, 'media')).toBe(false);
+    const granted = vi.fn();
+    request!({ id: 7 }, 'geolocation', granted);
+    expect(granted).toHaveBeenCalledWith(true);
+  });
+
   it('main applies the Hub credential injector to the default session only', () => {
     const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
     const injectors = main.match(/[\w.]+\.webRequest\.onBeforeSendHeaders/g) ?? [];
@@ -667,6 +693,52 @@ describe('tab bookkeeping', () => {
     expect(last().message).toBe(SCHEME_MESSAGE);
   });
 
+  it("the agent's navigate and new tab go through the same refusals as the address bar", () => {
+    const { browser, views } = setup();
+    browser.open('localhost:3000');
+    const id = browser.state().activeId!;
+    expect(browser.navigateTab(id, 'http://127.0.0.1:3051/')).toEqual({
+      ok: false,
+      message: INTERNAL_PORT_MESSAGE,
+    });
+    expect(browser.navigateTab(id, 'file:///etc/passwd')).toMatchObject({ ok: false });
+    expect(browser.navigateTab(id, 'javascript:alert(1)')).toMatchObject({ ok: false });
+    expect(browser.navigateTab(99, 'http://localhost:4000/')).toMatchObject({ ok: false });
+    expect(browser.navigateTab(id, 'localhost:4000/x')).toEqual({ ok: true });
+    expect(views[0].webContents.loadURL).toHaveBeenLastCalledWith('http://localhost:4000/x');
+    expect(browser.openTab('http://localhost:4100/')).toMatchObject({ ok: false });
+    const opened = browser.openTab('example.com');
+    expect(opened).toMatchObject({ ok: true });
+    expect(browser.state().activeId).toBe((opened as { tabId: number }).tabId);
+    expect(browser.openTab()).toMatchObject({ ok: true });
+  });
+
+  it('back, forward and reload of one tab say when there is nowhere to go', () => {
+    const { browser, views } = setup();
+    const id = browser.newTab()!;
+    expect(browser.historyTab(id, 'reload')).toBe(false);
+    expect(browser.historyTab(id, 'back')).toBe(false);
+    browser.navigateTab(id, 'localhost:3000');
+    views[0].webContents.history.push('x');
+    expect(browser.historyTab(id, 'back')).toBe(true);
+    expect(views[0].webContents.navigationHistory.goBack).toHaveBeenCalled();
+    expect(browser.historyTab(id, 'reload')).toBe(true);
+  });
+
+  it("reports a person's clicks and keys in a tab, not pointer moves", () => {
+    const { browser, views } = setup();
+    const id = browser.newTab()!;
+    const seen: unknown[] = [];
+    browser.events.on('tab-input', (e) => seen.push(e));
+    fire(views[0].webContents, 'input-event', {}, { type: 'mouseMove' });
+    fire(views[0].webContents, 'input-event', {}, { type: 'mouseDown' });
+    fire(views[0].webContents, 'input-event', {}, { type: 'keyDown' });
+    expect(seen).toEqual([
+      { id, type: 'mouseDown' },
+      { id, type: 'keyDown' },
+    ]);
+  });
+
   it('shows a reload affordance for a crashed or hung tab instead of a blank page', () => {
     const { browser, views, attached, last } = setup();
     browser.open('localhost:3000');
@@ -730,7 +802,12 @@ describe('commands from the window page', () => {
     expect(parseBrowserCommand({ op: 'closeTab', tabId: 2 })).toEqual({ op: 'closeTab', tabId: 2 });
     expect(parseBrowserCommand({ op: 'devtools' })).toEqual({ op: 'devtools' });
     expect(parseBrowserCommand({ op: 'capture' })).toEqual({ op: 'capture' });
+    expect(parseBrowserCommand({ op: 'resetControl', tabId: 3 })).toEqual({
+      op: 'resetControl',
+      tabId: 3,
+    });
     for (const bad of [
+      { op: 'resetControl' },
       null,
       'x',
       { op: 'closeTab', tabId: '2' },

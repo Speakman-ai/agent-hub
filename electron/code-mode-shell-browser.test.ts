@@ -20,6 +20,7 @@ type Tab = {
   crashed: null;
   capture?: 'recording' | 'paused' | 'detached' | null;
   unmasked?: boolean;
+  control?: { badge: string | null; detail: string[]; acting: boolean } | null;
 };
 
 const tab = (id: number, extra: Partial<Tab> = {}): Tab => ({
@@ -118,6 +119,38 @@ describe('the browser tab strip in the window page', () => {
       anchor: { x: expect.any(Number), y: expect.any(Number) },
     });
     expect(`${button.title}${button.textContent}`).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it("shows the agent's interception and emulation with a one-click Reset, and when it acts", () => {
+    const { push, doc, browserCommand } = shell();
+    const badge = doc.getElementById('browser-control') as HTMLElement;
+    const acting = doc.getElementById('browser-acting') as HTMLElement;
+    push([tab(1, { control: { badge: null, detail: [], acting: false } })], 1);
+    expect(badge.hidden).toBe(true);
+    expect(acting.hidden).toBe(true);
+    push(
+      [
+        tab(1, {
+          control: {
+            badge: '1 intercept · Slow 3G',
+            detail: ['Intercept r1 stub 200 */api/* (2 hits)'],
+            acting: true,
+          },
+        }),
+        tab(2),
+      ],
+      1,
+    );
+    expect(badge.hidden).toBe(false);
+    expect(doc.getElementById('browser-control-label')!.textContent).toBe('1 intercept · Slow 3G');
+    expect(badge.title).toContain('r1 stub 200');
+    expect(acting.hidden).toBe(false);
+    (doc.getElementById('browser-control-reset') as HTMLButtonElement).click();
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'resetControl', tabId: 1 });
+    // Another tab with nothing active hides it.
+    push([tab(1, { control: { badge: 'x', detail: [], acting: false } }), tab(2)], 2);
+    expect(badge.hidden).toBe(true);
+    expect(`${badge.title}${acting.textContent}`).not.toMatch(/[\u2013\u2014]/);
   });
 
   it('a click on a tab while the address bar has focus activates that tab', () => {

@@ -121,6 +121,30 @@ const TABLE: Record<DevtoolsActionKind, Record<keyof typeof SITES, Outcome>> = {
     remembered: 'run',
     noSite: 'refuse',
   },
+  // Loading a URL meets block rules only, like the cloud browser's navigate.
+  navigate: {
+    loopback: 'run',
+    localhostName: 'run',
+    blocked: 'refuse',
+    blockedSubdomain: 'refuse',
+    ask: 'run',
+    allowed: 'run',
+    unlisted: 'run',
+    remembered: 'run',
+    noSite: 'refuse',
+  },
+  // Clicks and typing pause on an ask site, like the cloud browser's click and type.
+  input: {
+    loopback: 'run',
+    localhostName: 'run',
+    blocked: 'refuse',
+    blockedSubdomain: 'refuse',
+    ask: 'ask',
+    allowed: 'run',
+    unlisted: 'run',
+    remembered: 'run',
+    noSite: 'refuse',
+  },
   evaluate: {
     loopback: 'run',
     localhostName: 'run',

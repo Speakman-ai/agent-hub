@@ -39,6 +39,11 @@ import {
   type HubSitePolicyClient,
 } from './devtools-site-policy.js';
 import { clipUtf8StringToMaxBytes } from '../utf8-clip.js';
+import { runDevtoolsControlStep } from './devtools-control-react.js';
+import {
+  isDevtoolsControlOp,
+  type DevtoolsControlAction,
+} from '../../shared/utils/devtoolsControl.js';
 import {
   readsChildFrames,
   tabSiteOrigin,
@@ -48,6 +53,7 @@ import {
   type DevtoolsRequest,
   type DevtoolsResult,
   type DevtoolsTabInfo,
+  desktopOnlyOpMessage,
 } from '../../shared/utils/devtoolsTool.js';
 import type {
   CaptureAttachState,
@@ -151,7 +157,7 @@ export const DEVTOOLS_NOT_HERE_MARKDOWN = [
 
 export { isLoopbackPageUrl };
 
-function originOf(url: string): string | null {
+export function originOf(url: string): string | null {
   try {
     const u = new URL(url);
     return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
@@ -361,7 +367,7 @@ export function recordRefusal(rec: CaptureRecord, policy: SitePolicy): SiteRefus
   return null;
 }
 
-function refusalMarkdown(
+export function refusalMarkdown(
   op: string,
   what: string,
   refusal: SiteRefusal,
@@ -411,18 +417,30 @@ export async function devtoolsAvailableFor(
 export function devtoolsPromptSection(firstMessage: boolean): string {
   if (!firstMessage) {
     return `\n\n## Debug browser (devtools tool)
-This session's Code mode window has a debug browser. Read it with \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Ops: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`.`;
+This session's Code mode window has a debug browser. Use \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Read: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`. Drive and change: \`navigate\`, \`click\`, \`type\`, \`press\`, \`wait\`, \`evaluate\`, \`intercept\`, \`emulate\`, \`throttle\` and more; \`status\` lists what is active.`;
   }
   return `\n\n## Debug browser (devtools tool)
-This session's Code mode window has a debug browser (the **Browser view**) that records console, errors and network over the DevTools protocol. Read it with the \`devtools\` ReAct tool (naked \`<agenthub:react>\` block, never a code fence). Every op takes optional \`tab\` (an id from \`tabs\`; default the active tab). List ops take \`limit\` and \`since\` (a record id, \`"5m"\`, or an ISO time); results show newest last with counts and a hint when cut.
+This session's Code mode window has a debug browser (the **Browser view**) that records console, errors and network over the DevTools protocol, and that you can drive. Use the \`devtools\` ReAct tool (naked \`<agenthub:react>\` block, never a code fence). Every op takes optional \`tab\` (an id from \`tabs\`; default the active tab). List ops take \`limit\` and \`since\` (a record id, \`"5m"\`, or an ISO time); results show newest last with counts and a hint when cut.
+Read:
 - \`{"tool":"devtools","op":"tabs"}\`: open tabs, URLs and recording state.
 - \`{"op":"console","level":["error","warning"],"text":"…"}\` and \`{"op":"errors"}\` (uncaught exceptions and unhandled rejections, with stacks).
-- \`{"op":"network","status":["4xx","5xx","failed"],"type":["Fetch","XHR"],"url":"/api/*","method":"POST","failed":true}\` lists requests by id; \`{"op":"network_detail","id":42,"body":"response"}\` shows headers, timing, initiator and the body (\`"request"\` for the posted body, \`"none"\` for headers only, \`maxBytes\` to read more).
-- \`{"op":"dom","selector":"#app","styles":["display","color"],"rules":true}\`: outer HTML, box model, computed styles (default a layout subset; \`"all"\` for every property) and matched CSS rules. \`index\` picks among several matches.
-- \`{"op":"accessibility","selector":"form"}\`: the accessibility tree as indented text (whole page without \`selector\`).
-- \`{"op":"storage","kind":["cookies","local","session","indexeddb"],"filter":"…"}\`: cookies with attributes, localStorage and sessionStorage, IndexedDB names. Cookie values and secret-looking values are masked.
+- \`{"op":"network","status":["4xx","5xx","failed"],"type":["Fetch","XHR"],"url":"/api/*","method":"POST","failed":true}\` lists requests by id (requests your interception rules touched are marked); \`{"op":"network_detail","id":42,"body":"response"}\` shows headers, timing, initiator and the body (\`"request"\` for the posted body, \`"none"\` for headers only, \`maxBytes\` to read more).
+- \`{"op":"dom","selector":"#app","styles":["display","color"],"rules":true}\`: outer HTML, box model, computed styles and matched CSS rules. \`index\` picks among several matches.
+- \`{"op":"accessibility","selector":"form"}\`: the accessibility tree as indented text.
+- \`{"op":"storage","kind":["cookies","local","session","indexeddb"],"filter":"…"}\`: cookies, localStorage, sessionStorage, IndexedDB names. Cookie values and secret-looking values are masked.
 - \`{"op":"screenshot","mode":"viewport|full|element","selector":"…"}\`: saves an image and returns its path plus the page's visible text.
-Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken. Local dev origins are open; other sites follow the human's site policy, and storage or body reads there may wait for their approval.`;
+Drive (targets are CSS, XPath \`//…\`, or visible text / label / placeholder; \`index\` picks a match; ops wait up to \`timeoutMs\` for the element to be visible, enabled and not covered, and report what they acted on and the page after):
+- \`{"op":"navigate","url":"localhost:3000/login"}\`, \`back\`, \`forward\`, \`reload\`; \`{"op":"new_tab","url":"…"}\`, \`{"op":"switch_tab","tab":2}\`, \`{"op":"close_tab","tab":2}\`. Only http and https load; Agent Hub's own ports are refused.
+- \`{"op":"click","target":"Sign in"}\` (\`"double":true\`, \`"button":"right"\`, \`"modifiers":["Shift"]\`), \`{"op":"hover","target":"…"}\`, \`{"op":"type","target":"#email","text":"a@b.c","submit":true}\` (replaces the field; \`"append":true\` adds), \`{"op":"select","target":"#country","value":"France"}\`, \`{"op":"press","keys":["Tab","Control+A","Enter"]}\`, \`{"op":"scroll","direction":"down|up|top|bottom","target":"…"}\`, \`{"op":"upload","target":"input[type=file]","files":["fixtures/a.png"]}\` (paths inside the session worktree only).
+- \`{"op":"wait","for":"load|domcontentloaded|networkidle"}\`, \`{"op":"wait","selector":"#done","state":"visible|hidden|attached"}\`, \`{"op":"wait","url":"/dashboard*"}\`, \`{"op":"wait","ms":500}\`.
+- JavaScript dialogs never hang an op: alerts and leave-page prompts are accepted, and an op stops at a confirm or prompt and names it. Answer with \`{"op":"dialog","accept":true,"promptText":"…"}\`, or pass \`"dialog":"accept|dismiss|leave"\` with any op.
+Change (state lasts for the life of the tab across turns; the Browser view shows it as a badge with a Reset button the human can press, and your next result says when they did):
+- \`{"op":"evaluate","expression":"await fetch('/api/me').then(r=>r.json())","timeoutMs":5000,"maxBytes":8192}\`: runs in the page (top-level await works), returns the value as JSON or the exception with its stack. \`"frame":"iframe#child"\` runs in a same-origin iframe.
+- \`{"op":"set_cookie","name":"…","value":"…","httpOnly":true}\`, \`{"op":"delete_cookie","name":"…"}\`, \`{"op":"set_storage","kind":"local|session","key":"…","value":"…"}\`, \`remove_storage\`, \`{"op":"clear_storage","kind":["cookies","local","session"]|"all"}\`. Only the tab's own site.
+- \`{"op":"intercept","url":"*/api/users*","method":"GET","type":"Fetch","action":"stub","status":200,"body":{"users":[]},"headers":{"X-A":"1"}}\`: actions \`block\`, \`delay\` (\`delayMs\`), \`modify\` (\`requestHeaders\`, or \`status\`/\`headers\`/\`body\` of the response) and \`stub\`; \`"times":1\` for one use. Rules apply to the tab while it shows the site they were set on; \`intercept_list\` shows ids and hits, \`{"op":"intercept_remove","id":"r1"}\` (or \`"all":true\`) removes them.
+- \`{"op":"throttle","network":"slow3g|fast3g|4g|offline|none","cpu":4}\` (custom network: \`{"latency":300,"download":1600,"upload":750}\` in ms and kbit/s); \`{"op":"emulate","device":"iphone-15|pixel-8|ipad|laptop-1366|desktop-1920","locale":"fr-FR","timezone":"Europe/Paris","geolocation":{"latitude":48.85,"longitude":2.35}}\` (also \`viewport\`, \`userAgent\`, \`touch\`; \`null\` clears one, \`"reset":true\` clears all first); \`clear_cache\`.
+- \`{"op":"status"}\` lists what is active; \`{"op":"reset"}\` clears it.
+Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken. Local dev origins are open. Other sites follow the human's site policy: a blocked site refuses every op, clicks and typing on an "ask" site wait for approval, and evaluate, cookie and storage writes and interception wait for approval on any site the human has not allowed. The human sees the browser. While your op runs, the tab is covered so their input cannot mix with yours, and they can press Take over: your op then stops (busy), and so do ops you queued for that tab. Each op has about 27 s from arriving to answering.`;
 }
 
 // ----------------------------------------------------------- formatting
@@ -558,7 +576,7 @@ function rect(r: [number, number, number, number]): string {
   return `x=${r[0]} y=${r[1]} w=${r[2]} h=${r[3]}`;
 }
 
-function tabLabel(tab: DevtoolsTabInfo | null): string {
+export function tabLabel(tab: DevtoolsTabInfo | null): string {
   if (!tab) return '';
   return ` (tab ${tab.id} · ${redactUrlForBrowserAudit(tab.url) ?? (tab.url || 'blank')})`;
 }
@@ -610,7 +628,13 @@ export function formatDevtoolsData(
         return lines;
       }
       lines.push('');
-      for (const r of data.records) lines.push(...recordLines(r));
+      const intercepted = data.op === 'network' ? (data.intercepted ?? {}) : {};
+      for (const r of data.records) {
+        const hit = r.kind === 'network' ? intercepted[r.requestId] : undefined;
+        const out = recordLines(r);
+        if (hit) out[0] += ` [intercepted: ${hit}]`;
+        lines.push(...out);
+      }
       if (data.op === 'network') {
         lines.push('', `Details: {"tool":"${surface.tool}","op":"network_detail","id":<#id>}`);
       }
@@ -739,10 +763,12 @@ export function formatDevtoolsData(
         '',
         `${data.mode} screenshot, ${data.width}x${data.height} CSS px${data.clipped ? ' (page cut at the full-page height limit)' : ''}.`,
       ];
+    default:
+      return [head, '', data.summary];
   }
 }
 
-function errorMarkdown(
+export function errorMarkdown(
   op: string,
   r: Extract<DevtoolsResult, { ok: false }>,
   surface: DevtoolsSurface = DEBUG_BROWSER_SURFACE,
@@ -752,6 +778,11 @@ function errorMarkdown(
     '',
     `${r.error} (${r.code})`,
   ].join('\n');
+}
+
+/** The debug browser's observation trailer. */
+export function trailer(tab: DevtoolsTabInfo | null): string[] {
+  return DEBUG_BROWSER_SURFACE.trailer(tab);
 }
 
 /** A one-line count summary for the audit log: never content. */
@@ -775,10 +806,12 @@ function auditDetail(data: DevtoolsOkData): string {
         .join(' ');
     case 'screenshot':
       return `${data.mode} ${data.width}x${data.height}`;
+    default:
+      return '';
   }
 }
 
-function finish(markdown: string): string {
+export function finish(markdown: string): string {
   return (
     clipUtf8StringToMaxBytes(markdown, DEVTOOLS_OBSERVATION_MAX_BYTES) +
     (Buffer.byteLength(markdown, 'utf8') > DEVTOOLS_OBSERVATION_MAX_BYTES
@@ -821,6 +854,21 @@ export async function runDevtoolsReActStep(
       'not_here',
       null,
     );
+  }
+  if (isDevtoolsControlOp(op)) {
+    // Driving a page is the desktop debug browser's alone.
+    if (surface !== DEBUG_BROWSER_SURFACE) {
+      return done(
+        {
+          markdown: desktopOnlyOpMessage(surface.tool, op),
+          hostExit: 1,
+          hostDetail: 'desktop_only',
+        },
+        'desktop_only',
+        null,
+      );
+    }
+    return runDevtoolsControlStep(sessionId, action as DevtoolsControlAction, deps);
   }
   const { drive } = deps.context;
   // One read of the policy per op: every site check below uses it. It is

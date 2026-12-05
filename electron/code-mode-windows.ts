@@ -51,6 +51,7 @@ import { isEditorCommand, type EditorCommandId } from './code-mode-editor-protoc
 import type { CodeModePane } from './code-mode-shortcuts.js';
 import type { DebugBrowser } from './debug-browser.js';
 import type { CaptureRecorder } from './debug-browser-capture.js';
+import type { BrowserControl } from './debug-browser-control.js';
 
 /** What the window's status area shows while the editor is not up. */
 export type CodeModeStatus =
@@ -90,6 +91,8 @@ export interface CodeModeWindowHandle {
   debugBrowser(): DebugBrowser | null;
   /** What the debug browser's tabs did (console, errors, network), by tab id; null once closed. */
   browserCapture(): CaptureRecorder | null;
+  /** The agent's control ops on the debug browser; null once closed. */
+  browserControl(): BrowserControl | null;
   /** The pane with keyboard focus while the window is focused; null otherwise. */
   focusedPane(): CodeModePane | null;
   /**
@@ -562,13 +565,25 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   function debugBrowserFor(
     sessionId: string,
     hubUrl: string | null,
-  ): { browser: DebugBrowser; capture: CaptureRecorder | null } | null {
+  ): {
+    browser: DebugBrowser;
+    capture: CaptureRecorder | null;
+    control: BrowserControl | null;
+    folder: string | null;
+  } | null {
     const key = hubUrl ? codeModeWindowKey(hubUrl, sessionId) : null;
     for (const entry of windows.values()) {
       if (entry.sessionId !== sessionId || !isLive(entry)) continue;
       if (key ? entry.hub !== 'remote' || entry.key !== key : entry.hub !== 'local') continue;
       const browser = entry.win.debugBrowser();
-      return browser ? { browser, capture: entry.win.browserCapture() } : null;
+      return browser
+        ? {
+            browser,
+            capture: entry.win.browserCapture(),
+            control: entry.win.browserControl(),
+            folder: entry.folder || null,
+          }
+        : null;
     }
     return null;
   }

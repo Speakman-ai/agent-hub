@@ -838,8 +838,8 @@ features:
       - mobile/src/screens/ChatScreen.tsx
 
   - id: devtools-agent-tool
-    name: Agent devtools tool (inspect the Code mode debug browser)
-    aliases: [devtools tool, debug browser inspect, agent console errors, agent network requests, inspect browser]
+    name: Agent devtools tool (inspect and drive the Code mode debug browser)
+    aliases: [devtools tool, debug browser inspect, agent console errors, agent network requests, inspect browser, agent drives debug browser, request interception, stub api response, emulate device, throttle network, evaluate javascript]
     description: >-
       Desktop app only. When a session has a Code mode window open on this machine, its prompt documents
       the `devtools` ReAct tool and the agent can read the window's debug browser: open tabs, console
@@ -855,6 +855,22 @@ features:
       refuses every op, records made on a blocked site are withheld, and an "ask" site asks the human before storage or body reads (a body by its own request's site). For a cloud session running on the desktop the session owner's policy on the Hub decides, and its approval appears on the Hub (Code mode panel, web and mobile); if the Hub cannot be reached or is too old, only local dev origins are read. A session with no
       Code mode window gets an error telling it to open the Browser view; a session not running in the
       desktop app gets "not available here". A session only ever reads its own window.
+      The agent can also drive and change the page: navigate (back, forward, reload), click, type, select,
+      scroll, wait (load, network idle, a selector, a URL, a time), press keys and chords, hover, upload a
+      file from the session worktree (nothing outside it), open, switch and close tabs, answer JavaScript
+      dialogs (an op never hangs on one), evaluate JavaScript and get the value or the exception with its
+      stack, set and delete cookies and local or session storage entries and clear site data, intercept
+      requests by URL pattern, method and type (block, delay, modify, stub, with rule ids, a list and a
+      remove), throttle network and CPU, emulate a device, viewport, user agent, touch, locale, time zone
+      and location, and clear the cache. Each action reports what it acted on and the page after. Agent
+      Hub's own ports and non-web schemes are refused. On sites other than local dev origins, clicks and
+      typing on an "ask" site and evaluate, cookie and storage writes and interception on any site the
+      human has not allowed wait for an approval. Active interception, emulation and throttling show as a
+      badge in the Browser view's toolbar with a Reset button that clears them for the tab; the agent is
+      told of the Reset. While an agent op holds a tab, a light cover with "The agent is using this tab" and a
+      Take over button sits over the page, so the person's clicks and keys cannot mix with the agent's;
+      Take over stops the running op and the ops queued for that tab. An op waits for the person to stop
+      using the tab before it starts.
     route: /#/chat
     steps:
       - Open a session in Code mode in the desktop app and open the Browser view (CmdOrCtrl+Alt+U)
@@ -862,15 +878,29 @@ features:
       - Ask the agent why the page is blank
       - Ask it for the computed styles of an element and for a full-page screenshot
       - Open a public site in another tab and ask the agent to read its cookies
+      - On a local app, ask the agent to fill and submit a form, then to stub one API response
+      - Press Reset on the purple badge in the Browser view toolbar
+      - Ask it to throttle to slow 3G and emulate a phone
+      - On a public site set to ask, ask the agent to evaluate a script
+      - Ask the agent to fill a long form and press Take over on the cover while it types
     proof:
       - The agent's reply cites the console error and the failed request it read with devtools errors and network
       - The dom observation lists the element's box and styles, and the screenshot observation names a saved image path with the page text
       - Cookie values on the public site show as [masked]; with an "ask" policy on that site an approval card appears before storage is read
+      - The form is filled and submitted, the page renders the stubbed response, and the toolbar shows "1 intercept" with Reset; after Reset the badge is gone and the agent's next result says the human reset it
+      - With throttling and a phone emulated, the badge reads "Slow 3G · iPhone 15" and the page lays out at phone width
+      - The evaluate on the ask site raises an approval card showing the script; Allow once runs it, Deny refuses it
+      - While the agent types, the page is covered and clicks do nothing; Take over removes the cover at once and the agent's result says the human took over
     paths:
       - shared/utils/devtoolsTool.ts
       - shared/utils/devtoolsInspector.ts
       - shared/utils/devtoolsRecorder.ts
+      - shared/utils/devtoolsControl.ts
       - electron/debug-browser-inspect.ts
+      - electron/debug-browser-control.ts
+      - electron/debug-browser-intercept.ts
+      - electron/debug-browser-overlay.ts
+      - electron/debug-browser-page-scripts.ts
       - server/devtools/**
       - server/desktop-runner/hub-site-policy.ts
 

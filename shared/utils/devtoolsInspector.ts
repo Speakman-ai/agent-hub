@@ -44,6 +44,7 @@ import {
 } from './devtoolsTool.js';
 import { MASK, captureSiteOf, type CaptureBodyResult } from './devtoolsCapture.js';
 import type { CaptureRecorder } from './devtoolsRecorder.js';
+import { isDomainHeld } from './devtoolsControl.js';
 
 /** What the inspector reads of a browser tab. */
 export interface InspectorTabState {
@@ -581,7 +582,12 @@ export function createDebugBrowserInspector(deps: InspectorDeps) {
     // Registered before it is sent, so a read retired while the enable is
     // pending still turns it off; refused once retired (onEnd throws).
     const enable = async (domain: string, sessionId?: string) => {
-      turn.onEnd(() => capture.command(tab.id, `${domain}.disable`, {}, sessionId));
+      // A domain the agent's control ops keep on (Page, for dialogs) stays on.
+      turn.onEnd(() =>
+        !sessionId && isDomainHeld(capture, tab.id, domain)
+          ? undefined
+          : capture.command(tab.id, `${domain}.disable`, {}, sessionId),
+      );
       await cmd(`${domain}.enable`, {}, sessionId);
     };
     // The page is watched for the whole read, not checked at its two ends:

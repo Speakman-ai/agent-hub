@@ -159,6 +159,7 @@ import {
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
 } from '../shared/utils/desktopRunnerProtocol.js';
 import { createDebugBrowserInspector, handleDevtoolsOpMessage } from './debug-browser-inspect.js';
+import { createDevtoolsRouter } from './debug-browser-control.js';
 import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
 import {
   createCodeServerQuitGuard,
@@ -590,6 +591,8 @@ function appInternalPorts(): number[] {
 // The debug browser's partition is its own profile: not the default session
 // (so the Hub credential injector never runs on it), not the editor's.
 let debugBrowserBlocked: ((url: string) => Promise<boolean>) | null = null;
+// Debug browser tabs whose location the agent emulates; only they may read geolocation.
+const geolocationTabs = new Set<number>();
 function ensureDebugBrowserSession(): (url: string) => Promise<boolean> {
   if (debugBrowserBlocked) return debugBrowserBlocked;
   debugBrowserBlocked = configureDebugBrowserSession(
@@ -598,6 +601,8 @@ function ensureDebugBrowserSession(): (url: string) => Promise<boolean> {
       internalPorts: appInternalPorts,
       downloadsDir: app.getPath('downloads'),
       appName: app.getName(),
+      allowPermission: (webContentsId, permission) =>
+        permission === 'geolocation' && geolocationTabs.has(webContentsId),
     },
   );
   return debugBrowserBlocked;
@@ -637,6 +642,10 @@ const codeModeWindows = createCodeModeWindows({
       masking: debugBrowserMasking,
       maskingUi: debugBrowserMaskingUi,
       internalPorts: appInternalPorts,
+      setGeolocationAllowed: (webContentsId, allowed) => {
+        if (allowed) geolocationTabs.add(webContentsId);
+        else geolocationTabs.delete(webContentsId);
+      },
       // Through the browser's own session: its request filter applies and the
       // Hub credential injector (default session only) never sees the request.
       loadFavicon: (url) =>
@@ -970,6 +979,11 @@ const turnChanges = createTurnChanges({
 const debugBrowserInspector = createDebugBrowserInspector({
   resolve: (sessionId, hubUrl) => codeModeWindows.debugBrowserFor(sessionId, hubUrl),
 });
+// Reads go to the inspector; control, evaluate and interception ops to the window's controller.
+const devtoolsRouter = createDevtoolsRouter({
+  inspector: debugBrowserInspector,
+  resolve: (sessionId, hubUrl) => codeModeWindows.debugBrowserFor(sessionId, hubUrl),
+});
 const previewDriver = createPreviewDriver({
   onChange: (sessionId) => previewScreencaster.windowChanged(sessionId),
   createWindow: (sessionId) =>
@@ -1144,7 +1158,7 @@ function launchServerProcess() {
     if (
       handleDevtoolsOpMessage(
         msg,
-        debugBrowserInspector,
+        devtoolsRouter,
         (reply) => {
           if (proc.connected) proc.send(reply);
         },

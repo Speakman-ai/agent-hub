@@ -453,6 +453,34 @@ describe('Code mode debug browser in the window', () => {
     expect(capture.attachState(1)).toBeNull();
   });
 
+  it("covers the tab while an agent op holds it, keeps the page's focus on the cover, and Take over stops the op", async () => {
+    const { handle, tabs, win } = open();
+    handle.openInBrowser('localhost:3000');
+    const tab = tabs()[0];
+    const control = handle.browserControl()!;
+    // A long wait holds the tab.
+    const running = control.run(
+      { op: 'wait', for: { kind: 'time', ms: 20_000 }, timeoutMs: 20_000 },
+      1,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const cover = FakeView.all.find((v) => v.webContents.loads[0]?.startsWith('data:text/html'));
+    expect(cover).toBeDefined();
+    expect(win.children.at(-1)).toBe(cover);
+    // The page takes focus (the window came back to the front): the cover takes it back.
+    const before = cover!.webContents.focused;
+    tab.webContents.focus();
+    expect(cover!.webContents.focused).toBeGreaterThan(before);
+    // Take over: the op stops at once and the cover goes.
+    const e = { preventDefault: vi.fn() };
+    cover!.webContents.emit('will-navigate', e, 'https://agenthub-take-over.invalid/');
+    expect(e.preventDefault).toHaveBeenCalled();
+    const r = await running;
+    expect(r).toMatchObject({ ok: false, code: 'busy' });
+    expect(control.tabControl(1).holding).toBe(false);
+    expect(win.children).not.toContain(cover);
+  });
+
   describe('credentials masking per site', () => {
     function withMasking(store = createMaskingStore(null)) {
       const menus: Array<{ items: MaskingMenuItem[]; pick: (a: MaskingAction) => void }> = [];

@@ -53,6 +53,8 @@ import {
   type TabView,
 } from './debug-browser.js';
 import { createCaptureRecorder, type CaptureWebContents } from './debug-browser-capture.js';
+import { createBrowserControl, type BrowserControl } from './debug-browser-control.js';
+import { createAgentOverlay, type OverlayView } from './debug-browser-overlay.js';
 import {
   createMaskingStore,
   maskingMenuItems,
@@ -377,6 +379,8 @@ export function createCodeModeWindow(opts: {
   };
   /** Fetch a tab's favicon through the browser partition, as a data URL. */
   loadFavicon?: (url: string) => Promise<string | null>;
+  /** The agent emulates a location in a tab: the browser profile grants that tab geolocation meanwhile. */
+  setGeolocationAllowed?: (webContentsId: number, allowed: boolean) => void;
   /** Called once the window is first shown. */
   onShown?: (win: BrowserWindow) => void;
   /** Defaults to `process.platform`. */
@@ -462,12 +466,15 @@ export function createCodeModeWindow(opts: {
   const masking = opts.masking ?? createMaskingStore(null, { log });
   // Records each tab's console, errors and traffic for the agent's tools.
   const capture = createCaptureRecorder({ log, masking });
+  // The agent's control ops; created once the browser exists.
+  let control: BrowserControl | null = null;
 
   const browser = createDebugBrowser({
     captureStatus: (tabId) => {
       const state = capture.attachState(tabId)?.state;
       return state === 'recording' || state === 'paused' || state === 'detached' ? state : null;
     },
+    controlStatus: (tabId) => control?.tabControl(tabId) ?? null,
     createView: (adopt) => {
       const view = new WebContentsView({
         webPreferences: { ...DEBUG_BROWSER_WEB_PREFERENCES },
@@ -492,6 +499,10 @@ export function createCodeModeWindow(opts: {
     onFocus: () => {
       browserChromeFocused = false;
       setPane('browser');
+      // The page took focus while an agent op holds it (the window came back
+      // to the front, a click before the cover went up): give it to the cover,
+      // so the person's keys cannot reach the page.
+      overlay.focus();
     },
     onKey: (event, input) => onKey('browser')(event, input as KeyInput),
     log,
@@ -507,8 +518,63 @@ export function createCodeModeWindow(opts: {
       log(`[code-mode] recording tab ${id} failed: ${(err as Error)?.message ?? err}`);
     }
   });
-  browser.events.on('tab-closed', ({ id }: { id: number }) => capture.removeTab(id));
-  capture.onState(() => sendBrowserState());
+  control = createBrowserControl({
+    browser,
+    capture,
+    onChange: () => sendBrowserState(),
+    ...(opts.setGeolocationAllowed ? { setGeolocationAllowed: opts.setGeolocationAllowed } : {}),
+    log,
+  });
+  // While an agent op holds the active tab, a cover with Take over sits on it.
+  let browserContentBounds: Rect | null = null;
+  const overlay = createAgentOverlay({
+    createView: () => {
+      const view = new WebContentsView({
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      view.setBackgroundColor('#00000000');
+      return view as unknown as OverlayView;
+    },
+    attach: (v) => {
+      if (!win.isDestroyed()) win.contentView.addChildView(v as unknown as WebContentsView);
+    },
+    detach: (v) => {
+      if (!win.isDestroyed()) win.contentView.removeChildView(v as unknown as WebContentsView);
+    },
+    onTakeOver: () => {
+      const id = browser.state().activeId;
+      if (id !== null) control?.takeOver(id);
+    },
+    shouldFocus: () => pane === 'browser',
+    refocus: () => {
+      if (pane === 'browser') browser.focus();
+    },
+    log,
+  });
+  /** Every request to focus the page: the cover takes it while an agent op holds the tab. */
+  function focusBrowserPage(): boolean {
+    return overlay.focus() || browser.focus();
+  }
+
+  function syncOverlay() {
+    if (win.isDestroyed()) return;
+    const active = browser.state().activeId;
+    const holding = active !== null && !!control?.tabControl(active).holding;
+    overlay.update({
+      holding,
+      bounds: browserShown && browser.isShowingPage() ? browserContentBounds : null,
+    });
+  }
+
+  browser.events.on('tab-closed', ({ id }: { id: number }) => {
+    control?.tabClosed(id);
+    capture.removeTab(id);
+  });
+  browser.events.on('tab-input', ({ id }: { id: number }) => control?.noteHumanInput(id));
+  capture.onState(({ tabId }) => {
+    control?.connectionChanged(tabId);
+    sendBrowserState();
+  });
 
   function flushInserts() {
     if (panelState.state !== 'ready' || panel.webContents.isDestroyed()) return;
@@ -534,7 +600,9 @@ export function createCodeModeWindow(opts: {
     editor.setBounds(bounds.editor);
     syncPanelView(bounds.panel);
     browser.setBounds(bounds.browser?.content ?? null);
+    browserContentBounds = bounds.browser?.content ?? null;
     browser.setVisible(browserShown);
+    syncOverlay();
     win.webContents.send(CODE_MODE_SHELL_CHANNELS.layout, {
       panelWidth: panelWidth(),
       divider: DIVIDER_WIDTH,
@@ -548,6 +616,7 @@ export function createCodeModeWindow(opts: {
   };
   function sendBrowserState(state: BrowserState = browser.state()) {
     if (win.isDestroyed()) return;
+    syncOverlay();
     const active = state.tabs.find((t) => t.id === state.activeId);
     const site = active ? captureSiteOf(active.url) || null : null;
     win.webContents.send(CODE_MODE_SHELL_CHANNELS.browser, {
@@ -669,7 +738,7 @@ export function createCodeModeWindow(opts: {
     if (target === 'browser') {
       if (!browserShown) return false;
       // An empty tab or a stopped page has nothing to focus but the address bar.
-      if (!browser.focus()) focusBrowserAddress();
+      if (!focusBrowserPage()) focusBrowserAddress();
       return true;
     }
     if (collapsed) {
@@ -892,7 +961,7 @@ export function createCodeModeWindow(opts: {
         browser.activate(command.tabId);
         break;
       case 'navigate':
-        if (browser.open(command.url).ok) browser.focus();
+        if (browser.open(command.url).ok) focusBrowserPage();
         break;
       case 'back':
       case 'forward':
@@ -913,6 +982,12 @@ export function createCodeModeWindow(opts: {
       }
       case 'masking':
         showMaskingMenu(command.anchor);
+        break;
+      case 'resetControl':
+        // The person's Reset wins; the agent reads that it happened.
+        void control?.resetByHuman(command.tabId).catch((err: unknown) => {
+          log(`[code-mode] reset failed: ${(err as Error)?.message ?? err}`);
+        });
         break;
       case 'hide':
         toggleBrowser(false);
@@ -995,6 +1070,8 @@ export function createCodeModeWindow(opts: {
 
   win.on('closed', () => {
     opts.panels.unregister(panelId);
+    control?.dispose();
+    overlay.dispose();
     browser.dispose();
     capture.dispose();
     stopMaskingWatch();
@@ -1062,11 +1139,12 @@ export function createCodeModeWindow(opts: {
       if (win.isDestroyed()) return { ok: false, message: 'The Code mode window is closed.' };
       if (!browserShown) toggleBrowser(true);
       const opened = browser.open(url, openOpts);
-      if (opened.ok) browser.focus();
+      if (opened.ok) focusBrowserPage();
       return opened.ok ? { ok: true } : opened;
     },
     debugBrowser: () => (win.isDestroyed() ? null : browser),
     browserCapture: () => (win.isDestroyed() ? null : capture),
+    browserControl: () => (win.isDestroyed() ? null : control),
     focusedPane: () => (win.isDestroyed() || !win.isFocused() ? null : pane),
     setCloseGuard(guard) {
       closeGuard = guard;
