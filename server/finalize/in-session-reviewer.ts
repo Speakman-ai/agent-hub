@@ -1657,10 +1657,17 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
       // Guarded mode turns the CLI's own sandbox off, so it only ever runs
       // under the Landlock launcher, where the kernel keeps the worktree
       // read-only.
-      const launch =
-        args.reviewerSandbox === 'guarded'
-          ? landlockLaunch(plan.bin, plan.args, baseEnv)
-          : { bin: plan.bin, args: plan.args, env: baseEnv, cleanup: () => {} };
+      let launch: Awaited<ReturnType<typeof landlockLaunch>>;
+      try {
+        launch =
+          args.reviewerSandbox === 'guarded'
+            ? await landlockLaunch(plan.bin, plan.args, baseEnv, { cwd: args.cwd })
+            : { bin: plan.bin, args: plan.args, env: baseEnv, cleanup: () => {} };
+      } catch (err) {
+        plan.systemPromptFileCleanup?.();
+        reject(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
       const proc = args.spawnFn(launch.bin, launch.args, {
         cwd: args.cwd,
         env: launch.env,

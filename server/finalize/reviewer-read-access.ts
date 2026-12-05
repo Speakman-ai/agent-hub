@@ -14,7 +14,8 @@
  * - `guarded`: Codex runs without its own sandbox, launched through
  *   `landlock-exec.py`, which uses Linux Landlock (no user namespaces
  *   needed) so the kernel refuses every write outside a per-turn scratch
- *   dir and /dev. The worktree and the real Codex home stay read-only.
+ *   dir and /dev, and every read of the Hub's data dir, the real Codex home
+ *   and other credential dirs. The worktree stays readable, never writable.
  *   Unavailable off Linux or without Landlock; then guarded mode is
  *   refused and the review fails as infrastructure.
  * - `unsandboxed`: the engine has no OS sandbox in reviewer spawns (Claude,
@@ -32,9 +33,15 @@ import { fileURLToPath } from 'url';
 import type { SupportedEngine } from '../engine-availability.js';
 import {
   prepareGuardedCodexHome,
+  readRegularWithMode,
   type GuardedCodexHome,
   type GuardedCodexHomeOptions,
 } from './guarded-codex-home.js';
+import {
+  ensureFreshCodexAuth,
+  shadowAuthJson,
+  type CodexRefreshDeps,
+} from './codex-token-refresh.js';
 
 /** The Landlock launcher guarded reviews run under. */
 export const LANDLOCK_EXEC_PATH = path.join(
@@ -311,7 +318,8 @@ export function probeCodexSandboxRead(args: {
  * real launch: `file` reads, creating a file outside them is refused, and
  * truncating or chmod-ing an existing file outside them is refused (the
  * seccomp half: Landlock never covers chmod, and below ABI 3 not truncate), and
- * creating a Unix socket is refused (a daemon could write for it). The write attempts run
+ * creating a Unix socket is refused (a daemon could write for it), and a file
+ * under a denied path cannot be read. The write attempts run
  * in subshells or separate processes, because a failed redirection on the
  * `:` special builtin would end a POSIX shell. Anything else fails closed.
  */
@@ -332,6 +340,9 @@ export async function probeLandlockLauncher(args: {
   fs.writeFileSync(existing, 'keep\n', { mode: 0o644 });
   fs.chmodSync(existing, 0o644);
   const existingMode = 0o644;
+  const secretDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-landlock-secret-'));
+  const secret = path.join(secretDir, 'auth.json');
+  fs.writeFileSync(secret, 'secret\n', { mode: 0o600 });
   try {
     const result = await runReadProbe({
       bin: 'python3',
@@ -342,11 +353,14 @@ export async function probeLandlockLauncher(args: {
         scratch,
         '--rw',
         '/dev',
+        '--deny-read',
+        secretDir,
         '--',
         'sh',
         '-c',
         [
           'head -c 64 -- "$1" || exit 1',
+          'if cat -- "$4" >/dev/null 2>&1; then echo "landlock did not refuse a read" >&2; exit 7; fi',
           'if (: > "$2") 2>/dev/null; then echo "landlock did not refuse a write" >&2; exit 3; fi',
           `if python3 -I -c 'import os, sys; os.truncate(sys.argv[1], 0)' "$3" 2>/dev/null; then echo "truncate was not refused" >&2; exit 4; fi`,
           `if python3 -I -c 'import os, sys; os.chmod(sys.argv[1], 0o755)' "$3" 2>/dev/null; then echo "chmod was not refused" >&2; exit 5; fi`,
@@ -356,6 +370,7 @@ export async function probeLandlockLauncher(args: {
         args.file,
         path.join(outside, 'probe'),
         existing,
+        secret,
       ],
       cwd: args.cwd,
       env: args.env,
@@ -379,33 +394,211 @@ export async function probeLandlockLauncher(args: {
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+    fs.rmSync(secretDir, { recursive: true, force: true });
   }
 }
 
+/**
+ * Environment a guarded turn does not get: any variable named like a
+ * credential (the Hub API key, GitHub, other providers, 1Password, AWS,
+ * skill passwords, Hub service tokens). Codex needs only its own API key in
+ * API-key mode. `GIT_CONFIG_*` holds credential-helper scripts, not secrets,
+ * and git refuses a partial set.
+ */
 const GUARDED_STRIPPED_ENV_RE =
-  /^(?:AGENT_HUB_\w*(?:KEY|TOKEN|SECRET)\w*|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN)$/;
+  /(?:^|_)(?:KEYS?|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)/i;
+const GUARDED_KEPT_ENV = new Set(['CODEX_API_KEY', 'OPENAI_API_KEY']);
+
+export function guardedLaunchEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const key of Object.keys(out)) {
+    if (GUARDED_KEPT_ENV.has(key) || key.startsWith('GIT_CONFIG_')) continue;
+    if (GUARDED_STRIPPED_ENV_RE.test(key)) delete out[key];
+  }
+  return out;
+}
+
+/** Credential files and dirs under a home dir a guarded turn may not read. */
+const HOME_CREDENTIAL_ENTRIES = [
+  '.codex',
+  '.claude',
+  '.claude.json',
+  '.cursor',
+  '.gemini',
+  '.grok',
+  '.copilot',
+  '.config/gh',
+  '.config/gcloud',
+  '.aws',
+  '.azure',
+  '.kube',
+  '.ssh',
+  '.gnupg',
+  '.docker',
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+  '.git-credentials',
+  '.agent-hub/data',
+];
+
+/** Codex login files: never readable, whatever else is granted. */
+const CODEX_SECRET_FILES = ['auth.json', '.credentials.json'];
+
+/** Home entries that hold readable things the turn needs (config, skills), not just secrets. */
+const HOME_CONTAINER_ENTRIES = new Set(['.codex', '.agent-hub/data']);
+
+export interface GuardedReadDenials {
+  /**
+   * Unreadable folders that also hold things the turn is granted back (the
+   * Codex home's config and skills, the per-user HOME's gitconfig).
+   */
+  deny: string[];
+  /**
+   * Unreadable credentials that nothing legitimate lives beneath: the
+   * launcher refuses any grant at, over or beneath one. Only login files
+   * and credential dirs go here, never a folder that holds config.
+   */
+  secrets: string[];
+}
+
+/**
+ * What a guarded turn may not read: the Hub's data dir (database, config
+ * with keys, every user's CLI logins and homes), the real Codex home, and
+ * the credential entries of the spawn's HOME and the Hub's own home.
+ */
+export function guardedReadDenials(
+  env: NodeJS.ProcessEnv,
+  realCodexHome: string,
+): GuardedReadDenials {
+  const deny = new Set<string>();
+  const secrets = new Set<string>();
+  const codexHomes = [path.resolve(realCodexHome)];
+  if (env.AGENT_HUB_DATA_DIR) {
+    const dataDir = path.resolve(env.AGENT_HUB_DATA_DIR);
+    deny.add(dataDir);
+    secrets.add(path.join(dataDir, 'config.json'));
+    // Every user's per-user Codex home: their login files are secrets too.
+    const perUserCodex = path.join(dataDir, 'per-user-cli-home', 'codex');
+    try {
+      for (const user of fs.readdirSync(perUserCodex))
+        codexHomes.push(path.join(perUserCodex, user));
+    } catch {
+      /* none */
+    }
+  }
+  for (const home of [env.HOME, os.homedir()]) {
+    if (!home || path.resolve(home) === '/') continue;
+    for (const rel of HOME_CREDENTIAL_ENTRIES) {
+      const p = path.resolve(home, rel);
+      if (rel === '.codex') codexHomes.push(p);
+      else if (HOME_CONTAINER_ENTRIES.has(rel)) deny.add(p);
+      else secrets.add(p);
+    }
+  }
+  for (const home of codexHomes) {
+    deny.add(home);
+    for (const name of CODEX_SECRET_FILES) secrets.add(path.join(home, name));
+  }
+  return { deny: [...deny], secrets: [...secrets] };
+}
+
+function isWithin(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function realOrSelf(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/** A real git dir: a directory holding a regular HEAD file. */
+function isGitDir(dir: string): boolean {
+  try {
+    return fs.statSync(dir).isDirectory() && fs.lstatSync(path.join(dir, 'HEAD')).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The worktree and, for a linked worktree, the git dirs it points at. The
+ * pointers (`.git` and `commondir`) are worktree content the turn's author
+ * controls, so a pointed-at dir is granted only when it is a real git dir
+ * outside every denied path; anything else is dropped and git just fails.
+ */
+export function worktreeReadPaths(cwd: string, denied: readonly string[] = []): string[] {
+  const out = [cwd];
+  const deniedReal = denied.map(realOrSelf);
+  const usable = (dir: string): string | null => {
+    const real = realOrSelf(dir);
+    if (!isGitDir(real)) return null;
+    if (deniedReal.some((d) => isWithin(d, real) || isWithin(real, d))) return null;
+    return real;
+  };
+  try {
+    // Non-blocking and bounded: a FIFO here would otherwise block the Hub.
+    const dotGit = readRegularWithMode(path.join(cwd, '.git'), 64 * 1024);
+    if (!dotGit) return out;
+    const m = /^gitdir:\s*(.+)$/m.exec(dotGit.data.toString('utf8'));
+    if (!m) return out;
+    const gitDir = usable(path.resolve(cwd, m[1]!.trim()));
+    if (!gitDir) return out;
+    out.push(gitDir);
+    try {
+      const common = (
+        readRegularWithMode(path.join(gitDir, 'commondir'), 64 * 1024)?.data.toString('utf8') ?? ''
+      ).trim();
+      const commonDir = common ? usable(path.resolve(gitDir, common)) : null;
+      if (commonDir) out.push(commonDir);
+    } catch {
+      /* no commondir */
+    }
+  } catch {
+    /* no .git file */
+  }
+  return out;
+}
+
+export interface LandlockLaunchOptions extends Omit<GuardedCodexHomeOptions, 'log' | 'authJson'> {
+  /** The turn's working dir: readable even when it sits under a denied path. */
+  cwd?: string;
+  refresh?: CodexRefreshDeps;
+}
 
 /**
  * The command line that runs `bin args` under the Landlock launcher: writes
- * allowed only in a fresh per-turn scratch dir and /dev. Codex runs with a
- * shadow home in the scratch dir (see guarded-codex-home.ts), so the real
- * Codex home, its config included, is read-only to the turn. `cleanup`
- * copies back what may persist (a refreshed token; with `keepRollouts`, the
+ * allowed only in a fresh per-turn scratch dir and /dev, and no reads of the
+ * paths from {@link guardedReadDenials}, the real Codex home among them.
+ * Codex runs with a shadow home in the scratch dir (see
+ * guarded-codex-home.ts) whose auth.json the Hub writes after refreshing
+ * the real login itself, without the refresh token. Throws
+ * {@link CodexTokenRefreshError} when the login needs a refresh that fails.
+ * `cleanup` copies back what may persist (with `keepRollouts`, the
  * session's rollouts) and removes the scratch dir.
  */
-export function landlockLaunch(
+export async function landlockLaunch(
   bin: string,
   argv: string[],
   env: NodeJS.ProcessEnv,
-  opts: Omit<GuardedCodexHomeOptions, 'log'> = {},
-): { bin: string; args: string[]; env: NodeJS.ProcessEnv; cleanup: () => void } {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-review-scratch-'));
+  opts: LandlockLaunchOptions = {},
+): Promise<{ bin: string; args: string[]; env: NodeJS.ProcessEnv; cleanup: () => void }> {
   const realCodexHome = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+  const realAuth = await ensureFreshCodexAuth(realCodexHome, opts.refresh);
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-review-scratch-'));
   const tmpDir = path.join(scratch, 'tmp');
-  fs.mkdirSync(tmpDir, { mode: 0o700 });
   let shadow: GuardedCodexHome;
   try {
-    shadow = prepareGuardedCodexHome(realCodexHome, path.join(scratch, 'codex-home'), opts);
+    fs.mkdirSync(tmpDir, { mode: 0o700 });
+    shadow = prepareGuardedCodexHome(realCodexHome, path.join(scratch, 'codex-home'), {
+      resumeThreadId: opts.resumeThreadId,
+      keepRollouts: opts.keepRollouts,
+      authJson: realAuth ? shadowAuthJson(realAuth, opts.refresh?.now?.()) : null,
+    });
   } catch (err) {
     fs.rmSync(scratch, { recursive: true, force: true });
     throw err;
@@ -417,17 +610,34 @@ export function landlockLaunch(
       return false;
     }
   });
+  const denied = guardedReadDenials(env, realCodexHome);
+  const readable = [
+    ...(opts.cwd ? worktreeReadPaths(opts.cwd, [...denied.deny, ...denied.secrets]) : []),
+    ...shadow.linked,
+    ...(env.HOME ? [path.join(env.HOME, '.gitconfig'), path.join(env.HOME, '.config', 'git')] : []),
+  ];
   // Codex's read-only sandbox also cuts network access; Landlock here does
-  // not, so drop the credentials that could change the change set over the
-  // network (the Hub API, GitHub) instead.
-  const launchEnv: NodeJS.ProcessEnv = { ...env, TMPDIR: tmpDir, CODEX_HOME: shadow.path };
-  for (const key of Object.keys(launchEnv)) {
-    if (GUARDED_STRIPPED_ENV_RE.test(key)) delete launchEnv[key];
+  // not, so drop the credentials that could act over the network instead.
+  const launchEnv = guardedLaunchEnv({ ...env, TMPDIR: tmpDir, CODEX_HOME: shadow.path });
+  // Python adds an existing user site dir to sys.path even when it cannot
+  // read it, and then prints a traceback on every start.
+  if (env.HOME && denied.deny.some((d) => isWithin(d, path.resolve(env.HOME!)))) {
+    launchEnv.PYTHONNOUSERSITE = '1';
   }
   let cleaned = false;
   return {
     bin: 'python3',
-    args: ['-I', LANDLOCK_EXEC_PATH, ...writable.flatMap((d) => ['--rw', d]), '--', bin, ...argv],
+    args: [
+      '-I',
+      LANDLOCK_EXEC_PATH,
+      ...writable.flatMap((d) => ['--rw', d]),
+      ...denied.deny.flatMap((d) => ['--deny-read', d]),
+      ...denied.secrets.flatMap((d) => ['--secret', d]),
+      ...readable.flatMap((d) => ['--ro', d]),
+      '--',
+      bin,
+      ...argv,
+    ],
     env: launchEnv,
     cleanup: () => {
       if (cleaned) return;
@@ -495,7 +705,11 @@ export async function checkReviewerReadAccess(args: {
   }
   let expected: string;
   try {
-    const fd = fs.openSync(path.join(args.cwd, file), 'r');
+    // Non-blocking: the worktree could swap the file for a FIFO after the stat.
+    const fd = fs.openSync(
+      path.join(args.cwd, file),
+      fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
+    );
     try {
       const buf = Buffer.alloc(64);
       const n = fs.readSync(fd, buf, 0, 64, 0);

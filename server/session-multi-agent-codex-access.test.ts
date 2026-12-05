@@ -175,8 +175,10 @@ describe('Codex advisor read access', () => {
     expect(args).toContain('--dangerously-bypass-approvals-and-sandbox');
     expect(args).not.toContain('read-only');
     // The worktree is not among the writable dirs.
-    const writable = args.slice(2, sep).filter((_, i) => i % 2 === 1);
-    expect(writable).not.toContain(cwd);
+    const flag = (name: string): string[] =>
+      args.slice(2, sep).flatMap((a, i, all) => (all[i - 1] === name ? [a] : []));
+    expect(flag('--rw')).not.toContain(cwd);
+    expect(flag('--ro')).toContain(cwd);
     expect(opts.cwd).toBe(cwd);
     expect(opts.env.AGENT_HUB_API_KEY).toBeUndefined();
     // The per-turn scratch dir is removed when the advisor exits.
