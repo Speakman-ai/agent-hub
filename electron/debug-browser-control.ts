@@ -41,6 +41,7 @@ import {
   isDevtoolsControlOp,
   keyDefinition,
   modifierBits,
+  resolveFrameRef,
   shiftedKey,
   type DevtoolsControlAction,
   type DevtoolsControlData,
@@ -48,9 +49,11 @@ import {
   type DevtoolsDialogInfo,
   type DevtoolsEvaluateError,
   type DevtoolsEvaluateValue,
+  type DevtoolsFrameInfo,
   type DeviceViewport,
   type DialogPolicy,
   type EmulationState,
+  type InterceptReach,
   type KeyChord,
   type ThrottleState,
 } from '../shared/utils/devtoolsControl.js';
@@ -94,6 +97,10 @@ export const ACTING_LINGER_MS = 800;
 const POLL_MS = 100;
 const NETWORK_IDLE_MS = 500;
 const ISOLATED_WORLD = 'agenthub-control';
+/** The isolated world evaluate reads a frame's real origin in. */
+const FRAME_CHECK_WORLD = 'agenthub-frame-check';
+/** The most frames the `frames` op and frame lookups take in. */
+const MAX_FRAMES = 200;
 /** The longest any one protocol command may take (evaluate's own limit is lower). */
 export const COMMAND_TIMEOUT_MS = EVALUATE_MAX_TIMEOUT_MS + 1000;
 /**
@@ -118,6 +125,7 @@ export const CLEAR_COMMANDS: ReadonlyArray<readonly [string, object]> = [
     { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
   ],
   ['Emulation.setCPUThrottlingRate', { rate: 1 }],
+  ['Network.setBypassServiceWorker', { bypass: false }],
 ];
 
 /**
@@ -183,6 +191,8 @@ export interface ControlCapture {
     watcher: (method: string, params: any, sessionId: string | undefined) => void,
   ): () => void;
   attachState(tabId: number): CaptureAttachState | null;
+  /** Child target sessions of a tab (out-of-process iframes, workers) attached now. */
+  childTargets?(tabId: number): Array<{ sessionId: string | null; type: string; url: string }>;
   query(
     tabId: number,
     buffer: 'navigations' | 'network',
@@ -247,9 +257,28 @@ interface TabControl {
   docOrigin: string | null;
   isolated: { context: number; mark: number } | null;
   /** Security origin of every frame of the page session, by frame id (null: not known yet). */
-  frames: Map<string, string | null>;
+  frames: Map<string, FrameOriginEntry>;
+  /**
+   * Counts every change to frame state (events, tree reads). Each frame entry
+   * and the document origin carry the count of the change that set them, so a
+   * result that started before a later change (an older tree read, a slow
+   * origin lookup) is dropped instead of overwriting it.
+   */
+  seq: number;
+  /** The `seq` of the change that last set `docOrigin`. */
+  docSeq: number;
+  /** Frames that detached, with the `seq` of their detach, so an older tree read cannot bring them back. */
+  detached: Map<string, number>;
   /** The tab's webContents id, for permissions granted while an override is on. */
   webContentsId: number | null;
+  /** Page requests skip the service worker. */
+  swBypass: boolean;
+}
+
+/** A frame's origin and the frame-state change that set it. */
+interface FrameOriginEntry {
+  origin: string | null;
+  seq: number;
 }
 
 /** Notes for the agent about a tab, shown with its next result. */
@@ -288,6 +317,8 @@ interface OpScope {
   wakers: Set<() => void>;
   /** Commands of this op running page script right now (evaluate, callFunctionOn). */
   scriptsRunning: number;
+  /** The child target session the op's script runs in (an out-of-process frame). */
+  scriptSession?: string;
 }
 
 const opScope = new AsyncLocalStorage<OpScope>();
@@ -314,6 +345,23 @@ function withTimeout<T>(p: Promise<T>, ms: number, error: () => Error): Promise<
 
 function cutText(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/**
+ * A frame's origin as the frame tree reports it: its web origin, null when
+ * opaque ("null"), or undefined when the tree does not say. Chromium reports
+ * "://" for a srcdoc frame, whose real origin is its parent's; only the
+ * document itself can tell then (`self.origin` in an isolated world).
+ */
+export function treeFrameOrigin(securityOrigin: unknown): string | null | undefined {
+  if (securityOrigin === 'null') return null;
+  if (typeof securityOrigin !== 'string') return undefined;
+  return webOriginOf(securityOrigin) ?? undefined;
+}
+
+/** Where interception rules reach, for the Browser view. */
+export function reachText(r: InterceptReach): string {
+  return `Rules apply to the page, ${r.frames} out-of-process frame(s), ${r.workers} worker(s) and ${r.serviceWorkers} service worker(s)`;
 }
 
 /** The default answer to a dialog: alerts and leave-page prompts go through; questions wait for the agent. */
@@ -448,7 +496,16 @@ export function createBrowserControl(deps: BrowserControlDeps) {
    * the op ended (code an op left running behind a dialog) or the person
    * pressed Reset since it started, so nothing an op does lands after either.
    */
-  const cmd = (tabId: number, method: string, params?: object): Promise<any> => {
+  const cmd = (
+    tabId: number,
+    method: string,
+    params?: object,
+    sessionId?: string,
+  ): Promise<any> => {
+    const send = () =>
+      sessionId
+        ? capture.command(tabId, method, params, sessionId)
+        : capture.command(tabId, method, params);
     const scope = opScope.getStore();
     if (scope && scope.tabId === tabId) {
       try {
@@ -460,12 +517,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
       // page script is counted, so cancelling stops that script (cancelOps).
       const script = SCRIPT_METHODS.has(method);
       if (script) scope.scriptsRunning++;
-      const sent = bounded(
-        tabId,
-        capture.command(tabId, method, params),
-        budget(commandTimeoutMs),
-        method,
-      );
+      const sent = bounded(tabId, send(), budget(commandTimeoutMs), method, sessionId);
       if (script) {
         const done = () => {
           scope.scriptsRunning = Math.max(0, scope.scriptsRunning - 1);
@@ -474,7 +526,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
       }
       return untilCancelled(scope, sent);
     }
-    return bounded(tabId, capture.command(tabId, method, params), budget(commandTimeoutMs), method);
+    return bounded(tabId, send(), budget(commandTimeoutMs), method, sessionId);
   };
 
   /** Ops alive per tab (queued or running), for Take over and Reset to cancel. */
@@ -584,10 +636,16 @@ export function createBrowserControl(deps: BrowserControlDeps) {
    * timeout the page's running script is terminated so the renderer, and
    * the next op, can go on.
    */
-  function bounded<T>(tabId: number, p: Promise<T>, ms: number, what: string): Promise<T> {
+  function bounded<T>(
+    tabId: number,
+    p: Promise<T>,
+    ms: number,
+    what: string,
+    sessionId?: string,
+  ): Promise<T> {
     const scope = opScope.getStore();
     return withTimeout(p, ms, () => {
-      stopPageScript(scope, tabId);
+      stopPageScript(scope, tabId, sessionId);
       return new ControlError(
         'timeout',
         `${what} did not answer within ${ms} ms; the page's running script was stopped so the tab stays usable.`,
@@ -602,10 +660,14 @@ export function createBrowserControl(deps: BrowserControlDeps) {
    * later op or the person. Never while a dialog holds the page: that script
    * waits on the person, it is not stuck.
    */
-  function stopPageScript(scope: OpScope | undefined, tabId: number) {
+  function stopPageScript(scope: OpScope | undefined, tabId: number, sessionId?: string) {
     if (!scope || scope.retired || scope.tabId !== tabId) return;
     if (tabs.get(tabId)?.dialog) return;
-    capture.command(tabId, 'Runtime.terminateExecution', {}).catch(() => {});
+    const session = sessionId ?? scope.scriptSession;
+    (session
+      ? capture.command(tabId, 'Runtime.terminateExecution', {}, session)
+      : capture.command(tabId, 'Runtime.terminateExecution', {})
+    ).catch(() => {});
   }
 
   /**
@@ -667,20 +729,34 @@ export function createBrowserControl(deps: BrowserControlDeps) {
       docOrigin: null,
       isolated: null,
       frames: new Map(),
+      seq: 0,
+      docSeq: 0,
+      detached: new Map(),
       webContentsId: browser.webContentsOf(tabId)?.id ?? null,
+      swBypass: false,
     };
     tabs.set(tabId, tc);
     tc.unwatch = capture.watchProtocol(tabId, (method, params, sessionId) => {
-      if (sessionId) return;
+      if (method === 'Target.attachedToTarget') return tc.interceptor?.onAttached(params);
+      if (method === 'Target.detachedFromTarget') return tc.interceptor?.onDetached(params);
+      if (sessionId) {
+        if (method === 'Fetch.requestPaused') onPausedIn(tc, params, sessionId);
+        return;
+      }
       onEvent(tc, method, params);
     });
     holdDomain(capture, tabId, 'Page', true);
     try {
       await cmd(tabId, 'Page.enable', {});
+      const since = tc.seq;
       const tree = await cmd(tabId, 'Page.getFrameTree', {});
-      const origin = tree?.frameTree?.frame?.securityOrigin;
-      tc.docOrigin = typeof origin === 'string' ? webOriginOf(origin) : null;
-      learnFrames(tc, tree?.frameTree);
+      // Events that arrived during the read are newer than the tree.
+      if (tc.docSeq <= since) {
+        const origin = tree?.frameTree?.frame?.securityOrigin;
+        tc.docOrigin = typeof origin === 'string' ? webOriginOf(origin) : null;
+        tc.docSeq = ++tc.seq;
+      }
+      learnFrames(tc, tree?.frameTree, since);
     } catch (err) {
       // An op stopped (Take over, Reset, its deadline) stops here too.
       if (err instanceof ControlError) throw err;
@@ -690,19 +766,88 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     return tc;
   }
 
-  /** Record the origin of a frame tree's frames (the page session's in-process frames). */
-  function learnFrames(tc: TabControl, node: any) {
+  /**
+   * Record the origin of a frame tree's frames (the page session's in-process
+   * frames), read when frame state was at `since`: frames an event changed
+   * since then keep what the event said.
+   */
+  function learnFrames(tc: TabControl, node: any, since: number) {
     const queue = node ? [node] : [];
     while (queue.length) {
       const n = queue.shift();
       const f = n?.frame;
-      if (typeof f?.id === 'string') {
-        tc.frames.set(
-          f.id,
-          typeof f.securityOrigin === 'string' ? webOriginOf(f.securityOrigin) : null,
-        );
+      const newer =
+        typeof f?.id === 'string' &&
+        Math.max(tc.frames.get(f.id)?.seq ?? 0, tc.detached.get(f.id) ?? 0) > since;
+      if (typeof f?.id === 'string' && !newer) {
+        noteFrameOrigin(tc, f.id, f.securityOrigin);
       }
       for (const c of Array.isArray(n?.childFrames) ? n.childFrames : []) queue.push(c);
+    }
+  }
+
+  /**
+   * A page-session frame's origin for interception. When the tree does not
+   * say (srcdoc), the frame's document is asked; until it answers the frame
+   * counts as unknown, so rules leave its requests alone.
+   */
+  function noteFrameOrigin(tc: TabControl, frameId: string, securityOrigin: unknown) {
+    const known = treeFrameOrigin(securityOrigin);
+    const seq = ++tc.seq;
+    tc.frames.set(frameId, { origin: known ?? null, seq });
+    if (known !== undefined) return;
+    void documentOrigin(tc, frameId, undefined).then((origin) => {
+      // Only the document this lookup started for: any later attach,
+      // navigation or detach of the frame changed its entry's seq.
+      if (tabs.get(tc.tabId) === tc && tc.frames.get(frameId)?.seq === seq) {
+        tc.frames.set(frameId, { origin, seq });
+      }
+    });
+  }
+
+  /** An isolated world in a frame's current document; null when it has none. */
+  async function frameWorld(
+    tc: TabControl,
+    frameId: string,
+    session: string | undefined,
+  ): Promise<number | null> {
+    const world = await cmd(
+      tc.tabId,
+      'Page.createIsolatedWorld',
+      { frameId, worldName: FRAME_CHECK_WORLD },
+      session,
+    );
+    const contextId = Number(world?.executionContextId);
+    return Number.isFinite(contextId) ? contextId : null;
+  }
+
+  /** The security origin of a world's document, read where page script cannot change it. */
+  async function worldOrigin(
+    tc: TabControl,
+    contextId: number,
+    session: string | undefined,
+  ): Promise<string | null> {
+    const read = await cmd(
+      tc.tabId,
+      'Runtime.evaluate',
+      { expression: 'self.origin', contextId, returnByValue: true },
+      session,
+    );
+    const value = read?.exceptionDetails ? null : read?.result?.value;
+    return typeof value === 'string' ? webOriginOf(value) : null;
+  }
+
+  /** A frame's current document origin; null when opaque or unreadable. */
+  async function documentOrigin(
+    tc: TabControl,
+    frameId: string,
+    session: string | undefined,
+  ): Promise<string | null> {
+    try {
+      const contextId = await frameWorld(tc, frameId, session);
+      return contextId === null ? null : await worldOrigin(tc, contextId, session);
+    } catch {
+      return null;
     }
   }
 
@@ -729,30 +874,43 @@ export function createBrowserControl(deps: BrowserControlDeps) {
         return;
       case 'Page.frameAttached':
         // Not known until it commits a document.
-        if (typeof params?.frameId === 'string') tc.frames.set(params.frameId, null);
+        if (typeof params?.frameId === 'string') {
+          tc.detached.delete(params.frameId);
+          tc.frames.set(params.frameId, { origin: null, seq: ++tc.seq });
+        }
         return;
       case 'Page.frameDetached':
-        if (typeof params?.frameId === 'string') tc.frames.delete(params.frameId);
+        if (typeof params?.frameId === 'string') {
+          tc.frames.delete(params.frameId);
+          tc.detached.set(params.frameId, ++tc.seq);
+          if (tc.detached.size > MAX_FRAMES) {
+            tc.detached.delete(tc.detached.keys().next().value as string);
+          }
+        }
         return;
       case 'Page.frameNavigated':
         if (typeof params?.frame?.id === 'string') {
-          const fo = params.frame.securityOrigin;
-          tc.frames.set(params.frame.id, typeof fo === 'string' ? webOriginOf(fo) : null);
+          noteFrameOrigin(tc, params.frame.id, params.frame.securityOrigin);
         }
         if (!params?.frame?.parentId) {
           const o = params?.frame?.securityOrigin;
           tc.docOrigin = typeof o === 'string' ? webOriginOf(o) : null;
+          tc.docSeq = ++tc.seq;
           tc.isolated = null;
         }
         return;
       case 'Fetch.requestPaused':
-        if (tc.interceptor) tc.interceptor.onPaused(params);
-        else {
-          // Not ours to hold: let it through.
-          cmd(tc.tabId, 'Fetch.continueRequest', { requestId: params?.requestId }).catch(() => {});
-        }
+        onPausedIn(tc, params, undefined);
         return;
     }
+  }
+
+  function onPausedIn(tc: TabControl, params: any, sessionId: string | undefined) {
+    if (tc.interceptor) return tc.interceptor.onPaused(params, sessionId);
+    // Not ours to hold: let it through, on the session it paused on.
+    cmd(tc.tabId, 'Fetch.continueRequest', { requestId: params?.requestId }, sessionId).catch(
+      () => {},
+    );
   }
 
   /** Drop a tab's state: its rules torn down, overrides forgotten. */
@@ -776,6 +934,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
       rules: tc.interceptor?.list() ?? [],
       emulation: tc.emulation,
       throttle: tc.throttle,
+      serviceWorkerBypass: tc.swBypass,
     };
   }
 
@@ -783,9 +942,10 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     if (!tc.interceptor) {
       tc.interceptor = createTabInterceptor(
         {
-          command: (m, p) => cmd(tc.tabId, m, p),
+          command: (m, p, s) => cmd(tc.tabId, m, p, s),
+          childTargets: () => capture.childTargets?.(tc.tabId) ?? [],
           pageOrigin: () => tc.docOrigin,
-          frameOrigin: (id) => tc.frames.get(id) ?? null,
+          frameOrigin: (id) => tc.frames.get(id)?.origin ?? null,
         },
         { log, onChange: changed, setTimer, clearTimer, now },
       );
@@ -809,8 +969,10 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     if (Object.keys(tc.emulation).length) cleared.push('emulation');
     if (tc.throttle.network) cleared.push('network throttling');
     if (tc.throttle.cpuRate) cleared.push('CPU throttling');
+    if (tc.swBypass) cleared.push('service worker bypass');
     tc.emulation = {};
     tc.throttle = {};
+    tc.swBypass = false;
     if (tc.webContentsId !== null) deps.setGeolocationAllowed?.(tc.webContentsId, false);
     await Promise.all(
       CLEAR_COMMANDS.map(([method, params]) => cmd(tc.tabId, method, params).catch(() => {})),
@@ -1306,30 +1468,166 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     }
   }
 
+  /** A frame of the tab with the protocol session it lives in (undefined: the page's). */
+  interface FrameEntry {
+    info: DevtoolsFrameInfo;
+    session: string | undefined;
+  }
+
+  /**
+   * Every frame of the tab, page first: the page session's frame tree, then
+   * each out-of-process iframe's own tree on its child session (the
+   * recorder's; nothing new is attached). A frame both trees name is taken
+   * from the child session, where its document lives.
+   */
+  async function frameEntries(tc: TabControl): Promise<FrameEntry[]> {
+    const out = new Map<string, FrameEntry>();
+    const unknownOrigin = new Set<string>();
+    const walk = (node: any, session: string | undefined) => {
+      const queue: any[] = node ? [node] : [];
+      // The cap bounds new frames only: a child session may still take over
+      // a frame the page tree already listed, which is where its document is.
+      let visited = 0;
+      while (queue.length && visited++ < MAX_FRAMES * 4) {
+        const n = queue.shift();
+        const f = n?.frame;
+        if (typeof f?.id === 'string' && (out.has(f.id) || out.size < MAX_FRAMES)) {
+          if (treeFrameOrigin(f.securityOrigin) === undefined) unknownOrigin.add(f.id);
+          else unknownOrigin.delete(f.id);
+          out.set(f.id, {
+            info: {
+              id: f.id,
+              parentId: typeof f.parentId === 'string' ? f.parentId : null,
+              url: cutText(String(f.url ?? '') + String(f.urlFragment ?? ''), 2000),
+              origin: treeFrameOrigin(f.securityOrigin) ?? null,
+              ...(typeof f.name === 'string' && f.name ? { name: cutText(f.name, 200) } : {}),
+              outOfProcess: session !== undefined,
+            },
+            session,
+          });
+        }
+        for (const c of Array.isArray(n?.childFrames) ? n.childFrames : []) queue.push(c);
+      }
+    };
+    const tree = await cmd(tc.tabId, 'Page.getFrameTree', {});
+    walk(tree?.frameTree, undefined);
+    for (const child of capture.childTargets?.(tc.tabId) ?? []) {
+      if (child.type !== 'iframe' || !child.sessionId) continue;
+      const sub = await cmd(tc.tabId, 'Page.getFrameTree', {}, child.sessionId).catch(() => null);
+      walk(sub?.frameTree, child.sessionId);
+    }
+    // Where the tree gave no origin (srcdoc), the document's own, so the
+    // listing, the server's judgment and the final check all see the same one.
+    for (const [id, e] of out) {
+      if (unknownOrigin.has(id)) e.info.origin = await documentOrigin(tc, id, e.session);
+    }
+    return [...out.values()];
+  }
+
+  async function listFrames(tc: TabControl): Promise<DevtoolsFrameInfo[]> {
+    return (await frameEntries(tc)).map((e) => e.info);
+  }
+
+  /** The frame an evaluate `frame` argument names, by id, `url:` or iframe selector. */
+  async function resolveFrame(tc: TabControl, ref: string, group: string): Promise<FrameEntry> {
+    const entries = await frameEntries(tc);
+    const hit = resolveFrameRef(
+      entries.map((e) => e.info),
+      ref,
+    );
+    let frameId: string | null = hit && hit !== 'selector' ? hit.id : null;
+    if (hit === 'selector') {
+      const el = await pageCmd(tc.tabId, 'Runtime.evaluate', {
+        expression: `document.querySelector(${JSON.stringify(ref)})`,
+        objectGroup: group,
+      });
+      const objectId = el?.result?.objectId;
+      if (el?.exceptionDetails || !objectId) {
+        throw new ControlError(
+          'no_match',
+          `No element in the page matches ${JSON.stringify(ref)}. List the frames with {"op":"frames"} and pass a frame id, or "url:" and part of the frame's URL.`,
+        );
+      }
+      const node = await cmd(tc.tabId, 'DOM.describeNode', { objectId });
+      frameId = typeof node?.node?.frameId === 'string' ? node.node.frameId : null;
+      if (!frameId) {
+        throw new ControlError(
+          'bad_request',
+          `${JSON.stringify(ref)} is not an iframe (or the frame has no document yet).`,
+        );
+      }
+    }
+    const entry = frameId ? entries.find((e) => e.info.id === frameId) : undefined;
+    if (!entry) {
+      throw new ControlError(
+        'no_match',
+        `No frame matches ${JSON.stringify(ref)}. List them with {"op":"frames"}.`,
+      );
+    }
+    return entry;
+  }
+
+  /**
+   * The frame's current document, bound for running script: its security
+   * origin as Chromium holds it, and its main-world document object.
+   *
+   * An isolated world is created in the frame (on the frame's own session).
+   * It belongs to the frame's document at that moment, and page script cannot
+   * reach it, so `self.origin` there is the document's real origin: an
+   * inherited one for about:blank and srcdoc, "null" when opaque. The same
+   * document node is then resolved in the main world. The script later runs
+   * on that object, so in that document's context or not at all: a frame that
+   * navigated since has a new document and the call fails.
+   */
+  async function boundDocument(
+    tc: TabControl,
+    e: FrameEntry,
+    group: string,
+  ): Promise<{ objectId: string; origin: string | null }> {
+    const contextId = await frameWorld(tc, e.info.id, e.session);
+    if (contextId === null) {
+      throw new ControlError('failed', 'The frame has no document to run script in yet.');
+    }
+    const origin = await worldOrigin(tc, contextId, e.session);
+    const docRef = await cmd(
+      tc.tabId,
+      'Runtime.evaluate',
+      { expression: 'document', contextId, objectGroup: group },
+      e.session,
+    );
+    const isolatedDoc = docRef?.result?.objectId;
+    if (typeof isolatedDoc !== 'string') {
+      throw new ControlError('failed', "The frame's document could not be reached.");
+    }
+    const node = await cmd(tc.tabId, 'DOM.describeNode', { objectId: isolatedDoc }, e.session);
+    const backendNodeId = node?.node?.backendNodeId;
+    const main =
+      typeof backendNodeId === 'number'
+        ? await cmd(tc.tabId, 'DOM.resolveNode', { backendNodeId, objectGroup: group }, e.session)
+        : null;
+    const objectId = main?.object?.objectId;
+    if (typeof objectId !== 'string') {
+      throw new ControlError('failed', "The frame's document could not be reached.");
+    }
+    return { objectId, origin };
+  }
+
   async function evaluate(
     tc: TabControl,
     a: Extract<DevtoolsControlAction, { op: 'evaluate' }>,
-  ): Promise<{ value?: DevtoolsEvaluateValue; exception?: DevtoolsEvaluateError }> {
+  ): Promise<{
+    value?: DevtoolsEvaluateValue;
+    exception?: DevtoolsEvaluateError;
+    frame?: DevtoolsFrameInfo;
+  }> {
     const group = 'agenthub-evaluate';
     const tabId = tc.tabId;
+    const scope = opScope.getStore();
+    let session: string | undefined;
+    let frame: FrameEntry | undefined;
     const run = async () => {
-      let res: any;
-      if (a.frame) {
-        const frameWin = await pageCmd(tabId, 'Runtime.evaluate', {
-          expression: `(() => { const f = document.querySelector(${JSON.stringify(a.frame)}); if (!f || !('contentWindow' in f) || !f.contentWindow) throw new Error('No iframe matches ' + ${JSON.stringify(JSON.stringify(a.frame))}); return f.contentWindow; })()`,
-          objectGroup: group,
-        });
-        if (frameWin?.exceptionDetails) return { res: frameWin };
-        res = await pageCmd(tabId, 'Runtime.callFunctionOn', {
-          objectId: frameWin?.result?.objectId,
-          functionDeclaration: 'function (src) { return this.eval(src); }',
-          arguments: [{ value: a.expression }],
-          awaitPromise: a.awaitPromise,
-          userGesture: true,
-          objectGroup: group,
-        });
-      } else {
-        res = await pageCmd(tabId, 'Runtime.evaluate', {
+      if (!a.frame) {
+        return pageCmd(tabId, 'Runtime.evaluate', {
           expression: a.expression,
           awaitPromise: a.awaitPromise,
           replMode: true,
@@ -1338,28 +1636,75 @@ export function createBrowserControl(deps: BrowserControlDeps) {
           timeout: a.timeoutMs,
         });
       }
-      return { res };
+      frame = await resolveFrame(tc, a.frame, group);
+      assertFrameSite(tc, frame.info, a.frameOrigin);
+      session = frame.session;
+      if (scope) scope.scriptSession = session;
+      assertPage(tc);
+      const doc = await boundDocument(tc, frame, group);
+      assertFrameSite(tc, { ...frame.info, origin: doc.origin }, a.frameOrigin);
+      assertPage(tc);
+      return cmd(
+        tabId,
+        'Runtime.callFunctionOn',
+        {
+          objectId: doc.objectId,
+          functionDeclaration: 'function (src) { return globalThis.eval(src); }',
+          arguments: [{ value: a.expression }],
+          awaitPromise: a.awaitPromise,
+          userGesture: true,
+          objectGroup: group,
+        },
+        session,
+      );
     };
-    const scope = opScope.getStore();
     try {
       // One deadline for running the script and turning its value into text:
       // reading the value runs page code too (a Proxy, a getter).
-      return await withTimeout(
+      const out = await withTimeout(
         (async () => {
-          const { res } = await run();
-          return shapeEvaluation(tc, res, a.maxBytes, group);
+          const res = await run();
+          return shapeEvaluation(tc, res, a.maxBytes, group, session);
         })(),
         budget(a.timeoutMs + 250),
         () => {
-          stopPageScript(scope, tabId);
+          stopPageScript(scope, tabId, session);
           return new ControlError(
             'timeout',
             `The script or reading its result did not finish within ${a.timeoutMs} ms${a.awaitPromise ? ' (a promise that never settles?)' : ''}, so the page's running script was stopped. Raise "timeoutMs" (up to 25000), pass "awaitPromise": false, or return plain data.`,
           );
         },
       );
+      const f = frame as FrameEntry | undefined;
+      return f ? { ...out, frame: f.info } : out;
     } finally {
-      await cmd(tabId, 'Runtime.releaseObjectGroup', { objectGroup: group }).catch(() => {});
+      if (scope) scope.scriptSession = undefined;
+      await cmd(tabId, 'Runtime.releaseObjectGroup', { objectGroup: group }, session).catch(
+        () => {},
+      );
+      if (session) {
+        await cmd(tabId, 'Runtime.releaseObjectGroup', { objectGroup: group }).catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * The frame must show the site the server judged it by (`pinned`, set by
+   * the server). Without a pin only a frame of the page's own site runs.
+   */
+  function assertFrameSite(
+    tc: TabControl,
+    f: DevtoolsFrameInfo,
+    pinned: string | null | undefined,
+  ) {
+    const expected = pinned === undefined ? tc.docOrigin : pinned;
+    if (f.origin === null || f.origin !== expected) {
+      throw new ControlError(
+        'tab_changed',
+        pinned === undefined
+          ? `The frame shows ${f.origin ?? 'a page with no site'}, another site than the page, and was not checked under the site policy, so nothing ran.`
+          : `The frame moved to another site (${f.origin ?? 'a page with no site'}) before the script ran, so nothing ran. Run the op again.`,
+      );
     }
   }
 
@@ -1368,6 +1713,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     res: any,
     maxBytes: number,
     group: string,
+    session?: string,
   ): Promise<{ value?: DevtoolsEvaluateValue; exception?: DevtoolsEvaluateError }> {
     if (res?.exceptionDetails) {
       const d = res.exceptionDetails;
@@ -1384,7 +1730,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
         },
       };
     }
-    return { value: await shapeValue(tc, res?.result, maxBytes, group) };
+    return { value: await shapeValue(tc, res?.result, maxBytes, group, session) };
   }
 
   async function shapeValue(
@@ -1392,6 +1738,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     r: any,
     maxBytes: number,
     group: string,
+    session?: string,
   ): Promise<DevtoolsEvaluateValue> {
     const cap = (type: string, text: string, chars = text.length): DevtoolsEvaluateValue => ({
       type,
@@ -1411,13 +1758,18 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     if (r.subtype === 'promise') return cap('promise', 'Promise (not awaited)');
     if (!r.objectId) return cap(r.subtype ?? r.type, JSON.stringify(r.value ?? null));
     try {
-      const out = await cmd(tc.tabId, 'Runtime.callFunctionOn', {
-        objectId: r.objectId,
-        functionDeclaration: SERIALIZE_VALUE,
-        arguments: [{ value: maxBytes + 1 }],
-        returnByValue: true,
-        objectGroup: group,
-      });
+      const out = await cmd(
+        tc.tabId,
+        'Runtime.callFunctionOn',
+        {
+          objectId: r.objectId,
+          functionDeclaration: SERIALIZE_VALUE,
+          arguments: [{ value: maxBytes + 1 }],
+          returnByValue: true,
+          objectGroup: group,
+        },
+        session,
+      );
       const v = out?.result?.value;
       if (v && typeof v.text === 'string')
         return cap(r.subtype ?? r.type, v.text, Number(v.chars) || v.text.length);
@@ -2018,7 +2370,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
             return data(
               r.exception
                 ? 'The script threw.'
-                : `Evaluated ${a.expression.length} character(s) of script${a.frame ? ` in frame ${JSON.stringify(a.frame)}` : ''}.`,
+                : `Evaluated ${a.expression.length} character(s) of script${r.frame ? ` in frame ${r.frame.id} (${r.frame.origin ?? 'no site'}${r.frame.outOfProcess ? ', out of process' : ''})` : ''}.`,
               r,
             );
           }
@@ -2105,15 +2457,40 @@ export function createBrowserControl(deps: BrowserControlDeps) {
             const rule = await interceptorOf(tc).add(a.rule, tc.docOrigin);
             return data(`Added interception rule ${describeInterceptRule(rule)}.`, {
               details: [
-                `It applies to requests this tab makes while it shows ${rule.origin ?? 'this page'}; others pass untouched. Page loads (Document requests) are touched only for ${rule.origin ?? 'this page'} itself, never for another site. Out-of-process iframes and service workers are not intercepted.`,
+                `It applies while this tab shows ${rule.origin ?? 'this page'}, to requests of the page, of its out-of-process iframes and of its workers and service workers (whatever their own site); others pass untouched. In the page's own frames, page loads (Document requests) are touched only for ${rule.origin ?? 'this page'} itself.`,
+                ...serviceWorkerNote(tc, false),
               ],
               status: statusFor(tc),
             });
           }
           case 'intercept_list':
             return data(`${tc.interceptor?.list().length ?? 0} interception rule(s).`, {
+              details: serviceWorkerNote(tc, true),
               status: statusFor(tc),
             });
+          case 'bypass_service_worker': {
+            assertPage(tc);
+            await pageCmd(tabId, 'Network.setBypassServiceWorker', { bypass: a.on });
+            tc.swBypass = a.on;
+            changed();
+            return data(
+              a.on
+                ? 'Page requests of this tab now skip its service worker and go to the network, where interception rules see them. The page may behave differently (no offline cache). Turn it off with {"op":"bypass_service_worker","on":false} or {"op":"reset"}.'
+                : 'Page requests of this tab go through its service worker again.',
+              { status: statusFor(tc) },
+            );
+          }
+          case 'frames': {
+            if (a.frame) {
+              const f = (await resolveFrame(tc, a.frame, 'agenthub-frames')).info;
+              await cmd(tabId, 'Runtime.releaseObjectGroup', {
+                objectGroup: 'agenthub-frames',
+              }).catch(() => {});
+              return data(`Frame ${f.id}.`, { frames: [f] });
+            }
+            const frames = await listFrames(tc);
+            return data(`${frames.length} frame(s), page first.`, { frames });
+          }
           case 'intercept_remove': {
             const n = tc.interceptor ? await tc.interceptor.remove(a.id) : 0;
             if (!n && a.id !== 'all') {
@@ -2160,6 +2537,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
           }
           case 'status':
             return data('Interception, emulation and throttling on this tab.', {
+              details: serviceWorkerNote(tc, true),
               status: statusFor(tc),
             });
           case 'reset': {
@@ -2179,11 +2557,27 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     const note = notes.get(tc.tabId);
     return {
       rules: tc.interceptor?.list() ?? [],
+      ...(tc.interceptor ? { reach: tc.interceptor.reach() } : {}),
+      serviceWorkerBypass: tc.swBypass,
       emulation: { ...tc.emulation },
       throttle: { ...tc.throttle },
       dialog: tc.dialog,
       humanReset: note?.humanReset ? { at: note.humanReset } : null,
     };
+  }
+
+  /**
+   * What rules cannot see on a page a service worker controls: requests the
+   * worker answers itself. `quiet` only when a rule has matched nothing yet.
+   */
+  function serviceWorkerNote(tc: TabControl, quiet: boolean): string[] {
+    const rules = tc.interceptor?.list() ?? [];
+    if (!rules.length || tc.swBypass) return [];
+    if (!tc.interceptor || tc.interceptor.reach().serviceWorkers === 0) return [];
+    if (quiet && !rules.some((r) => r.hits === 0)) return [];
+    return [
+      `A service worker runs for this page. Requests the worker makes are intercepted, but page requests it answers from its own cache never reach the network, so no rule sees them${quiet ? ' (a rule with 0 hits may be why)' : ''}. To send every page request to the network, where the rules apply, use {"op":"bypass_service_worker"}.`,
+    ];
   }
 
   /** Notes the agent has not seen yet for a tab, as lines; read once. */
@@ -2531,6 +2925,8 @@ export function createBrowserControl(deps: BrowserControlDeps) {
                 (r) =>
                   `Intercept ${describeInterceptRule(r)} (${r.hits} hit${r.hits === 1 ? '' : 's'})`,
               ) ?? []),
+            ...(tc.interceptor?.list().length ? [reachText(tc.interceptor.reach())] : []),
+            ...(tc.swBypass ? ['Page requests skip the service worker'] : []),
             ...(badge ? [`Emulation and throttling: ${badge}`] : []),
           ]
         : [];

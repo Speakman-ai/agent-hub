@@ -13,7 +13,9 @@
  * - `read`: the tab's site; refused when blocked.
  * - `input`: the tab's site; refused when blocked, an approval on an `ask` site.
  * - `evaluate`, `write_storage`, `intercept`: the tab's site; an approval
- *   on every site the human has not allowed.
+ *   on every site the human has not allowed. `evaluate` in a frame is judged
+ *   by that frame's own site instead (resolved first through `frames`), and
+ *   the browser runs it only while the frame still shows that site.
  * - `none`: no check (tab switching, the agent's own state).
  *
  * Every op that ran is checked again on the page it left the tab on: if a
@@ -56,6 +58,7 @@ import {
   type DevtoolsControlData,
   type DevtoolsControlStatus,
   type DevtoolsDialogInfo,
+  type DevtoolsFrameInfo,
 } from '../../shared/utils/devtoolsControl.js';
 import {
   tabSiteOrigin,
@@ -110,8 +113,14 @@ export function controlAuditArgs(a: DevtoolsControlAction): string {
 }
 
 /** What the approval card says the op does. Scripts show their start, typed text only its length. */
-export function controlDescription(a: DevtoolsControlAction, site: string): string {
-  const on = `on ${site} in the debug browser`;
+export function controlDescription(
+  a: DevtoolsControlAction,
+  site: string,
+  embeddedIn?: string,
+): string {
+  const on = embeddedIn
+    ? `in a frame of ${site} embedded in ${embeddedIn} in the debug browser`
+    : `on ${site} in the debug browser`;
   switch (a.op) {
     case 'click':
       return `Click ${JSON.stringify(cut(a.target, 80))} ${on}`;
@@ -128,7 +137,7 @@ export function controlDescription(a: DevtoolsControlAction, site: string): stri
     case 'dialog':
       return `${a.accept ? 'Accept' : 'Dismiss'} a page dialog ${on}`;
     case 'evaluate':
-      return `Run this script ${on}${a.frame ? ` (frame ${JSON.stringify(cut(a.frame, 60))})` : ''}: ${cut(a.expression, 300)}`;
+      return `Run this script ${on}${a.frame && !embeddedIn ? ` (frame ${JSON.stringify(cut(a.frame, 60))})` : ''}: ${cut(a.expression, 300)}`;
     case 'set_cookie':
       return `Set cookie ${a.name} ${on}`;
     case 'delete_cookie':
@@ -140,7 +149,7 @@ export function controlDescription(a: DevtoolsControlAction, site: string): stri
     case 'clear_storage':
       return `Clear ${a.kinds.join(', ')} ${on}`;
     case 'intercept':
-      return `Intercept requests (${cut(describeInterceptRule(a.rule), 200)}) made by the page ${on}`;
+      return `Intercept requests (${cut(describeInterceptRule(a.rule), 200)}) made by the page ${on}, and by its embedded frames and workers whatever their own site`;
     default:
       return `${a.op} ${on}`;
   }
@@ -152,6 +161,12 @@ function statusLines(s: DevtoolsControlStatus): string[] {
     s.rules.length ? `Interception rules (${s.rules.length}):` : 'Interception rules: none.',
   );
   for (const r of s.rules) lines.push(`  ${describeInterceptRule(r)} · ${r.hits} hit(s)`);
+  if (s.rules.length && s.reach) {
+    lines.push(
+      `Rules reach the page, ${s.reach.frames} out-of-process iframe(s), ${s.reach.workers} worker(s) and ${s.reach.serviceWorkers} service worker(s) attached now.`,
+    );
+  }
+  if (s.serviceWorkerBypass) lines.push('Page requests skip the service worker (bypass on).');
   lines.push(`Emulation: ${emulationText(s.emulation)}.`);
   lines.push(`Throttling: ${throttleText(s.throttle)}.`);
   if (s.dialog) lines.push(`Open dialog: ${s.dialog.type} "${cut(s.dialog.message, 200)}".`);
@@ -198,6 +213,15 @@ export function formatControlData(tab: DevtoolsTabInfo | null, d: DevtoolsContro
     );
     if (x.stack) lines.push('```text', x.stack, '```');
   }
+  if (d.frames) {
+    lines.push('');
+    for (const f of d.frames) {
+      lines.push(
+        `- ${f.id}${f.parentId ? ` (in ${f.parentId})` : ' (page)'} · ${f.origin ?? 'no site'}${f.outOfProcess ? ' · out of process' : ''} · ${redactUrlForBrowserAudit(f.url) ?? (f.url || 'blank')}${f.name ? ` · name ${JSON.stringify(cut(f.name, 60))}` : ''}`,
+      );
+    }
+    lines.push('', 'Run script in one with {"op":"evaluate","frame":"<id>","expression":"…"}.');
+  }
   if (d.status) lines.push('', ...statusLines(d.status));
   if (d.details?.length) lines.push('', ...d.details);
   return lines;
@@ -219,6 +243,7 @@ export function agentOwnedData(d: DevtoolsControlData): DevtoolsControlData {
             emulation: d.status.emulation,
             throttle: d.status.throttle,
             humanReset: d.status.humanReset,
+            serviceWorkerBypass: d.status.serviceWorkerBypass,
             dialog: null,
           },
         }
@@ -252,6 +277,26 @@ export function judgeDialogs(
     ...(d.dialog ? { dialog: judge(d.dialog) } : {}),
     ...(d.dialogsHandled ? { dialogsHandled: d.dialogsHandled.map(judge) } : {}),
     ...(d.status?.dialog ? { status: { ...d.status, dialog: judge(d.status.dialog) } } : {}),
+  };
+}
+
+/**
+ * Frames judged by their own site: one the agent may not read keeps its id
+ * and site, not its address or name.
+ */
+export function judgeFrames(
+  d: DevtoolsControlData,
+  policy: Parameters<typeof siteRefusal>[1],
+): DevtoolsControlData {
+  if (!d.frames) return d;
+  return {
+    ...d,
+    frames: d.frames.map((f) => {
+      const refusal = siteRefusal(f.origin ?? (f.url || 'about:blank'), policy);
+      if (!refusal) return f;
+      const { name: _name, ...rest } = f;
+      return { ...rest, url: `(withheld: ${refusal.site}, which the agent may not read)` };
+    }),
   };
 }
 
@@ -410,7 +455,10 @@ export async function runDevtoolsControlStep(
         tab.url,
       );
     }
-    const lines = formatControlData(tab, judgeDialogs(r.data as DevtoolsControlData, policy));
+    const lines = formatControlData(
+      tab,
+      judgeFrames(judgeDialogs(r.data as DevtoolsControlData, policy), policy),
+    );
     if (notice) lines.splice(3, 0, notice);
     lines.push(...trailer(tab));
     return done(
@@ -466,13 +514,44 @@ export async function runDevtoolsControlStep(
     const refusal = tabNow();
     if (refusal) return refuse(refusal, `Tab ${target.id}`, url);
   }
+  // Script in a frame is judged by the frame's own site: find it first.
+  let frame: DevtoolsFrameInfo | null = null;
+  if (action.op === 'evaluate' && action.frame) {
+    const found = await drive(
+      sessionId,
+      { op: 'frames', tab: target.id, frame: action.frame },
+      { expectOrigin: origin },
+    );
+    if (!found.ok) return answer(found, url);
+    frame = (found.data.op === 'frames' && found.data.frames?.[0]) || null;
+    if (!frame) {
+      return failed(
+        {
+          ok: false,
+          op,
+          code: 'no_match',
+          error: `No frame matches ${JSON.stringify(action.frame)}.`,
+        },
+        url,
+      );
+    }
+  }
+  const frameNow = () =>
+    frame ? siteRefusal(frame.origin ?? (frame.url || 'about:blank'), policy) : null;
+  {
+    const refusal = frameNow();
+    if (refusal) return refuse(refusal, `A frame of tab ${target.id}`, url);
+  }
   let notice: string | undefined;
   if (kind !== 'read' && kind !== 'navigate') {
+    const site = origin ?? (url || 'a blank page');
     const check: DevtoolsSiteCheck = {
       kind: kind as DevtoolsActionKind,
       action: devtoolsApprovalAction(kind),
-      url: siteOf(target),
-      description: controlDescription(action, origin ?? (url || 'a blank page')),
+      url: frame ? `${frame.origin ?? frame.url}/` : siteOf(target),
+      description: frame
+        ? controlDescription(action, frame.origin ?? frame.url, site)
+        : controlDescription(action, site),
     };
     const verdict = deps.sitePolicy
       ? await deps.sitePolicy.authorize(check)
@@ -484,10 +563,17 @@ export async function runDevtoolsControlStep(
       policy = await deps.sitePolicy.snapshot();
       const after = tabNow();
       if (after) return refuse(after, `Tab ${target.id}`, url);
+      const afterFrame = frameNow();
+      if (afterFrame) return refuse(afterFrame, `A frame of tab ${target.id}`, url);
     }
   }
-  // Pinned to the site that was checked: Electron refuses when the tab moved.
-  const r = await drive(sessionId, pinned, { expectOrigin: origin });
+  // Pinned to the site that was checked: Electron refuses when the tab, or
+  // the frame the script runs in, moved.
+  const run =
+    frame && pinned.op === 'evaluate'
+      ? ({ ...pinned, frame: frame.id, frameOrigin: frame.origin } as DevtoolsControlAction)
+      : pinned;
+  const r = await drive(sessionId, run, { expectOrigin: origin });
   return answer(r, url, notice);
 }
 
