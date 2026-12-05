@@ -213,8 +213,10 @@ export function buildOneShotSpawnArgs(
   );
   if (trimmedModel) args.push('--model', trimmedModel);
   if (systemPrompt) args.push('--system-prompt', systemPrompt);
-  // Variadic like --disallowed-tools; the next flag ends it.
-  if (noTools) args.push('--tools', '');
+  // Variadic like --disallowed-tools; the next flag ends it. `--tools` only
+  // covers built-in tools, so MCP servers from user or project config are
+  // dropped too.
+  if (noTools) args.push('--tools', '', '--strict-mcp-config');
   args.push(...disableNativeSkillToolArgs());
   // `--` terminates option parsing so the variadic `--disallowed-tools`
   // doesn't swallow the trailing positional prompt (Claude CLI 2.x).

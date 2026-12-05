@@ -12,6 +12,7 @@ import path from 'path';
 import type { RequestHandler } from 'express';
 import type { AppConfig } from './types.js';
 import { getArtifactStore, type ArtifactStore } from './artifacts/artifact-store.js';
+import { isInlineSafeUpload, setUploadHeaders } from './active-content-headers.js';
 
 export type UploadStorageKind = 'local' | 's3';
 
@@ -111,7 +112,14 @@ export class ObjectUploadStore implements UploadStore {
   }
 
   async presignGet(filename: string): Promise<string | null> {
-    return this.objectStore.presignGet(buildUploadKey(filename));
+    const key = buildUploadKey(filename);
+    if (isInlineSafeUpload(filename)) return this.objectStore.presignGet(key);
+    // S3 cannot add a CSP, so anything that is not a raster image or PDF is
+    // forced to a generic download the browser will not render.
+    return this.objectStore.presignGet(key, {
+      responseContentType: 'application/octet-stream',
+      responseContentDisposition: 'attachment',
+    });
   }
 }
 
@@ -121,10 +129,18 @@ export function createUploadStore(config: AppConfig, uploadsDir: string): Upload
   return new ObjectUploadStore(getArtifactStore(config), local);
 }
 
+function isMissingObjectError(err: unknown): boolean {
+  const e = err as { name?: string; $metadata?: { httpStatusCode?: number } } | null;
+  return e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e?.$metadata?.httpStatusCode === 404;
+}
+
 /**
  * Fall through from the local `express.static` mount to object storage.
- * S3 objects are served with a short-lived signed redirect, keeping the bucket
- * private and avoiding buffering uploads as large as 100 MB in the Hub.
+ * Raster images and PDFs get a short-lived signed redirect, keeping the bucket
+ * private and avoiding buffering large uploads in the Hub. Everything else
+ * (HTML, SVG, text, archives, ...) is proxied so the response carries the same
+ * attachment, nosniff and CSP sandbox headers as the disk path; S3 cannot set
+ * a CSP or nosniff on a presigned response.
  */
 export function createObjectUploadFallback(store: UploadStore): RequestHandler {
   return async (req, res, next) => {
@@ -134,11 +150,34 @@ export function createObjectUploadFallback(store: UploadStore): RequestHandler {
       return;
     }
     try {
+      if (store.kind === 's3' && !isInlineSafeUpload(filename)) {
+        let body: Buffer | null;
+        try {
+          body = await store.getBytes(filename);
+        } catch (err) {
+          if (!isMissingObjectError(err)) throw err;
+          body = null;
+        }
+        if (!body) {
+          next();
+          return;
+        }
+        setUploadHeaders(res, filename);
+        // Same media type express.static gives the disk copy, so an SVG still
+        // works in <img>; attachment, nosniff and the sandbox keep it inert
+        // when opened directly.
+        if (path.extname(filename)) res.type(path.extname(filename));
+        else res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Length', String(body.length));
+        res.status(200).end(body);
+        return;
+      }
       const signedUrl = await store.presignGet(filename);
       if (!signedUrl) {
         next();
         return;
       }
+      setUploadHeaders(res, filename);
       res.redirect(307, signedUrl);
     } catch (err) {
       console.error('[uploads] object-store read failed:', (err as Error).message);

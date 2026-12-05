@@ -1,12 +1,14 @@
 // exportDesignPdf — client-side PDF export for Claude Design artifacts.
 //
 // Approach (Option B from the design doc):
-//   1. Create a hidden, SAME-ORIGIN iframe pointing at
-//      `/design-files/<id>/index.html` so the document's fonts, images and
-//      scripts all resolve exactly the way the on-screen canvas does. Unlike
-//      the user-facing `DesignCanvas` iframe (sandboxed for safety), the
-//      export iframe is un-sandboxed so the parent can reach into
-//      `contentDocument` and hand the DOM to html2canvas.
+//   1. Create a hidden iframe pointing at `/design-files/<id>/index.html`
+//      so the document's fonts and images resolve the way the on-screen
+//      canvas does. It is sandboxed with `allow-same-origin` only: the parent
+//      can reach into `contentDocument` and hand the DOM to html2canvas, but
+//      the design's scripts never run on the Hub origin. The server sends
+//      `Content-Security-Policy: sandbox allow-scripts` on design files, which
+//      makes the direct load opaque, so the srcdoc fallback below is the
+//      usual path in a browser.
 //   2. Wait for `load`, size the iframe body to its scrollHeight so
 //      long-scrolling designs are captured in full, then rasterize the
 //      document with html2canvas.
@@ -29,12 +31,12 @@
 //     contentDocument access will always be blocked by Same-Origin Policy.
 //     We detect that up-front and throw a distinct, actionable error
 //     instead of the generic "not accessible" message.
-//   • srcdoc fallback — when the page IS same-origin as the API but the
-//     iframe's contentDocument is still `null` (rare, usually a transient
-//     navigation/CSP hiccup), we swap to `iframe.srcdoc` with the
-//     prefetched HTML plus an injected `<base href>` so relative assets
-//     still resolve. about:srcdoc inherits the parent's origin, so DOM
-//     access is guaranteed to work.
+//   • srcdoc fallback — when the iframe's contentDocument is `null` (the
+//     server's CSP sandbox header makes the direct load opaque), we swap to
+//     `iframe.srcdoc` with the prefetched HTML plus an injected
+//     `<base href>` so relative assets still resolve. about:srcdoc inherits
+//     the parent's origin and the iframe's sandbox (no scripts), so DOM
+//     access works and the design's scripts stay off.
 
 /**
  * True if the given `base` URL shares an origin with the host page's
@@ -177,6 +179,9 @@ export async function exportDesignPdf({ designId, base, srcBase, filename, doc }
   iframe.style.width = '1024px';
   iframe.style.height = '768px';
   iframe.style.border = '0';
+  // Same origin so the parent can read the DOM, but never scripts: the design
+  // is agent-written HTML and must not run with the Hub's origin.
+  iframe.setAttribute('sandbox', 'allow-same-origin');
   iframe.src = designUrl;
   hostDoc.body.appendChild(iframe);
 
@@ -186,7 +191,8 @@ export async function exportDesignPdf({ designId, base, srcBase, filename, doc }
     let inner = iframe.contentDocument;
     if (!inner || !inner.body) {
       // Layer 3: srcdoc fallback. about:srcdoc inherits the parent's origin
-      // so contentDocument is always readable; the injected <base> keeps
+      // and the iframe's script-free sandbox, so contentDocument is readable
+      // and nothing in the design executes; the injected <base> keeps
       // relative asset URLs resolving against the real artifact path.
       iframe.srcdoc = withBaseHref(prefetchedHtml, designUrl);
       await awaitIframeLoad(iframe, 'srcdoc fallback failed to load');

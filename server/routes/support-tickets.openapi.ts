@@ -18,7 +18,9 @@ const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 const STATUSES = ['new', 'investigating', 'converted', 'closed', 'duplicate', 'wont_do'] as const;
 const RELEASE_STATES = ['fixed_pending_release', 'released_to_prod', 'customer_notified'] as const;
 const APPROVAL_STATUSES = ['pending', 'approved', 'denied'] as const;
-const INVESTIGATION_ENGINES = ['claude-code', 'cursor-agent', 'codex-cli', 'grok-cli'] as const;
+// Ticket text is untrusted, so the investigation only runs on an engine that
+// can start with every tool disabled.
+const INVESTIGATION_ENGINES = ['claude-code'] as const;
 
 /** Opaque voter identity token. Callers that have a user email should pass
  *  SHA-256(server_salt + lowercased email) rather than the raw address. The
@@ -457,7 +459,7 @@ registerPath({
   tags: ['Support'],
   summary: 'Queue a support ticket AI investigation',
   description:
-    'Queues a one-shot investigation using the project main dev agent and the authenticated caller’s default model. The updated ticket is broadcast over WebSocket when the run completes.',
+    'Queues a one-shot investigation for the project main dev agent and the authenticated caller. The ticket text is untrusted, so the run has no tools and always uses Claude Code (keeping the agent’s model when the agent is already on Claude Code). The updated ticket is broadcast over WebSocket when the run completes.',
   request: {
     params: ticketParams,
     body: { content: jsonContent(RunSupportTicketInvestigationRequestSchema) },
@@ -467,7 +469,9 @@ registerPath({
       description: 'Investigation queued.',
       content: jsonContent(RunSupportTicketInvestigationResponse),
     },
-    400: errorResponse('Invalid engine/model or unavailable engine credentials.'),
+    400: errorResponse(
+      'No engine that can run without tools is available, or engine credentials are missing.',
+    ),
     404: errorResponse('Project or ticket not found.'),
   },
 });

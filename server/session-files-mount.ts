@@ -43,6 +43,7 @@ import { type Request, type Response } from 'express';
 import path from 'path';
 import { openSync, fstatSync, closeSync, createReadStream, realpathSync, constants } from 'fs';
 import { resolveDesignLocationForServe } from './design-artifact-store.js';
+import { setDesignFileHeaders } from './active-content-headers.js';
 
 export interface SessionDesignFilesDeps {
   /** Resolve a session row (active-org DB) by id, or undefined if unknown. */
@@ -178,6 +179,7 @@ export function createSessionDesignFilesHandler(deps: SessionDesignFilesDeps) {
     } else {
       res.setHeader('Content-Type', 'application/octet-stream');
     }
+    setDesignFileHeaders(res);
     res.setHeader('Content-Length', String(st.size));
     const stream = createReadStream('', { fd, autoClose: true });
     stream.on('error', () => {

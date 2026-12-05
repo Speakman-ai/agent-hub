@@ -116,6 +116,7 @@ import {
   reconcileRumLifecycle,
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
+import { setDesignFileHeaders, setUploadHeaders } from './active-content-headers.js';
 import { resolveUploadsDir } from './uploads-dir.js';
 import { migrateLegacyUploads } from './uploads-migration.js';
 import { createObjectUploadFallback, createUploadStore } from './upload-store.js';
@@ -1741,7 +1742,7 @@ migrateLegacyUploads({
   markerPath: path.join(config.dataDir, 'migrations', 'legacy-server-uploads-v1'),
 });
 mkdirSync(UPLOADS_DIR, { recursive: true });
-app.use('/uploads', express.static(UPLOADS_DIR));
+app.use('/uploads', express.static(UPLOADS_DIR, { setHeaders: setUploadHeaders }));
 // AWS deployments persist new uploads in the same private S3 bucket used for
 // artifacts/replays. Keep local static first so files written before S3 was
 // enabled remain readable; missing local files fall through to a signed S3 GET.
@@ -1771,6 +1772,7 @@ app.use('/design-files/:designId', (req: Request, res: Response, next) => {
   if (requested !== root && !requested.startsWith(root + path.sep)) {
     return res.status(404).json({ error: 'Not found' });
   }
+  setDesignFileHeaders(res);
   return express.static(root, { fallthrough: false })(req, res, next);
 });
 

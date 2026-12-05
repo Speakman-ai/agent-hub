@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import DOMPurify from 'dompurify';
 
 /**
  * Lazy-loaded singleton mermaid module. Mermaid pulls in a large dependency
@@ -15,13 +16,28 @@ export function loadMermaid() {
       mermaid.initialize({
         startOnLoad: false,
         theme: 'dark',
-        securityLevel: 'loose',
+        // Diagram source comes from agent output and wiki pages. `strict`
+        // sanitizes HTML labels and drops `click` callbacks.
+        securityLevel: 'strict',
         fontFamily: 'inherit',
       });
       return mermaid;
     });
   }
   return mermaidPromise;
+}
+
+/**
+ * Second sanitize pass on mermaid's SVG before it goes into the DOM, so a
+ * future config or mermaid change cannot reintroduce live script. Same options
+ * mermaid's own strict path uses, so it keeps everything strict mode keeps.
+ */
+export function sanitizeMermaidSvg(svg: string): string {
+  return DOMPurify.sanitize(svg, {
+    ADD_TAGS: ['foreignobject'],
+    ADD_ATTR: ['dominant-baseline'],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+  });
 }
 
 let idCounter = 0;
@@ -53,7 +69,7 @@ export default function MermaidDiagram({ source }: any) {
           const renderId = `${idRef.current}-${Date.now()}`;
           const result = await mermaid.render(renderId, source);
           if (cancelled) return;
-          setSvg(result?.svg || '');
+          setSvg(sanitizeMermaidSvg(result?.svg || ''));
         } catch (e: any) {
           if (cancelled) return;
           setError(String(e?.message || e));
@@ -86,8 +102,7 @@ export default function MermaidDiagram({ source }: any) {
       className="mermaid-diagram my-2 flex justify-center bg-gray-950 rounded-lg p-3 overflow-x-auto"
       data-testid="mermaid-diagram"
       // mermaid produces a self-contained <svg> string; injecting as HTML is
-      // the documented usage. `securityLevel: 'loose'` is safe here because
-      // wiki content authorship is gated behind authenticated org members.
+      // the documented usage. It was sanitized above.
       dangerouslySetInnerHTML={{ __html: svg }}
     />
   );
