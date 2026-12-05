@@ -72,6 +72,66 @@ export function devtoolsKindIsControl(kind: DevtoolsActionKind): boolean {
   return kind !== 'read' && kind !== 'read_sensitive';
 }
 
+/**
+ * Read ops the Hub's cloud surfaces (the `browser` and `preview` tools) offer
+ * under the same names and arguments. `tabs` and `screenshot` are left out:
+ * those tools drive one page and already have their own screenshot op.
+ */
+export const CLOUD_INSPECT_OPS = [
+  'console',
+  'errors',
+  'network',
+  'network_detail',
+  'dom',
+  'accessibility',
+  'storage',
+] as const;
+export type CloudInspectOp = (typeof CLOUD_INSPECT_OPS)[number];
+export const CLOUD_INSPECT_OP_SET: ReadonlySet<string> = new Set(CLOUD_INSPECT_OPS);
+
+/**
+ * Debug browser ops (request interception, the JavaScript debugger,
+ * performance and memory) that only the desktop app's debug browser offers.
+ * The cloud surfaces answer them with `desktopOnlyOpMessage` instead of
+ * running them.
+ */
+export const DEVTOOLS_DESKTOP_ONLY_OPS = [
+  'intercept',
+  'interception',
+  'block_request',
+  'mock_response',
+  'debugger',
+  'breakpoint',
+  'set_breakpoint',
+  'remove_breakpoint',
+  'pause_on_exceptions',
+  'pause',
+  'resume',
+  'step_over',
+  'step_into',
+  'step_out',
+  'call_stack',
+  'scope',
+  'evaluate_on_frame',
+  'performance',
+  'performance_trace',
+  'trace',
+  'memory',
+  'heap',
+  'heap_snapshot',
+  'coverage',
+] as const;
+export const DEVTOOLS_DESKTOP_ONLY_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_DESKTOP_ONLY_OPS);
+
+/** What a cloud surface says when asked for a desktop-only op. */
+export function desktopOnlyOpMessage(tool: string, op: string): string {
+  return [
+    `## ${tool}: ${op} is desktop-only`,
+    '',
+    `\`${op}\` (request interception, the JavaScript debugger, performance and memory) is available only in the Agent Hub desktop app's debug browser, through the \`devtools\` tool in a Code mode window. The ${tool} tool can read console, errors, network, network_detail, dom, accessibility and storage. Nothing was done.`,
+  ].join('\n');
+}
+
 export const DEVTOOLS_LIST_DEFAULT_LIMIT = { console: 50, errors: 20, network: 50 } as const;
 export const DEVTOOLS_LIST_MAX_LIMIT = 200;
 export const DEVTOOLS_DOM_DEFAULT_CHARS = 4000;

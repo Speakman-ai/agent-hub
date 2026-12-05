@@ -37,6 +37,8 @@ import { getOrCreateBrowserSessionForChat } from './browser-tools.js';
 import {
   __resetBrowserRegistryForTests,
   __resetStagehandLoaderForTests,
+  addBrowserLaunchHook,
+  BROWSER_LAUNCH_HOOK_TIMEOUT_MS,
   getBrowserSession,
   incrementBrowserToolOpEntered,
   launchBrowserSession,
@@ -101,5 +103,101 @@ describe('launchBrowserSession — pinned id singleflight', () => {
     expect(c.id).toBe('cap-c');
     expect(getBrowserSession('cap-a')).toBeUndefined();
     expect(getBrowserSession('cap-b')).toBeDefined();
+  });
+});
+
+describe('launchBrowserSession: launch hooks', () => {
+  beforeEach(() => {
+    __resetBrowserRegistryForTests();
+    concurrencyMock.reset();
+    resetBrowserSecurityTestOverrides();
+  });
+
+  it('waits for a hook before returning the browser', async () => {
+    const order: string[] = [];
+    const remove = addBrowserLaunchHook(async (s) => {
+      await new Promise((r) => setTimeout(r, 10));
+      order.push(`hook:${s.id}`);
+    });
+    try {
+      await launchBrowserSession({ id: 'hooked' });
+      order.push('returned');
+    } finally {
+      remove();
+    }
+    expect(order).toEqual(['hook:hooked', 'returned']);
+  });
+
+  it('a browser running its hooks counts once against capacity and is not reclaimed by an overlapping launch', async () => {
+    __setBrowserConcurrencyForTests(2);
+    let releaseA: () => void = () => {};
+    let hookStarted: () => void = () => {};
+    const started = new Promise<void>((r) => (hookStarted = r));
+    const remove = addBrowserLaunchHook((s) =>
+      s.id === 'cap-a'
+        ? new Promise<void>((r) => {
+            releaseA = r;
+            hookStarted();
+          })
+        : Promise.resolve(),
+    );
+    try {
+      const a = launchBrowserSession({ id: 'cap-a' });
+      await started;
+      const b = await launchBrowserSession({ id: 'cap-b' });
+      expect(b.id).toBe('cap-b');
+      expect(getBrowserSession('cap-a')).toBeDefined();
+      releaseA();
+      const launchedA = await a;
+      expect(getBrowserSession('cap-a')).toBe(launchedA);
+    } finally {
+      remove();
+      __setBrowserConcurrencyForTests(null);
+    }
+  });
+
+  it('a caller of an id whose hooks are still running waits for them', async () => {
+    let release: () => void = () => {};
+    let hookStarted: () => void = () => {};
+    const started = new Promise<void>((r) => (hookStarted = r));
+    const remove = addBrowserLaunchHook(
+      () =>
+        new Promise<void>((r) => {
+          release = r;
+          hookStarted();
+        }),
+    );
+    try {
+      const first = launchBrowserSession({ id: 'hook-wait' });
+      await started;
+      let secondDone = false;
+      const second = launchBrowserSession({ id: 'hook-wait' }).then((s) => {
+        secondDone = true;
+        return s;
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      expect(secondDone).toBe(false);
+      release();
+      expect(await second).toBe(await first);
+    } finally {
+      remove();
+    }
+  });
+
+  it('a failing or hung hook never fails or blocks the launch past its bound', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const removeFail = addBrowserLaunchHook(async () => {
+      throw new Error('nope');
+    });
+    const removeHang = addBrowserLaunchHook(() => new Promise(() => {}));
+    try {
+      const launched = launchBrowserSession({ id: 'hook-hang' });
+      await vi.advanceTimersByTimeAsync(BROWSER_LAUNCH_HOOK_TIMEOUT_MS + 50);
+      await expect(launched).resolves.toMatchObject({ id: 'hook-hang' });
+    } finally {
+      removeFail();
+      removeHang();
+      vi.useRealTimers();
+    }
   });
 });

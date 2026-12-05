@@ -14,7 +14,12 @@ import {
   getDevtoolsContext,
   runDevtoolsReActStep,
 } from './devtools/devtools-react.js';
-import { parseDevtoolsAction, type DevtoolsAction } from '../shared/utils/devtoolsTool.js';
+import {
+  CLOUD_INSPECT_OP_SET,
+  parseDevtoolsAction,
+  type DevtoolsAction,
+} from '../shared/utils/devtoolsTool.js';
+import { isCloudInspectOp, runCloudInspectStep } from './browser-devtools.js';
 import {
   resolveScreenshotDataDir,
   saveBrowserScreenshot,
@@ -475,6 +480,8 @@ import {
   type PreviewVerificationDeps,
   resolvePreviewReactRuntime,
   PREVIEW_REACT_OP_SET,
+  previewBrowserSessionId,
+  resolvePreviewDriveOrigin,
 } from './preview/preview-react.js';
 import { startSessionPreview } from './preview/start-session-preview.js';
 import {
@@ -981,6 +988,12 @@ interface ReActAction {
   tool: ReActTool;
   /** devtools — validated debug browser op; see server/devtools/devtools-react.ts */
   devtools?: DevtoolsAction;
+  /**
+   * browser / preview — an inspection op (console, network, storage, …) on
+   * that surface's page, or a desktop-only debug browser op it refuses; see
+   * server/browser-devtools.ts.
+   */
+  inspect?: DevtoolsAction | { op: string };
   /** computer — validated desktop op; see server/desktop/computer-react.ts */
   computer?: DesktopOp;
   query?: string;
@@ -1373,15 +1386,17 @@ ${skillsList.join('\n')}`;
       computer_tool_enabled: options.sessionComputerToolEnabled ?? null,
     });
   if (isFirstMessage) {
+    const inspectLine = (tool: 'browser' | 'preview') =>
+      `\n  Inspect (\`${tool}\`): the page is recorded from the moment the browser opens. \`{"tool":"${tool}","op":"errors"}\` (uncaught exceptions with stacks), \`{"op":"console","level":["error","warning"],"text":"…"}\`, \`{"op":"network","status":["4xx","5xx","failed"],"type":["Fetch","XHR"],"url":"/api/*"}\` then \`{"op":"network_detail","id":42,"body":"response|request|none"}\` (headers, timing, body; \`maxBytes\` to read more), \`{"op":"dom","selector":"#app","styles":["display"],"rules":true}\` (outer HTML, box model, computed styles), \`{"op":"accessibility","selector":"form"}\`, \`{"op":"storage","kind":["cookies","local","session","indexeddb"]}\`. List ops take \`limit\` and \`since\` (a record id, \`"5m"\`). Credential headers, cookie values and secret-looking storage values are masked.${tool === 'browser' ? ' Storage and body reads on a site the human set to ask wait for their approval.' : ''} Request interception, the JavaScript debugger, performance and memory exist only in the desktop app's debug browser. Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken.`;
     const reactExampleJson = browserToolsOn
       ? '{"actions":[{"tool":"wiki","query":"..."},{"tool":"skill","name":"kanban"},{"tool":"web","query":"..."},{"tool":"browser","op":"navigate","url":"https://example.com"}]}'
       : '{"actions":[{"tool":"wiki","query":"..."},{"tool":"skill","name":"kanban"},{"tool":"web","query":"..."}]}';
     const browserToolLines = browserToolsOn
       ? `- \`browser\` — host Chromium via Playwright (field: \`op\` + operands). Ops: \`navigate\` (\`url\`), \`click\` / \`type\` (\`target\` — CSS/XPath preferred; natural-language labels use Playwright getByText), \`select\` (\`target\` + \`value\`: picks the option of a native \`<select>\` by value or visible label; for a custom dropdown, click it then click the option), \`extract\` (page text snapshot — you parse it; optional \`instruction\`), \`screenshot\`, \`scroll\` (\`direction\`: up|down|top|bottom), \`back\`, \`forward\`, \`wait\` (\`condition\`: load|domcontentloaded|networkidle|selector or \`selector:…\`), \`read_page\` (page text plus \`fields\`: visible form controls with a \`selector\`, label, value and dropdown options), \`close\`, \`request_login\` (\`domain\`, optional \`url\` of the sign-in page and \`reason\`: if the browser is on a blank page it opens \`url\` or the site root first, and refuses when that page does not load; hands the page to the human to sign in or clear a CAPTCHA and pauses the turn until they click Done or Cancel; you may also sign in yourself by typing credentials the user gave you). Batch a known sequence of steps (several \`type\` / \`select\` / \`click\`) into one block; the host runs them in order and skips the rest of the batch after the first failed browser step. The human's site policy can block a site or pause a \`click\` / \`type\` / \`select\` until they approve it; a refused op says so, and you must not work around it. \`screenshot\` writes the image to a file and returns its absolute path — open that path with your file-reading tool if you can view images; the observation also includes visible page text. Requires Playwright Chromium on the server.
-- **Browser egress note (operators / models):** URL policy that blocks private, loopback, metadata-style, and similar targets applies to explicit \`navigate\` (redirect targets during that \`goto\` when CDP Fetch works, plus a committed-URL check), and to the URL after \`back\`/\`forward\`. It is **not** a blanket guarantee on every page transition — e.g. \`click\`-driven link navigations and client-side redirects are not funneled through that path. Hostname/string checks also do not defeat DNS rebinding. Plan network egress and isolation accordingly.`
+- **Browser egress note (operators / models):** URL policy that blocks private, loopback, metadata-style, and similar targets applies to explicit \`navigate\` (redirect targets during that \`goto\` when CDP Fetch works, plus a committed-URL check), and to the URL after \`back\`/\`forward\`. It is **not** a blanket guarantee on every page transition — e.g. \`click\`-driven link navigations and client-side redirects are not funneled through that path. Hostname/string checks also do not defeat DNS rebinding. Plan network egress and isolation accordingly.${inspectLine('browser')}`
       : `- **Browser tools** are turned off for this agent (project default or \`browserToolsEnabled: false\`). Omit browser entries from the ReAct \`actions\` array — the host will reject them. Preview screenshot/navigate (below) still work when a dev server is configured.`;
     const previewToolLines = previewEnabledForPrompt
-      ? `\n- \`preview\` — observe, start, and drive **this session's dev preview** (field: \`op\` + operands). Lifecycle: \`start\` (optional \`route\`, \`reason\`) boots the same stack as the toolbar **Start preview** (first boot can take several minutes — poll \`state\`/\`logs\` until ready). Observe: \`state\`, \`logs\` (optional \`tail\`, default 200). Drive (host Chromium pinned to the preview origin — available on every engine, including when the generic \`browser\` tool is off): \`screenshot\`, \`navigate\` (\`route\` — a path like \`/settings\`, never a full URL), \`click\` / \`type\` (\`target\`; \`type\` also needs \`text\`), \`select\` (\`target\` + \`value\` — native dropdown option by value or label), \`scroll\`, \`wait\`, \`read_page\`, \`extract\`, \`close\`. \`screenshot\` returns a saved image path plus visible page text. You cannot stop the preview — ask the human to use **Stop preview**.`
+      ? `\n- \`preview\` — observe, start, and drive **this session's dev preview** (field: \`op\` + operands). Lifecycle: \`start\` (optional \`route\`, \`reason\`) boots the same stack as the toolbar **Start preview** (first boot can take several minutes — poll \`state\`/\`logs\` until ready). Observe: \`state\`, \`logs\` (optional \`tail\`, default 200). Drive (host Chromium pinned to the preview origin — available on every engine, including when the generic \`browser\` tool is off): \`screenshot\`, \`navigate\` (\`route\` — a path like \`/settings\`, never a full URL), \`click\` / \`type\` (\`target\`; \`type\` also needs \`text\`), \`select\` (\`target\` + \`value\` — native dropdown option by value or label), \`scroll\`, \`wait\`, \`read_page\`, \`extract\`, \`close\`. \`screenshot\` returns a saved image path plus visible page text. You cannot stop the preview — ask the human to use **Stop preview**.${inspectLine('preview')}`
       : '';
     const computerToolLines = computerToolOn ? `\n${COMPUTER_TOOL_PROMPT_LINE}` : '';
     const terminalToolLines = `\n- \`terminal\` — co-observe and take a turn on **this session's shared terminal** the human opened (field: \`op\`). \`state\` — is a shell running, is it at an idle prompt. \`read\` — the current terminal screen + scrollback. \`inject\` (\`command\`) — run ONE command line at an idle prompt through the shared single-writer queue; it lands only when the shell is output-quiet and no human keystrokes are in flight (turn-taking), otherwise it's deferred with a retryable reason. The command is one line (no embedded newlines; the trailing newline is added for you). You cannot open or kill the shell — if none is running, ask the human to open the **Terminal** tab. This is for deliberate co-observation, not your primary command path — use your normal Bash tool for scripted work.`;
@@ -1424,7 +1439,7 @@ The host executes actions, appends a compact observation + loaded context, and m
         ? '{"tool":"preview","op":"screenshot"}'
         : '{"tool":"wiki","query":"..."}';
     const browserReminder = browserToolsOn
-      ? `\n**You have a real Chromium browser in this session** — ops \`navigate\`, \`click\`, \`type\`, \`select\`, \`extract\`, \`screenshot\`, \`scroll\`, \`back\`, \`forward\`, \`wait\`, \`read_page\`, \`close\`, \`request_login\` (hand a sign-in or CAPTCHA to the human; you may also sign in yourself with credentials the user gave you). Do not claim you lack a browser or web access; drive it with a \`browser\` action.`
+      ? `\n**You have a real Chromium browser in this session** — ops \`navigate\`, \`click\`, \`type\`, \`select\`, \`extract\`, \`screenshot\`, \`scroll\`, \`back\`, \`forward\`, \`wait\`, \`read_page\`, \`close\`, \`request_login\` (hand a sign-in or CAPTCHA to the human; you may also sign in yourself with credentials the user gave you), and the inspection reads \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`. Do not claim you lack a browser or web access; drive it with a \`browser\` action.`
       : previewEnabledForPrompt
         ? `\n**Browser tools** are turned off for this agent — omit \`browser\` entries from the \`actions\` array. You can still verify the running preview with \`{"tool":"preview","op":"screenshot"}\`.`
         : `\n**Browser tools** are turned off for this agent — omit \`browser\` entries from the \`actions\` array.`;
@@ -2151,6 +2166,26 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       const query = typeof a.query === 'string' ? a.query.trim() : '';
       if (!query) return { error: 'malformed', detail: 'web action requires non-empty query' };
       actions.push({ tool: 'web', query });
+      continue;
+    }
+    if (
+      (a.tool === 'browser' || a.tool === 'preview') &&
+      typeof a.op === 'string' &&
+      isCloudInspectOp(a.op.trim().toLowerCase())
+    ) {
+      const op = a.op.trim().toLowerCase();
+      if (CLOUD_INSPECT_OP_SET.has(op)) {
+        const parsedInspect = parseDevtoolsAction({ ...a, op });
+        if (!parsedInspect.ok) {
+          return {
+            error: 'malformed',
+            detail: parsedInspect.detail.replace(/^devtools\b/, a.tool),
+          };
+        }
+        actions.push({ tool: a.tool, op, inspect: parsedInspect.action });
+      } else {
+        actions.push({ tool: a.tool, op, inspect: { op } });
+      }
       continue;
     }
     if (a.tool === 'browser') {
@@ -7263,7 +7298,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               break;
             }
             const action = boundedActions[actionIdx]!;
-            if (pageStepFailed && (action.tool === 'browser' || action.tool === 'preview')) {
+            // Inspection reads still run: they are how the agent finds out why a step failed.
+            if (
+              pageStepFailed &&
+              (action.tool === 'browser' || action.tool === 'preview') &&
+              !action.inspect
+            ) {
               const skipped = `- ${action.tool}(${action.op ?? ''}) skipped: ${pageStepFailed} failed earlier in this batch. Fix that step, then re-emit the rest.`;
               reactObservations.push(skipped);
               assistantContextToAppend = assistantContextToAppend
@@ -7617,6 +7657,70 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   hostDetail = 'empty_wiki_result';
                 }
                 hostDetail = hostDetail || (action.query ?? '').slice(0, 120) || undefined;
+                continue;
+              }
+
+              if ((action.tool === 'browser' || action.tool === 'preview') && action.inspect) {
+                const kind = action.tool;
+                // Preview reads are pinned to the configured preview origin, the
+                // same one the drive ops use (a QA run reads its host's preview).
+                const previewInspectDeps = () => {
+                  const owner = qaRunPreviewOwnerSessionId(stmts, sessionId) ?? sessionId;
+                  const pin = resolvePreviewDriveOrigin(
+                    resolvePreviewReactRuntime(owner, [getDevServerRuntime?.()]),
+                    owner,
+                  );
+                  return pin.ok ? { pinnedOrigin: pin.origin } : {};
+                };
+                const d =
+                  kind === 'preview' && isCloudRunLocalSession(sessionId)
+                    ? {
+                        markdown: `## Preview: ${action.op ?? ''} is not available here\n\nThis session runs on the human's computer, and its preview is their localhost, so the Hub has no preview browser to read. Use the \`devtools\` tool on the Code mode debug browser instead.`,
+                        hostExit: 2,
+                        hostDetail: 'desktop_preview',
+                      }
+                    : await runCloudInspectStep(
+                        kind,
+                        sessionId,
+                        kind === 'browser' ? sessionId : previewBrowserSessionId(sessionId),
+                        action.inspect,
+                        kind === 'browser'
+                          ? {
+                              gate: createBrowserDomainGate(
+                                {
+                                  sessionId,
+                                  ownerUserId: session!.owner_user_id ?? null,
+                                  agentId: agent.id,
+                                  agentName: agent.name,
+                                  projectId: project?.id ?? null,
+                                  sessionName: session!.name ?? null,
+                                },
+                                {
+                                  broadcast,
+                                  isCancelled: () => isReactChainCancelRequested(sessionId),
+                                },
+                              ),
+                            }
+                          : previewInspectDeps(),
+                      );
+                // A QA run's test passwords never reach the transcript, even
+                // from a body or storage value that echoes one.
+                const inspectGuard = qaStepGuard({
+                  sessionMode: session!.session_mode,
+                  projectId: project?.id,
+                  op: action.op,
+                  text: undefined,
+                });
+                const md = inspectGuard.ok ? inspectGuard.redact(d.markdown) : d.markdown;
+                assistantContextToAppend = assistantContextToAppend
+                  ? `${assistantContextToAppend}\n\n${md}`
+                  : md;
+                reactObservations.push(
+                  `- ${kind}(${action.op}) host step finished (exit ${d.hostExit}).`,
+                );
+                if ('haltRemaining' in d && d.haltRemaining) haltRemainingActions = d.haltRemaining;
+                hostExit = d.hostExit;
+                hostDetail = d.hostDetail;
                 continue;
               }
 

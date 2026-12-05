@@ -239,6 +239,28 @@ export function resolvePreviewReactRuntime(
   return live.find((rt) => rt.getActiveBySessionId(chatSessionId) != null) ?? live[0];
 }
 
+/**
+ * The origin the session's preview drive browser is pinned to: the ready
+ * preview's server-reachable URL. Drive ops and inspection reads both use
+ * this, so they never disagree about which site is the preview.
+ */
+export function resolvePreviewDriveOrigin(
+  runtime: PreviewRuntimeForReact | null,
+  ownerSessionId: string,
+): { ok: true; origin: string } | { ok: false; reason: 'no_preview' | 'not_ready' | 'bad_origin' } {
+  const row = runtime?.getActiveBySessionId(ownerSessionId);
+  if (!runtime || !row) return { ok: false, reason: 'no_preview' };
+  if (row.status !== 'ready') return { ok: false, reason: 'not_ready' };
+  try {
+    return {
+      ok: true,
+      origin: new URL(runtime.serverReachableUrlForPort(row.port, ownerSessionId)).origin,
+    };
+  } catch {
+    return { ok: false, reason: 'bad_origin' };
+  }
+}
+
 /** Stable browser-registry id for a session's preview drive browser. */
 export function previewBrowserSessionId(chatSessionId: string): string {
   return `preview:${chatSessionId}`;
@@ -655,11 +677,9 @@ async function runPreviewReActStepInner(
     );
   }
 
-  const serverUrl = runtime.serverReachableUrlForPort(row.port, ownerSessionId);
-  let origin: string;
-  try {
-    origin = new URL(serverUrl).origin;
-  } catch {
+  const pinned = resolvePreviewDriveOrigin(runtime, ownerSessionId);
+  if (!pinned.ok) {
+    const serverUrl = runtime.serverReachableUrlForPort(row.port, ownerSessionId);
     return outcome(
       `## Preview tool error\nCould not resolve a server-reachable preview origin from "${serverUrl}".`,
       1,
@@ -667,6 +687,7 @@ async function runPreviewReActStepInner(
       'Preview origin unresolvable',
     );
   }
+  const origin = pinned.origin;
   const policy: BrowserNavigationPolicyOpts = { allowOrigins: [origin] };
 
   let session;

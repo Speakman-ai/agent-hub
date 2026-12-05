@@ -100,10 +100,48 @@ export interface DevtoolsStepDeps {
   context: DevtoolsContext | null;
   /** The session's site policy and approvals; absent when no policy applies. */
   sitePolicy?: DevtoolsSitePolicy;
+  /**
+   * Which documents this surface may read at all, decided by the surface
+   * itself before the site policy: the preview reads only its pinned origin,
+   * the Hub's web browser only what its `navigate` could reach. A tab, frame
+   * or record producer it refuses is never read, loopback included.
+   */
+  documents?: DocumentPolicy;
   /** Persist a screenshot; returns observation lines naming the file. */
   saveScreenshot?: (imageBase64: string, mime: string) => string[];
   audit?: typeof logBrowserToolAudit;
+  /** The tool the ops run under; the Code mode debug browser when absent. */
+  surface?: DevtoolsSurface;
 }
+
+/**
+ * The browser a read op runs on, as the observation names it: the Code mode
+ * debug browser (`devtools` tool), or the Hub's agent browser and preview
+ * drive browser, which offer the same read ops under the `browser` and
+ * `preview` tools.
+ */
+export interface DevtoolsSurface {
+  /** Tool name in hints and the audit trail. */
+  tool: string;
+  /** Heading prefix. */
+  title: string;
+  /** Where the read happened, for approval prompts. */
+  place: string;
+  trailer(tab: DevtoolsTabInfo | null): string[];
+}
+
+export const DEBUG_BROWSER_SURFACE: DevtoolsSurface = {
+  tool: 'devtools',
+  title: 'Devtools',
+  place: 'the debug browser',
+  trailer: (tab) =>
+    tab
+      ? [
+          '',
+          `Surface: debug browser (this session's Code mode window; the human sees and can take it over) · tab ${tab.id} · URL: ${redactUrlForBrowserAudit(tab.url) ?? (tab.url || 'blank')}`,
+        ]
+      : [],
+};
 
 export const DEVTOOLS_NOT_HERE_MARKDOWN = [
   '## Devtools tool unavailable',
@@ -161,12 +199,43 @@ export function recordUrls(rec: CaptureRecord): Array<{ value: string; urlField:
  */
 export interface SiteRefusal {
   site: string;
-  reason: 'blocked' | 'unverifiable' | 'unknown_origin';
-  /** For `unverifiable`: why the policy could not be read. */
+  reason: 'blocked' | 'unverifiable' | 'unknown_origin' | 'outside_surface';
+  /** For `unverifiable`: why the policy could not be read; for `outside_surface`: the surface's own explanation. */
   why?: string;
 }
 
-type SitePolicy = DevtoolsSiteSnapshot;
+/** The site policy snapshot of one op, plus the surface's own document rule. */
+type SitePolicy = DevtoolsSiteSnapshot & { documents?: DocumentPolicy };
+
+/** A surface's own rule for which documents it may read; see `DevtoolsStepDeps.documents`. */
+export interface DocumentPolicy {
+  /** Why the document at `origin` (a web origin) may not be read here; null to allow. */
+  refuse(origin: string): string | null;
+  /** hostDetail of a refusal. */
+  hostDetail: string;
+  /** Line shown when records produced by refused documents were left out. */
+  withheldNote(count: number): string;
+  /**
+   * Judge every URL a record holds (requests, redirects, initiators) by the
+   * same rule, not only documents: the Hub's web browser must not show a
+   * page's requests to the Hub's own loopback or private network either.
+   */
+  requests?: boolean;
+}
+
+/**
+ * The surface's document rule for a tab, frame or record producer. A value
+ * naming no web origin is refused (it may be any site's document). Requests
+ * an allowed document makes to other sites are its own traffic and are not
+ * judged here.
+ */
+function documentRefusal(url: string, policy: SitePolicy): SiteRefusal | null {
+  if (!policy.documents) return null;
+  const origin = webOriginOf(url);
+  if (!origin) return { site: url.slice(0, 60) || 'about:blank', reason: 'unknown_origin' };
+  const why = policy.documents.refuse(origin.replace(/^ws/, 'http'));
+  return why ? { site: new URL(origin).host, reason: 'outside_surface', why } : null;
+}
 
 /** A policy applies: reads off loopback must be judged, so an unnameable site fails closed. */
 function policyApplies(policy: SitePolicy): boolean {
@@ -197,7 +266,8 @@ export function tabRefusal(
   tab: { url: string; documentOrigin?: string | null },
   policy: SitePolicy,
 ): SiteRefusal | null {
-  return siteRefusal(tabSiteOrigin(tab) ?? (tab.url || 'about:blank'), policy);
+  const site = tabSiteOrigin(tab) ?? (tab.url || 'about:blank');
+  return documentRefusal(site, policy) ?? siteRefusal(site, policy);
 }
 
 /**
@@ -208,32 +278,69 @@ export function framesRefusal(
   frames: string[] | null | undefined,
   policy: SitePolicy,
 ): SiteRefusal | null {
-  if (!policyApplies(policy)) return null;
+  if (!policyApplies(policy) && !policy.documents) return null;
   if (!frames) return { site: 'frames that could not be read', reason: 'unknown_origin' };
   for (const origin of frames) {
-    const refusal = siteRefusal(origin || 'null', policy);
+    const refusal =
+      documentRefusal(origin || 'null', policy) ?? siteRefusal(origin || 'null', policy);
     if (refusal) return refusal;
   }
   return null;
 }
 
 /** The first refused site a record involves, or null. */
+/**
+ * A frame's document load (`navigation`, set by the recorder at capture),
+ * without the fields that describe the page being left: Chromium sends the
+ * request, and each redirect hop of it, before the new page commits, so the
+ * tab and target URLs are still the previous page (about:blank on the first
+ * load). They say nothing about the load, whose provenance is checked by the
+ * producer check. Every URL the request holds (each hop, the final URL, the
+ * initiator, headers) is still walked. Any other record keeps them: a record
+ * shown while the tab was on a blocked or unnameable page stays withheld.
+ */
+function withoutDisplayContext(rec: CaptureRecord): CaptureRecord {
+  if (rec.kind !== 'network' || rec.navigation !== true) return rec;
+  return { ...rec, pageUrl: '', target: { ...rec.target, url: '' } };
+}
+
+/**
+ * The document that produced a record, as captured: the JavaScript context
+ * (frame or worker) of a console call or exception, and the document a
+ * request was made for (for a page load, the document being loaded, which
+ * Chromium reports before the page commits). Null when that kind of record
+ * should name one but did not; undefined for records that never name a
+ * producer (Chromium's own log lines, WebSocket records, markers,
+ * navigations). Every provenance check uses this one definition.
+ */
+export function recordProducer(rec: CaptureRecord): string | null | undefined {
+  if (rec.kind === 'exception' || (rec.kind === 'console' && rec.source === 'console')) {
+    return rec.contextOrigin;
+  }
+  if (rec.kind === 'network') return rec.documentUrl;
+  return undefined;
+}
+
 export function recordRefusal(rec: CaptureRecord, policy: SitePolicy): SiteRefusal | null {
   // Provenance first: what the page itself produced is judged by the
   // context (frame or worker) or document it came from, recorded at capture.
   // The page's URL, the stack and the target say where it was shown, not
   // who wrote it (a blocked iframe can log through an allowed script). Not
   // knowing the producer fails closed while a policy applies.
-  if (policyApplies(policy)) {
-    const producer =
-      rec.kind === 'exception' || (rec.kind === 'console' && rec.source === 'console')
-        ? rec.contextOrigin
-        : rec.kind === 'network'
-          ? rec.documentUrl
-          : undefined;
+  if (policyApplies(policy) || policy.documents) {
+    const producer = recordProducer(rec);
     if (producer !== undefined) {
-      const refusal = siteRefusal(producer || 'unknown context', policy);
+      const refusal =
+        documentRefusal(producer || 'unknown context', policy) ??
+        siteRefusal(producer || 'unknown context', policy);
       if (refusal) return refusal;
+    } else if (policy.documents) {
+      // A surface's document rule covers records with no producer too
+      // (Chromium's own log lines, WebSocket records, markers): they are
+      // judged by the page they were recorded on, stamped at capture. No
+      // known page fails closed.
+      const page = documentRefusal(rec.pageUrl || 'unknown page', policy);
+      if (page) return page;
     }
     // Chromium's own messages name no context; the URLs they quote do.
     if (rec.kind === 'console' && rec.source === 'browser') {
@@ -243,24 +350,33 @@ export function recordRefusal(rec: CaptureRecord, policy: SitePolicy): SiteRefus
       }
     }
   }
-  for (const { value, urlField } of recordUrls(rec)) {
+  for (const { value, urlField } of recordUrls(withoutDisplayContext(rec))) {
     // Outside URL fields only real web URLs count; other text is not a page.
     if (!urlField && !webOriginOf(value)) continue;
-    const refusal = siteRefusal(value, policy);
+    const refusal =
+      (policy.documents?.requests && webOriginOf(value) ? documentRefusal(value, policy) : null) ??
+      siteRefusal(value, policy);
     if (refusal) return refusal;
   }
   return null;
 }
 
-function refusalMarkdown(op: string, what: string, refusal: SiteRefusal): string {
+function refusalMarkdown(
+  op: string,
+  what: string,
+  refusal: SiteRefusal,
+  surface: DevtoolsSurface = DEBUG_BROWSER_SURFACE,
+): string {
   const why =
     refusal.reason === 'blocked'
       ? `${refusal.site} is blocked by the human's browser profile policy. Do not read it another way.`
-      : refusal.reason === 'unknown_origin'
-        ? `the page (${refusal.site}) has no site the host can identify, for example an about:blank or data: page another site wrote, so it is not read while a site policy applies.`
-        : `the site policy could not be checked (${refusal.why ?? 'unavailable'}), so the devtools tool reads only local dev origins (localhost) until it can. ${refusal.site} was not read.`;
+      : refusal.reason === 'outside_surface'
+        ? `${refusal.site}: ${refusal.why ?? 'not readable on this surface'}`
+        : refusal.reason === 'unknown_origin'
+          ? `the page (${refusal.site}) has no site the host can identify, for example an about:blank or data: page another site wrote, so it is not read while a site policy applies.`
+          : `the site policy could not be checked (${refusal.why ?? 'unavailable'}), so the devtools tool reads only local dev origins (localhost) until it can. ${refusal.site} was not read.`;
   return [
-    `## Devtools: ${op} refused`,
+    `## ${surface.title}: ${op} refused`,
     '',
     `${what}: ${why} Tell the human in chat what you could not read.`,
   ].join('\n');
@@ -452,8 +568,9 @@ export function formatDevtoolsData(
   action: DevtoolsAction,
   tab: DevtoolsTabInfo | null,
   data: DevtoolsOkData,
+  surface: DevtoolsSurface = DEBUG_BROWSER_SURFACE,
 ): string[] {
-  const head = `## Devtools: ${data.op}${data.op === 'tabs' ? '' : tabLabel(tab)}`;
+  const head = `## ${surface.title}: ${data.op}${data.op === 'tabs' ? '' : tabLabel(tab)}`;
   switch (data.op) {
     case 'tabs': {
       if (!data.tabs.length) {
@@ -495,7 +612,7 @@ export function formatDevtoolsData(
       lines.push('');
       for (const r of data.records) lines.push(...recordLines(r));
       if (data.op === 'network') {
-        lines.push('', 'Details: {"tool":"devtools","op":"network_detail","id":<#id>}');
+        lines.push('', `Details: {"tool":"${surface.tool}","op":"network_detail","id":<#id>}`);
       }
       return lines;
     }
@@ -625,18 +742,16 @@ export function formatDevtoolsData(
   }
 }
 
-function errorMarkdown(op: string, r: Extract<DevtoolsResult, { ok: false }>): string {
-  return [`## Devtools: ${op} failed${tabLabel(r.tab ?? null)}`, '', `${r.error} (${r.code})`].join(
-    '\n',
-  );
-}
-
-function trailer(tab: DevtoolsTabInfo | null): string[] {
-  if (!tab) return [];
+function errorMarkdown(
+  op: string,
+  r: Extract<DevtoolsResult, { ok: false }>,
+  surface: DevtoolsSurface = DEBUG_BROWSER_SURFACE,
+): string {
   return [
+    `## ${surface.title}: ${op} failed${tabLabel(r.tab ?? null)}`,
     '',
-    `Surface: debug browser (this session's Code mode window; the human sees and can take it over) · tab ${tab.id} · URL: ${redactUrlForBrowserAudit(tab.url) ?? (tab.url || 'blank')}`,
-  ];
+    `${r.error} (${r.code})`,
+  ].join('\n');
 }
 
 /** A one-line count summary for the audit log: never content. */
@@ -682,8 +797,9 @@ export async function runDevtoolsReActStep(
   deps: DevtoolsStepDeps,
 ): Promise<DevtoolsStepOutcome> {
   const audit = deps.audit ?? logBrowserToolAudit;
+  const surface = deps.surface ?? DEBUG_BROWSER_SURFACE;
   const op = action.op;
-  const auditOp = `devtools:${op}`;
+  const auditOp = `${surface.tool}:${op}`;
   const done = (
     out: DevtoolsStepOutcome,
     detail: string,
@@ -709,14 +825,16 @@ export async function runDevtoolsReActStep(
   const { drive } = deps.context;
   // One read of the policy per op: every site check below uses it. It is
   // read again after an approval wait, which can last hours.
-  let policy = deps.sitePolicy ? await deps.sitePolicy.snapshot() : NO_SITE_POLICY;
+  const withDocuments = (snap: DevtoolsSiteSnapshot): SitePolicy =>
+    deps.documents ? { ...snap, documents: deps.documents } : snap;
+  let policy = withDocuments(deps.sitePolicy ? await deps.sitePolicy.snapshot() : NO_SITE_POLICY);
 
   if (op === 'tabs') {
     const r = await drive(sessionId, action);
     if (!r.ok) {
       return done(
         {
-          markdown: errorMarkdown(op, r),
+          markdown: errorMarkdown(op, r, surface),
           hostExit: r.code === 'no_window' ? 2 : 1,
           hostDetail: r.code,
         },
@@ -751,7 +869,7 @@ export async function runDevtoolsReActStep(
         : r.data;
     return done(
       {
-        markdown: finish(formatDevtoolsData(action, r.tab, data).join('\n')),
+        markdown: finish(formatDevtoolsData(action, r.tab, data, surface).join('\n')),
         hostExit: 0,
         hostDetail: 'tabs',
       },
@@ -765,7 +883,7 @@ export async function runDevtoolsReActStep(
   if (!listed.ok) {
     return done(
       {
-        markdown: errorMarkdown(op, listed),
+        markdown: errorMarkdown(op, listed, surface),
         hostExit: listed.code === 'no_window' ? 2 : 1,
         hostDetail: listed.code,
       },
@@ -785,7 +903,7 @@ export async function runDevtoolsReActStep(
         : 'The Browser view has no open tab. Ask the human to open the page in it.';
     return done(
       {
-        markdown: errorMarkdown(op, { ok: false, op, code: 'no_tab', error }),
+        markdown: errorMarkdown(op, { ok: false, op, code: 'no_tab', error }, surface),
         hostExit: 1,
         hostDetail: 'no_tab',
       },
@@ -805,14 +923,16 @@ export async function runDevtoolsReActStep(
   const refuse = (refusal: SiteRefusal, what: string, at: string) =>
     done(
       {
-        markdown: refusalMarkdown(op, what, refusal),
+        markdown: refusalMarkdown(op, what, refusal, surface),
         hostExit: 1,
         hostDetail:
           refusal.reason === 'blocked'
             ? 'blocked_domain'
-            : refusal.reason === 'unknown_origin'
-              ? 'unknown_origin'
-              : 'hub_policy_unavailable',
+            : refusal.reason === 'outside_surface'
+              ? (deps.documents?.hostDetail ?? 'outside_surface')
+              : refusal.reason === 'unknown_origin'
+                ? 'unknown_origin'
+                : 'hub_policy_unavailable',
         haltRemaining: `devtools ${op} on ${refusal.site} was refused (${refusal.reason})`,
       },
       refusal.reason,
@@ -841,7 +961,7 @@ export async function runDevtoolsReActStep(
     if (!verdict.proceed) return verdict;
     // Rules may have changed while the human decided; an unreadable policy
     // now refuses everything off loopback.
-    policy = await deps.sitePolicy.snapshot();
+    policy = withDocuments(await deps.sitePolicy.snapshot());
     return null;
   };
   const tabRefusalNow = () =>
@@ -857,7 +977,7 @@ export async function runDevtoolsReActStep(
       const denied = await approve(
         'devtools_storage',
         `${origin}/`,
-        `Read cookies and storage of ${origin} in the debug browser`,
+        `Read cookies and storage of ${origin} in ${surface.place}`,
       );
       if (denied) return refused(denied, url);
       const after = tabRefusalNow();
@@ -880,7 +1000,7 @@ export async function runDevtoolsReActStep(
       const denied = await approve(
         'devtools_body',
         rec.url,
-        `Read the ${pinned.body} body of ${pinned.body === 'request' ? 'a request to' : 'a response from'} ${originOf(rec.url)} in the debug browser`,
+        `Read the ${pinned.body} body of ${pinned.body === 'request' ? 'a request to' : 'a response from'} ${originOf(rec.url)} in ${surface.place}`,
       );
       if (denied) return refused(denied, rec.url);
       // The page and every site the request involves, judged by the policy as it is now.
@@ -930,7 +1050,7 @@ export async function runDevtoolsReActStep(
   if (!r.ok) {
     return done(
       {
-        markdown: errorMarkdown(op, r),
+        markdown: errorMarkdown(op, r, surface),
         hostExit: r.code === 'no_window' ? 2 : 1,
         hostDetail: r.code,
       },
@@ -938,14 +1058,16 @@ export async function runDevtoolsReActStep(
       r.tab?.url ?? url ?? null,
     );
   }
-  const lines = formatDevtoolsData(action, r.tab, r.data);
+  const lines = formatDevtoolsData(action, r.tab, r.data, surface);
   if (withheld) {
     lines.splice(
       3,
       0,
       policy.unavailable
         ? `${withheld} record(s) from sites other than localhost were withheld: the site policy could not be checked (${policy.unavailable}).`
-        : `${withheld} record(s) made on sites the human's browser profile blocks were withheld.`,
+        : deps.documents
+          ? deps.documents.withheldNote(withheld)
+          : `${withheld} record(s) made on sites the human's browser profile blocks were withheld.`,
     );
   }
   if (r.data.op === 'screenshot') {
@@ -959,7 +1081,7 @@ export async function runDevtoolsReActStep(
       '```',
     );
   }
-  lines.push(...trailer(r.tab));
+  lines.push(...surface.trailer(r.tab));
   return done(
     { markdown: finish(lines.join('\n')), hostExit: 0, hostDetail: op },
     auditDetail(r.data),
