@@ -30,24 +30,19 @@ function withoutComments(workflow: string): string {
 }
 
 describe('release workflows', () => {
-  it.each(['release-all.yml', 'release-prod.yml'])(
-    '%s regenerates and commits OpenAPI docs after bumping the app version',
-    (workflowName) => {
-      const workflow = readWorkflow(workflowName);
-      const installServerDeps = workflow.indexOf(
-        '\n        run: cd server && npm ci --include=dev',
-      );
-      const versionBump = workflow.indexOf('npm version "$BUMP" --no-git-tag-version');
-      const generateOpenApi = workflow.indexOf('\n          npm run generate:openapi');
-      const commitOpenApi = workflow.indexOf('docs/api/openapi.yaml');
+  it('release-all.yml regenerates and commits OpenAPI docs after bumping the app version', () => {
+    const workflow = readWorkflow('release-all.yml');
+    const installServerDeps = workflow.indexOf('\n        run: cd server && npm ci --include=dev');
+    const versionBump = workflow.indexOf('npm version "$BUMP" --no-git-tag-version');
+    const generateOpenApi = workflow.indexOf('\n          npm run generate:openapi');
+    const commitOpenApi = workflow.indexOf('docs/api/openapi.yaml');
 
-      expect(installServerDeps).toBeGreaterThanOrEqual(0);
-      expect(versionBump).toBeGreaterThanOrEqual(0);
-      expect(installServerDeps).toBeLessThan(generateOpenApi);
-      expect(generateOpenApi).toBeGreaterThan(versionBump);
-      expect(commitOpenApi).toBeGreaterThan(generateOpenApi);
-    },
-  );
+    expect(installServerDeps).toBeGreaterThanOrEqual(0);
+    expect(versionBump).toBeGreaterThanOrEqual(0);
+    expect(installServerDeps).toBeLessThan(generateOpenApi);
+    expect(generateOpenApi).toBeGreaterThan(versionBump);
+    expect(commitOpenApi).toBeGreaterThan(generateOpenApi);
+  });
 
   it('configures non-gating reusable AMI bakes inside the called workflow', () => {
     const bake = parseYaml(readWorkflow('bake-finalize-runner-ami.yml'));

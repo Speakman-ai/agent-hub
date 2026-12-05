@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Ensure the Cursor Agent CLI is installed for the current user.
 #
-# Invoked from the deploy workflows (deploy-dev.yml, deploy-prod-2.yml,
-# release-prod.yml) inside the SSM inner script — which runs as the app
-# user (typically `agenthub`) via setpriv. Also reused by Terraform
-# user_data on fresh provisioning.
+# Run as the app user (typically `agenthub`) by Terraform user_data on PM2
+# bootstrap, or by hand on a pm2 host.
 #
 # Idempotent:
 #   - If `$HOME/.local/bin/agent` is already present and reports a version,

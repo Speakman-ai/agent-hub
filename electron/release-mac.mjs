@@ -2,7 +2,7 @@
  * release-mac — Build macOS DMGs for both arm64 and x64, upload to S3.
  *
  * Invoked via `npm run release:mac` from the repo root or from the
- * `build-mac` job in `.github/workflows/release-prod.yml`.
+ * `build-mac` job in `.github/workflows/release-all.yml`.
  *
  * Requires:
  *   - macOS host (electron-builder needs hdiutil + Apple toolchain for DMGs)

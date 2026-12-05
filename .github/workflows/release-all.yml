@@ -2,8 +2,7 @@ name: Release
 
 # One-shot rollout (manual Actions tab). Operator picks a semver bump
 # (patch/minor/major) and the workflow:
-#   1. release               — bumps version, tags, notes, GitHub release
-#                              (same core job as release-prod.yml).
+#   1. release               — bumps version, tags, notes, GitHub release.
 #   2. After release succeeds, jobs fan out in parallel:
 #        - docker-ecr — build + push the server/runner images at the tag
 #          (`:sha`, `:vX.Y.Z` — not `:main`), then SSM restart of the prod
@@ -27,10 +26,6 @@ name: Release
 #          assert-no-protected-replacements.sh, and env-only changes reach the
 #          running host through the SSM env sync step rather than a rebuild.
 #          Requires the CI prereqs documented on the job below.
-#
-# Dev EC2 hosts that still use npm/git rather than Docker are upgraded with
-# "Deploy Dev" (`.github/workflows/deploy-dev.yml`) manually if needed — it is
-# no longer chained here.
 #
 # Emergency image builds without a version bump remain under
 # `.github/workflows/push-image.yml` (same reusable ECR playbook).
