@@ -126,6 +126,12 @@ export interface ConsoleRecord extends RecordBase {
   stack: CaptureStackFrame[] | null;
   /** Where a browser message points, when it does. */
   url: string | null;
+  /**
+   * Security origin of the JavaScript context that logged it (a frame or
+   * worker), as Chromium reported it when the context was created. Null for
+   * browser messages and when the context was not known.
+   */
+  contextOrigin: string | null;
   target: CaptureTarget;
 }
 
@@ -139,6 +145,8 @@ export interface ExceptionRecord extends RecordBase {
   column: number | null;
   /** A rejection that got a handler later. */
   handledLater: boolean;
+  /** Security origin of the context that threw; null when not known. */
+  contextOrigin: string | null;
   target: CaptureTarget;
 }
 
@@ -201,6 +209,8 @@ export interface NetworkRecord extends RecordBase {
   hasPostData: boolean;
   failure: NetworkFailure | null;
   redirects: NetworkRedirect[];
+  /** The document the request was made for (Network.requestWillBeSent documentURL). */
+  documentUrl: string | null;
   target: CaptureTarget;
 }
 
@@ -596,6 +606,7 @@ export function maskCaptureRecord<T extends CaptureRecord>(
         ...record,
         pageUrl,
         url: url(record.url),
+        documentUrl: optUrl(record.documentUrl),
         // The kept request headers are the last hop's, sent to `record.url`.
         requestHeaders: maskHeaders(record.requestHeaders, record.url, unmasked),
         responseHeaders: maskHeaders(record.responseHeaders, record.url, unmasked),

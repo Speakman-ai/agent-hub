@@ -1,0 +1,950 @@
+/**
+ * The agent's `devtools` ReAct tool: read what the debug browser of the
+ * session's Code mode window shows and recorded (console, errors, network,
+ * DOM, accessibility, storage, screenshots).
+ *
+ * The browser lives in Electron, so the tool only works in the desktop app's
+ * bundled local server, which runs the turns of local sessions and of cloud
+ * sessions running on this machine. Each op goes to Electron main over the
+ * fork IPC channel (`driveDevtools` in desktop-runner/local-host.ts); the
+ * request names the session and its Hub, and main answers only from that
+ * session's own window.
+ *
+ * Policy, decided here before the op runs:
+ * - Tabs on loopback origins (the user's dev servers) are open.
+ * - On any other origin the browser profile's site policy applies: a blocked
+ *   site refuses every op. Storage reads and request or response bodies
+ *   expose what the page holds, so on an `ask` site they raise the same
+ *   approval a click does. Everything else reads freely.
+ * - Masking (cookies, credential headers, secret-looking storage values) is
+ *   applied in Electron and stays on unless the user turned it off for the site.
+ *
+ * Op names and arguments are in shared/utils/devtoolsTool.ts.
+ */
+import type { BrowserDomainGate, BrowserGateResult } from '../browser-domain-policy.js';
+import { logBrowserToolAudit, redactUrlForBrowserAudit } from '../browser-tool-audit.js';
+import { isLoopbackHost } from '../loopback-host.js';
+import { clipUtf8StringToMaxBytes } from '../utf8-clip.js';
+import {
+  readsChildFrames,
+  tabSiteOrigin,
+  webOriginOf,
+  type DevtoolsAction,
+  type DevtoolsOkData,
+  type DevtoolsRequest,
+  type DevtoolsResult,
+  type DevtoolsTabInfo,
+} from '../../shared/utils/devtoolsTool.js';
+import type {
+  CaptureAttachState,
+  CaptureBodyResult,
+  CaptureHeaders,
+  CaptureRecord,
+  CaptureStackFrame,
+  NetworkRecord,
+} from '../../shared/utils/devtoolsCapture.js';
+
+/** Hard cap on one observation. */
+export const DEVTOOLS_OBSERVATION_MAX_BYTES = 24_000;
+const PROBE_TIMEOUT_MS = 2_000;
+const LINE_CHARS = 300;
+const HEADER_VALUE_CHARS = 300;
+
+export type DevtoolsDriveFn = (
+  sessionId: string,
+  action: DevtoolsRequest['action'],
+  opts?: { expectOrigin?: string | null; expectRequestUrl?: string },
+) => Promise<DevtoolsResult>;
+
+/** Process-wide handle, set at boot in the desktop app's local server. Null elsewhere. */
+export interface DevtoolsContext {
+  drive: DevtoolsDriveFn;
+}
+
+let current: DevtoolsContext | null = null;
+
+export function setDevtoolsContext(ctx: DevtoolsContext | null): void {
+  current = ctx;
+}
+
+export function getDevtoolsContext(): DevtoolsContext | null {
+  return current;
+}
+
+export interface DevtoolsStepOutcome {
+  markdown: string;
+  hostExit: number;
+  hostDetail: string;
+  /** The site policy refused the op; the rest of the batch must not run. */
+  haltRemaining?: string;
+}
+
+export interface DevtoolsStepDeps {
+  /** Null outside the desktop app. */
+  context: DevtoolsContext | null;
+  /** The browser profile's site policy; absent when the session has no profile. */
+  gate?: BrowserDomainGate;
+  /**
+   * The session belongs to a cloud Hub whose site policy and approvals this
+   * machine cannot check. Only loopback content is read for it; everything
+   * else is refused, never read on the strength of a local policy.
+   */
+  hubPolicyUnavailable?: boolean;
+  /** Persist a screenshot; returns observation lines naming the file. */
+  saveScreenshot?: (imageBase64: string, mime: string) => string[];
+  audit?: typeof logBrowserToolAudit;
+}
+
+export const DEVTOOLS_NOT_HERE_MARKDOWN = [
+  '## Devtools tool unavailable',
+  '',
+  'The `devtools` tool reads the debug browser of a Code mode window in the Agent Hub desktop app, and this session is not running there. Use `preview` or `browser` to look at pages instead, or ask the human to open the session in Code mode on their computer.',
+].join('\n');
+
+/** Whether a tab URL is one of the user's local dev origins, which the agent may read freely. */
+export function isLoopbackPageUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (!host) return false;
+    return isLoopbackHost(host) || host === 'localhost.' || host.endsWith('.localhost');
+  } catch {
+    return false;
+  }
+}
+
+function originOf(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Fields holding a URL or an origin; a non-web value there names a page with no site. */
+const URL_FIELD = /(url|origin)$/i;
+const URL_IN_TEXT = /\b(?:https?|wss?):\/\/[^\s"'<>()]+/gi;
+
+/**
+ * Every URL a record holds, found by walking the whole record rather than a
+ * list of known fields, so a field added later (or a nested one such as an
+ * initiator's stack frames) cannot slip past the check. `urlField` marks
+ * values of a field named for a URL, where a non-web value (about:blank,
+ * data:) still means "a page with no nameable site".
+ */
+export function recordUrls(rec: CaptureRecord): Array<{ value: string; urlField: boolean }> {
+  const out: Array<{ value: string; urlField: boolean }> = [];
+  const walk = (v: unknown, key: string, depth: number) => {
+    if (depth > 8 || v === null || v === undefined) return;
+    if (typeof v === 'string') {
+      const urlField = URL_FIELD.test(key);
+      if (v && (urlField || webOriginOf(v))) out.push({ value: v, urlField });
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const item of v) walk(item, key, depth + 1);
+      return;
+    }
+    if (typeof v === 'object') {
+      for (const [k, item] of Object.entries(v as Record<string, unknown>))
+        walk(item, k, depth + 1);
+    }
+  };
+  walk(rec, '', 0);
+  return out;
+}
+
+/**
+ * Why a site may not be read: the profile blocks it, its policy cannot be
+ * checked here (a cloud session), or the page names no site to check.
+ */
+export interface SiteRefusal {
+  site: string;
+  reason: 'blocked' | 'unverifiable' | 'unknown_origin';
+}
+
+type SitePolicy = Pick<DevtoolsStepDeps, 'gate' | 'hubPolicyUnavailable'>;
+
+/** A policy applies: reads off loopback must be judged, so an unnameable site fails closed. */
+function policyApplies(policy: SitePolicy): boolean {
+  return !!policy.hubPolicyUnavailable || !!policy.gate?.blockedBy;
+}
+
+/**
+ * The one site check every read goes through, for a URL or an origin.
+ * Loopback is always readable. A web site is refused when the profile
+ * blocks it, or always for a cloud session run here (its Hub's policy is not
+ * available). A value that names no site (about:blank, data:, an opaque
+ * origin) is refused whenever a policy applies, since the document behind
+ * it may belong to any site.
+ */
+export function siteRefusal(url: string, policy: SitePolicy): SiteRefusal | null {
+  if (!url) return null;
+  const origin = webOriginOf(url);
+  if (!origin) {
+    return policyApplies(policy) ? { site: url.slice(0, 60), reason: 'unknown_origin' } : null;
+  }
+  if (isLoopbackPageUrl(origin.replace(/^ws/, 'http'))) return null;
+  const site = new URL(origin).hostname;
+  if (policy.hubPolicyUnavailable) return { site, reason: 'unverifiable' };
+  return policy.gate?.blockedBy?.(origin.replace(/^ws/, 'http') + '/')
+    ? { site, reason: 'blocked' }
+    : null;
+}
+
+/** The check for a tab: by the document's own origin, which an about:blank page hides. */
+export function tabRefusal(
+  tab: { url: string; documentOrigin?: string | null },
+  policy: SitePolicy,
+): SiteRefusal | null {
+  return siteRefusal(tabSiteOrigin(tab) ?? (tab.url || 'about:blank'), policy);
+}
+
+/**
+ * A screenshot paints every iframe, so each child frame's origin is checked
+ * too; frames that could not be read count as unknown while a policy applies.
+ */
+export function framesRefusal(
+  frames: string[] | null | undefined,
+  policy: SitePolicy,
+): SiteRefusal | null {
+  if (!policyApplies(policy)) return null;
+  if (!frames) return { site: 'frames that could not be read', reason: 'unknown_origin' };
+  for (const origin of frames) {
+    const refusal = siteRefusal(origin || 'null', policy);
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
+/** The first refused site a record involves, or null. */
+export function recordRefusal(rec: CaptureRecord, policy: SitePolicy): SiteRefusal | null {
+  // Provenance first: what the page itself produced is judged by the
+  // context (frame or worker) or document it came from, recorded at capture.
+  // The page's URL, the stack and the target say where it was shown, not
+  // who wrote it (a blocked iframe can log through an allowed script). Not
+  // knowing the producer fails closed while a policy applies.
+  if (policyApplies(policy)) {
+    const producer =
+      rec.kind === 'exception' || (rec.kind === 'console' && rec.source === 'console')
+        ? rec.contextOrigin
+        : rec.kind === 'network'
+          ? rec.documentUrl
+          : undefined;
+    if (producer !== undefined) {
+      const refusal = siteRefusal(producer || 'unknown context', policy);
+      if (refusal) return refusal;
+    }
+    // Chromium's own messages name no context; the URLs they quote do.
+    if (rec.kind === 'console' && rec.source === 'browser') {
+      for (const u of rec.text.match(URL_IN_TEXT) ?? []) {
+        const refusal = siteRefusal(u, policy);
+        if (refusal) return refusal;
+      }
+    }
+  }
+  for (const { value, urlField } of recordUrls(rec)) {
+    // Outside URL fields only real web URLs count; other text is not a page.
+    if (!urlField && !webOriginOf(value)) continue;
+    const refusal = siteRefusal(value, policy);
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
+function refusalMarkdown(op: string, what: string, refusal: SiteRefusal): string {
+  const why =
+    refusal.reason === 'blocked'
+      ? `${refusal.site} is blocked by the human's browser profile policy. Do not read it another way.`
+      : refusal.reason === 'unknown_origin'
+        ? `the page (${refusal.site}) has no site the host can identify, for example an about:blank or data: page another site wrote, so it is not read while a site policy applies.`
+        : `This session belongs to a cloud Hub, and that Hub's site policy and approvals cannot be checked on this computer, so the devtools tool reads only local dev origins (localhost) for it. ${refusal.site} was not read.`;
+  return [
+    `## Devtools: ${op} refused`,
+    '',
+    `${what}: ${why} Tell the human in chat what you could not read.`,
+  ].join('\n');
+}
+
+/**
+ * Whether the session has a Code mode window (and so a debug browser) on this
+ * machine. Answers false quickly when Electron does not.
+ */
+export async function devtoolsAvailableFor(
+  sessionId: string,
+  ctx: DevtoolsContext | null = current,
+): Promise<boolean> {
+  if (!ctx) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const r = await Promise.race([
+      ctx.drive(sessionId, { op: 'probe' }),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), PROBE_TIMEOUT_MS);
+      }),
+    ]);
+    return !!r && r.ok;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Prompt documentation, added only when the session has a debug browser. */
+export function devtoolsPromptSection(firstMessage: boolean): string {
+  if (!firstMessage) {
+    return `\n\n## Debug browser (devtools tool)
+This session's Code mode window has a debug browser. Read it with \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Ops: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`.`;
+  }
+  return `\n\n## Debug browser (devtools tool)
+This session's Code mode window has a debug browser (the **Browser view**) that records console, errors and network over the DevTools protocol. Read it with the \`devtools\` ReAct tool (naked \`<agenthub:react>\` block, never a code fence). Every op takes optional \`tab\` (an id from \`tabs\`; default the active tab). List ops take \`limit\` and \`since\` (a record id, \`"5m"\`, or an ISO time); results show newest last with counts and a hint when cut.
+- \`{"tool":"devtools","op":"tabs"}\`: open tabs, URLs and recording state.
+- \`{"op":"console","level":["error","warning"],"text":"…"}\` and \`{"op":"errors"}\` (uncaught exceptions and unhandled rejections, with stacks).
+- \`{"op":"network","status":["4xx","5xx","failed"],"type":["Fetch","XHR"],"url":"/api/*","method":"POST","failed":true}\` lists requests by id; \`{"op":"network_detail","id":42,"body":"response"}\` shows headers, timing, initiator and the body (\`"request"\` for the posted body, \`"none"\` for headers only, \`maxBytes\` to read more).
+- \`{"op":"dom","selector":"#app","styles":["display","color"],"rules":true}\`: outer HTML, box model, computed styles (default a layout subset; \`"all"\` for every property) and matched CSS rules. \`index\` picks among several matches.
+- \`{"op":"accessibility","selector":"form"}\`: the accessibility tree as indented text (whole page without \`selector\`).
+- \`{"op":"storage","kind":["cookies","local","session","indexeddb"],"filter":"…"}\`: cookies with attributes, localStorage and sessionStorage, IndexedDB names. Cookie values and secret-looking values are masked.
+- \`{"op":"screenshot","mode":"viewport|full|element","selector":"…"}\`: saves an image and returns its path plus the page's visible text.
+Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken. Local dev origins are open; other sites follow the human's site policy, and storage or body reads there may wait for their approval.`;
+}
+
+// ----------------------------------------------------------- formatting
+
+function oneLine(s: string | null | undefined, max = LINE_CHARS): string {
+  const t = (s ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+function time(ts: number): string {
+  return new Date(ts).toISOString().slice(11, 23);
+}
+
+function frame(f: CaptureStackFrame): string {
+  const where = f.url ? `${f.url}:${f.line}:${f.column}` : `<anonymous>:${f.line}:${f.column}`;
+  return f.functionName ? `${f.functionName} (${where})` : where;
+}
+
+function bytes(n: number | null): string {
+  if (n === null || !Number.isFinite(n)) return '';
+  if (n < 1024) return `${n}B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
+  return `${(n / 1024 / 1024).toFixed(1)}MB`;
+}
+
+function captureLine(a: CaptureAttachState | null): string {
+  if (!a) return 'capture: off';
+  if (a.state === 'recording') return 'capture: recording';
+  if (a.state === 'paused') {
+    return 'capture: PAUSED by the human (Rec / Paused toggle); nothing new is recorded until they resume';
+  }
+  if (a.state === 'detached') {
+    return `capture: DETACHED (${a.reason}); it reattaches on its own, and a gap marker shows what was missed`;
+  }
+  return 'capture: closed';
+}
+
+function markerLine(r: Extract<CaptureRecord, { kind: 'marker' }>): string {
+  if (r.marker === 'navigation')
+    return `#${r.id} ${time(r.ts)} --- navigated to ${oneLine(r.url, 200)} ---`;
+  if (r.marker === 'gap')
+    return `#${r.id} ${time(r.ts)} --- gap: not recorded (${r.reason ?? 'unknown'}) ---`;
+  return `#${r.id} ${time(r.ts)} --- recording resumed ---`;
+}
+
+function recordLines(r: CaptureRecord): string[] {
+  switch (r.kind) {
+    case 'marker':
+      return [markerLine(r)];
+    case 'console': {
+      const where = r.stack?.[0]
+        ? ` (${frame(r.stack[0])})`
+        : r.url
+          ? ` (${oneLine(r.url, 160)})`
+          : '';
+      const src = r.source === 'browser' ? ` [browser:${r.type}]` : '';
+      return [`#${r.id} ${time(r.ts)} ${r.level}${src} ${oneLine(r.text)}${where}`];
+    }
+    case 'exception': {
+      const kind = r.type === 'unhandled-rejection' ? 'unhandled rejection' : 'uncaught';
+      const later = r.handledLater ? ' (handled later)' : '';
+      const lines = [`#${r.id} ${time(r.ts)} ${kind}${later}: ${oneLine(r.message)}`];
+      for (const f of (r.stack ?? []).slice(0, 5)) lines.push(`    at ${frame(f)}`);
+      if (!r.stack?.length && r.url) lines.push(`    at ${r.url}:${r.line ?? 0}:${r.column ?? 0}`);
+      return lines;
+    }
+    case 'network':
+      return [networkLine(r)];
+    default:
+      return [`#${r.id} ${time(r.ts)} ${r.kind}`];
+  }
+}
+
+function networkLine(r: NetworkRecord): string {
+  const status =
+    r.state === 'failed'
+      ? `FAILED ${r.failure?.blockedReason ? `blocked:${r.failure.blockedReason}` : r.failure?.corsError ? `cors:${r.failure.corsError}` : (r.failure?.errorText ?? '')}`.trim()
+      : r.state === 'pending'
+        ? 'PENDING'
+        : String(r.status ?? '?');
+  const total = r.timing?.total != null ? ` ${Math.round(r.timing.total)}ms` : '';
+  const size = r.encodedSize ? ` ${bytes(r.encodedSize)}` : '';
+  const cache = r.fromCache ? ' (cache)' : '';
+  return `#${r.id} ${time(r.ts)} ${r.method} ${status} ${r.resourceType}${total}${size}${cache} ${oneLine(r.url, 240)}`;
+}
+
+function narrowingHint(action: DevtoolsAction, lastShownFirstId: number | null): string {
+  if (action.op === 'console') {
+    const parts = [];
+    if (!action.level) parts.push('"level":["error"]');
+    if (!action.text) parts.push('"text":"…"');
+    if (lastShownFirstId !== null) parts.push(`"since":${lastShownFirstId - 1}`);
+    return `Narrow with ${parts.join(', ') || 'a larger "limit"'}.`;
+  }
+  if (action.op === 'errors') {
+    return `Narrow with "text":"…" or "since":"5m", or raise "limit".`;
+  }
+  if (action.op === 'network') {
+    const parts = [];
+    if (!action.status) parts.push('"status":"error"');
+    if (!action.type) parts.push('"type":["Fetch","XHR"]');
+    if (!action.url) parts.push('"url":"/api/*"');
+    return `Narrow with ${parts.join(', ') || '"since" or a larger "limit"'}.`;
+  }
+  return '';
+}
+
+function headerLines(h: CaptureHeaders): string[] {
+  const entries = Object.entries(h);
+  const lines = entries.slice(0, 40).map(([k, v]) => `  ${k}: ${oneLine(v, HEADER_VALUE_CHARS)}`);
+  if (entries.length > 40) lines.push(`  … ${entries.length - 40} more`);
+  return lines.length ? lines : ['  (none)'];
+}
+
+function bodyLines(body: CaptureBodyResult | null, part: string | null): string[] {
+  if (!body || !part) return [];
+  const label = part === 'request' ? 'Request body' : 'Response body';
+  if (body.status === 'unavailable')
+    return ['', `${label}: unavailable (${body.reason}). ${body.message}`];
+  if (body.status === 'binary') {
+    return ['', `${label}: binary ${body.mimeType ?? ''} (${bytes(body.size)}). ${body.notice}`];
+  }
+  return [
+    '',
+    `${label} (${body.mimeType ?? 'unknown type'}, ${bytes(body.size)}${body.truncated ? ', truncated; pass a larger "maxBytes" to read more' : ''}):`,
+    '```text',
+    body.body,
+    '```',
+  ];
+}
+
+function rect(r: [number, number, number, number]): string {
+  return `x=${r[0]} y=${r[1]} w=${r[2]} h=${r[3]}`;
+}
+
+function tabLabel(tab: DevtoolsTabInfo | null): string {
+  if (!tab) return '';
+  return ` (tab ${tab.id} · ${redactUrlForBrowserAudit(tab.url) ?? (tab.url || 'blank')})`;
+}
+
+/** The observation for one successful op, before the size cap. */
+export function formatDevtoolsData(
+  action: DevtoolsAction,
+  tab: DevtoolsTabInfo | null,
+  data: DevtoolsOkData,
+): string[] {
+  const head = `## Devtools: ${data.op}${data.op === 'tabs' ? '' : tabLabel(tab)}`;
+  switch (data.op) {
+    case 'tabs': {
+      if (!data.tabs.length) {
+        return [
+          head,
+          '',
+          'The Browser view has no open tabs. Ask the human to open the page in it.',
+        ];
+      }
+      return [
+        head,
+        '',
+        `${data.tabs.length} tab(s); * marks the active one.`,
+        ...data.tabs.map(
+          (t) =>
+            `${t.active ? '*' : ' '} ${t.id} [${t.capture?.state ?? 'not recorded'}${t.loading ? ', loading' : ''}] ${oneLine(t.title, 80) || '(untitled)'} · ${redactUrlForBrowserAudit(t.url) ?? (t.url || 'blank')}`,
+        ),
+      ];
+    }
+    case 'console':
+    case 'errors':
+    case 'network': {
+      const entries = data.records.filter((r) => r.kind !== 'marker');
+      const cut = data.total > entries.length;
+      const noun = data.op === 'console' ? 'message' : data.op === 'errors' ? 'error' : 'request';
+      const lines = [
+        head,
+        '',
+        `Showing ${entries.length} of ${data.total} matching ${noun}(s), newest last · ${data.dropped} dropped from the buffer · ${captureLine(tab?.capture ?? null)} · latest id ${data.lastId}`,
+      ];
+      if (cut)
+        lines.push(
+          `Cut to the newest ${entries.length}. ${narrowingHint(action, entries[0]?.id ?? null)}`,
+        );
+      if (!data.records.length) {
+        lines.push('', `No ${noun}s match.`);
+        return lines;
+      }
+      lines.push('');
+      for (const r of data.records) lines.push(...recordLines(r));
+      if (data.op === 'network') {
+        lines.push('', 'Details: {"tool":"devtools","op":"network_detail","id":<#id>}');
+      }
+      return lines;
+    }
+    case 'network_detail': {
+      const r = data.record;
+      const t = r.timing;
+      const timing = t
+        ? ['queued', 'dns', 'connect', 'ssl', 'send', 'wait', 'receive', 'total']
+            .map((k) => {
+              const v = t[k as keyof typeof t];
+              return v === null ? null : `${k} ${Math.round(v)}ms`;
+            })
+            .filter(Boolean)
+            .join(', ')
+        : 'not reported';
+      const init = r.initiator
+        ? `${r.initiator.type}${r.initiator.url ? ` ${r.initiator.url}:${r.initiator.line ?? 0}` : ''}${r.initiator.stack?.[0] ? ` via ${frame(r.initiator.stack[0])}` : ''}`
+        : 'unknown';
+      const lines = [
+        head,
+        '',
+        `#${r.id} ${r.method} ${oneLine(r.url, 1000)}`,
+        `Status: ${r.state === 'failed' ? 'failed' : r.state === 'pending' ? 'pending' : `${r.status} ${r.statusText}`.trim()} · ${r.resourceType} · ${r.mimeType ?? 'no type'} · ${r.protocol ?? ''}${r.fromCache ? ' · from cache' : ''}${r.fromServiceWorker ? ' · service worker' : ''}`,
+        `Timing: ${timing}`,
+        `Initiator: ${init}`,
+      ];
+      if (r.failure) {
+        lines.push(
+          `Failure: ${r.failure.errorText}${r.failure.canceled ? ' (canceled)' : ''}${r.failure.blockedReason ? ` · blocked: ${r.failure.blockedReason}` : ''}${r.failure.corsError ? ` · CORS: ${r.failure.corsError}` : ''}`,
+        );
+      }
+      for (const hop of r.redirects.slice(0, 10))
+        lines.push(`Redirect: ${hop.status} from ${oneLine(hop.url, 300)}`);
+      lines.push('Request headers:', ...headerLines(r.requestHeaders));
+      lines.push('Response headers:', ...headerLines(r.responseHeaders));
+      lines.push(...bodyLines(data.body, data.bodyPart));
+      return lines;
+    }
+    case 'dom': {
+      const lines = [head, '', `${data.matches} element(s) match; showing index ${data.index}.`];
+      if (data.box) {
+        lines.push(
+          `Box (CSS px, viewport): border ${rect(data.box.border)} · content ${rect(data.box.content)} · padding ${rect(data.box.padding)} · margin ${rect(data.box.margin)}`,
+        );
+      } else if (data.boxNote) {
+        lines.push(`Box: ${data.boxNote}`);
+      }
+      if (data.styles) {
+        const names = Object.keys(data.styles);
+        lines.push(
+          `Computed styles (${names.length}${data.styleCount !== undefined && data.styleCount > names.length ? ` of ${data.styleCount}; pass "styles":["name"] or "all"` : ''}):`,
+          ...names.map((n) => `  ${n}: ${data.styles![n]}`),
+        );
+      }
+      if (data.rules) {
+        lines.push(`Matched CSS rules (${data.rules.length}, most specific first):`);
+        for (const rule of data.rules) {
+          lines.push(
+            `  ${rule.selector} [${rule.origin}${rule.source ? `, ${rule.source}` : ''}] { ${rule.css} }`,
+          );
+        }
+      }
+      lines.push(
+        `Outer HTML${data.html.length < data.htmlChars ? ` (first ${data.html.length} of ${data.htmlChars} chars; pass "maxChars" to see more)` : ''}:`,
+        '```html',
+        data.html,
+        '```',
+      );
+      return lines;
+    }
+    case 'accessibility':
+      return [
+        head,
+        '',
+        `${data.shown} of ${data.nodes} node(s)${data.shown < data.nodes ? '; pass "selector" for a subtree or raise "maxNodes"' : ''}.`,
+        '```text',
+        data.text || '(empty tree)',
+        '```',
+      ];
+    case 'storage': {
+      const lines = [
+        head,
+        '',
+        `Origin ${data.origin} · ${data.masked ? 'cookie values and secret-looking values are masked' : 'masking is off for this site'}.`,
+      ];
+      const count = (k: keyof typeof data.totals, shown: number) =>
+        data.totals[k] !== undefined && data.totals[k]! > shown
+          ? ` (${shown} of ${data.totals[k]})`
+          : ` (${shown})`;
+      if (data.cookies) {
+        lines.push(`Cookies${count('cookies', data.cookies.length)}:`);
+        for (const c of data.cookies) {
+          const exp =
+            c.expires < 0 ? 'session' : new Date(c.expires * 1000).toISOString().slice(0, 19) + 'Z';
+          lines.push(
+            `  ${c.name}=${oneLine(c.value, 200)} · ${c.domain}${c.path} · expires ${exp}${c.httpOnly ? ' · HttpOnly' : ''}${c.secure ? ' · Secure' : ''}${c.sameSite ? ` · SameSite=${c.sameSite}` : ''}`,
+          );
+        }
+      }
+      for (const kind of ['local', 'session'] as const) {
+        const items = data[kind];
+        if (!items) continue;
+        lines.push(
+          `${kind === 'local' ? 'localStorage' : 'sessionStorage'}${count(kind, items.length)}:`,
+        );
+        for (const it of items) {
+          lines.push(
+            `  ${oneLine(it.key, 120)} = ${oneLine(it.value, 220)}${it.chars > 200 ? ` (${it.chars} chars)` : ''}`,
+          );
+        }
+      }
+      if (data.indexeddb) {
+        lines.push(
+          `IndexedDB databases${count('indexeddb', data.indexeddb.length)}: ${data.indexeddb.join(', ') || '(none)'}`,
+        );
+      }
+      for (const [k, v] of Object.entries(data.errors ?? {}))
+        lines.push(`${k}: could not read (${oneLine(v, 200)})`);
+      return lines;
+    }
+    case 'screenshot':
+      return [
+        head,
+        '',
+        `${data.mode} screenshot, ${data.width}x${data.height} CSS px${data.clipped ? ' (page cut at the full-page height limit)' : ''}.`,
+      ];
+  }
+}
+
+function errorMarkdown(op: string, r: Extract<DevtoolsResult, { ok: false }>): string {
+  return [`## Devtools: ${op} failed${tabLabel(r.tab ?? null)}`, '', `${r.error} (${r.code})`].join(
+    '\n',
+  );
+}
+
+function trailer(tab: DevtoolsTabInfo | null): string[] {
+  if (!tab) return [];
+  return [
+    '',
+    `Surface: debug browser (this session's Code mode window; the human sees and can take it over) · tab ${tab.id} · URL: ${redactUrlForBrowserAudit(tab.url) ?? (tab.url || 'blank')}`,
+  ];
+}
+
+/** A one-line count summary for the audit log: never content. */
+function auditDetail(data: DevtoolsOkData): string {
+  switch (data.op) {
+    case 'tabs':
+      return `tabs=${data.tabs.length}`;
+    case 'console':
+    case 'errors':
+    case 'network':
+      return `shown=${data.records.filter((r) => r.kind !== 'marker').length} total=${data.total} dropped=${data.dropped}`;
+    case 'network_detail':
+      return `request=${data.record.id} body=${data.body?.status ?? 'none'}`;
+    case 'dom':
+      return `matches=${data.matches}`;
+    case 'accessibility':
+      return `nodes=${data.shown}/${data.nodes}`;
+    case 'storage':
+      return Object.entries(data.totals)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(' ');
+    case 'screenshot':
+      return `${data.mode} ${data.width}x${data.height}`;
+  }
+}
+
+function finish(markdown: string): string {
+  return (
+    clipUtf8StringToMaxBytes(markdown, DEVTOOLS_OBSERVATION_MAX_BYTES) +
+    (Buffer.byteLength(markdown, 'utf8') > DEVTOOLS_OBSERVATION_MAX_BYTES
+      ? '\n\n[observation cut at the size limit; narrow the request]'
+      : '')
+  );
+}
+
+/**
+ * Run one `devtools` action for a session. Never throws for expected states;
+ * they come back as hostExit 1 (the op failed) or 2 (not available) with guidance.
+ */
+export async function runDevtoolsReActStep(
+  sessionId: string,
+  action: DevtoolsAction,
+  deps: DevtoolsStepDeps,
+): Promise<DevtoolsStepOutcome> {
+  const audit = deps.audit ?? logBrowserToolAudit;
+  const op = action.op;
+  const auditOp = `devtools:${op}`;
+  const done = (
+    out: DevtoolsStepOutcome,
+    detail: string,
+    url: string | null,
+  ): DevtoolsStepOutcome => {
+    audit({
+      chatSessionId: sessionId,
+      op: auditOp,
+      ok: out.hostExit === 0,
+      hostExit: out.hostExit,
+      detail,
+      ...(url ? { urlSnippet: originOf(url) ?? undefined } : {}),
+    });
+    return out;
+  };
+  if (!deps.context) {
+    return done(
+      { markdown: DEVTOOLS_NOT_HERE_MARKDOWN, hostExit: 2, hostDetail: 'devtools_not_here' },
+      'not_here',
+      null,
+    );
+  }
+  const { drive } = deps.context;
+
+  if (op === 'tabs') {
+    const r = await drive(sessionId, action);
+    if (!r.ok) {
+      return done(
+        {
+          markdown: errorMarkdown(op, r),
+          hostExit: r.code === 'no_window' ? 2 : 1,
+          hostDetail: r.code,
+        },
+        r.code,
+        null,
+      );
+    }
+    // A tab on a refused site shows only its host, not its title or path.
+    const data =
+      r.data.op === 'tabs'
+        ? {
+            ...r.data,
+            tabs: r.data.tabs.map((t) => {
+              const refusal = tabRefusal(t, deps);
+              return refusal
+                ? {
+                    ...t,
+                    url:
+                      refusal.reason === 'unknown_origin'
+                        ? refusal.site
+                        : `https://${refusal.site}/`,
+                    title:
+                      refusal.reason === 'blocked'
+                        ? '(blocked site)'
+                        : refusal.reason === 'unknown_origin'
+                          ? '(page with no identifiable site)'
+                          : '(not readable here)',
+                  }
+                : t;
+            }),
+          }
+        : r.data;
+    return done(
+      {
+        markdown: finish(formatDevtoolsData(action, r.tab, data).join('\n')),
+        hostExit: 0,
+        hostDetail: 'tabs',
+      },
+      auditDetail(r.data),
+      null,
+    );
+  }
+
+  // Find the tab the op will read, to apply the site policy before reading it.
+  const listed = await drive(sessionId, { op: 'tabs' });
+  if (!listed.ok) {
+    return done(
+      {
+        markdown: errorMarkdown(op, listed),
+        hostExit: listed.code === 'no_window' ? 2 : 1,
+        hostDetail: listed.code,
+      },
+      listed.code,
+      null,
+    );
+  }
+  const tabs = listed.data.op === 'tabs' ? listed.data.tabs : [];
+  const target =
+    action.tab !== undefined ? tabs.find((t) => t.id === action.tab) : tabs.find((t) => t.active);
+  if (!target) {
+    // Nothing was checked, so nothing is read: a tab that opens before the
+    // next request must not be read in its place.
+    const error =
+      action.tab !== undefined
+        ? `No tab ${action.tab}. Open tabs: ${tabs.map((t) => t.id).join(', ') || 'none'}. List them with {"op":"tabs"}.`
+        : 'The Browser view has no open tab. Ask the human to open the page in it.';
+    return done(
+      {
+        markdown: errorMarkdown(op, { ok: false, op, code: 'no_tab', error }),
+        hostExit: 1,
+        hostDetail: 'no_tab',
+      },
+      'no_tab',
+      null,
+    );
+  }
+  const url = target.url;
+  // The document's origin, not the URL's: what the read is checked and pinned to.
+  const origin = tabSiteOrigin(target);
+  // Every read below names the tab that was checked and the origin it was
+  // checked for: the active tab may change while an approval waits, and
+  // record ids are per tab.
+  const pinned: DevtoolsAction = { ...action, tab: target.id };
+  const expect = { expectOrigin: origin };
+
+  const refuse = (refusal: SiteRefusal, what: string, at: string) =>
+    done(
+      {
+        markdown: refusalMarkdown(op, what, refusal),
+        hostExit: 1,
+        hostDetail:
+          refusal.reason === 'blocked'
+            ? 'blocked_domain'
+            : refusal.reason === 'unknown_origin'
+              ? 'unknown_origin'
+              : 'hub_policy_unavailable',
+        haltRemaining: `devtools ${op} on ${refusal.site} was refused (${refusal.reason})`,
+      },
+      refusal.reason,
+      at,
+    );
+  const refused = (verdict: Extract<BrowserGateResult, { proceed: false }>, at: string) =>
+    done(
+      {
+        markdown: verdict.markdown,
+        hostExit: 1,
+        hostDetail: verdict.hostDetail,
+        haltRemaining: verdict.halt,
+      },
+      verdict.hostDetail,
+      at,
+    );
+  /** Approval for a sensitive read on `at`, when the profile asks for one. */
+  const approve = async (approvalOp: string, at: string, description: string) => {
+    if (!deps.gate || !originOf(at) || isLoopbackPageUrl(at)) return null;
+    const verdict = await deps.gate({ op: approvalOp, url: at, gated: true, description });
+    return verdict.proceed ? null : verdict;
+  };
+
+  // The tab's own site: refused sites refuse every op; storage on an "ask"
+  // site needs approval. Bodies are judged by their request below.
+  {
+    const refusal =
+      tabRefusal(target, deps) ??
+      (readsChildFrames(action.op) ? framesRefusal(target.frameOrigins, deps) : null);
+    if (refusal) return refuse(refusal, `Tab ${target.id}`, url);
+    if (action.op === 'storage' && origin) {
+      const denied = await approve(
+        'devtools_storage',
+        `${origin}/`,
+        `Read cookies and storage of ${origin} in the debug browser`,
+      );
+      if (denied) return refused(denied, url);
+    }
+  }
+
+  let r: DevtoolsResult;
+  if (pinned.op === 'network_detail' && pinned.body !== 'none') {
+    // Read the request without its body first, to judge the body by the
+    // sites the request involves, then fetch the body of that same request:
+    // Electron refuses when its URL changed (a redirect) in between.
+    const head = await drive(sessionId, { ...pinned, body: 'none' }, expect);
+    if (!head.ok || head.data.op !== 'network_detail') {
+      r = head;
+    } else {
+      const rec = head.data.record;
+      const refusal = recordRefusal(rec, deps);
+      if (refusal) return refuse(refusal, `Request #${rec.id}`, rec.url);
+      const denied = await approve(
+        'devtools_body',
+        rec.url,
+        `Read the ${pinned.body} body of ${pinned.body === 'request' ? 'a request to' : 'a response from'} ${originOf(rec.url)} in the debug browser`,
+      );
+      if (denied) return refused(denied, rec.url);
+      r = await drive(
+        sessionId,
+        { ...pinned, id: rec.id },
+        { ...expect, expectRequestUrl: rec.url },
+      );
+      if (r.ok && r.data.op === 'network_detail' && r.data.record.url !== rec.url) {
+        r = {
+          ok: false,
+          op,
+          code: 'tab_changed',
+          error: 'The request changed while its body was being approved. Run the op again.',
+          tab: r.tab,
+        };
+      }
+    }
+  } else {
+    r = await drive(sessionId, pinned, expect);
+  }
+  // A result for another op than the one asked for is not trusted.
+  if (r.ok && r.data.op !== action.op) {
+    r = { ok: false, op, code: 'failed', error: 'The browser answered a different op.' };
+  }
+  if (r.ok && readsChildFrames(r.data.op)) {
+    // Frames loaded while the read ran are judged as they were at its end.
+    const refusal = framesRefusal(r.tab?.frameOrigins, deps);
+    if (refusal) return refuse(refusal, `A frame in tab ${r.tab?.id ?? ''}`, url);
+  }
+  if (r.ok && r.data.op === 'network_detail') {
+    const refusal = recordRefusal(r.data.record, deps);
+    if (refusal) return refuse(refusal, `Request #${r.data.record.id}`, r.data.record.url);
+  }
+  let withheld = 0;
+  if (r.ok && (r.data.op === 'console' || r.data.op === 'errors' || r.data.op === 'network')) {
+    // Buffers keep records across navigations: a record made on a refused
+    // site stays out even after the tab moved to an allowed one.
+    const kept = r.data.records.filter((rec) => !recordRefusal(rec, deps));
+    withheld = r.data.records.length - kept.length;
+    r = { ...r, data: { ...r.data, records: kept } as DevtoolsOkData };
+  }
+  if (!r.ok) {
+    return done(
+      {
+        markdown: errorMarkdown(op, r),
+        hostExit: r.code === 'no_window' ? 2 : 1,
+        hostDetail: r.code,
+      },
+      r.code,
+      r.tab?.url ?? url ?? null,
+    );
+  }
+  const lines = formatDevtoolsData(action, r.tab, r.data);
+  if (withheld) {
+    lines.splice(
+      3,
+      0,
+      deps.hubPolicyUnavailable
+        ? `${withheld} record(s) from sites other than localhost were withheld: this cloud session's site policy cannot be checked here.`
+        : `${withheld} record(s) made on sites the human's browser profile blocks were withheld.`,
+    );
+  }
+  if (r.data.op === 'screenshot') {
+    const shot = r.data;
+    if (deps.saveScreenshot) lines.push(...deps.saveScreenshot(shot.imageBase64, shot.mime));
+    lines.push(
+      '',
+      `Visible text${shot.textChars > shot.text.length ? ` (first ${shot.text.length} of ${shot.textChars} chars)` : ''}:`,
+      '```text',
+      shot.text || '(no visible text: the page may be blank)',
+      '```',
+    );
+  }
+  lines.push(...trailer(r.tab));
+  return done(
+    { markdown: finish(lines.join('\n')), hostExit: 0, hostDetail: op },
+    auditDetail(r.data),
+    r.tab?.url ?? null,
+  );
+}

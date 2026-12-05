@@ -92,6 +92,7 @@ export const SIDE_LIMITS = Object.freeze({
   pendingExtra: { maxKeys: 200, maxBytes: 256_000 },
   sockets: { maxKeys: 1000, maxBytes: 512_000 },
   discarded: { maxKeys: 4000, maxBytes: 256_000 },
+  contexts: { maxKeys: 2000, maxBytes: 256_000 },
 });
 
 /** The subset of Electron's Debugger the recorder uses. */
@@ -326,6 +327,11 @@ class SideStore<V> {
     return this.items.size;
   }
 
+  /** A snapshot of the keys, safe to delete from while iterating. */
+  keys(): string[] {
+    return [...this.items.keys()];
+  }
+
   delete(key: string) {
     const item = this.items.get(key);
     if (!item) return;
@@ -439,6 +445,12 @@ interface TabCapture {
   pendingExtra: SideStore<Correlation>;
   /** WebSocket URLs by key, for labelling their frames. */
   sockets: SideStore<string>;
+  /**
+   * Security origin of each live JavaScript context, by
+   * `${session}|${executionContextId}`, so a console message or exception
+   * records which frame or worker produced it, not just the page it was on.
+   */
+  contexts: SideStore<string>;
   /** Keys of requests whose record left the buffer; their late events are ignored. */
   discarded: SideStore<true>;
   /**
@@ -510,7 +522,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
   }
 
   function sideBytes(tab: TabCapture): number {
-    return tab.pendingExtra.bytes + tab.sockets.bytes + tab.discarded.bytes;
+    return tab.pendingExtra.bytes + tab.sockets.bytes + tab.discarded.bytes + tab.contexts.bytes;
   }
 
   /** Everything retained: every buffer and the side storage of every tab. */
@@ -536,6 +548,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
           tab.pendingExtra,
           tab.sockets,
           tab.discarded,
+          tab.contexts,
         ];
         for (const store of stores) {
           if (store.bytes > 0 && (!fullest || store.bytes > fullest.bytes)) fullest = store;
@@ -606,6 +619,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
       return false;
     }
     tab.targets.clear();
+    tab.contexts.clear();
     // Before enabling: replayed messages arrive later and must compare against this.
     tab.recordingSince = now();
     enableDomains(tab);
@@ -656,6 +670,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     if (tab.attach.state !== 'recording') return;
     const why = typeof reason === 'string' && reason ? reason : 'unknown';
     tab.targets.clear();
+    tab.contexts.clear();
     marker(tab, 'gap', why, null);
     setAttach(tab, { state: 'detached', since: now(), reason: why });
     if (tab.wc.isDestroyed()) return;
@@ -715,6 +730,24 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     );
   }
 
+  // Runtime.enable reports every existing context first, then each new one.
+  function onContextCreated(tab: TabCapture, p: any, sessionId?: string) {
+    const c = p?.context;
+    if (num(c?.id) === null || typeof c?.origin !== 'string') return;
+    tab.contexts.set(reqKey(sessionId, String(c.id)), capText(c.origin, limits.maxUrlChars).text);
+    enforceTotal();
+  }
+
+  /** The origin of the context that produced an event; null when not known. */
+  function contextOrigin(
+    tab: TabCapture,
+    sessionId: string | undefined,
+    id: unknown,
+  ): string | null {
+    if (num(id) === null) return null;
+    return tab.contexts.get(reqKey(sessionId, String(id))) ?? null;
+  }
+
   function onConsole(tab: TabCapture, p: any, sessionId?: string) {
     if (replayed(tab, p?.timestamp)) return;
     const rawArgs: unknown[] = Array.isArray(p?.args) ? p.args : [];
@@ -738,6 +771,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
       truncated,
       stack: toCaptureStack(p?.stackTrace, limits.maxStackFrames),
       url: null,
+      contextOrigin: contextOrigin(tab, sessionId, p?.executionContextId),
       target: targetOf(tab, sessionId),
     };
     if (num(p?.timestamp) !== null) record.ts = p.timestamp;
@@ -763,6 +797,8 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
       truncated: text.cut,
       stack: toCaptureStack(e.stackTrace, limits.maxStackFrames),
       url: e.url ? capText(str(e.url), limits.maxUrlChars).text : null,
+      // Chromium's own messages name no context.
+      contextOrigin: null,
       target: targetOf(tab, sessionId),
     };
     if (num(e.timestamp) !== null) record.ts = e.timestamp;
@@ -794,6 +830,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
       line: num(d.lineNumber) === null ? null : d.lineNumber + 1,
       column: num(d.columnNumber) === null ? null : d.columnNumber + 1,
       handledLater: false,
+      contextOrigin: contextOrigin(tab, sessionId, d.executionContextId),
       target: targetOf(tab, sessionId),
     };
     if (num(p?.timestamp) !== null) record.ts = p.timestamp;
@@ -1068,6 +1105,10 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
       hasPostData: !!request.hasPostData,
       failure: null,
       redirects: [],
+      documentUrl:
+        typeof p.documentURL === 'string' && p.documentURL
+          ? capText(p.documentURL, limits.maxUrlChars).text
+          : null,
       target: targetOf(tab, sessionId),
     };
     rebuild(record, corr);
@@ -1260,6 +1301,16 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     'Runtime.consoleAPICalled': onConsole,
     'Runtime.exceptionThrown': onException,
     'Runtime.exceptionRevoked': onExceptionRevoked,
+    'Runtime.executionContextCreated': onContextCreated,
+    'Runtime.executionContextDestroyed': (tab, p, s) => {
+      if (num(p?.executionContextId) !== null) {
+        tab.contexts.delete(reqKey(s, String(p.executionContextId)));
+      }
+    },
+    'Runtime.executionContextsCleared': (tab, _p, s) => {
+      const prefix = reqKey(s, '');
+      for (const key of tab.contexts.keys()) if (key.startsWith(prefix)) tab.contexts.delete(key);
+    },
     'Log.entryAdded': onLogEntry,
     'Network.requestWillBeSent': onRequestWillBeSent,
     'Network.requestWillBeSentExtraInfo': onRequestExtra,
@@ -1291,7 +1342,36 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     },
   };
 
+  type ProtocolWatcher = (method: string, params: any, sessionId: string | undefined) => void;
+  const watchers = new Map<number, Set<ProtocolWatcher>>();
+
+  /**
+   * Every protocol event of a tab (its page and child targets) from now on,
+   * for readers that must know whether the page changed while they read
+   * it. Returns the unsubscribe. A watcher that throws is logged and skipped.
+   */
+  function watchProtocol(tabId: number, watcher: ProtocolWatcher): () => void {
+    let set = watchers.get(tabId);
+    if (!set) {
+      set = new Set();
+      watchers.set(tabId, set);
+    }
+    set.add(watcher);
+    return () => {
+      const current = watchers.get(tabId);
+      current?.delete(watcher);
+      if (current && current.size === 0) watchers.delete(tabId);
+    };
+  }
+
   function onMessage(tab: TabCapture, method: unknown, params: unknown, sessionId: unknown) {
+    if (typeof method === 'string') {
+      for (const w of watchers.get(tab.id) ?? []) {
+        safe('watcher', () =>
+          w(method, params, typeof sessionId === 'string' && sessionId ? sessionId : undefined),
+        );
+      }
+    }
     if (tab.attach.state !== 'recording' || typeof method !== 'string') return;
     const handler = HANDLERS[method];
     if (!handler) return;
@@ -1340,6 +1420,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
       pendingExtra: new SideStore<Correlation>(SIDE_LIMITS.pendingExtra),
       discarded: new SideStore<true>(SIDE_LIMITS.discarded),
       sockets: new SideStore<string>(SIDE_LIMITS.sockets),
+      contexts: new SideStore<string>(SIDE_LIMITS.contexts),
       exceptionIds: new Map(),
       releaseTimers: new Map(),
       unwire: () => {},
@@ -1726,6 +1807,32 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     return tabs.get(tabId)?.attach ?? null;
   }
 
+  /**
+   * Send a protocol command to a tab's page on the recorder's own client, for
+   * tools that read the page (DOM, CSS, storage, screenshots). Rejects unless
+   * the tab is recording: a paused or detached tab has no client to use, and
+   * attaching a second one would race the recorder.
+   */
+  function command(
+    tabId: number,
+    method: string,
+    params?: object,
+    sessionId?: string,
+  ): Promise<any> {
+    const tab = tabs.get(tabId);
+    if (!tab) return Promise.reject(new Error('That tab is not recorded.'));
+    if (tab.attach.state !== 'recording') {
+      return Promise.reject(new Error(`The tab's DevTools connection is ${tab.attach.state}.`));
+    }
+    return send(tab, method, params, sessionId);
+  }
+
+  /** Protocol sessions of a tab's child targets (iframes, workers) attached now. */
+  function childTargets(tabId: number): CaptureTarget[] {
+    const tab = tabs.get(tabId);
+    return tab ? [...tab.targets.values()].map((t) => ({ ...t })) : [];
+  }
+
   type RecordEvent = { tabId: number; buffer: CaptureBufferName; record: CaptureRecord };
 
   /**
@@ -1802,6 +1909,9 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     clear,
     latestId,
     attachState,
+    command,
+    childTargets,
+    watchProtocol,
     subscribe,
     onState,
     isMasked,

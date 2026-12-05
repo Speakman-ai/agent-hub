@@ -153,9 +153,12 @@ import {
 } from './preview-driver.js';
 import { createPreviewScreencaster, type ScreencastWindow } from './preview-screencast.js';
 import {
+  DESKTOP_RUNNER_IPC_DEVTOOLS_OP,
+  DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT,
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
 } from '../shared/utils/desktopRunnerProtocol.js';
+import { createDebugBrowserInspector, handleDevtoolsOpMessage } from './debug-browser-inspect.js';
 import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
 import {
   createCodeServerQuitGuard,
@@ -963,6 +966,10 @@ const turnChanges = createTurnChanges({
 // off-screen rendering: the pinned Electron has advisories in that path (see
 // dependency-security-guards.test.ts); a hidden window still paints, so
 // capturePage works.
+// The agent's devtools tool: each session reads only its own window's browser.
+const debugBrowserInspector = createDebugBrowserInspector({
+  resolve: (sessionId, hubUrl) => codeModeWindows.debugBrowserFor(sessionId, hubUrl),
+});
 const previewDriver = createPreviewDriver({
   onChange: (sessionId) => previewScreencaster.windowChanged(sessionId),
   createWindow: (sessionId) =>
@@ -1130,6 +1137,18 @@ function launchServerProcess() {
           if (proc.connected) proc.send(reply);
         },
         { op: DESKTOP_RUNNER_IPC_PREVIEW_OP, result: DESKTOP_RUNNER_IPC_PREVIEW_RESULT },
+      )
+    ) {
+      return;
+    }
+    if (
+      handleDevtoolsOpMessage(
+        msg,
+        debugBrowserInspector,
+        (reply) => {
+          if (proc.connected) proc.send(reply);
+        },
+        { op: DESKTOP_RUNNER_IPC_DEVTOOLS_OP, result: DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT },
       )
     ) {
       return;

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DESKTOP_RUNNER_IPC_DEVTOOLS_OP,
+  DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT,
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_PREVIEW_EXCLUSIONS,
@@ -54,6 +56,7 @@ function setup() {
       return manager as unknown as LocalPreviewManager;
     },
     previewOpTimeoutMs: 50,
+    devtoolsOpTimeoutMs: 50,
     logger: { warn: () => {} },
   };
   const host = createLocalRunnerHost(deps);
@@ -178,6 +181,50 @@ describe('local runner host preview', () => {
         args: {},
       }),
     ).resolves.toMatchObject({ ok: false, error: expect.stringContaining('did not answer') });
+  });
+});
+
+describe('local runner host devtools ops', () => {
+  it("sends the op with the session's Hub and resolves only with its own result", async () => {
+    const t = setup();
+    const first = t.host.driveDevtools('s1', { op: 'errors', limit: 5 });
+    const second = t.host.driveDevtools('s1', { op: 'tabs' }, { expectOrigin: null });
+    const [a, b] = t.sent.slice(-2) as Array<{ type: string; id: string; request: unknown }>;
+    expect(a).toMatchObject({
+      type: DESKTOP_RUNNER_IPC_DEVTOOLS_OP,
+      request: { sessionId: 's1', hubUrl: HUB, action: { op: 'errors', limit: 5 } },
+    });
+    expect(b.request).toMatchObject({ expectOrigin: null });
+    expect(a.id).not.toBe(b.id);
+    // Answers come back out of order; each resolves its own request.
+    t.host.handleMessage({
+      type: DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT,
+      id: b.id,
+      result: { ok: true, tab: null, data: { op: 'tabs', tabs: [] } },
+    });
+    t.host.handleMessage({
+      type: DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT,
+      id: a.id,
+      result: { ok: false, op: 'errors', code: 'no_window', error: 'no window' },
+    });
+    await expect(second).resolves.toMatchObject({ ok: true, data: { op: 'tabs' } });
+    await expect(first).resolves.toMatchObject({ ok: false, code: 'no_window' });
+  });
+
+  it('names no Hub for a session of this server, and times out', async () => {
+    const t = setup();
+    t.manager.hubUrlOf.mockReturnValue(null);
+    const pending = t.host.driveDevtools('local-1', { op: 'tabs' });
+    expect((t.sent.at(-1) as { request: { hubUrl: unknown } }).request.hubUrl).toBeNull();
+    await expect(pending).resolves.toMatchObject({ ok: false, code: 'timeout' });
+  });
+
+  it('rejects a malformed result', async () => {
+    const t = setup();
+    const pending = t.host.driveDevtools('s1', { op: 'tabs' });
+    const req = t.sent.at(-1) as { id: string };
+    t.host.handleMessage({ type: DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT, id: req.id, result: 'x' });
+    await expect(pending).resolves.toMatchObject({ ok: false, code: 'failed' });
   });
 });
 

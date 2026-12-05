@@ -8,6 +8,18 @@ import {
 } from './desktop-runner/turn-context.js';
 import { getLocalPreviewContext } from './desktop-runner/local-preview.js';
 import { desktopRunPreviewStep } from './desktop-runner/local-preview-react.js';
+import {
+  devtoolsAvailableFor,
+  devtoolsPromptSection,
+  getDevtoolsContext,
+  runDevtoolsReActStep,
+} from './devtools/devtools-react.js';
+import { parseDevtoolsAction, type DevtoolsAction } from '../shared/utils/devtoolsTool.js';
+import {
+  resolveScreenshotDataDir,
+  saveBrowserScreenshot,
+  screenshotObservationLines,
+} from './browser-screenshot-store.js';
 import { localDevServerSpecFromConfig } from './desktop-runner/hub-preview.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import {
@@ -961,10 +973,13 @@ type ReActTool =
   | 'design'
   | 'approval'
   | 'computer'
+  | 'devtools'
   | 'features';
 
 interface ReActAction {
   tool: ReActTool;
+  /** devtools — validated debug browser op; see server/devtools/devtools-react.ts */
+  devtools?: DevtoolsAction;
   /** computer — validated desktop op; see server/desktop/computer-react.ts */
   computer?: DesktopOp;
   query?: string;
@@ -2369,6 +2384,16 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       });
       continue;
     }
+    if (a.tool === 'devtools') {
+      const parsedDevtools = parseDevtoolsAction(a);
+      if (!parsedDevtools.ok) return { error: 'malformed', detail: parsedDevtools.detail };
+      actions.push({
+        tool: 'devtools',
+        op: parsedDevtools.action.op,
+        devtools: parsedDevtools.action,
+      });
+      continue;
+    }
     if (a.tool === 'computer') {
       const parsedComputer = parseComputerReactAction(a);
       if (!parsedComputer.ok) return { error: 'malformed', detail: parsedComputer.detail };
@@ -2405,7 +2430,7 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
     return {
       error: 'malformed',
       detail:
-        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", or "features"',
+        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", "devtools", or "features"',
     };
   }
   return { actions };
@@ -5189,6 +5214,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // A desktop-run turn uses the prompt its cloud Hub built, not a local one.
       const hubSystemPrompt = desktopRunnerSystemPromptFor(sessionId);
       if (hubSystemPrompt !== undefined) enrichedPrompt = hubSystemPrompt;
+      // The debug browser is a fact of this machine (an open Code mode
+      // window), not of the Hub that built the prompt, so it is added here.
+      if (await devtoolsAvailableFor(sessionId)) {
+        enrichedPrompt += devtoolsPromptSection(
+          isFirstMessage || !engineResumesAcrossTurns(engine),
+        );
+      }
 
       const finalPrompt = promptWithHistory + imagePromptSuffix;
 
@@ -7360,6 +7392,46 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 }
                 hostExit = ap.hostExit;
                 hostDetail = ap.hostDetail;
+                continue;
+              }
+
+              if (action.tool === 'devtools' && action.devtools) {
+                const d = await runDevtoolsReActStep(sessionId, action.devtools, {
+                  context: getDevtoolsContext(),
+                  // A cloud session run here: its Hub's site policy is not available.
+                  hubPolicyUnavailable: isCloudRunLocalSession(sessionId),
+                  gate: createBrowserDomainGate(
+                    {
+                      sessionId,
+                      ownerUserId: session!.owner_user_id ?? null,
+                      agentId: agent.id,
+                      agentName: agent.name,
+                      projectId: project?.id ?? null,
+                      sessionName: session!.name ?? null,
+                    },
+                    { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                  ),
+                  saveScreenshot: (imageBase64, mime) =>
+                    screenshotObservationLines(
+                      saveBrowserScreenshot({
+                        sessionId,
+                        dataDir: resolveScreenshotDataDir(),
+                        imageBase64,
+                        mime,
+                        label: 'devtools',
+                      }),
+                      mime,
+                    ),
+                });
+                assistantContextToAppend = assistantContextToAppend
+                  ? `${assistantContextToAppend}\n\n${d.markdown}`
+                  : d.markdown;
+                reactObservations.push(
+                  `- devtools(${action.op}) host step finished (exit ${d.hostExit}).`,
+                );
+                if (d.haltRemaining) haltRemainingActions = d.haltRemaining;
+                hostExit = d.hostExit;
+                hostDetail = d.hostDetail;
                 continue;
               }
 
