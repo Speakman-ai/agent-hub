@@ -498,12 +498,21 @@ export function decideBumpCard({ cards, columns, target, title, description }) {
 // ---------------------------------------------------------------------------
 // Side effects
 
-function run(cmd, args, opts = {}) {
+/**
+ * Run a command with its stdin closed and a time limit, so a prompt fails
+ * instead of waiting. Resolves { code, stdout, stderr }.
+ */
+export function run(cmd, args, opts = {}) {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       cmd,
       args,
-      { maxBuffer: 64 * 1024 * 1024, timeout: opts.timeout ?? 600_000, cwd: opts.cwd },
+      {
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: opts.timeout ?? 600_000,
+        cwd: opts.cwd,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      },
       (err, stdout, stderr) => {
         resolve({
           code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
@@ -512,6 +521,7 @@ function run(cmd, args, opts = {}) {
         });
       },
     );
+    child.stdin?.end();
   });
 }
 

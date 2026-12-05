@@ -9,6 +9,9 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=tools.sh
+. "$here/tools.sh"
+eb_require node tar
 src="$(cd "${1:?usage: package.sh <code-server-dir> <target> <out-dir>}" && pwd)"
 target="${2:?target required}"
 mkdir -p "${3:?out-dir required}"

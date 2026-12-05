@@ -71,6 +71,48 @@ import { getDb } from '../db.js';
 
 const execFileP = promisify(execFile);
 
+async function gitSha(cwd: string, args: string[]): Promise<string | null> {
+  try {
+    const { stdout } = await execFileP('git', ['-C', cwd, ...args], { timeout: 60_000 });
+    const sha = stdout.trim();
+    return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The commit a push-triggered run diffs against, exported to steps as
+ * FINALIZE_BASE_SHA so added-line checks see exactly this change.
+ *
+ * A default-branch push and a merge check compare against the first parent:
+ * the previous tip, or the base tip of the synthetic merge commit. A PR run
+ * compares against its merge base with the base branch (the default branch
+ * when the caller did not name one). `workDir` is a clone of the bare repo or
+ * mirror, so other branches are `origin/*`. Null when nothing resolves; a root
+ * commit on the default branch resolves to itself, since there is no earlier
+ * state to compare with.
+ */
+export async function resolvePushCiBaseSha(
+  workDir: string,
+  args: { headSha: string; trigger: CiTrigger; baseBranch?: string },
+): Promise<string | null> {
+  if (args.trigger !== 'pr_push') {
+    return (
+      (await gitSha(workDir, ['rev-parse', '--verify', '--quiet', `${args.headSha}^1^{commit}`])) ??
+      (await gitSha(workDir, ['rev-parse', '--verify', '--quiet', `${args.headSha}^{commit}`]))
+    );
+  }
+  const refs = args.baseBranch
+    ? [`origin/${args.baseBranch}`, args.baseBranch, 'origin/HEAD']
+    : ['origin/HEAD'];
+  for (const ref of refs) {
+    const sha = await gitSha(workDir, ['merge-base', args.headSha, ref]);
+    if (sha) return sha;
+  }
+  return null;
+}
+
 const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
 const CI_CONFIG_RELATIVE_PATH = '.agent-hub/ci.yaml';
 /** Sentinel agent id for the per-run log session (not a real agent). */
@@ -528,6 +570,7 @@ export function maybeRunPrCi(
           runCiForSha(project, deps, dataDir, {
             repoDir: bare,
             branch: pr.head_branch,
+            baseBranch: pr.base_branch,
             headSha,
             trigger: 'pr_push',
             skipWhenNoConfig: true,
@@ -802,6 +845,8 @@ async function runCiForSha(
     branch: string;
     /** The repo's default branch, when known. Gates the test-inventory write. */
     defaultBranch?: string;
+    /** PR runs: the branch the PR merges into. Falls back to `defaultBranch`. */
+    baseBranch?: string;
     headSha: string;
     trigger: CiTrigger;
     /** PR trigger: missing config skips silently instead of failing. */
@@ -957,6 +1002,13 @@ async function runCiForSha(
     mkdirSync(workRoot, { recursive: true });
     await execFileP('git', ['clone', '--quiet', bare, workDir], { timeout: CLONE_TIMEOUT_MS });
     await execFileP('git', ['-C', workDir, 'checkout', '--quiet', headSha], { timeout: 60_000 });
+    const baseSha = await resolvePushCiBaseSha(workDir, {
+      headSha,
+      trigger,
+      ...(args.baseBranch || args.defaultBranch
+        ? { baseBranch: args.baseBranch ?? args.defaultBranch }
+        : {}),
+    });
     if (signal?.aborted) {
       cancelled();
       return;
@@ -1017,6 +1069,7 @@ async function runCiForSha(
         sessionId,
         branch,
         headSha,
+        baseSha,
         env,
         projectId: project.id,
         ...(ciRunnerClass ? { runnerClass: ciRunnerClass } : {}),

@@ -7,6 +7,12 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=tools.sh
+. "$here/tools.sh"
+eb_require git node
+eb_select_timeout
+# A credential prompt would wait forever on a runner; fail instead.
+export GIT_TERMINAL_PROMPT=0
 dest="${1:?usage: fetch.sh <dir>}"
 eval "$(node "$here/editor-build.mjs" env)"
 
@@ -32,12 +38,14 @@ git -C "$dest" init -q
 # scripts break with CRLF.
 git -C "$dest" config core.autocrlf false
 git -C "$dest" remote add origin "https://github.com/$UPSTREAM_REPOSITORY.git"
-git -C "$dest" -c protocol.version=2 fetch -q --depth 1 origin "$UPSTREAM_COMMIT"
+eb_bounded 900 "git fetch $UPSTREAM_COMMIT" \
+  git -C "$dest" -c protocol.version=2 fetch -q --depth 1 origin "$UPSTREAM_COMMIT"
 git -C "$dest" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
 head="$(git -C "$dest" rev-parse HEAD)"
 if [ "$head" != "$UPSTREAM_COMMIT" ]; then
   echo "editor-build: fetched $head, expected $UPSTREAM_COMMIT" >&2
   exit 1
 fi
-git -C "$dest" -c protocol.version=2 -c core.autocrlf=false submodule update -q --init --depth 1 lib/vscode
+eb_bounded 1200 "git submodule update lib/vscode" \
+  git -C "$dest" -c protocol.version=2 -c core.autocrlf=false submodule update -q --init --depth 1 lib/vscode
 echo "checked out $UPSTREAM_REPOSITORY $UPSTREAM_TAG ($UPSTREAM_COMMIT) with lib/vscode $(git -C "$dest/lib/vscode" rev-parse HEAD)"

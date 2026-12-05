@@ -47,6 +47,7 @@ jobs:
       build_version: ${{ steps.pin.outputs.BUILD_VERSION }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5
       - name: Validate the pin and the series, verify the tag
         id: pin
         run: |
@@ -54,12 +55,14 @@ jobs:
           node editor-build/scripts/editor-build.mjs validate
           node editor-build/scripts/editor-build.mjs verify-tag
           node editor-build/scripts/editor-build.mjs env >> "$GITHUB_OUTPUT"
+        timeout-minutes: 5
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-editor-build-${{ github.run_id }}
+        timeout-minutes: 5
       - name: Refuse a revision that is already published
         run: |
           set -euo pipefail
@@ -73,12 +76,13 @@ jobs:
             --bucket "${AGENT_HUB_RELEASE_BUCKET}" \
             --prefix "$RELEASE_PREFIX" --max-keys 1 --query KeyCount --output text)"
           node editor-build/scripts/editor-build.mjs check-prefix "${count:-0}"
+        timeout-minutes: 5
 
   linux:
     name: ${{ matrix.target }}
     needs: prepare
     runs-on: ubuntu-22.04
-    timeout-minutes: 300
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -102,21 +106,28 @@ jobs:
       # Build native modules from source against the sysroot's glibc.
       npm_config_build_from_source: true
       VSCODE_TARGET: linux-${{ matrix.vscode_arch }}
+      EDITOR_BUILD_APPLY: quilt
     steps:
-      - run: sudo apt-get update && sudo apt-get install -y libkrb5-dev quilt
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev quilt patch
+        timeout-minutes: 10
       - uses: actions/checkout@v4
+        timeout-minutes: 5
       - name: Fetch the pinned code-server and apply the patches
         run: |
           editor-build/scripts/fetch.sh cs
           editor-build/scripts/apply.sh cs
+        timeout-minutes: 10
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: cs/package.json
+        timeout-minutes: 5
       - uses: actions/setup-node@v4
         with:
           node-version-file: cs/.node-version
           cache: pnpm
           cache-dependency-path: cs/pnpm-lock.yaml
+        timeout-minutes: 10
       - name: Build
         working-directory: cs
         run: |
@@ -130,22 +141,26 @@ jobs:
           pnpm run build
           pnpm run build:vscode
           KEEP_MODULES=1 pnpm run release
+        timeout-minutes: 45
       - name: Check that the removed UI stayed removed
         run: node editor-build/scripts/editor-build.mjs check-release cs/release
+        timeout-minutes: 5
       - name: Package
         run: editor-build/scripts/package.sh cs ${{ matrix.target }} dist
+        timeout-minutes: 10
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+        timeout-minutes: 15
 
   macos:
     name: ${{ matrix.target }}
     needs: prepare
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 300
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -162,23 +177,33 @@ jobs:
       # Shown in Help > About (about-dialog.diff).
       AGENT_HUB_BUILD: ${{ needs.prepare.outputs.build_version }}
       VSCODE_TARGET: ${{ matrix.vscode_target }}
+      EDITOR_BUILD_APPLY: quilt
       npm_config_build_from_source: true
     steps:
-      # setuptools: upstream's node-gyp still imports distutils.
-      - run: brew install python-setuptools quilt
+      # setuptools: upstream's node-gyp still imports distutils. quilt needs
+      # GNU patch (gpatch; /usr/bin/patch is BSD and prompts on a bad hunk)
+      # and apply.sh bounds each command with gtimeout from coreutils. Named
+      # explicitly rather than relying on the runner image or quilt's deps.
+      - name: Install build tools
+        run: brew install python-setuptools quilt gpatch coreutils
+        timeout-minutes: 20
       - uses: actions/checkout@v4
+        timeout-minutes: 5
       - name: Fetch the pinned code-server and apply the patches
         run: |
           editor-build/scripts/fetch.sh cs
           editor-build/scripts/apply.sh cs
+        timeout-minutes: 10
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: cs/package.json
+        timeout-minutes: 5
       - uses: actions/setup-node@v4
         with:
           node-version-file: cs/.node-version
           cache: pnpm
           cache-dependency-path: cs/pnpm-lock.yaml
+        timeout-minutes: 10
       - name: Build
         working-directory: cs
         run: |
@@ -188,22 +213,26 @@ jobs:
           KEEP_MODULES=1 pnpm run release
           # Smoke check that the release starts with its bundled Node.
           ./release/bin/code-server --version
+        timeout-minutes: 75
       - name: Check that the removed UI stayed removed
         run: node editor-build/scripts/editor-build.mjs check-release cs/release
+        timeout-minutes: 5
       - name: Package
         run: editor-build/scripts/package.sh cs ${{ matrix.target }} dist
+        timeout-minutes: 10
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+        timeout-minutes: 15
 
   windows:
     name: windows-amd64
     needs: prepare
     runs-on: windows-2022
-    timeout-minutes: 300
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -213,29 +242,37 @@ jobs:
       # Shown in Help > About (about-dialog.diff).
       AGENT_HUB_BUILD: ${{ needs.prepare.outputs.build_version }}
       VSCODE_TARGET: win32-x64
+      EDITOR_BUILD_APPLY: git
       npm_config_build_from_source: true
       OS: windows
     steps:
       # CRLF breaks the build's shell scripts and the series file.
-      - run: git config --global core.autocrlf false
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+        timeout-minutes: 5
       - uses: actions/checkout@v4
-      # No quilt on Windows: apply.sh falls back to git apply in series order.
+        timeout-minutes: 5
+      # No quilt on Windows: apply.sh uses git apply in series order.
       - name: Fetch the pinned code-server and apply the patches
         run: |
           editor-build/scripts/fetch.sh cs
           editor-build/scripts/apply.sh cs
+        timeout-minutes: 10
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: cs/package.json
+        timeout-minutes: 5
       - uses: actions/setup-node@v4
         with:
           node-version-file: cs/.node-version
           cache: pnpm
           cache-dependency-path: cs/pnpm-lock.yaml
+        timeout-minutes: 10
       # The shims below are upstream's (release.yaml, package-windows); see the
       # comments there for why each is needed.
       - name: Let pnpm run shell scripts
         run: echo "pnpm_config_script_shell=$(cygpath -w "$(command -v bash)")" >> $GITHUB_ENV
+        timeout-minutes: 5
       - name: Let jq read process substitutions
         run: |
           mkdir -p "$RUNNER_TEMP/shim"
@@ -257,14 +294,17 @@ jobs:
           SHIM
           chmod +x "$RUNNER_TEMP/shim/jq"
           echo "$RUNNER_TEMP/shim" >> $GITHUB_PATH
+        timeout-minutes: 5
       - name: Put signtool on the path
         run: |
           sdk=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin"/*/x64 | sort -V | tail -1)
           test -x "$sdk/signtool.exe"
           cygpath -w "$sdk" >> $GITHUB_PATH
+        timeout-minutes: 5
       - name: Install rsync
         shell: cmd
         run: C:\msys64\usr\bin\pacman -Sy --noconfirm --needed rsync
+        timeout-minutes: 10
       - name: Reach rsync without moving the path
         run: |
           cat > "$RUNNER_TEMP/shim/rsync" <<'SHIM'
@@ -272,6 +312,7 @@ jobs:
           exec /c/msys64/usr/bin/rsync.exe "$@"
           SHIM
           chmod +x "$RUNNER_TEMP/shim/rsync"
+        timeout-minutes: 5
       - name: Build
         working-directory: cs
         run: |
@@ -279,16 +320,20 @@ jobs:
           pnpm run build
           pnpm run build:vscode
           KEEP_MODULES=1 pnpm run release
+        timeout-minutes: 60
       - name: Check that the removed UI stayed removed
         run: node editor-build/scripts/editor-build.mjs check-release cs/release
+        timeout-minutes: 5
       - name: Package
         run: editor-build/scripts/package.sh cs windows-amd64 dist
+        timeout-minutes: 10
       - uses: actions/upload-artifact@v4
         with:
           name: build-windows-amd64
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+        timeout-minutes: 15
 
   publish:
     name: Publish to the release bucket
@@ -299,11 +344,13 @@ jobs:
       id-token: write # OIDC for AWS
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5
       - uses: actions/download-artifact@v4
         with:
           pattern: build-*
           path: dist
           merge-multiple: true
+        timeout-minutes: 15
       - name: Verify checksums and write the manifest
         run: |
           set -euo pipefail
@@ -312,18 +359,21 @@ jobs:
           cp dist/*.json records/
           node editor-build/scripts/editor-build.mjs manifest records dist/manifest.json
           cat dist/*.sha256 > dist/SHA256SUMS
+        timeout-minutes: 5
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-editor-build-publish-${{ github.run_id }}
+        timeout-minutes: 5
       # manifest.json goes last, so its presence means the revision is complete.
       - name: Upload
         run: |
           set -euo pipefail
           editor-build/scripts/publish.sh dist/*.tar.gz dist/*.tar.gz.sha256 dist/SHA256SUMS
           editor-build/scripts/publish.sh dist/manifest.json
+        timeout-minutes: 20
       - name: Summarize
         run: |
           set -euo pipefail
@@ -336,3 +386,4 @@ jobs:
             node editor-build/scripts/editor-build.mjs release-ts dist/manifest.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+        timeout-minutes: 5
