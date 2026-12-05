@@ -77,6 +77,7 @@ import {
 } from './debug-browser-masking.js';
 import { captureSiteOf } from '../shared/utils/devtoolsCapture.js';
 import type { BrowserKeyAction } from './code-mode-shortcuts.js';
+import type { FlowSiteSealer } from './flow-site-seal.js';
 
 export const CODE_MODE_SHELL_CHANNELS = {
   status: 'code-mode-shell:status',
@@ -441,6 +442,8 @@ export function createCodeModeWindow(opts: {
    * saved in it, and browser stack frames are mapped to its files.
    */
   folder?: string;
+  /** Seals a recorded secret field to its site; without it stored secrets are never typed. */
+  flowSealer?: FlowSiteSealer;
   /** Fetch a tab's favicon through the browser partition, as a data URL. */
   loadFavicon?: (url: string) => Promise<string | null>;
   /** The agent emulates a location in a tab: the browser profile grants that tab geolocation meanwhile. */
@@ -622,6 +625,7 @@ export function createCodeModeWindow(opts: {
   const recorder = createFlowRecorder({
     capture,
     folder: () => opts.folder ?? null,
+    ...(opts.flowSealer ? { sealer: opts.flowSealer } : {}),
     // The app shows the file chooser while recording, so the flow keeps each file's path.
     chooseFiles: async ({ multiple, defaultPath }) => {
       if (win.isDestroyed()) return null;

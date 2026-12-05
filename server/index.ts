@@ -420,6 +420,7 @@ import {
 } from './desktop-runner/hub-preview.js';
 import { createDesktopVerifyHub } from './desktop-runner/hub-verify.js';
 import { createDesktopSitePolicyHub } from './desktop-runner/hub-site-policy.js';
+import { createDesktopFlowSecretsHub } from './desktop-runner/hub-flow-secrets.js';
 import { createDesktopWorkspaceHub } from './desktop-runner/hub-workspace.js';
 import {
   ensureLocalSessionWorktree,
@@ -3442,6 +3443,15 @@ createDesktopSitePolicyHub({
   broadcast,
 });
 
+// Flow runs of desktop-run sessions take credential request and skill
+// credential values from here; only the owner's machine gets them.
+createDesktopFlowSecretsHub({
+  registry: desktopRunnerRegistry,
+  getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+  ownerOf: getSessionOwner,
+  projectOf: (agentId) => findAgent(agentId)?.project ?? null,
+});
+
 // Desktop-run sessions report the branch their machine has checked out; the
 // header shows it and the Finalize hand-off pushes it.
 // Desktop-run sessions that are archived, deleted or handed off: the machine
@@ -3752,6 +3762,7 @@ if (localRunnerHost) {
   setDevtoolsContext({
     drive: localRunnerHost.driveDevtools,
     hubSitePolicy: localRunnerHost.sitePolicy,
+    hubFlowSecrets: localRunnerHost.flowSecrets,
     hubUrlOf: localRunnerHost.hubUrlOf,
     saveArtifact: async (sessionId, input) =>
       saveSessionArtifact(routeDeps, {

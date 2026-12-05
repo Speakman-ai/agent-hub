@@ -804,3 +804,87 @@ describe('local desktop runner host skill paths', () => {
     }
   });
 });
+
+describe('flow secrets from the Hub', () => {
+  /** A turn kept running, so the session is linked to its Hub. */
+  function running(flowSecrets: boolean) {
+    let finish!: () => void;
+    const t = makeDeps({
+      handleChat: vi.fn(() => new Promise<void>((r) => (finish = r))),
+      flowSecretTimeoutMs: 50,
+    });
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn(flowSecrets ? { flowSecrets: true } : {})));
+    return { t, host, finish: () => finish?.() };
+  }
+  const asked = (sent: HostOutboundMessage[]) =>
+    sent.map((m) => m.frame).filter((f: any) => f?.type === 'flow-secret') as any[];
+
+  it('asks the Hub over the socket and takes only the matching reply', async () => {
+    const { t, host, finish } = running(true);
+    await vi.waitFor(() => expect(host.flowSecrets.supported('cloud-s1')).toBe(true));
+    const pending = host.flowSecrets.request('cloud-s1', {
+      kind: 'credential-request',
+      credentialRequestId: 'bank-login',
+    });
+    const [frame] = asked(t.sent);
+    expect(frame).toMatchObject({
+      sessionId: 'cloud-s1',
+      source: { kind: 'credential-request', credentialRequestId: 'bank-login' },
+    });
+    const reply = {
+      type: 'flow-secret-reply',
+      requestId: frame.requestId,
+      sessionId: 'cloud-s1',
+      ok: true,
+      values: { password: 'from-hub' },
+    };
+    // Another Hub answering the same request id is ignored.
+    host.handleMessage(inbound(reply, OTHER_HUB, 'hub-2'));
+    host.handleMessage(inbound(reply));
+    await expect(pending).resolves.toEqual({ ok: true, values: { password: 'from-hub' } });
+    finish();
+  });
+
+  it('passes on the Hub refusal and times out a Hub that never answers', async () => {
+    const { t, host, finish } = running(true);
+    await vi.waitFor(() => expect(host.flowSecrets.supported('cloud-s1')).toBe(true));
+    const refused = host.flowSecrets.request('cloud-s1', {
+      kind: 'skill',
+      refs: [{ skill: 'bank', key: 'BANK_PASSWORD' }],
+    });
+    const [frame] = asked(t.sent);
+    host.handleMessage(
+      inbound({
+        type: 'flow-secret-reply',
+        requestId: frame.requestId,
+        sessionId: 'cloud-s1',
+        ok: false,
+        code: 'expired',
+        error: 'Credential request "bank-login" expired.',
+      }),
+    );
+    await expect(refused).resolves.toMatchObject({ ok: false, code: 'expired' });
+    await expect(
+      host.flowSecrets.request('cloud-s1', {
+        kind: 'credential-request',
+        credentialRequestId: 'x',
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'unreachable' });
+    finish();
+  });
+
+  it('answers unsupported for a Hub that did not say it hands out flow values', async () => {
+    const { t, host, finish } = running(false);
+    await vi.waitFor(() => expect(t.deps.handleChat).toHaveBeenCalled());
+    expect(host.flowSecrets.supported('cloud-s1')).toBe(false);
+    await expect(
+      host.flowSecrets.request('cloud-s1', {
+        kind: 'credential-request',
+        credentialRequestId: 'x',
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'unsupported' });
+    expect(asked(t.sent)).toHaveLength(0);
+    finish();
+  });
+});

@@ -49,7 +49,10 @@ function stubBin(dir: string, dockerBody: string): { bin: string; log: string } 
   writeFileSync(log, '');
   writeFileSync(
     path.join(bin, 'docker'),
-    `#!/bin/bash\necho "docker $*" >> "${log}"\n${dockerBody}\nexit 0\n`,
+    // `docker login --password-stdin` drains the piped token before it logs, like
+    // the real one: the aws end of the pipe never dies of SIGPIPE and its call
+    // is always logged first.
+    `#!/bin/bash\nif [[ "$*" == *--password-stdin* ]]; then cat >/dev/null; fi\necho "docker $*" >> "${log}"\n${dockerBody}\nexit 0\n`,
     { mode: 0o755 },
   );
   writeFileSync(path.join(bin, 'aws'), `#!/bin/bash\necho "aws $*" >> "${log}"\necho token\n`, {

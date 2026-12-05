@@ -11,6 +11,7 @@
  * runnerKeyProtocol(key)]`), not the URL, so the personal key never lands in
  * proxy access logs. The Hub echoes only `DESKTOP_RUNNER_SUBPROTOCOL`.
  */
+import { nameDict } from './nameDict.js';
 import {
   isEngineStartFailureKind,
   isMachineReviewEngine,
@@ -791,6 +792,60 @@ export interface HubSiteApprovalReplyFrame {
   halt?: string;
 }
 
+// Flow secrets: a desktop-run session's flow run takes placeholder values
+// from the session's Hub, where its credential requests and the owner's
+// skill credentials are stored. The values go to the machine's local server
+// and from there to Electron main for that one run. Neither end logs this
+// frame's contents.
+
+/** Most values one `flow-secret-reply` carries; a flow asks for at most this many placeholders. */
+export const FLOW_SECRET_MAX_VALUES = 50;
+/** Longest value, as Electron main holds for a run. */
+export const FLOW_SECRET_MAX_VALUE_CHARS = 10_000;
+
+export type FlowSecretSourceRequest =
+  /** Consume the session's agenthub:credential-request with this requestId. */
+  | { kind: 'credential-request'; credentialRequestId: string }
+  /** Read the owner's stored credentials for these skill keys. */
+  | { kind: 'skill'; refs: Array<{ skill: string; key: string }> };
+
+export interface RunnerFlowSecretFrame {
+  type: 'flow-secret';
+  requestId: string;
+  sessionId: string;
+  source: FlowSecretSourceRequest;
+}
+
+export const FLOW_SECRET_ERROR_CODES = [
+  /** No such credential request on the session, or not submitted yet. */
+  'missing',
+  /** The credential request's time ran out. */
+  'expired',
+  /** A skill key the skill does not declare, or that the agent cannot use. */
+  'undeclared',
+  /** A declared skill key with no stored value. */
+  'not_stored',
+  /** Not the session's owner, not its machine, or not a desktop-run session. */
+  'refused',
+  'failed',
+] as const;
+export type FlowSecretErrorCode = (typeof FLOW_SECRET_ERROR_CODES)[number];
+
+export interface HubFlowSecretReplyFrame {
+  type: 'flow-secret-reply';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  code?: FlowSecretErrorCode;
+  /** Why it failed; names a key or request, never a value. */
+  error?: string;
+  /**
+   * The values: request fields by field key, skill credentials by
+   * `<skill>/<key>`. Present only when `ok`.
+   */
+  values?: Record<string, string>;
+}
+
 export interface PingFrame {
   type: 'ping';
   at: number;
@@ -867,6 +922,11 @@ export interface HubTurnFrame {
    * off loopback for the session instead of judging them by a local policy.
    */
   sitePolicy?: boolean;
+  /**
+   * The Hub answers `flow-secret` for this session. Without it the machine
+   * asks the person for a flow's values and says the Hub needs updating.
+   */
+  flowSecrets?: boolean;
 }
 
 /** The reviewer prompt pieces, built on the Hub. */
@@ -1234,6 +1294,7 @@ export type RunnerToHubFrame =
   | RunnerSitePolicyFrame
   | RunnerSiteApprovalFrame
   | RunnerSiteApprovalCancelFrame
+  | RunnerFlowSecretFrame
   | PingFrame
   | PongFrame;
 
@@ -1261,6 +1322,7 @@ export type HubToRunnerFrame =
   | HubFinalizeGitFrame
   | HubSitePolicyReplyFrame
   | HubSiteApprovalReplyFrame
+  | HubFlowSecretReplyFrame
   | PingFrame
   | PongFrame;
 
@@ -1438,6 +1500,57 @@ function turnAccess(raw: unknown): DesktopTurnAccess {
     blockCodeMutationTools: flag('blockCodeMutationTools'),
     blockGitWrites: flag('blockGitWrites'),
   };
+}
+
+const FLOW_SKILL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const FLOW_SKILL_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+function flowSecretSource(raw: unknown): FlowSecretSourceRequest {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('source must be an object');
+  }
+  const o = raw as Obj;
+  if (o.kind === 'credential-request') {
+    return { kind: 'credential-request', credentialRequestId: id(o, 'credentialRequestId') };
+  }
+  if (o.kind === 'skill') {
+    const refs = o.refs;
+    if (!Array.isArray(refs) || !refs.length || refs.length > FLOW_SECRET_MAX_VALUES) {
+      throw new FrameError('source.refs must be a list');
+    }
+    return {
+      kind: 'skill',
+      refs: refs.map((r) => {
+        const ref = (r && typeof r === 'object' ? r : {}) as Obj;
+        if (typeof ref.skill !== 'string' || !FLOW_SKILL_ID_RE.test(ref.skill)) {
+          throw new FrameError('source.refs[].skill must be a skill id');
+        }
+        if (typeof ref.key !== 'string' || !FLOW_SKILL_KEY_RE.test(ref.key)) {
+          throw new FrameError('source.refs[].key must be a credential key');
+        }
+        return { skill: ref.skill, key: ref.key };
+      }),
+    };
+  }
+  throw new FrameError('source.kind must be credential-request or skill');
+}
+
+/** Values of a reply. Errors name the problem, never the value. */
+function flowSecretValues(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('values must be an object');
+  }
+  const entries = Object.entries(raw as Obj);
+  if (entries.length > FLOW_SECRET_MAX_VALUES) throw new FrameError('too many values');
+  const out = nameDict<string>();
+  for (const [k, v] of entries) {
+    if (!/^[A-Za-z0-9_./-]{1,260}$/.test(k)) throw new FrameError('a value key is not valid');
+    if (typeof v !== 'string' || v.length > FLOW_SECRET_MAX_VALUE_CHARS) {
+      throw new FrameError('a value is not a string of the allowed length');
+    }
+    out[k] = v;
+  }
+  return out;
 }
 
 function capabilities(o: Obj): DesktopRunnerCapability[] | undefined {
@@ -2064,6 +2177,13 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         requestId: id(o, 'requestId'),
         sessionId: id(o, 'sessionId'),
       };
+    case 'flow-secret':
+      return {
+        type: 'flow-secret',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        source: flowSecretSource(o.source),
+      };
     case 'verify-record':
       return {
         type: 'verify-record',
@@ -2226,6 +2346,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
           ? { sessionName: o.sessionName.trim().slice(0, SESSION_NAME_MAX) }
           : {}),
         ...(o.sitePolicy === true ? { sitePolicy: true } : {}),
+        ...(o.flowSecrets === true ? { flowSecrets: true } : {}),
       };
     case 'review-diff':
       return {
@@ -2355,6 +2476,23 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(markdown !== null ? { markdown } : {}),
         ...(hostDetail !== null ? { hostDetail } : {}),
         ...(halt !== null ? { halt } : {}),
+      };
+    }
+    case 'flow-secret-reply': {
+      const ok = bool(o, 'ok');
+      const code = o.code;
+      if (code !== undefined && !(FLOW_SECRET_ERROR_CODES as readonly unknown[]).includes(code)) {
+        throw new FrameError('code is not a flow secret error code');
+      }
+      const error = optText(o, 'error', 2000);
+      return {
+        type: 'flow-secret-reply',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        ok,
+        ...(code !== undefined ? { code: code as FlowSecretErrorCode } : {}),
+        ...(error !== null ? { error } : {}),
+        ...(ok ? { values: flowSecretValues(o.values) } : {}),
       };
     }
     case 'verify-reply': {

@@ -15,6 +15,7 @@
  * Plain TypeScript with no Zod and no runtime import of devtoolsTool.ts
  * (which imports this module): Electron main imports it.
  */
+import { nameDict } from './nameDict.js';
 import {
   CONTROL_MAX_TIMEOUT_MS,
   parseDevtoolsControlAction,
@@ -92,6 +93,10 @@ export type FlowStep =
       dialogText?: string;
       /** A prompt's answer asked for at run time, never stored: a placeholder name. */
       dialogPlaceholder?: string;
+      /** The origin of the page whose prompt the person answered, recorded by the app. */
+      dialogSite?: string;
+      /** The app's seal over (dialogPlaceholder, dialogSite); see `siteSeal`. */
+      dialogSiteSeal?: string;
     }
   | {
       action: 'fill';
@@ -100,12 +105,23 @@ export type FlowStep =
       value?: string;
       /** A value the runner asks for (always the case for secret fields). */
       placeholder?: string;
+      /** The origin of the page the person typed on, recorded by the app. */
+      site?: string;
+      /**
+       * The desktop app's seal over (placeholder, site), made when the person
+       * recorded the step. A stored secret is only typed on a sealed site.
+       */
+      siteSeal?: string;
       expectUrl?: string;
       dialog?: FlowDialogAnswer;
       /** Typed into the prompt the step opens, with dialog "accept". */
       dialogText?: string;
       /** A prompt's answer asked for at run time, never stored: a placeholder name. */
       dialogPlaceholder?: string;
+      /** The origin of the page whose prompt the person answered, recorded by the app. */
+      dialogSite?: string;
+      /** The app's seal over (dialogPlaceholder, dialogSite); see `siteSeal`. */
+      dialogSiteSeal?: string;
     }
   | {
       action: 'select';
@@ -124,6 +140,10 @@ export type FlowStep =
       dialogText?: string;
       /** A prompt's answer asked for at run time, never stored: a placeholder name. */
       dialogPlaceholder?: string;
+      /** The origin of the page whose prompt the person answered, recorded by the app. */
+      dialogSite?: string;
+      /** The app's seal over (dialogPlaceholder, dialogSite); see `siteSeal`. */
+      dialogSiteSeal?: string;
     }
   | {
       action: 'check' | 'uncheck';
@@ -132,6 +152,10 @@ export type FlowStep =
       dialogText?: string;
       /** A prompt's answer asked for at run time, never stored: a placeholder name. */
       dialogPlaceholder?: string;
+      /** The origin of the page whose prompt the person answered, recorded by the app. */
+      dialogSite?: string;
+      /** The app's seal over (dialogPlaceholder, dialogSite); see `siteSeal`. */
+      dialogSiteSeal?: string;
     }
   | {
       action: 'press';
@@ -144,6 +168,10 @@ export type FlowStep =
       dialogText?: string;
       /** A prompt's answer asked for at run time, never stored: a placeholder name. */
       dialogPlaceholder?: string;
+      /** The origin of the page whose prompt the person answered, recorded by the app. */
+      dialogSite?: string;
+      /** The app's seal over (dialogPlaceholder, dialogSite); see `siteSeal`. */
+      dialogSiteSeal?: string;
     }
   | { action: 'upload'; target: FlowTarget; files: string[] }
   | { action: 'wait'; url?: string; ms?: number };
@@ -168,6 +196,147 @@ export interface FlowFile {
   /** ISO time the flow was recorded. */
   recordedAt?: string;
   steps: FlowStep[];
+  /** Where a run takes each placeholder's value from: names only, never a value. */
+  sources?: Record<string, FlowSecretSource>;
+}
+
+/**
+ * Where a placeholder's value comes from at run time. `field`: the field of
+ * the credential request the run names with "credentials". `skill` and
+ * `key`: a credential the session owner stored for that skill.
+ */
+export type FlowSecretSource = { field: string } | { skill: string; key: string };
+
+const SKILL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const CREDENTIAL_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const REQUEST_FIELD_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+/** A seal is base64url text. */
+const SEAL_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+/** One placeholder source, or the reason it is not one. */
+export function checkFlowSecretSource(raw: unknown, where: string): FlowSecretSource | string {
+  if (!isObj(raw)) return `${where}: a source is {"field":"…"} or {"skill":"…","key":"…"}`;
+  const keys = Object.keys(raw).sort().join(',');
+  if (keys === 'field') {
+    return typeof raw.field === 'string' && REQUEST_FIELD_RE.test(raw.field)
+      ? { field: raw.field }
+      : `${where}: "field" must be a credential request field key`;
+  }
+  if (keys === 'key,skill') {
+    if (typeof raw.skill !== 'string' || !SKILL_ID_RE.test(raw.skill))
+      return `${where}: "skill" must be a skill id`;
+    if (typeof raw.key !== 'string' || !CREDENTIAL_KEY_RE.test(raw.key))
+      return `${where}: "key" must be a credential key the skill declares (like ACME_PASSWORD)`;
+    return { skill: raw.skill, key: raw.key };
+  }
+  return `${where}: a source is {"field":"…"} or {"skill":"…","key":"…"}`;
+}
+
+/** Placeholder sources keyed by placeholder name; errors name each bad entry. */
+export function checkFlowSecretSources(
+  raw: unknown,
+  where: string,
+  errors: string[],
+): Record<string, FlowSecretSource> | null {
+  if (!isObj(raw)) {
+    errors.push(`${where} must map placeholder names to sources`);
+    return null;
+  }
+  const out = nameDict<FlowSecretSource>();
+  const entries = Object.entries(raw);
+  if (entries.length > FLOW_MAX_PLACEHOLDERS) {
+    errors.push(`${where}: at most ${FLOW_MAX_PLACEHOLDERS} placeholders`);
+    return null;
+  }
+  for (const [name, v] of entries) {
+    if (!PLACEHOLDER_RE.test(name)) {
+      errors.push(`${where}: ${JSON.stringify(name)} is not a placeholder name`);
+      continue;
+    }
+    const src = checkFlowSecretSource(v, `${where}.${name}`);
+    if (typeof src === 'string') errors.push(src);
+    else out[name] = src;
+  }
+  return out;
+}
+
+/** How a source reads in a list: never a value, there is none. */
+export function describeFlowSecretSource(src: FlowSecretSource): string {
+  return 'field' in src
+    ? `credential request field "${src.field}"`
+    : `skill credential ${src.skill}/${src.key}`;
+}
+
+/** An http(s) origin, exactly as URL.origin writes it. */
+export function isFlowSiteOrigin(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length > 2048) return false;
+  try {
+    const u = new URL(v);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.origin === v;
+  } catch {
+    return false;
+  }
+}
+
+/** The text the desktop app seals for a secret fill: the placeholder and the page's origin. */
+export function flowSiteSealInput(placeholder: string, site: string): string {
+  return `agent-hub-flow-site\n${placeholder}\n${site}`;
+}
+
+/**
+ * A site a stored secret may be typed on for one placeholder: the recorded
+ * origin with its seal, and, when the run moved the flow's own origin to a
+ * loopback `baseUrl`, that origin too.
+ */
+export interface FlowSiteBinding {
+  site: string;
+  seal: string;
+  rebasedTo?: string;
+}
+
+/**
+ * Per placeholder, the sites its uses were recorded on (a fill's page, or the
+ * page whose prompt it answers). A placeholder with any use that has no
+ * sealed site is listed in `unbound`: a stored secret is never sent for it.
+ */
+export function flowPlaceholderBindings(
+  steps: readonly FlowStep[],
+  flowOrigin: string | null,
+  baseUrl: string | undefined,
+  isLoopback: (origin: string) => boolean,
+): { bindings: Record<string, FlowSiteBinding[]>; unbound: string[] } {
+  const bindings = nameDict<FlowSiteBinding[]>();
+  const unbound = new Set<string>();
+  let rebased: string | null = null;
+  if (baseUrl && flowOrigin) {
+    try {
+      const o = new URL(baseUrl).origin;
+      if (isLoopback(o)) rebased = o;
+    } catch {
+      rebased = null;
+    }
+  }
+  const use = (name: string, site: string | undefined, seal: string | undefined) => {
+    if (!site || !seal) {
+      unbound.add(name);
+      return;
+    }
+    const list = (bindings[name] ??= []);
+    if (list.some((b) => b.site === site && b.seal === seal)) return;
+    list.push({
+      site,
+      seal,
+      ...(rebased && site === flowOrigin ? { rebasedTo: rebased } : {}),
+    });
+  };
+  for (const s of steps) {
+    if ('dialogPlaceholder' in s && s.dialogPlaceholder) {
+      use(s.dialogPlaceholder, s.dialogSite, s.dialogSiteSeal);
+    }
+    if (s.action === 'fill' && s.placeholder) use(s.placeholder, s.site, s.siteSeal);
+  }
+  for (const n of unbound) delete bindings[n];
+  return { bindings, unbound: [...unbound] };
 }
 
 export interface FlowPlaceholder {
@@ -360,6 +529,26 @@ export function checkFlowStep(raw: unknown, where: string, errors: string[]): Fl
     }
     step = { ...step, dialogPlaceholder } as FlowStep;
   }
+  const dialogSite = isObj(raw) ? raw.dialogSite : undefined;
+  const dialogSiteSeal = isObj(raw) ? raw.dialogSiteSeal : undefined;
+  if (dialogSite !== undefined || dialogSiteSeal !== undefined) {
+    if (
+      dialogPlaceholder === undefined ||
+      !isFlowSiteOrigin(dialogSite) ||
+      (dialogSiteSeal !== undefined &&
+        (typeof dialogSiteSeal !== 'string' || !SEAL_RE.test(dialogSiteSeal)))
+    ) {
+      errors.push(
+        `${where}: "dialogSite" is the origin of the page whose prompt "dialogPlaceholder" answers (with the app's "dialogSiteSeal")`,
+      );
+      return null;
+    }
+    step = {
+      ...step,
+      dialogSite,
+      ...(dialogSiteSeal !== undefined ? { dialogSiteSeal } : {}),
+    } as FlowStep;
+  }
   // The step must also be one the control op takes, or replay could not run it.
   const problem = flowStepControlProblem(step);
   if (problem) {
@@ -422,10 +611,28 @@ function checkFlowStepShape(raw: unknown, where: string, errors: string[]): Flow
         );
         return null;
       }
+      if (raw.site !== undefined && !isFlowSiteOrigin(raw.site)) {
+        errors.push(`${where}: fill "site" must be an origin like https://example.com`);
+        return null;
+      }
+      if (
+        raw.siteSeal !== undefined &&
+        (typeof raw.siteSeal !== 'string' ||
+          !SEAL_RE.test(raw.siteSeal) ||
+          raw.site === undefined ||
+          !hasPh)
+      ) {
+        errors.push(
+          `${where}: fill "siteSeal" is the app's seal, on a placeholder fill with "site"`,
+        );
+        return null;
+      }
       return {
         action,
         target: t,
         ...(hasValue ? { value: raw.value as string } : { placeholder: raw.placeholder as string }),
+        ...(raw.site !== undefined ? { site: raw.site as string } : {}),
+        ...(raw.siteSeal !== undefined ? { siteSeal: raw.siteSeal as string } : {}),
         ...(e ? { expectUrl: e } : {}),
       };
     }
@@ -558,9 +765,18 @@ export function parseFlowFile(raw: unknown): FlowParseResult {
     const step = checkFlowStep(s, `step ${i + 1}`, errors);
     if (step) steps.push(step);
   });
-  const asked = flowPlaceholders(steps).length;
+  const placeholders = flowPlaceholders(steps);
+  const asked = placeholders.length;
   if (asked > FLOW_MAX_PLACEHOLDERS) {
     errors.push(`the flow asks for ${asked} placeholder values; at most ${FLOW_MAX_PLACEHOLDERS}`);
+  }
+  let sources: Record<string, FlowSecretSource> | null = null;
+  if (raw.sources !== undefined) {
+    sources = checkFlowSecretSources(raw.sources, '"sources"', errors);
+    const names = new Set(placeholders.map((p) => p.name));
+    for (const n of Object.keys(sources ?? {})) {
+      if (!names.has(n)) errors.push(`"sources": the flow has no placeholder {${n}}`);
+    }
   }
   if (errors.length) return { ok: false, errors };
   const flow: FlowFile = {
@@ -569,6 +785,7 @@ export function parseFlowFile(raw: unknown): FlowParseResult {
     ...(nonEmpty(raw.description, 2000) ? { description: raw.description } : {}),
     ...(nonEmpty(raw.recordedAt, 40) ? { recordedAt: raw.recordedAt } : {}),
     steps,
+    ...(sources && Object.keys(sources).length ? { sources } : {}),
   };
   return { ok: true, flow };
 }
@@ -964,8 +1181,11 @@ export function describeFlowSelector(sel: FlowSelector): string {
 export type FlowRecordEvent =
   /** `keyboard`: no pointer made it (Enter or Space on a control, or a form's implicit submission). */
   | { type: 'click'; el: FlowElementInfo; ts: number; keyboard?: boolean }
-  /** A text field's current value; null when the field is secret (never sent). */
-  | { type: 'input'; el: FlowElementInfo; value: string | null; ts: number }
+  /**
+   * A text field's current value; null when the field is secret (never sent).
+   * `origin`: the tab's main document origin, added by the app (never the page).
+   */
+  | { type: 'input'; el: FlowElementInfo; value: string | null; ts: number; origin?: string }
   /** `values`: the chosen options' values; `labels`: their labels, for display. */
   | { type: 'select'; el: FlowElementInfo; values: string[]; labels?: string[]; ts: number }
   | { type: 'check'; el: FlowElementInfo; checked: boolean; ts: number }
@@ -982,7 +1202,7 @@ export type FlowRecordEvent =
    * `prompt`: an accepted prompt's message. Its answer is never part of the
    * event: the step keeps a placeholder, as for a secret field.
    */
-  | { type: 'dialog'; accepted: boolean; prompt?: string; ts: number };
+  | { type: 'dialog'; accepted: boolean; prompt?: string; ts: number; origin?: string };
 
 /** Autocomplete values that mark a field secret. */
 const SECRET_AUTOCOMPLETE =
@@ -1260,9 +1480,15 @@ export function createFlowStepBuilder() {
         const secret = ev.value === null || secretKeys.has(key) || isSecretFlowField(ev.el);
         if (secret) secretKeys.add(key);
         const last = steps.length - 1;
+        const site = isFlowSiteOrigin(ev.origin) ? { site: ev.origin } : {};
         const step: FlowStep = secret
-          ? { action: 'fill', target: targetOf(ev.el), placeholder: placeholderFor(key, ev.el) }
-          : { action: 'fill', target: targetOf(ev.el), value: ev.value ?? '' };
+          ? {
+              action: 'fill',
+              target: targetOf(ev.el),
+              placeholder: placeholderFor(key, ev.el),
+              ...site,
+            }
+          : { action: 'fill', target: targetOf(ev.el), value: ev.value ?? '', ...site };
         if (openFor(last, key, 'fill')) {
           set(last, step);
           times[last] = ev.ts;
@@ -1321,16 +1547,25 @@ export function createFlowStepBuilder() {
           const {
             dialogText: _text,
             dialogPlaceholder: _asked,
+            dialogSite: _site,
+            dialogSiteSeal: _seal,
             ...rest
-          } = s as FlowStep & { dialogText?: string; dialogPlaceholder?: string };
+          } = s as FlowStep & {
+            dialogText?: string;
+            dialogPlaceholder?: string;
+            dialogSite?: string;
+            dialogSiteSeal?: string;
+          };
+          const asked = ev.accepted && ev.prompt !== undefined;
           set(i, {
             ...rest,
             dialog: ev.accepted ? 'accept' : 'dismiss',
             // A prompt's answer can be anything, a token as easily as a name: it
             // is asked for when the flow runs, like a secret field's value.
-            ...(ev.accepted && ev.prompt !== undefined
+            ...(asked
               ? { dialogPlaceholder: placeholderName(ev.prompt || 'prompt answer', taken()) }
               : {}),
+            ...(asked && isFlowSiteOrigin(ev.origin) ? { dialogSite: ev.origin } : {}),
           } as FlowStep);
         }
         return;
@@ -1536,6 +1771,8 @@ export type DevtoolsFlowAction = FlowTabArg &
         baseUrl?: string;
         /** A credential request (agenthub:credential-request) holding placeholder values. */
         credentials?: string;
+        /** Per placeholder, where its value comes from; over the flow's own `sources`. */
+        sources?: Record<string, FlowSecretSource>;
       }
     | {
         op: 'flow_edit';
@@ -1550,6 +1787,8 @@ export type DevtoolsFlowAction = FlowTabArg &
         replace?: { step: number; with: unknown };
         /** Turn a fill's value into a named placeholder. */
         placeholder?: { step: number; name: string };
+        /** Set (or with null, clear) where placeholders take their values from. */
+        sources?: Record<string, FlowSecretSource | null>;
         rename?: string;
         description?: string;
       }
@@ -1605,6 +1844,12 @@ export function parseDevtoolsFlowAction(
           return bad('"credentials" must be the requestId of an agenthub:credential-request');
         action.credentials = raw.credentials;
       }
+      if (raw.sources !== undefined) {
+        const errors: string[] = [];
+        const sources = checkFlowSecretSources(raw.sources, '"sources"', errors);
+        if (!sources || errors.length) return bad(errors.join('; '));
+        action.sources = sources;
+      }
       if (raw.tab !== undefined) {
         const tab = posInt(raw.tab);
         if (!tab) return bad('"tab" must be a tab id from {"op":"tabs"}');
@@ -1655,6 +1900,22 @@ export function parseDevtoolsFlowAction(
         action.placeholder = { step, name: phName };
         any = true;
       }
+      if (raw.sources !== undefined) {
+        if (!isObj(raw.sources)) return bad('"sources" must map placeholder names to sources');
+        const out = nameDict<FlowSecretSource | null>();
+        for (const [n, v] of Object.entries(raw.sources)) {
+          if (!PLACEHOLDER_RE.test(n)) return bad(`${JSON.stringify(n)} is not a placeholder name`);
+          if (v === null) {
+            out[n] = null;
+            continue;
+          }
+          const src = checkFlowSecretSource(v, `"sources".${n}`);
+          if (typeof src === 'string') return bad(src);
+          out[n] = src;
+        }
+        action.sources = out;
+        any = true;
+      }
       if (raw.rename !== undefined) {
         if (!nonEmpty(raw.rename, FLOW_NAME_MAX)) return bad('"rename" must be a new flow name');
         action.rename = (raw.rename as string).trim();
@@ -1668,7 +1929,7 @@ export function parseDevtoolsFlowAction(
       }
       if (!any)
         return bad(
-          'give "steps", "remove", "insert", "replace", "placeholder", "rename" or "description"',
+          'give "steps", "remove", "insert", "replace", "placeholder", "sources", "rename" or "description"',
         );
       return { ok: true, action };
     }
@@ -1723,11 +1984,23 @@ export function applyFlowEdit(
     else steps.splice(edit.insert.at - 1, 0, edit.insert.step);
   }
   if (errors.length) return { ok: false, errors };
+  let sources: Record<string, FlowSecretSource> | undefined = flow.sources
+    ? nameDict(Object.entries(flow.sources))
+    : undefined;
+  if (edit.sources) {
+    sources ??= nameDict<FlowSecretSource>();
+    for (const [n, v] of Object.entries(edit.sources)) {
+      if (v === null) delete sources[n];
+      else sources[n] = v;
+    }
+  }
+  const { sources: _old, ...rest } = flow;
   return parseFlowFile({
-    ...flow,
+    ...rest,
     name: edit.rename ?? flow.name,
     ...(edit.description !== undefined ? { description: edit.description } : {}),
     steps,
+    ...(sources && Object.keys(sources).length ? { sources } : {}),
   });
 }
 
@@ -1975,7 +2248,18 @@ export function exportFlowAsPlaywright(
  * the Browser view, and end the run, which drops every value it held.
  */
 export type DevtoolsFlowInternalAction =
-  | { op: 'flow_secrets'; runId: string; values: Record<string, string> }
+  | {
+      op: 'flow_secrets';
+      runId: string;
+      values: Record<string, string>;
+      /**
+       * Values from a stored source (a credential request or a skill
+       * credential) are held only with their sites: Electron checks each seal
+       * and types the value only on a page at one of them. Values without
+       * bindings are the person's own (typed in the Browser view).
+       */
+      bindings?: Record<string, FlowSiteBinding[]>;
+    }
   | { op: 'flow_prompt'; runId: string; flow: string; placeholders: FlowPlaceholder[] }
   | { op: 'flow_prompt_status'; runId: string }
   | { op: 'flow_end'; runId: string };
@@ -1999,4 +2283,6 @@ export interface DevtoolsFlowInternalData {
   state?: FlowPromptState;
   /** Placeholder names Electron holds values for in this run. */
   held?: string[];
+  /** flow_secrets: names not held because a site's seal did not check out, with why. */
+  refused?: Array<{ name: string; reason: string }>;
 }

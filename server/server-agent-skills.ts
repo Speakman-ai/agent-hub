@@ -8,6 +8,7 @@
  * against the user's project visibility twice: when saved, and again on every
  * turn, so losing access to a project drops its skills without a migration.
  */
+import { isHubModeActive } from './session-mode.js';
 import { isHubSystemProject } from '../shared/utils/hub.js';
 import type {
   ServerAgentSkillOption,
@@ -181,6 +182,14 @@ export function serverAgentSkillScopeForUser(
     );
     return { ids: [], pinned: [] };
   }
+}
+
+/** A session's added skills: the owner's Server Agent picks in a hub-mode session, else none. */
+export function serverAgentSkillScopeForSession(
+  session: { session_mode?: string | null } | null | undefined,
+  ownerId: string | null | undefined,
+): ServerAgentSkillScope | null {
+  return isHubModeActive(session) ? serverAgentSkillScopeForUser(ownerId) : null;
 }
 
 /** Project skill dirs to read a skill's credential/option schema from, in precedence order. */

@@ -20,7 +20,9 @@ import {
   parseFlowCommand,
   parseFlowPageEvent,
   saveFlowFile,
+  sealFlowSteps,
 } from './debug-browser-flows.js';
+import { createFlowSiteSealer } from './flow-site-seal.js';
 import { createDevtoolsRouter } from './debug-browser-control.js';
 import {
   CHECKED_STATE,
@@ -378,6 +380,70 @@ describe('createFlowRecorder', () => {
     rec.dispose();
   });
 
+  it('keeps the site each field was typed on, from Chromium, and seals secret fills to it', async () => {
+    const c = fakeCapture();
+    const sealer = createFlowSiteSealer(Buffer.alloc(32, 3));
+    let agent = false;
+    const rec = createFlowRecorder({
+      capture: c.capture,
+      folder: () => dir,
+      agentHolds: () => agent,
+      onChange: () => {},
+      now: () => 1000,
+      sealer,
+    });
+    await rec.toggle({ id: 1, url: 'https://app.example.com/login' });
+    const pw = { tag: 'input', type: 'password', label: 'Password', labelCount: 1, editable: true };
+    // The page cannot name its own site: an origin in its event is ignored.
+    c.page(1, { type: 'input', el: pw, value: null, origin: 'https://evil.example' });
+    c.emit(1, 'Page.frameNavigated', {
+      frame: {
+        id: 'F1',
+        url: 'https://sso.example.org/auth',
+        securityOrigin: 'https://sso.example.org',
+      },
+    });
+    c.page(1, { type: 'input', el: { ...pw, label: 'SSO password' }, value: null });
+    // An agent op moves the tab: its navigation is not recorded, but later typing is on the new site.
+    agent = true;
+    c.emit(1, 'Page.frameNavigated', {
+      frame: {
+        id: 'F1',
+        url: 'https://other.example.net/x',
+        securityOrigin: 'https://other.example.net',
+      },
+    });
+    agent = false;
+    c.page(1, { type: 'input', el: { ...pw, label: 'Other password' }, value: null });
+    // A prompt the person answers is sealed to the page it opened on.
+    c.page(1, {
+      type: 'click',
+      el: { tag: 'button', role: 'button', name: 'Token', roleCount: 1 },
+    });
+    c.emit(1, 'Page.javascriptDialogOpening', { type: 'prompt', message: 'API token' });
+    c.emit(1, 'Page.javascriptDialogClosed', { result: true, userInput: 'never-read' });
+    await rec.toggle(null);
+    await rec.save('Login');
+    const flow = JSON.parse(readFileSync(path.join(dir, '.agent-hub/flows/login.json'), 'utf8'));
+    const fills = flow.steps.filter((s: any) => s.action === 'fill');
+    expect(fills.map((f: any) => f.site)).toEqual([
+      'https://app.example.com',
+      'https://sso.example.org',
+      'https://other.example.net',
+    ]);
+    expect(JSON.stringify(flow.steps)).not.toContain('other.example.net/x');
+    const prompt = flow.steps.find((s: any) => s.dialogPlaceholder);
+    expect(prompt.dialogSite).toBe('https://other.example.net');
+    expect(sealer.verify(prompt.dialogPlaceholder, prompt.dialogSite, prompt.dialogSiteSeal)).toBe(
+      true,
+    );
+    expect(JSON.stringify(flow)).not.toContain('never-read');
+    expect(sealer.verify(fills[0].placeholder, fills[0].site, fills[0].siteSeal)).toBe(true);
+    expect(sealer.verify(fills[1].placeholder, fills[1].site, fills[1].siteSeal)).toBe(true);
+    expect(parseFlowFile(flow).ok).toBe(true);
+    rec.dispose();
+  });
+
   it('cannot start while the tab is not recorded, and stops when the tab closes', async () => {
     const c = fakeCapture();
     const rec = createFlowRecorder({
@@ -419,12 +485,19 @@ describe('flow run secrets', () => {
     expect(s.promptState('run-a')).toBe('waiting');
     s.answer({ password: 'hunter2' });
     expect(s.promptState('run-a')).toBe('ready');
-    expect(s.value('run-a', 'password')).toBe('hunter2');
+    expect(s.value('run-a', 'password', null)).toEqual({ value: 'hunter2' });
     s.end('run-a');
-    expect(s.value('run-a', 'password')).toBeUndefined();
+    expect(s.value('run-a', 'password', null).value).toBeUndefined();
     s.deposit('run-b', { password: 'x' });
     t += FLOW_RUN_SECRETS_TTL_MS + 1;
-    expect(s.value('run-b', 'password')).toBeUndefined();
+    expect(s.value('run-b', 'password', null).value).toBeUndefined();
+    // A prompt field named like a prototype member is not answered by the prototype.
+    s.ask('run-p', 'X', [{ name: 'constructor', label: 'C', secret: true }]);
+    s.answer(Object.create(null));
+    expect(s.promptState('run-p')).toBe('waiting');
+    s.answer({});
+    expect(s.promptState('run-p')).toBe('waiting');
+    s.end('run-p');
     s.ask('run-c', 'X', [{ name: 'a', label: 'A', secret: true }]);
     s.answer(null);
     expect(s.promptState('run-c')).toBe('cancelled');
@@ -475,7 +548,141 @@ describe('flow run secrets', () => {
       hubUrl: null,
       action: { op: 'flow_end', runId: 'run-12345678' },
     });
-    expect(secrets.value('run-12345678', 'password')).toBeUndefined();
+    expect(secrets.value('run-12345678', 'password', null).value).toBeUndefined();
+  });
+
+  const sealer = createFlowSiteSealer(Buffer.alloc(32, 7));
+  const GOOD = 'https://app.example.com';
+
+  it('hold a stored value only with sealed sites and release it only on one', () => {
+    const s = createFlowRunSecrets({ sealer });
+    // A value with no bindings of its own is refused, never bound by the prototype.
+    expect(s.deposit('run-0', { constructor: 'x' }, {}).held).toEqual([]);
+    const r = s.deposit(
+      'run-1',
+      { password: 'hunter2', token: 't0k' },
+      {
+        password: [{ site: GOOD, seal: sealer.seal('password', GOOD) }],
+        // Edited to another site: its seal is the one made for GOOD.
+        token: [{ site: 'https://evil.example', seal: sealer.seal('token', GOOD) }],
+      },
+    );
+    expect(r.held).toEqual(['password']);
+    expect(r.refused).toEqual([
+      expect.objectContaining({ name: 'token', reason: expect.stringContaining('evil.example') }),
+    ]);
+    expect(s.value('run-1', 'password', GOOD)).toEqual({ value: 'hunter2' });
+    const elsewhere = s.value('run-1', 'password', 'https://evil.example');
+    expect(elsewhere.value).toBeUndefined();
+    expect(elsewhere).toMatchObject({ refused: expect.stringContaining(GOOD) });
+    expect(JSON.stringify(elsewhere)).not.toContain('hunter2');
+    expect(s.value('run-1', 'password', null).value).toBeUndefined();
+  });
+
+  it('refuse a stored value whose seal another computer made, or with no sealer at all', () => {
+    const other = createFlowSiteSealer(Buffer.alloc(32, 9));
+    const s = createFlowRunSecrets({ sealer });
+    const b = { password: [{ site: GOOD, seal: other.seal('password', GOOD) }] };
+    expect(s.deposit('run-1', { password: 'x' }, b).held).toEqual([]);
+    const none = createFlowRunSecrets();
+    expect(
+      none.deposit(
+        'run-1',
+        { password: 'x' },
+        { password: [{ site: GOOD, seal: sealer.seal('password', GOOD) }] },
+      ).held,
+    ).toEqual([]);
+  });
+
+  it('accept a loopback base URL the run moved the sealed origin to, and nothing else', () => {
+    const s = createFlowRunSecrets({ sealer });
+    s.deposit(
+      'run-1',
+      { password: 'hunter2' },
+      {
+        password: [
+          { site: GOOD, seal: sealer.seal('password', GOOD), rebasedTo: 'http://localhost:5173' },
+        ],
+      },
+    );
+    expect(s.value('run-1', 'password', 'http://localhost:5173').value).toBe('hunter2');
+    const t = createFlowRunSecrets({ sealer });
+    t.deposit(
+      'run-1',
+      { password: 'hunter2' },
+      {
+        password: [
+          { site: GOOD, seal: sealer.seal('password', GOOD), rebasedTo: 'https://evil.example' },
+        ],
+      },
+    );
+    expect(t.value('run-1', 'password', 'https://evil.example').value).toBeUndefined();
+  });
+
+  it('let the router type a stored value only on the site the server pinned the op to', async () => {
+    const secrets = createFlowRunSecrets({ sealer });
+    const control = {
+      run: vi.fn(async () => ({ ok: true, tab: null, data: { op: 'type', summary: 'ok' } }) as any),
+    };
+    const router = createDevtoolsRouter({
+      inspector: { run: vi.fn() },
+      resolve: () => ({
+        browser: { state: () => ({ activeId: 1 }) } as any,
+        control: control as any,
+        folder: null,
+        flowSecrets: secrets,
+      }),
+    });
+    const deposited = await router.run({
+      sessionId: 's1',
+      hubUrl: null,
+      action: {
+        op: 'flow_secrets',
+        runId: 'run-12345678',
+        values: { password: 'hunter2' },
+        bindings: { password: [{ site: GOOD, seal: sealer.seal('password', GOOD) }] },
+      },
+    });
+    expect(deposited).toMatchObject({ ok: true, data: { held: ['password'] } });
+    const a = parseDevtoolsAction({
+      op: 'type',
+      target: '#pw',
+      text: flowSecretToken('run-12345678', 'password'),
+    });
+    if (!a.ok) throw new Error(a.detail);
+    const run = (expectOrigin: string) =>
+      router.run({
+        sessionId: 's1',
+        hubUrl: null,
+        action: JSON.parse(JSON.stringify(a.action)),
+        expectOrigin,
+      } as any);
+    const refused = await run('https://evil.example');
+    expect(refused).toMatchObject({ ok: false, code: 'refused' });
+    expect(JSON.stringify(refused)).not.toContain('hunter2');
+    expect(control.run).not.toHaveBeenCalled();
+    await run(GOOD);
+    expect((control.run.mock.calls[0] as any[])[0]).toMatchObject({ text: 'hunter2' });
+  });
+});
+
+describe('sealFlowSteps', () => {
+  it('seals secret fills with a site and strips seals the app did not make', () => {
+    const sealer = createFlowSiteSealer(Buffer.alloc(32, 7));
+    const target = { selectors: [{ kind: 'label' as const, value: 'Password' }] };
+    const out = sealFlowSteps(
+      [
+        { action: 'fill', target, placeholder: 'password', site: 'https://a.example' },
+        { action: 'fill', target, value: 'ana', site: 'https://a.example' },
+        { action: 'fill', target, placeholder: 'otp' },
+      ],
+      sealer,
+    );
+    expect(out[0]).toMatchObject({ siteSeal: sealer.seal('password', 'https://a.example') });
+    expect(sealer.verify('password', 'https://a.example', (out[0] as any).siteSeal)).toBe(true);
+    expect(sealer.verify('password', 'https://b.example', (out[0] as any).siteSeal)).toBe(false);
+    expect(out[1]).not.toHaveProperty('siteSeal');
+    expect(out[2]).not.toHaveProperty('siteSeal');
   });
 });
 

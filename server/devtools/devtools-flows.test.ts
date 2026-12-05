@@ -1,4 +1,5 @@
 import {
+  readdirSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runDevtoolsReActStep, type DevtoolsDriveFn } from './devtools-react.js';
 import { localDevtoolsSitePolicy } from './devtools-site-policy.js';
-import { resolveWritablePath, writeInside } from './devtools-flows.js';
+import { hubFlowValues, resolveWritablePath, writeInside } from './devtools-flows.js';
 import type { BrowserDomainGate, BrowserGateResult } from '../browser-domain-policy.js';
 import {
   parseDevtoolsAction,
@@ -43,6 +44,9 @@ const act = (raw: Record<string, unknown>): DevtoolsAction => {
   return r.action;
 };
 
+/** A seal as the desktop app writes one; Electron checks it, the server only passes it on. */
+const SEAL = 'c2VhbGVkLWJ5LXRoZS1hcHAtZm9yLXRoaXMtc2l0ZQ';
+
 const LOGIN: FlowFile = {
   schemaVersion: 1,
   name: 'Login',
@@ -63,6 +67,8 @@ const LOGIN: FlowFile = {
       action: 'fill',
       target: { selectors: [{ kind: 'label', value: 'Password' }], desc: 'textbox "Password"' },
       placeholder: 'password',
+      site: 'http://localhost:3000',
+      siteSeal: SEAL,
     },
     {
       action: 'click',
@@ -225,7 +231,9 @@ describe('flow_run', () => {
   it('runs every step through the control ops and reports success in one line', async () => {
     saveFlow(LOGIN);
     const b = browser();
-    const { deps: d } = deps(b.drive, { credentialValues: () => ({ Password: 'hunter2' }) });
+    const { deps: d } = deps(b.drive, {
+      credentialValues: () => ({ ok: true, values: { Password: 'hunter2' } }),
+    });
     const out = await runDevtoolsReActStep(
       's-1',
       act({ op: 'flow_run', name: 'Login', credentials: 'login-creds' }),
@@ -256,7 +264,9 @@ describe('flow_run', () => {
   it('never puts a placeholder value in the observation or the audit log', async () => {
     saveFlow(LOGIN);
     const b = browser();
-    const { deps: d, audit } = deps(b.drive, { credentialValues: () => ({ password: 'hunter2' }) });
+    const { deps: d, audit } = deps(b.drive, {
+      credentialValues: () => ({ ok: true, values: { password: 'hunter2' } }),
+    });
     const out = await runDevtoolsReActStep(
       's-1',
       act({ op: 'flow_run', name: 'Login', credentials: 'c' }),
@@ -335,7 +345,9 @@ describe('flow_run', () => {
       }
       return undefined;
     });
-    const { deps: d } = deps(b.drive, { credentialValues: () => ({ password: 'x' }) });
+    const { deps: d } = deps(b.drive, {
+      credentialValues: () => ({ ok: true, values: { password: 'x' } }),
+    });
     const out = await runDevtoolsReActStep(
       's-1',
       act({ op: 'flow_run', name: 'Login', credentials: 'c' }),
@@ -362,7 +374,9 @@ describe('flow_run', () => {
     saveFlow(LOGIN);
     // The click does not leave /login.
     const b = browser(undefined, undefined, () => undefined);
-    const { deps: d } = deps(b.drive, { credentialValues: () => ({ password: 'x' }) });
+    const { deps: d } = deps(b.drive, {
+      credentialValues: () => ({ ok: true, values: { password: 'x' } }),
+    });
     const out = await runDevtoolsReActStep(
       's-1',
       act({ op: 'flow_run', name: 'Login', credentials: 'c' }),
@@ -545,7 +559,9 @@ describe('flow_run', () => {
       if (a.op === 'click') throw new Error('IPC gone');
       return undefined;
     });
-    const { deps: d } = deps(b.drive, { credentialValues: () => ({ password: 'x' }) });
+    const { deps: d } = deps(b.drive, {
+      credentialValues: () => ({ ok: true, values: { password: 'x' } }),
+    });
     const out = await runDevtoolsReActStep(
       's-1',
       act({ op: 'flow_run', name: 'Login', credentials: 'c' }),
@@ -717,24 +733,24 @@ describe('flow_run', () => {
   });
 
   it("asks for a prompt's answer at run time and never shows it", async () => {
-    saveFlow(
-      {
-        schemaVersion: 1,
-        name: 'Token',
-        steps: [
-          {
-            action: 'click',
-            target: { selectors: [{ kind: 'text', value: 'Connect' }] },
-            dialog: 'accept',
-            dialogPlaceholder: 'api_token',
-          },
-        ],
-      },
-      'token',
-    );
+    const token = (sealed: boolean): FlowFile => ({
+      schemaVersion: 1,
+      name: 'Token',
+      steps: [
+        {
+          action: 'click',
+          target: { selectors: [{ kind: 'text', value: 'Connect' }] },
+          dialog: 'accept',
+          dialogPlaceholder: 'api_token',
+          ...(sealed ? { dialogSite: 'http://localhost:3000', dialogSiteSeal: SEAL } : {}),
+        },
+      ],
+    });
+    saveFlow(token(true), 'token');
     const b = browser();
     const { deps: d, audit } = deps(b.drive, {
-      credentialValues: () => ({ api_token: 'sk-SECRET-123' }),
+      credentialValues: () => ({ ok: true, values: { api_token: 'sk-SECRET-123' } }),
+      ...sleepless,
     });
     const out = await runDevtoolsReActStep(
       's-1',
@@ -745,11 +761,29 @@ describe('flow_run', () => {
     const click = b.calls.find((c) => c.op === 'click')!;
     expect(click.dialog).toBe('accept');
     expect(click.dialogText.startsWith(FLOW_SECRET_PREFIX)).toBe(true);
+    // A prompt answer sealed to its page takes the stored value, bound to that page.
     expect(b.calls.find((c) => c.op === 'flow_secrets')).toMatchObject({
       values: { api_token: 'sk-SECRET-123' },
+      bindings: { api_token: [{ site: 'http://localhost:3000', seal: SEAL }] },
     });
+    expect(b.ops()).not.toContain('flow_prompt');
     expect(out.markdown).not.toContain('sk-SECRET-123');
     expect(JSON.stringify(audit.mock.calls)).not.toContain('sk-SECRET-123');
+
+    // Without a sealed page the person types it instead.
+    saveFlow(token(false), 'token');
+    b.calls.length = 0;
+    const unsealed = await runDevtoolsReActStep(
+      's-1',
+      act({ op: 'flow_run', name: 'Token', credentials: 'c' }),
+      d as any,
+    );
+    expect(unsealed.hostExit).toBe(0);
+    expect(b.calls.find((c) => c.op === 'flow_secrets')).toBeUndefined();
+    expect(b.calls.find((c) => c.op === 'flow_prompt')).toMatchObject({
+      placeholders: [{ name: 'api_token' }],
+    });
+    expect(unsealed.markdown).not.toContain('sk-SECRET-123');
   });
 
   it('starts from a step and moves the flow origin to baseUrl', async () => {
@@ -825,6 +859,377 @@ describe('flow_run', () => {
     expect(asked).toHaveLength(1);
     expect(b.ops()).not.toContain('screenshot');
     expect(b.calls.filter((c) => c.op === 'click')).toHaveLength(0);
+  });
+});
+
+describe('flow_run placeholder values from stored sources', () => {
+  const SECRET = 'S3cret-from-store!';
+  const REMOTE: FlowFile = {
+    schemaVersion: 1,
+    name: 'Bank',
+    steps: [
+      { action: 'navigate', url: 'https://bank.example.com/login' },
+      {
+        action: 'fill',
+        target: { selectors: [{ kind: 'label', value: 'User' }] },
+        placeholder: 'user',
+        site: 'https://bank.example.com',
+        siteSeal: SEAL,
+      },
+      {
+        action: 'fill',
+        target: { selectors: [{ kind: 'label', value: 'Password' }] },
+        placeholder: 'password',
+        site: 'https://bank.example.com',
+        siteSeal: SEAL,
+      },
+    ],
+    sources: { password: { skill: 'bank', key: 'BANK_PASSWORD' } },
+  };
+
+  /** Every string the run produced that anyone but Electron's flow_secrets could see. */
+  function visible(out: { markdown: string }, audit: { mock: { calls: unknown[] } }, b: any) {
+    const flows = path.join(dir, '.agent-hub', 'flows');
+    const files = existsSync(flows)
+      ? readdirSync(flows).map((f) => readFileSync(path.join(flows, f), 'utf8'))
+      : [];
+    return [
+      out.markdown,
+      JSON.stringify(audit.mock.calls),
+      JSON.stringify(b.calls.filter((c: any) => c.op !== 'flow_secrets')),
+      ...files,
+    ].join('\n');
+  }
+
+  function allowAll(asked: any[] = []) {
+    const gate = (async (req: any): Promise<BrowserGateResult> => {
+      asked.push(req);
+      return { proceed: true, host: 'bank.example.com' };
+    }) as BrowserDomainGate;
+    gate.blockedBy = () => null;
+    return localDevtoolsSitePolicy(gate);
+  }
+
+  it('takes a skill credential and a request field, holds them with their sealed site, and never shows them', async () => {
+    saveFlow(REMOTE, 'bank');
+    const b = browser('https://bank.example.com/login');
+    const skills = vi.fn(() => ({ ok: true as const, values: { 'bank/BANK_PASSWORD': SECRET } }));
+    const asked: any[] = [];
+    const { deps: d, audit } = deps(b.drive, {
+      credentialValues: () => ({ ok: true, values: { username: 'ana' } }),
+      skillCredentialValues: skills,
+      sitePolicy: allowAll(asked),
+      ...sleepless,
+    });
+    const out = await runDevtoolsReActStep(
+      's-1',
+      act({
+        op: 'flow_run',
+        name: 'Bank',
+        credentials: 'req-1',
+        sources: { user: { field: 'username' } },
+      }),
+      { ...d, ...sleepless } as any,
+    );
+    expect(out.hostExit).toBe(0);
+    expect(skills).toHaveBeenCalledWith([{ skill: 'bank', key: 'BANK_PASSWORD' }]);
+    const deposit = b.calls.find((c) => c.op === 'flow_secrets')!;
+    expect(deposit.values).toEqual({ user: 'ana', password: SECRET });
+    expect(deposit.bindings).toEqual({
+      user: [{ site: 'https://bank.example.com', seal: SEAL }],
+      password: [{ site: 'https://bank.example.com', seal: SEAL }],
+    });
+    // The person approves each stored value on a site off loopback; the card names the source.
+    const secretAsks = asked.filter((r) => r.op === 'devtools_flow_secret');
+    expect(secretAsks.map((r) => r.description)).toEqual([
+      'Flow "Bank" types credential request field "username" as {user} into a field on https://bank.example.com',
+      'Flow "Bank" types skill credential bank/BANK_PASSWORD as {password} into a field on https://bank.example.com',
+    ]);
+    expect(secretAsks.every((r) => r.askUnlessAllowed)).toBe(true);
+    expect(b.ops()).not.toContain('flow_prompt');
+    expect(visible(out, audit, b)).not.toContain(SECRET);
+    expect(visible(out, audit, b)).not.toContain('ana"');
+  });
+
+  it('stops before anything is typed when the person denies a stored secret', async () => {
+    saveFlow(REMOTE, 'bank');
+    const b = browser('https://bank.example.com/login');
+    const gate = (async (req: any): Promise<BrowserGateResult> =>
+      req.op === 'devtools_flow_secret'
+        ? {
+            proceed: false,
+            markdown: '## denied',
+            hostDetail: 'approval_denied',
+            summary: '',
+            halt: 'denied',
+          }
+        : { proceed: true, host: 'bank.example.com' }) as BrowserDomainGate;
+    gate.blockedBy = () => null;
+    const { deps: d } = deps(b.drive, {
+      skillCredentialValues: () => ({ ok: true, values: { 'bank/BANK_PASSWORD': SECRET } }),
+      sitePolicy: localDevtoolsSitePolicy(gate),
+    });
+    const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Bank' }), {
+      ...d,
+      ...sleepless,
+    } as any);
+    expect(out.hostExit).toBe(1);
+    expect(out.haltRemaining).toBe('denied');
+    expect(b.ops()).not.toContain('flow_secrets');
+    expect(b.ops()).not.toContain('type');
+    expect(b.ops().at(-1)).toBe('flow_end');
+  });
+
+  it.each([
+    [
+      'an undeclared key',
+      {
+        ok: false,
+        code: 'undeclared',
+        error: 'Skill "bank" does not declare the credential BANK_PASSWORD.',
+      },
+      'credentials_undeclared',
+      'BANK_PASSWORD',
+    ],
+    [
+      'a key with no stored value',
+      { ok: false, code: 'not_stored', error: 'No value is stored for bank/BANK_PASSWORD.' },
+      'credentials_not_stored',
+      'bank/BANK_PASSWORD',
+    ],
+    [
+      'a refusal for another owner',
+      { ok: false, code: 'refused', error: 'Only the session owner can read its secrets.' },
+      'credentials_refused',
+      'session owner',
+    ],
+  ])('fails on %s, naming it, and never runs with an empty value', async (_n, r, detail, named) => {
+    saveFlow(REMOTE, 'bank');
+    const b = browser('https://bank.example.com/login');
+    const { deps: d } = deps(b.drive, {
+      skillCredentialValues: () => r,
+      sitePolicy: allowAll(),
+    });
+    const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Bank' }), {
+      ...d,
+      ...sleepless,
+    } as any);
+    expect(out.hostExit).toBe(1);
+    expect(out.hostDetail).toBe(detail);
+    expect(out.markdown).toContain(named);
+    expect(b.ops()).not.toContain('flow_secrets');
+    expect(b.ops()).not.toContain('flow_prompt');
+    expect(b.ops()).not.toContain('type');
+  });
+
+  it.each([
+    ['missing', 'Credential request "gone" has not been submitted for this session.'],
+    ['expired', 'Credential request "gone" expired.'],
+  ])('fails on a %s credential request', async (code, error) => {
+    saveFlow(LOGIN);
+    const b = browser();
+    const { deps: d } = deps(b.drive, {
+      credentialValues: () => ({ ok: false, code, error }),
+    });
+    const out = await runDevtoolsReActStep(
+      's-1',
+      act({ op: 'flow_run', name: 'Login', credentials: 'gone' }),
+      { ...d, ...sleepless } as any,
+    );
+    expect(out.hostExit).toBe(1);
+    expect(out.hostDetail).toBe(`credentials_${code}`);
+    expect(out.markdown).toContain(error);
+    expect(b.ops()).not.toContain('type');
+  });
+
+  it('asks the person, saying the Hub needs updating, when the Hub is too old', async () => {
+    saveFlow(REMOTE, 'bank');
+    const b = browser('https://bank.example.com/login');
+    const { deps: d } = deps(b.drive, {
+      skillCredentialValues: () =>
+        hubFlowValues(null, 's-1', { kind: 'skill', refs: [{ skill: 'bank', key: 'K' }] }),
+      sitePolicy: allowAll(),
+    });
+    const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Bank' }), {
+      ...d,
+      ...sleepless,
+    } as any);
+    expect(out.hostExit).toBe(0);
+    expect(b.calls.find((c) => c.op === 'flow_prompt')).toMatchObject({
+      placeholders: [{ name: 'user' }, { name: 'password' }],
+    });
+    expect(out.markdown).toContain('The Hub needs updating');
+  });
+
+  it('refuses the run when Electron finds a site the app did not seal (an edited flow)', async () => {
+    saveFlow(REMOTE, 'bank');
+    const b = browser('https://bank.example.com/login', (a) =>
+      a.op === 'flow_secrets'
+        ? {
+            ok: true,
+            tab: null,
+            data: {
+              op: 'flow_internal',
+              held: [],
+              refused: [{ name: 'password', reason: 'the site was not sealed by this app.' }],
+            },
+          }
+        : undefined,
+    );
+    const { deps: d, audit } = deps(b.drive, {
+      skillCredentialValues: () => ({ ok: true, values: { 'bank/BANK_PASSWORD': SECRET } }),
+      sitePolicy: allowAll(),
+    });
+    const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Bank' }), {
+      ...d,
+      ...sleepless,
+    } as any);
+    expect(out.hostExit).toBe(1);
+    expect(out.hostDetail).toBe('site_mismatch');
+    expect(out.markdown).toContain('{password}: the site was not sealed');
+    expect(b.ops()).not.toContain('type');
+    expect(visible(out, audit, b)).not.toContain(SECRET);
+  });
+
+  it('leaves a placeholder with no sealed site to the person, and says why', async () => {
+    const { siteSeal: _s, ...unsealed } = REMOTE.steps[2] as any;
+    saveFlow({ ...REMOTE, steps: [REMOTE.steps[0], REMOTE.steps[1], unsealed] }, 'bank');
+    const b = browser('https://bank.example.com/login');
+    const skills = vi.fn(() => ({ ok: true as const, values: {} }));
+    const { deps: d } = deps(b.drive, { skillCredentialValues: skills, sitePolicy: allowAll() });
+    const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Bank' }), {
+      ...d,
+      ...sleepless,
+    } as any);
+    expect(out.hostExit).toBe(0);
+    expect(skills).not.toHaveBeenCalled();
+    expect(out.markdown).toContain(
+      '{password} was not taken from skill credential bank/BANK_PASSWORD',
+    );
+  });
+
+  it('moves the sealed site to a loopback baseUrl only', async () => {
+    saveFlow(REMOTE, 'bank');
+    const b = browser('http://localhost:5173/login');
+    const { deps: d } = deps(b.drive, {
+      skillCredentialValues: () => ({ ok: true, values: { 'bank/BANK_PASSWORD': SECRET } }),
+      sitePolicy: allowAll(),
+    });
+    await runDevtoolsReActStep(
+      's-1',
+      act({ op: 'flow_run', name: 'Bank', baseUrl: 'http://localhost:5173' }),
+      { ...d, ...sleepless } as any,
+    );
+    expect(b.calls.find((c) => c.op === 'flow_secrets')!.bindings.password).toEqual([
+      { site: 'https://bank.example.com', seal: SEAL, rebasedTo: 'http://localhost:5173' },
+    ]);
+    b.calls.length = 0;
+    await runDevtoolsReActStep(
+      's-1',
+      act({ op: 'flow_run', name: 'Bank', baseUrl: 'https://other.example.com' }),
+      { ...d, ...sleepless } as any,
+    );
+    expect(b.calls.find((c) => c.op === 'flow_secrets')!.bindings.password).toEqual([
+      { site: 'https://bank.example.com', seal: SEAL },
+    ]);
+  });
+
+  it('runs placeholders named like Object.prototype members, with and without a source', async () => {
+    const proto: FlowFile = {
+      schemaVersion: 1,
+      name: 'Proto',
+      steps: [
+        { action: 'navigate', url: 'https://bank.example.com/login' },
+        {
+          action: 'fill',
+          target: { selectors: [{ kind: 'label', value: 'A' }] },
+          placeholder: 'constructor',
+          site: 'https://bank.example.com',
+          siteSeal: SEAL,
+        },
+        {
+          action: 'fill',
+          target: { selectors: [{ kind: 'label', value: 'B' }] },
+          placeholder: 'toString',
+          site: 'https://bank.example.com',
+          siteSeal: SEAL,
+        },
+      ],
+      sources: { constructor: { skill: 'bank', key: 'BANK_PASSWORD' } },
+    };
+    saveFlow(proto, 'proto');
+    const b = browser('https://bank.example.com/login');
+    const { deps: d } = deps(b.drive, {
+      skillCredentialValues: () => ({ ok: true, values: { 'bank/BANK_PASSWORD': SECRET } }),
+      sitePolicy: allowAll(),
+    });
+    const out = await runDevtoolsReActStep('s-1', act({ op: 'flow_run', name: 'Proto' }), {
+      ...d,
+      ...sleepless,
+    } as any);
+    expect(out.hostExit).toBe(0);
+    const deposit = b.calls.find((c) => c.op === 'flow_secrets')!;
+    expect({ ...deposit.values }).toEqual({ constructor: SECRET });
+    expect({ ...deposit.bindings }).toEqual({
+      constructor: [{ site: 'https://bank.example.com', seal: SEAL }],
+    });
+    // {toString} has no source: the person is asked, nothing is read off the prototype.
+    expect(b.calls.find((c) => c.op === 'flow_prompt')).toMatchObject({
+      placeholders: [{ name: 'toString' }],
+    });
+
+    // A request field named like a prototype member that the request lacks is an error naming it.
+    b.calls.length = 0;
+    const { deps: d2 } = deps(b.drive, {
+      credentialValues: () => ({ ok: true, values: { user: 'ana' } }),
+      sitePolicy: allowAll(),
+    });
+    const missing = await runDevtoolsReActStep(
+      's-1',
+      act({
+        op: 'flow_run',
+        name: 'Proto',
+        credentials: 'req',
+        sources: { constructor: { field: 'constructor' } },
+      }),
+      { ...d2, ...sleepless } as any,
+    );
+    expect(missing.hostExit).toBe(1);
+    expect(missing.hostDetail).toBe('credentials_missing');
+    expect(missing.markdown).toContain('no field "constructor"');
+  });
+
+  it('stores sources by name with flow_edit and never a value', async () => {
+    saveFlow(LOGIN);
+    const { deps: d } = deps(browser().drive);
+    const out = await runDevtoolsReActStep(
+      's-1',
+      act({
+        op: 'flow_edit',
+        name: 'Login',
+        sources: { password: { skill: 'acme', key: 'ACME_PASSWORD' } },
+      }),
+      d,
+    );
+    expect(out.hostExit).toBe(0);
+    expect(out.markdown).toContain('{password} from skill credential acme/ACME_PASSWORD');
+    const file = JSON.parse(readFileSync(path.join(dir, '.agent-hub/flows/login.json'), 'utf8'));
+    expect(file.sources).toEqual({ password: { skill: 'acme', key: 'ACME_PASSWORD' } });
+    const bad = await runDevtoolsReActStep(
+      's-1',
+      act({ op: 'flow_edit', name: 'Login', sources: { nope: { field: 'x' } } }),
+      d,
+    );
+    expect(bad.hostExit).toBe(1);
+    expect(bad.markdown).toContain('the flow has no placeholder {nope}');
+    const cleared = await runDevtoolsReActStep(
+      's-1',
+      act({ op: 'flow_edit', name: 'Login', sources: { password: null } }),
+      d,
+    );
+    expect(cleared.hostExit).toBe(0);
+    const after = JSON.parse(readFileSync(path.join(dir, '.agent-hub/flows/login.json'), 'utf8'));
+    expect(after.sources).toBeUndefined();
   });
 });
 

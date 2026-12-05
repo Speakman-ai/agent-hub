@@ -69,6 +69,8 @@ import {
   type HubVerifyReplyFrame,
   type HubSiteApprovalReplyFrame,
   type HubSitePolicyReplyFrame,
+  type HubFlowSecretReplyFrame,
+  type FlowSecretSourceRequest,
   type HubWorktreeCleanupFrame,
   type HubWorktreeCleanupConfirmedFrame,
   WORKTREE_CLEANUP_CONFIRM_TIMEOUT_MS,
@@ -107,6 +109,7 @@ import type {
   HubSitePolicyClient,
   HubSitePolicyLookup,
 } from '../devtools/devtools-site-policy.js';
+import type { FlowValuesResult, HubFlowSecretClient } from '../devtools/devtools-flows.js';
 import { APPROVAL_TIMEOUT_MS } from '../approval-requests.js';
 import { LocalFinalizeGitError } from './local-finalize-git.js';
 
@@ -348,6 +351,8 @@ export interface LocalRunnerHostDeps {
   verifyTimeoutMs?: number;
   /** How long to wait for the Hub's site policy entries. */
   sitePolicyTimeoutMs?: number;
+  /** How long to wait for the Hub to answer a flow secret request. */
+  flowSecretTimeoutMs?: number;
   /**
    * How long to wait for a site approval. The Hub times the human out itself
    * (24 hours); this only catches a Hub that never answers.
@@ -561,6 +566,19 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   // Sessions whose Hub said, on their latest turn, that it answers site
   // policy requests; keyed to that Hub.
   const sitePolicyHubs = new Map<string, string>();
+  const flowSecretTimeoutMs = deps.flowSecretTimeoutMs ?? 15_000;
+  // Values travel in the reply: only the request's own Hub and session settle it.
+  const pendingFlowSecret = new Map<
+    string,
+    {
+      hubKey: string;
+      sessionId: string;
+      resolve: (r: FlowValuesResult) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  // Sessions whose Hub said, on their latest turn, that it answers flow secret requests.
+  const flowSecretHubs = new Map<string, string>();
   const snapshotter = createTurnSnapshotter({
     send: (msg) => deps.send(msg),
     timeoutMs: deps.turnSnapshotTimeoutMs,
@@ -1585,6 +1603,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
     if (frame.sitePolicy) sitePolicyHubs.set(sessionId, hubKey);
     else sitePolicyHubs.delete(sessionId);
+    if (frame.flowSecrets) flowSecretHubs.set(sessionId, hubKey);
+    else flowSecretHubs.delete(sessionId);
     const existing = deps.getSession(sessionId);
     if (frame.cliSessionId && !existing?.engine_session_id) {
       deps.setEngineSessionId(sessionId, frame.cliSessionId);
@@ -1929,6 +1949,14 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       if (p.hubKey === key)
         settleSite(requestId, 'the connection to the Hub ended before it answered');
     }
+    for (const [requestId, p] of [...pendingFlowSecret]) {
+      if (p.hubKey === key)
+        settleFlowSecret(
+          requestId,
+          'unreachable',
+          'the connection to the Hub ended before it answered',
+        );
+    }
     // An unconfirmed removal does not run.
     for (const [cleanupId, p] of [...pendingConfirms]) {
       if (p.hubKey === key) settleConfirm(cleanupId, 'stop');
@@ -2071,6 +2099,64 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       });
     },
   };
+
+  function settleFlowSecret(
+    requestId: string,
+    code: Extract<FlowValuesResult, { ok: false }>['code'],
+    error: string,
+  ) {
+    const p = pendingFlowSecret.get(requestId);
+    if (!p) return;
+    pendingFlowSecret.delete(requestId);
+    clearTimeout(p.timer);
+    p.resolve({ ok: false, code, error });
+  }
+
+  const flowSecrets: HubFlowSecretClient = {
+    supported: (sessionId) => {
+      const link = sessionLink(sessionId);
+      const hubKey = flowSecretHubs.get(sessionId);
+      return !!link && !!hubKey && hubKeyOf(link) === hubKey;
+    },
+    request(sessionId, source: FlowSecretSourceRequest) {
+      const link = sessionLink(sessionId);
+      const hubKey = flowSecretHubs.get(sessionId);
+      if (!link || !hubKey || hubKeyOf(link) !== hubKey) {
+        return Promise.resolve({
+          ok: false,
+          code: link ? 'unsupported' : 'unreachable',
+          error: link
+            ? 'the Hub does not hand out flow values yet (it needs updating)'
+            : 'this session is not connected to its Hub',
+        });
+      }
+      const requestId = randomUUID();
+      return new Promise<FlowValuesResult>((resolve) => {
+        const timer = setTimeout(
+          () => settleFlowSecret(requestId, 'unreachable', 'the Hub did not answer in time'),
+          flowSecretTimeoutMs,
+        );
+        pendingFlowSecret.set(requestId, { hubKey, sessionId, resolve, timer });
+        out(link.hubUrl, { type: 'flow-secret', requestId, sessionId, source });
+      });
+    },
+  };
+
+  function flowSecretReply(hub: { hubUrl: string }, frame: HubFlowSecretReplyFrame) {
+    const p = pendingFlowSecret.get(frame.requestId);
+    if (!p || p.hubKey !== hubKeyOf(hub) || p.sessionId !== frame.sessionId) return;
+    pendingFlowSecret.delete(frame.requestId);
+    clearTimeout(p.timer);
+    p.resolve(
+      frame.ok && frame.values
+        ? { ok: true, values: frame.values }
+        : {
+            ok: false,
+            code: frame.code ?? 'failed',
+            error: frame.error || 'the Hub refused the request',
+          },
+    );
+  }
 
   function sitePolicyReply(
     hub: { hubUrl: string },
@@ -2599,6 +2685,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'site-approval-reply':
         sitePolicyReply(hub, frame);
         break;
+      case 'flow-secret-reply':
+        flowSecretReply(hub, frame);
+        break;
       case 'push-branch':
         void pushBranch(hub, frame);
         break;
@@ -2647,6 +2736,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     agentActive,
     /** Site policy and approvals of desktop-run sessions, from their Hub. */
     sitePolicy,
+    /** Flow run values of desktop-run sessions, from their Hub. */
+    flowSecrets,
     /** The cloud Hub of a session this machine runs, or null. */
     hubUrlOf: (sessionId: string): string | null => sessionLink(sessionId)?.hubUrl ?? null,
     /** Ask main for a turn snapshot (Code mode's Agent changes view); local chat turns use it too. */

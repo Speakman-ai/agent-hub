@@ -105,6 +105,8 @@ export const DEVTOOLS_ACTION_KINDS = [
   'write_storage',
   'intercept',
   'pause',
+  /** A flow run types a stored secret (a credential request's or a skill credential's value). */
+  'secret',
 ] as const;
 export type DevtoolsActionKind = (typeof DEVTOOLS_ACTION_KINDS)[number];
 

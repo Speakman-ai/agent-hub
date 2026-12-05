@@ -36,6 +36,7 @@ import type {
   RunnerSitePolicyFrame,
   RunnerSiteApprovalFrame,
   RunnerSiteApprovalCancelFrame,
+  RunnerFlowSecretFrame,
   RunnerWorkspaceFrame,
   RunnerWorktreeCleanupResultFrame,
   RunnerWorktreeCleanupConfirmFrame,
@@ -115,6 +116,7 @@ export interface DesktopRunnerRegistryEvents {
   screencast: [{ userId: string; machineId: string; frame: RunnerScreencastFrameUp }];
   verify: [{ userId: string; machineId: string; frame: RunnerVerifyFrame }];
   'site-policy': [{ userId: string; machineId: string; frame: RunnerSitePolicyRequestFrame }];
+  'flow-secret': [{ userId: string; machineId: string; frame: RunnerFlowSecretFrame }];
   workspace: [{ userId: string; machineId: string; frame: RunnerWorkspaceFrame }];
   cleanup: [{ userId: string; machineId: string; frame: RunnerWorktreeCleanupResultFrame }];
   'cleanup-confirm': [
@@ -496,6 +498,9 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'site-approval-cancel':
         this.emit('site-policy', { userId, machineId, frame });
         return;
+      case 'flow-secret':
+        this.emit('flow-secret', { userId, machineId, frame });
+        return;
       case 'workspace':
         this.emit('workspace', { userId, machineId, frame });
         return;
@@ -633,6 +638,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       // The machine judges devtools reads by this Hub's site policy only when
       // something here answers its requests.
       ...(this.listenerCount('site-policy') > 0 ? { sitePolicy: true } : {}),
+      ...(this.listenerCount('flow-secret') > 0 ? { flowSecrets: true } : {}),
     });
     if (!sent) {
       const pending = entry.turns.get(turnId);
@@ -1034,6 +1040,16 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     userId: string,
     machineId: string,
     frame: Extract<HubToRunnerFrame, { type: 'site-policy-reply' | 'site-approval-reply' }>,
+  ): boolean {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    return entry ? entry.transport.send(frame) : false;
+  }
+
+  /** Answer a runner's flow secret request. False when the machine went away. */
+  sendFlowSecretReply(
+    userId: string,
+    machineId: string,
+    frame: Extract<HubToRunnerFrame, { type: 'flow-secret-reply' }>,
   ): boolean {
     const entry = this.#byUser.get(userId)?.get(machineId);
     return entry ? entry.transport.send(frame) : false;

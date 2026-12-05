@@ -18,6 +18,7 @@
  * the page holds the value like anything typed into it, so ops that read page
  * state (evaluate, accessibility) can read it there: the agent is told not to.
  */
+import { nameDict, ownValue } from '../../shared/utils/nameDict.js';
 import { randomUUID } from 'crypto';
 import { constants as fsConstants, promises as fsp } from 'fs';
 import path from 'path';
@@ -30,8 +31,10 @@ import {
   exportFlowAsPlaywright,
   flowExportLanguage,
   flowOrigin,
+  flowPlaceholderBindings,
   flowPlaceholders,
   flowRouteMatches,
+  describeFlowSecretSource,
   flowSecretToken,
   flowStepControlRaw,
   flowSelectorTarget,
@@ -43,10 +46,21 @@ import {
   type DevtoolsFlowAction,
   type FlowFile,
   type FlowPromptState,
+  type FlowSecretSource,
+  type FlowSiteBinding,
   type FlowStep,
   type FlowTarget,
 } from '../../shared/utils/devtoolsFlows.js';
 import { parseDevtoolsAction, type DevtoolsAction } from '../../shared/utils/devtoolsTool.js';
+import type {
+  FlowSecretErrorCode,
+  FlowSecretSourceRequest,
+} from '../../shared/utils/desktopRunnerProtocol.js';
+import {
+  authorizeWithGate,
+  classifyDevtoolsOrigin,
+  isLoopbackPageUrl,
+} from './devtools-site-policy.js';
 import type { DevtoolsControlAction } from '../../shared/utils/devtoolsControl.js';
 import { runDevtoolsControlStep } from './devtools-control-react.js';
 import {
@@ -70,15 +84,55 @@ const POPUP_TIMEOUT_MS = 10_000;
 /** Lines of console, errors and network shown with a failure. */
 const FAILURE_RECORDS = 15;
 
+/** Values from a stored source, or why there are none. Errors never hold a value. */
+export type FlowValuesResult =
+  | { ok: true; values: Record<string, string> }
+  | {
+      ok: false;
+      /** `unsupported`: the session's Hub is too old; `unreachable`: it did not answer. */
+      code: FlowSecretErrorCode | 'unsupported' | 'unreachable';
+      error: string;
+    };
+
+/** A desktop-run session's Hub, asked for flow values over the runner socket. */
+export interface HubFlowSecretClient {
+  /** The Hub said on the session's latest turn that it answers flow secret requests. */
+  supported(sessionId: string): boolean;
+  request(sessionId: string, source: FlowSecretSourceRequest): Promise<FlowValuesResult>;
+}
+
+/** Ask a desktop-run session's Hub; an absent or too old Hub answers `unsupported`. */
+export function hubFlowValues(
+  hub: HubFlowSecretClient | null | undefined,
+  sessionId: string,
+  source: FlowSecretSourceRequest,
+): Promise<FlowValuesResult> {
+  if (!hub || !hub.supported(sessionId)) {
+    return Promise.resolve({
+      ok: false,
+      code: 'unsupported',
+      error: "the session's Hub does not hand flow values to this computer",
+    });
+  }
+  return hub.request(sessionId, source);
+}
+
 export interface FlowStepDeps extends DevtoolsStepDeps {
   /** The session folder on this machine; flows live in it. */
   worktree?: string | null;
   /**
-   * Values the person submitted for an agenthub:credential-request, by its
-   * requestId; null when there is none (or it expired). Only sessions of
-   * this server have their requests here.
+   * Values the person submitted for the session's agenthub:credential-request
+   * with this requestId, by field key: read here for this server's sessions,
+   * asked of the Hub for desktop-run ones.
    */
-  credentialValues?: (requestId: string) => Record<string, string> | null;
+  credentialValues?: (requestId: string) => FlowValuesResult | Promise<FlowValuesResult>;
+  /**
+   * The session owner's stored skill credentials, keyed `<skill>/<key>`. Each
+   * key must be declared by its skill; a missing one is an error naming it.
+   */
+  skillCredentialValues?: (
+    refs: Array<{ skill: string; key: string }>,
+  ) => FlowValuesResult | Promise<FlowValuesResult>;
   isCancelled?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -281,6 +335,13 @@ function showFlow(stored: StoredFlow, flow: FlowFile): string[] {
       `Placeholders (asked for at run time, never stored): ${ph.map((p) => `{${p.name}} for ${p.label}`).join(', ')}`,
     );
   }
+  if (flow.sources && Object.keys(flow.sources).length) {
+    lines.push(
+      `Value sources: ${Object.entries(flow.sources)
+        .map(([n, src]) => `{${n}} from ${describeFlowSecretSource(src)}`)
+        .join(', ')}`,
+    );
+  }
   lines.push('', 'Steps:');
   flow.steps.forEach((s, i) => {
     lines.push(`${i + 1}. ${describeFlowStep(s)}`);
@@ -322,6 +383,211 @@ function bodyOf(markdown: string): string {
 }
 
 const NOT_FOUND_CODES = new Set(['no_match', 'timeout']);
+
+type StoredValues =
+  | {
+      ok: true;
+      values: Record<string, string>;
+      bindings: Record<string, FlowSiteBinding[]>;
+      notes: string[];
+    }
+  | { ok: false; out: DevtoolsStepOutcome };
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Values for the run's placeholders from stored sources: per placeholder,
+ * the run's `sources`, else the flow file's, else (with "credentials") the
+ * request field of the same name. A stored value is only handed over for a
+ * placeholder whose every fill step carries a site the app sealed when the
+ * person recorded it: Electron types it only on a page at that site. Others
+ * are left for the person, with a note saying why. Typing a stored value on
+ * a site off loopback needs the site to be allowed or the person's approval.
+ *
+ * Nothing here returns or prints a value: errors name requests and keys.
+ */
+async function resolveStoredValues(
+  sessionId: string,
+  flow: FlowFile,
+  action: Extract<DevtoolsFlowAction, { op: 'flow_run' }>,
+  steps: readonly FlowStep[],
+  origin: string | null,
+  deps: FlowStepDeps,
+): Promise<StoredValues> {
+  const op = 'flow_run';
+  const needed = flowPlaceholders(steps);
+  const explicit = nameDict<FlowSecretSource>([
+    ...Object.entries(flow.sources ?? {}),
+    ...Object.entries(action.sources ?? {}),
+  ]);
+  const known = new Set(needed.map((p) => p.name));
+  const plan = new Map<string, { src: FlowSecretSource; implicit: boolean }>();
+  for (const p of needed) {
+    const src = ownValue(explicit, p.name);
+    if (src) plan.set(p.name, { src, implicit: false });
+    else if (action.credentials) plan.set(p.name, { src: { field: p.name }, implicit: true });
+  }
+  const strays = Object.keys(action.sources ?? {}).filter((n) => !known.has(n));
+  if (strays.length) {
+    return {
+      ok: false,
+      out: failure(
+        op,
+        `"sources" names ${strays.map((n) => `{${n}}`).join(', ')}, which the steps being run do not ask for. The flow asks for ${needed.map((p) => `{${p.name}}`).join(', ') || 'nothing'}.`,
+        'bad_request',
+      ),
+    };
+  }
+  const empty = { ok: true as const, values: {}, bindings: {}, notes: [] as string[] };
+  if (!plan.size) return empty;
+  const notes: string[] = [];
+  const { bindings, unbound } = flowPlaceholderBindings(steps, origin, action.baseUrl, (o) =>
+    isLoopbackPageUrl(o),
+  );
+  const unboundSet = new Set(unbound);
+  for (const name of [...plan.keys()]) {
+    if (!unboundSet.has(name) && ownValue(bindings, name)?.length) continue;
+    const { src, implicit } = plan.get(name)!;
+    plan.delete(name);
+    if (!implicit) {
+      notes.push(
+        `{${name}} was not taken from ${describeFlowSecretSource(src)}: a stored value is only typed on the site the person recorded the field on, and this flow has no such site for it (a step added or edited later, or a flow recorded before sites were kept). The person typed it instead; record the flow again to use the stored value.`,
+      );
+    }
+  }
+  if (!plan.size) {
+    if (action.credentials && !notes.length) {
+      notes.push(
+        `No placeholder took a value from credential request ${JSON.stringify(action.credentials)}: the flow has no recorded site for them, so the person typed them.`,
+      );
+    }
+    return { ...empty, notes };
+  }
+
+  // Fetch: one request read, one skill read.
+  const fieldNames = [...plan.values()].filter((e) => 'field' in e.src);
+  const refs = [...plan.values()]
+    .map((e) => e.src)
+    .filter((src): src is { skill: string; key: string } => 'skill' in src);
+  const unavailable = (r: Extract<FlowValuesResult, { ok: false }>, what: string) => {
+    if (r.code === 'unsupported' || r.code === 'unreachable') {
+      notes.push(
+        `${what} could not be read (${r.error}), so the person was asked instead.${r.code === 'unsupported' ? ' The Hub needs updating to hand flow values to this computer.' : ''}`,
+      );
+      return null;
+    }
+    return failure(op, `${what}: ${r.error}`, `credentials_${r.code}`);
+  };
+  let requestValues: Record<string, string> | null = null;
+  if (fieldNames.length) {
+    if (!action.credentials) {
+      const names = [...plan.entries()].filter(([, e]) => 'field' in e.src).map(([n]) => `{${n}}`);
+      return {
+        ok: false,
+        out: failure(
+          op,
+          `${names.join(', ')} take a credential request field, so the run needs "credentials":"<requestId>" of the agenthub:credential-request the person filled in.`,
+          'bad_request',
+        ),
+      };
+    }
+    const r = deps.credentialValues
+      ? await deps.credentialValues(action.credentials)
+      : ({
+          ok: false,
+          code: 'unsupported',
+          error: 'this session has no credential requests here',
+        } as const);
+    if (r.ok) requestValues = r.values;
+    else {
+      const out = unavailable(r, `Credential request ${JSON.stringify(action.credentials)}`);
+      if (out) return { ok: false, out };
+    }
+  }
+  let skillValues: Record<string, string> | null = null;
+  if (refs.length) {
+    const r = deps.skillCredentialValues
+      ? await deps.skillCredentialValues(refs)
+      : ({
+          ok: false,
+          code: 'unsupported',
+          error: 'skill credentials are not available to this session',
+        } as const);
+    if (r.ok) skillValues = r.values;
+    else {
+      const out = unavailable(r, 'The skill credentials');
+      if (out) return { ok: false, out };
+    }
+  }
+
+  const values = nameDict<string>();
+  const byNorm = new Map(Object.entries(requestValues ?? {}).map(([k, v]) => [norm(k), v]));
+  for (const [name, { src, implicit }] of plan) {
+    let v: string | undefined;
+    if ('field' in src) {
+      if (!requestValues) continue;
+      v = implicit ? byNorm.get(norm(src.field)) : ownValue(requestValues, src.field);
+      if (v === undefined && !implicit) {
+        return {
+          ok: false,
+          out: failure(
+            op,
+            `Credential request ${JSON.stringify(action.credentials)} has no field "${src.field}" for {${name}}. Its fields: ${Object.keys(requestValues).join(', ') || 'none'}.`,
+            'credentials_missing',
+          ),
+        };
+      }
+    } else {
+      if (!skillValues) continue;
+      v = ownValue(skillValues, `${src.skill}/${src.key}`);
+      if (v === undefined) {
+        return {
+          ok: false,
+          out: failure(
+            op,
+            `No value came back for skill credential ${src.skill}/${src.key}.`,
+            'credentials_not_stored',
+          ),
+        };
+      }
+    }
+    if (typeof v === 'string' && v) values[name] = v;
+  }
+
+  // The person's yes (or an allowed site) for each stored value and site off loopback.
+  const asked = new Set<string>();
+  for (const name of Object.keys(values)) {
+    const src = plan.get(name)!.src;
+    for (const b of ownValue(bindings, name) ?? []) {
+      const key = `${describeFlowSecretSource(src)}\n${b.site}`;
+      if (asked.has(key) || classifyDevtoolsOrigin(b.site) === 'loopback') continue;
+      asked.add(key);
+      const check = {
+        kind: 'secret' as const,
+        action: 'devtools_flow_secret',
+        url: `${b.site}/`,
+        description: `Flow "${flow.name}" types ${describeFlowSecretSource(src)} as {${name}} into a field on ${b.site}`,
+      };
+      const verdict = deps.sitePolicy
+        ? await deps.sitePolicy.authorize(check)
+        : await authorizeWithGate(undefined, check);
+      if (!verdict.proceed) {
+        return {
+          ok: false,
+          out: {
+            markdown: verdict.markdown,
+            hostExit: 1,
+            hostDetail: verdict.hostDetail,
+            ...(verdict.halt ? { haltRemaining: verdict.halt } : {}),
+          },
+        };
+      }
+    }
+  }
+  const held = nameDict<FlowSiteBinding[]>();
+  for (const name of Object.keys(values)) held[name] = ownValue(bindings, name) ?? [];
+  return { ok: true, values, bindings: held, notes };
+}
 
 /**
  * Run a flow as one unit: whatever happens inside, Electron is told the run
@@ -420,33 +686,32 @@ async function runFlowOnce(
     tab = active.id;
   }
 
-  // ---- placeholder values: from a credential request, then from the person.
+  // ---- placeholder values: stored sources first (a credential request, the
+  // owner's skill credentials), then the person in the Browser view.
   const needed = flowPlaceholders(steps);
+  const notes: string[] = [];
   if (needed.length) {
+    const stored = await resolveStoredValues(sessionId, flow, action, steps, origin, deps);
+    if (!stored.ok) return stored.out;
+    notes.push(...stored.notes);
     let held = new Set<string>();
-    if (action.credentials) {
-      const values = deps.credentialValues?.(action.credentials) ?? null;
-      if (!values) {
+    if (Object.keys(stored.values).length) {
+      const r = await ctx.drive(sessionId, {
+        op: 'flow_secrets',
+        runId,
+        values: stored.values,
+        bindings: stored.bindings,
+      });
+      if (!r.ok) return failure(op, `The desktop app did not take the values: ${r.error}`, r.code);
+      const data = r.data.op === 'flow_internal' ? r.data : null;
+      if (data?.refused?.length) {
         return failure(
           op,
-          `Credential request ${JSON.stringify(action.credentials)} has no submitted values here (not submitted yet, expired, or made in another Hub). Run without "credentials" and the person is asked in the Browser view.`,
-          'no_credentials',
+          `Flow ${JSON.stringify(flow.name)} did not start: ${data.refused.map((x) => `{${x.name}}: ${x.reason}`).join(' ')} Record the flow again on this computer, or run it without a stored source for that placeholder and the person types the value.`,
+          'site_mismatch',
         );
       }
-      // A placeholder takes the field of the same name, case and separators ignored.
-      const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const byNorm = new Map(Object.entries(values).map(([k, v]) => [norm(k), v]));
-      const mapped: Record<string, string> = {};
-      for (const p of needed) {
-        const v = byNorm.get(norm(p.name));
-        if (typeof v === 'string') mapped[p.name] = v;
-      }
-      if (Object.keys(mapped).length) {
-        const r = await ctx.drive(sessionId, { op: 'flow_secrets', runId, values: mapped });
-        if (!r.ok)
-          return failure(op, `The desktop app did not take the values: ${r.error}`, r.code);
-        held = new Set(Object.keys(mapped));
-      }
+      held = new Set(data?.held ?? Object.keys(stored.values));
     }
     const missing = needed.filter((p) => !held.has(p.name));
     if (missing.length) {
@@ -726,6 +991,7 @@ async function runFlowOnce(
   return outcome(
     [
       `Flow ${JSON.stringify(flow.name)} passed: ${records.length} step(s) in ${secs} s${from > 1 ? ` (from step ${from})` : ''}${fallbacks.length ? `; steps ${fallbacks.join(', ')} used a fallback selector, so the primary one may be stale` : ''}.`,
+      ...notes,
     ].join('\n'),
     0,
     'flow_run',

@@ -12,6 +12,40 @@ import { mergeSkillOptionSpawnEnv } from './skill-options-spawn.js';
 import { resolveProjectSkillsDir } from './project-model.js';
 
 /**
+ * The credential keys each skill enabled for the agent declares, resolved the
+ * way spawn resolves them: the agent's allowlist (fail closed when the agent
+ * is not in its project) widened by a Server Agent session's added skills,
+ * and each schema read from the project skill store, the pinned skill's own
+ * project, bundled defaults, then the registry. A skill whose declaration is
+ * malformed maps to no keys. Every path that hands out skill credentials uses
+ * this, so they all draw the same boundary.
+ */
+export function declaredSkillCredentialKeys(opts: {
+  agentId: string;
+  project: Project;
+  extraSkills?: ServerAgentSkillScope | null;
+}): Map<string, ReadonlySet<string>> {
+  const { agentId, project } = opts;
+  const skillsRoot = resolveProjectSkillsDir(project);
+  const spawningAgent = project.agents?.find((a) => a.id === agentId);
+  const allowedSkills: string[] | null = spawningAgent ? (spawningAgent.allowedSkills ?? null) : [];
+  const enabled = listEnabledSkills(
+    agentId,
+    skillsRoot,
+    widenAllowedSkills(allowedSkills, opts.extraSkills ?? null),
+    opts.extraSkills?.pinned ?? [],
+  );
+  const out = new Map<string, ReadonlySet<string>>();
+  for (const { id } of enabled) {
+    const schema = readCredentialsSchemaForSkill(id, {
+      projectSkillsDirs: skillSchemaDirs(skillsRoot, opts.extraSkills, id),
+    });
+    out.set(id, schema.error ? new Set() : new Set(schema.credentials.map((c) => c.name)));
+  }
+  return out;
+}
+
+/**
  * Injects per-user skill credential env vars for every skill currently enabled
  * for the agent (project + default merge, minus overrides). Best-effort: logs
  * soft TOOL_ERROR-shaped line on failure without blocking spawn.
@@ -36,36 +70,12 @@ export function mergeSkillCredentialSpawnEnv(
   const { ownerId, agentId, project } = opts;
   if (!ownerId) return;
   try {
-    const skillsRoot = resolveProjectSkillsDir(project);
-    // Resolve the agent's allowlist from the project we already hold (the
-    // authoritative record). Access boundary: if the agent can't be resolved
-    // from its project, fail CLOSED (empty allowlist → no skills → no
-    // credentials) rather than granting every skill's credentials. A resolved
-    // agent with no `allowedSkills` is legitimately unrestricted (`null`).
-    const spawningAgent = project.agents?.find((a) => a.id === agentId);
-    const allowedSkills: string[] | null = spawningAgent
-      ? (spawningAgent.allowedSkills ?? null)
-      : [];
-    const enabled = listEnabledSkills(
+    const allowedKeysBySkillId = declaredSkillCredentialKeys({
       agentId,
-      skillsRoot,
-      widenAllowedSkills(allowedSkills, opts.extraSkills ?? null),
-      opts.extraSkills?.pinned ?? [],
-    );
-    const skillIds = enabled.map((s) => s.id);
-    const allowedKeysBySkillId = new Map<string, ReadonlySet<string>>();
-    for (const skillId of skillIds) {
-      const schema = readCredentialsSchemaForSkill(skillId, {
-        projectSkillsDirs: skillSchemaDirs(skillsRoot, opts.extraSkills, skillId),
-      });
-      // Malformed frontmatter → empty allowlist: refuse to leak unverified
-      // env vars from a row whose declaration we can't trust right now.
-      if (schema.error) {
-        allowedKeysBySkillId.set(skillId, new Set());
-        continue;
-      }
-      allowedKeysBySkillId.set(skillId, new Set(schema.credentials.map((c) => c.name)));
-    }
+      project,
+      extraSkills: opts.extraSkills ?? null,
+    });
+    const skillIds = [...allowedKeysBySkillId.keys()];
     mergeDecryptedSkillCredentialsIntoEnv(ownerId, skillIds, base, allowedKeysBySkillId);
   } catch (err) {
     const summary = (err as Error).message
