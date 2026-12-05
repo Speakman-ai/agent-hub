@@ -19,6 +19,7 @@ type Tab = {
   canGoForward: boolean;
   crashed: null;
   capture?: 'recording' | 'paused' | 'detached' | null;
+  unmasked?: boolean;
 };
 
 const tab = (id: number, extra: Partial<Tab> = {}): Tab => ({
@@ -60,8 +61,8 @@ function shell() {
     },
   });
   const doc = dom.window.document;
-  const push = (tabs: Tab[], activeId: number) =>
-    onBrowser({ tabs, activeId, message: null, visible: true });
+  const push = (tabs: Tab[], activeId: number, masking?: unknown) =>
+    onBrowser({ tabs, activeId, message: null, visible: true, masking });
   const tabEl = (id: number) => doc.querySelector(`[data-tab-id="${id}"]`) as HTMLElement;
   return { dom, doc, push, tabEl, browserCommand };
 }
@@ -83,6 +84,40 @@ describe('the browser tab strip in the window page', () => {
     expect(doc.getElementById('browser-capture-label')!.textContent).toBe('Paused');
     button.click();
     expect(browserCommand).toHaveBeenCalledWith({ op: 'capture' });
+  });
+
+  it('shows whether the agent sees the site credentials and asks main for the menu', () => {
+    const { push, doc, tabEl, browserCommand } = shell();
+    const button = doc.getElementById('browser-masking') as HTMLButtonElement;
+    const site = 'http://localhost:3001';
+    push([tab(1)], 1, { site, masked: true, unmaskedSites: [] });
+    expect(button.hidden).toBe(false);
+    expect(button.dataset.state).toBe('on');
+    expect(button.textContent).toBe('Masked');
+    expect(button.title).toContain('hidden from the agent');
+
+    push([tab(1, { unmasked: true }), tab(2)], 1, { site, masked: false, unmaskedSites: [site] });
+    expect(button.dataset.state).toBe('off');
+    expect(button.textContent).toBe('Credentials visible');
+    expect(button.title).toContain(site);
+    expect(tabEl(1).classList.contains('unmasked')).toBe(true);
+    expect(tabEl(2).classList.contains('unmasked')).toBe(false);
+
+    // Another tab on a masked site says how many sites still show credentials.
+    push([tab(1, { unmasked: true }), tab(2)], 2, {
+      site: 'http://localhost:3002',
+      masked: true,
+      unmaskedSites: [site],
+    });
+    expect(button.dataset.state).toBe('on');
+    expect(button.title).toContain('1 site show them');
+
+    button.click();
+    expect(browserCommand).toHaveBeenLastCalledWith({
+      op: 'masking',
+      anchor: { x: expect.any(Number), y: expect.any(Number) },
+    });
+    expect(`${button.title}${button.textContent}`).not.toMatch(/[\u2013\u2014]/);
   });
 
   it('a click on a tab while the address bar has focus activates that tab', () => {

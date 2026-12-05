@@ -150,7 +150,7 @@ describe('maskCaptureRecord', () => {
   });
 
   it('judges each credential by its own site when some sites are unmasked', () => {
-    const onlyLocal = (site: string) => site === 'localhost';
+    const onlyLocal = (site: string) => site === 'http://localhost:3000';
     const masked = maskCaptureRecord(
       {
         ...record,
@@ -192,7 +192,7 @@ describe('maskCaptureRecord', () => {
         pageUrl: 'http://localhost:3000/?token=page',
         target: { sessionId: null, type: 'page', url: 'http://localhost:3000/?token=page' },
       },
-      (site) => site === 'localhost',
+      (site) => site === 'http://localhost:3000',
     );
     expect(masked.pageUrl).toBe('http://localhost:3000/?token=page');
     expect(masked.target.url).toBe('http://localhost:3000/?token=page');
@@ -200,10 +200,27 @@ describe('maskCaptureRecord', () => {
     expect(masked.requestHeaders).toEqual({ authorization: `Bearer ${MASK}`, cookie: `a=${MASK}` });
   });
 
-  it('names the site by lower-case host', () => {
-    expect(captureSiteOf('http://LocalHost:3000/')).toBe('localhost');
-    expect(captureSiteOf('http://[::1]:3000/')).toBe('::1');
+  it('names the site by origin: scheme, lower-case host and port', () => {
+    expect(captureSiteOf('http://LocalHost:3000/a?b=c')).toBe('http://localhost:3000');
+    expect(captureSiteOf('http://[::1]:3000/')).toBe('http://[::1]:3000');
+    expect(captureSiteOf('https://app.example.com:443/x')).toBe('https://app.example.com');
+    expect(captureSiteOf('http://example.com:80/')).toBe('http://example.com');
+    // WebSockets share the site of the page origin on the same host and port.
+    expect(captureSiteOf('ws://localhost:3000/socket')).toBe('http://localhost:3000');
+    expect(captureSiteOf('wss://example.com/socket')).toBe('https://example.com');
+    // Different port, scheme or subdomain: a different site.
+    expect(captureSiteOf('http://localhost:5173/')).not.toBe(
+      captureSiteOf('http://localhost:3000/'),
+    );
+    expect(captureSiteOf('https://localhost:3000/')).not.toBe(
+      captureSiteOf('http://localhost:3000/'),
+    );
+    expect(captureSiteOf('https://app.example.com/')).not.toBe(
+      captureSiteOf('https://example.com/'),
+    );
     expect(captureSiteOf('')).toBe('');
+    expect(captureSiteOf('file:///etc/passwd')).toBe('');
+    expect(captureSiteOf('about:blank')).toBe('');
   });
 });
 
@@ -258,7 +275,7 @@ describe('URL-valued headers', () => {
   });
 
   it('keeps a relative Location of an unmasked site, judging an absolute one by its own host', () => {
-    const local = (site: string) => site === 'localhost';
+    const local = (site: string) => site === 'http://localhost:3000';
     expect(maskHeaderValue('Location', '/cb?code=abc', 'http://localhost:3000/', local)).toBe(
       '/cb?code=abc',
     );
@@ -270,6 +287,28 @@ describe('URL-valued headers', () => {
         local,
       ),
     ).toBe(`https://auth.example.com/?code=${M}`);
+  });
+});
+
+describe('scheme-relative URLs', () => {
+  const ref = '//example.com/cb?code=TEST_SECRET';
+  const masked = `//example.com/cb?code=${M}`;
+
+  it('judges the site by the owner URL scheme', () => {
+    const httpsOnly = (site: string) => site === 'https://example.com';
+    const httpOnly = (site: string) => site === 'http://example.com';
+    expect(maskHeaderValue('Location', ref, 'http://example.com/login', httpsOnly)).toBe(masked);
+    expect(maskHeaderValue('Location', ref, 'http://example.com/login', httpOnly)).toBe(ref);
+    expect(maskHeaderValue('Location', ref, 'https://example.com/login', httpsOnly)).toBe(ref);
+    expect(maskHeaderValue('Location', ref, 'https://example.com/login', httpOnly)).toBe(masked);
+    // A WebSocket owner shares its http(s) origin.
+    expect(maskHeaderValue('Location', ref, 'ws://example.com/socket', httpOnly)).toBe(ref);
+  });
+
+  it('masks when the scheme is unknown', () => {
+    const all = () => true;
+    expect(maskUrl(ref, all)).toBe(masked);
+    expect(maskHeaderValue('Location', ref, '', all)).toBe(masked);
   });
 });
 

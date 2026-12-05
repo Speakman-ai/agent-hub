@@ -25,11 +25,14 @@
  * in Chromium (Network.enable buffer sizes below) and are fetched on demand.
  *
  * Masking is applied when records are read with `view: 'agent'` (the
- * default), per site, so the same capture can serve an unmasked view to the
- * person. Console text, WebSocket payloads and bodies are not scanned for
+ * default), per site and at read time, so the same capture can serve an
+ * unmasked view to the person and a change of the setting applies to records
+ * already kept. The setting lives outside the recorder
+ * (debug-browser-masking.ts); the recorder only reads it. Console text, WebSocket payloads and bodies are not scanned for
  * secrets; only headers, cookies and URLs are masked.
  */
 import { EventEmitter } from 'events';
+import type { MaskingPolicy } from './debug-browser-masking.js';
 
 import {
   CAPTURE_BUFFERS,
@@ -155,6 +158,8 @@ export interface CaptureRecorderOptions {
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
   log?: (message: string) => void;
+  /** The person's per-site choice; without it every site is masked. */
+  masking?: MaskingPolicy;
 }
 
 interface Entry {
@@ -462,8 +467,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
   const log = opts.log ?? (() => {});
   const events = new EventEmitter();
   const tabs = new Map<number, TabCapture>();
-  /** Sites (host names) the person chose to show unmasked to the agent. */
-  const unmaskedSites = new Set<string>();
+  const masking: MaskingPolicy = opts.masking ?? { isMasked: () => true };
   let nextId = 1;
 
   function safe(label: string, fn: () => void) {
@@ -1438,7 +1442,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
 
   function view(record: CaptureRecord, as: CaptureView): CaptureRecord {
     if (as === 'human') return record;
-    return maskCaptureRecord(record, (site) => unmaskedSites.has(site));
+    return maskCaptureRecord(record, (site) => !!site && !masking.isMasked(site));
   }
 
   function matches(record: CaptureRecord, q: CaptureQuery): boolean {
@@ -1745,15 +1749,13 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     return () => events.removeListener('state', listener);
   }
 
-  /** Whether the agent sees credentials of `site` (a host name) unmasked. Default: masked. */
-  function setMasking(site: string, masked: boolean) {
-    const key = site.toLowerCase();
-    if (masked) unmaskedSites.delete(key);
-    else unmaskedSites.add(key);
-  }
-
+  /**
+   * Whether the agent sees credentials of `site` (an origin, see
+   * `captureSiteOf`) masked. There is no setter here on purpose: only the
+   * person changes it, from the browser toolbar.
+   */
   function isMasked(site: string): boolean {
-    return !unmaskedSites.has(site.toLowerCase());
+    return !site || masking.isMasked(site);
   }
 
   /**
@@ -1802,7 +1804,6 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     attachState,
     subscribe,
     onState,
-    setMasking,
     isMasked,
     stats,
     dispose,

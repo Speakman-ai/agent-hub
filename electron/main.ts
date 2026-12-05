@@ -211,6 +211,11 @@ import {
   configureDebugBrowserSession,
   fetchFaviconDataUrl,
 } from './debug-browser.js';
+import {
+  createMaskingStore,
+  unmaskConfirmation,
+  type MaskingMenuItem,
+} from './debug-browser-masking.js';
 import { createCodeModeEditorImport } from './editor-import.js';
 import { createEditorImportWindows } from './editor-import-window.js';
 import {
@@ -534,6 +539,40 @@ const codeModePanelWidth = createPanelWidthStore(path.join(USER_DATA, 'code-mode
 const codeModeBrowserSplit = createBrowserSplitStore(
   path.join(USER_DATA, 'code-mode-browser.json'),
 );
+// Debug browser sites whose credentials the agent may see; this machine only.
+const debugBrowserMasking = createMaskingStore(
+  path.join(USER_DATA, 'code-mode-browser-masking.json'),
+  { log: (m) => console.warn(m) },
+);
+const debugBrowserMaskingUi = {
+  menu(
+    win: BrowserWindow,
+    items: MaskingMenuItem[],
+    pick: (action: Extract<MaskingMenuItem, { type: 'action' }>['action']) => void,
+    anchor: { x: number; y: number } | null,
+  ) {
+    const template: Electron.MenuItemConstructorOptions[] = items.map((item) =>
+      item.type === 'separator'
+        ? { type: 'separator' }
+        : item.type === 'label'
+          ? { label: item.label, enabled: false }
+          : { label: item.label, click: () => pick(item.action) },
+    );
+    Menu.buildFromTemplate(template).popup({ window: win, ...(anchor ?? {}) });
+  },
+  async confirm(win: BrowserWindow, site: string): Promise<boolean> {
+    const { message, detail } = unmaskConfirmation(site);
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Show credentials', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message,
+      detail,
+    });
+    return response === 0;
+  },
+};
 
 /** The app's own loopback listeners, which the debug browser refuses to open. */
 function appInternalPorts(): number[] {
@@ -592,6 +631,8 @@ const codeModeWindows = createCodeModeWindows({
       panels: codeModePanels,
       panelWidth: codeModePanelWidth,
       browserSplit: codeModeBrowserSplit,
+      masking: debugBrowserMasking,
+      maskingUi: debugBrowserMaskingUi,
       internalPorts: appInternalPorts,
       // Through the browser's own session: its request filter applies and the
       // Hub credential injector (default session only) never sees the request.
