@@ -344,3 +344,102 @@ describe('createLocalReviewTurnRunner: reads refused at run time', () => {
     expect((err as Error).message).toContain('its sandbox refused every file read it tried');
   });
 });
+
+describe('createLocalReviewTurnRunner: read counts for the Hub', () => {
+  const BWRAP = 'bwrap: No permissions to create a new namespace';
+  function streamSpawn(events: unknown[]) {
+    return () => {
+      const proc = fakeProc();
+      setImmediate(() => {
+        for (const ev of events) {
+          (proc.stdout as EventEmitter).emit('data', Buffer.from(JSON.stringify(ev) + '\n'));
+        }
+        proc.emit('close', 0);
+      });
+      return proc as unknown as ChildProcess;
+    };
+  }
+  const codexEvents = (output: string, exitCode: number) => [
+    { type: 'item.started', item: { id: 'c1', type: 'command_execution', command: 'cat a' } },
+    {
+      type: 'item.completed',
+      item: { id: 'c1', type: 'command_execution', aggregated_output: output, exit_code: exitCode },
+    },
+    { type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'approved' } },
+    { type: 'turn.completed' },
+  ];
+  const claudeEvents = (results: Array<{ content: string; isError: boolean }>) => [
+    {
+      type: 'assistant',
+      message: {
+        content: results.map((_, i) => ({
+          type: 'tool_use',
+          id: `t${i}`,
+          name: 'Read',
+          input: { file_path: `/wt/f${i}.ts` },
+        })),
+      },
+    },
+    {
+      type: 'user',
+      message: {
+        content: results.map((r, i) => ({
+          type: 'tool_result',
+          tool_use_id: `t${i}`,
+          content: r.content,
+          is_error: r.isError,
+        })),
+      },
+    },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'approved' }] } },
+  ];
+
+  it('returns the Codex counts instead of failing when the Hub asked for them', async () => {
+    const readStats = { readAttempts: 0, readSuccesses: 0, sandboxDenials: 0 };
+    const reply = await runner(streamSpawn(codexEvents(BWRAP, 1)))({
+      ...baseArgs,
+      engine: 'codex-cli',
+      model: 'gpt-5.4',
+      signal: new AbortController().signal,
+      onText: () => {},
+      readStats,
+    });
+    expect(reply).toContain('approved');
+    expect(readStats).toEqual({ readAttempts: 1, readSuccesses: 0, sandboxDenials: 1 });
+  });
+
+  it('counts a Codex read that worked', async () => {
+    const readStats = { readAttempts: 0, readSuccesses: 0, sandboxDenials: 0 };
+    await runner(streamSpawn(codexEvents('{"name":"x"}', 0)))({
+      ...baseArgs,
+      engine: 'codex-cli',
+      model: 'gpt-5.4',
+      signal: new AbortController().signal,
+      onText: () => {},
+      readStats,
+    });
+    expect(readStats).toEqual({ readAttempts: 1, readSuccesses: 1, sandboxDenials: 0 });
+  });
+
+  it('counts Claude reads from its tool results', async () => {
+    const denied = { readAttempts: 0, readSuccesses: 0, sandboxDenials: 0 };
+    await runner(streamSpawn(claudeEvents([{ content: `${BWRAP}\n`, isError: true }])))({
+      ...baseArgs,
+      signal: new AbortController().signal,
+      onText: () => {},
+      readStats: denied,
+    });
+    expect(denied).toEqual({ readAttempts: 1, readSuccesses: 0, sandboxDenials: 1 });
+
+    const mixed = { readAttempts: 0, readSuccesses: 0, sandboxDenials: 0 };
+    await runner(
+      streamSpawn(
+        claudeEvents([
+          { content: BWRAP, isError: true },
+          { content: 'export const a = 1;', isError: false },
+        ]),
+      ),
+    )({ ...baseArgs, signal: new AbortController().signal, onText: () => {}, readStats: mixed });
+    expect(mixed).toEqual({ readAttempts: 2, readSuccesses: 1, sandboxDenials: 1 });
+  });
+});

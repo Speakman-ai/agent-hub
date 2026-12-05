@@ -8,6 +8,7 @@ import {
   shipRunAwaitingAutoPush,
   shipRunAwaitingMerge,
   shipRunInProgress,
+  shipDiffOnlyLabel,
   type FinalizeLevel,
   type ShipJob,
   type ShipReviewEngine,
@@ -133,6 +134,12 @@ export function finalizeStatus(
   const offline =
     state && !state.hubReachable ? 'The Hub cannot be reached; this is the last state seen.' : null;
   const view = statusFor(state, starting, now, mergedSeenAt);
+  const run = starting ? null : (state?.run ?? null);
+  const diffOnly = run?.reviewerVerdict ? shipDiffOnlyLabel(run.reviewerDiffOnly) : null;
+  if (diffOnly) {
+    view.text += ' (diff only)';
+    view.tooltip = `${view.tooltip}\n${diffOnly}`;
+  }
   if (offline) view.tooltip = `${offline}\n${view.tooltip}`;
   return view;
 }

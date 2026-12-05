@@ -21,6 +21,7 @@
 import { resolveWorktreePath, type WorktreePathResult } from './code-mode-worktree-path.js';
 import {
   isPlainWebUrl,
+  parseShipDiffOnlyReason,
   FINDING_REPLY_MAX,
   isRelativeWorktreePath,
   SHIP_BASE_SOURCES,
@@ -170,6 +171,11 @@ function withReviewEngine(raw: unknown): { reviewEngine?: ShipReviewEngine } {
   return reviewEngine ? { reviewEngine } : {};
 }
 
+function withDiffOnly(raw: unknown): Pick<ShipRun, 'reviewerDiffOnly'> {
+  const reason = parseShipDiffOnlyReason(raw);
+  return reason ? { reviewerDiffOnly: reason } : {};
+}
+
 function mapRun(raw: unknown): ShipRun | null {
   if (raw === null || raw === undefined) return null;
   const r = rec(raw);
@@ -190,6 +196,7 @@ function mapRun(raw: unknown): ShipRun | null {
     failureReason: str(r.failureReason, 2048),
     prUrl: webUrl(r.prUrl),
     reviewerVerdict: str(r.reviewerVerdict, 64),
+    ...withDiffOnly(r.reviewerDiffOnly),
     pushedLevel: str(r.pushedLevel, 32),
     ranOn: str(r.ranOn, 255),
     ...(r.handingOff === true ? { handingOff: true } : {}),

@@ -58,6 +58,8 @@ import {
   type FinalizeGitOp,
   type FinalizeGitState,
   type ReviewDiffPayload,
+  type ReviewReadStats,
+  type ReviewReplyEvent,
   type ReviewTurnSpec,
   type HubVerifyReplyFrame,
   type HubWorktreeCleanupFrame,
@@ -180,6 +182,11 @@ export interface LocalReviewTurnArgs {
   signal: AbortSignal;
   /** The reply so far, each time the CLI streams more. */
   onText(text: string): void;
+  /**
+   * Set when the Hub asked for the reviewer's read counts: the runner fills
+   * it and leaves judging a turn whose reads were all refused to the Hub.
+   */
+  readStats?: ReviewReadStats;
 }
 
 /** A failure the Hub shows as is; the code becomes the turn error code. */
@@ -1264,6 +1271,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         return;
       }
       const relative = (text: string) => repoRelative(text, folder);
+      const readStats: ReviewReadStats | undefined = review.reportReadStats
+        ? { readAttempts: 0, readSuccesses: 0, sandboxDenials: 0 }
+        : undefined;
       const reply = await runReview({
         sessionId,
         engine: frame.engine,
@@ -1281,6 +1291,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
             sessionId,
             event: { type: 'stream', sessionId, content: relative(text) },
           }),
+        ...(readStats ? { readStats } : {}),
       });
       if (state.cancelled) {
         relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
@@ -1290,7 +1301,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         type: 'event',
         turnId,
         sessionId,
-        event: { type: 'review-reply', sessionId, text: relative(reply) },
+        event: {
+          type: 'review-reply',
+          sessionId,
+          text: relative(reply),
+          ...(readStats ? { readStats: { ...readStats } } : {}),
+        } satisfies ReviewReplyEvent,
       });
       relay({ type: 'turn-done', turnId, sessionId });
     } catch (err) {

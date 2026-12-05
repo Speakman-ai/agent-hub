@@ -263,6 +263,12 @@ function makeStmts(): {
         if (row) row.reviewer_verdict = verdict as FinalizeRunRow['reviewer_verdict'];
       }),
     } as unknown as OrchestratorDeps['stmts']['updateFinalizeRunReviewerVerdict'],
+    updateFinalizeRunReviewerDiffOnly: {
+      run: vi.fn((reason: string | null, id: string) => {
+        const row = rows.get(id);
+        if (row) row.reviewer_diff_only = reason;
+      }),
+    } as unknown as NonNullable<OrchestratorDeps['stmts']['updateFinalizeRunReviewerDiffOnly']>,
     failFinalizeRun: {
       run: vi.fn((status: string, reason: string, id: string) => {
         failCalls.push({ status, reason, id });
@@ -5478,6 +5484,22 @@ describe('runFinalize — desktop-run sessions', () => {
       reusedFrom: { machine: 'Ana Mac', runId: 'local-approval' },
       ranOn: { hub: true },
     });
+  });
+
+  it('keeps a diff-only machine approval diff-only on the Hub run', async () => {
+    const review = fakeRunReview(REVIEW_OK);
+    const { deps, stmts } = makeDeps({
+      runReviewerDispatch: review,
+      runJobPhase: fakeRunSteps(STEPS_OK),
+    });
+    seedApproval(stmts, { reviewer_diff_only: 'reads_failed' });
+
+    await runFinalize(deps, baseOpts({ localApprovalRunId: 'local-approval' }));
+
+    expect(review).not.toHaveBeenCalled();
+    expect(stmts.rows.get('run-1')?.reviewer_diff_only).toBe('reads_failed');
+    const reused = metadataOf(stmts).find((m) => m.kind === 'finalize_review_round');
+    expect(reused).toMatchObject({ verdict: 'approved', diffOnly: 'reads_failed' });
   });
 
   it('reviews on the Hub when the pushed head differs from the approved commit', async () => {

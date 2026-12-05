@@ -323,6 +323,7 @@ export function registerReviewFindings(
     place,
     online,
     revealCommand: REVIEW_COMMANDS.reveal,
+    diffOnly: () => state?.run?.reviewerDiffOnly,
     failures: deps.failures,
     openFailureCommand: CI_COMMANDS.openFailure,
   });

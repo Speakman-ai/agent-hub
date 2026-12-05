@@ -884,3 +884,114 @@ describe('machine reviewer cannot read the worktree', () => {
     expect(err).toBeInstanceOf(DesktopReviewError);
   });
 });
+
+describe('machine review read counts', () => {
+  const countsTurn =
+    (readStats: Record<string, number> | null) =>
+    (frame: HubTurnFrame, reply: (f: Record<string, unknown>) => void) => {
+      reply({
+        type: 'event',
+        turnId: frame.turnId,
+        sessionId: frame.sessionId,
+        event: {
+          type: 'review-reply',
+          sessionId: frame.sessionId,
+          text: REPLY,
+          ...(readStats ? { readStats } : {}),
+        },
+      });
+      reply({ type: 'turn-done', turnId: frame.turnId, sessionId: frame.sessionId });
+    };
+  const allRefused = { readAttempts: 2, readSuccesses: 0, sandboxDenials: 2 };
+  const diffOnlyProject = { ...project, finalizeReview: { allowDiffOnly: true } } as Project;
+
+  it('asks the machine for its read counts', async () => {
+    const laptop = makeLaptop(countsTurn(null));
+    laptop.connect();
+    await runReviewerTurn(makeDeps(laptop).deps as never, runArgs);
+    expect(turnFrames(laptop)[0]!.review).toMatchObject({ reportReadStats: true });
+  });
+
+  it('marks the review diff-only when every read on the machine was refused', async () => {
+    const laptop = makeLaptop(countsTurn(allRefused));
+    laptop.connect();
+    const { deps, messages } = makeDeps(laptop);
+    const result = await runReviewerTurn(deps as never, { ...runArgs, project: diffOnlyProject });
+    expect(result.diffOnly).toEqual({ reason: 'reads_failed', detail: null });
+    const stored = messages.find((m) => m.role === 'assistant');
+    expect(stored?.content).toContain('Looks mostly fine.');
+    expect(stored?.content.toLowerCase()).toContain('diff');
+  });
+
+  it('fails as unreadable without the project opt-in, naming the machine', async () => {
+    const laptop = makeLaptop(countsTurn(allRefused));
+    laptop.connect();
+    const err = await runReviewerTurn(makeDeps(laptop).deps as never, runArgs).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ReviewerWorktreeUnreadableError);
+    expect((err as Error).message).toBe(
+      'The reviewer could not read the worktree: on Ryan MacBook, its sandbox refused every file read it tried (2 of 2 reads refused)',
+    );
+  });
+
+  it('does not mark a review where some reads worked', async () => {
+    const laptop = makeLaptop(countsTurn({ readAttempts: 3, readSuccesses: 1, sandboxDenials: 2 }));
+    laptop.connect();
+    const result = await runReviewerTurn(makeDeps(laptop).deps as never, {
+      ...runArgs,
+      project: diffOnlyProject,
+    });
+    expect(result.diffOnly).toBeUndefined();
+  });
+
+  it('does not mark a review from an app that sent no counts, and logs why', async () => {
+    const laptop = makeLaptop(countsTurn(null));
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    const result = await runReviewerTurn(deps as never, { ...runArgs, project: diffOnlyProject });
+    expect(result.diffOnly).toBeUndefined();
+    expect(deps.log).toHaveBeenCalledWith(expect.stringContaining('sent no read counts'));
+  });
+
+  it('records the diff-only review on the run and in the timeline through the dispatcher', async () => {
+    const laptop = makeLaptop(countsTurn(allRefused));
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    const addMessage = vi.fn();
+    const updateFinalizeRunReviewerDiffOnly = vi.fn();
+    const outcome = await runReviewerDispatch(
+      {
+        stmts: {
+          getFinalizeRun: { get: vi.fn(() => ({ session_id: 'sess-1', loop_round: 1 })) },
+          updateFinalizeRunPhase: { run: vi.fn() },
+          updateFinalizeRunActiveSeconds: { run: vi.fn() },
+          updateFinalizeRunReviewerVerdict: { run: vi.fn() },
+          updateFinalizeRunReviewerDiffOnly: { run: updateFinalizeRunReviewerDiffOnly },
+          insertReviewerThread: { run: vi.fn() },
+          deleteReviewerThreadsForRun: { run: vi.fn() },
+          failFinalizeRun: { run: vi.fn() },
+          addMessage: { run: addMessage },
+          touchSession: { run: vi.fn() },
+          getMessageById: { get: vi.fn() },
+        } as never,
+        broadcast: vi.fn(),
+        runReviewer: (a) => runReviewerTurn(deps as never, { ...a, baseBranch: 'main' }),
+        transactional: (fn) => fn(),
+      },
+      {
+        runId: 'run-1',
+        worktreePath: '/hub/wt',
+        inputs: hubInputs,
+        card,
+        project: diffOnlyProject,
+        sessionId: 'sess-1',
+        baseBranch: 'main',
+      },
+    );
+    expect(outcome).toMatchObject({ kind: 'success' });
+    expect(updateFinalizeRunReviewerDiffOnly).toHaveBeenCalledWith('reads_failed', 'run-1');
+    const round = addMessage.mock.calls.find((c) => String(c[7]).includes('finalize_review_round'));
+    expect(round?.[3]).toContain('diff only');
+  });
+});

@@ -510,6 +510,7 @@ export interface OrchestratorDeps {
         Stmts,
         | 'setFinalizeRunTestSelection'
         | 'setFinalizeRunRunner'
+        | 'updateFinalizeRunReviewerDiffOnly'
         | ReviewHistoryStmtKey
         // Lesson crediting at the terminal outcome write (see lesson-credit.ts).
         | 'listFinalizeReviewFindingsForRun'
@@ -2003,6 +2004,11 @@ export async function runFinalize(
         };
         try {
           deps.stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
+          // A diff-only machine approval stays diff-only on the run that ships it.
+          deps.stmts.updateFinalizeRunReviewerDiffOnly?.run(
+            reusedApproval.reviewer_diff_only ?? null,
+            runId,
+          );
         } catch (err) {
           log(
             `[finalize-orchestrator] reused-approval verdict write failed for run=${runId}: ${
@@ -2015,6 +2021,9 @@ export async function runFinalize(
           runId,
           round: loopCount,
           verdict: 'approved',
+          ...(reusedApproval.reviewer_diff_only
+            ? { diffOnly: reusedApproval.reviewer_diff_only }
+            : {}),
           threads: [],
           reusedFrom: {
             machine: reusedApproval.runner_machine_name ?? reusedApproval.runner_machine_id ?? '',

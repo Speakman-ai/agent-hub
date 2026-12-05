@@ -1055,3 +1055,29 @@ describe('bridge replay on reconnect', () => {
     await bridge.close();
   });
 });
+
+describe('a diff-only review', () => {
+  it('carries reviewerDiffOnly to the editor and drops unknown reasons', async () => {
+    const mapped = await mapHubShipState(
+      hubAnswer({
+        run: { ...hubAnswer().run, reviewerVerdict: 'approved', reviewerDiffOnly: 'reads_failed' },
+      }),
+      { sessionId: 's1', folder: null },
+    );
+    expect(mapped.run?.reviewerDiffOnly).toBe('reads_failed');
+    expect(parseShipState(mapped)?.run?.reviewerDiffOnly).toBe('reads_failed');
+
+    for (const reviewerDiffOnly of [null, undefined, 'everything']) {
+      const none = await mapHubShipState(
+        hubAnswer({ run: { ...hubAnswer().run, reviewerDiffOnly } }),
+        { sessionId: 's1', folder: null },
+      );
+      expect(none.run).not.toHaveProperty('reviewerDiffOnly');
+    }
+    const strayFromMain = parseShipState({
+      ...mapped,
+      run: { ...mapped.run, reviewerDiffOnly: 'everything' },
+    });
+    expect(strayFromMain?.run).not.toHaveProperty('reviewerDiffOnly');
+  });
+});

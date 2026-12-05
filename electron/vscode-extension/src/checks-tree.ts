@@ -8,7 +8,12 @@
  * itself.
  */
 import * as vscode from 'vscode';
-import type { ShipFailure, ShipFinding } from '../../code-mode-editor-protocol.js';
+import {
+  shipDiffOnlyLabel,
+  type ShipDiffOnlyReason,
+  type ShipFailure,
+  type ShipFinding,
+} from '../../code-mode-editor-protocol.js';
 import type { FailedChecksSource } from './ci-diagnostics.js';
 import { clip, locationText, type FailedJob } from './ci-failures.js';
 import { findingSummary, ON_DEMAND_REVIEW_LABEL, severityText } from './review-model.js';
@@ -40,6 +45,8 @@ export interface ChecksTreeDeps {
   /** Failed checks of the latest run; absent shows review findings alone. */
   failures?: FailedChecksSource;
   openFailureCommand?: string;
+  /** Why the latest Finalize review read only the diff; undefined when it read the worktree. */
+  diffOnly?(): ShipDiffOnlyReason | undefined;
 }
 
 const STATUS_ORDER: Record<ShipFinding['status'], number> = { open: 0, disputed: 1, settled: 2 };
@@ -210,7 +217,9 @@ export function createChecksTree(deps: ChecksTreeDeps) {
           vscode.TreeItemCollapsibleState.Expanded,
         );
         item.id = 'group:findings';
-        item.description = `${open} open`;
+        const diffOnly = shipDiffOnlyLabel(deps.diffOnly?.());
+        item.description = diffOnly ? `${open} open, diff only` : `${open} open`;
+        if (diffOnly) item.tooltip = diffOnly;
         item.iconPath = new vscode.ThemeIcon('comment-discussion');
         return item;
       }

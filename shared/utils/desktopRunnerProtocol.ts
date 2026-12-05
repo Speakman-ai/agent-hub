@@ -762,6 +762,50 @@ export interface ReviewTurnSpec {
    * machine's reviewer engine for this Hub. The desktop app saves it.
    */
   rememberEngine?: boolean;
+  /**
+   * The Hub judges the reviewer's file reads itself: the machine sends their
+   * counts on `review-reply` instead of failing a turn whose reads were all
+   * refused. Older apps ignore it, send no counts and keep failing the turn.
+   */
+  reportReadStats?: boolean;
+}
+
+/**
+ * The reviewer's file reads during a machine review turn, counted from its
+ * CLI event stream. Counts only: no paths, commands or output leave the machine.
+ */
+export interface ReviewReadStats {
+  readAttempts: number;
+  readSuccesses: number;
+  sandboxDenials: number;
+}
+
+/** The machine's final event of a review turn, relayed in an `event` frame. */
+export interface ReviewReplyEvent {
+  type: 'review-reply';
+  sessionId: string;
+  text: string;
+  /** Sent when the turn asked for `reportReadStats`; absent from older apps. */
+  readStats?: ReviewReadStats;
+}
+
+const MAX_READ_COUNT = 1_000_000;
+
+/**
+ * The `readStats` of a `review-reply` event, or null when it is absent or
+ * malformed: the Hub then does not know whether the reviewer could read.
+ */
+export function parseReviewReadStats(raw: unknown): ReviewReadStats | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Obj;
+  const count = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_READ_COUNT ? v : null;
+  const readAttempts = count(o.readAttempts);
+  const readSuccesses = count(o.readSuccesses);
+  const sandboxDenials = count(o.sandboxDenials);
+  if (readAttempts === null || readSuccesses === null || sandboxDenials === null) return null;
+  if (readSuccesses + sandboxDenials > readAttempts) return null;
+  return { readAttempts, readSuccesses, sandboxDenials };
 }
 
 /** The Hub asks the machine for the review diff of a session against the base branch. */
@@ -1371,6 +1415,7 @@ function reviewTurnSpec(raw: unknown): ReviewTurnSpec {
     reviewCorpus: optText(o, 'reviewCorpus', MAX_TEXT),
     tailReminder: text(o, 'tailReminder', 16_000),
     ...(o.rememberEngine === true ? { rememberEngine: true } : {}),
+    ...(o.reportReadStats === true ? { reportReadStats: true } : {}),
   };
 }
 

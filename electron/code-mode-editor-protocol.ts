@@ -858,6 +858,11 @@ export interface ShipRun {
   prUrl: string | null;
   /** `approved` or `changes_requested`; null before the reviewer answered. */
   reviewerVerdict: string | null;
+  /**
+   * The latest review read only the diff: `no_access` or `reads_failed`.
+   * Absent when it read the worktree, or on older Hubs and mains.
+   */
+  reviewerDiffOnly?: ShipDiffOnlyReason;
   /** The level the run pushed under (`merge`: the PR merges once its checks pass); null until it pushes. */
   pushedLevel: string | null;
   /** Merge state of the run's PR; null when the run has no PR. */
@@ -873,6 +878,26 @@ export interface ShipRun {
    * engine: the engines that can (Review with another engine). Absent otherwise.
    */
   reviewEngine?: ShipReviewEngine;
+}
+
+export const SHIP_DIFF_ONLY_REASONS = ['no_access', 'reads_failed'] as const;
+export type ShipDiffOnlyReason = (typeof SHIP_DIFF_ONLY_REASONS)[number];
+
+export function parseShipDiffOnlyReason(raw: unknown): ShipDiffOnlyReason | undefined {
+  return (SHIP_DIFF_ONLY_REASONS as readonly unknown[]).includes(raw)
+    ? (raw as ShipDiffOnlyReason)
+    : undefined;
+}
+
+/** Why a review read only the diff, in the words the web round block uses. */
+export function shipDiffOnlyLabel(reason: ShipDiffOnlyReason | undefined): string | null {
+  if (reason === 'no_access') {
+    return 'Diff-only review: the reviewer could not read the worktree, so it did not check the code around the change.';
+  }
+  if (reason === 'reads_failed') {
+    return 'Diff-only review: the reviewer sandbox refused every file read, so it did not check the code around the change.';
+  }
+  return null;
 }
 
 /** Review with another engine for a Finalize run. */
@@ -1168,6 +1193,8 @@ function parseShipRun(raw: unknown): ShipRun | null | undefined {
   };
   const reviewEngine = parseShipReviewEngine(r.reviewEngine);
   if (reviewEngine) run.reviewEngine = reviewEngine;
+  const diffOnly = parseShipDiffOnlyReason(r.reviewerDiffOnly);
+  if (diffOnly) run.reviewerDiffOnly = diffOnly;
   return run;
 }
 
