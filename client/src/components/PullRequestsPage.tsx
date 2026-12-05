@@ -26,6 +26,7 @@ import { Pencil, Check, X, Sparkles, SquareKanban, Layers } from 'lucide-react';
 import { api } from '../utils/api';
 import FileDiffView from './FileDiffView';
 import { PullVerificationEvidence } from './finalize/VerificationEvidencePanel';
+import { PullIntentPanel } from './PullIntentPanel';
 import ScheduleAutoMergeButton from './ScheduleAutoMergeButton';
 import PrEnvironmentShareLinks from './PrEnvironmentShareLinks';
 import CopyBranchButton from './CopyBranchButton';
@@ -1408,6 +1409,15 @@ function PrDetail({
           </span>
         </div>
       )}
+
+      {isNative ? (
+        <PullIntentPanel
+          projectId={projectId}
+          prNumber={pr.number}
+          onOpenSession={typeof onOpenSession === 'function' ? onOpenSession : undefined}
+          className="mb-4 rounded-lg border border-gray-800"
+        />
+      ) : null}
 
       {/* Evidence from the session behind this PR, shown before any diff. */}
       {isNative ? (

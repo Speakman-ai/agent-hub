@@ -17863,6 +17863,47 @@ components:
       required:
         - error
       description: Error envelope for the project-member routes.
+    PullIntent:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        sessionName:
+          type: string
+        agentId:
+          type: string
+        agentName:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+        promptVisible:
+          type: boolean
+          description: False when the caller cannot read the session; prompt, promptAt and followUpCount are then empty.
+        prompt:
+          type: string
+          nullable: true
+          description: First user message of the session, cut at 8000 characters.
+        promptTruncated:
+          type: boolean
+        promptAt:
+          type: string
+          nullable: true
+        followUpCount:
+          type: integer
+          description: User messages sent after the first prompt.
+      required:
+        - sessionId
+        - sessionName
+        - agentId
+        - agentName
+        - createdAt
+        - promptVisible
+        - prompt
+        - promptTruncated
+        - promptAt
+        - followUpCount
+      description: The session that authored a pull request and what it was asked.
     QaEnvironmentAccount:
       type: object
       properties:
@@ -67901,6 +67942,63 @@ paths:
           description: Missing description or no connected Claude account.
         "502":
           description: Model invocation failed.
+  /api/projects/{projectId}/pulls/{number}/intent:
+    get:
+      tags:
+        - Pull Requests
+      summary: The request behind a pull request
+      description: Resolves an Agent Hub-hosted PR to the session whose worktree branch is its head branch (resolve-PR sessions on the same branch are skipped) and returns that session with its first user prompt, so reviewers can judge the diff against what the agent was asked to do. The prompt is only included when the caller can read the session. `intent` is null when no single session in the project authored the branch.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID.
+          required: true
+          description: Project ID.
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Pull request number.
+          required: true
+          description: Pull request number.
+          name: number
+          in: path
+      responses:
+        "200":
+          description: The authoring session and its prompt, or null when the PR has no session.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  intent:
+                    allOf:
+                      - $ref: "#/components/schemas/PullIntent"
+                      - nullable: true
+                required:
+                  - intent
+        "400":
+          description: Invalid PR number.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or pull request not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/qa/environments:
     get:
       tags: &a9

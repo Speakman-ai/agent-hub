@@ -34,6 +34,7 @@ vi.mock('../context/SidebarContext', () => ({
 vi.mock('../components/VerificationEvidenceCard', () => ({
   PullVerificationEvidenceCard: () => null,
 }));
+vi.mock('../components/PullIntentCard', () => ({ PullIntentCard: () => null }));
 vi.mock('../utils/api', () => ({ api: { getProjectPulls: vi.fn() } }));
 vi.mock('../components/PrDiffView', () => ({ default: () => null }));
 vi.mock('../components/CopyBranchButton', () => ({ default: () => null }));

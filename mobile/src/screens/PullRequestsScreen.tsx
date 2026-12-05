@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useContext, useRef } from 'react';
 import HubChatBacklinks from '../components/HubChatBacklinks';
 import { PullVerificationEvidenceCard } from '../components/VerificationEvidenceCard';
+import { PullIntentCard } from '../components/PullIntentCard';
 import {
   View,
   Text,
@@ -703,6 +704,17 @@ export function PrDetail({
         </View>
       )}
       <Text style={styles.diffText}>{diffSummary(pr)}</Text>
+      {caps.isNative && projectId && pr.number ? (
+        <PullIntentCard
+          projectId={projectId}
+          prNumber={pr.number}
+          onOpenSession={
+            onOpenReviewSession
+              ? (agentId: string, sessionId: string) => onOpenReviewSession(sessionId, agentId)
+              : undefined
+          }
+        />
+      ) : null}
       {caps.isNative && projectId && pr.number ? (
         <PullVerificationEvidenceCard
           projectId={projectId}

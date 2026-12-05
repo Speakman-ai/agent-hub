@@ -56,6 +56,7 @@ import { api } from '../utils/api';
       canSetPassword: false,
     })),
     revokePrEnvironmentShareLink: vi.fn(),
+    getPullIntent: vi.fn(async () => ({ intent: null })),
   },
 }));
 

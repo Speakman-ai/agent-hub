@@ -3047,6 +3047,11 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/pulls/${encodeURIComponent(String(prNumber))}/verification`,
       { timeout: 30000 },
     ),
+  // The session behind a native PR and its first prompt (`{ intent }`, null when none).
+  getPullIntent: (projectId: string, prNumber: number | string) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/pulls/${encodeURIComponent(String(prNumber))}/intent`,
+    ),
   // Fetch an auth-gated image (e.g. an evidence screenshot's `/api/...` URL) as
   // an object URL, since <img src> can't send the auth header. Caller revokes it.
   fetchApiImageObjectUrl: async (apiPath: string): Promise<string> => {
