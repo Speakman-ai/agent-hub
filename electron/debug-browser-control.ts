@@ -61,12 +61,14 @@ import {
   parseDevtoolsAction,
   webOriginOf,
   type DevtoolsErrorCode,
+  type DevtoolsOkData,
   type DevtoolsRequest,
   type DevtoolsRunConditions,
   type DevtoolsResult,
   type DevtoolsTabInfo,
 } from '../shared/utils/devtoolsTool.js';
-import type { CaptureAttachState } from '../shared/utils/devtoolsCapture.js';
+import type { CaptureAttachState, CaptureRecord } from '../shared/utils/devtoolsCapture.js';
+import type { FrameMapper } from './debug-browser-frames.js';
 import type { BrowserState, BrowserTabState } from './debug-browser.js';
 import { createTabInterceptor, type TabInterceptor } from './debug-browser-intercept.js';
 import {
@@ -3153,6 +3155,8 @@ export interface DevtoolsWindowTarget {
   folder: string | null;
   /** Placeholder values of the window's flow runs (debug-browser-flows.ts). */
   flowSecrets?: FlowRunSecrets | null;
+  /** Maps recorded stack frames to worktree files. */
+  frames?: Pick<FrameMapper, 'map'> | null;
 }
 
 /**
@@ -3175,7 +3179,8 @@ export function createDevtoolsRouter(deps: {
     if (isDevtoolsDebuggerOp(rawOp)) return runDebugger(req, rawOp);
     if (isDevtoolsFlowInternalOp(rawOp)) return runFlowInternal(req);
     if (!isDevtoolsControlOp(rawOp)) {
-      const r = await deps.inspector.run(req);
+      const read = await deps.inspector.run(req);
+      const r = await withMappedFrames(req, read);
       if (r.ok && r.data.op === 'network') {
         const target = deps.resolve(req.sessionId, req.hubUrl ?? null);
         const tabId = r.tab?.id;
@@ -3313,6 +3318,50 @@ export function createDevtoolsRouter(deps: {
         return ok({ op: 'flow_internal' });
     }
     return fail('bad_request', 'Unknown flow op.');
+  }
+
+  /**
+   * Stack frames of console messages, errors and request initiators in
+   * worktree terms. Done here, after the read and outside the recorder, with
+   * a time budget: frames whose maps are still loading are left as they are
+   * and counted.
+   */
+  async function withMappedFrames(
+    req: DevtoolsRequest,
+    r: DevtoolsResult,
+  ): Promise<DevtoolsResult> {
+    if (!r.ok || !r.tab) return r;
+    const op = r.data.op;
+    if (op !== 'console' && op !== 'errors' && op !== 'network' && op !== 'network_detail')
+      return r;
+    const frames = deps.resolve(req.sessionId, req.hubUrl ?? null)?.frames;
+    if (!frames) return r;
+    try {
+      if (r.data.op === 'network_detail') {
+        const m = await frames.map(r.tab.id, [r.data.record]);
+        return {
+          ...r,
+          data: {
+            ...r.data,
+            record: m.records[0],
+            ...(m.unmapped ? { framesUnmapped: m.unmapped } : {}),
+          },
+        };
+      }
+      const data = r.data as Extract<DevtoolsOkData, { op: 'console' | 'errors' | 'network' }>;
+      const m = await frames.map(r.tab.id, data.records as CaptureRecord[]);
+      return {
+        ...r,
+        data: {
+          ...data,
+          records: m.records,
+          ...(m.unmapped ? { framesUnmapped: m.unmapped } : {}),
+        } as DevtoolsOkData,
+      };
+    } catch {
+      // Mapping is extra: the read stands without it.
+      return r;
+    }
   }
 
   async function runDebugger(req: DevtoolsRequest, op: string): Promise<DevtoolsResult> {

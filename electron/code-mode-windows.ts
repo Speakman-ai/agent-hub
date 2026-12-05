@@ -54,6 +54,7 @@ import type { DebugBrowser } from './debug-browser.js';
 import type { CaptureRecorder } from './debug-browser-capture.js';
 import type { BrowserControl } from './debug-browser-control.js';
 import type { BrowserDebugger } from './debug-browser-debugger.js';
+import type { FrameMapper } from './debug-browser-frames.js';
 
 /** What the window's status area shows while the editor is not up. */
 export type CodeModeStatus =
@@ -99,6 +100,8 @@ export interface CodeModeWindowHandle {
   browserDebugger(): BrowserDebugger | null;
   /** Placeholder values of flow runs in the debug browser; null once closed. */
   flowSecrets?(): FlowRunSecrets | null;
+  /** Maps the debug browser's recorded stack frames to worktree files; null once closed. */
+  browserFrames?(): FrameMapper | null;
   /** The pane with keyboard focus while the window is focused; null otherwise. */
   focusedPane(): CodeModePane | null;
   /**
@@ -579,6 +582,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     capture: CaptureRecorder | null;
     control: BrowserControl | null;
     debugger: BrowserDebugger | null;
+    frames: FrameMapper | null;
     folder: string | null;
     flowSecrets: FlowRunSecrets | null;
   } | null {
@@ -593,6 +597,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
             capture: entry.win.browserCapture(),
             control: entry.win.browserControl(),
             debugger: entry.win.browserDebugger(),
+            frames: entry.win.browserFrames?.() ?? null,
             folder: entry.folder || null,
             flowSecrets: entry.win.flowSecrets?.() ?? null,
           }

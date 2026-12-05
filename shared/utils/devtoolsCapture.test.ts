@@ -382,6 +382,34 @@ describe('console rendering', () => {
     expect(toCaptureStack({ callFrames: [] }, 5)).toBeNull();
   });
 
+  it('follows async parent stacks and marks where each starts', () => {
+    const stack = {
+      callFrames: [{ functionName: 'inner', url: 'http://x/a.js', lineNumber: 1, columnNumber: 0 }],
+      parent: {
+        description: 'Promise.then',
+        callFrames: [
+          { functionName: 'load', url: 'http://x/b.js', lineNumber: 4, columnNumber: 2 },
+          { functionName: 'main', url: 'http://x/b.js', lineNumber: 8, columnNumber: 0 },
+        ],
+        parent: { callFrames: [{ functionName: 'x', url: 'http://x/c.js' }] },
+      },
+    };
+    expect(toCaptureStack(stack, 10)).toEqual([
+      { functionName: 'inner', url: 'http://x/a.js', line: 2, column: 1 },
+      {
+        functionName: 'load',
+        url: 'http://x/b.js',
+        line: 5,
+        column: 3,
+        asyncBoundary: 'Promise.then',
+      },
+      { functionName: 'main', url: 'http://x/b.js', line: 9, column: 1 },
+      { functionName: 'x', url: 'http://x/c.js', line: 0, column: 0, asyncBoundary: 'async' },
+    ]);
+    // The cap counts parent frames too.
+    expect(toCaptureStack(stack, 2)).toHaveLength(2);
+  });
+
   it('names the shown and full sizes in the truncation marker', () => {
     expect(truncationMarker(10, 50)).toBe('\n[truncated: showing the first 10 of 50 bytes]');
   });

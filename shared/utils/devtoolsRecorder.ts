@@ -915,6 +915,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     (entry.record as ExceptionRecord).handledLater = true;
     tab.buffers.exceptions.resize(entry);
     enforceTotal();
+    events.emit('updated', { tabId: tab.id });
   }
 
   // ------------------------------------------------------------- network
@@ -1037,6 +1038,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     if (!entry.live) return;
     tab.buffers.network.resize(entry);
     enforceTotal();
+    events.emit('updated', { tabId: tab.id });
   }
 
   /** The routing of `key`, only while its record is still in the buffer. */
@@ -1908,6 +1910,20 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     return () => events.removeListener('record', wrapped);
   }
 
+  /**
+   * Something in a tab's buffers changed: a new record, a request that got
+   * its response or failed, a buffer cleared. Synchronous and frequent; a
+   * listener that does real work should batch.
+   */
+  function onChanged(listener: (event: { tabId: number }) => void): () => void {
+    const wrapped = (e: { tabId: number }) =>
+      safe('change listener', () => listener({ tabId: e.tabId }));
+    for (const name of ['record', 'updated', 'cleared']) events.on(name, wrapped);
+    return () => {
+      for (const name of ['record', 'updated', 'cleared']) events.removeListener(name, wrapped);
+    };
+  }
+
   function onState(
     listener: (event: { tabId: number; attach: CaptureAttachState }) => void,
   ): () => void {
@@ -1972,6 +1988,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     childTargets,
     watchProtocol,
     subscribe,
+    onChanged,
     onState,
     isMasked,
     stats,

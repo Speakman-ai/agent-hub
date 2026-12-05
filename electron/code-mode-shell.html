@@ -540,6 +540,132 @@
         color: #9ca3af;
         background: #1e1e1e;
       }
+      #browser-problems-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+      }
+      #browser-problems-toggle[aria-pressed='true'] {
+        background: #1f2937;
+        color: #f3f4f6;
+      }
+      #browser-problems-count {
+        min-width: 16px;
+        padding: 0 5px;
+        border-radius: 8px;
+        background: #dc2626;
+        color: #fff;
+        font-size: 11px;
+        line-height: 16px;
+        text-align: center;
+      }
+      #browser-problems {
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        height: 180px;
+        border-top: 1px solid #374151;
+        background: #111827;
+        font-size: 12px;
+      }
+      #browser-problems[hidden] {
+        display: none;
+      }
+      #problems-head {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        height: 30px;
+        padding: 0 6px;
+        border-bottom: 1px solid #1f2937;
+      }
+      #problems-head .filter[aria-pressed='true'] {
+        background: #374151;
+        color: #f9fafb;
+      }
+      #problems-notice {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: #fcd34d;
+        user-select: text;
+      }
+      #problems-list {
+        flex: 1;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        overflow-y: auto;
+      }
+      #problems-list li {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        padding: 3px 8px;
+        border-bottom: 1px solid #1f2937;
+      }
+      #problems-list .kind {
+        flex: none;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ef4444;
+      }
+      #problems-list li[data-kind='warning'] .kind {
+        background: #f59e0b;
+      }
+      #problems-list li[data-kind='request'] .kind {
+        background: #a78bfa;
+      }
+      #problems-list .body {
+        flex: 1;
+        min-width: 0;
+      }
+      #problems-list .message {
+        color: #f3f4f6;
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
+      #problems-list .meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 10px;
+        color: #9ca3af;
+      }
+      #problems-list .frame {
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
+      #problems-list button.frame {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: #93c5fd;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      #problems-list button.frame:hover {
+        text-decoration: underline;
+      }
+      #problems-list .actions {
+        flex: none;
+        display: flex;
+        gap: 2px;
+      }
+      #problems-list .actions .icon-button {
+        height: 20px;
+        line-height: 20px;
+        font-size: 11px;
+      }
+      #problems-empty {
+        padding: 12px;
+        color: #6b7280;
+      }
       #browser-content h2 {
         font-size: 14px;
         font-weight: 600;
@@ -646,6 +772,17 @@
             >
               Masked
             </button>
+            <button
+              id="browser-problems-toggle"
+              data-testid="browser-problems-toggle"
+              class="icon-button"
+              type="button"
+              aria-pressed="false"
+              aria-controls="browser-problems"
+              title="Errors and failed requests on this tab"
+            >
+              Problems<span id="browser-problems-count" hidden></span>
+            </button>
             <button id="browser-devtools" class="icon-button" type="button" title="Open DevTools">
               DevTools
             </button>
@@ -696,6 +833,30 @@
             <p>Reload it to start it again.</p>
             <button id="browser-crashed-reload" type="button">Reload</button>
           </div>
+        </div>
+        <div
+          id="browser-problems"
+          data-testid="browser-problems"
+          role="region"
+          aria-label="Problems"
+          hidden
+        >
+          <div id="problems-head">
+            <button class="icon-button filter" type="button" data-filter="all">All</button>
+            <button class="icon-button filter" type="button" data-filter="errors">Errors</button>
+            <button class="icon-button filter" type="button" data-filter="requests">
+              Requests
+            </button>
+            <span id="problems-notice" role="status"></span>
+            <button id="problems-clear" class="icon-button" type="button" title="Clear this list">
+              Clear
+            </button>
+            <button id="problems-close" class="icon-button" type="button" title="Close Problems">
+              &#215;
+            </button>
+          </div>
+          <ul id="problems-list"></ul>
+          <div id="problems-empty" hidden>No problems on this tab.</div>
         </div>
       </section>
       <div id="divider" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
@@ -1103,7 +1264,7 @@
               p.reason +
               '). It resumes on its own within ' +
               secs +
-              ' s, when the agent\'s turn ends, or when you press Resume.';
+              " s, when the agent's turn ends, or when you press Resume.";
           }
           actingEl.hidden = !(c && c.acting);
           controlEl.hidden = !(c && c.badge);
@@ -1316,6 +1477,142 @@
         document.getElementById('browser-crashed-reload').addEventListener('click', () => {
           send({ op: 'reload' });
         });
+      })();
+    </script>
+    <script>
+      // The Problems drawer. Main builds the rows from the recorder and owns
+      // every action; this draws them and names rows by id only. Everything a
+      // page wrote is set as text, never as markup.
+      (() => {
+        const api = window.codeModeShell;
+        const send = (command) => api.browserCommand(command);
+        const drawer = document.getElementById('browser-problems');
+        const toggle = document.getElementById('browser-problems-toggle');
+        const count = document.getElementById('browser-problems-count');
+        const list = document.getElementById('problems-list');
+        const empty = document.getElementById('problems-empty');
+        const notice = document.getElementById('problems-notice');
+        const filters = Array.from(document.querySelectorAll('#problems-head .filter'));
+        const KIND_LABEL = {
+          error: 'Console error',
+          warning: 'Console warning',
+          exception: 'Uncaught exception',
+          rejection: 'Unhandled rejection',
+          request: 'Failed request',
+        };
+
+        function time(ts) {
+          const d = new Date(ts);
+          return d.toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
+        }
+
+        function button(label, title, command) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'icon-button';
+          b.textContent = label;
+          b.title = title;
+          b.addEventListener('click', () => send(command));
+          return b;
+        }
+
+        function rowEl(row, canAsk) {
+          const li = document.createElement('li');
+          li.dataset.kind = row.kind;
+          li.dataset.id = String(row.id);
+          const kind = document.createElement('span');
+          kind.className = 'kind';
+          kind.title = KIND_LABEL[row.kind] || row.kind;
+          const body = document.createElement('div');
+          body.className = 'body';
+          const message = document.createElement('div');
+          message.className = 'message';
+          message.textContent = row.message;
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          if (row.frame) {
+            let frame;
+            if (row.frame.path) {
+              frame = document.createElement('button');
+              frame.type = 'button';
+              frame.title = 'Open in the editor';
+              frame.addEventListener('click', () => send({ op: 'problemsOpen', id: row.id }));
+            } else {
+              frame = document.createElement('span');
+              frame.title = 'Not in the session folder';
+            }
+            frame.className = 'frame';
+            frame.textContent = row.frame.label;
+            meta.append(frame);
+          }
+          if (row.detail) {
+            const d = document.createElement('span');
+            d.textContent = row.detail;
+            meta.append(d);
+          }
+          const t = document.createElement('span');
+          t.textContent = time(row.ts);
+          meta.append(t);
+          body.append(message, meta);
+          const actions = document.createElement('div');
+          actions.className = 'actions';
+          if (row.frame && !row.frame.path && row.frame.url) {
+            actions.append(
+              button('Copy URL', 'Copy the script URL', { op: 'problemsCopy', id: row.id }),
+            );
+          }
+          if (canAsk) {
+            actions.append(
+              button('Ask agent', 'Put this in the chat composer', {
+                op: 'problemsAsk',
+                id: row.id,
+              }),
+            );
+          }
+          li.append(kind, body, actions);
+          return li;
+        }
+
+        api.onProblems((view) => {
+          toggle.setAttribute('aria-pressed', String(!!view.open));
+          count.hidden = !view.badge;
+          count.textContent = view.badge > 99 ? '99+' : String(view.badge || '');
+          toggle.title = view.badge
+            ? `${view.counts.errors} error(s) and ${view.counts.requests} failed request(s) on this tab`
+            : 'Errors and failed requests on this tab';
+          drawer.hidden = !view.open;
+          if (!view.open) return;
+          for (const f of filters) {
+            const n = f.dataset.filter;
+            f.setAttribute('aria-pressed', String(n === view.filter));
+          }
+          notice.textContent = view.notice || '';
+          notice.title = view.notice || '';
+          const keepScroll = list.scrollTop;
+          list.replaceChildren(...view.rows.map((r) => rowEl(r, view.canAsk)));
+          list.scrollTop = keepScroll;
+          empty.hidden = view.rows.length > 0;
+        });
+        api.onLayout((layout) => {
+          const p = layout.browser && layout.browser.problems;
+          if (p) drawer.style.height = `${p.height}px`;
+        });
+        toggle.addEventListener('click', () => send({ op: 'problems' }));
+        document.getElementById('problems-close').addEventListener('click', () => {
+          send({ op: 'problems' });
+        });
+        document.getElementById('problems-clear').addEventListener('click', () => {
+          send({ op: 'problemsClear' });
+        });
+        for (const f of filters) {
+          f.addEventListener('click', () =>
+            send({ op: 'problemsFilter', filter: f.dataset.filter }),
+          );
+        }
       })();
     </script>
   </body>

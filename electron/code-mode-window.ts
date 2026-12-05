@@ -62,6 +62,12 @@ import {
 import { createBrowserControl, type BrowserControl } from './debug-browser-control.js';
 import { createAgentOverlay, type OverlayView } from './debug-browser-overlay.js';
 import { createBrowserDebugger, type BrowserDebugger } from './debug-browser-debugger.js';
+import { createFrameMapper, type FrameMapper } from './debug-browser-frames.js';
+import {
+  createProblemsDrawer,
+  parseProblemsCommand,
+  runProblemsCommand,
+} from './debug-browser-problems.js';
 import {
   createMaskingStore,
   maskingMenuItems,
@@ -85,6 +91,7 @@ export const CODE_MODE_SHELL_CHANNELS = {
   browserCommand: 'code-mode-shell:browser-command',
   browserChromeFocus: 'code-mode-shell:browser-chrome-focus',
   browserFocusAddress: 'code-mode-shell:browser-focus-address',
+  problems: 'code-mode-shell:problems',
 } as const;
 
 /** Shell keys the window handles itself; the rest go to `onAppShortcut`. */
@@ -138,6 +145,10 @@ export function flowBarHeight(view: {
   }
   return view.state !== 'idle' || view.message ? FLOW_BAR_HEIGHT : 0;
 }
+/** Height of the Problems drawer under the page, drawn by the window's own page. */
+export const PROBLEMS_DRAWER_HEIGHT = 180;
+/** The page keeps at least this much height when the drawer opens. */
+const MIN_PAGE_WITH_DRAWER = 60;
 export const MIN_BROWSER_WIDTH = 320;
 export const MIN_BROWSER_HEIGHT = 200;
 const MIN_EDITOR_HEIGHT = 160;
@@ -152,6 +163,8 @@ export interface BrowserSplit {
   sizes: Record<BrowserOrientation, number>;
   /** Height the toolbar grows by for the flow recording bar. */
   chromeExtra?: number;
+  /** The Problems drawer is open under the page. */
+  problems?: boolean;
 }
 
 export interface BrowserLayout {
@@ -162,6 +175,8 @@ export interface BrowserLayout {
   chrome: Rect;
   /** Where the active tab's page shows. */
   content: Rect;
+  /** The Problems drawer under the page, when open. */
+  problems: Rect | null;
   divider: Rect;
 }
 
@@ -251,6 +266,13 @@ export function codeModeLayout(
     rect = { x: 0, y: editorHeight + DIVIDER_WIDTH, width: workWidth, height: h };
   }
   const chromeHeight = Math.min(BROWSER_CHROME_HEIGHT + (browser.chromeExtra ?? 0), rect.height);
+  const drawerHeight = browser.problems
+    ? Math.max(
+        0,
+        Math.min(PROBLEMS_DRAWER_HEIGHT, rect.height - chromeHeight - MIN_PAGE_WITH_DRAWER),
+      )
+    : 0;
+  const contentHeight = Math.max(0, rect.height - chromeHeight - drawerHeight);
   return {
     editor,
     panel,
@@ -264,8 +286,16 @@ export function codeModeLayout(
         x: rect.x,
         y: rect.y + chromeHeight,
         width: rect.width,
-        height: Math.max(0, rect.height - chromeHeight),
+        height: contentHeight,
       },
+      problems: browser.problems
+        ? {
+            x: rect.x,
+            y: rect.y + chromeHeight + contentHeight,
+            width: rect.width,
+            height: drawerHeight,
+          }
+        : null,
     },
   };
 }
@@ -406,7 +436,10 @@ export function createCodeModeWindow(opts: {
     /** Ask before the agent first sees `site`'s credentials. */
     confirm(win: BrowserWindow, site: string): Promise<boolean>;
   };
-  /** The session folder on this machine; flows recorded in the browser are saved in it. */
+  /**
+   * The session folder on this machine: flows recorded in the browser are
+   * saved in it, and browser stack frames are mapped to its files.
+   */
   folder?: string;
   /** Fetch a tab's favicon through the browser partition, as a data URL. */
   loadFavicon?: (url: string) => Promise<string | null>;
@@ -424,6 +457,14 @@ export function createCodeModeWindow(opts: {
   onAppShortcut?: (action: Exclude<CodeModeShellAction, WindowShellAction>) => void;
   /** Keyboard focus moved between the editor, the browser and the panel. */
   onPaneFocus?: () => void;
+  /** Open a worktree file in this window's editor (the Problems drawer's frame links). */
+  openFile?: (req: {
+    path: string;
+    line: number;
+    column: number;
+  }) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Put text on the system clipboard. */
+  copyText?: (text: string) => void;
   log?: (message: string) => void;
 }): CodeModeWindowHandle {
   const platform = opts.platform ?? process.platform;
@@ -616,6 +657,34 @@ export function createCodeModeWindow(opts: {
       void recorder.tabCreated(id, openerId ?? null),
   );
   browser.events.on('tab-closed', ({ id }: { id: number }) => recorder.tabClosed(id));
+  // Recorded stack frames in worktree terms, for the agent's reads and the Problems drawer alike.
+  const frames: FrameMapper = createFrameMapper({
+    capture,
+    worktree: () => opts.folder ?? null,
+    tabUrl: (tabId) => browser.listTabs().find((t) => t.id === tabId)?.url ?? null,
+    // A script rebuilt in place: the drawer's links may point at old lines.
+    onScriptChanged: (tabId) => {
+      if (tabId === browser.state().activeId) void problems.refresh();
+    },
+    log,
+  });
+  const problems = createProblemsDrawer({
+    capture,
+    frames,
+    activeTab: () => browser.state().activeId,
+    send: (view) => {
+      if (!win.isDestroyed()) win.webContents.send(CODE_MODE_SHELL_CHANNELS.problems, view);
+    },
+    onOpenChange: () => layout(),
+    openFile: (req) =>
+      opts.openFile
+        ? opts.openFile(req)
+        : Promise.resolve({ ok: false, error: 'The editor is not connected to Agent Hub.' }),
+    copyText: (text) => opts.copyText?.(text),
+    ask: (prompt) => handle.insertIntoComposer({ prompt }),
+    log,
+  });
+  let problemsTab: number | null = null;
   // While an agent op holds the active tab, a cover with Take over sits on it.
   let browserContentBounds: Rect | null = null;
   const overlay = createAgentOverlay({
@@ -658,6 +727,8 @@ export function createCodeModeWindow(opts: {
   }
 
   browser.events.on('tab-closed', ({ id }: { id: number }) => {
+    frames.tabClosed(id);
+    problems.tabClosed(id);
     control?.tabClosed(id);
     browserDebugger?.tabClosed(id);
     capture.removeTab(id);
@@ -690,7 +761,12 @@ export function createCodeModeWindow(opts: {
     if (win.isDestroyed()) return;
     const [width, height] = win.getContentSize();
     const split = browserShown
-      ? { visible: true, ...browserSplit.get(), chromeExtra: lastFlowBar }
+      ? {
+          visible: true,
+          ...browserSplit.get(),
+          chromeExtra: lastFlowBar,
+          problems: problems.isOpen(),
+        }
       : null;
     const bounds = codeModeLayout({ width, height }, panelWidth(), collapsed, split);
     browserLayout = bounds.browser;
@@ -714,6 +790,11 @@ export function createCodeModeWindow(opts: {
   function sendBrowserState(state: BrowserState = browser.state()) {
     if (win.isDestroyed()) return;
     syncOverlay();
+    // Another tab came to the front: the drawer and its count follow it.
+    if (state.activeId !== problemsTab) {
+      problemsTab = state.activeId;
+      void problems.refresh();
+    }
     const active = state.tabs.find((t) => t.id === state.activeId);
     const site = active ? captureSiteOf(active.url) || null : null;
     win.webContents.send(CODE_MODE_SHELL_CHANNELS.browser, {
@@ -1052,6 +1133,13 @@ export function createCodeModeWindow(opts: {
       runFlowCommand(flowCommand);
       return;
     }
+    const drawerCommand = parseProblemsCommand(raw);
+    if (drawerCommand) {
+      void runProblemsCommand(problems, drawerCommand).catch((err: unknown) => {
+        log(`[code-mode] problems drawer: ${(err as Error)?.message ?? err}`);
+      });
+      return;
+    }
     const command = parseBrowserCommand(raw);
     if (!command) return;
     if (
@@ -1225,6 +1313,8 @@ export function createCodeModeWindow(opts: {
     control?.dispose();
     browserDebugger?.dispose();
     recorder.dispose();
+    problems.dispose();
+    frames.dispose();
     overlay.dispose();
     browser.dispose();
     capture.dispose();
@@ -1301,6 +1391,7 @@ export function createCodeModeWindow(opts: {
     browserControl: () => (win.isDestroyed() ? null : control),
     browserDebugger: () => (win.isDestroyed() ? null : browserDebugger),
     flowSecrets: () => (win.isDestroyed() ? null : recorder.secrets),
+    browserFrames: () => (win.isDestroyed() ? null : frames),
     focusedPane: () => (win.isDestroyed() || !win.isFocused() ? null : pane),
     setCloseGuard(guard) {
       closeGuard = guard;

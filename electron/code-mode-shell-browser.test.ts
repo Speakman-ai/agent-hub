@@ -54,6 +54,7 @@ function shell() {
         onPanel() {},
         onBrowser: (cb: (s: unknown) => void) => (onBrowser = cb),
         onBrowserFocusAddress() {},
+        onProblems() {},
         browserCommand,
         browserChromeFocus: vi.fn(),
         browserDragEnd() {},

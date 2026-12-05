@@ -10,6 +10,7 @@ import {
   app,
   autoUpdater as nativeAutoUpdater,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   session,
@@ -636,6 +637,9 @@ const codeModeWindows = createCodeModeWindows({
       projectId,
       hub,
       ...(folder ? { folder } : {}),
+      // The Problems drawer's frame links: the same path as panel chat's file links.
+      openFile: (req) => codeModeWindows.openFile(sessionId, req),
+      copyText: (text) => clipboard.writeText(text),
       shellHtml: path.join(__dirname, 'code-mode-shell.html'),
       shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
       panelPreload: path.join(__dirname, 'preload.cjs'),

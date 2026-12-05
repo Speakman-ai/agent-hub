@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearSourceMapCache, createSourceResolver } from './debug-browser-sources.js';
+import {
+  clearSourceMapCache,
+  createSourceResolver,
+  SOURCE_MAP_RETRY_MS,
+} from './debug-browser-sources.js';
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 function vlq(n: number): string {
@@ -99,6 +103,45 @@ describe('source resolver', () => {
       line: 1,
       originalLine: 4,
     });
+  });
+
+  it('keeps a failed map load only for the retry window, here and in the shared cache', async () => {
+    const mapUrl = 'http://localhost:3000/static/js/main.js.map';
+    const maps: Record<string, string> = {};
+    let t = 0;
+    const loadMap = vi.fn(async (url: string) => maps[url] ?? null);
+    const resolverWithClock = () =>
+      createSourceResolver({
+        loadMap,
+        resolveInWorktree: async (c) => (c.kind === 'relative' ? c.path : null),
+        now: () => t,
+      });
+    const info = script({
+      url: 'http://localhost:3000/static/js/main.js',
+      sourceMapURL: 'main.js.map',
+      hash: 'same-content',
+    });
+    const r = resolverWithClock();
+    const s = r.addScript(info);
+    expect(await r.mapOf(s.scriptId)).toBeNull();
+    maps[mapUrl] = JSON.stringify({
+      version: 3,
+      sources: ['webpack://app/./src/index.js'],
+      mappings: encodeMappings([[[0, 0, 0, 0]]]),
+    });
+    expect(await r.mapOf(s.scriptId)).toBeNull();
+    // Another tab with the same script shares the cache: also a miss until the window passes.
+    expect(
+      await resolverWithClock().mapOf(resolverWithClock().addScript(info).scriptId),
+    ).toBeNull();
+    expect(loadMap).toHaveBeenCalledTimes(1);
+    t += SOURCE_MAP_RETRY_MS;
+    expect((await r.mapOf(s.scriptId))?.paths).toEqual(['src/index.js']);
+    expect(loadMap).toHaveBeenCalledTimes(2);
+    // A map that loaded stays cached.
+    t += SOURCE_MAP_RETRY_MS * 10;
+    await r.mapOf(s.scriptId);
+    expect(loadMap).toHaveBeenCalledTimes(2);
   });
 
   it('loads a separate map through the page and resolves webpack:// sources', async () => {

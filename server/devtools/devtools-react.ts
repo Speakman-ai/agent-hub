@@ -74,6 +74,12 @@ import type {
 } from '../../shared/utils/devtoolsCapture.js';
 import { formatPerfData, perfAuditDetail, perfDigFurther } from './devtools-perf-format.js';
 import {
+  formatFrame,
+  formatPosition,
+  stackLines,
+  topUserFrame,
+} from '../../shared/utils/devtoolsFrames.js';
+import {
   captureFileOrigins,
   discardDevtoolsCapture,
   originsInText,
@@ -480,6 +486,7 @@ This session's Code mode window has a debug browser (the **Browser view**) that 
 Read:
 - \`{"tool":"devtools","op":"tabs"}\`: open tabs, URLs and recording state.
 - \`{"op":"console","level":["error","warning"],"text":"…"}\` and \`{"op":"errors"}\` (uncaught exceptions and unhandled rejections, with stacks).
+- Stack frames of console messages, errors and request initiators show the worktree file, line and column through the page's source maps (\`fn (src/App.tsx:42:17)\`) when they map into the session folder; frames that do not keep their script URL. Library frames (node_modules, bundler runtime) are collapsed to a count, \`-- async: … --\` marks where an async caller's stack starts, and failed requests in \`network\` end with \`← <initiator>\`. Open the file at that line to read the code.
 - \`{"op":"network","status":["4xx","5xx","failed"],"type":["Fetch","XHR"],"url":"/api/*","method":"POST","failed":true}\` lists requests by id (requests your interception rules touched are marked); \`{"op":"network_detail","id":42,"body":"response"}\` shows headers, timing, initiator and the body (\`"request"\` for the posted body, \`"none"\` for headers only, \`maxBytes\` to read more).
 - \`{"op":"dom","selector":"#app","styles":["display","color"],"rules":true}\`: outer HTML, box model, computed styles and matched CSS rules. \`index\` picks among several matches.
 - \`{"op":"accessibility","selector":"form"}\`: the accessibility tree as indented text.
@@ -523,9 +530,26 @@ function time(ts: number): string {
   return new Date(ts).toISOString().slice(11, 23);
 }
 
+/** Stack frames shown per exception or initiator; library runs are collapsed and do not count. */
+const STACK_FRAMES_SHOWN = 6;
+
 function frame(f: CaptureStackFrame): string {
-  const where = f.url ? `${f.url}:${f.line}:${f.column}` : `<anonymous>:${f.line}:${f.column}`;
-  return f.functionName ? `${f.functionName} (${where})` : where;
+  return formatFrame(f);
+}
+
+/** Where a request came from: its initiator's own code first, worktree paths when mapped. */
+function initiatorText(i: NonNullable<NetworkRecord['initiator']>): string {
+  const top = topUserFrame(i.stack);
+  if (top) return `${i.type} ${frame(top)}`;
+  return i.url ? `${i.type} ${formatPosition(i)}` : i.type;
+}
+
+function unmappedNote(n: number | undefined): string[] {
+  if (!n) return [];
+  return [
+    '',
+    `${n} stack position(s) were not mapped to source files in time and show their script URL; read again to see them mapped.`,
+  ];
 }
 
 function bytes(n: number | null): string {
@@ -560,11 +584,8 @@ function recordLines(r: CaptureRecord): string[] {
     case 'marker':
       return [markerLine(r)];
     case 'console': {
-      const where = r.stack?.[0]
-        ? ` (${frame(r.stack[0])})`
-        : r.url
-          ? ` (${oneLine(r.url, 160)})`
-          : '';
+      const top = topUserFrame(r.stack);
+      const where = top ? ` (${frame(top)})` : r.url ? ` (${oneLine(r.url, 160)})` : '';
       const src = r.source === 'browser' ? ` [browser:${r.type}]` : '';
       return [`#${r.id} ${time(r.ts)} ${r.level}${src} ${oneLine(r.text)}${where}`];
     }
@@ -572,8 +593,8 @@ function recordLines(r: CaptureRecord): string[] {
       const kind = r.type === 'unhandled-rejection' ? 'unhandled rejection' : 'uncaught';
       const later = r.handledLater ? ' (handled later)' : '';
       const lines = [`#${r.id} ${time(r.ts)} ${kind}${later}: ${oneLine(r.message)}`];
-      for (const f of (r.stack ?? []).slice(0, 5)) lines.push(`    at ${frame(f)}`);
-      if (!r.stack?.length && r.url) lines.push(`    at ${r.url}:${r.line ?? 0}:${r.column ?? 0}`);
+      lines.push(...stackLines(r.stack, STACK_FRAMES_SHOWN));
+      if (!r.stack?.length && r.url) lines.push(`    at ${formatPosition(r)}`);
       return lines;
     }
     case 'network':
@@ -593,7 +614,9 @@ function networkLine(r: NetworkRecord): string {
   const total = r.timing?.total != null ? ` ${Math.round(r.timing.total)}ms` : '';
   const size = r.encodedSize ? ` ${bytes(r.encodedSize)}` : '';
   const cache = r.fromCache ? ' (cache)' : '';
-  return `#${r.id} ${time(r.ts)} ${r.method} ${status} ${r.resourceType}${total}${size}${cache} ${oneLine(r.url, 240)}`;
+  const failed = r.state === 'failed' || (r.status !== null && r.status >= 400);
+  const from = failed && r.initiator ? ` ← ${oneLine(initiatorText(r.initiator), 200)}` : '';
+  return `#${r.id} ${time(r.ts)} ${r.method} ${status} ${r.resourceType}${total}${size}${cache} ${oneLine(r.url, 240)}${from}`;
 }
 
 function narrowingHint(action: DevtoolsAction, lastShownFirstId: number | null): string {
@@ -707,6 +730,7 @@ export function formatDevtoolsData(
       if (data.op === 'network') {
         lines.push('', `Details: {"tool":"${surface.tool}","op":"network_detail","id":<#id>}`);
       }
+      lines.push(...unmappedNote(data.framesUnmapped));
       return lines;
     }
     case 'network_detail': {
@@ -721,9 +745,7 @@ export function formatDevtoolsData(
             .filter(Boolean)
             .join(', ')
         : 'not reported';
-      const init = r.initiator
-        ? `${r.initiator.type}${r.initiator.url ? ` ${r.initiator.url}:${r.initiator.line ?? 0}` : ''}${r.initiator.stack?.[0] ? ` via ${frame(r.initiator.stack[0])}` : ''}`
-        : 'unknown';
+      const init = r.initiator ? initiatorText(r.initiator) : 'unknown';
       const lines = [
         head,
         '',
@@ -731,6 +753,7 @@ export function formatDevtoolsData(
         `Status: ${r.state === 'failed' ? 'failed' : r.state === 'pending' ? 'pending' : `${r.status} ${r.statusText}`.trim()} · ${r.resourceType} · ${r.mimeType ?? 'no type'} · ${r.protocol ?? ''}${r.fromCache ? ' · from cache' : ''}${r.fromServiceWorker ? ' · service worker' : ''}`,
         `Timing: ${timing}`,
         `Initiator: ${init}`,
+        ...(r.initiator?.stack?.length ? stackLines(r.initiator.stack, STACK_FRAMES_SHOWN) : []),
       ];
       if (r.failure) {
         lines.push(
@@ -742,6 +765,7 @@ export function formatDevtoolsData(
       lines.push('Request headers:', ...headerLines(r.requestHeaders));
       lines.push('Response headers:', ...headerLines(r.responseHeaders));
       lines.push(...bodyLines(data.body, data.bodyPart));
+      lines.push(...unmappedNote(data.framesUnmapped));
       return lines;
     }
     case 'dom': {

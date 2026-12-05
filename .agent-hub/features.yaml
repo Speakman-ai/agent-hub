@@ -971,6 +971,44 @@ features:
       - electron/code-mode-shell.html
       - server/devtools/devtools-flows.ts
 
+  - id: debug-browser-problems
+    name: Problems drawer and source-mapped stacks (Code mode debug browser)
+    aliases: [problems drawer, browser problems, console errors in browser view, failed requests list, source mapped stack frames, open error in editor, stack frame to source file]
+    description: >-
+      Desktop app only. The Browser view's toolbar has a Problems button with a count of the active
+      tab's console errors, uncaught exceptions and failed or blocked requests (HTTP 4xx and 5xx
+      included). It opens a drawer under the page listing the tab's recent console errors and warnings,
+      uncaught exceptions, unhandled rejections and failed requests, newest first, each with its message,
+      time and the code it came from: the first stack frame in the session worktree (not library code),
+      or a request's initiator. Frames are resolved through the page's source maps (inline, separate or
+      none for a plain worktree file); clicking one opens that file at that line in the editor. Frames
+      that do not map into the session folder (a third-party script) keep their URL and offer Copy URL
+      instead. Ask agent puts the problem and its location in the panel composer without sending it.
+      All, Errors and Requests filter the list, Clear hides what is there now (the agent still reads
+      it), and the list updates live and follows the active tab. Only scripts on a local dev origin or on
+      the tab's own origin are loaded for mapping. The agent's devtools console, errors, network and
+      network_detail reads show the same mapped frames (worktree path, line, column and function, library
+      frames collapsed to a count, async callers marked, failed requests ending with their initiator).
+    route: /#/chat
+    steps:
+      - Open a session in Code mode in the desktop app and open the Browser view (CmdOrCtrl+Alt+U)
+      - Load a local Vite or webpack app and make it throw an error from a source file
+      - Press Problems in the Browser view toolbar
+      - Click the frame shown under the error
+      - Trigger a failed fetch and click its initiator in the drawer
+      - Ask the agent what broke on the page
+    proof:
+      - The Problems button shows a red count and the drawer lists the error with a frame like "render (src/App.tsx:12:9)"
+      - Clicking the frame opens src/App.tsx at line 12 in the editor and focuses it
+      - The failed request row names the code that made it; a third-party script's row shows its URL with Copy URL
+      - The agent's answer cites worktree paths and lines from its devtools errors read
+    paths:
+      - electron/debug-browser-problems.ts
+      - electron/debug-browser-frames.ts
+      - electron/code-mode-shell.html
+      - shared/utils/devtoolsFrames.ts
+      - electron/debug-browser-sources.ts
+
   - id: cloud-browser-inspect
     name: Inspection ops on the agent browser and preview (cloud sessions)
     aliases: [browser console, preview console, browser network, preview errors, cloud devtools, inspect preview]

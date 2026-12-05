@@ -179,7 +179,7 @@ describe('Code mode windows', () => {
         hubUrl: TARGET.hubUrl,
         projectId: 'proj',
         hub: 'remote',
-        folder: '/work/proj/session-s-1',
+        folder: FOLDER,
       },
     ]);
   });

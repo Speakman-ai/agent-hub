@@ -78,6 +78,7 @@ export interface SourceResolverDeps {
   resolveInWorktree(candidate: WorktreeCandidate): Promise<string | null>;
   log?(message: string): void;
   maxMapBytes?: number;
+  now?: () => number;
 }
 
 type MapEntry = Promise<LoadedMap | null>;
@@ -89,8 +90,24 @@ type ParsedEntry = Promise<SourceMap | null>;
  * session, so each resolver resolves paths against its own worktree.
  */
 const mapCache = new Map<string, ParsedEntry>();
+/** When each cached map came back empty (not loaded or not parsed), by cache key. */
+const mapCacheFailedAt = new Map<string, number>();
 
-function cacheGet(key: string): ParsedEntry | undefined {
+/**
+ * How long a map that could not be loaded or parsed stays a known miss.
+ * After that the next lookup loads it again: a dev server restarting or a
+ * rebuild in progress fails a map for a moment, and the script itself may
+ * not change when it comes back.
+ */
+export const SOURCE_MAP_RETRY_MS = 2000;
+
+function cacheGet(key: string, now: number): ParsedEntry | undefined {
+  const failedAt = mapCacheFailedAt.get(key);
+  if (failedAt !== undefined && now - failedAt >= SOURCE_MAP_RETRY_MS) {
+    mapCache.delete(key);
+    mapCacheFailedAt.delete(key);
+    return undefined;
+  }
   const hit = mapCache.get(key);
   if (hit) {
     mapCache.delete(key);
@@ -105,17 +122,57 @@ function cachePut(key: string, value: ParsedEntry): void {
     const oldest = mapCache.keys().next().value;
     if (oldest === undefined) break;
     mapCache.delete(oldest);
+    mapCacheFailedAt.delete(oldest);
   }
+}
+
+/**
+ * The text at `url` as the tab's page would load it, over the protocol
+ * (`Network.loadNetworkResource` in the main frame, no credentials). Null
+ * when the page cannot load it or it is larger than `maxBytes`; throws when
+ * the protocol does.
+ */
+export async function loadThroughPage(
+  command: (method: string, params?: object) => Promise<any>,
+  url: string,
+  maxBytes: number,
+): Promise<string | null> {
+  const tree = await command('Page.getFrameTree');
+  const frameId = tree?.frameTree?.frame?.id;
+  const res = await command('Network.loadNetworkResource', {
+    ...(frameId ? { frameId } : {}),
+    url,
+    options: { disableCache: false, includeCredentials: false },
+  });
+  const r = res?.resource;
+  if (!r?.success || !r.stream) return null;
+  let text = '';
+  try {
+    for (;;) {
+      const chunk = await command('IO.read', { handle: r.stream, size: 1 << 20 });
+      const data = String(chunk?.data ?? '');
+      text += chunk?.base64Encoded ? Buffer.from(data, 'base64').toString('utf8') : data;
+      if (text.length > maxBytes) return null;
+      if (chunk?.eof || !data) break;
+    }
+  } finally {
+    await command('IO.close', { handle: r.stream }).catch(() => {});
+  }
+  return text;
 }
 
 /** For tests. */
 export function clearSourceMapCache(): void {
   mapCache.clear();
+  mapCacheFailedAt.clear();
 }
 
 export function createSourceResolver(deps: SourceResolverDeps) {
   const log = deps.log ?? (() => {});
   const maxBytes = deps.maxMapBytes ?? SOURCE_MAP_MAX_BYTES;
+  const now = deps.now ?? (() => Date.now());
+  /** When a script's map came back empty, by script id. */
+  const mapFailedAt = new Map<string, number>();
   const scripts = new Map<string, ScriptInfo>();
   const maps = new Map<string, MapEntry>();
   const pathCache = new Map<string, Promise<string | null>>();
@@ -202,17 +259,32 @@ export function createSourceResolver(deps: SourceResolverDeps) {
 
   function mapOf(scriptId: string): MapEntry {
     const known = maps.get(scriptId);
-    if (known) return known;
+    if (known) {
+      // A miss is kept only for SOURCE_MAP_RETRY_MS, here and in the shared cache.
+      const failedAt = mapFailedAt.get(scriptId);
+      if (failedAt === undefined || now() - failedAt < SOURCE_MAP_RETRY_MS) return known;
+      maps.delete(scriptId);
+      mapFailedAt.delete(scriptId);
+    }
     const script = scripts.get(scriptId);
     if (!script || !script.sourceMapURL) return Promise.resolve(null);
     const key = `${script.hash}|${script.url}|${script.sourceMapURL.slice(0, 512)}`;
-    let parsed = script.hash ? cacheGet(key) : undefined;
+    let parsed = script.hash ? cacheGet(key, now()) : undefined;
     if (!parsed) {
-      parsed = parse(script).catch(() => null);
-      if (script.hash) cachePut(key, parsed);
+      const p = parse(script).catch(() => null);
+      parsed = p;
+      if (script.hash) {
+        cachePut(key, p);
+        void p.then((map) => {
+          if (!map && mapCache.get(key) === p) mapCacheFailedAt.set(key, now());
+        });
+      }
     }
     const entry = withPaths(parsed).catch(() => null);
     maps.set(scriptId, entry);
+    void entry.then((loaded) => {
+      if (!loaded && maps.get(scriptId) === entry) mapFailedAt.set(scriptId, now());
+    });
     return entry;
   }
 
@@ -242,6 +314,7 @@ export function createSourceResolver(deps: SourceResolverDeps) {
       const script: ScriptInfo = { ...info, order: order++ };
       scripts.set(script.scriptId, script);
       maps.delete(script.scriptId);
+      mapFailedAt.delete(script.scriptId);
       if (script.sourceMapURL && !isLibraryPath(script.url)) void mapOf(script.scriptId);
       return script;
     },
@@ -253,8 +326,15 @@ export function createSourceResolver(deps: SourceResolverDeps) {
         if (executionContextId === undefined || s.executionContextId === executionContextId) {
           scripts.delete(id);
           maps.delete(id);
+          mapFailedAt.delete(id);
         }
       }
+    },
+    /** Drop one script and its map (a caller trimming what it keeps). */
+    forget(scriptId: string): void {
+      scripts.delete(scriptId);
+      maps.delete(scriptId);
+      mapFailedAt.delete(scriptId);
     },
     script: (scriptId: string): ScriptInfo | null => scripts.get(scriptId) ?? null,
     scripts: (): ScriptInfo[] => [...scripts.values()],
