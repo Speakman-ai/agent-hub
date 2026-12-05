@@ -31,6 +31,7 @@ import { parseKeyChord, type DevtoolsControlAction } from '../shared/utils/devto
 import { parseDevtoolsAction, type DevtoolsResult } from '../shared/utils/devtoolsTool.js';
 import { flowSecretToken } from '../shared/utils/devtoolsFlows.js';
 import { createFlowRunSecrets } from './debug-browser-flows.js';
+import { createFlowSiteSealer } from './flow-site-seal.js';
 
 const ORIGIN = 'http://localhost:3000';
 
@@ -2268,6 +2269,167 @@ describe('flow placeholder values through the router', () => {
     expect(typed).toBe('hello');
     // Ordinary typing still reports what the field holds.
     expect(ok(await type('abc')).summary).toContain('The field now holds "hello"');
+  });
+});
+
+describe('a stored prompt answer, released when the prompt opens', () => {
+  const sealer = createFlowSiteSealer(Buffer.alloc(32, 5));
+  const SECRET = 'sk-STORED-9f8e7d';
+  const RUN = 'run-12345678';
+  type Opening = { type: string; url: string; frameId?: string; message?: string };
+
+  /** A click that opens `dialog`, run as a flow step with a run token for the prompt's answer. */
+  async function runStep(
+    dialog: Opening,
+    deposit: (s: ReturnType<typeof createFlowRunSecrets>) => void,
+    before?: (w: ReturnType<typeof fakeWorld>) => void,
+  ) {
+    const w = fakeWorld();
+    const secrets = createFlowRunSecrets({ sealer });
+    deposit(secrets);
+    await w.control.run(act({ op: 'status' }), 1);
+    before?.(w);
+    w.hooks.set('Input.dispatchMouseEvent', (p) => {
+      if (p.type !== 'mouseReleased') return {};
+      w.emit('Page.javascriptDialogOpening', { message: 'Paste your token', ...dialog });
+      return {};
+    });
+    const router = createDevtoolsRouter({
+      inspector: { run: vi.fn() },
+      resolve: () => ({
+        browser: w.browser,
+        control: w.control,
+        folder: null,
+        flowSecrets: secrets,
+      }),
+    });
+    const r = await router.run({
+      sessionId: 's1',
+      hubUrl: null,
+      expectOrigin: ORIGIN,
+      action: JSON.parse(
+        JSON.stringify(
+          act({
+            op: 'click',
+            target: '#token',
+            dialog: 'accept',
+            dialogText: flowSecretToken(RUN, 'api_token'),
+          }),
+        ),
+      ),
+    } as any);
+    const answers = w.sent.filter((x) => x.method === 'Page.handleJavaScriptDialog');
+    return { r, answers, w };
+  }
+  const promptSealed = (site: string, seal = sealer.seal('api_token', site, 'prompt')) => ({
+    api_token: [{ site, seal, use: 'prompt' as const }],
+  });
+
+  it('answers a prompt the sealed site opened with the stored value, and never reports it', async () => {
+    const { r, answers } = await runStep({ type: 'prompt', url: `${ORIGIN}/settings` }, (s) =>
+      s.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN)),
+    );
+    expect(r.ok).toBe(true);
+    expect(answers.map((a) => a.params)).toEqual([{ accept: true, promptText: SECRET }]);
+    expect(JSON.stringify(r)).not.toContain(SECRET);
+  });
+
+  it('refuses when the step reaches a prompt opened by another site, and leaves it open', async () => {
+    const { r, answers } = await runStep({ type: 'prompt', url: 'http://127.0.0.1:4000/' }, (s) =>
+      s.deposit(RUN, { api_token: SECRET }, promptSealed('http://127.0.0.1:4000')),
+    );
+    // The page the step started on is ORIGIN, but the prompt's opener is judged.
+    expect(answers).toEqual([]);
+    expect(JSON.stringify(r)).not.toContain(SECRET);
+    const other = await runStep({ type: 'prompt', url: `${ORIGIN}/` }, (s) =>
+      s.deposit(RUN, { api_token: SECRET }, promptSealed('http://localhost:9999')),
+    );
+    expect(other.r).toMatchObject({ ok: false, code: 'refused' });
+    expect((other.r as any).error).toContain('opened by http://localhost:3000');
+    expect(other.answers).toEqual([]);
+    expect(JSON.stringify(other.r)).not.toContain(SECRET);
+  });
+
+  it('judges an about:blank frame by its committed origin, not the page around it', async () => {
+    const { r, answers } = await runStep(
+      { type: 'prompt', url: `${ORIGIN}/`, frameId: 'IF1' },
+      (s) => s.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN)),
+      (w) =>
+        w.emit('Page.frameNavigated', {
+          frame: {
+            id: 'IF1',
+            parentId: 'F0',
+            url: 'about:blank',
+            securityOrigin: 'https://ads.example',
+          },
+        }),
+    );
+    expect(r).toMatchObject({ ok: false, code: 'refused' });
+    expect(answers).toEqual([]);
+  });
+
+  it('refuses a named frame whose committed origin is opaque or unknown, even with a matching URL', async () => {
+    const opaque = await runStep(
+      { type: 'prompt', url: `${ORIGIN}/`, frameId: 'SBX' },
+      (s) => s.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN)),
+      (w) =>
+        w.emit('Page.frameNavigated', {
+          frame: { id: 'SBX', parentId: 'F0', url: `${ORIGIN}/sandboxed`, securityOrigin: 'null' },
+        }),
+    );
+    expect(opaque.r).toMatchObject({ ok: false, code: 'refused' });
+    expect(opaque.answers).toEqual([]);
+    const unknown = await runStep({ type: 'prompt', url: `${ORIGIN}/`, frameId: 'NEVER' }, (s) =>
+      s.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN)),
+    );
+    expect(unknown.r).toMatchObject({ ok: false, code: 'refused' });
+    expect(unknown.answers).toEqual([]);
+    const known = await runStep(
+      { type: 'prompt', url: `${ORIGIN}/`, frameId: 'OK' },
+      (s) => s.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN)),
+      (w) =>
+        w.emit('Page.frameNavigated', {
+          frame: { id: 'OK', parentId: 'F0', url: `${ORIGIN}/x`, securityOrigin: ORIGIN },
+        }),
+    );
+    expect(known.answers.map((a) => a.params)).toEqual([{ accept: true, promptText: SECRET }]);
+  });
+
+  it('does not take a seal made for a fill, or one for another placeholder', async () => {
+    for (const seal of [
+      sealer.seal('api_token', ORIGIN),
+      sealer.seal('password', ORIGIN, 'prompt'),
+    ]) {
+      const secrets = createFlowRunSecrets({ sealer });
+      const d = secrets.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN, seal));
+      expect(d.refused.map((x) => x.name)).toEqual(['api_token']);
+    }
+    // A prompt seal does not let the value be typed into a field either.
+    const secrets = createFlowRunSecrets({ sealer });
+    secrets.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN));
+    expect(secrets.value(RUN, 'api_token', ORIGIN, 'prompt')).toEqual({ value: SECRET });
+    expect(secrets.value(RUN, 'api_token', ORIGIN)).toMatchObject({ refused: expect.any(String) });
+  });
+
+  it('never gives a stored value to an alert, confirm or leave-page dialog', async () => {
+    const { r, answers } = await runStep({ type: 'alert', url: `${ORIGIN}/` }, (s) =>
+      s.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN)),
+    );
+    expect(r.ok).toBe(true);
+    expect(answers.map((a) => a.params)).toEqual([{ accept: true }]);
+    const confirm = await runStep({ type: 'confirm', url: `${ORIGIN}/` }, (s) =>
+      s.deposit(RUN, { api_token: SECRET }, promptSealed(ORIGIN)),
+    );
+    expect(confirm.answers.map((a) => a.params)).toEqual([{ accept: true }]);
+    expect(JSON.stringify([r, confirm.r])).not.toContain(SECRET);
+  });
+
+  it("answers with the person's own value without a site check, as before", async () => {
+    const { r, answers } = await runStep({ type: 'prompt', url: `${ORIGIN}/other` }, (s) =>
+      s.deposit(RUN, { api_token: 'typed-by-person' }),
+    );
+    expect(r.ok).toBe(true);
+    expect(answers.map((a) => a.params)).toEqual([{ accept: true, promptText: 'typed-by-person' }]);
   });
 });
 

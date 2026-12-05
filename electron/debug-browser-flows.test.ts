@@ -420,7 +420,36 @@ describe('createFlowRecorder', () => {
       type: 'click',
       el: { tag: 'button', role: 'button', name: 'Token', roleCount: 1 },
     });
-    c.emit(1, 'Page.javascriptDialogOpening', { type: 'prompt', message: 'API token' });
+    c.emit(1, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'API token',
+      frameId: 'F1',
+      url: 'https://other.example.net/x',
+    });
+    c.emit(1, 'Page.javascriptDialogClosed', { result: true, userInput: 'never-read' });
+    // A cross-origin iframe's prompt belongs to the iframe's site, not the page around it.
+    c.page(1, {
+      type: 'click',
+      el: { tag: 'button', role: 'button', name: 'Pay', roleCount: 1 },
+    });
+    c.emit(1, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Card PIN',
+      frameId: 'PAY',
+      url: 'https://pay.example.com/widget?x=1',
+    });
+    c.emit(1, 'Page.javascriptDialogClosed', { result: true, userInput: 'never-read' });
+    // A frame with no address of its own records no site, so its answer is always asked for.
+    c.page(1, {
+      type: 'click',
+      el: { tag: 'button', role: 'button', name: 'Blank', roleCount: 1 },
+    });
+    c.emit(1, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Code',
+      frameId: 'BLANK',
+      url: 'about:blank',
+    });
     c.emit(1, 'Page.javascriptDialogClosed', { result: true, userInput: 'never-read' });
     await rec.toggle(null);
     await rec.save('Login');
@@ -432,11 +461,21 @@ describe('createFlowRecorder', () => {
       'https://other.example.net',
     ]);
     expect(JSON.stringify(flow.steps)).not.toContain('other.example.net/x');
-    const prompt = flow.steps.find((s: any) => s.dialogPlaceholder);
+    const [prompt, pay, blank] = flow.steps.filter((s: any) => s.dialogPlaceholder);
     expect(prompt.dialogSite).toBe('https://other.example.net');
+    expect(
+      sealer.verify(prompt.dialogPlaceholder, prompt.dialogSite, prompt.dialogSiteSeal, 'prompt'),
+    ).toBe(true);
+    // Sealed as a prompt answer: the same seal does not pass for a fill.
     expect(sealer.verify(prompt.dialogPlaceholder, prompt.dialogSite, prompt.dialogSiteSeal)).toBe(
+      false,
+    );
+    expect(pay.dialogSite).toBe('https://pay.example.com');
+    expect(sealer.verify(pay.dialogPlaceholder, pay.dialogSite, pay.dialogSiteSeal, 'prompt')).toBe(
       true,
     );
+    expect(blank).not.toHaveProperty('dialogSite');
+    expect(blank).not.toHaveProperty('dialogSiteSeal');
     expect(JSON.stringify(flow)).not.toContain('never-read');
     expect(sealer.verify(fills[0].placeholder, fills[0].site, fills[0].siteSeal)).toBe(true);
     expect(sealer.verify(fills[1].placeholder, fills[1].site, fills[1].siteSeal)).toBe(true);
@@ -1343,7 +1382,7 @@ describe('dialogs while recording', () => {
 });
 
 describe('prompt answers through the router', () => {
-  it("swaps a run token in dialogText for the held value, and refuses another run's token", async () => {
+  it("hands the controller a prompt answer instead of the token, and refuses another run's token", async () => {
     const secrets = createFlowRunSecrets();
     secrets.deposit('run-12345678', { api_token: 'sk-SECRET-123' });
     const control = {
@@ -1370,10 +1409,13 @@ describe('prompt answers through the router', () => {
       });
     };
     await click(flowSecretToken('run-12345678', 'api_token'));
-    expect((control.run.mock.calls[0] as any[])[0]).toMatchObject({
-      op: 'click',
-      dialogText: 'sk-SECRET-123',
-    });
+    const [sent, , , opts] = control.run.mock.calls[0] as any[];
+    // Neither the token nor the value travels in the op; the value is released
+    // only when the prompt opens.
+    expect(sent).toMatchObject({ op: 'click' });
+    expect(sent).not.toHaveProperty('dialogText');
+    expect(JSON.stringify(sent)).not.toContain('sk-SECRET-123');
+    expect(opts.promptAnswer('http://localhost:3000')).toEqual({ value: 'sk-SECRET-123' });
     expect(await click(flowSecretToken('run-other00', 'api_token'))).toMatchObject({
       ok: false,
       code: 'bad_request',

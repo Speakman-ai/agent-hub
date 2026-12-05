@@ -264,6 +264,20 @@ class DialogStop extends Error {
   }
 }
 
+/**
+ * A flow run's answer to a prompt, held in main: given the origin of the
+ * document that opened the prompt, the value, or why it is not sent there.
+ */
+export type PromptAnswer = (
+  openerOrigin: string | null,
+) => { value: string } | { value?: undefined; refused?: string };
+
+export interface ControlRunOptions {
+  worktree?: string | null;
+  /** Answers a prompt the op opens instead of the action's own dialog text. */
+  promptAnswer?: PromptAnswer;
+}
+
 interface TabControl {
   tabId: number;
   attachedSince: number;
@@ -496,6 +510,8 @@ export function createBrowserControl(deps: BrowserControlDeps) {
   const resolvePath = deps.resolvePath ?? resolveWorktreePath;
   const { browser, capture } = deps;
   const tabs = new Map<number, TabControl>();
+  /** The frame Chromium says opened each dialog. */
+  const dialogFrames = new WeakMap<DevtoolsDialogInfo, string>();
   const notes = new Map<number, TabNote>();
   const lastHuman = new Map<number, number>();
   const queues = new Map<number, Promise<unknown>>();
@@ -887,6 +903,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
           url: String(params?.url ?? ''),
           ...(type === 'prompt' ? { defaultPrompt: String(params?.defaultPrompt ?? '') } : {}),
         };
+        if (typeof params?.frameId === 'string') dialogFrames.set(dialog, params.frameId);
         tc.dialog = dialog;
         for (const l of [...tc.dialogListeners]) l(dialog);
         changed();
@@ -1295,6 +1312,43 @@ export function createBrowserControl(deps: BrowserControlDeps) {
   }
 
   /**
+   * The origin of the document that opened a dialog: its frame's URL, as
+   * Chromium reports it. When Chromium also named the frame, that frame's
+   * committed origin must be known and the same; an opaque, unread or
+   * different one (an about:blank, srcdoc or sandboxed frame) gives null.
+   */
+  function dialogOpenerOrigin(tc: TabControl, d: DevtoolsDialogInfo): string | null {
+    const fromUrl = webOriginOf(d.url);
+    const frameId = dialogFrames.get(d);
+    if (!frameId) return fromUrl;
+    const known = tc.frames.get(frameId)?.origin ?? null;
+    return known !== null && known === fromUrl ? fromUrl : null;
+  }
+
+  /**
+   * The text to type into a prompt the op accepts. A flow run's held answer is
+   * released only now, judged by the document that opened this prompt; the
+   * page's message is never consulted. Other dialogs get nothing.
+   */
+  function promptTextFor(
+    tc: TabControl,
+    d: DevtoolsDialogInfo,
+    a: DevtoolsControlAction,
+    promptAnswer: PromptAnswer | undefined,
+  ): string | undefined {
+    if (d.type !== 'prompt') return undefined;
+    if (!promptAnswer) return dialogTextOf(a);
+    const held = promptAnswer(dialogOpenerOrigin(tc, d));
+    if (held.value === undefined) {
+      throw new ControlError(
+        'refused',
+        `${held.refused ?? 'No value is held for this prompt.'} The prompt is still open in the Browser view for the person.`,
+      );
+    }
+    return held.value;
+  }
+
+  /**
    * The answer an op gives a dialog. Choosing in a confirm or prompt is input
    * to the document that asked; one from a frame of another site was never
    * checked under the site policy, so it is left for the human.
@@ -1397,26 +1451,32 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     handled: Array<DevtoolsDialogInfo & { accepted: boolean }>,
     body: () => Promise<T>,
     decide: (d: DevtoolsDialogInfo) => boolean | null = (d) => answerFor(tc, d, policy),
-    /** Typed into a prompt this op opens, when it accepts it. */
-    promptText?: string,
+    /** Typed into a prompt this op opens, when it accepts it; throws to leave it open and stop. */
+    promptText?: (d: DevtoolsDialogInfo) => string | undefined,
   ): Promise<T> {
     // Dialog events arrive outside the op's async context; answer within it,
     // so the answer meets the op's checks (site, Reset, takeover, still running).
     const scope = opScope.getStore();
-    let stop: ((d: DevtoolsDialogInfo) => void) | null = null;
+    let stop: ((err: Error) => void) | null = null;
     const stopped = new Promise<never>((_, reject) => {
-      stop = (d) => reject(new DialogStop(d));
+      stop = reject;
     });
     stopped.catch(() => {});
     const listener = (d: DevtoolsDialogInfo) => {
       const answer = decide(d);
       if (answer === null) {
-        stop?.(d);
+        stop?.(new DialogStop(d));
+        return;
+      }
+      let text: string | undefined;
+      try {
+        text = answer && d.type === 'prompt' ? promptText?.(d) : undefined;
+      } catch (err) {
+        stop?.(err as Error);
         return;
       }
       handled.push({ ...d, accepted: answer });
-      const send = () =>
-        answerDialog(tc, answer, answer && d.type === 'prompt' ? promptText : undefined);
+      const send = () => answerDialog(tc, answer, text);
       (scope ? opScope.run(scope, send) : send()).catch((err: unknown) => {
         log(`[control] answering a dialog failed: ${(err as Error)?.message ?? err}`);
       });
@@ -2104,6 +2164,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     a: DevtoolsControlAction,
     expectOrigin: string | null | undefined,
     worktree: string | null,
+    promptAnswer?: PromptAnswer,
   ): Promise<DevtoolsControlData> {
     const tabId = tc.tabId;
     const mark = navigationMark(tabId);
@@ -2138,12 +2199,10 @@ export function createBrowserControl(deps: BrowserControlDeps) {
             `A ${tc.dialog.type} dialog is open on this tab, and the page waits for it. Read it with {"op":"status"}, then answer it with {"op":"dialog","accept":true} or false (and "promptText" for a prompt), or pass "dialog":"accept" or "dismiss" with this op.`,
           );
         }
-        handled.push({ ...tc.dialog, accepted: answer });
-        await answerDialog(
-          tc,
-          answer,
-          answer && tc.dialog.type === 'prompt' ? dialogTextOf(a) : undefined,
-        );
+        const open = tc.dialog;
+        const text = answer ? promptTextFor(tc, open, a, promptAnswer) : undefined;
+        handled.push({ ...open, accepted: answer });
+        await answerDialog(tc, answer, text);
       }
       return withDialogs(
         tc,
@@ -2645,7 +2704,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
           }
         },
         undefined,
-        dialogTextOf(a),
+        (d) => promptTextFor(tc, d, a, promptAnswer),
       );
     }
   }
@@ -2817,7 +2876,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     a: DevtoolsControlAction,
     tabId: number | null,
     expectOrigin?: string | null,
-    opts: { worktree?: string | null } = {},
+    opts: ControlRunOptions = {},
   ): Promise<DevtoolsResult> {
     const worktree = opts.worktree !== undefined ? opts.worktree : (deps.worktree?.() ?? null);
     if (disposed) return fail(a.op, 'no_window', 'The Code mode window closed.', null);
@@ -2948,7 +3007,7 @@ export function createBrowserControl(deps: BrowserControlDeps) {
           await admit(scope, tabId);
           return holdWhile(tabId, async () => {
             const tc = await ensure(tabId);
-            return runOnTab(tc, a, expectOrigin, worktree);
+            return runOnTab(tc, a, expectOrigin, worktree, opts.promptAnswer);
           });
         }),
       );
@@ -3234,18 +3293,25 @@ export function createDevtoolsRouter(deps: {
         pinned = { ...action, text: held.value, secret: true };
       }
     }
+    let promptAnswer: PromptAnswer | undefined;
     if ('dialogText' in pinned && typeof pinned.dialogText === 'string') {
-      // The same for a prompt's answer the run asks for: typed into the prompt, never sent.
+      // The same for a prompt's answer the run asks for, released only when
+      // the prompt opens and judged by the document that opened it (which need
+      // not be the page the step started on), never sent.
       const token = parseFlowSecretToken(pinned.dialogText);
       if (token) {
-        const held = target.flowSecrets?.value(token.runId, token.name, req.expectOrigin);
-        if (held?.value === undefined) {
+        const secrets = target.flowSecrets;
+        if (!secrets?.holds(token.runId, token.name)) {
           return fail(
-            held?.refused ? 'refused' : 'bad_request',
-            held?.refused ?? `No value is held for placeholder {${token.name}} in this run.`,
+            'bad_request',
+            `No value is held for placeholder {${token.name}} in this run.`,
           );
         }
-        pinned = { ...pinned, dialogText: held.value } as DevtoolsControlAction;
+        const { dialogText: _token, ...rest } = pinned as DevtoolsControlAction & {
+          dialogText?: string;
+        };
+        pinned = rest as DevtoolsControlAction;
+        promptAnswer = (origin) => secrets.value(token.runId, token.name, origin, 'prompt');
       }
     }
     const tabId = pinned.op === 'new_tab' ? null : (pinned.tab ?? target.browser.state().activeId);
@@ -3255,7 +3321,10 @@ export function createDevtoolsRouter(deps: {
         `The page is paused in your debugger, so ${pinned.op} would wait until it runs again. Resume it first with {"op":"resume"}.`,
       );
     }
-    return target.control.run(pinned, tabId, req.expectOrigin, { worktree: target.folder });
+    return target.control.run(pinned, tabId, req.expectOrigin, {
+      worktree: target.folder,
+      ...(promptAnswer ? { promptAnswer } : {}),
+    });
   }
 
   /** The local server's flow-run bookkeeping: hold values, ask the person, end the run. */

@@ -11,6 +11,7 @@ import {
   describeFlowStep,
   exportFlowAsPlaywright,
   flowPlaceholders,
+  flowSiteSealInput,
   flowRoute,
   flowRouteSource,
   flowRouteMatches,
@@ -973,7 +974,7 @@ describe('placeholder sites and sources', () => {
       () => false,
     );
     expect(sealed).toEqual({
-      bindings: { answer: [{ site: 'https://a.example', seal: SEAL }] },
+      bindings: { answer: [{ site: 'https://a.example', seal: SEAL, use: 'prompt' }] },
       unbound: [],
     });
     // A base URL off loopback moves nothing.
@@ -984,6 +985,44 @@ describe('placeholder sites and sources', () => {
       () => false,
     );
     expect(off.bindings.password[0]).not.toHaveProperty('rebasedTo');
+  });
+
+  it('keeps a fill and a prompt answer on one site as two bindings, and names the prompt site', () => {
+    const steps = [
+      pw({ placeholder: 'token', site: 'https://a.example', siteSeal: SEAL }),
+      {
+        action: 'click' as const,
+        target: { selectors: [{ kind: 'text' as const, value: 'Go' }], desc: 'button "Go"' },
+        dialog: 'accept' as const,
+        dialogPlaceholder: 'answer',
+        dialogSite: 'https://pay.example',
+        dialogSiteSeal: SEAL,
+      },
+      {
+        action: 'click' as const,
+        target: { selectors: [{ kind: 'text' as const, value: 'Again' }] },
+        dialog: 'accept' as const,
+        dialogPlaceholder: 'token',
+        dialogSite: 'https://a.example',
+        dialogSiteSeal: SEAL,
+      },
+    ];
+    expect(flowPlaceholderBindings(steps as any, null, undefined, () => false).bindings).toEqual({
+      token: [
+        { site: 'https://a.example', seal: SEAL },
+        { site: 'https://a.example', seal: SEAL, use: 'prompt' },
+      ],
+      answer: [{ site: 'https://pay.example', seal: SEAL, use: 'prompt' }],
+    });
+    expect(flowPlaceholders(steps as any).find((p) => p.name === 'answer')!.label).toBe(
+      'the prompt button "Go" opens on https://pay.example',
+    );
+  });
+
+  it('seals a prompt answer apart from a fill', () => {
+    expect(flowSiteSealInput('p', 'https://a.example', 'prompt')).not.toBe(
+      flowSiteSealInput('p', 'https://a.example'),
+    );
   });
 
   it('records the origin main gives a typed field on its fill', () => {

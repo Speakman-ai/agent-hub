@@ -278,9 +278,20 @@ export function isFlowSiteOrigin(v: unknown): v is string {
   }
 }
 
-/** The text the desktop app seals for a secret fill: the placeholder and the page's origin. */
-export function flowSiteSealInput(placeholder: string, site: string): string {
-  return `agent-hub-flow-site\n${placeholder}\n${site}`;
+/**
+ * How a placeholder's value is used: typed into a field, or given as the
+ * answer to a page's prompt dialog. A seal is made for one use, so a fill's
+ * seal copied onto a prompt step (or the other way round) does not check out.
+ */
+export type FlowSealUse = 'fill' | 'prompt';
+
+/** The text the desktop app seals: the placeholder, the page's origin and the use. */
+export function flowSiteSealInput(
+  placeholder: string,
+  site: string,
+  use: FlowSealUse = 'fill',
+): string {
+  return `${use === 'prompt' ? 'agent-hub-flow-prompt' : 'agent-hub-flow-site'}\n${placeholder}\n${site}`;
 }
 
 /**
@@ -292,6 +303,8 @@ export interface FlowSiteBinding {
   site: string;
   seal: string;
   rebasedTo?: string;
+  /** Set for a prompt answer; a fill otherwise. */
+  use?: 'prompt';
 }
 
 /**
@@ -316,24 +329,33 @@ export function flowPlaceholderBindings(
       rebased = null;
     }
   }
-  const use = (name: string, site: string | undefined, seal: string | undefined) => {
+  const use = (
+    name: string,
+    site: string | undefined,
+    seal: string | undefined,
+    kind: FlowSealUse,
+  ) => {
     if (!site || !seal) {
       unbound.add(name);
       return;
     }
     const list = (bindings[name] ??= []);
-    if (list.some((b) => b.site === site && b.seal === seal)) return;
+    const prompt = kind === 'prompt';
+    if (list.some((b) => b.site === site && b.seal === seal && (b.use === 'prompt') === prompt)) {
+      return;
+    }
     list.push({
       site,
       seal,
       ...(rebased && site === flowOrigin ? { rebasedTo: rebased } : {}),
+      ...(prompt ? { use: 'prompt' as const } : {}),
     });
   };
   for (const s of steps) {
     if ('dialogPlaceholder' in s && s.dialogPlaceholder) {
-      use(s.dialogPlaceholder, s.dialogSite, s.dialogSiteSeal);
+      use(s.dialogPlaceholder, s.dialogSite, s.dialogSiteSeal, 'prompt');
     }
-    if (s.action === 'fill' && s.placeholder) use(s.placeholder, s.site, s.siteSeal);
+    if (s.action === 'fill' && s.placeholder) use(s.placeholder, s.site, s.siteSeal, 'fill');
   }
   for (const n of unbound) delete bindings[n];
   return { bindings, unbound: [...unbound] };
@@ -809,7 +831,9 @@ export function flowPlaceholders(steps: readonly FlowStep[]): FlowPlaceholder[] 
     const asked = 'dialogPlaceholder' in s ? s.dialogPlaceholder : undefined;
     if (asked && !out.has(asked)) {
       const on = 'target' in s && s.target ? (s.target.desc ?? asked) : asked;
-      out.set(asked, { name: asked, label: `the prompt ${on} opens`, secret: true });
+      // The page wrote the prompt's message, so the label names where it opens instead.
+      const where = 'dialogSite' in s && s.dialogSite ? ` on ${s.dialogSite}` : '';
+      out.set(asked, { name: asked, label: `the prompt ${on} opens${where}`, secret: true });
     }
   }
   return [...out.values()];
