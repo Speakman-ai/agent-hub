@@ -105,6 +105,12 @@ env:
   # Variable ECR_PUSH_ROLE_ARN to your account's CI push role ARN, so no
   # account-specific ARN ships in the public tree.
   AWS_ROLE_TO_ASSUME: ${{ vars.ECR_PUSH_ROLE_ARN }}
+  # Dual publish during a registry move (docs/deployment/ecr-registry-cutover.md).
+  # When ECR_MIRROR_REGISTRY is set, every image this run pushes is copied by
+  # digest to that registry too, through ECR_MIRROR_PUSH_ROLE_ARN (the push role
+  # of the account that owns it). Both unset, the default, skips the copy.
+  ECR_MIRROR_REGISTRY: ${{ vars.ECR_MIRROR_REGISTRY }}
+  ECR_MIRROR_ROLE_TO_ASSUME: ${{ vars.ECR_MIRROR_PUSH_ROLE_ARN }}
 
 jobs:
   push:
@@ -233,6 +239,7 @@ jobs:
 
           echo "sha_short=$SHA_SHORT" >> "$GITHUB_OUTPUT"
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "extra_tag=$EXTRA_TAG" >> "$GITHUB_OUTPUT"
           {
             echo "docker_tags_multi<<DOCKER_TAGS_EOF"
             echo "${ECR_PUBLIC_URI}:${SHA_SHORT}"
@@ -320,6 +327,75 @@ jobs:
           cache-from: type=gha,scope=agent-hub-desktop
           cache-to: type=gha,mode=max,scope=agent-hub-desktop,ignore-error=true
 
+      # Runs after every primary push so a mirror problem never costs the
+      # primary images. A failure here fails the job, which holds the rollout:
+      # the point of dual publish is that both registries hold the same tags.
+      - name: Check mirror registry settings
+        id: mirror
+        run: |
+          if [[ -z "$ECR_MIRROR_REGISTRY" ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$ECR_MIRROR_ROLE_TO_ASSUME" ]]; then
+            echo "::error::ECR_MIRROR_REGISTRY is set but ECR_MIRROR_PUSH_ROLE_ARN is not. Set both to dual publish, or unset ECR_MIRROR_REGISTRY."
+            exit 1
+          fi
+          primary="${ECR_PUBLIC_URI%/agent-hub}"
+          if [[ "${ECR_MIRROR_REGISTRY%/}" == "$primary" ]]; then
+            echo "::error::ECR_MIRROR_REGISTRY equals the primary registry ($primary). Point it at the other registry or unset it."
+            exit 1
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "primary=$primary" >> "$GITHUB_OUTPUT"
+
+      # docker keeps one login per host and both registries live on
+      # public.ecr.aws, so the mirror account's token replaces the primary one
+      # here. Pulls from the primary stay possible: its repos are public.
+      - name: Configure AWS credentials for the mirror registry (OIDC)
+        if: steps.mirror.outputs.enabled == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ECR_MIRROR_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Copy images to the mirror registry
+        if: steps.mirror.outputs.enabled == 'true'
+        env:
+          PRIMARY: ${{ steps.mirror.outputs.primary }}
+          SERVER_DIGEST: ${{ steps.build.outputs.digest }}
+          RUNNER_DIGEST: ${{ steps.build_runner.outputs.digest }}
+          DESKTOP_DIGEST: ${{ steps.build_desktop.outputs.digest }}
+          ST_SHA: ${{ steps.tags.outputs.sha_short }}
+          ST_BRANCH: ${{ steps.tags.outputs.branch }}
+          ST_EXTRA: ${{ steps.tags.outputs.extra_tag }}
+        run: |
+          set -euo pipefail
+          aws ecr-public get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin public.ecr.aws
+          MIRROR="${ECR_MIRROR_REGISTRY%/}"
+          tag_args=(--tag "$ST_SHA" --tag "$ST_BRANCH")
+          if [[ -n "$ST_EXTRA" && "$ST_EXTRA" != "$ST_BRANCH" ]]; then
+            tag_args+=(--tag "$ST_EXTRA")
+          fi
+          copy() {
+            ops/scripts/ecr-public-copy-images.sh --from "$PRIMARY" --to "$MIRROR" \
+              --repo "$1" --source "$2" "${tag_args[@]}"
+          }
+          copy agent-hub "$SERVER_DIGEST"
+          copy agent-hub-finalize-runner "$RUNNER_DIGEST"
+          # Same rule as the primary push: the desktop image is optional.
+          if [[ -n "$DESKTOP_DIGEST" ]]; then
+            copy "$ECR_PUBLIC_DESKTOP_REPO" "$DESKTOP_DIGEST" \
+              || echo "::warning title=Desktop image not mirrored::Copy of ${ECR_PUBLIC_DESKTOP_REPO} to ${MIRROR} failed. Create the repo there (ops/terraform/ecr-public.tf)."
+          fi
+          {
+            echo "### Mirrored to ${MIRROR}"
+            echo ""
+            echo "Tags: ${ST_SHA}, ${ST_BRANCH}${ST_EXTRA:+, ${ST_EXTRA}}"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Summary
         env:
           ST_SHA: ${{ steps.tags.outputs.sha_short }}
@@ -388,6 +464,10 @@ jobs:
       # image was live and correct while CI reported a failed rollout. On a main
       # build this resolves to `main`, unchanged.
       DEPLOY_TAG: ${{ needs.push.outputs.moving_tag || 'main' }}
+      # Registry the Hub pulls from. Written to /etc/agent-hub/image-registry
+      # only when the ECR_REGISTRY Variable is set, so hosts on a registry the
+      # Variable never named keep their baked image URIs.
+      IMAGE_REGISTRY_OVERRIDE: ${{ vars.ECR_REGISTRY }}
 
     steps:
       - name: Configure AWS credentials (OIDC)
@@ -452,6 +532,57 @@ jobs:
           if not m:
               raise SystemExit("could not find IMAGE_URI insertion point in agenthub-server-run.sh")
           path.write_text(text[: m.end()] + "\n" + block + text[m.end() :])
+          path.chmod(0o755)
+          print("patched", path)
+          PY
+          }
+          # The host run script is written once at first boot and pulls the
+          # registry baked into it. Insert a registry override ahead of the first
+          # pull, so a registry move is a Variable change plus a restart. Kept out
+          # of the user-data template on purpose: a rendered user-data change makes
+          # the release Terraform apply stop and start the Hub instance.
+          ensure_image_registry_override() {
+            local script=/usr/local/bin/agenthub-server-run.sh
+            if [ ! -f "$script" ]; then
+              echo "WARN: $script missing; cannot ensure image-registry override" >&2
+              return 0
+            fi
+            if grep -q '/etc/agent-hub/image-registry' "$script"; then
+              return 0
+            fi
+            echo "Patching $script to honor /etc/agent-hub/image-registry (stale host script)"
+            sudo env AGENTHUB_RUN_SCRIPT="$script" python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          path = Path(os.environ["AGENTHUB_RUN_SCRIPT"])
+          text = path.read_text()
+          if "/etc/agent-hub/image-registry" in text:
+              raise SystemExit(0)
+          block = """# Registry override: the rollout writes the registry base (public.ecr.aws/<alias>)
+          # here when the ECR_REGISTRY Variable is set. Repo names and tags are kept.
+          if [ -f /etc/agent-hub/image-registry ]; then
+            IMAGE_REGISTRY="$(tr -d '[:space:]' < /etc/agent-hub/image-registry)"
+            IMAGE_REGISTRY="${IMAGE_REGISTRY%/}"
+            if [ -n "$IMAGE_REGISTRY" ]; then
+              IMAGE_URI="$IMAGE_REGISTRY/${IMAGE_URI##*/}"
+              if [ -n "${RUNNER_IMAGE_URI:-}" ]; then
+                RUNNER_IMAGE_URI="$IMAGE_REGISTRY/${RUNNER_IMAGE_URI##*/}"
+              fi
+              if [ -n "${DESKTOP_IMAGE_URI:-}" ]; then
+                DESKTOP_IMAGE_URI="$IMAGE_REGISTRY/${DESKTOP_IMAGE_URI##*/}"
+              fi
+              if [ -n "${DESKTOP_DEFAULT_URI:-}" ]; then
+                DESKTOP_DEFAULT_URI="$IMAGE_REGISTRY/${DESKTOP_DEFAULT_URI##*/}"
+              fi
+            fi
+          fi
+
+          """
+          m = re.search(r"^PULL_OK=0\s*$", text, re.M)
+          if not m:
+              raise SystemExit("could not find PULL_OK insertion point in agenthub-server-run.sh")
+          path.write_text(text[: m.start()] + block + text[m.start() :])
           path.chmod(0o755)
           print("patched", path)
           PY
@@ -541,6 +672,7 @@ jobs:
           EXPECTED_DIGEST="$EXPECTED_DIGEST"
           DEPLOY_TAG="$DEPLOY_TAG"
           DESKTOP_IMAGE_REPO="$ECR_PUBLIC_DESKTOP_URI"
+          IMAGE_REGISTRY="$IMAGE_REGISTRY_OVERRIDE"
           ${ENSURE_IMAGE_TAG_OVERRIDE}
           if [ -f "\$DATA_ROOT/data/config.json" ]; then
             sudo cp -a "\$DATA_ROOT/data/config.json" /tmp/agent-hub-config.json
@@ -556,6 +688,10 @@ jobs:
           sudo install -d -m 0755 /etc/agent-hub
           printf '%s\n' "\$DEPLOY_TAG" | sudo tee /etc/agent-hub/image-tag >/dev/null
           ensure_image_tag_override
+          if [ -n "\$IMAGE_REGISTRY" ]; then
+            printf '%s\n' "\$IMAGE_REGISTRY" | sudo tee /etc/agent-hub/image-registry >/dev/null
+            ensure_image_registry_override
+          fi
           ensure_desktop_image
           sudo systemctl start agenthub-server
           sudo systemctl is-active agenthub-server
@@ -627,10 +763,15 @@ jobs:
           EXPECTED_DIGEST="$EXPECTED_DIGEST"
           DEPLOY_TAG="$DEPLOY_TAG"
           DESKTOP_IMAGE_REPO="$ECR_PUBLIC_DESKTOP_URI"
+          IMAGE_REGISTRY="$IMAGE_REGISTRY_OVERRIDE"
           ${ENSURE_IMAGE_TAG_OVERRIDE}
           sudo install -d -m 0755 /etc/agent-hub
           printf '%s\n' "\$DEPLOY_TAG" | sudo tee /etc/agent-hub/image-tag >/dev/null
           ensure_image_tag_override
+          if [ -n "\$IMAGE_REGISTRY" ]; then
+            printf '%s\n' "\$IMAGE_REGISTRY" | sudo tee /etc/agent-hub/image-registry >/dev/null
+            ensure_image_registry_override
+          fi
           ensure_desktop_image
           sudo systemctl restart agenthub-server
           sudo systemctl is-active agenthub-server

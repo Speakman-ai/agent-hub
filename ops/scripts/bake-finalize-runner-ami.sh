@@ -11,7 +11,9 @@
 #
 # Env:
 #   FLEET              dev | prod (required for auto subnet/SG/profile discovery)
-#   RUNNER_IMAGE       image:tag to pre-pull (default :main)
+#   RUNNER_IMAGE       image:tag to pre-pull (default <ECR_REGISTRY>/agent-hub-finalize-runner:main)
+#   ECR_REGISTRY       registry base for the default RUNNER_IMAGE (same value as
+#                      the ECR_REGISTRY GitHub Variable)
 #   AWS_REGION         default us-east-2
 #   SUBNET_ID / SG_ID / INSTANCE_PROFILE — optional overrides
 #   BUILD_INSTANCE_TYPE / BUILD_ROOT_GB
@@ -24,7 +26,8 @@ set -euo pipefail
 
 R="${AWS_REGION:-us-east-2}"
 FLEET="${FLEET:-}"
-RUNNER="${RUNNER_IMAGE:-public.ecr.aws/h9t4v7h0/agent-hub-finalize-runner:main}"
+ECR_BASE="${ECR_REGISTRY:-public.ecr.aws/h9t4v7h0}"
+RUNNER="${RUNNER_IMAGE:-${ECR_BASE%/}/agent-hub-finalize-runner:main}"
 TYPE="${BUILD_INSTANCE_TYPE:-m7i.large}"
 ROOT_GB="${BUILD_ROOT_GB:-40}"
 NAME_PREFIX="${AMI_NAME_PREFIX:-agenthub-finalize-runner-baked}"

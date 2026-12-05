@@ -319,7 +319,21 @@ locals {
     if contains(local.hub_env_managed_key_inventory, split("=", line)[0])
   ]
 
-  agent_hub_image_uri_trim = trimspace(var.agent_hub_image_uri)
+  # Registry override (ECR_REGISTRY in CI): swap everything before the repo
+  # name, keep repo and tag. Empty leaves the given URIs untouched.
+  agent_hub_image_registry  = trimsuffix(trimspace(var.agent_hub_image_registry), "/")
+  agent_hub_image_uri_given = trimspace(var.agent_hub_image_uri)
+  agent_hub_image_uri_trim = (
+    local.agent_hub_image_registry != "" && local.agent_hub_image_uri_given != ""
+    ? "${local.agent_hub_image_registry}/${element(split("/", local.agent_hub_image_uri_given), length(split("/", local.agent_hub_image_uri_given)) - 1)}"
+    : local.agent_hub_image_uri_given
+  )
+  # Registry base for the ecr_public_* URI outputs.
+  ecr_public_registry_base = (
+    local.agent_hub_image_registry != ""
+    ? local.agent_hub_image_registry
+    : "public.ecr.aws/${var.ecr_public_registry_alias}"
+  )
   # Same tag as the server image; CI pushes both repos on every main merge.
   agent_hub_finalize_runner_image_uri = (
     length(local.agent_hub_image_uri_trim) > 0
@@ -339,6 +353,19 @@ locals {
       "/${var.ecr_public_desktop_repo_name}:",
     )
     : ""
+  )
+  # Fleet image: an explicit finalize_agent_image_uri (release-all passes the
+  # tag it just pushed) follows the registry override too, so the Hub and the
+  # fleet always pull from the same registry.
+  finalize_agent_image_uri_given = trimspace(var.finalize_agent_image_uri)
+  finalize_agent_image_uri_effective = (
+    local.finalize_agent_image_uri_given == ""
+    ? local.agent_hub_finalize_runner_image_uri
+    : (
+      local.agent_hub_image_registry != ""
+      ? "${local.agent_hub_image_registry}/${element(split("/", local.finalize_agent_image_uri_given), length(split("/", local.finalize_agent_image_uri_given)) - 1)}"
+      : local.finalize_agent_image_uri_given
+    )
   )
   use_ecr_pull = var.bootstrap_agent_hub && length(local.agent_hub_image_uri_trim) > 0
   # When ECR pull is active it takes precedence over docker-build-from-clone.

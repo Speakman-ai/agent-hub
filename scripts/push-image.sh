@@ -10,6 +10,7 @@
 # Usage:
 #   AWS_PROFILE=dev scripts/push-image.sh              # tags :<short-sha> + :<branch>
 #   AWS_PROFILE=dev scripts/push-image.sh --tag rc1    # adds :rc1 on top of the above
+#   ECR_REGISTRY=public.ecr.aws/<alias> scripts/push-image.sh   # another registry
 #
 # The GitHub Actions workflow (.github/workflows/push-image.yml) does the same
 # thing on every merge to main; this script is for one-off out-of-band pushes
@@ -18,15 +19,16 @@
 set -euo pipefail
 
 REGION="us-east-1"                           # ECR Public API is us-east-1
-ECR_URI="public.ecr.aws/h9t4v7h0/agent-hub"  # Alias + repo; update here if the
-                                             # vanity alias "agenthub" is ever approved
+# Registry base, same value as the ECR_REGISTRY GitHub Variable CI pushes to.
+ECR_URI="${ECR_REGISTRY:-public.ecr.aws/h9t4v7h0}"
+ECR_URI="${ECR_URI%/}/agent-hub"
 
 EXTRA_TAG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --tag) EXTRA_TAG="$2"; shift 2 ;;
     --help|-h)
-      sed -n '2,18p' "$0"
+      sed -n '2,19p' "$0"
       exit 0
       ;;
     *)

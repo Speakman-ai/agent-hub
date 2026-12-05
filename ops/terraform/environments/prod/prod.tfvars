@@ -33,8 +33,15 @@ enable_instance_ssm = true
 ssh_cidr_blocks     = []
 
 # ── App image: published :main from public ECR ──────────────────────────────
+# The registry part is replaced by agent_hub_image_registry, which release-all.yml
+# fills from the ECR_REGISTRY GitHub Variable; this URI supplies the repo and tag.
+# Registry moves: docs/deployment/ecr-registry-cutover.md.
 bootstrap_agent_hub = true
 agent_hub_image_uri = "public.ecr.aws/h9t4v7h0/agent-hub:main"
+
+# ECR Public repos (server, runner, desktop) in this account, us-east-1.
+# Additive: empty until CI publishes to them. See ecr-public.tf.
+manage_ecr_public_repositories = true
 
 manage_github_oidc_role             = true
 create_github_oidc_provider         = true

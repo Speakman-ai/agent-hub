@@ -185,9 +185,26 @@ variable "ecr_public_desktop_repo_name" {
 }
 
 variable "ecr_public_registry_alias" {
-  description = "ECR Public registry alias — the URL path between public.ecr.aws/ and the repo name. AWS auto-assigned \"h9t4v7h0\" on first repo creation in this account; a vanity alias like \"agenthub\" can be requested via the console (same-day AWS approval) and both URIs keep working."
+  description = "Vendor default ECR Public registry alias (the path between public.ecr.aws/ and the repo name), used by the ecr_public_* URI outputs when agent_hub_image_registry is empty. Keep it equal to the fallback in the workflows; server/ecr-registry-default.test.ts enforces that."
   type        = string
   default     = "h9t4v7h0"
+}
+
+variable "agent_hub_image_registry" {
+  description = "Registry base the Hub, Finalize runner and desktop images are pulled from, e.g. `public.ecr.aws/<alias>`. When set, it replaces the registry part of agent_hub_image_uri (and the runner and desktop URIs derived from it) and of finalize_agent_image_uri; repo names and tags are kept. release-all.yml fills it from the ECR_REGISTRY GitHub Variable, so the registry is named in one place. Empty keeps the URIs exactly as given."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.agent_hub_image_registry == "" || can(regex("^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*/?$", var.agent_hub_image_registry))
+    error_message = "agent_hub_image_registry must be a registry base without a repo name or tag, e.g. public.ecr.aws/<alias>."
+  }
+}
+
+variable "manage_ecr_public_repositories" {
+  description = "If true, create the ECR Public repositories (server, Finalize runner, desktop) in this account through the us-east-1 provider. Set in exactly one stack per account; the repos carry prevent_destroy. See ecr-public.tf."
+  type        = bool
+  default     = false
 }
 
 # --- GitHub Actions OIDC (CI image push) -------------------------------------

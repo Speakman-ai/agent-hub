@@ -13,6 +13,7 @@ directory instead and is wired to an npm script.
 | `bake-finalize-runner-ami.sh` | Bake a custom AMI for the Finalize runner fleet with the runner image pre-pulled (cuts cold provision from ~3–4 min toward ~1 min). **CI:** `Release` rebakes prod for `:vX.Y.Z`. DEV fleet bake is parked (DEV Hub decommissioned). Manual: `FLEET=prod RUNNER_IMAGE=… ./ops/scripts/bake-finalize-runner-ami.sh`, then pin. |
 | `pin-finalize-runner-ami.sh` | Point the fleet launch template at a baked AMI and write SSM `/agenthub/<fleet>/finalize-runner-ami-id` — **no instance refresh** (in-flight hosts keep working; only new scale-outs use the AMI). Used by `.github/workflows/bake-finalize-runner-ami.yml`. |
 | `prune-finalize-runner-amis.sh` | Keep the newest `KEEP` (default 3) bake AMIs per fleet; deregister older ones and delete their snapshots. Skips the SSM-pinned AMI and any AMI still on an instance. Runs automatically after each successful CI bake. |
+| `ecr-public-copy-images.sh` | Copy an image between ECR Public registries by digest, without rebuilding, and check both serve the same digest. **CI:** the publish workflow runs it after each push when `ECR_MIRROR_REGISTRY` is set (dual publish). Manual: seeding tags during a registry move, see `docs/deployment/ecr-registry-cutover.md`. |
 
 ## Finalize runner AMI cadence
 

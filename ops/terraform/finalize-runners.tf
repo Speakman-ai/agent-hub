@@ -36,11 +36,7 @@ module "finalize_runners" {
 
   task_protection_expiry_minutes = var.finalize_task_protection_expiry_minutes
 
-  agent_image_uri = (
-    trimspace(var.finalize_agent_image_uri) != ""
-    ? var.finalize_agent_image_uri
-    : local.agent_hub_finalize_runner_image_uri
-  )
+  agent_image_uri = local.finalize_agent_image_uri_effective
   hub_url = (
     var.public_fqdn != null && trimspace(var.public_fqdn) != ""
     ? "https://${trimsuffix(trimspace(var.public_fqdn), "/")}"

@@ -540,6 +540,7 @@ jobs:
           FINALIZE_WORKTREE_BUCKET_NAME: ${{ vars.FINALIZE_WORKTREE_BUCKET_NAME }}
           AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
           AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
         run: |
           set -euo pipefail
           append_tf_var() {
@@ -579,6 +580,11 @@ jobs:
           append_tf_var TF_VAR_finalize_runner_ami_id "${FINALIZE_RUNNER_AMI_ID}"
           append_tf_var TF_VAR_finalize_cache_bucket_name "${FINALIZE_CACHE_BUCKET_NAME}"
           append_tf_var TF_VAR_finalize_worktree_bucket_name "${FINALIZE_WORKTREE_BUCKET_NAME}"
+          # Optional — the registry the Hub and the fleet pull from. Same
+          # Variable the image push and the Hub rollout use, so a registry move
+          # is one Variable change (docs/deployment/ecr-registry-cutover.md).
+          # Unset keeps the image URIs in prod.tfvars as written.
+          append_tf_var TF_VAR_agent_hub_image_registry "${ECR_REGISTRY}"
 
       # Backend values are non-secret; passed inline so no backend.hcl is needed.
       - name: Terraform init
