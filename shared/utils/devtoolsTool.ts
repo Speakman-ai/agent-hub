@@ -42,6 +42,36 @@ export type DevtoolsReadOp = (typeof DEVTOOLS_READ_OPS)[number];
 export const DEVTOOLS_OPS: readonly string[] = [...DEVTOOLS_READ_OPS];
 export const DEVTOOLS_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_OPS);
 
+/**
+ * What a devtools op does to a site, which decides how the site policy
+ * treats it off loopback (loopback is always open):
+ * - `read`: plain reads. Refused on a blocked site, free elsewhere.
+ * - `read_sensitive`: storage and request or response bodies. An `ask` site
+ *   raises an approval.
+ * - `evaluate`, `write_storage`, `intercept`, `pause`: script evaluation,
+ *   cookie or storage writes, request interception or modification, pausing
+ *   the page in the JS debugger. They ask on every site the human has not
+ *   allowed (an allow policy or an Always allow rule), not only `ask` sites.
+ */
+export const DEVTOOLS_ACTION_KINDS = [
+  'read',
+  'read_sensitive',
+  'evaluate',
+  'write_storage',
+  'intercept',
+  'pause',
+] as const;
+export type DevtoolsActionKind = (typeof DEVTOOLS_ACTION_KINDS)[number];
+
+export function isDevtoolsActionKind(v: unknown): v is DevtoolsActionKind {
+  return typeof v === 'string' && (DEVTOOLS_ACTION_KINDS as readonly string[]).includes(v);
+}
+
+/** Kinds that change the page or what it sends; they need an allowed site or an approval. */
+export function devtoolsKindIsControl(kind: DevtoolsActionKind): boolean {
+  return kind !== 'read' && kind !== 'read_sensitive';
+}
+
 export const DEVTOOLS_LIST_DEFAULT_LIMIT = { console: 50, errors: 20, network: 50 } as const;
 export const DEVTOOLS_LIST_MAX_LIMIT = 200;
 export const DEVTOOLS_DOM_DEFAULT_CHARS = 4000;

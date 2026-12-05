@@ -10,20 +10,34 @@
  * request names the session and its Hub, and main answers only from that
  * session's own window.
  *
- * Policy, decided here before the op runs:
+ * Policy, decided here before the op runs, through `DevtoolsSitePolicy`
+ * (devtools-site-policy.ts), which asks the local profile for a local
+ * session and the session's Hub for a desktop-run one:
  * - Tabs on loopback origins (the user's dev servers) are open.
  * - On any other origin the browser profile's site policy applies: a blocked
  *   site refuses every op. Storage reads and request or response bodies
  *   expose what the page holds, so on an `ask` site they raise the same
  *   approval a click does. Everything else reads freely.
+ * - Which site counts: page-level ops are judged by the tab's document
+ *   origin (and, for screenshots and accessibility, every frame's). A
+ *   network record is refused when the document that made it or any URL it
+ *   holds is on a blocked site, so a page on an allowed site loading from a
+ *   blocked one is not read. A body's approval is asked for the request's
+ *   own site, whose data the body is.
  * - Masking (cookies, credential headers, secret-looking storage values) is
  *   applied in Electron and stays on unless the user turned it off for the site.
  *
  * Op names and arguments are in shared/utils/devtoolsTool.ts.
  */
-import type { BrowserDomainGate, BrowserGateResult } from '../browser-domain-policy.js';
+import type { BrowserGateResult } from '../browser-domain-policy.js';
 import { logBrowserToolAudit, redactUrlForBrowserAudit } from '../browser-tool-audit.js';
-import { isLoopbackHost } from '../loopback-host.js';
+import {
+  NO_SITE_POLICY,
+  isLoopbackPageUrl,
+  type DevtoolsSitePolicy,
+  type DevtoolsSiteSnapshot,
+  type HubSitePolicyClient,
+} from './devtools-site-policy.js';
 import { clipUtf8StringToMaxBytes } from '../utf8-clip.js';
 import {
   readsChildFrames,
@@ -59,6 +73,8 @@ export type DevtoolsDriveFn = (
 /** Process-wide handle, set at boot in the desktop app's local server. Null elsewhere. */
 export interface DevtoolsContext {
   drive: DevtoolsDriveFn;
+  /** The line to desktop-run sessions' Hubs, for their site policy and approvals. */
+  hubSitePolicy?: HubSitePolicyClient | null;
 }
 
 let current: DevtoolsContext | null = null;
@@ -82,14 +98,8 @@ export interface DevtoolsStepOutcome {
 export interface DevtoolsStepDeps {
   /** Null outside the desktop app. */
   context: DevtoolsContext | null;
-  /** The browser profile's site policy; absent when the session has no profile. */
-  gate?: BrowserDomainGate;
-  /**
-   * The session belongs to a cloud Hub whose site policy and approvals this
-   * machine cannot check. Only loopback content is read for it; everything
-   * else is refused, never read on the strength of a local policy.
-   */
-  hubPolicyUnavailable?: boolean;
+  /** The session's site policy and approvals; absent when no policy applies. */
+  sitePolicy?: DevtoolsSitePolicy;
   /** Persist a screenshot; returns observation lines naming the file. */
   saveScreenshot?: (imageBase64: string, mime: string) => string[];
   audit?: typeof logBrowserToolAudit;
@@ -101,18 +111,7 @@ export const DEVTOOLS_NOT_HERE_MARKDOWN = [
   'The `devtools` tool reads the debug browser of a Code mode window in the Agent Hub desktop app, and this session is not running there. Use `preview` or `browser` to look at pages instead, or ask the human to open the session in Code mode on their computer.',
 ].join('\n');
 
-/** Whether a tab URL is one of the user's local dev origins, which the agent may read freely. */
-export function isLoopbackPageUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-    const host = u.hostname.toLowerCase();
-    if (!host) return false;
-    return isLoopbackHost(host) || host === 'localhost.' || host.endsWith('.localhost');
-  } catch {
-    return false;
-  }
-}
+export { isLoopbackPageUrl };
 
 function originOf(url: string): string | null {
   try {
@@ -157,26 +156,27 @@ export function recordUrls(rec: CaptureRecord): Array<{ value: string; urlField:
 }
 
 /**
- * Why a site may not be read: the profile blocks it, its policy cannot be
- * checked here (a cloud session), or the page names no site to check.
+ * Why a site may not be read: the profile blocks it, its policy could not be
+ * read (the Hub is unreachable or too old), or the page names no site to check.
  */
 export interface SiteRefusal {
   site: string;
   reason: 'blocked' | 'unverifiable' | 'unknown_origin';
+  /** For `unverifiable`: why the policy could not be read. */
+  why?: string;
 }
 
-type SitePolicy = Pick<DevtoolsStepDeps, 'gate' | 'hubPolicyUnavailable'>;
+type SitePolicy = DevtoolsSiteSnapshot;
 
 /** A policy applies: reads off loopback must be judged, so an unnameable site fails closed. */
 function policyApplies(policy: SitePolicy): boolean {
-  return !!policy.hubPolicyUnavailable || !!policy.gate?.blockedBy;
+  return policy.applies || !!policy.unavailable;
 }
 
 /**
  * The one site check every read goes through, for a URL or an origin.
  * Loopback is always readable. A web site is refused when the profile
- * blocks it, or always for a cloud session run here (its Hub's policy is not
- * available). A value that names no site (about:blank, data:, an opaque
+ * blocks it, or always when the policy could not be read. A value that names no site (about:blank, data:, an opaque
  * origin) is refused whenever a policy applies, since the document behind
  * it may belong to any site.
  */
@@ -188,10 +188,8 @@ export function siteRefusal(url: string, policy: SitePolicy): SiteRefusal | null
   }
   if (isLoopbackPageUrl(origin.replace(/^ws/, 'http'))) return null;
   const site = new URL(origin).hostname;
-  if (policy.hubPolicyUnavailable) return { site, reason: 'unverifiable' };
-  return policy.gate?.blockedBy?.(origin.replace(/^ws/, 'http') + '/')
-    ? { site, reason: 'blocked' }
-    : null;
+  if (policy.unavailable) return { site, reason: 'unverifiable', why: policy.unavailable };
+  return policy.blockedBy(origin.replace(/^ws/, 'http') + '/') ? { site, reason: 'blocked' } : null;
 }
 
 /** The check for a tab: by the document's own origin, which an about:blank page hides. */
@@ -260,7 +258,7 @@ function refusalMarkdown(op: string, what: string, refusal: SiteRefusal): string
       ? `${refusal.site} is blocked by the human's browser profile policy. Do not read it another way.`
       : refusal.reason === 'unknown_origin'
         ? `the page (${refusal.site}) has no site the host can identify, for example an about:blank or data: page another site wrote, so it is not read while a site policy applies.`
-        : `This session belongs to a cloud Hub, and that Hub's site policy and approvals cannot be checked on this computer, so the devtools tool reads only local dev origins (localhost) for it. ${refusal.site} was not read.`;
+        : `the site policy could not be checked (${refusal.why ?? 'unavailable'}), so the devtools tool reads only local dev origins (localhost) until it can. ${refusal.site} was not read.`;
   return [
     `## Devtools: ${op} refused`,
     '',
@@ -709,6 +707,9 @@ export async function runDevtoolsReActStep(
     );
   }
   const { drive } = deps.context;
+  // One read of the policy per op: every site check below uses it. It is
+  // read again after an approval wait, which can last hours.
+  let policy = deps.sitePolicy ? await deps.sitePolicy.snapshot() : NO_SITE_POLICY;
 
   if (op === 'tabs') {
     const r = await drive(sessionId, action);
@@ -729,7 +730,7 @@ export async function runDevtoolsReActStep(
         ? {
             ...r.data,
             tabs: r.data.tabs.map((t) => {
-              const refusal = tabRefusal(t, deps);
+              const refusal = tabRefusal(t, policy);
               return refusal
                 ? {
                     ...t,
@@ -828,19 +829,29 @@ export async function runDevtoolsReActStep(
       verdict.hostDetail,
       at,
     );
-  /** Approval for a sensitive read on `at`, when the profile asks for one. */
+  /** Approval for a sensitive read on `at`, when the policy asks for one. */
   const approve = async (approvalOp: string, at: string, description: string) => {
-    if (!deps.gate || !originOf(at) || isLoopbackPageUrl(at)) return null;
-    const verdict = await deps.gate({ op: approvalOp, url: at, gated: true, description });
-    return verdict.proceed ? null : verdict;
+    if (!deps.sitePolicy || !originOf(at) || isLoopbackPageUrl(at)) return null;
+    const verdict = await deps.sitePolicy.authorize({
+      kind: 'read_sensitive',
+      action: approvalOp,
+      url: at,
+      description,
+    });
+    if (!verdict.proceed) return verdict;
+    // Rules may have changed while the human decided; an unreadable policy
+    // now refuses everything off loopback.
+    policy = await deps.sitePolicy.snapshot();
+    return null;
   };
+  const tabRefusalNow = () =>
+    tabRefusal(target, policy) ??
+    (readsChildFrames(action.op) ? framesRefusal(target.frameOrigins, policy) : null);
 
   // The tab's own site: refused sites refuse every op; storage on an "ask"
   // site needs approval. Bodies are judged by their request below.
   {
-    const refusal =
-      tabRefusal(target, deps) ??
-      (readsChildFrames(action.op) ? framesRefusal(target.frameOrigins, deps) : null);
+    const refusal = tabRefusalNow();
     if (refusal) return refuse(refusal, `Tab ${target.id}`, url);
     if (action.op === 'storage' && origin) {
       const denied = await approve(
@@ -849,6 +860,8 @@ export async function runDevtoolsReActStep(
         `Read cookies and storage of ${origin} in the debug browser`,
       );
       if (denied) return refused(denied, url);
+      const after = tabRefusalNow();
+      if (after) return refuse(after, `Tab ${target.id}`, url);
     }
   }
 
@@ -862,7 +875,7 @@ export async function runDevtoolsReActStep(
       r = head;
     } else {
       const rec = head.data.record;
-      const refusal = recordRefusal(rec, deps);
+      const refusal = recordRefusal(rec, policy);
       if (refusal) return refuse(refusal, `Request #${rec.id}`, rec.url);
       const denied = await approve(
         'devtools_body',
@@ -870,6 +883,11 @@ export async function runDevtoolsReActStep(
         `Read the ${pinned.body} body of ${pinned.body === 'request' ? 'a request to' : 'a response from'} ${originOf(rec.url)} in the debug browser`,
       );
       if (denied) return refused(denied, rec.url);
+      // The page and every site the request involves, judged by the policy as it is now.
+      const tabAfter = tabRefusalNow();
+      if (tabAfter) return refuse(tabAfter, `Tab ${target.id}`, url);
+      const recAfter = recordRefusal(rec, policy);
+      if (recAfter) return refuse(recAfter, `Request #${rec.id}`, rec.url);
       r = await drive(
         sessionId,
         { ...pinned, id: rec.id },
@@ -894,18 +912,18 @@ export async function runDevtoolsReActStep(
   }
   if (r.ok && readsChildFrames(r.data.op)) {
     // Frames loaded while the read ran are judged as they were at its end.
-    const refusal = framesRefusal(r.tab?.frameOrigins, deps);
+    const refusal = framesRefusal(r.tab?.frameOrigins, policy);
     if (refusal) return refuse(refusal, `A frame in tab ${r.tab?.id ?? ''}`, url);
   }
   if (r.ok && r.data.op === 'network_detail') {
-    const refusal = recordRefusal(r.data.record, deps);
+    const refusal = recordRefusal(r.data.record, policy);
     if (refusal) return refuse(refusal, `Request #${r.data.record.id}`, r.data.record.url);
   }
   let withheld = 0;
   if (r.ok && (r.data.op === 'console' || r.data.op === 'errors' || r.data.op === 'network')) {
     // Buffers keep records across navigations: a record made on a refused
     // site stays out even after the tab moved to an allowed one.
-    const kept = r.data.records.filter((rec) => !recordRefusal(rec, deps));
+    const kept = r.data.records.filter((rec) => !recordRefusal(rec, policy));
     withheld = r.data.records.length - kept.length;
     r = { ...r, data: { ...r.data, records: kept } as DevtoolsOkData };
   }
@@ -925,8 +943,8 @@ export async function runDevtoolsReActStep(
     lines.splice(
       3,
       0,
-      deps.hubPolicyUnavailable
-        ? `${withheld} record(s) from sites other than localhost were withheld: this cloud session's site policy cannot be checked here.`
+      policy.unavailable
+        ? `${withheld} record(s) from sites other than localhost were withheld: the site policy could not be checked (${policy.unavailable}).`
         : `${withheld} record(s) made on sites the human's browser profile blocks were withheld.`,
     );
   }

@@ -17,6 +17,7 @@ import {
   type EngineStartFailure,
 } from './engineStartFailure.js';
 import { isReviewBranchName } from './reviewBranchName.js';
+import { DEVTOOLS_ACTION_KINDS, type DevtoolsActionKind } from './devtoolsTool.js';
 
 /**
  * Bump when a frame changes incompatibly. Both ends refuse other versions.
@@ -710,6 +711,73 @@ export interface HubVerifyReplyFrame {
   evidence: VerifyEvidenceEntry[];
 }
 
+// Site policy: a desktop-run session's devtools ops are judged by the owner's
+// browser profile policy on the Hub, and approvals are raised there.
+
+/** Ask for the session owner's site policy entries, read once per devtools op. */
+export interface RunnerSitePolicyFrame {
+  type: 'site-policy';
+  requestId: string;
+  sessionId: string;
+}
+
+/**
+ * Ask the Hub's site gate whether an op of `kind` may run on `url`. The Hub
+ * raises an approval when the policy asks for one and replies once it is
+ * answered, so the reply may come hours later.
+ */
+export interface RunnerSiteApprovalFrame {
+  type: 'site-approval';
+  requestId: string;
+  sessionId: string;
+  kind: DevtoolsActionKind;
+  /** Approval action key; Always allow remembers (site, action). Starts with `devtools_`. */
+  action: string;
+  url: string;
+  /** What the op does, shown on the approval card. */
+  description: string;
+}
+
+/** The turn waiting on a `site-approval` stopped on the machine: close the request. */
+export interface RunnerSiteApprovalCancelFrame {
+  type: 'site-approval-cancel';
+  requestId: string;
+  sessionId: string;
+}
+
+export const SITE_POLICY_MAX_ENTRIES = 2000;
+
+export interface SitePolicyEntry {
+  domain: string;
+  policy: 'allow' | 'ask' | 'block';
+}
+
+export interface HubSitePolicyReplyFrame {
+  type: 'site-policy-reply';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  error?: string;
+  /** The owner's browser profile entries; empty when they have no profile. */
+  entries: SitePolicyEntry[];
+}
+
+export interface HubSiteApprovalReplyFrame {
+  type: 'site-approval-reply';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  /** Set when `ok` is false: the Hub could not judge the request. */
+  error?: string;
+  proceed: boolean;
+  /** Approval notice for the observation when the op may run. */
+  notice?: string;
+  /** Refusal observation, written by the Hub's gate. */
+  markdown?: string;
+  hostDetail?: string;
+  halt?: string;
+}
+
 export interface PingFrame {
   type: 'ping';
   at: number;
@@ -780,6 +848,12 @@ export interface HubTurnFrame {
    * runners that list `turn-mode`; older apps get the tag in `message`.
    */
   sessionMode?: string;
+  /**
+   * The Hub answers `site-policy` and `site-approval` for this session. A
+   * Hub that does not set it is too old: the machine refuses devtools reads
+   * off loopback for the session instead of judging them by a local policy.
+   */
+  sitePolicy?: boolean;
 }
 
 /** The reviewer prompt pieces, built on the Hub. */
@@ -1144,6 +1218,9 @@ export type RunnerToHubFrame =
   | RunnerReviewDiffResultFrame
   | RunnerReviewBranchesResultFrame
   | RunnerFinalizeGitResultFrame
+  | RunnerSitePolicyFrame
+  | RunnerSiteApprovalFrame
+  | RunnerSiteApprovalCancelFrame
   | PingFrame
   | PongFrame;
 
@@ -1169,6 +1246,8 @@ export type HubToRunnerFrame =
   | HubReviewDiffFrame
   | HubReviewBranchesFrame
   | HubFinalizeGitFrame
+  | HubSitePolicyReplyFrame
+  | HubSiteApprovalReplyFrame
   | PingFrame
   | PongFrame;
 
@@ -1635,6 +1714,17 @@ function coord(o: Obj, key: string): number {
   return v;
 }
 
+function sitePolicyEntry(raw: unknown): SitePolicyEntry {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('entry must be an object');
+  }
+  const e = raw as Obj;
+  return {
+    domain: text(e, 'domain', 253),
+    policy: oneOf(e, 'policy', ['allow', 'ask', 'block'] as const),
+  };
+}
+
 function oneOf<T extends string>(o: Obj, key: string, allowed: readonly T[]): T {
   const v = o[key];
   if (typeof v !== 'string' || !(allowed as readonly string[]).includes(v)) {
@@ -1938,6 +2028,29 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         ...(o.url !== undefined ? { url: optUrl(o, 'url') } : {}),
       };
     }
+    case 'site-policy':
+      return { type: 'site-policy', requestId: id(o, 'requestId'), sessionId: id(o, 'sessionId') };
+    case 'site-approval': {
+      const action = text(o, 'action', 64);
+      if (!/^devtools_[a-z0-9_]{1,55}$/.test(action)) {
+        throw new FrameError('action must be a devtools_ action');
+      }
+      return {
+        type: 'site-approval',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        kind: oneOf(o, 'kind', DEVTOOLS_ACTION_KINDS),
+        action,
+        url: text(o, 'url', 4096),
+        description: text(o, 'description', 300),
+      };
+    }
+    case 'site-approval-cancel':
+      return {
+        type: 'site-approval-cancel',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+      };
     case 'verify-record':
       return {
         type: 'verify-record',
@@ -2099,6 +2212,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(typeof o.sessionName === 'string' && o.sessionName.trim()
           ? { sessionName: o.sessionName.trim().slice(0, SESSION_NAME_MAX) }
           : {}),
+        ...(o.sitePolicy === true ? { sitePolicy: true } : {}),
       };
     case 'review-diff':
       return {
@@ -2196,6 +2310,40 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         inputId: id(o, 'inputId'),
         url: text(o, 'url', 4096),
       };
+    case 'site-policy-reply': {
+      const list = o.entries;
+      if (!Array.isArray(list) || list.length > SITE_POLICY_MAX_ENTRIES) {
+        throw new FrameError('entries must be a list');
+      }
+      const error = optText(o, 'error', 2000);
+      return {
+        type: 'site-policy-reply',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        ok: bool(o, 'ok'),
+        ...(error !== null ? { error } : {}),
+        entries: list.map(sitePolicyEntry),
+      };
+    }
+    case 'site-approval-reply': {
+      const error = optText(o, 'error', 2000);
+      const notice = optText(o, 'notice', 2000);
+      const markdown = optText(o, 'markdown', 8000);
+      const hostDetail = optText(o, 'hostDetail', 128);
+      const halt = optText(o, 'halt', 2000);
+      return {
+        type: 'site-approval-reply',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        ok: bool(o, 'ok'),
+        proceed: bool(o, 'proceed'),
+        ...(error !== null ? { error } : {}),
+        ...(notice !== null ? { notice } : {}),
+        ...(markdown !== null ? { markdown } : {}),
+        ...(hostDetail !== null ? { hostDetail } : {}),
+        ...(halt !== null ? { halt } : {}),
+      };
+    }
     case 'verify-reply': {
       const list = o.evidence;
       if (!Array.isArray(list) || list.length > VERIFY_EVIDENCE_MAX_ROWS) {

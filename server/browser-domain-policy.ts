@@ -174,6 +174,13 @@ export interface BrowserGateRequest {
    * Defaults to `isGatedBrowserOp(op)`.
    */
   gated?: boolean;
+  /**
+   * Ask on a site with no policy entry too, not only on `ask` sites: the op
+   * runs freely only where the human allowed it (an allow policy or an
+   * Always allow rule). Devtools script evaluation, cookie writes, request
+   * interception and debugger pauses.
+   */
+  askUnlessAllowed?: boolean;
   /** What the approval card says the op does; defaults to a click / type description. */
   description?: string;
 }
@@ -303,8 +310,10 @@ export function createBrowserDomainGate(
     let verdict: BrowserGateDecision;
     try {
       profileId = getBrowserProfile(key)?.id ?? null;
-      if (!profileId) return { proceed: true, host };
-      verdict = decideBrowserDomainGate({ profileId, host, action: req.op });
+      if (!profileId && !(gated && req.askUnlessAllowed)) return { proceed: true, host };
+      verdict = profileId
+        ? decideBrowserDomainGate({ profileId, host, action: req.op })
+        : { decision: 'allow', reason: 'no_policy' };
     } catch (err) {
       console.warn(`[browser-policy] policy lookup failed, refusing ${req.op}: ${String(err)}`);
       return refusal(
@@ -329,7 +338,17 @@ export function createBrowserDomainGate(
         `Blocked: ${host}`,
       );
     }
-    if (verdict.decision === 'allow' || !gated) return { proceed: true, host };
+    // An op that needs the site allowed runs on an unlisted site only under
+    // a saved Always allow rule for it (block and require were decided above).
+    const unlisted =
+      verdict.decision === 'allow' &&
+      verdict.reason === 'no_policy' &&
+      !!req.askUnlessAllowed &&
+      !(
+        profileId &&
+        findApprovalRule({ profileId, domain: host, action: req.op })?.effect === 'allow'
+      );
+    if ((verdict.decision === 'allow' && !unlisted) || !gated) return { proceed: true, host };
 
     if (deps.isCancelled?.()) {
       return refusal(
@@ -341,9 +360,11 @@ export function createBrowserDomainGate(
       );
     }
     const why =
-      verdict.reason === 'require_rule'
-        ? `A require-approval rule on ${verdict.rule?.domain ?? host} applies.`
-        : `The browser profile policy for ${verdict.policyDomain} is "ask".`;
+      verdict.decision !== 'ask'
+        ? `The human has not allowed ${host} for this, so it needs their approval.`
+        : verdict.reason === 'require_rule'
+          ? `A require-approval rule on ${verdict.rule?.domain ?? host} applies.`
+          : `The browser profile policy for ${verdict.policyDomain} is "ask".`;
     const approval = await requestHostApproval(
       {
         profileId,
