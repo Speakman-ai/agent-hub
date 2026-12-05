@@ -69,6 +69,14 @@ describe('createSessionDesignFilesHandler', () => {
     expect(css.headers['content-type']).toContain('text/css');
   });
 
+  it('serves design HTML in a sandbox so it cannot run with the Hub origin', async () => {
+    const app = buildApp({ [SID]: { worktree_path: worktree } });
+    const html = await request(app).get(`/session-files/${SID}/design/index.html`);
+    expect(html.headers['content-security-policy']).toBe('sandbox allow-scripts');
+    expect(html.headers['content-security-policy']).not.toContain('allow-same-origin');
+    expect(html.headers['x-content-type-options']).toBe('nosniff');
+  });
+
   it('falls back to application/octet-stream for an extensionless file', async () => {
     writeFileSync(path.join(designDir, 'LICENSE'), 'license text');
     const app = buildApp({ [SID]: { worktree_path: worktree } });

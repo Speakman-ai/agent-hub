@@ -36,6 +36,9 @@ describe('Designs API — CRUD', () => {
     // The static mount should serve the seed index.html.
     const html = await request.get(`/design-files/${body.id}/index.html`).expect(200);
     expect(html.text).toContain('<body>');
+    // Agent-written HTML runs in an opaque origin when opened directly.
+    expect(html.headers['content-security-policy']).toBe('sandbox allow-scripts');
+    expect(html.headers['x-content-type-options']).toBe('nosniff');
   });
 
   it('POST /api/designs rejects empty name', async () => {

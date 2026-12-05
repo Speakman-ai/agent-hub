@@ -92,6 +92,12 @@ interface SkillFrontmatter {
   content: string;
 }
 
+/** Lexical containment: `child` resolves to an entry below `root`, never `root` itself. */
+function isStrictlyInside(root: string, child: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(child));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 export interface SkillInfo {
   id: string;
   name: string;
@@ -391,7 +397,16 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
     if (!projectSkillsDir)
       return res.status(404).json({ error: 'No project skill store configured' });
 
-    const skillPath = path.join(projectSkillsDir, req.params.skillId as string);
+    // Accept a skill slug, or a slug ending in `.md` for a flat-file skill.
+    // Anything else (an encoded `../`, a nested path) is refused before it
+    // reaches the filesystem.
+    const rawSkillId = typeof req.params.skillId === 'string' ? req.params.skillId : '';
+    const slugRes = validateSkillSlug(rawSkillId.replace(/\.md$/, ''), 'skillId');
+    if ('error' in slugRes) return res.status(400).json({ error: slugRes.error });
+    const skillPath = path.join(projectSkillsDir, rawSkillId);
+    if (!isStrictlyInside(projectSkillsDir, skillPath)) {
+      return res.status(400).json({ error: 'Invalid skillId' });
+    }
     try {
       if (existsSync(skillPath) && statSync(skillPath).isDirectory()) {
         const skillMd = path.join(skillPath, 'SKILL.md');
@@ -429,7 +444,10 @@ export default function createSkillRoutes(deps: RouteDeps): Router {
           credentials: credPackFlat.credentials,
         });
       } else {
-        const defaultPath = path.join(DEFAULT_SKILLS_DIR, req.params.skillId as string);
+        const defaultPath = path.join(DEFAULT_SKILLS_DIR, rawSkillId);
+        if (!isStrictlyInside(DEFAULT_SKILLS_DIR, defaultPath)) {
+          return res.status(400).json({ error: 'Invalid skillId' });
+        }
         if (existsSync(defaultPath) && statSync(defaultPath).isDirectory()) {
           const skillMd = path.join(defaultPath, 'SKILL.md');
           if (existsSync(skillMd)) {

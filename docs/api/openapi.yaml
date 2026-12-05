@@ -22969,9 +22969,6 @@ components:
           type: string
           enum:
             - claude-code
-            - cursor-agent
-            - codex-cli
-            - grok-cli
         model:
           type: string
         ticket:
@@ -75945,7 +75942,7 @@ paths:
       tags:
         - Support
       summary: Queue a support ticket AI investigation
-      description: Queues a one-shot investigation using the project main dev agent and the authenticated caller’s default model. The updated ticket is broadcast over WebSocket when the run completes.
+      description: Queues a one-shot investigation for the project main dev agent and the authenticated caller. The ticket text is untrusted, so the run has no tools and always uses Claude Code (keeping the agent’s model when the agent is already on Claude Code). The updated ticket is broadcast over WebSocket when the run completes.
       parameters:
         - schema:
             type: string
@@ -75976,7 +75973,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RunSupportTicketInvestigationResponse"
         "400":
-          description: Invalid engine/model or unavailable engine credentials.
+          description: No engine that can run without tools is available, or engine credentials are missing.
           content:
             application/json:
               schema:

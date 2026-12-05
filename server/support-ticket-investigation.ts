@@ -11,9 +11,10 @@
  *
  * Design:
  *  - The investigation runs through the shared one-shot prompt path
- *    (`runOneShotPrompt`), so it works with whichever engine the host has
- *    configured (Claude / Cursor / Codex / Gemini) and never spawns an
- *    interactive session.
+ *    (`runOneShotPrompt`) with `noTools`, in an empty scratch dir, with the
+ *    Hub and git tokens stripped from its env. The ticket text is untrusted,
+ *    so the model may only answer in text; engines that cannot run with every
+ *    tool off are refused rather than run with tools.
  *  - The ticket body is anonymous, public, attacker-controlled input. It is
  *    fenced with BEGIN/END markers and escaped before it reaches the prompt,
  *    so a malicious ticket body cannot rewrite the investigator's instructions.
@@ -24,11 +25,18 @@
  *  - The model run is injectable so tests exercise the parse / write-back /
  *    broadcast path without spawning any CLI (per the no-real-CLI test rule).
  */
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import os from 'os';
 import path from 'path';
 import type { AppConfig, BroadcastFn, SupportTicketRow } from './types.js';
 import { resolveOneShotEngine } from './engine-resolver.js';
-import { runOneShotPrompt } from './one-shot-spawn.js';
+import {
+  NO_TOOLS_ENGINES,
+  NoToolsUnsupportedError,
+  engineSupportsNoTools,
+  runOneShotPrompt,
+} from './one-shot-spawn.js';
+import { stripAgentHubAccess } from './reflector.js';
 import type { SupportedEngine } from './engine-availability.js';
 import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
 import { resolveEffectiveEngineAndModel } from './effective-model.js';
@@ -43,14 +51,6 @@ import { getStmts } from './db.js';
 import { parseReplayIdFromRef } from './replays/replay-store.js';
 import { loadReplayRefResult } from './replays/replay-context-loader.js';
 import { resolveUploadsDir } from './uploads-dir.js';
-
-/** Engines that can be selected for an operator-triggered investigation. */
-export const SUPPORT_INVESTIGATION_ENGINES: readonly SupportedEngine[] = [
-  'claude-code',
-  'cursor-agent',
-  'codex-cli',
-  'grok-cli',
-] as const;
 
 /** Cap on how much raw replay text the LEGACY fallback splices into the prompt. */
 const MAX_REPLAY_CONTEXT_CHARS = 4000;
@@ -320,10 +320,50 @@ export type InvestigationRunner = (input: {
   userId?: string | null;
 }) => Promise<string>;
 
+/**
+ * Engine and model for a support-ticket investigation. The ticket text is
+ * anonymous, attacker-controlled input, so the run must have no tools at all,
+ * and only engines in {@link NO_TOOLS_ENGINES} can guarantee that. The project
+ * agent's model is kept when it is already a no-tools engine; otherwise the
+ * engine's default model is used. Throws when no no-tools engine is available.
+ */
+export async function resolveInvestigationEngine(
+  cfg: AppConfig,
+  opts: {
+    agentId?: string | null;
+    agentEngine?: string | null;
+    agentModel?: string | null;
+    preferredEngine?: SupportedEngine | null;
+    preferredModel?: string | null;
+    userId?: string | null;
+  },
+): Promise<{ engine: SupportedEngine; model: string }> {
+  const effective = opts.agentId
+    ? resolveEffectiveEngineAndModel(cfg, {
+        agentId: opts.agentId,
+        agentEngine: opts.agentEngine || 'claude-code',
+        agentModel: opts.agentModel,
+        ownerUserId: opts.userId,
+        explicitEngine: opts.preferredEngine,
+        explicitModel: opts.preferredModel,
+      })
+    : { engine: opts.preferredEngine || 'claude-code', model: opts.preferredModel || null };
+  const keepModel = engineSupportsNoTools(effective.engine);
+  const resolved = await resolveOneShotEngine(cfg, {
+    preferred: NO_TOOLS_ENGINES[0],
+    preferredModel: keepModel ? effective.model : null,
+    userId: opts.userId ?? null,
+    fallbackChain: NO_TOOLS_ENGINES,
+  });
+  if (!engineSupportsNoTools(resolved.engine)) {
+    throw new NoToolsUnsupportedError(resolved.engine);
+  }
+  return resolved;
+}
+
 const defaultRunner: InvestigationRunner = async ({
   prompt,
   cfg,
-  cwd,
   preferredEngine,
   preferredModel,
   agentId,
@@ -331,26 +371,15 @@ const defaultRunner: InvestigationRunner = async ({
   agentModel,
   userId,
 }) => {
-  const effective = agentId
-    ? resolveEffectiveEngineAndModel(cfg, {
-        agentId,
-        agentEngine: agentEngine || 'claude-code',
-        agentModel,
-        ownerUserId: userId,
-        explicitEngine: preferredEngine,
-        explicitModel: preferredModel,
-      })
-    : {
-        engine: preferredEngine || 'claude-code',
-        model: preferredModel || null,
-      };
-  const resolved = await resolveOneShotEngine(cfg, {
-    preferred: effective.engine as SupportedEngine,
-    preferredModel: effective.model,
-    userId: userId ?? null,
-    fallbackChain: preferredEngine ? [preferredEngine] : undefined,
+  const resolved = await resolveInvestigationEngine(cfg, {
+    agentId,
+    agentEngine,
+    agentModel,
+    preferredEngine,
+    preferredModel,
+    userId,
   });
-  const env = userId
+  const baseEnv = userId
     ? resolveSessionCliSpawnEnv({
         cfg,
         ownerId: userId,
@@ -358,17 +387,25 @@ const defaultRunner: InvestigationRunner = async ({
         engine: resolved.engine,
       })
     : buildSpawnEnv(cfg, { userId: null, engine: resolved.engine });
-  return runOneShotPrompt(
-    {
-      engine: resolved.engine,
-      model: resolved.model,
-      prompt,
-      cwd,
-      timeoutMs: DEFAULT_INVESTIGATION_TIMEOUT_MS,
-      env,
-    },
-    cfg,
-  );
+  // An empty scratch dir, not the project checkout: nothing in the cwd (project
+  // settings, MCP config, CLAUDE.md) should shape a run driven by untrusted text.
+  const scratch = mkdtempSync(path.join(os.tmpdir(), 'agent-hub-ticket-triage-'));
+  try {
+    return await runOneShotPrompt(
+      {
+        engine: resolved.engine,
+        model: resolved.model,
+        prompt,
+        cwd: scratch,
+        timeoutMs: DEFAULT_INVESTIGATION_TIMEOUT_MS,
+        env: stripAgentHubAccess(baseEnv),
+        noTools: true,
+      },
+      cfg,
+    );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 };
 
 export interface InvestigateDeps {

@@ -61,13 +61,14 @@ import {
   SupportTicketLinkTargetsQuerySchema,
   VotingListQuerySchema,
 } from './support-tickets.openapi.js';
-import { resolveOneShotEngine, NoEnginesAvailableError } from '../engine-resolver.js';
-import { resolveEffectiveEngineAndModel } from '../effective-model.js';
-import type { SupportedEngine } from '../engine-availability.js';
+import { NoEnginesAvailableError } from '../engine-resolver.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { resolveOwnerUserId, userCanReadSession } from '../session-ownership.js';
 import { searchSupportTicketLinkTargets } from '../support-ticket-link-targets.js';
-import { triggerSupportTicketInvestigation } from '../support-ticket-investigation.js';
+import {
+  resolveInvestigationEngine,
+  triggerSupportTicketInvestigation,
+} from '../support-ticket-investigation.js';
 import { pickMainDevAgent } from '../routing.js';
 import { resolveUploadsDir } from '../uploads-dir.js';
 import { createUploadStore } from '../upload-store.js';
@@ -449,19 +450,15 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
         return res.status(400).json({ error: 'Project has no main dev agent' });
       }
       // Always resolve before queueing. Agent engines require an acting user,
-      // and the runner uses this same owner context for credentials.
-      const effective = resolveEffectiveEngineAndModel(deps.config, {
-        agentId: mainDevAgent.id,
-        agentEngine: mainDevAgent.engine,
-        agentModel: mainDevAgent.model,
-        ownerUserId: userId,
-      });
-      let resolved: Awaited<ReturnType<typeof resolveOneShotEngine>>;
+      // and the runner uses this same owner context for credentials. The ticket
+      // text is untrusted, so only an engine that can run with no tools is
+      // accepted; the same resolver runs again inside the investigation.
+      let resolved: Awaited<ReturnType<typeof resolveInvestigationEngine>>;
       try {
-        resolved = await resolveOneShotEngine(deps.config, {
-          preferred: effective.engine as SupportedEngine,
-          preferredModel: effective.model,
-          fallbackChain: [effective.engine as SupportedEngine],
+        resolved = await resolveInvestigationEngine(deps.config, {
+          agentId: mainDevAgent.id,
+          agentEngine: mainDevAgent.engine,
+          agentModel: mainDevAgent.model,
           userId,
         });
       } catch (err) {

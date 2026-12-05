@@ -143,6 +143,25 @@ describe('exportDesignPdf', () => {
     );
   });
 
+  it('sandboxes the export iframe so the design cannot run script on the Hub origin', async () => {
+    (html2canvasMock as any).mockResolvedValue(fakeCanvas({ width: 800, height: 800 }));
+    const appended: HTMLIFrameElement[] = [];
+    const realAppend = document.body.appendChild.bind(document.body);
+    const spy = vi.spyOn(document.body, 'appendChild').mockImplementation((node: any) => {
+      if (node instanceof HTMLIFrameElement) appended.push(node);
+      return realAppend(node);
+    });
+    try {
+      await exportDesignPdf({ designId: 'd-1', base: SAME_ORIGIN_BASE });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(appended).toHaveLength(1);
+    const sandbox = appended[0].getAttribute('sandbox');
+    expect(sandbox).not.toBeNull();
+    expect(sandbox!.split(/\s+/)).not.toContain('allow-scripts');
+  });
+
   it('loads from srcBase (session worktree mount) when provided, not /design-files/', async () => {
     (html2canvasMock as any).mockResolvedValue(fakeCanvas({ width: 800, height: 800 }));
     await exportDesignPdf({
