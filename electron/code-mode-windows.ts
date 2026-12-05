@@ -49,6 +49,7 @@ import {
 import type { PanelTab } from '../shared/utils/panelRoute.js';
 import { isEditorCommand, type EditorCommandId } from './code-mode-editor-protocol.js';
 import type { CodeModePane } from './code-mode-shortcuts.js';
+import type { DebugBrowser } from './debug-browser.js';
 
 /** What the window's status area shows while the editor is not up. */
 export type CodeModeStatus =
@@ -75,8 +76,17 @@ export interface CodeModeWindowHandle {
   loadEditor(url: string): Promise<void>;
   /** Collapse the Agent Hub panel (the editor takes the full width), or reopen it. */
   togglePanel(): void;
-  /** Move keyboard focus from the editor to the panel, or back. */
+  /** Move keyboard focus to the next of editor, browser and panel. */
   switchFocus(): void;
+  /** Show the debug browser (with a new tab when it has none), or hide it. */
+  toggleBrowser(): void;
+  /** Show the debug browser and open `url` in its active tab, or a new one. */
+  openInBrowser(
+    url: string,
+    opts?: { newTab?: boolean },
+  ): { ok: true } | { ok: false; message: string };
+  /** The window's debug browser, for tools that inspect its tabs; null once closed. */
+  debugBrowser(): DebugBrowser | null;
   /** The pane with keyboard focus while the window is focused; null otherwise. */
   focusedPane(): CodeModePane | null;
   /**
@@ -507,7 +517,35 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return true;
   }
 
-  /** Move focus between the session window's editor and panel; false when it has no window. */
+  /** View > Toggle Browser: acts on the focused Code mode window only. */
+  function toggleBrowser(): boolean {
+    const entry = [...windows.values()].find((e) => isLive(e) && e.win.isFocused());
+    if (!entry) return false;
+    entry.win.toggleBrowser();
+    return true;
+  }
+
+  /**
+   * Open `url` in the debug browser of the session's window, e.g. a dev
+   * server main detected. Refused when the window is closed or the address is not allowed.
+   */
+  function openInBrowser(
+    sessionId: string,
+    url: string,
+    opts?: { newTab?: boolean },
+  ): { ok: true } | { ok: false; error: string } {
+    const entry = liveEntry(sessionId);
+    if (!entry) return { ok: false, error: 'The Code mode window for this session is closed.' };
+    const opened = entry.win.openInBrowser(url, opts);
+    return opened.ok ? opened : { ok: false, error: opened.message };
+  }
+
+  /** The debug browser of the session's window; null when it has none. */
+  function browserOf(sessionId: string): DebugBrowser | null {
+    return liveEntry(sessionId)?.win.debugBrowser() ?? null;
+  }
+
+  /** Move focus to the next pane of the session's window; false when it has no window. */
   function switchFocus(sessionId: string): boolean {
     const entry = liveEntry(sessionId);
     if (!entry) return false;
@@ -660,6 +698,9 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     folderOf,
     focusLast,
     togglePanel,
+    toggleBrowser,
+    openInBrowser,
+    browserOf,
     focusPanelTab,
     isFocused,
     openFile,

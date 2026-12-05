@@ -1,0 +1,132 @@
+import { readFileSync } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { JSDOM } from 'jsdom';
+import { describe, expect, it, vi } from 'vitest';
+
+const html = readFileSync(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), 'code-mode-shell.html'),
+  'utf8',
+);
+
+type Tab = {
+  id: number;
+  title: string;
+  url: string;
+  favicon: string | null;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  crashed: null;
+};
+
+const tab = (id: number, extra: Partial<Tab> = {}): Tab => ({
+  id,
+  title: `Tab ${id}`,
+  url: `http://localhost:300${id}/`,
+  favicon: null,
+  loading: false,
+  canGoBack: false,
+  canGoForward: false,
+  crashed: null,
+  ...extra,
+});
+
+/** The shell page with its real script, driven through a fake preload API. */
+function shell() {
+  let onBrowser: (state: unknown) => void = () => {};
+  const browserCommand = vi.fn();
+  const dom = new JSDOM(html, {
+    runScripts: 'dangerously',
+    pretendToBeVisual: true,
+    beforeParse(window) {
+      (window as unknown as { codeModeShell: unknown }).codeModeShell = {
+        onStatus() {},
+        onLayout() {},
+        onPanel() {},
+        onBrowser: (cb: (s: unknown) => void) => (onBrowser = cb),
+        onBrowserFocusAddress() {},
+        browserCommand,
+        browserChromeFocus: vi.fn(),
+        browserDragEnd() {},
+        retry() {},
+        retryPanel() {},
+        dragStart() {},
+        dragEnd() {},
+      };
+      // jsdom has no layout.
+      window.HTMLElement.prototype.scrollIntoView = () => {};
+    },
+  });
+  const doc = dom.window.document;
+  const push = (tabs: Tab[], activeId: number) =>
+    onBrowser({ tabs, activeId, message: null, visible: true });
+  const tabEl = (id: number) => doc.querySelector(`[data-tab-id="${id}"]`) as HTMLElement;
+  return { dom, doc, push, tabEl, browserCommand };
+}
+
+describe('the browser tab strip in the window page', () => {
+  it('a click on a tab while the address bar has focus activates that tab', () => {
+    const { dom, doc, push, tabEl, browserCommand } = shell();
+    push([tab(1), tab(2)], 2);
+    const address = doc.getElementById('browser-address') as HTMLInputElement;
+    address.focus();
+    address.value = 'typing';
+    address.dispatchEvent(new dom.window.Event('input'));
+    const target = tabEl(1);
+    // The pointer goes down on the tab: the address bar blurs first, then the click lands.
+    target.focus();
+    expect(doc.activeElement).toBe(target);
+    expect(tabEl(1)).toBe(target);
+    target.click();
+    expect(browserCommand).toHaveBeenCalledWith({ op: 'activate', tabId: 1 });
+    // Blurring reset only the address text.
+    expect(address.value).toBe('http://localhost:3002/');
+  });
+
+  it('a close button click survives the blur and state pushes in between', () => {
+    const { push, tabEl, browserCommand, doc } = shell();
+    push([tab(1), tab(2)], 1);
+    (doc.getElementById('browser-address') as HTMLInputElement).focus();
+    const close = tabEl(2).querySelector('button') as HTMLButtonElement;
+    close.focus();
+    // A load finishing in a tab pushes state between mousedown and click.
+    push([tab(1, { loading: true }), tab(2, { title: 'Loaded' })], 1);
+    expect(close.isConnected).toBe(true);
+    close.click();
+    expect(browserCommand).toHaveBeenCalledWith({ op: 'closeTab', tabId: 2 });
+    expect(browserCommand).not.toHaveBeenCalledWith({ op: 'activate', tabId: 2 });
+  });
+
+  it('keeps tab elements and keyboard focus across updates, and follows adds, removals and order', () => {
+    const { push, tabEl, doc } = shell();
+    push([tab(1), tab(2), tab(3)], 1);
+    const two = tabEl(2);
+    two.focus();
+    push([tab(1, { title: 'Renamed' }), tab(2, { loading: true }), tab(3)], 1);
+    expect(tabEl(2)).toBe(two);
+    expect(doc.activeElement).toBe(two);
+    expect(tabEl(1).querySelector('.title')!.textContent).toBe('Renamed');
+    expect(two.classList.contains('loading')).toBe(true);
+
+    push([tab(3), tab(2), tab(4)], 4);
+    const ids = [...doc.querySelectorAll('#browser-tabs [data-tab-id]')].map(
+      (el) => (el as HTMLElement).dataset.tabId,
+    );
+    expect(ids).toEqual(['3', '2', '4']);
+    expect(tabEl(2)).toBe(two);
+    expect(tabEl(1)).toBeNull();
+    expect(tabEl(4).getAttribute('aria-selected')).toBe('true');
+    expect(tabEl(4).tabIndex).toBe(0);
+    expect(two.tabIndex).toBe(-1);
+  });
+
+  it('shows only data URL favicons and swaps the icon when it changes', () => {
+    const { push, tabEl } = shell();
+    push([tab(1, { favicon: 'https://evil.example/f.ico' })], 1);
+    expect(tabEl(1).querySelector('img')).toBeNull();
+    push([tab(1, { favicon: 'data:image/png;base64,AQID' })], 1);
+    expect(tabEl(1).querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,AQID');
+    expect(tabEl(1).children).toHaveLength(3);
+  });
+});

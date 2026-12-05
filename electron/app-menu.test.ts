@@ -12,6 +12,7 @@ import {
   fileMenuTemplate,
   helpMenuTemplate,
   viewModeMenuItems,
+  TOGGLE_BROWSER_ACCELERATOR,
 } from './app-menu.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -149,6 +150,27 @@ describe('View > Toggle Agent Hub Panel', () => {
     expect(toggle?.accelerator).toBe(TOGGLE_HUB_PANEL_ACCELERATOR);
     toggle?.click?.();
     expect(onToggleHubPanel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('View > Toggle Browser', () => {
+  it('has its shortcut when a handler is given, and calls it', () => {
+    const onToggleBrowser = vi.fn();
+    const items = viewModeMenuItems({
+      onCloudMode: vi.fn(),
+      onCodeMode: vi.fn(),
+      onToggleHubPanel: vi.fn(),
+      onToggleBrowser,
+    }) as Array<{ label?: string; accelerator?: string; click?: () => void }>;
+    const toggle = items.find((i) => i.label === 'Toggle Browser');
+    expect(toggle?.accelerator).toBe(TOGGLE_BROWSER_ACCELERATOR);
+    toggle?.click?.();
+    expect(onToggleBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it('main wires it to the focused Code mode window', () => {
+    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    expect(main).toMatch(/onToggleBrowser: \(\) => \{\s*codeModeWindows\.toggleBrowser\(\);/);
   });
 });
 

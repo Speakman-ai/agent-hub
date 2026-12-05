@@ -1,0 +1,403 @@
+import { EventEmitter } from 'events';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Listener = (...args: any[]) => void;
+
+class FakeWebContents extends EventEmitter {
+  static nextId = 1;
+  id = FakeWebContents.nextId++;
+  loads: string[] = [];
+  sent: Array<{ channel: string; payload: unknown }> = [];
+  ipc = new EventEmitter();
+  focused = 0;
+  closed = false;
+  openHandler: ((d: { url: string }) => { action: string }) | null = null;
+  session = { cookies: { set: vi.fn(async () => {}) } };
+  devtools: unknown[] = [];
+  reload = vi.fn();
+  stop = vi.fn();
+  navigationHistory = {
+    canGoBack: () => false,
+    canGoForward: () => false,
+    goBack: vi.fn(),
+    goForward: vi.fn(),
+  };
+  getTitle() {
+    return '';
+  }
+  isLoading() {
+    return false;
+  }
+  isCrashed() {
+    return false;
+  }
+  openDevTools(options: unknown) {
+    this.devtools.push(options);
+  }
+  isDevToolsOpened() {
+    return this.devtools.length > 0;
+  }
+  url = '';
+  loadURL = vi.fn(async (url: string) => {
+    this.loads.push(url);
+    this.url = url;
+  });
+  getURL() {
+    return this.url;
+  }
+  send(channel: string, payload: unknown) {
+    this.sent.push({ channel, payload });
+  }
+  setWindowOpenHandler(h: (d: { url: string }) => { action: string }) {
+    this.openHandler = h;
+  }
+  focus() {
+    this.focused += 1;
+    this.emit('focus');
+  }
+  isFocused() {
+    return false;
+  }
+  isDestroyed() {
+    return this.closed;
+  }
+  close() {
+    this.closed = true;
+  }
+  lastSent(channel: string) {
+    return this.sent.filter((s) => s.channel === channel).at(-1)?.payload;
+  }
+}
+
+class FakeView {
+  static all: FakeView[] = [];
+  webContents = new FakeWebContents();
+  bounds: unknown = null;
+  visible = true;
+  constructor(public options: { webPreferences: Record<string, unknown> }) {
+    FakeView.all.push(this);
+  }
+  setBounds(b: unknown) {
+    this.bounds = b;
+  }
+  setVisible(v: boolean) {
+    this.visible = v;
+  }
+  setBackgroundColor() {}
+}
+
+class FakeWindow extends EventEmitter {
+  static last: FakeWindow;
+  webContents = new FakeWebContents();
+  children: FakeView[] = [];
+  destroyed = false;
+  contentView = {
+    addChildView: (v: FakeView, index?: number) => {
+      if (index === undefined) this.children.push(v);
+      else this.children.splice(index, 0, v);
+    },
+    removeChildView: (v: FakeView) => {
+      this.children = this.children.filter((c) => c !== v);
+    },
+  };
+  constructor(public options: unknown) {
+    super();
+    FakeWindow.last = this;
+  }
+  static size: [number, number] = [1400, 900];
+  getContentSize() {
+    return FakeWindow.size;
+  }
+  loadFile = vi.fn(async () => {});
+  isDestroyed() {
+    return this.destroyed;
+  }
+  isFocused() {
+    return true;
+  }
+  isMinimized() {
+    return false;
+  }
+  isVisible() {
+    return true;
+  }
+  show() {}
+  focus() {}
+  restore() {}
+  removeMenu() {
+    this.menuRemoved = true;
+  }
+  menuRemoved = false;
+  close() {
+    const e = { defaultPrevented: false, preventDefault: () => (e.defaultPrevented = true) };
+    this.emit('close', e);
+    if (e.defaultPrevented) return;
+    this.destroyed = true;
+    this.emit('closed');
+  }
+}
+
+const openExternal = vi.fn(async (_url: string) => {});
+
+vi.mock('electron', () => ({
+  BrowserWindow: FakeWindow,
+  WebContentsView: FakeView,
+  shell: { openExternal: (url: string) => openExternal(url) },
+}));
+
+const { createCodeModeWindow, CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT } =
+  await import('./code-mode-window.js');
+const { createCodeModePanelRegistry } = await import('./code-mode-panel.js');
+const { DEBUG_BROWSER_PARTITION, INTERNAL_PORT_MESSAGE } = await import('./debug-browser.js');
+
+const HUB = 'https://example.com/hub';
+
+const runCommand = vi.fn();
+
+function open(platform: NodeJS.Platform = 'darwin') {
+  FakeView.all = [];
+  const saved: Array<[string, unknown]> = [];
+  let orientation: 'side' | 'bottom' = 'side';
+  const sizes = { side: 500, bottom: 300 };
+  const handle = createCodeModeWindow({
+    sessionId: 's-1',
+    title: 'repo (Code mode)',
+    hubUrl: HUB,
+    projectId: 'proj',
+    hub: 'remote',
+    shellHtml: '/shell.html',
+    shellPreload: '/shell-preload.cjs',
+    panelPreload: '/preload.cjs',
+    panels: createCodeModePanelRegistry(),
+    panelWidth: { get: () => 400, set: async () => {} },
+    browserSplit: {
+      get: () => ({ orientation, sizes: { ...sizes } }),
+      setSize: async (o, size) => {
+        sizes[o] = size;
+        saved.push([o, size]);
+      },
+      setOrientation: async (o) => {
+        orientation = o;
+        saved.push(['orientation', o]);
+      },
+    },
+    internalPorts: () => [4100],
+    platform,
+    editorConnected: () => true,
+    runCommand,
+  });
+  const [editor, panel] = FakeView.all;
+  const tabs = () => FakeView.all.slice(2);
+  return { handle, editor, panel, tabs, win: FakeWindow.last, saved };
+}
+
+function command(win: FakeWindow, payload: unknown) {
+  win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserCommand, {}, payload);
+}
+
+function lastBrowser(win: FakeWindow) {
+  return win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.browser) as {
+    visible: boolean;
+    tabs: Array<{ id: number; url: string }>;
+    activeId: number | null;
+    message: string | null;
+  };
+}
+
+function key(code: string, mods: Record<string, boolean>) {
+  return { type: 'keyDown', code, meta: false, control: false, alt: false, shift: false, ...mods };
+}
+
+function press(wc: FakeWebContents, input: ReturnType<typeof key>) {
+  let prevented = false;
+  for (const l of wc.listeners('before-input-event') as Listener[]) {
+    l({ preventDefault: () => (prevented = true) }, input);
+  }
+  return prevented;
+}
+
+beforeEach(() => openExternal.mockClear());
+
+describe('Code mode debug browser in the window', () => {
+  it('is hidden at first and takes no room', async () => {
+    const { handle, editor, tabs, win } = open();
+    await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
+    expect(tabs()).toHaveLength(0);
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1400 - 400 - DIVIDER_WIDTH, height: 900 });
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout)).toMatchObject({
+      browser: null,
+    });
+  });
+
+  it('shows beside the editor with a new tab, hardened and in its own partition', async () => {
+    const { handle, editor, tabs, win } = open();
+    await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
+    handle.toggleBrowser();
+    expect(tabs()).toHaveLength(1);
+    const prefs = tabs()[0].options.webPreferences;
+    expect(prefs.partition).toBe(DEBUG_BROWSER_PARTITION);
+    expect(prefs.preload).toBeUndefined();
+    expect(prefs).toMatchObject({ contextIsolation: true, sandbox: true, nodeIntegration: false });
+    const work = 1400 - 400 - DIVIDER_WIDTH;
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: work - 500 - DIVIDER_WIDTH, height: 900 });
+    expect(lastBrowser(win)).toMatchObject({ visible: true, activeId: 1 });
+    // The empty tab shows the hint, and the address bar gets focus.
+    expect(win.children).not.toContain(tabs()[0]);
+    expect(
+      win.webContents.sent.some((m) => m.channel === CODE_MODE_SHELL_CHANNELS.browserFocusAddress),
+    ).toBe(true);
+
+    command(win, { op: 'navigate', url: 'localhost:3000' });
+    expect(tabs()[0].webContents.loads).toEqual(['http://localhost:3000/']);
+    expect(win.children).toContain(tabs()[0]);
+    expect(tabs()[0].bounds).toEqual({
+      x: work - 500,
+      y: BROWSER_CHROME_HEIGHT,
+      width: 500,
+      height: 900 - BROWSER_CHROME_HEIGHT,
+    });
+
+    // Hidden: detached, still alive; shown again: same tab.
+    handle.toggleBrowser();
+    expect(win.children).not.toContain(tabs()[0]);
+    expect(tabs()[0].webContents.closed).toBe(false);
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: work, height: 900 });
+    handle.toggleBrowser();
+    expect(tabs()).toHaveLength(1);
+    expect(win.children).toContain(tabs()[0]);
+  });
+
+  it('refuses the editor port with a message', () => {
+    const { handle, tabs, win } = open();
+    handle.toggleBrowser();
+    command(win, { op: 'navigate', url: 'localhost:4100' });
+    expect(tabs()[0].webContents.loads).toEqual([]);
+    expect(lastBrowser(win).message).toBe(INTERNAL_PORT_MESSAGE);
+    expect(handle.openInBrowser('http://127.0.0.1:4100/')).toEqual({
+      ok: false,
+      message: INTERNAL_PORT_MESSAGE,
+    });
+  });
+
+  it('opens a suggested URL through the seam, showing the browser', () => {
+    const { handle, tabs, win } = open();
+    expect(handle.openInBrowser('http://localhost:5173/', { newTab: true })).toEqual({ ok: true });
+    expect(lastBrowser(win).visible).toBe(true);
+    expect(tabs().at(-1)!.webContents.loads).toEqual(['http://localhost:5173/']);
+    expect(handle.debugBrowser()?.activeWebContents()).toBe(tabs().at(-1)!.webContents);
+  });
+
+  it('switches to the bottom and saves the dragged size for the orientation on screen', () => {
+    const { handle, win, saved } = open();
+    handle.toggleBrowser();
+    command(win, { op: 'orientation' });
+    expect(saved).toContainEqual(['orientation', 'bottom']);
+    const layout = win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout) as any;
+    expect(layout.browser.orientation).toBe('bottom');
+    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.dragStart, {});
+    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserDragEnd, {}, 420);
+    expect(saved).toContainEqual(['bottom', 420]);
+    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserDragEnd, {}, 99999);
+    expect(saved.at(-1)).toEqual(['bottom', 900 - DIVIDER_WIDTH - 160]);
+  });
+
+  it('saves and uses the height dragged while a narrow window shows the side browser below', () => {
+    FakeWindow.size = [800, 900];
+    try {
+      const { handle, win, saved } = open();
+      handle.toggleBrowser();
+      let layout = win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout) as any;
+      expect(layout.browser.orientation).toBe('bottom');
+      win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.dragStart, {});
+      win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserDragEnd, {}, 450);
+      expect(saved).toContainEqual(['bottom', 450]);
+      layout = win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout) as any;
+      expect(layout.browser.rect.height).toBe(450);
+    } finally {
+      FakeWindow.size = [1400, 900];
+    }
+  });
+
+  it('opens DevTools for the current tab from the toolbar', () => {
+    const { handle, tabs, win } = open();
+    handle.openInBrowser('localhost:3000');
+    command(win, { op: 'devtools' });
+    expect(tabs()[0].webContents.devtools).toEqual([{ mode: 'detach', activate: true }]);
+  });
+
+  it('cycles focus through editor, browser and panel', async () => {
+    const { handle, editor, panel, tabs } = open();
+    await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
+    handle.openInBrowser('localhost:3000');
+    editor.webContents.focus();
+    expect(handle.focusedPane()).toBe('editor');
+    handle.switchFocus();
+    expect(handle.focusedPane()).toBe('browser');
+    expect(tabs()[0].webContents.focused).toBeGreaterThan(0);
+    handle.switchFocus();
+    expect(handle.focusedPane()).toBe('panel');
+    expect(panel.webContents.focused).toBeGreaterThan(0);
+    handle.switchFocus();
+    expect(handle.focusedPane()).toBe('editor');
+  });
+
+  it('gives Cmd+W and Cmd+T their tab meaning in the browser, and Close Editor in the editor', async () => {
+    const { handle, editor, tabs, win } = open();
+    await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
+    handle.openInBrowser('localhost:3000');
+    const page = tabs()[0].webContents;
+    expect(press(page, key('KeyT', { meta: true }))).toBe(true);
+    expect(tabs()).toHaveLength(2);
+    expect(press(tabs()[1].webContents, key('KeyW', { meta: true }))).toBe(true);
+    expect(tabs()[1].webContents.closed).toBe(true);
+    expect(lastBrowser(win).tabs.map((t) => t.id)).toEqual([1]);
+    // Cmd+W in the editor never closes a browser tab.
+    expect(press(editor.webContents, key('KeyW', { meta: true }))).toBe(true);
+    expect(runCommand).toHaveBeenCalledWith('agentHub.closeEditorOrWindow');
+    expect(page.closed).toBe(false);
+    // The last tab closing hides the browser.
+    press(page, key('KeyW', { meta: true }));
+    expect(lastBrowser(win).visible).toBe(false);
+  });
+
+  it('routes keys typed in the address bar as browser keys', () => {
+    const { handle, tabs, win } = open('linux');
+    handle.openInBrowser('localhost:3000');
+    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserChromeFocus, {}, true);
+    expect(handle.focusedPane()).toBe('browser');
+    expect(press(win.webContents, key('KeyR', { control: true }))).toBe(true);
+    expect(tabs()[0].webContents.reload).toHaveBeenCalled();
+  });
+
+  it('toggles from the shortcut in any pane', () => {
+    const { win, tabs } = open();
+    expect(press(win.webContents, key('KeyU', { meta: true, alt: true }))).toBe(true);
+    expect(tabs()).toHaveLength(1);
+    expect(lastBrowser(win).visible).toBe(true);
+  });
+
+  it('hides the browser when its last tab is closed by its own page', () => {
+    const { handle, tabs, win } = open();
+    handle.openInBrowser('localhost:3000');
+    const page = tabs()[0].webContents;
+    page.closed = true;
+    page.emit('destroyed');
+    expect(lastBrowser(win).visible).toBe(false);
+    expect(win.children).not.toContain(tabs()[0]);
+    // Showing it again starts a fresh tab.
+    handle.toggleBrowser();
+    expect(lastBrowser(win)).toMatchObject({
+      visible: true,
+      tabs: [expect.objectContaining({ id: 2 })],
+    });
+  });
+
+  it('closes every tab when the window closes', () => {
+    const { handle, tabs, win } = open();
+    handle.openInBrowser('localhost:3000');
+    handle.openInBrowser('example.com', { newTab: true });
+    win.close();
+    expect(tabs().every((t) => t.webContents.closed)).toBe(true);
+    expect(handle.debugBrowser()).toBeNull();
+  });
+});

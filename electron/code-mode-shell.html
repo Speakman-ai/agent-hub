@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:"
     />
     <title>Code mode</title>
     <style>
@@ -30,11 +30,16 @@
         user-select: none;
       }
       #layout {
-        display: grid;
-        grid-template-columns: 1fr var(--divider) var(--panel-width);
+        position: relative;
         height: 100%;
       }
+      /* Main sends every area's bounds; these are the places before the first layout. */
       #editor {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        right: calc(var(--panel-width) + var(--divider));
         display: flex;
         align-items: center;
         justify-content: center;
@@ -78,15 +83,35 @@
         display: none !important;
       }
       #divider {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        right: var(--panel-width);
+        width: var(--divider);
         background: #1f2937;
         cursor: col-resize;
+        z-index: 2;
+      }
+      #browser-divider {
+        position: absolute;
+        background: #1f2937;
+        cursor: col-resize;
+        z-index: 2;
+      }
+      #browser-divider.bottom {
+        cursor: row-resize;
       }
       #divider:hover,
-      body.dragging #divider {
+      #browser-divider:hover,
+      #divider.dragging,
+      #browser-divider.dragging {
         background: #3b82f6;
       }
       body.dragging {
         cursor: col-resize;
+      }
+      body.dragging-rows {
+        cursor: row-resize;
       }
       /* Which pane has keyboard focus: an accent edge on the divider, on that pane's side. */
       body[data-focus='editor'] #divider {
@@ -95,14 +120,16 @@
       body[data-focus='panel'] #divider {
         box-shadow: inset -2px 0 0 #3b82f6;
       }
-      body.collapsed #layout {
-        grid-template-columns: 1fr 0 0;
-      }
       body.collapsed #divider,
       body.collapsed #panel {
         visibility: hidden;
       }
       #panel {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        right: 0;
+        width: var(--panel-width);
         background: #111827;
         border-left: 1px solid #1f2937;
         display: flex;
@@ -126,6 +153,176 @@
         user-select: text;
         overflow-wrap: anywhere;
       }
+      #browser {
+        position: absolute;
+        display: flex;
+        flex-direction: column;
+        background: #111827;
+        min-width: 0;
+        overflow: hidden;
+      }
+      #browser-chrome {
+        flex: none;
+        height: 72px;
+        display: flex;
+        flex-direction: column;
+        background: #111827;
+        border-top: 2px solid transparent;
+      }
+      body[data-focus='browser'] #browser-chrome {
+        border-top-color: #3b82f6;
+      }
+      #browser-tabs-row {
+        display: flex;
+        align-items: stretch;
+        height: 30px;
+        background: #030712;
+        overflow: hidden;
+      }
+      /* Tabs keep a readable width and the strip scrolls sideways when they do not fit. */
+      #browser-tabs {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: thin;
+      }
+      .browser-tab:focus-visible {
+        outline: 2px solid #3b82f6;
+        outline-offset: -2px;
+      }
+      .browser-tab {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        /* Tabs shrink to a readable minimum, then the strip scrolls. */
+        min-width: 110px;
+        max-width: 200px;
+        flex: 0 1 180px;
+        padding: 0 4px 0 8px;
+        color: #9ca3af;
+        background: #0b1120;
+        border-right: 1px solid #1f2937;
+        cursor: default;
+      }
+      .browser-tab.active {
+        background: #111827;
+        color: #f3f4f6;
+      }
+      .browser-tab img,
+      .browser-tab .favicon-blank {
+        width: 14px;
+        height: 14px;
+        flex: none;
+      }
+      .browser-tab .title {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .browser-tab.loading .title {
+        font-style: italic;
+      }
+      .icon-button {
+        background: transparent;
+        color: #d1d5db;
+        border: 0;
+        border-radius: 4px;
+        padding: 0 6px;
+        min-width: 26px;
+        height: 26px;
+        font: inherit;
+        line-height: 26px;
+        cursor: pointer;
+      }
+      .icon-button:hover {
+        background: #1f2937;
+      }
+      .icon-button:disabled {
+        color: #4b5563;
+        background: transparent;
+        cursor: default;
+      }
+      .browser-tab .icon-button {
+        min-width: 20px;
+        height: 20px;
+        line-height: 20px;
+        padding: 0 4px;
+      }
+      #browser-bar {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        height: 40px;
+        padding: 0 6px;
+        border-bottom: 1px solid #1f2937;
+      }
+      #browser-address {
+        flex: 1;
+        min-width: 80px;
+        height: 28px;
+        margin: 0 4px;
+        padding: 0 10px;
+        background: #030712;
+        color: #f3f4f6;
+        border: 1px solid #374151;
+        border-radius: 14px;
+        font: inherit;
+        user-select: text;
+      }
+      #browser-address:focus {
+        outline: none;
+        border-color: #3b82f6;
+      }
+      #browser-address.refused {
+        border-color: #f87171;
+      }
+      #browser-message {
+        max-width: 40%;
+        color: #fca5a5;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        user-select: text;
+      }
+      #browser-spinner {
+        width: 10px;
+        height: 10px;
+        margin: 0 4px;
+        border-radius: 50%;
+        border: 2px solid #3b82f6;
+        border-right-color: transparent;
+        animation: spin 0.8s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #browser-content {
+        position: relative;
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        text-align: center;
+        color: #9ca3af;
+        background: #1e1e1e;
+      }
+      #browser-content h2 {
+        font-size: 14px;
+        font-weight: 600;
+        color: #f3f4f6;
+        margin: 0 0 8px;
+      }
+      #browser-content p {
+        margin: 0 0 12px;
+        user-select: text;
+      }
     </style>
   </head>
   <body>
@@ -136,6 +333,68 @@
           <p id="status-detail">Finding the session folder.</p>
           <progress id="status-progress" hidden></progress>
           <button id="retry" type="button" hidden>Retry</button>
+        </div>
+      </section>
+      <div
+        id="browser-divider"
+        role="separator"
+        aria-orientation="vertical"
+        title="Drag to resize"
+        hidden
+      ></div>
+      <section id="browser" data-testid="code-mode-browser" aria-label="Browser" hidden>
+        <div id="browser-chrome">
+          <div id="browser-tabs-row">
+            <div id="browser-tabs" role="tablist"></div>
+            <button id="browser-new-tab" class="icon-button" type="button" title="New tab">
+              +
+            </button>
+          </div>
+          <form id="browser-bar" autocomplete="off">
+            <button id="browser-back" class="icon-button" type="button" title="Back">
+              &#8592;
+            </button>
+            <button id="browser-forward" class="icon-button" type="button" title="Forward">
+              &#8594;
+            </button>
+            <button id="browser-reload" class="icon-button" type="button" title="Reload">
+              &#8635;
+            </button>
+            <input
+              id="browser-address"
+              type="text"
+              spellcheck="false"
+              placeholder="localhost:3000 or a web address"
+              aria-label="Address"
+            />
+            <span id="browser-spinner" hidden></span>
+            <span id="browser-message" role="status"></span>
+            <button id="browser-devtools" class="icon-button" type="button" title="Open DevTools">
+              DevTools
+            </button>
+            <button
+              id="browser-orientation"
+              class="icon-button"
+              type="button"
+              title="Move the browser below the editor"
+            >
+              &#8615;
+            </button>
+            <button id="browser-hide" class="icon-button" type="button" title="Hide the browser">
+              &#215;
+            </button>
+          </form>
+        </div>
+        <div id="browser-content">
+          <div id="browser-empty">
+            <h2>Open a page</h2>
+            <p>Type a dev server address such as localhost:3000, or any web address.</p>
+          </div>
+          <div id="browser-crashed" hidden>
+            <h2 id="browser-crashed-title">This page stopped</h2>
+            <p>Reload it to start it again.</p>
+            <button id="browser-crashed-reload" type="button">Reload</button>
+          </div>
         </div>
       </section>
       <div id="divider" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
@@ -211,14 +470,47 @@
           }
         }
 
+        const editorArea = document.getElementById('editor');
+        const panelArea = document.getElementById('panel');
+        const browserArea = document.getElementById('browser');
+        const browserDivider = document.getElementById('browser-divider');
+
+        function place(el, rect) {
+          el.style.left = `${rect.x}px`;
+          el.style.top = `${rect.y}px`;
+          el.style.width = `${rect.width}px`;
+          el.style.height = `${rect.height}px`;
+          el.style.right = 'auto';
+          el.style.bottom = 'auto';
+        }
+
         let panelWidth = 380;
+        let lastLayout = null;
         api.onStatus(render);
         api.onLayout((layout) => {
+          lastLayout = layout;
           panelWidth = layout.panelWidth;
           root.style.setProperty('--panel-width', `${layout.panelWidth}px`);
           root.style.setProperty('--divider', `${layout.divider}px`);
           document.body.classList.toggle('collapsed', !!layout.collapsed);
           document.body.dataset.focus = layout.focused || '';
+          if (layout.editor) place(editorArea, layout.editor);
+          if (layout.panel) place(panelArea, layout.panel);
+          if (layout.panelDivider) place(divider, layout.panelDivider);
+          const b = layout.browser;
+          browserArea.hidden = !b;
+          browserDivider.hidden = !b;
+          if (b) {
+            place(browserArea, b.rect);
+            place(browserDivider, b.divider);
+            const bottom = b.orientation === 'bottom';
+            browserDivider.classList.toggle('bottom', bottom);
+            browserDivider.setAttribute('aria-orientation', bottom ? 'horizontal' : 'vertical');
+            orientationButton.innerHTML = bottom ? '&#8614;' : '&#8615;';
+            orientationButton.title = bottom
+              ? 'Move the browser beside the editor'
+              : 'Move the browser below the editor';
+          }
         });
         api.onPanel((panel) => {
           const offline = panel.state === 'offline';
@@ -238,25 +530,277 @@
           api.retry();
         });
 
-        divider.addEventListener('pointerdown', (e) => {
+        // While a divider drags, main hides the views; only the divider moves until it drops.
+        function drag(el, e, opts) {
           e.preventDefault();
-          divider.setPointerCapture(e.pointerId);
-          document.body.classList.add('dragging');
+          el.setPointerCapture(e.pointerId);
+          el.classList.add('dragging');
+          document.body.classList.add(opts.rows ? 'dragging-rows' : 'dragging');
           api.dragStart();
+          let value = opts.initial;
           const move = (ev) => {
-            panelWidth = Math.max(0, Math.round(window.innerWidth - ev.clientX));
-            root.style.setProperty('--panel-width', `${panelWidth}px`);
+            value = Math.max(0, Math.round(opts.value(ev)));
+            opts.show(ev);
           };
           const up = () => {
-            divider.removeEventListener('pointermove', move);
-            divider.removeEventListener('pointerup', up);
-            divider.removeEventListener('pointercancel', up);
-            document.body.classList.remove('dragging');
-            api.dragEnd(panelWidth);
+            el.removeEventListener('pointermove', move);
+            el.removeEventListener('pointerup', up);
+            el.removeEventListener('pointercancel', up);
+            el.classList.remove('dragging');
+            document.body.classList.remove('dragging', 'dragging-rows');
+            opts.end(value);
           };
-          divider.addEventListener('pointermove', move);
-          divider.addEventListener('pointerup', up);
-          divider.addEventListener('pointercancel', up);
+          el.addEventListener('pointermove', move);
+          el.addEventListener('pointerup', up);
+          el.addEventListener('pointercancel', up);
+        }
+
+        divider.addEventListener('pointerdown', (e) => {
+          drag(divider, e, {
+            initial: panelWidth,
+            value: (ev) => window.innerWidth - ev.clientX,
+            show: (ev) => {
+              divider.style.left = `${ev.clientX}px`;
+            },
+            end: (value) => {
+              panelWidth = value;
+              api.dragEnd(value);
+            },
+          });
+        });
+
+        browserDivider.addEventListener('pointerdown', (e) => {
+          const b = lastLayout && lastLayout.browser;
+          if (!b) return;
+          const bottom = b.orientation === 'bottom';
+          drag(browserDivider, e, {
+            rows: bottom,
+            initial: bottom ? b.rect.height : b.rect.width,
+            value: (ev) =>
+              bottom ? b.rect.y + b.rect.height - ev.clientY : b.rect.x + b.rect.width - ev.clientX,
+            show: (ev) => {
+              if (bottom) browserDivider.style.top = `${ev.clientY}px`;
+              else browserDivider.style.left = `${ev.clientX}px`;
+            },
+            end: (value) => api.browserDragEnd(value),
+          });
+        });
+
+        // The browser's tab strip and address bar. Main owns the tabs; this draws them.
+        const tabsEl = document.getElementById('browser-tabs');
+        const address = document.getElementById('browser-address');
+        const message = document.getElementById('browser-message');
+        const spinner = document.getElementById('browser-spinner');
+        const back = document.getElementById('browser-back');
+        const forward = document.getElementById('browser-forward');
+        const reload = document.getElementById('browser-reload');
+        const devtools = document.getElementById('browser-devtools');
+        const orientationButton = document.getElementById('browser-orientation');
+        const empty = document.getElementById('browser-empty');
+        const crashed = document.getElementById('browser-crashed');
+        const crashedTitle = document.getElementById('browser-crashed-title');
+        const chrome = document.getElementById('browser-chrome');
+        let browserState = { tabs: [], activeId: null, message: null };
+        let editingAddress = false;
+        const send = (command) => api.browserCommand(command);
+
+        function activeTab() {
+          return browserState.tabs.find((t) => t.id === browserState.activeId) || null;
+        }
+
+        // Tab elements are keyed by tab id and updated in place. State arrives
+        // on every load, title and focus change; rebuilding the strip would
+        // remove the element under a click or keyboard focus mid-interaction.
+        const tabEls = new Map();
+
+        function createTabEl(id) {
+          const el = document.createElement('div');
+          el.className = 'browser-tab';
+          el.setAttribute('role', 'tab');
+          el.dataset.tabId = String(id);
+          const icon = blankIcon();
+          const title = document.createElement('span');
+          title.className = 'title';
+          const close = document.createElement('button');
+          close.type = 'button';
+          close.className = 'icon-button';
+          close.title = 'Close tab';
+          close.tabIndex = -1;
+          close.textContent = '×';
+          close.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            send({ op: 'closeTab', tabId: id });
+          });
+          el.append(icon, title, close);
+          el.addEventListener('mousedown', (ev) => {
+            if (ev.button === 1) send({ op: 'closeTab', tabId: id });
+          });
+          el.addEventListener('click', () => send({ op: 'activate', tabId: id }));
+          el.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              send({ op: 'activate', tabId: id });
+            } else if (ev.key === 'Delete') {
+              send({ op: 'closeTab', tabId: id });
+            } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+              ev.preventDefault();
+              const sibling =
+                ev.key === 'ArrowRight' ? el.nextElementSibling : el.previousElementSibling;
+              if (sibling) {
+                sibling.focus();
+                sibling.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+              }
+            }
+          });
+          return { el, title, favicon: null };
+        }
+
+        function updateTabEl(entry, tab) {
+          const { el } = entry;
+          const active = tab.id === browserState.activeId;
+          // One tab stop for the strip (the active tab); arrow keys move between tabs.
+          el.tabIndex = active ? 0 : -1;
+          el.setAttribute('aria-selected', String(active));
+          el.classList.toggle('active', active);
+          el.classList.toggle('loading', !!tab.loading);
+          el.title = tab.url || tab.title;
+          if (entry.title.textContent !== tab.title) entry.title.textContent = tab.title;
+          // Main sends favicons as data URLs only; this page never fetches a URL a site chose.
+          const favicon = tab.favicon && tab.favicon.startsWith('data:image/') ? tab.favicon : null;
+          if (favicon !== entry.favicon) {
+            entry.favicon = favicon;
+            let icon = blankIcon();
+            if (favicon) {
+              const img = document.createElement('img');
+              img.src = favicon;
+              img.alt = '';
+              img.addEventListener('error', () => img.replaceWith(blankIcon()));
+              icon = img;
+            }
+            el.firstElementChild.replaceWith(icon);
+          }
+        }
+
+        function renderTabs() {
+          const ids = new Set(browserState.tabs.map((t) => t.id));
+          for (const [id, entry] of tabEls) {
+            if (!ids.has(id)) {
+              entry.el.remove();
+              tabEls.delete(id);
+            }
+          }
+          let previous = null;
+          for (const tab of browserState.tabs) {
+            let entry = tabEls.get(tab.id);
+            if (!entry) {
+              entry = createTabEl(tab.id);
+              tabEls.set(tab.id, entry);
+            }
+            updateTabEl(entry, tab);
+            // Move only an element that is out of order, so the rest keep their place and focus.
+            const wanted = previous ? previous.nextElementSibling : tabsEl.firstElementChild;
+            if (wanted !== entry.el) tabsEl.insertBefore(entry.el, wanted);
+            previous = entry.el;
+          }
+        }
+
+        function blankIcon() {
+          const span = document.createElement('span');
+          span.className = 'favicon-blank';
+          return span;
+        }
+
+        // A vertical wheel scrolls the tab strip sideways.
+        tabsEl.addEventListener(
+          'wheel',
+          (ev) => {
+            if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+              tabsEl.scrollLeft += ev.deltaY;
+              ev.preventDefault();
+            }
+          },
+          { passive: false },
+        );
+
+        function renderAddress() {
+          const tab = activeTab();
+          if (!editingAddress) address.value = tab ? tab.url : '';
+        }
+
+        function renderBrowser() {
+          renderTabs();
+          const activeEl = tabEls.get(browserState.activeId);
+          if (activeEl) activeEl.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          renderAddress();
+          const tab = activeTab();
+          address.classList.toggle('refused', !!browserState.message);
+          message.textContent = browserState.message || '';
+          message.title = browserState.message || '';
+          spinner.hidden = !(tab && tab.loading);
+          back.disabled = !(tab && tab.canGoBack);
+          forward.disabled = !(tab && tab.canGoForward);
+          const loading = !!(tab && tab.loading);
+          reload.innerHTML = loading ? '&#215;' : '&#8635;';
+          reload.title = loading ? 'Stop' : 'Reload';
+          reload.disabled = !tab || !tab.url;
+          devtools.disabled = !tab || !tab.url;
+          empty.hidden = !!(tab && (tab.url || tab.crashed));
+          crashed.hidden = !(tab && tab.crashed);
+          if (tab && tab.crashed) {
+            crashedTitle.textContent =
+              tab.crashed === 'unresponsive' ? 'This page is not responding' : 'This page stopped';
+          }
+        }
+
+        api.onBrowser((state) => {
+          browserState = state;
+          renderBrowser();
+        });
+        api.onBrowserFocusAddress(() => {
+          address.focus();
+          address.select();
+        });
+        document.getElementById('browser-bar').addEventListener('submit', (e) => {
+          e.preventDefault();
+          editingAddress = false;
+          send({ op: 'navigate', url: address.value });
+        });
+        address.addEventListener('input', () => {
+          editingAddress = true;
+        });
+        // Leaving the address bar only resets its text; the tab strip is left
+        // alone so a click on a tab that caused the blur still lands.
+        address.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            editingAddress = false;
+            renderAddress();
+            address.select();
+          }
+        });
+        address.addEventListener('blur', () => {
+          editingAddress = false;
+          renderAddress();
+        });
+        chrome.addEventListener('focusin', () => api.browserChromeFocus(true));
+        chrome.addEventListener('focusout', (e) => {
+          if (!chrome.contains(e.relatedTarget)) api.browserChromeFocus(false);
+        });
+        document.getElementById('browser-new-tab').addEventListener('click', () => {
+          send({ op: 'newTab' });
+        });
+        back.addEventListener('click', () => send({ op: 'back' }));
+        forward.addEventListener('click', () => send({ op: 'forward' }));
+        reload.addEventListener('click', () => {
+          const tab = activeTab();
+          send({ op: tab && tab.loading ? 'stop' : 'reload' });
+        });
+        devtools.addEventListener('click', () => send({ op: 'devtools' }));
+        orientationButton.addEventListener('click', () => send({ op: 'orientation' }));
+        document.getElementById('browser-hide').addEventListener('click', () => {
+          send({ op: 'hide' });
+        });
+        document.getElementById('browser-crashed-reload').addEventListener('click', () => {
+          send({ op: 'reload' });
         });
       })();
     </script>

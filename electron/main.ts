@@ -201,7 +201,16 @@ import { createEditorOnDemandReview } from './code-mode-on-demand-review.js';
 import { createHubFindingReplies, createReviewActions } from './code-mode-review-actions.js';
 import { createCodeModeWorkspaces } from './code-mode-workspace.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
-import { createCodeModeWindow, createPanelWidthStore } from './code-mode-window.js';
+import {
+  createBrowserSplitStore,
+  createCodeModeWindow,
+  createPanelWidthStore,
+} from './code-mode-window.js';
+import {
+  DEBUG_BROWSER_PARTITION,
+  configureDebugBrowserSession,
+  fetchFaviconDataUrl,
+} from './debug-browser.js';
 import { createCodeModeEditorImport } from './editor-import.js';
 import { createEditorImportWindows } from './editor-import-window.js';
 import {
@@ -522,6 +531,35 @@ const codeModeFolders = createCodeModeFolderClient({
 // Which webContents are Code mode panels, and the Hub each one shows.
 const codeModePanels = createCodeModePanelRegistry();
 const codeModePanelWidth = createPanelWidthStore(path.join(USER_DATA, 'code-mode-layout.json'));
+const codeModeBrowserSplit = createBrowserSplitStore(
+  path.join(USER_DATA, 'code-mode-browser.json'),
+);
+
+/** The app's own loopback listeners, which the debug browser refuses to open. */
+function appInternalPorts(): number[] {
+  const ports = [
+    ...codeServerRuntime.processes().map((p) => p.port),
+    editorBridge.port(),
+    localServerPort(),
+  ];
+  return ports.filter((p): p is number => Number.isInteger(p) && (p as number) > 0);
+}
+
+// The debug browser's partition is its own profile: not the default session
+// (so the Hub credential injector never runs on it), not the editor's.
+let debugBrowserBlocked: ((url: string) => Promise<boolean>) | null = null;
+function ensureDebugBrowserSession(): (url: string) => Promise<boolean> {
+  if (debugBrowserBlocked) return debugBrowserBlocked;
+  debugBrowserBlocked = configureDebugBrowserSession(
+    session.fromPartition(DEBUG_BROWSER_PARTITION),
+    {
+      internalPorts: appInternalPorts,
+      downloadsDir: app.getPath('downloads'),
+      appName: app.getName(),
+    },
+  );
+  return debugBrowserBlocked;
+}
 const codeModeWorkspaces = createCodeModeWorkspaces(path.join(USER_DATA, 'code-server', 'windows'));
 // No window is open yet; files here are leftovers of a run that did not close them.
 void codeModeWorkspaces.clear().catch(() => {});
@@ -540,8 +578,9 @@ const codeModeWindows = createCodeModeWindows({
             remoteProjectId: target.projectId,
           },
     ),
-  createWindow: ({ sessionId, title, hubUrl, projectId, hub }) =>
-    createCodeModeWindow({
+  createWindow: ({ sessionId, title, hubUrl, projectId, hub }) => {
+    ensureDebugBrowserSession();
+    return createCodeModeWindow({
       sessionId,
       title,
       hubUrl,
@@ -552,13 +591,27 @@ const codeModeWindows = createCodeModeWindows({
       panelPreload: path.join(__dirname, 'preload.cjs'),
       panels: codeModePanels,
       panelWidth: codeModePanelWidth,
+      browserSplit: codeModeBrowserSplit,
+      internalPorts: appInternalPorts,
+      // Through the browser's own session: its request filter applies and the
+      // Hub credential injector (default session only) never sees the request.
+      loadFavicon: (url) =>
+        fetchFaviconDataUrl(
+          (u, init) =>
+            session
+              .fromPartition(DEBUG_BROWSER_PARTITION)
+              .fetch(u, { credentials: 'omit', redirect: 'error', signal: init.signal }),
+          url,
+          ensureDebugBrowserSession(),
+        ),
       onShown: (win) => void editorImportWindows.offerOnce(win),
       // Read at call time: the bridge is created below.
       editorConnected: () => editorBridge.connected(sessionId),
       runCommand: (command) => void codeModeWindows.runCommand(sessionId, command),
       onAppShortcut: runAppShortcut,
       log: (message) => console.log(message),
-    }),
+    });
+  },
   // Each window's workspace file carries its bridge settings; windows on one folder share a server.
   workspaces: codeModeWorkspaces,
   confirmClose: (sessionIds, quitting) => confirmCodeModeClose(sessionIds, quitting),
@@ -2258,6 +2311,7 @@ function codeModeAppMenu(sessionId: string): MenuItemConstructorOptions[] {
       shell: (action) => {
         if (action === 'closeWindow') codeModeWindows.closeWindow(sessionId);
         else if (action === 'togglePanel') codeModeWindows.togglePanel();
+        else if (action === 'toggleBrowser') codeModeWindows.toggleBrowser();
         else if (action === 'switchFocus') codeModeWindows.switchFocus(sessionId);
         else runAppShortcut(action);
       },
@@ -2379,6 +2433,9 @@ function buildMenu() {
             onCodeMode: showCodeMode,
             onToggleHubPanel: () => {
               codeModeWindows.togglePanel();
+            },
+            onToggleBrowser: () => {
+              codeModeWindows.toggleBrowser();
             },
           },
           { codeMode: codeModeHere.supported },

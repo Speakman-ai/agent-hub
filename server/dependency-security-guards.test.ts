@@ -1804,20 +1804,34 @@ describe('unpatched advisories (containment guards)', () => {
   });
 
   /**
+   * The Electron the root lockfile installs for the desktop shell. The
+   * containment scans below apply only while it is older than the release
+   * that fixes their advisory, so a downgrade brings them back.
+   */
+  const lockedElectron = (): string => {
+    const version = lockPackages('../package-lock.json')['node_modules/electron']?.version;
+    expect(version, 'root lockfile has no electron entry').toBeTruthy();
+    return version!;
+  };
+  const electronHasFix = (fixedIn: string) => satisfies(lockedElectron(), `>=${fixedIn}`);
+
+  it('the lockfile installs an electron with every advisory below fixed', () => {
+    // 42.11.18 at the time of writing; the debug browser relies on the
+    // permission check handler and popup-as-tab fixes being present.
+    expect(electronHasFix('42.11.9')).toBe(true);
+  });
+
+  /**
    * GHSA-fw47-9c62-h3vw (medium): for `hid` / `usb` checks made from an iframe,
    * `session.setPermissionCheckHandler` receives the top-level frame's origin.
-   * Patched on 42.11.3, which is a major away from the desktop shell's 41.x.
-   * The 42 major also moves macOS notifications to UNNotification, which needs
-   * a properly signed app, and the default DMG is ad-hoc signed, so the bump
-   * risks silently dropping desktop notifications and is not one to take
-   * unreviewed.
+   * Patched on 42.11.3.
    *
    * The advisory only reaches apps that install a permission *check* handler
-   * with origin logic AND delegate `hid`/`usb` to an iframe. The shell installs
-   * only a permission *request* handler (media), and the client never grants
-   * `allow="hid"` / `allow="usb"`. These scans keep that true until the bump.
+   * with origin logic AND delegate `hid`/`usb` to an iframe. Below the fix the
+   * scans keep both out of the shell and the client.
    */
   it('electron: hid/usb permission checks stay unreachable (GHSA-fw47-9c62-h3vw)', () => {
+    if (electronHasFix('42.11.3')) return;
     const root = join(here, '..');
     const listSources = (dir: string, exts: RegExp): string[] => {
       const out = spawnSync('git', ['ls-files', '-z', dir], { cwd: root, encoding: 'utf8' });
@@ -1850,9 +1864,9 @@ describe('unpatched advisories (containment guards)', () => {
   });
 
   /**
-   * Six more Electron advisories fixed only on 42.x, deferred with the same
-   * Electron 42 bump as GHSA-fw47-9c62-h3vw above. Each needs a shell feature
-   * the desktop app does not use, so these scans fail the moment one appears:
+   * Six more Electron advisories fixed only on 42.x. Each needs a shell
+   * feature; below the release that fixes it, these scans fail the moment
+   * that feature appears:
    *
    *   GHSA-x562-297c-g43g  pointer lock attributed to the wrong frame (42.11.9)
    *   GHSA-997q-gvvc-jwmx  openExternal attributed to the wrong origin (42.11.3)
@@ -1884,20 +1898,23 @@ describe('unpatched advisories (containment guards)', () => {
     expect(shell.length, 'expected electron/ sources').toBeGreaterThan(0);
     const sources = shell.map((f) => [f, readFileSync(join(root, f), 'utf8')] as const);
 
-    const preconditions: Array<{ pattern: RegExp; advisory: string }> = [
+    const preconditions: Array<{ pattern: RegExp; advisory: string; fixedIn: string }> = [
       {
+        fixedIn: '42.11.9',
         pattern: /requestingOrigin|requestingUrl|securityOrigin|embeddingOrigin/,
         advisory:
           'a permission handler now reads the requesting origin, which electron < 42.11.9 can ' +
           'misattribute for pointer lock and openExternal (GHSA-x562-297c-g43g, GHSA-997q-gvvc-jwmx)',
       },
       {
+        fixedIn: '42.11.3',
         pattern: /action\s*:\s*['"`]allow['"`]/,
         advisory:
           'a window-open handler now allows a child window, which electron < 42.11.3 opens ' +
           'without SameSite cookie restrictions (GHSA-2p8c-gr87-2676)',
       },
       {
+        fixedIn: '42.11.1',
         // `workbench.view.extensions` is a VS Code command id the Code mode menu sends to
         // the editor (a string), not Electron's session.extensions API.
         pattern: /loadExtension|(?<!workbench\.view)\.extensions\b/,
@@ -1906,15 +1923,17 @@ describe('unpatched advisories (containment guards)', () => {
           '(GHSA-98mx-cjp9-gchm)',
       },
       {
+        fixedIn: '42.11.6',
         pattern: /offscreen|beginFrameSubscription/,
         advisory:
           'the shell now uses off-screen rendering or frame subscription, which trust GPU frame ' +
           'geometry on electron < 42.11.6 (GHSA-h3v5-h239-pg29, GHSA-3qxv-5xgr-q7w9)',
       },
     ];
-    for (const { pattern, advisory } of preconditions) {
+    for (const { pattern, advisory, fixedIn } of preconditions) {
+      if (electronHasFix(fixedIn)) continue;
       const hits = sources.filter(([, text]) => pattern.test(text)).map(([f]) => f);
-      expect(hits, `${advisory}. Bump electron to >= 42.11.9 first.`).toEqual([]);
+      expect(hits, `${advisory}. Bump electron to >= ${fixedIn} first.`).toEqual([]);
     }
   });
 });
