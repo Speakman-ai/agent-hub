@@ -463,6 +463,35 @@ describe.skipIf(!landlockWorks)('landlock-exec.py on this kernel', () => {
     expect(r).toEqual({ status: 'ok' });
   });
 
+  it('refuses Unix sockets, so no daemon can write for it, but keeps socketpair and TCP', () => {
+    const r = spawnSync(
+      'python3',
+      [
+        '-I',
+        LANDLOCK_EXEC_PATH,
+        '--',
+        'python3',
+        '-I',
+        '-c',
+        [
+          'import socket',
+          'try:',
+          '    socket.socket(socket.AF_UNIX)',
+          '    print("UNIX")',
+          'except PermissionError:',
+          '    print("unix refused")',
+          'socket.socketpair()',
+          'socket.socket(socket.AF_INET)',
+          'print("pair and inet ok")',
+        ].join('\n'),
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(r.stdout).toContain('unix refused');
+    expect(r.stdout).not.toContain('UNIX');
+    expect(r.stdout).toContain('pair and inet ok');
+  });
+
   it('reads anywhere, writes only under --rw, and the limit holds for child processes', () => {
     const rw = fs.mkdtempSync(path.join(os.tmpdir(), 'll-rw-'));
     try {

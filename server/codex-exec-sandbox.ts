@@ -27,14 +27,26 @@ export interface CodexExecSandboxOpts {
    * the resume subcommand does not accept `--sandbox`.
    */
   awsSsoEnabled?: boolean;
+  /**
+   * Ask Mode in guarded mode (see codex-ask-mode-access.ts): the CLI sandbox
+   * cannot start on this host, so Codex runs without it and the caller MUST
+   * launch it under `landlockLaunch`, which keeps the worktree read-only.
+   */
+  askModeGuarded?: boolean;
 }
 
 export function appendCodexExecSandboxFlags(args: string[], opts: CodexExecSandboxOpts): void {
+  if (opts.askMode && opts.askModeGuarded) {
+    args.push('--dangerously-bypass-approvals-and-sandbox');
+    return;
+  }
   if (opts.resume) {
-    if (opts.dangerBypass) {
-      args.push('--dangerously-bypass-approvals-and-sandbox');
-    } else if (opts.askMode) {
+    // Ask Mode wins over the bypass setting, as on a new exec: a resumed Ask
+    // Mode turn must stay read-only.
+    if (opts.askMode) {
       args.push('-c', 'sandbox_mode=read-only');
+    } else if (opts.dangerBypass) {
+      args.push('--dangerously-bypass-approvals-and-sandbox');
     } else if (opts.awsSsoEnabled) {
       args.push('-c', 'sandbox_mode=danger-full-access');
     } else {
