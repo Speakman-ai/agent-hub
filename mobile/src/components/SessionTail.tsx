@@ -27,6 +27,7 @@ import { SessionForwardSlot } from './SessionForwardCard';
 import CredentialRequestPrompt from './CredentialRequestPrompt';
 import SessionPollerCard from './SessionPollerCard';
 import BrowserActivityPanel from './BrowserActivityPanel';
+import { serverAssetSource } from '../utils/config';
 /** Inline thumbnails for images returned in a tool_result (e.g. reading a PNG). */
 function ToolResultImages({ images }: any) {
   const srcs = Array.isArray(images)
@@ -41,7 +42,11 @@ function ToolResultImages({ images }: any) {
           activeOpacity={0.8}
           onPress={() => Linking.openURL(src).catch(() => {})}
         >
-          <Image source={{ uri: src }} style={toolImageStyles.thumb} resizeMode="contain" />
+          <Image
+            source={serverAssetSource(src)}
+            style={toolImageStyles.thumb}
+            resizeMode="contain"
+          />
         </TouchableOpacity>
       ))}
     </View>

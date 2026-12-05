@@ -16,7 +16,9 @@ let mockJwt: any = null;
 
 import {
   appendAuthToWsUrl,
+  getAuthHeaders,
   getChatWsUrl,
+  getWsUrl,
   getTerminalWsUrl,
   rebaseWsUrlToClientOrigin,
   saveConnectionConfig,
@@ -49,6 +51,30 @@ describe('appendAuthToWsUrl', () => {
   it('falls back to ?apiKey when no JWT is present but apiKey is configured', () => {
     saveConnectionConfig({ mode: 'remote', remoteUrl: 'https://x', apiKey: 'k1' });
     expect(appendAuthToWsUrl('wss://x/api/y')).toBe('wss://x/api/y?apiKey=k1');
+  });
+
+  it('keeps a desktop pairing token alongside a JWT on headers and sockets', () => {
+    mockJwt = 'jwt-abc';
+    saveConnectionConfig({
+      mode: 'remote',
+      remoteUrl: 'http://100.88.1.2:3051',
+      apiKey: 'ahpair_t',
+    });
+    expect(getAuthHeaders()).toEqual({
+      Authorization: 'Bearer jwt-abc',
+      'x-agent-hub-pairing': 'ahpair_t',
+    });
+    expect(appendAuthToWsUrl('ws://100.88.1.2:3051/api/y')).toBe(
+      'ws://100.88.1.2:3051/api/y?token=jwt-abc&pairing=ahpair_t',
+    );
+    expect(getWsUrl()).toBe('ws://100.88.1.2:3051/ws?token=jwt-abc&pairing=ahpair_t');
+  });
+
+  it('does not add a pairing parameter for an ordinary API key', () => {
+    mockJwt = 'jwt-abc';
+    saveConnectionConfig({ mode: 'remote', remoteUrl: 'https://x', apiKey: 'ahub_k' });
+    expect(getAuthHeaders()).toEqual({ Authorization: 'Bearer jwt-abc' });
+    expect(appendAuthToWsUrl('wss://x/api/y')).toBe('wss://x/api/y?token=jwt-abc');
   });
 
   it('returns the URL unchanged when neither credential is available', () => {

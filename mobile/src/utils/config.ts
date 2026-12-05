@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getToken as getJwtToken } from './auth';
+import { pairingHeaders, setPairingTokenFromApiKey, withPairing } from './pairing';
 const STORAGE_KEY = 'agent-hub-connection';
 // Connection config (AsyncStorage-backed)
 // Mobile app is always remote — connects to an Agent Hub server.
@@ -19,6 +20,7 @@ export async function loadConnectionConfig() {
       if (parsed.apiKey)
         parsed.apiKey = parsed.apiKey.replace(/\s+/g, '').replace(/^["']+|["']+$/g, '');
       _cachedConfig = parsed;
+      setPairingTokenFromApiKey(parsed.apiKey);
       return _cachedConfig;
     }
   } catch {}
@@ -33,6 +35,7 @@ export async function saveConnectionConfig(config: any) {
     cleaned.apiKey = cleaned.apiKey.replace(/\s+/g, '').replace(/^["']+|["']+$/g, '');
   }
   _cachedConfig = { ...DEFAULT_CONFIG, ...cleaned };
+  setPairingTokenFromApiKey(_cachedConfig.apiKey);
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(_cachedConfig));
 }
 // URL resolution
@@ -53,6 +56,31 @@ export function getServerBaseUrl() {
   }
   return '';
 }
+/**
+ * Image / WebView / download source for a URL. When it points at the
+ * connected server, the request carries the same credentials as API calls
+ * (login token or API key, plus a desktop pairing token), since a desktop
+ * with network access refuses unpaired asset requests too. URLs on any other
+ * host (and data: or file: URIs) get no headers, so credentials never leave
+ * the server they belong to.
+ */
+export function serverAssetSource(uri: string | null | undefined): {
+  uri: string;
+  headers?: Record<string, string>;
+} {
+  const value = uri ?? '';
+  const base = getServerBaseUrl();
+  if (!value || !base) return { uri: value };
+  let sameServer = false;
+  try {
+    sameServer = new URL(value).origin === new URL(base).origin;
+  } catch {
+    sameServer = false;
+  }
+  if (!sameServer) return { uri: value };
+  const headers = getAuthHeaders() as Record<string, string>;
+  return Object.keys(headers).length > 0 ? { uri: value, headers } : { uri: value };
+}
 /** Get WebSocket URL — always remote. */
 export function getWsUrl() {
   if (_cachedConfig?.remoteUrl) {
@@ -63,7 +91,7 @@ export function getWsUrl() {
     } else if (_cachedConfig.apiKey) {
       wsUrl += `?apiKey=${encodeURIComponent(_cachedConfig.apiKey)}`;
     }
-    return wsUrl;
+    return jwt ? withPairing(wsUrl) : wsUrl;
   }
   return ''; // No URL configured yet
 }
@@ -78,7 +106,7 @@ export function getTerminalWsUrl(sessionId: string) {
   } else if (_cachedConfig.apiKey) {
     wsUrl += `?apiKey=${encodeURIComponent(_cachedConfig.apiKey)}`;
   }
-  return wsUrl;
+  return jwt ? withPairing(wsUrl) : wsUrl;
 }
 /** Dedicated agent-browser (screencast) WebSocket URL — `/api/sessions/:id/browser/ws`. */
 export function getBrowserWsUrl(sessionId: string) {
@@ -90,13 +118,13 @@ export function getBrowserWsUrl(sessionId: string) {
   } else if (_cachedConfig.apiKey) {
     wsUrl += `?apiKey=${encodeURIComponent(_cachedConfig.apiKey)}`;
   }
-  return wsUrl;
+  return jwt ? withPairing(wsUrl) : wsUrl;
 }
 /** Get auth headers for API requests. JWT takes precedence over legacy apiKey. */
 export function getAuthHeaders() {
   const jwt = getJwtToken();
   if (jwt) {
-    return { Authorization: `Bearer ${jwt}` };
+    return { Authorization: `Bearer ${jwt}`, ...pairingHeaders() };
   }
   if (_cachedConfig?.apiKey) {
     return { 'X-API-Key': _cachedConfig.apiKey };

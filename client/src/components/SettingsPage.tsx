@@ -24,6 +24,7 @@ import NotificationPreferencesSection from './NotificationPreferencesSection';
 import BrowserProfilesSection from './BrowserProfilesSection';
 import ApprovalRulesSection from './ApprovalRulesSection';
 import RemoteHubsSection from './RemoteHubsSection';
+import NetworkAccessSection from './NetworkAccessSection';
 import AiProvidersSection from './AiProvidersSection';
 import { aiProvidersBridge } from '../utils/aiProvidersBridge';
 import ConnectionsSection from './ConnectionsSection';
@@ -115,6 +116,7 @@ import {
   Monitor,
   Cloud,
   Sparkles,
+  Wifi,
   Loader2,
   Plug,
   Pencil,
@@ -4722,6 +4724,8 @@ const SETTINGS_TABS = [
   { id: 'orgs', iconName: 'Building2', text: 'Servers' },
   // Desktop app in local mode: the remote Hubs it calls as the user.
   { id: 'remote-hubs', iconName: 'Cloud', text: 'Remote Hubs' },
+  // Desktop app in local mode: whether other devices may reach this server.
+  { id: 'network-access', iconName: 'Wifi', text: 'Network access' },
   // Desktop app local UI: API keys for the Code mode editor's AI features.
   { id: 'ai-providers', iconName: 'Sparkles', text: 'AI providers' },
   // Opens the Organizations page rather than a settings section.
@@ -4771,6 +4775,7 @@ const SETTINGS_ICONS = {
   ShieldCheck,
   Cloud,
   Sparkles,
+  Wifi,
 } as Record<string, any>;
 
 function SettingsNavItem({ tab, active, onSelect }: any) {
@@ -4865,6 +4870,7 @@ export default function SettingsPage({
     return SETTINGS_TABS.filter((t: any) => {
       if (t.id === 'orgs' && !electronShell) return false;
       if (t.id === 'remote-hubs' && !(electronShell && isLocalBundledDeployment())) return false;
+      if (t.id === 'network-access' && !(electronShell && isLocalBundledDeployment())) return false;
       if (t.id === 'ai-providers' && !aiProvidersBridge()) return false;
       if (t.id === 'claude-auth' && !isAdminPlus) return false;
       // Org administration (members, invites, SMTP) is Admin/Owner-only.
@@ -5022,6 +5028,9 @@ export default function SettingsPage({
               {tab === 'approvals' && <ApprovalRulesSection />}
               {tab === 'remote-hubs' && electronShell && isLocalBundledDeployment() && (
                 <RemoteHubsSection wsRef={wsRef} />
+              )}
+              {tab === 'network-access' && electronShell && isLocalBundledDeployment() && (
+                <NetworkAccessSection />
               )}
               {tab === 'ai-providers' && aiProvidersBridge() && <AiProvidersSection />}
               {tab === 'organization' && isAdminPlus && <OrganizationSection />}

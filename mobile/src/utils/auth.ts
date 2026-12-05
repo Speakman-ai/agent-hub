@@ -1,3 +1,5 @@
+import { LOCAL_PAIRING_REQUIRED_CODE } from '@shared/utils/localNetwork';
+import { pairingHeaders } from './pairing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 /**
  * JWT auth helpers for the mobile app.
@@ -412,9 +414,18 @@ export async function getAuthStatus(baseUrl: any, { timeoutMs = 15000 }: any = {
   const timer = useTimeout && controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(`${baseUrl}/auth/status`, {
+      headers: pairingHeaders(),
       ...(controller ? { signal: controller.signal } : {}),
     });
-    if (!res.ok) throw new Error(`Auth status failed: ${res.status}`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      if (body?.code === LOCAL_PAIRING_REQUIRED_CODE) {
+        throw new Error(
+          'This desktop app needs a pairing token. Copy it from the desktop (Settings, Network access) into the API key field.',
+        );
+      }
+      throw new Error(`Auth status failed: ${res.status}`);
+    }
     return res.json();
   } catch (err: any) {
     if (controller && err?.name === 'AbortError') {

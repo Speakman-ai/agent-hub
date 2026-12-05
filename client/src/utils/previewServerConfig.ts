@@ -143,14 +143,39 @@ export function buildPreviewServerConfig(env: any) {
     proxy: {
       // `/api` includes the dedicated session-terminal WebSocket route, so it
       // must forward upgrade requests as well as ordinary REST traffic.
-      '/api': { target: apiTarget, ws: true },
-      '/uploads': apiTarget,
-      '/design-files': apiTarget,
+      '/api': devProxyEntry(apiTarget, { ws: true }),
+      '/uploads': devProxyEntry(apiTarget),
+      '/design-files': devProxyEntry(apiTarget),
       // The nested app opens a same-origin WebSocket at `/ws` for live chat
       // streaming and real-time updates. Without `ws: true` Vite would not
       // upgrade it to the nested API, so the preview would load but never
       // stream. Distinct from Vite's own HMR socket (config above).
-      '/ws': { target: apiTarget, ws: true },
+      '/ws': devProxyEntry(apiTarget, { ws: true }),
     },
+  };
+}
+
+/**
+ * One Vite proxy entry to the API. `xfwd` adds X-Forwarded-For with the real
+ * peer address: the API sees every proxied request on a loopback socket, and
+ * in local mode (desktop, `dev:local`) it must still tell a browser on this
+ * machine from another device reaching the dev server, which listens on all
+ * interfaces. The Host header cannot do that, since the caller sets it.
+ */
+export function devProxyEntry(target: string, opts: { ws?: boolean } = {}) {
+  return { target, xfwd: true, ...(opts.ws ? { ws: true } : {}) };
+}
+
+/** Proxy table for plain `npm run dev:client` (and Electron dev). */
+export function buildDevApiProxy(apiPort: string | number | undefined) {
+  if (!apiPort) return undefined;
+  const target = `http://localhost:${apiPort}`;
+  return {
+    '/api': devProxyEntry(target),
+    '/uploads': devProxyEntry(target),
+    // Design Studio + PDF export fetch `/design-files/*` from the Vite origin
+    // (Electron dev loads :3050). Without this proxy, requests never reach
+    // Express on the API port.
+    '/design-files': devProxyEntry(target),
   };
 }

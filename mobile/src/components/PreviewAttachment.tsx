@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, Linking, Image, ScrollView, StyleSheet } from 'react-native';
 import { colors } from '../theme/colors';
 import { previewRunsOn } from '../utils/previewEvents';
+import { serverAssetSource } from '../utils/config';
 /**
  * Mobile mirror of `client/src/components/PreviewAttachment.jsx`.
  *
@@ -87,7 +88,7 @@ export default function PreviewAttachment({ event, onRetry, onTouch }: any) {
       ) : null}
       {event.screenshotPath ? (
         <Image
-          source={{ uri: event.screenshotPath }}
+          source={serverAssetSource(event.screenshotPath)}
           style={styles.screenshot}
           resizeMode="contain"
         />

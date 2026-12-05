@@ -507,6 +507,31 @@ features:
       - server/routes/local-remote-hubs.ts
       - server/routes/local-remote-hubs.openapi.ts
       - client/src/components/RemoteHubsSection.tsx
+  - id: desktop-network-access
+    name: Desktop network access and pairing
+    aliases:
+      [network access, pairing token, lan access, tailscale, local server security, bind address]
+    description: Desktop app in local mode only. The bundled server binds 127.0.0.1 unless Settings, Network access is on (then 0.0.0.0, after a restart). Loopback callers keep the no-login Owner bypass; any other address needs the pairing token, generated in that section and shown once (only its hash is stored in local-network.json). Browsers on another device get a Pair this device screen that sets an HttpOnly cookie; the mobile app sends the token from its API key field. Every request and WebSocket upgrade must carry a Host naming this machine (localhost, own LAN IPs and hostname, Tailscale 100.64.0.0/10 and .ts.net when network access is on), and upgrades with a foreign Origin are refused. Installs that predate the setting keep network access on and show a one-time notice.
+    route: /#/settings
+    steps:
+      - Run the desktop app (Electron, local mode) and open Settings, Network access
+      - Turn on Allow network access, restart the app, then click Generate token and Copy
+      - From another device, open one of the listed addresses and enter the token on the Pair this device screen
+    proof:
+      - Until the setting is on, the server log says network access is off and it listens on loopback only
+      - Another device without the token sees the pairing screen; /api/* answers 401 local_pairing_required
+      - With the token the other device loads projects and chat streams
+      - A request with Host attacker.example answers 403 local_host_not_allowed; a WebSocket from Origin https://evil.example is refused with 403
+    paths:
+      - shared/utils/localNetwork.ts
+      - server/local-network.ts
+      - server/routes/local-network.ts
+      - server/routes/local-network.openapi.ts
+      - electron/local-network-host.ts
+      - client/src/components/NetworkAccessSection.tsx
+      - client/src/components/NetworkAccessNotice.tsx
+      - client/src/components/PairingScreen.tsx
+      - mobile/src/utils/pairing.ts
 
   - id: desktop-auto-update
     name: Desktop app auto-update

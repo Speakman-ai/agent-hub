@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildDevApiProxy,
   isPreviewMode,
   buildPreviewServerConfig,
   PREVIEW_WATCH_IGNORED,
@@ -41,11 +42,11 @@ describe('buildPreviewServerConfig', () => {
     // same-origin proxy. Pinning wss:443 broke every non-TLS-on-443 Hub.
     expect(cfg!.hmr).toBeUndefined();
     // Same-origin /api proxied over loopback to the nested API by default.
-    expect(cfg!.proxy['/api']).toEqual({ target: 'http://127.0.0.1:3051', ws: true });
-    expect(cfg!.proxy['/uploads']).toBe('http://127.0.0.1:3051');
-    expect(cfg!.proxy['/design-files']).toBe('http://127.0.0.1:3051');
+    expect(cfg!.proxy['/api']).toEqual({ target: 'http://127.0.0.1:3051', xfwd: true, ws: true });
+    expect(cfg!.proxy['/uploads']).toEqual({ target: 'http://127.0.0.1:3051', xfwd: true });
+    expect(cfg!.proxy['/design-files']).toEqual({ target: 'http://127.0.0.1:3051', xfwd: true });
     // The nested app's live WebSocket (/ws) must be upgraded to the server too.
-    expect(cfg!.proxy['/ws']).toEqual({ target: 'http://127.0.0.1:3051', ws: true });
+    expect(cfg!.proxy['/ws']).toEqual({ target: 'http://127.0.0.1:3051', xfwd: true, ws: true });
   });
 
   it('emits an hmr block only when an operator overrides the transport', () => {
@@ -80,8 +81,8 @@ describe('buildPreviewServerConfig', () => {
     // The nested API binds AGENT_HUB_PORT; agent-hub pins it off 3051 so a
     // self-preview does not collide with the outer Hub on the host backend.
     const cfg = buildPreviewServerConfig({ AGENT_HUB_PREVIEW: '1', AGENT_HUB_PORT: '3151' });
-    expect(cfg!.proxy['/api']).toEqual({ target: 'http://127.0.0.1:3151', ws: true });
-    expect(cfg!.proxy['/ws']).toEqual({ target: 'http://127.0.0.1:3151', ws: true });
+    expect(cfg!.proxy['/api']).toEqual({ target: 'http://127.0.0.1:3151', xfwd: true, ws: true });
+    expect(cfg!.proxy['/ws']).toEqual({ target: 'http://127.0.0.1:3151', xfwd: true, ws: true });
   });
 
   it('ignores the nested Hub preview data directory so runtime writes do not thrash HMR', () => {
@@ -99,7 +100,7 @@ describe('buildPreviewServerConfig', () => {
     });
     expect(cfg!.port).toBe(4173);
     expect(cfg!.hmr).toEqual({ protocol: 'ws', clientPort: 8443 });
-    expect(cfg!.proxy['/api']).toEqual({ target: 'http://backend:9000', ws: true });
+    expect(cfg!.proxy['/api']).toEqual({ target: 'http://backend:9000', xfwd: true, ws: true });
   });
 
   it('defaults the port to 3050 when PORT is missing or junk', () => {
@@ -177,5 +178,17 @@ describe('resolvePreviewAllowedHosts', () => {
   it('only allows unrestricted mode as an explicit opt-in (*/all)', () => {
     expect(resolvePreviewAllowedHosts({ AGENT_HUB_PREVIEW_ALLOWED_HOSTS: '*' })).toBe(true);
     expect(resolvePreviewAllowedHosts({ AGENT_HUB_PREVIEW_ALLOWED_HOSTS: 'all' })).toBe(true);
+  });
+});
+
+describe('dev proxy forwards the real peer address', () => {
+  it('sets xfwd on every preview and dev:client proxy entry', () => {
+    const preview = buildPreviewServerConfig({ AGENT_HUB_PREVIEW: '1' })!;
+    const dev = buildDevApiProxy(3051)!;
+    for (const entry of [...Object.values(preview.proxy), ...Object.values(dev)]) {
+      expect(entry).toMatchObject({ xfwd: true });
+    }
+    expect(dev['/api']).toEqual({ target: 'http://localhost:3051', xfwd: true });
+    expect(buildDevApiProxy(undefined)).toBeUndefined();
   });
 });

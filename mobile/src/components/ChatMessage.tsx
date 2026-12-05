@@ -19,7 +19,7 @@ import AppIcon from './AppIcon';
 import Markdown from 'react-native-markdown-display';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
-import { getApiBaseUrl } from '../utils/config';
+import { getApiBaseUrl, serverAssetSource } from '../utils/config';
 import { extractCoordinationBlocks, pickHandoffRow } from '../utils/coordinationBlocks';
 import { copyToClipboard, canCopy } from '../utils/clipboard';
 import { startCorrectionCheck } from '../utils/correctionCheck';
@@ -205,7 +205,7 @@ function MessageAttachments({ attachments }: any) {
           if (kind === 'image') {
             return (
               <TouchableOpacity key={key} onPress={() => setLightboxUrl(src)} activeOpacity={0.8}>
-                <Image source={{ uri: src }} style={imageStyles.thumb} />
+                <Image source={serverAssetSource(src)} style={imageStyles.thumb} />
               </TouchableOpacity>
             );
           }
@@ -248,7 +248,7 @@ function MessageAttachments({ attachments }: any) {
             onPress={() => setLightboxUrl(null)}
           >
             <Image
-              source={{ uri: lightboxUrl }}
+              source={serverAssetSource(lightboxUrl)}
               style={{ width: screenWidth * 0.9, height: screenWidth * 0.9 }}
               resizeMode="contain"
             />

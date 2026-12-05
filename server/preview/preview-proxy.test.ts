@@ -9,6 +9,7 @@ import {
   applyIframeEmbedHeaders,
   buildFrameAncestorsCsp,
   createPreviewProxyHandler,
+  upstreamOrigin,
   injectHtmlPreviewBaseHref,
   parsePreviewProxyInternalPort,
   parsePreviewProxySessionId,
@@ -456,5 +457,32 @@ describe('applyIframeEmbedHeaders', () => {
     const headers: Record<string, string | string[]> = {};
     applyIframeEmbedHeaders(headers, null);
     expect(headers['content-security-policy']).toBe(`frame-ancestors 'self'`);
+  });
+});
+
+describe('upstreamOrigin', () => {
+  const req = (host: string, origin?: string) =>
+    ({
+      headers: { host, ...(origin ? { origin } : {}) },
+    }) as unknown as import('http').IncomingMessage;
+
+  it('rewrites a same-origin Origin to the upstream, for any name the Hub is reached by', () => {
+    expect(
+      upstreamOrigin(req('192.168.1.20:3051', 'http://192.168.1.20:3051'), '127.0.0.1', 4100),
+    ).toBe('http://127.0.0.1:4100');
+    expect(
+      upstreamOrigin(req('hub.example.com', 'https://hub.example.com'), '127.0.0.1', 4100),
+    ).toBe('http://127.0.0.1:4100');
+    expect(
+      upstreamOrigin(req('hub.example.com:443', 'https://hub.example.com'), '127.0.0.1', 4100),
+    ).toBe('http://127.0.0.1:4100');
+  });
+
+  it('passes a cross-origin or odd Origin through untouched, and adds none when absent', () => {
+    expect(upstreamOrigin(req('hub.example.com', 'https://evil.example'), '127.0.0.1', 4100)).toBe(
+      'https://evil.example',
+    );
+    expect(upstreamOrigin(req('hub.example.com', 'null'), '127.0.0.1', 4100)).toBe('null');
+    expect(upstreamOrigin(req('hub.example.com'), '127.0.0.1', 4100)).toBeUndefined();
   });
 });

@@ -194,3 +194,60 @@ describe('WebSocket handshakes', () => {
     });
   });
 });
+
+describe('remoteAuthHeaders with a paired desktop', () => {
+  const desktop = { mode: 'remote', remoteUrl: 'http://100.88.1.2:3051', apiKey: 'ahpair_tok' };
+  const NOW_MS = Date.parse('2026-12-05T00:00:00Z');
+  const login = {
+    token: 'desk-jwt',
+    origin: 'http://100.88.1.2:3051',
+    expiresAt: '2027-01-01T00:00:00Z',
+  };
+
+  it('sends the pairing token on every page load, image, media and iframe request', () => {
+    for (const url of [
+      'http://100.88.1.2:3051/',
+      'http://100.88.1.2:3051/uploads/shot.png',
+      'http://100.88.1.2:3051/uploads/clip.mp4',
+      'http://100.88.1.2:3051/api/sessions/s1/preview/proxy/',
+      'ws://100.88.1.2:3051/ws',
+    ]) {
+      expect(
+        remoteAuthHeaders({ connection: desktop, authRecord: null, requestUrl: url, now: NOW_MS }),
+      ).toEqual({ 'X-API-Key': 'ahpair_tok' });
+    }
+  });
+
+  it('keeps the pairing token next to a login for that desktop', () => {
+    expect(
+      remoteAuthHeaders({
+        connection: desktop,
+        authRecord: login,
+        requestUrl: 'http://100.88.1.2:3051/uploads/shot.png',
+        now: NOW_MS,
+      }),
+    ).toEqual({ Authorization: 'Bearer desk-jwt', 'x-agent-hub-pairing': 'ahpair_tok' });
+  });
+
+  it('never sends the pairing token to another host', () => {
+    expect(
+      remoteAuthHeaders({
+        connection: desktop,
+        authRecord: login,
+        requestUrl: 'https://cdn.example.com/shot.png',
+        now: NOW_MS,
+      }),
+    ).toEqual({});
+  });
+
+  it('adds no pairing header for an ordinary API key', () => {
+    expect(
+      remoteAuthHeaders({
+        connection: { ...desktop, apiKey: 'ahub_user' },
+        authRecord: login,
+        requestUrl: 'http://100.88.1.2:3051/uploads/shot.png',
+        now: NOW_MS,
+      }),
+    ).toEqual({ Authorization: 'Bearer desk-jwt' });
+  });
+});

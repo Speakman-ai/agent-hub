@@ -1102,6 +1102,18 @@ function googleAccountQuery(account?: string | null): string {
   return account ? `?account=${encodeURIComponent(account)}` : '';
 }
 
+/** GET /api/local-network: the desktop app's network access state. */
+export interface LocalNetworkStatusWire {
+  networkAccess: boolean;
+  boundHost: string;
+  port: number;
+  restartRequired: boolean;
+  pairingTokenSet: boolean;
+  pairingTokenCreatedAt: string | null;
+  upgradeNoticePending: boolean;
+  addresses: string[];
+}
+
 export const api = {
   organizations: createOrganizationApi(fetchJSON),
   organizationAgents: createOrganizationAgentApi(fetchJSON),
@@ -1584,6 +1596,16 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ decision }) },
     ),
   listRemoteHubs: () => fetchJSON<RemoteHubsListWire>('/local/remote-hubs'),
+  getLocalNetwork: () => fetchJSON<LocalNetworkStatusWire>('/local-network'),
+  updateLocalNetwork: (body: { networkAccess?: boolean; dismissUpgradeNotice?: boolean }) =>
+    fetchJSON<LocalNetworkStatusWire>('/local-network', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  regeneratePairingToken: () =>
+    fetchJSON<LocalNetworkStatusWire & { token: string }>('/local-network/pairing-token', {
+      method: 'POST',
+    }),
   addRemoteHub: (
     body:
       | { source: 'manual'; url: string; apiKey: string; label?: string }

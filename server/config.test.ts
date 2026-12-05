@@ -20,6 +20,7 @@ import os from 'os';
 import path from 'path';
 import { shouldPassModelFlag, CODEX_CHATGPT_ALLOWED_MODELS } from './codex-auth.js';
 import { fileURLToPath } from 'url';
+import { resolveLocalBindHost } from '../shared/utils/localNetwork.js';
 
 const originalEnv = { ...process.env };
 const PRODUCTION_DEFAULT = path.join(os.homedir(), '.agent-hub', 'data');
@@ -1134,7 +1135,14 @@ describe('server/index.ts — server.listen() binds config.host (regression guar
   );
 
   it('derives the bind host from config.host (no hardcoded default at the call site)', () => {
-    expect(indexSrc).toMatch(/const\s+HOST\s*:\s*string\s*=\s*config\.host\s*;/);
+    // Local mode (desktop) narrows it to loopback unless network access is on;
+    // everywhere else resolveLocalBindHost returns config.host unchanged.
+    expect(indexSrc).toMatch(
+      /const\s+HOST\s*:\s*string\s*=\s*resolveLocalBindHost\(\{[^}]*configuredHost:\s*config\.host,?\s*\}\);/,
+    );
+    expect(
+      resolveLocalBindHost({ localMode: false, networkAccess: false, configuredHost: '127.0.0.1' }),
+    ).toBe('127.0.0.1');
   });
 
   it('passes the config-derived HOST as the bind address to server.listen()', () => {

@@ -5,7 +5,11 @@ import { execSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { resolveBuildVersion } from './src/utils/resolveBuildVersion';
-import { buildPreviewServerConfig, isPreviewMode } from './src/utils/previewServerConfig';
+import {
+  buildDevApiProxy,
+  buildPreviewServerConfig,
+  isPreviewMode,
+} from './src/utils/previewServerConfig';
 import { pdfjsAssetsPlugin } from './src/utils/pdfjsAssetsPlugin';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -73,16 +77,7 @@ export default defineConfig(({ mode }) => {
       port: 3050,
       host: '0.0.0.0',
       // Proxy only applies in dev mode (not production builds)
-      proxy: apiPort
-        ? {
-            '/api': `http://localhost:${apiPort}`,
-            '/uploads': `http://localhost:${apiPort}`,
-            // Design Studio + PDF export fetch `/design-files/*` from the Vite
-            // origin (Electron dev loads :3050). Without this proxy, requests
-            // never reach Express on the API port.
-            '/design-files': `http://localhost:${apiPort}`,
-          }
-        : undefined,
+      proxy: buildDevApiProxy(apiPort),
     },
   };
 });

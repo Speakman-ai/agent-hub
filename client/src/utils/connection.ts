@@ -9,6 +9,11 @@
 
 import { getToken as getJwtToken } from './auth';
 import { clientMachineId } from './clientMachine';
+import {
+  LOCAL_PAIRING_HEADER,
+  looksLikePairingToken,
+  withPairingQuery,
+} from '@shared/utils/localNetwork';
 
 const STORAGE_KEY = 'agent-hub-connection';
 
@@ -76,8 +81,27 @@ export function getLocalApiBase() {
   return '/api';
 }
 
+/**
+ * A desktop pairing token kept in the API key field. It rides on every
+ * request and socket even when a JWT is the credential, because the desktop
+ * checks pairing before any login.
+ */
+function configuredPairingToken(): string | null {
+  const key = getConnectionConfig().apiKey;
+  return looksLikePairingToken(key) ? String(key).trim() : null;
+}
+
+/** Add `?pairing=` when a JWT took the credential slot and a pairing token is set. */
+function withPairingAlongsideJwt(wsUrl: string, jwt: string | null): string {
+  return jwt ? withPairingQuery(wsUrl, configuredPairingToken()) : wsUrl;
+}
+
 /** Get the WebSocket URL (e.g. 'ws://localhost:3051' or 'wss://remote:3051?apiKey=xxx'). */
 export function getWsUrl() {
+  return withPairingAlongsideJwt(baseWsUrl(), getJwtToken());
+}
+
+function baseWsUrl() {
   const config = getConnectionConfig();
   const jwt = getJwtToken();
   if (config.mode === 'remote' && config.remoteUrl) {
@@ -243,7 +267,7 @@ export function appendAuthToWsUrl(wsUrl: any) {
   // Don't double-append if the caller already attached a credential.
   if (/[?&](token|apiKey)=/.test(wsUrl)) return wsUrl;
   const sep = wsUrl.includes('?') ? '&' : '?';
-  return `${wsUrl}${sep}${credParam}`;
+  return withPairingAlongsideJwt(`${wsUrl}${sep}${credParam}`, jwt);
 }
 
 /** Reload the app after an org switch. In Electron, navigates the window
@@ -265,7 +289,11 @@ export function reloadForOrgSwitch() {
 export function getAuthHeaders(): Record<string, string> {
   const jwt = getJwtToken();
   if (jwt) {
-    return { Authorization: `Bearer ${jwt}` };
+    const pairing = configuredPairingToken();
+    return {
+      Authorization: `Bearer ${jwt}`,
+      ...(pairing ? { [LOCAL_PAIRING_HEADER]: pairing } : {}),
+    };
   }
   const config = getConnectionConfig();
   if (config.apiKey) {
