@@ -3761,6 +3761,8 @@ if (localRunnerHost) {
         body: input.body,
         createdBy: input.createdBy,
       }),
+    agentIdle: localRunnerHost.agentIdle,
+    agentActive: localRunnerHost.agentActive,
   });
 }
 if (localRunnerHost?.preview) {

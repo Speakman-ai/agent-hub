@@ -537,6 +537,8 @@ export interface BrowserTabState {
     acting: boolean;
     /** An agent op holds the tab: the overlay covers it and offers Take over. */
     holding?: boolean;
+    /** The agent's debugger holds the page paused; the toolbar offers Resume. */
+    paused?: { where: string; reason: string; autoResumeAt: number } | null;
   } | null;
 }
 
@@ -1052,8 +1054,10 @@ export type BrowserCommand =
   | { op: 'closeTab'; tabId: number }
   | { op: 'activate'; tabId: number }
   | { op: 'navigate'; url: string }
-  /** The person clears what the agent changed on a tab (interception, emulation, throttling). */
+  /** The person clears what the agent changed on a tab (interception, emulation, throttling, breakpoints). */
   | { op: 'resetControl'; tabId: number }
+  /** The person resumes a page the agent's debugger paused. */
+  | { op: 'resumeDebugger'; tabId: number }
   /** Open the credentials menu for the active tab's site, at `anchor` in the window page. */
   | { op: 'masking'; anchor: { x: number; y: number } | null }
   | {
@@ -1077,7 +1081,10 @@ export function parseBrowserCommand(raw: unknown): BrowserCommand | null {
   const r = raw as Record<string, unknown>;
   if (r.op === 'newTab') return { op: 'newTab' };
   if (
-    (r.op === 'closeTab' || r.op === 'activate' || r.op === 'resetControl') &&
+    (r.op === 'closeTab' ||
+      r.op === 'activate' ||
+      r.op === 'resetControl' ||
+      r.op === 'resumeDebugger') &&
     Number.isInteger(r.tabId)
   ) {
     return { op: r.op, tabId: r.tabId as number };

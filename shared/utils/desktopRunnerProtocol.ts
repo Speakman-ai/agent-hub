@@ -115,6 +115,19 @@ export const DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT =
  * reports the turn finished.
  */
 export const DESKTOP_RUNNER_IPC_TURN_SNAPSHOT = 'agenthub:desktop-runner:turn-snapshot';
+/**
+ * Server to main: `{ type, sessionId, hubUrl }` once the agent's interaction
+ * with a session is over (its CLIs exited, their ReAct actions ran, and no
+ * continuation follows). The debug browser resumes a page the agent paused
+ * and drops breakpoints it did not keep.
+ */
+export const DESKTOP_RUNNER_IPC_AGENT_IDLE = 'agenthub:desktop-runner:agent-idle';
+/**
+ * Server to main: `{ type, sessionId, hubUrl }` when the agent's interaction
+ * with a session starts (the session was idle). Pauses the debugger hits
+ * from then on belong to the agent.
+ */
+export const DESKTOP_RUNNER_IPC_AGENT_ACTIVE = 'agenthub:desktop-runner:agent-active';
 /** Main to server: `{ type, id }` once the snapshot is written or given up on. */
 export const DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT =
   'agenthub:desktop-runner:turn-snapshot-result';

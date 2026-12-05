@@ -32,6 +32,13 @@ import {
   type ThrottleState,
 } from './devtoolsControl.js';
 import type { CoverageSummary, HeapComparison, HeapSummary, TraceSummary } from './devtoolsPerf.js';
+import {
+  DEVTOOLS_DEBUGGER_OPS,
+  isDevtoolsDebuggerOp,
+  parseDevtoolsDebuggerAction,
+  type DevtoolsDebuggerAction,
+  type DevtoolsDebuggerData,
+} from './devtoolsDebugger.js';
 
 export const DEVTOOLS_TOOL = 'devtools';
 
@@ -56,11 +63,12 @@ export function isDevtoolsPerfOp(op: string): op is DevtoolsPerfOp {
   return (DEVTOOLS_PERF_OPS as readonly string[]).includes(op);
 }
 
-/** Every op the tool accepts: reads, control ops (devtoolsControl.ts), then measuring ops. */
+/** Every op the tool accepts: reads, control ops (devtoolsControl.ts), measuring ops, then debugger ops (devtoolsDebugger.ts). */
 export const DEVTOOLS_OPS: readonly string[] = [
   ...DEVTOOLS_READ_OPS,
   ...DEVTOOLS_CONTROL_OPS,
   ...DEVTOOLS_PERF_OPS,
+  ...DEVTOOLS_DEBUGGER_OPS,
 ];
 export const DEVTOOLS_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_OPS);
 
@@ -135,10 +143,12 @@ export const DEVTOOLS_DESKTOP_ONLY_OPS = [
   'mock_response',
   'debugger',
   'breakpoint',
+  'breakpoints',
   'set_breakpoint',
   'remove_breakpoint',
   'pause_on_exceptions',
   'pause',
+  'wait_for_pause',
   'resume',
   'step_over',
   'step_into',
@@ -267,6 +277,7 @@ export type DevtoolsAction =
   | ({ op: 'storage'; kinds: StorageKind[]; filter?: string } & TabArg)
   | ({ op: 'screenshot'; mode: 'viewport' | 'full' | 'element'; selector?: string } & TabArg)
   | DevtoolsControlAction
+  | DevtoolsDebuggerAction
   | ({ op: 'trace' } & DevtoolsCaptureArgs & TabArg)
   | ({ op: 'coverage' } & DevtoolsCaptureArgs & TabArg)
   | ({
@@ -483,6 +494,7 @@ export function parseDevtoolsAction(
     since = s;
   }
   if (isDevtoolsControlOp(op)) return parseDevtoolsControlAction(op, raw, tabArg);
+  if (isDevtoolsDebuggerOp(op)) return parseDevtoolsDebuggerAction(op, raw, tabArg);
   const text = str(raw.text);
   switch (op) {
     case 'tabs':
@@ -964,7 +976,8 @@ export type DevtoolsOkData =
   | ({ op: 'storage' } & DevtoolsStorageData)
   | ({ op: 'screenshot' } & DevtoolsScreenshotData)
   | DevtoolsControlData
-  | DevtoolsPerfData;
+  | DevtoolsPerfData
+  | DevtoolsDebuggerData;
 
 export type DevtoolsResult =
   | {

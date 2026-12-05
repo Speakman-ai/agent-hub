@@ -20,7 +20,12 @@ type Tab = {
   crashed: null;
   capture?: 'recording' | 'paused' | 'detached' | null;
   unmasked?: boolean;
-  control?: { badge: string | null; detail: string[]; acting: boolean } | null;
+  control?: {
+    badge: string | null;
+    detail: string[];
+    acting: boolean;
+    paused?: { where: string; reason: string; autoResumeAt: number } | null;
+  } | null;
 };
 
 const tab = (id: number, extra: Partial<Tab> = {}): Tab => ({
@@ -151,6 +156,38 @@ describe('the browser tab strip in the window page', () => {
     push([tab(1, { control: { badge: 'x', detail: [], acting: false } }), tab(2)], 2);
     expect(badge.hidden).toBe(true);
     expect(`${badge.title}${acting.textContent}`).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it('shows when the agent has the page paused, with a Resume the person can press', () => {
+    const { push, doc, browserCommand } = shell();
+    const bar = doc.getElementById('browser-paused') as HTMLElement;
+    push([tab(1, { control: { badge: null, detail: [], acting: false, paused: null } })], 1);
+    expect(bar.hidden).toBe(true);
+    push(
+      [
+        tab(1, {
+          control: {
+            badge: '1 breakpoint',
+            detail: ['b1 breakpoint src/app.ts:12'],
+            acting: false,
+            paused: {
+              where: 'src/app.ts:12:3',
+              reason: 'other',
+              autoResumeAt: Date.now() + 30_000,
+            },
+          },
+        }),
+      ],
+      1,
+    );
+    expect(bar.hidden).toBe(false);
+    expect(doc.getElementById('browser-paused-label')!.textContent).toBe(
+      'Paused by agent at src/app.ts:12:3',
+    );
+    expect(bar.title).toMatch(/resumes on its own/);
+    (doc.getElementById('browser-paused-resume') as HTMLButtonElement).click();
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'resumeDebugger', tabId: 1 });
+    expect(`${bar.title}${bar.textContent}`).not.toMatch(/[\u2013\u2014]/);
   });
 
   it('a click on a tab while the address bar has focus activates that tab', () => {
