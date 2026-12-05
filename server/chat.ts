@@ -15,6 +15,7 @@ import {
   getDevtoolsContext,
   runDevtoolsReActStep,
 } from './devtools/devtools-react.js';
+import { agentActivity, releasingAfter, scheduleAgentTurn } from './devtools/agent-activity.js';
 import {
   CLOUD_INSPECT_OP_SET,
   parseDevtoolsAction,
@@ -3128,6 +3129,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     }
   }
 
+  function scheduleTurn(sessionId: string, delayMs: number, start: () => void): void {
+    scheduleAgentTurn(agentActivity, sessionId, delayMs, start);
+  }
+
   async function handleChat(ws: WebSocketLike | null, msg: InternalChatMessage): Promise<void> {
     let turnStartLockHeld = false;
     // Pending context (skill injections, a mode-change notice) is cleared from
@@ -3137,6 +3142,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     // Cloud Finalize folder reservation for this turn (see admitAgentTurn).
     let releaseCloudReservation: () => void = () => {};
     const { sessionId } = msg;
+    // The agent's interaction goes on until this turn spawns or gives up (agent-activity.ts).
+    agentActivity.hold(sessionId);
     const persistHook = msg._onUserMessagePersisted;
     let persistReported = false;
     const reportUserMessagePersisted = (accepted: boolean) => {
@@ -3545,9 +3552,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           turnStartLockHeld = false;
         }
         if (worktreeTurnStartBlocked && msg._fromQueue) {
-          setTimeout(() => {
+          scheduleTurn(sessionId, 100, () => {
             void handleChat(null, msg);
-          }, 100);
+          });
           return;
         }
         if (isAutoContinuation) {
@@ -3558,12 +3565,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               `[auto-continuation] session ${sessionId}: active task present; ` +
                 `scheduling retry ${plan.nextRetry}/${AUTO_CONTINUATION_MAX_RETRIES}`,
             );
-            setTimeout(() => {
+            scheduleTurn(sessionId, 500, () => {
               void handleChat(null, {
                 ...msg,
                 _continuationRetry: plan.nextRetry,
               } as InternalChatMessage);
-            }, 500);
+            });
           } else {
             console.error(
               `[auto-continuation] session ${sessionId}: exhausted ${AUTO_CONTINUATION_MAX_RETRIES} retries; dropping continuation.`,
@@ -6065,6 +6072,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         void turnSnapshot?.end();
         throw err;
       }
+      const releaseAgentActivity = agentActivity.begin(sessionId);
       if (stdinPrompt !== null) {
         // EPIPE-safe: the child may die (quota error, cancel, timeout)
         // before draining a multi-hundred-KB prompt. See child-stdin.ts.
@@ -6083,7 +6091,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           proc.stderr?.on('data', (chunk: Buffer) => cb(chunk.toString()));
         },
         onClose: (cb) => {
-          proc.on('close', (code, signal) => cb(code, signal));
+          // The session stays busy until the exit handler, with the ReAct
+          // actions it runs, has finished.
+          // The listener returns the handler's promise, as it did before, so a
+          // caller holding the listener can await the whole exit handling.
+          proc.on('close', (code, signal) =>
+            releasingAfter(releaseAgentActivity, async () => {
+              await cb(code, signal);
+            })(),
+          );
         },
         onError: (cb) => {
           proc.on('error', cb);
@@ -6857,7 +6873,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 buildTransientRetryNotice(errorMsg, attempt, retryPlan.delayMs),
                 { kind: 'turn_error_retry', attempt, errorText: errorMsg.slice(0, 500) },
               );
-              setTimeout(() => {
+              scheduleTurn(sessionId, retryPlan.delayMs, () => {
                 void handleChat(null, {
                   ...msg,
                   _transientErrorRetry: attempt,
@@ -6876,7 +6892,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   console.error('[turn-error-retry] Retry dispatch failed:', message);
                   drainQueue(sessionId);
                 });
-              }, retryPlan.delayMs);
+              });
               return;
             }
 
@@ -8676,7 +8692,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 errorText: turnEndError.errorText.slice(0, 500),
               },
             );
-            setTimeout(() => {
+            scheduleTurn(sessionId, retryPlan.delayMs, () => {
               void handleChat(null, {
                 type: 'chat',
                 agentId,
@@ -8696,7 +8712,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 console.error('[turn-error-retry] Continuation dispatch failed:', message);
                 drainQueue(sessionId);
               });
-            }, retryPlan.delayMs);
+            });
             return;
           }
 

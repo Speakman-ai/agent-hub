@@ -36,6 +36,8 @@ import {
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_OUT,
   DESKTOP_RUNNER_IPC_DEVTOOLS_OP,
+  DESKTOP_RUNNER_IPC_AGENT_IDLE,
+  DESKTOP_RUNNER_IPC_AGENT_ACTIVE,
   DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT,
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
@@ -286,7 +288,12 @@ export interface LocalRunnerHostDeps {
       | HostDevtoolsOpMessage
       | DesktopRunnerPushRequest
       | HostCodeModeFolderResult
-      | TurnSnapshotMessage,
+      | TurnSnapshotMessage
+      | {
+          type: typeof DESKTOP_RUNNER_IPC_AGENT_IDLE | typeof DESKTOP_RUNNER_IPC_AGENT_ACTIVE;
+          sessionId: string;
+          hubUrl: string | null;
+        },
   ): void;
   /**
    * Ask main to snapshot the folder when a turn starts and ends, for Code
@@ -1078,6 +1085,32 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         });
       }
     });
+  }
+
+  /** The agent's interaction with a session started: tell main, for the debug browser's debugger. */
+  function agentActive(sessionId: string): void {
+    try {
+      deps.send({
+        type: DESKTOP_RUNNER_IPC_AGENT_ACTIVE,
+        sessionId,
+        hubUrl: sessionLink(sessionId)?.hubUrl ?? null,
+      });
+    } catch (err) {
+      console.warn(`[desktop-runner] agent active IPC failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** The agent's interaction with a session is over: tell main, for the debug browser's debugger. */
+  function agentIdle(sessionId: string): void {
+    try {
+      deps.send({
+        type: DESKTOP_RUNNER_IPC_AGENT_IDLE,
+        sessionId,
+        hubUrl: sessionLink(sessionId)?.hubUrl ?? null,
+      });
+    } catch (err) {
+      console.warn(`[desktop-runner] agent idle IPC failed: ${(err as Error).message}`);
+    }
   }
 
   function devtoolsResult(raw: { id?: unknown; result?: unknown }) {
@@ -2610,6 +2643,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     busySessionIds: (): string[] => [...busySessions],
     drivePreview,
     driveDevtools,
+    agentIdle,
+    agentActive,
     /** Site policy and approvals of desktop-run sessions, from their Hub. */
     sitePolicy,
     /** The cloud Hub of a session this machine runs, or null. */

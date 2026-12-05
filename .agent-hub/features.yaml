@@ -839,7 +839,7 @@ features:
 
   - id: devtools-agent-tool
     name: Agent devtools tool (inspect and drive the Code mode debug browser)
-    aliases: [devtools tool, debug browser inspect, agent console errors, agent network requests, inspect browser, agent drives debug browser, request interception, stub api response, emulate device, throttle network, evaluate javascript]
+    aliases: [devtools tool, debug browser inspect, agent console errors, agent network requests, inspect browser, agent drives debug browser, request interception, stub api response, emulate device, throttle network, evaluate javascript, javascript debugger, breakpoints, logpoints, agent paused page]
     description: >-
       Desktop app only. When a session has a Code mode window open on this machine, its prompt documents
       the `devtools` ReAct tool and the agent can read the window's debug browser: open tabs, console
@@ -871,6 +871,22 @@ features:
       Take over button sits over the page, so the person's clicks and keys cannot mix with the agent's;
       Take over stops the running op and the ops queued for that tab. An op waits for the person to stop
       using the tab before it starts.
+      The agent has a JavaScript debugger on the tab: breakpoints by worktree file and line (through the
+      page's source maps; a line with no code moves to the next one, and a file not loaded yet gets its
+      breakpoint when it loads) or by script URL or URL pattern, with an optional condition, logpoints
+      that write "[logpoint b1] ..." to the console without pausing, pause on uncaught or all exceptions,
+      pause now, waiting for a pause, the call stack in worktree paths with source lines around the top
+      frame, scope variables (locals, closures, named globals, one value expanded by path; secret-looking
+      names masked unless the site is unmasked), evaluating in a frame, stepping over, into and out, and
+      resume. Library code (node_modules, Vite and webpack runtime, ignore-listed sources) is skipped
+      when stepping unless the agent turns that off. A paused page never stays frozen: it resumes after
+      60 s with no debugger op from the agent (configurable up to 300 s, never past 10 minutes), when the
+      agent's turn ends, when the person presses Resume or Reset, and when the tab or window closes or
+      DevTools takes the tab over. Breakpoints and exception pausing are removed when the agent's turn ends
+      unless set with keep, and a kept breakpoint never holds the page between turns. While the agent has
+      the page paused, the toolbar shows "Paused by agent at <file:line>" with a Resume button, and the
+      purple badge lists its breakpoints. Off local dev origins, breakpoints and evaluation ask on any site
+      the human has not allowed, and scope reads ask on an "ask" site.
     route: /#/chat
     steps:
       - Open a session in Code mode in the desktop app and open the Browser view (CmdOrCtrl+Alt+U)
@@ -883,6 +899,8 @@ features:
       - Ask it to throttle to slow 3G and emulate a phone
       - On a public site set to ask, ask the agent to evaluate a script
       - Ask the agent to fill a long form and press Take over on the cover while it types
+      - On a local Vite or webpack app, ask the agent to set a breakpoint in a source file, then click the button that runs it
+      - While the toolbar shows Paused by agent, press Resume
     proof:
       - The agent's reply cites the console error and the failed request it read with devtools errors and network
       - The dom observation lists the element's box and styles, and the screenshot observation names a saved image path with the page text
@@ -891,11 +909,17 @@ features:
       - With throttling and a phone emulated, the badge reads "Slow 3G · iPhone 15" and the page lays out at phone width
       - The evaluate on the ask site raises an approval card showing the script; Allow once runs it, Deny refuses it
       - While the agent types, the page is covered and clicks do nothing; Take over removes the cover at once and the agent's result says the human took over
+      - The agent's wait_for_pause result names the worktree file and line it stopped at with the source around it, and its scope result lists the locals
+      - The amber "Paused by agent at src/...:N" bar appears; Resume removes it, the page responds again and the agent's next result says the person resumed it
     paths:
       - shared/utils/devtoolsTool.ts
       - shared/utils/devtoolsInspector.ts
       - shared/utils/devtoolsRecorder.ts
       - shared/utils/devtoolsControl.ts
+      - shared/utils/devtoolsDebugger.ts
+      - shared/utils/sourceMap.ts
+      - electron/debug-browser-debugger.ts
+      - electron/debug-browser-sources.ts
       - electron/debug-browser-inspect.ts
       - electron/debug-browser-control.ts
       - electron/debug-browser-intercept.ts

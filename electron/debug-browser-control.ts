@@ -87,6 +87,11 @@ import {
   STORAGE_WRITE,
 } from './debug-browser-page-scripts.js';
 import { resolveWorktreePath, type WorktreePathResult } from './code-mode-worktree-path.js';
+import {
+  isDevtoolsDebuggerOp,
+  type DevtoolsDebuggerAction,
+} from '../shared/utils/devtoolsDebugger.js';
+import type { BrowserDebugger } from './debug-browser-debugger.js';
 
 /** The person's input this recent means they are using the tab. */
 export const HUMAN_IDLE_MS = 1500;
@@ -3054,9 +3059,17 @@ export type BrowserControl = ReturnType<typeof createBrowserControl>;
 export interface DevtoolsWindowTarget {
   browser: ControlBrowser;
   control: BrowserControl | null;
+  /** The agent's JavaScript debugger on this browser. */
+  debugger?: BrowserDebugger | null;
   /** The session's worktree on this machine. */
   folder: string | null;
 }
+
+/**
+ * Control ops that run page script or send the page input: on a page the
+ * agent's debugger holds paused they would wait until it resumes.
+ */
+const PAUSE_BLOCKED_OPS: ReadonlySet<string> = new Set([...PAGE_OPS, 'dialog']);
 
 /**
  * The one entry for every devtools op from the local server: control ops go
@@ -3069,6 +3082,7 @@ export function createDevtoolsRouter(deps: {
 }) {
   async function run(req: DevtoolsRequest): Promise<DevtoolsResult> {
     const rawOp = (req?.action as { op?: unknown } | undefined)?.op;
+    if (isDevtoolsDebuggerOp(rawOp)) return runDebugger(req, rawOp);
     if (!isDevtoolsControlOp(rawOp)) {
       const r = await deps.inspector.run(req);
       if (r.ok && r.data.op === 'network') {
@@ -3107,7 +3121,38 @@ export function createDevtoolsRouter(deps: {
     }
     if (!target.control) return fail('not_attached', 'Nothing drives this browser.');
     const tabId = action.op === 'new_tab' ? null : (action.tab ?? target.browser.state().activeId);
+    if (tabId !== null && PAUSE_BLOCKED_OPS.has(action.op) && target.debugger?.isPaused(tabId)) {
+      return fail(
+        'busy',
+        `The page is paused in your debugger, so ${action.op} would wait until it runs again. Resume it first with {"op":"resume"}.`,
+      );
+    }
     return target.control.run(action, tabId, req.expectOrigin, { worktree: target.folder });
+  }
+
+  async function runDebugger(req: DevtoolsRequest, op: string): Promise<DevtoolsResult> {
+    const fail = (code: DevtoolsErrorCode, error: string): DevtoolsResult => ({
+      ok: false,
+      op,
+      code,
+      error,
+    });
+    if (!SESSION_ID_RE.test(req?.sessionId ?? ''))
+      return fail('bad_request', 'Invalid session id.');
+    const parsed = parseDevtoolsAction((req.action ?? {}) as Record<string, unknown>);
+    if (!parsed.ok) return fail('bad_request', parsed.detail);
+    if (!isDevtoolsDebuggerOp(parsed.action.op)) return fail('bad_request', 'Not a debugger op.');
+    const action = parsed.action as DevtoolsDebuggerAction;
+    const target = deps.resolve(req.sessionId, typeof req.hubUrl === 'string' ? req.hubUrl : null);
+    if (!target) {
+      return fail(
+        'no_window',
+        'This session has no Code mode window on this computer, so there is no debug browser to debug. Ask the human to open the session in Code mode.',
+      );
+    }
+    if (!target.debugger) return fail('not_attached', 'This browser has no debugger.');
+    const tabId = action.tab ?? target.browser.state().activeId;
+    return target.debugger.run(action, tabId, req.expectOrigin, { worktree: target.folder });
   }
   return { run };
 }

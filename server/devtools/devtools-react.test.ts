@@ -19,6 +19,7 @@ import {
 } from '../../shared/utils/devtoolsTool.js';
 import type { BrowserDomainGate } from '../browser-domain-policy.js';
 import { DEVTOOLS_CONTROL_OPS } from '../../shared/utils/devtoolsControl.js';
+import { DEVTOOLS_DEBUGGER_OPS } from '../../shared/utils/devtoolsDebugger.js';
 import {
   gateSnapshot,
   hubDevtoolsSitePolicy,
@@ -706,9 +707,10 @@ describe('devtools prompt section', () => {
       expect(full).toContain(`"op":"${op}"`);
     }
     expect(full).toContain('<agenthub:react>');
+    for (const op of DEVTOOLS_DEBUGGER_OPS) expect(full, op).toContain(op);
     for (const op of DEVTOOLS_CONTROL_OPS) expect(full, op).toMatch(new RegExp(`\\b${op}\\b`));
     const short = devtoolsPromptSection(false);
-    expect(short.length).toBeLessThan(500);
+    expect(short.length).toBeLessThan(560);
     expect(short).toContain('network_detail');
   });
 });

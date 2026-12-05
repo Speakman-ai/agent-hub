@@ -55,6 +55,7 @@ import {
 import { createCaptureRecorder, type CaptureWebContents } from './debug-browser-capture.js';
 import { createBrowserControl, type BrowserControl } from './debug-browser-control.js';
 import { createAgentOverlay, type OverlayView } from './debug-browser-overlay.js';
+import { createBrowserDebugger, type BrowserDebugger } from './debug-browser-debugger.js';
 import {
   createMaskingStore,
   maskingMenuItems,
@@ -468,13 +469,26 @@ export function createCodeModeWindow(opts: {
   const capture = createCaptureRecorder({ log, masking });
   // The agent's control ops; created once the browser exists.
   let control: BrowserControl | null = null;
+  // The agent's JavaScript debugger; created once the browser exists.
+  let browserDebugger: BrowserDebugger | null = null;
 
   const browser = createDebugBrowser({
     captureStatus: (tabId) => {
       const state = capture.attachState(tabId)?.state;
       return state === 'recording' || state === 'paused' || state === 'detached' ? state : null;
     },
-    controlStatus: (tabId) => control?.tabControl(tabId) ?? null,
+    controlStatus: (tabId) => {
+      const c = control?.tabControl(tabId) ?? null;
+      const d = browserDebugger?.tabStatus(tabId) ?? null;
+      if (!c && !d) return null;
+      return {
+        badge: [c?.badge, d?.badge].filter(Boolean).join(' · ') || null,
+        detail: [...(c?.detail ?? []), ...(d?.detail ?? [])],
+        acting: c?.acting ?? false,
+        holding: c?.holding ?? false,
+        paused: d?.paused ?? null,
+      };
+    },
     createView: (adopt) => {
       const view = new WebContentsView({
         webPreferences: { ...DEBUG_BROWSER_WEB_PREFERENCES },
@@ -525,6 +539,12 @@ export function createCodeModeWindow(opts: {
     ...(opts.setGeolocationAllowed ? { setGeolocationAllowed: opts.setGeolocationAllowed } : {}),
     log,
   });
+  browserDebugger = createBrowserDebugger({
+    capture,
+    browser,
+    onChange: () => sendBrowserState(),
+    log,
+  });
   // While an agent op holds the active tab, a cover with Take over sits on it.
   let browserContentBounds: Rect | null = null;
   const overlay = createAgentOverlay({
@@ -568,11 +588,13 @@ export function createCodeModeWindow(opts: {
 
   browser.events.on('tab-closed', ({ id }: { id: number }) => {
     control?.tabClosed(id);
+    browserDebugger?.tabClosed(id);
     capture.removeTab(id);
   });
   browser.events.on('tab-input', ({ id }: { id: number }) => control?.noteHumanInput(id));
   capture.onState(({ tabId }) => {
     control?.connectionChanged(tabId);
+    browserDebugger?.connectionChanged(tabId);
     sendBrowserState();
   });
 
@@ -988,6 +1010,15 @@ export function createCodeModeWindow(opts: {
         void control?.resetByHuman(command.tabId).catch((err: unknown) => {
           log(`[code-mode] reset failed: ${(err as Error)?.message ?? err}`);
         });
+        void browserDebugger?.resetByHuman(command.tabId).catch((err: unknown) => {
+          log(`[code-mode] debugger reset failed: ${(err as Error)?.message ?? err}`);
+        });
+        break;
+      case 'resumeDebugger':
+        // The person's Resume wins over the agent's pause.
+        void browserDebugger?.resumeByHuman(command.tabId).catch((err: unknown) => {
+          log(`[code-mode] resume failed: ${(err as Error)?.message ?? err}`);
+        });
         break;
       case 'hide':
         toggleBrowser(false);
@@ -1071,6 +1102,7 @@ export function createCodeModeWindow(opts: {
   win.on('closed', () => {
     opts.panels.unregister(panelId);
     control?.dispose();
+    browserDebugger?.dispose();
     overlay.dispose();
     browser.dispose();
     capture.dispose();
@@ -1145,6 +1177,7 @@ export function createCodeModeWindow(opts: {
     debugBrowser: () => (win.isDestroyed() ? null : browser),
     browserCapture: () => (win.isDestroyed() ? null : capture),
     browserControl: () => (win.isDestroyed() ? null : control),
+    browserDebugger: () => (win.isDestroyed() ? null : browserDebugger),
     focusedPane: () => (win.isDestroyed() || !win.isFocused() ? null : pane),
     setCloseGuard(guard) {
       closeGuard = guard;

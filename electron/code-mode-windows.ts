@@ -52,6 +52,7 @@ import type { CodeModePane } from './code-mode-shortcuts.js';
 import type { DebugBrowser } from './debug-browser.js';
 import type { CaptureRecorder } from './debug-browser-capture.js';
 import type { BrowserControl } from './debug-browser-control.js';
+import type { BrowserDebugger } from './debug-browser-debugger.js';
 
 /** What the window's status area shows while the editor is not up. */
 export type CodeModeStatus =
@@ -93,6 +94,8 @@ export interface CodeModeWindowHandle {
   browserCapture(): CaptureRecorder | null;
   /** The agent's control ops on the debug browser; null once closed. */
   browserControl(): BrowserControl | null;
+  /** The agent's JavaScript debugger on the debug browser; null once closed. */
+  browserDebugger(): BrowserDebugger | null;
   /** The pane with keyboard focus while the window is focused; null otherwise. */
   focusedPane(): CodeModePane | null;
   /**
@@ -569,6 +572,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     browser: DebugBrowser;
     capture: CaptureRecorder | null;
     control: BrowserControl | null;
+    debugger: BrowserDebugger | null;
     folder: string | null;
   } | null {
     const key = hubUrl ? codeModeWindowKey(hubUrl, sessionId) : null;
@@ -581,11 +585,34 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
             browser,
             capture: entry.win.browserCapture(),
             control: entry.win.browserControl(),
+            debugger: entry.win.browserDebugger(),
             folder: entry.folder || null,
           }
         : null;
     }
     return null;
+  }
+
+  /** The agent's interaction with a session started: its debugger owns the pauses again. */
+  function agentTurnStarted(sessionId: string): void {
+    for (const entry of windows.values()) {
+      if (entry.sessionId !== sessionId || !isLive(entry)) continue;
+      entry.win.browserDebugger()?.turnStarted();
+    }
+  }
+
+  /**
+   * A turn of the agent ended in a session: its debug browser resumes a
+   * paused page and drops breakpoints not kept past the turn.
+   */
+  function agentTurnEnded(sessionId: string): void {
+    for (const entry of windows.values()) {
+      if (entry.sessionId !== sessionId || !isLive(entry)) continue;
+      void entry.win
+        .browserDebugger()
+        ?.turnEnded()
+        .catch(() => {});
+    }
   }
 
   /** Move focus to the next pane of the session's window; false when it has no window. */
@@ -746,6 +773,8 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     browserOf,
     captureOf,
     debugBrowserFor,
+    agentTurnEnded,
+    agentTurnStarted,
     focusPanelTab,
     isFocused,
     openFile,

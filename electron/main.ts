@@ -161,6 +161,7 @@ import {
 import { createDebugBrowserInspector, handleDevtoolsOpMessage } from './debug-browser-inspect.js';
 import { createDevtoolsRouter } from './debug-browser-control.js';
 import { createDebugBrowserPerf, nodePerfFiles } from './debug-browser-perf.js';
+import { agentActiveOf, agentIdleOf } from './debug-browser-debugger.js';
 import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
 import {
   createCodeServerQuitGuard,
@@ -1143,6 +1144,17 @@ function launchServerProcess() {
   attachRemoteHubBridge(proc, remoteHubBridgeService);
   proc.on('message', (msg) => {
     if (codeModeFolders.handleServerMessage(msg)) return;
+    // The agent's interaction with a session is over: its debugger cleans up.
+    const started = agentActiveOf(msg);
+    if (started) {
+      codeModeWindows.agentTurnStarted(started);
+      return;
+    }
+    const idle = agentIdleOf(msg);
+    if (idle) {
+      codeModeWindows.agentTurnEnded(idle);
+      return;
+    }
     if (
       turnChanges.handleServerMessage(msg, (reply) => {
         if (proc.connected) proc.send(reply);

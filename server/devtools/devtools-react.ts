@@ -40,6 +40,11 @@ import {
 } from './devtools-site-policy.js';
 import { clipUtf8StringToMaxBytes } from '../utf8-clip.js';
 import { runDevtoolsControlStep } from './devtools-control-react.js';
+import { runDevtoolsDebuggerStep } from './devtools-debugger-react.js';
+import {
+  isDevtoolsDebuggerOp,
+  type DevtoolsDebuggerAction,
+} from '../../shared/utils/devtoolsDebugger.js';
 import {
   isDevtoolsControlOp,
   type DevtoolsControlAction,
@@ -112,6 +117,10 @@ export interface DevtoolsContext {
     sessionId: string,
     input: DevtoolsArtifactInput & { createdBy: string | null },
   ) => Promise<{ id: string }>;
+  /** The agent's interaction with a session is over (agent-activity.ts): the debugger cleans up. */
+  agentIdle?: (sessionId: string) => void;
+  /** The agent's interaction with a session started: the debugger treats its pauses as the agent's. */
+  agentActive?: (sessionId: string) => void;
 }
 
 let current: DevtoolsContext | null = null;
@@ -455,7 +464,7 @@ export async function devtoolsAvailableFor(
 export function devtoolsPromptSection(firstMessage: boolean): string {
   if (!firstMessage) {
     return `\n\n## Debug browser (devtools tool)
-This session's Code mode window has a debug browser. Use \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Read: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`. Drive and change: \`navigate\`, \`click\`, \`type\`, \`press\`, \`wait\`, \`evaluate\`, \`intercept\`, \`emulate\`, \`throttle\` and more; \`status\` lists what is active. Measure: \`trace\`, \`heap\`, \`coverage\`.`;
+This session's Code mode window has a debug browser. Use \`<agenthub:react>{"actions":[{"tool":"devtools","op":"errors"}]}</agenthub:react>\`. Read: \`tabs\`, \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`, \`screenshot\`. Drive and change: \`navigate\`, \`click\`, \`type\`, \`press\`, \`wait\`, \`evaluate\`, \`intercept\`, \`emulate\`, \`throttle\` and more; \`status\` lists what is active. Measure: \`trace\`, \`heap\`, \`coverage\`. Debug: \`set_breakpoint\`, \`scope\`, \`resume\`.`;
   }
   return `\n\n## Debug browser (devtools tool)
 This session's Code mode window has a debug browser (the **Browser view**) that records console, errors and network over the DevTools protocol, and that you can drive. Use the \`devtools\` ReAct tool (naked \`<agenthub:react>\` block, never a code fence). Every op takes optional \`tab\` (an id from \`tabs\`; default the active tab). List ops take \`limit\` and \`since\` (a record id, \`"5m"\`, or an ISO time); results show newest last with counts and a hint when cut.
@@ -482,6 +491,10 @@ Change (state lasts for the life of the tab across turns; the Browser view shows
 - \`{"op":"heap"}\`: heap snapshot after a garbage collection (\`"gc":false\` to skip): size by constructor, largest objects by retained size with a retainer path, detached DOM nodes. For a leak, take one, repeat the action, then \`{"op":"heap","compare":"previous"}\`: per constructor, objects allocated and freed since the tab's previous snapshot this turn, most net growth first, plus new detached DOM nodes (net change only after a reload).
 - \`{"op":"coverage"}\`: JS and CSS bytes used and unused per file around a reload (same \`url\` / \`mode\` options as \`trace\`).
 The raw trace and snapshot are saved to the session's Artifacts panel (not opened); the observation holds the summary.
+Debug JavaScript (lines are 1-based; locations are worktree files through source maps, so break where you read the code):
+- \`{"op":"set_breakpoint","file":"src/App.tsx","line":42,"condition":"user.id === 3"}\` (or \`"url":"*/assets/app*.js"\` for a script by URL); \`"log":"total is {total}"\` makes a logpoint that writes \`[logpoint b1] …\` to the console without pausing. Breakpoints and exception pausing are removed when your turn ends unless you pass \`"keep":true\`. \`{"op":"breakpoints"}\` lists them, \`{"op":"remove_breakpoint","id":"b1"}\` (or \`"all":true\`) removes them. \`{"op":"pause_on_exceptions","state":"uncaught|all|none"}\`, \`{"op":"pause"}\`.
+- Trigger the code (click, navigate), then \`{"op":"wait_for_pause","timeoutMs":10000}\`: where it stopped and the source around it. \`{"op":"call_stack"}\`, \`{"op":"scope","frame":0}\` (locals and closures; \`"path":"user.address"\` expands one value, \`"globals":["store"]\` reads globals; secret-looking names are masked), \`{"op":"evaluate_on_frame","frame":0,"expression":"items.length"}\`, \`step_over\`, \`step_into\`, \`step_out\`, \`{"op":"resume"}\`. Library code is skipped when stepping (\`{"op":"debugger","blackbox":false}\` to step into it).
+- A paused page never stays frozen: it resumes on its own after 60 s with no debugger op from you (\`{"op":"debugger","pauseTimeoutSec":120}\`, at most 300), when your turn ends, and when the human presses Resume or Reset in the Browser view, which shows "Paused by agent". Your next result tells you when that happened. While paused, clicks, typing and evaluate are refused: resume first.
 Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken. Local dev origins are open. Other sites follow the human's site policy: a blocked site refuses every op, clicks and typing on an "ask" site wait for approval, and evaluate, cookie and storage writes and interception wait for approval on any site the human has not allowed. The human sees the browser. While your op runs, the tab is covered so their input cannot mix with yours, and they can press Take over: your op then stops (busy), and so do ops you queued for that tab. Each op has about 27 s from arriving to answering.`;
 }
 
@@ -904,6 +917,20 @@ export async function runDevtoolsReActStep(
       'not_here',
       null,
     );
+  }
+  if (isDevtoolsDebuggerOp(op)) {
+    if (surface !== DEBUG_BROWSER_SURFACE) {
+      return done(
+        {
+          markdown: desktopOnlyOpMessage(surface.tool, op),
+          hostExit: 1,
+          hostDetail: 'desktop_only',
+        },
+        'desktop_only',
+        null,
+      );
+    }
+    return runDevtoolsDebuggerStep(sessionId, action as DevtoolsDebuggerAction, deps);
   }
   if (isDevtoolsControlOp(op)) {
     // Driving a page is the desktop debug browser's alone.
