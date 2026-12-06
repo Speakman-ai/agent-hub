@@ -3,8 +3,7 @@
  * of the push path goes through `branch-facts.ts`, which reads and writes an
  * in-memory repo here, and the sibling rebaser gets a fake `runGit` and
  * `rebase` that move the same repo's head. No subprocess runs. The real-git
- * versions are `finalize-sibling-merge-race.test.ts` and
- * `merge-race-interleaving.test.ts`; the owner and epic manager notices for a
+ * version is `finalize-sibling-merge-race.test.ts`; the owner and epic manager notices for a
  * refused merge are covered by `automation-runner-merge-blocked.test.ts`.
  */
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
