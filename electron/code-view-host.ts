@@ -48,6 +48,8 @@ export const CODE_VIEW_CLOSE_CHANNEL = 'code-view:close';
 export const CODE_VIEW_STATE_CHANNEL = 'code-view:state';
 /** Page to main: still images of the workbench, for drawing it under the page's menus. */
 export const CODE_VIEW_SNAPSHOT_CHANNEL = 'code-view:snapshot';
+/** Page to main: open a worktree file in a loaded session's editor, at a line. */
+export const CODE_VIEW_OPEN_FILE_CHANNEL = 'code-view:open-file';
 /** Preload to main (sync): may this page use the Code view? */
 export const CODE_VIEW_ALLOWED_CHANNEL = 'code-view:allowed';
 /** Main to page: the state changed. */

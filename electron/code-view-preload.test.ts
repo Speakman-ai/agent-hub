@@ -6,6 +6,7 @@ import {
   CODE_VIEW_ALLOWED_CHANNEL,
   CODE_VIEW_CLOSE_CHANNEL,
   CODE_VIEW_EVENT,
+  CODE_VIEW_OPEN_FILE_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
   CODE_VIEW_SHOW_CHANNEL,
   CODE_VIEW_SNAPSHOT_CHANNEL,
@@ -60,6 +61,7 @@ describe('preload codeView API', () => {
       'onInsertIntoComposer',
       'onState',
       'onToggleChat',
+      'openFile',
       'setRect',
       'show',
       'snapshot',
@@ -75,6 +77,12 @@ describe('preload codeView API', () => {
     void codeView.close(ref);
     void codeView.getState();
     void codeView.snapshot();
+    void codeView.openFile({ ...ref, path: 'src/a.ts', line: 3 });
+    expect(invoke).toHaveBeenCalledWith(CODE_VIEW_OPEN_FILE_CHANNEL, {
+      ...ref,
+      path: 'src/a.ts',
+      line: 3,
+    });
     expect(invoke).toHaveBeenCalledWith(CODE_VIEW_SHOW_CHANNEL, ref);
     expect(invoke).toHaveBeenCalledWith(CODE_VIEW_CLOSE_CHANNEL, ref);
     expect(invoke).toHaveBeenCalledWith(CODE_VIEW_STATE_CHANNEL);

@@ -1227,6 +1227,30 @@ features:
       - client/src/utils/navigation.ts
       - client/src/App.tsx
 
+  - id: code-view
+    name: Code view (editor and chat in the main window)
+    aliases: [code view, code tab, editor beside chat, chat and code toggle, one window code mode]
+    description: >-
+      In the desktop app, a session that can open in Code mode on this machine gets a Chat / Code switch in its session header. Code shows the session's editor (our code-server build, laid over a rectangle the page reserves by Electron main) with the session's own chat in a column beside it, in the main window. The column is on the right at 380px by default, with a hairline divider that drags (both sides keep a minimum width; double-click resets) and a menu that moves it to the left or hides it; a strip on the chat side brings it back. Side, width and hidden state are saved on the machine. The column has Chat, Card and Epic tabs: Chat is the normal session chat, Card shows the session's card (or one a link or the editor asked for) with Open on the board, Epic is the linked epic page. Card and epic links of this project open in the column; board, wiki and other projects' links change the main view. File references in chat open in the editor at their line, and the editor's send selection and ask agent land in this composer. While the editor downloads or starts, or after it failed, the workbench area says so with Retry and the chat stays usable. Browsers, mobile and sessions that cannot open in Code mode here show no switch.
+    route: /#/chat
+    steps:
+      - In the desktop app, open a local session (or a desktop-run session on this machine)
+      - Click Code in the session header's Chat / Code switch
+      - Drag the divider between the editor and the chat, then use the chat column's menu to move it to the left
+      - In chat, click a file reference such as src/app.ts:42
+      - Restart the app and open the session in Code again
+    proof:
+      - The editor fills the area beside the chat in the same window; no second window opens
+      - The chat column resizes and moves sides, and the editor follows it without gaps or overlap
+      - The file opens in the editor at line 42
+      - After the restart the chat is on the left at the dragged width
+    paths:
+      - client/src/components/codeview/**
+      - client/src/components/TopBar.tsx
+      - client/src/App.tsx
+      - electron/code-view-host.ts
+      - electron/preload.cjs
+
   - id: desktop-local-preview
     name: Local preview for desktop-run sessions
     aliases: [local preview, desktop preview, localhost preview, preview runs on, detected port]

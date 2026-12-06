@@ -302,6 +302,13 @@ function codeViewApi() {
      * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
      */
     close: (payload) => ipcRenderer.invoke('code-view:close', payload),
+    /**
+     * Open a file of a loaded session's worktree in its editor, at a 1-based
+     * line and column. Paths outside the worktree are refused.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string, path: string, line?: number, column?: number }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    openFile: (payload) => ipcRenderer.invoke('code-view:open-file', payload),
     /** The current state: { shown, visible, loaded }. */
     getState: () => ipcRenderer.invoke('code-view:state'),
     /** callback({ shown, visible, loaded }) on every change. Returns an unsubscribe function. */
