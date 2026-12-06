@@ -21,6 +21,14 @@ import {
   type MainViewTarget,
 } from './codeViewModel';
 
+import {
+  readSessionView,
+  sessionViewKey,
+  writeSessionView,
+  readSessionPageOwner,
+  writeSessionPageOwner,
+  type SessionPageOwner,
+} from './sessionViewStorage';
 import { sessionViewTarget, sessionViewForTarget, type SessionView } from './sessionViews';
 export type { SessionView } from './sessionViews';
 
@@ -72,12 +80,38 @@ export function useCodeView(params: UseCodeViewParams) {
 
   const sessionId = session?.id ?? null;
   const offered = enabled && !!projectId && codeViewOffered(session, api);
+  const hubUrl = params.hubUrl ?? currentHubUrl();
+  const key = sessionId && projectId ? sessionViewKey(hubUrl, projectId, sessionId) : null;
   const [viewBySession, setViewBySession] = useState<Record<string, SessionView>>({});
-  const savedView: SessionView = (sessionId && viewBySession[sessionId]) || 'chat';
-  const [pageOwner, setPageOwner] = useState<{ sessionId: string; view: SessionView } | null>(null);
+  const savedView: SessionView =
+    enabled && api && key ? (viewBySession[key] ?? readSessionView(key)) : 'chat';
+  const rememberView = useCallback(
+    (id: string, project: string, next: SessionView) => {
+      const targetKey = sessionViewKey(hubUrl, project, id);
+      writeSessionView(targetKey, next);
+      setViewBySession((prev) =>
+        prev[targetKey] === next ? prev : { ...prev, [targetKey]: next },
+      );
+    },
+    [hubUrl],
+  );
+  const [owners, setOwners] = useState<Record<string, SessionPageOwner | null>>({});
+  const pageOwner =
+    enabled && api
+      ? Object.hasOwn(owners, hubUrl)
+        ? owners[hubUrl]
+        : readSessionPageOwner(hubUrl)
+      : null;
+  const setPageOwner = useCallback(
+    (owner: SessionPageOwner | null) => {
+      writeSessionPageOwner(hubUrl, owner);
+      setOwners((prev) => ({ ...prev, [hubUrl]: owner }));
+    },
+    [hubUrl],
+  );
   const ownedTarget = pageOwner && projectId ? sessionViewTarget(pageOwner.view, projectId) : null;
   const ownsPage =
-    pageOwner?.sessionId === sessionId &&
+    pageOwner?.key === key &&
     !!ownedTarget &&
     params.currentView === ownedTarget.view &&
     (ownedTarget.view !== 'wiki' || params.wikiProjectId === projectId);
@@ -92,28 +126,27 @@ export function useCodeView(params: UseCodeViewParams) {
   const setView = useCallback(
     (next: SessionView) => {
       if (!sessionId || !projectId || (next === 'code' && !offered)) return;
-      setPageOwner(next === 'board' || next === 'wiki' ? { sessionId, view: next } : null);
+      setPageOwner(next === 'board' || next === 'wiki' ? { key: key!, view: next } : null);
       latest.current.openView(sessionViewTarget(next, projectId));
-      setViewBySession((prev) =>
-        prev[sessionId] === next ? prev : { ...prev, [sessionId]: next },
-      );
+      rememberView(sessionId, projectId, next);
     },
-    [sessionId, projectId, offered],
+    [sessionId, projectId, offered, key, rememberView, setPageOwner],
   );
 
-  // Keep view choices in memory per session. A route opened independently of
-  // the switch does not acquire the selected session's title bar.
+  // Independently opened project routes do not acquire a session title bar.
   useEffect(() => {
-    if (params.currentView !== undefined && !ownsPage) setPageOwner(null);
-  }, [params.currentView, params.wikiProjectId, sessionId, ownsPage]);
-  const previousSession = useRef(sessionId);
+    if (key && pageOwner && params.currentView !== undefined && !ownsPage) setPageOwner(null);
+  }, [params.currentView, params.wikiProjectId, key, ownsPage, pageOwner, setPageOwner]);
+  const previousSelection = useRef<string | null>(null);
   useEffect(() => {
-    const changed = previousSession.current !== sessionId;
-    previousSession.current = sessionId;
-    if (changed && onSessionPage && (savedView === 'board' || savedView === 'wiki')) {
-      setView(savedView);
+    if (!enabled || !api || !key || !onSessionPage) {
+      if (!onSessionPage) previousSelection.current = null;
+      return;
     }
-  }, [sessionId, onSessionPage, savedView, setView]);
+    if (previousSelection.current === key) return;
+    previousSelection.current = key;
+    if (savedView === 'board' || savedView === 'wiki') setView(savedView);
+  }, [enabled, api, key, onSessionPage, savedView, setView]);
 
   const [layout, setLayoutState] = useState<CodeViewLayout>(() => readCodeViewLayout());
   const updateLayout = useCallback((patch: Partial<CodeViewLayout>) => {
@@ -186,8 +219,8 @@ export function useCodeView(params: UseCodeViewParams) {
       if (route.kind === 'view') {
         const next = projectId ? sessionViewForTarget(route.target, projectId) : null;
         if (next && sessionId) {
-          setViewBySession((prev) => ({ ...prev, [sessionId]: next }));
-          setPageOwner({ sessionId, view: next });
+          rememberView(sessionId, projectId!, next);
+          if (next === 'board' || next === 'wiki') setPageOwner({ key: key!, view: next });
         }
         latest.current.openView(route.target);
         return;
@@ -197,7 +230,7 @@ export function useCodeView(params: UseCodeViewParams) {
       const log = route.log as { log?: PanelLogTarget } | undefined;
       if (log?.log) latest.current.openLog(log.log);
     },
-    [updateLayout, projectId, sessionId],
+    [updateLayout, projectId, sessionId, key, rememberView, setPageOwner],
   );
 
   const openLink = useCallback(
@@ -272,6 +305,7 @@ export function useCodeView(params: UseCodeViewParams) {
     offered,
     view,
     setView,
+    rememberView,
     sessionViewActive,
     /** All editor and column navigation shares the title bar's view state. */
     openMainView: (target: MainViewTarget) => applyRoute({ kind: 'view', target }),

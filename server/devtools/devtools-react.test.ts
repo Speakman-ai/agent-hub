@@ -183,6 +183,7 @@ describe('devtools step: availability and errors', () => {
       audit,
     });
     expect(out).toMatchObject({ markdown: DEVTOOLS_NOT_HERE_MARKDOWN, hostExit: 2 });
+    expect(out.markdown).toContain('switch to Code and open the Browser pane');
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({ op: 'devtools:console', ok: false }),
     );

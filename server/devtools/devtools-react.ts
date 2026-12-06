@@ -223,7 +223,7 @@ export const DEBUG_BROWSER_SURFACE: DevtoolsSurface = {
 export const DEVTOOLS_NOT_HERE_MARKDOWN = [
   '## Devtools tool unavailable',
   '',
-  'The `devtools` tool reads the debug browser of a Code mode window in the Agent Hub desktop app, and this session is not running there. Use `preview` or `browser` to look at pages instead, or ask the human to open the session in Code mode on their computer.',
+  'The `devtools` tool reads the debug browser in the Agent Hub desktop app. Ask the human to select this session, switch to Code and open the Browser pane, then load the page there. If this session cannot run on their computer, use `preview` or `browser` instead.',
 ].join('\n');
 
 export { isLoopbackPageUrl };

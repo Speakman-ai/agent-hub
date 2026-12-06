@@ -60,7 +60,7 @@ export function codeModeElsewhereReason(
   return desktopRunMachineBoundReason(session, clientMachineId());
 }
 
-/** Open (or focus) the session's Code mode window; resolves with the error text on failure. */
+/** Ask the desktop app to select this session's Code view; older apps open a window. */
 export async function openCodeMode(
   session: CodeModeSession,
   projectId: string | null | undefined,
@@ -113,8 +113,8 @@ export function opensLocalSessionsInCodeMode(
   if (typeof window === 'undefined' || typeof window.electronAPI?.openCodeMode !== 'function') {
     return false;
   }
-  if (window.electronAPI.codeModeLocalUi !== true) return true;
-  if (!session || opts.workflowProject) return false;
+  if (!session) return window.electronAPI.codeModeLocalUi !== true;
+  if (opts.workflowProject) return false;
   return codeModeAvailable(session);
 }
 
@@ -127,11 +127,8 @@ export function openLocalSessionInCodeMode(
 }
 
 /**
- * Where a just-created local session opens. With Code mode in this desktop
- * app the main window stays put (the session only shows in the sidebar) and
- * the session opens in its Code mode window; when that window cannot start,
- * the session opens in the chat view with the reason. Older desktop apps
- * without Code mode open the chat view as before.
+ * Compatibility routing for pages without the hosted view controller. Current
+ * main-window pages select the session before starting its hosted workbench.
  */
 export async function routeNewLocalSession<S extends CodeModeSession>(
   session: S,
@@ -163,7 +160,7 @@ export interface PressedLocalForward {
 
 /**
  * Opens a session started by a Session forward press with Runs on: This
- * computer the way New local session does: its Code mode window, or the chat
+ * computer the way New local session does: its Code view, or the chat
  * view with the reason when the editor cannot start. Outside a desktop app
  * with Code mode it does nothing, so the person stays in the current chat.
  * Only a press reaches this; forwards the server starts on its own never do.

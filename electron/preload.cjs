@@ -35,6 +35,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('menu:open-recent-folder', handler);
   },
 
+  onOpenCodeViewRequest: (callback) => {
+    const handler = (_event, target) => callback(target);
+    ipcRenderer.on('code-view:open-request', handler);
+    ipcRenderer.send('code-view:open-ready', true);
+    return () => {
+      ipcRenderer.removeListener('code-view:open-request', handler);
+      ipcRenderer.send('code-view:open-ready', false);
+    };
+  },
+
   onSessionViewRequest: (callback) => {
     const handler = (_event, view) => {
       if (['chat', 'code', 'board', 'wiki'].includes(view)) callback(view);

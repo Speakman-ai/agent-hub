@@ -104,7 +104,7 @@ export interface InspectorTabState {
 }
 
 export const NO_BROWSER_MESSAGE =
-  'This session has no Code mode window on this computer, so there is no debug browser to inspect. Ask the human to open the session in Code mode and open the Browser view (View > Toggle Browser), then load the page there.';
+  'This session has no debug browser on this computer. Ask the human to select this session, switch to Code and open the Browser pane (View > Toggle Browser), then load the page there.';
 export const NO_TAB_MESSAGE =
   'The Browser view has no open tab. Ask the human to open the page in the Browser view, or open it there yourself when that becomes possible.';
 

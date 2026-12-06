@@ -544,7 +544,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       const refused = await granted(record);
       if (record.cancelled) return CLOSED;
       if (refused) return fail(refused);
-      const result = await deps.open({ ...target, hosted: true });
+      const result = await deps.open({ ...target, hosted: true, waitForEditor: true });
       if (record.cancelled) {
         discard();
         emit();
@@ -735,7 +735,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       };
       requested = { key, ref };
       const slot = slots.get(key);
-      if (live(slot)) {
+      if (live(slot) && !opening.has(key)) {
         present(slot, true);
         return { ok: true };
       }

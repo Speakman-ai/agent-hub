@@ -19,6 +19,7 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { layout as layoutTokens } from '@shared/designTokens';
+import CodeModeFallbackBanner from '../CodeModeFallbackBanner';
 import EpicView from '../EpicView';
 import { ActiveTaskSessionsProvider } from '../ActiveTaskSessionsContext';
 import { HubPanelNoEpic, panelClickCapture } from '../HubPanelShell';
@@ -134,7 +135,12 @@ export default function CodeViewFrame({
     held,
     layoutKey: `${side}:${collapsed}:${layout.width}`,
   });
-  const { status, retry } = useCodeViewSession({ api, session, active });
+  const { status, error, dismiss, retry } = useCodeViewSession({
+    api,
+    session,
+    active,
+    onFailure: () => controller.setView('chat'),
+  });
 
   const endDrag = useCallback(() => {
     releaseDrag.current?.();
@@ -422,6 +428,13 @@ export default function CodeViewFrame({
         <div
           className={`${!active || column.tab === 'chat' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
         >
+          {!active && error && (
+            <CodeModeFallbackBanner
+              error={error}
+              onRetry={async () => controller.setView('code')}
+              onDismiss={dismiss}
+            />
+          )}
           {children}
         </div>
         {active && column.tab === 'card' && session ? (

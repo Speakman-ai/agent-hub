@@ -1,5 +1,7 @@
 /** Electron preload bridge (see electron/preload). */
 interface ElectronAPI {
+  /** Explicit open routed by main to this capable page's session controller. */
+  onOpenCodeViewRequest?: (callback: (target: CodeViewSessionRef) => void) => () => void;
   onSessionViewRequest?: (
     callback: (view: 'chat' | 'code' | 'board' | 'wiki') => void,
   ) => () => void;
@@ -51,7 +53,7 @@ interface ElectronAPI {
   }) => Promise<{ linked: boolean; folderName?: string }>;
   /** Desktop only: this page is the app's local UI; Code mode opens its local-server sessions. */
   codeModeLocalUi?: boolean;
-  /** Desktop only: open (or focus) the Code mode window for a session this machine runs. */
+  /** Desktop only: select Code in the main window; older pages use a separate window. */
   openCodeMode?: (payload: {
     hubUrl: string;
     projectId: string;
