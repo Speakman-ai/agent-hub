@@ -136,6 +136,18 @@ interface CodeViewApi {
   openFile?(
     payload: CodeViewSessionRef & import('./utils/fileRef').FileRef,
   ): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Search a loaded session's worktree files and symbols for the composer's `@` picker. Absent in older desktop apps. */
+  searchRefs?(
+    payload: CodeViewSessionRef & {
+      query: string;
+      kind?: import('./utils/codeRefs').RefSearchKind;
+      limit?: number;
+    },
+  ): Promise<import('./utils/codeRefs').RefSearchResult | { error: string }>;
+  /** A loaded session's active editor file and selection. Absent in older desktop apps. */
+  activeEditorRef?(
+    payload: CodeViewSessionRef,
+  ): Promise<import('./utils/codeRefs').RefSearchResult | { error: string }>;
   getState(): Promise<CodeViewState | null>;
   onState(callback: (state: CodeViewState) => void): () => void;
   /** Still images of the shown workbench in CSS pixels, to draw under a menu while it is hidden. */

@@ -61,6 +61,7 @@ function MessageInput(
     sessionAgents = [],
     enableMentions = false,
     toolbarStart = null,
+    codeRefSearchApi = null,
   }: any,
   ref: any,
 ) {
@@ -88,9 +89,11 @@ function MessageInput(
   const [refMentions, setRefMentions] = useState<ComposerMention[]>([]);
   const mentionsTextRef = useRef('');
   const mentionDraftsRef = useRef<Map<any, ComposerMention[]>>(new Map());
-  // Code mode panel: `@` file and symbol tags, tracked the same way and sent
-  // as their path and line range (`encodeComposerCodeRefs`).
-  const codeRefApi = useMemo(() => codeModeRefSearchApi(), []);
+  // Code mode: `@` file and symbol tags, tracked the same way and sent as
+  // their path and line range (`encodeComposerCodeRefs`). The main window
+  // passes the Code view's search for this session; the panel uses its own.
+  const panelCodeRefApi = useMemo(() => codeModeRefSearchApi(), []);
+  const codeRefApi = codeRefSearchApi ?? panelCodeRefApi;
   const [codeRefs, setCodeRefs] = useState<ComposerMention[]>([]);
   const codeRefsTextRef = useRef('');
   const codeRefDraftsRef = useRef<Map<any, ComposerMention[]>>(new Map());

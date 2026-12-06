@@ -58,6 +58,41 @@ export function codeModeRefSearchApi(): CodeModeRefSearchApi | null {
     : null;
 }
 
+/**
+ * The Code view's editor search bound to one session, or null when this
+ * desktop app has no such methods (older apps keep `@` as before).
+ */
+export function codeViewRefSearchApi(
+  api: {
+    searchRefs?: (
+      payload: { hubUrl: string; projectId: string; sessionId: string } & {
+        query: string;
+        kind?: RefSearchKind;
+        limit?: number;
+      },
+    ) => Promise<RefSearchResult | { error: string }>;
+    activeEditorRef?: (payload: {
+      hubUrl: string;
+      projectId: string;
+      sessionId: string;
+    }) => Promise<RefSearchResult | { error: string }>;
+  } | null,
+  session: { hubUrl: string; projectId: string; sessionId: string } | null,
+): CodeModeRefSearchApi | null {
+  if (!api || !session) return null;
+  const { searchRefs, activeEditorRef } = api;
+  if (typeof searchRefs !== 'function' || typeof activeEditorRef !== 'function') return null;
+  const ref = {
+    hubUrl: session.hubUrl,
+    projectId: session.projectId,
+    sessionId: session.sessionId,
+  };
+  return {
+    searchRefs: (request) => searchRefs.call(api, { ...request, ...ref }),
+    activeEditorRef: () => activeEditorRef.call(api, ref),
+  };
+}
+
 /** A reference to insert: a file, or a line range in it with the symbol's name when there is one. */
 export interface CodeRef {
   path: string;

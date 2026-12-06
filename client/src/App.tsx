@@ -10119,6 +10119,7 @@ export default function App({ initialView }: any = {}) {
                           }
                           readOnly={activeAgent?.role === 'reviewer'}
                           draftKey={activeSessionId || activeAgentId || 'none'}
+                          codeRefSearchApi={codeView.refSearchApi}
                           onFileError={(msg: any) => showToast(msg, 'error', 6000)}
                           composerPrefill={composerPrefill}
                           onComposerPrefillClear={() => setComposerPrefill(null)}

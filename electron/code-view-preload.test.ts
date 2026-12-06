@@ -3,11 +3,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CODE_VIEW_ACTIVE_REF_CHANNEL,
   CODE_VIEW_ALLOWED_CHANNEL,
   CODE_VIEW_CLOSE_CHANNEL,
   CODE_VIEW_EVENT,
   CODE_VIEW_OPEN_FILE_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
+  CODE_VIEW_SEARCH_REFS_CHANNEL,
   CODE_VIEW_SHOW_CHANNEL,
   CODE_VIEW_SNAPSHOT_CHANNEL,
   CODE_VIEW_STATE_CHANNEL,
@@ -55,6 +57,7 @@ describe('preload codeView API', () => {
   it('is present only where main allows it', () => {
     expect('codeView' in run(false).api).toBe(false);
     expect(Object.keys(run(true).codeView).sort()).toEqual([
+      'activeEditorRef',
       'close',
       'getState',
       'onFocusPanelTab',
@@ -62,6 +65,7 @@ describe('preload codeView API', () => {
       'onState',
       'onToggleChat',
       'openFile',
+      'searchRefs',
       'setRect',
       'show',
       'snapshot',
@@ -89,6 +93,19 @@ describe('preload codeView API', () => {
     expect(invoke).toHaveBeenCalledWith(CODE_VIEW_SNAPSHOT_CHANNEL);
     expect(send).toHaveBeenCalledWith(CODE_VIEW_RECT_CHANNEL, { x: 1, y: 2, width: 3, height: 4 });
     expect(send).toHaveBeenCalledWith(CODE_VIEW_RECT_CHANNEL, null);
+  });
+
+  it('sends the composer reference searches with their session to main', () => {
+    const { codeView, invoke } = run(true);
+    const ref = { hubUrl: 'https://hub.example.com', projectId: 'p', sessionId: 's' };
+    void codeView.searchRefs({ ...ref, query: 'ren', kind: 'all' });
+    void codeView.activeEditorRef(ref);
+    expect(invoke).toHaveBeenCalledWith(CODE_VIEW_SEARCH_REFS_CHANNEL, {
+      ...ref,
+      query: 'ren',
+      kind: 'all',
+    });
+    expect(invoke).toHaveBeenCalledWith(CODE_VIEW_ACTIVE_REF_CHANNEL, ref);
   });
 
   it('delivers state and editor events, holding inserts until the page subscribes', () => {

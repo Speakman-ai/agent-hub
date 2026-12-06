@@ -17,6 +17,7 @@ import {
   type CodeViewState,
   type HostedWorkbench,
   type HostedWorkbenchEvents,
+  isLoadedCodeViewSession,
 } from './code-view-host.js';
 import { createCodeModeCloseGuard } from './code-mode-unsaved-files.js';
 
@@ -321,6 +322,29 @@ describe('Code view sender check', () => {
     expect(codeViewSenderAllowed({ ...base, isPanel: true })).toBe(false);
     expect(codeViewSenderAllowed({ ...base, mayOpenCodeMode: false })).toBe(false);
     expect(codeViewSenderAllowed({ ...base, supported: false })).toBe(false);
+  });
+});
+
+describe('Code view loaded session check', () => {
+  const loaded = [{ hubUrl: 'https://hub.example.com/', sessionId: 's1' }];
+
+  it('passes a loaded session of the same Hub', () => {
+    expect(
+      isLoadedCodeViewSession(loaded, { hubUrl: 'https://hub.example.com', sessionId: 's1' }),
+    ).toBe(true);
+  });
+
+  it('refuses a session that is not loaded, or one named under another Hub', () => {
+    expect(
+      isLoadedCodeViewSession(loaded, { hubUrl: 'https://hub.example.com', sessionId: 's2' }),
+    ).toBe(false);
+    expect(
+      isLoadedCodeViewSession(loaded, { hubUrl: 'https://other.example.com', sessionId: 's1' }),
+    ).toBe(false);
+    expect(isLoadedCodeViewSession(loaded, { hubUrl: 'not a url', sessionId: 's1' })).toBe(false);
+    expect(
+      isLoadedCodeViewSession([], { hubUrl: 'https://hub.example.com', sessionId: 's1' }),
+    ).toBe(false);
   });
 });
 

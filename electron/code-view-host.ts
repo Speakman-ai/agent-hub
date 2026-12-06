@@ -50,12 +50,36 @@ export const CODE_VIEW_STATE_CHANNEL = 'code-view:state';
 export const CODE_VIEW_SNAPSHOT_CHANNEL = 'code-view:snapshot';
 /** Page to main: open a worktree file in a loaded session's editor, at a line. */
 export const CODE_VIEW_OPEN_FILE_CHANNEL = 'code-view:open-file';
+/** Page to main: search a loaded session's worktree files and symbols for the composer's `@` picker. */
+export const CODE_VIEW_SEARCH_REFS_CHANNEL = 'code-view:search-refs';
+/** Page to main: a loaded session's active editor file and selection, read now. */
+export const CODE_VIEW_ACTIVE_REF_CHANNEL = 'code-view:active-ref';
 /** Preload to main (sync): may this page use the Code view? */
 export const CODE_VIEW_ALLOWED_CHANNEL = 'code-view:allowed';
 /** Main to page: the state changed. */
 export const CODE_VIEW_STATE_EVENT = 'code-view:state-changed';
 /** Main to page: something from a hosted session's editor for the page. */
 export const CODE_VIEW_EVENT = 'code-view:event';
+
+/**
+ * Whether a page call names a session loaded in the Code view, on the same
+ * Hub. Main runs this after the sender and origin checks, so a page can reach
+ * only its own Hub's sessions and only while their editor is loaded.
+ */
+export function isLoadedCodeViewSession(
+  loaded: ReadonlyArray<{ hubUrl: string; sessionId: string }>,
+  ref: { hubUrl: string; sessionId: string },
+): boolean {
+  const origin = (url: string): string | null => {
+    try {
+      return new URL(url).origin;
+    } catch {
+      return null;
+    }
+  };
+  const want = origin(ref.hubUrl);
+  return !!want && loaded.some((s) => s.sessionId === ref.sessionId && origin(s.hubUrl) === want);
+}
 
 /** Sessions kept loaded in the main window; the least recently shown beyond it is closed. */
 export const CODE_VIEW_MAX_LOADED = 4;

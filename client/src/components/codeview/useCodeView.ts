@@ -3,6 +3,7 @@ import { currentHubUrl } from '../LocalSessionAction';
 import { useCodeModePanelBridge } from '../../hooks/useCodeModePanelBridge';
 import type { CodeModePanelApi, FileRef } from '../../utils/fileRef';
 import type { PanelLinkTarget, PanelLogTarget } from '../../utils/navigation';
+import { codeViewRefSearchApi } from '../../utils/codeRefs';
 import {
   clampChatWidth,
   codeViewApi,
@@ -15,6 +16,7 @@ import {
   type CodeViewLayout,
   type CodeViewRoute,
   type CodeViewSessionRef,
+  type CodeViewState,
   type ColumnState,
   type MainViewTarget,
 } from './codeViewModel';
@@ -109,6 +111,41 @@ export function useCodeView(params: UseCodeViewParams) {
         ? { hubUrl: params.hubUrl ?? currentHubUrl(), projectId, sessionId }
         : null,
     [offered, sessionId, projectId, params.hubUrl],
+  );
+
+  // Sessions whose editor is loaded in the host, as one key string so a status
+  // change (download progress) that leaves the set alone does not re-render.
+  const [loadedKeys, setLoadedKeys] = useState('');
+  const searchable =
+    !!api && typeof api.searchRefs === 'function' && typeof api.activeEditorRef === 'function';
+  useEffect(() => {
+    if (!api || !searchable) return undefined;
+    let live = true;
+    const take = (state: CodeViewState | null) => {
+      if (live && state) setLoadedKeys(loadedSessionKeys(state));
+    };
+    let receivedEvent = false;
+    const off = api.onState((state) => {
+      receivedEvent = true;
+      take(state);
+    });
+    api
+      .getState()
+      .then((state) => {
+        if (!receivedEvent) take(state);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      off();
+    };
+  }, [api, searchable]);
+  const editorLoaded = !!ref && loadedKeys.split('\n').includes(sessionKey(ref));
+  // The composer's `@` picker searches this session's editor whenever it is
+  // loaded in the host, in the Chat view as well as the Code view.
+  const refSearchApi = useMemo(
+    () => (editorLoaded ? codeViewRefSearchApi(api, ref) : null),
+    [editorLoaded, api, ref],
   );
 
   const applyRoute = useCallback(
@@ -207,6 +244,8 @@ export function useCodeView(params: UseCodeViewParams) {
     setColumn,
     selectTab,
     openLink,
+    /** The composer's `@` search in this session's editor; null when it is not loaded or the app lacks it. */
+    refSearchApi,
     /** Opens a file reference in the editor; only while the Code view is on screen. */
     openFile: onScreen ? openFile : null,
   };
@@ -220,4 +259,20 @@ function sameOrigin(a: string, b: string): boolean {
   } catch {
     return a === b;
   }
+}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+}
+
+function sessionKey(ref: { hubUrl: string; sessionId: string }): string {
+  return `${originOf(ref.hubUrl)} ${ref.sessionId}`;
+}
+
+function loadedSessionKeys(state: CodeViewState): string {
+  return (state.loaded ?? []).map(sessionKey).join('\n');
 }

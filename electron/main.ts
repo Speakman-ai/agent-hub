@@ -203,13 +203,16 @@ import { createCodeModeWindows } from './code-mode-windows.js';
 import {
   CODE_VIEW_ALLOWED_CHANNEL,
   CODE_VIEW_CLOSE_CHANNEL,
+  CODE_VIEW_ACTIVE_REF_CHANNEL,
   CODE_VIEW_OPEN_FILE_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
+  CODE_VIEW_SEARCH_REFS_CHANNEL,
   CODE_VIEW_SHOW_CHANNEL,
   CODE_VIEW_SNAPSHOT_CHANNEL,
   CODE_VIEW_STATE_CHANNEL,
   codeViewSenderAllowed,
   createCodeViewHost,
+  isLoadedCodeViewSession,
   createMainWindowCloseGuard,
   parseCodeViewRect,
   type CodeViewSnapshotPart,
@@ -1965,7 +1968,7 @@ ipcMain.handle(CODE_VIEW_OPEN_FILE_CHANNEL, async (event, payload): Promise<Code
     const file = parseFileOpenRequest(payload);
     if (!file.ok) return file;
     const { sessionId } = parsed.value;
-    if (!codeViewHost.state().loaded.some((s) => s.sessionId === sessionId)) {
+    if (!isLoadedCodeViewSession(codeViewHost.state().loaded, parsed.value)) {
       return { ok: false, error: 'The editor for this session is not open.' };
     }
     return await codeModeWindows.openFile(sessionId, file.value);
@@ -1973,6 +1976,51 @@ ipcMain.handle(CODE_VIEW_OPEN_FILE_CHANNEL, async (event, payload): Promise<Code
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 });
+
+/** A session this page may ask the editor about: its own Hub's, loaded in the Code view. */
+function loadedCodeViewSessionId(
+  event: { sender: { id: number }; senderFrame?: { origin?: string } | null },
+  payload: unknown,
+): { ok: true; sessionId: string } | { ok: false; error: string } {
+  if (!senderMayUseCodeView(event))
+    return { ok: false, error: 'The Code view is not available here.' };
+  const parsed = authorizeCodeView(event, payload);
+  if (!parsed.ok) return parsed;
+  if (!isLoadedCodeViewSession(codeViewHost.state().loaded, parsed.value)) {
+    return { ok: false, error: 'The editor for this session is not open.' };
+  }
+  return { ok: true, sessionId: parsed.value.sessionId };
+}
+
+// The composer's `@` picker for a session loaded in the Code view, answered by
+// the same editor search as the panel. Paths stay worktree-relative.
+ipcMain.handle(
+  CODE_VIEW_SEARCH_REFS_CHANNEL,
+  async (event, payload): Promise<RefSearchResult | { error: string }> => {
+    try {
+      const session = loadedCodeViewSessionId(event, payload);
+      if (!session.ok) return { error: session.error };
+      const request = parseRefSearchRequest(payload);
+      if (!request.ok) return { error: request.error };
+      return await codeModeRefSearch.search(session.sessionId, request.value);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+);
+
+ipcMain.handle(
+  CODE_VIEW_ACTIVE_REF_CHANNEL,
+  async (event, payload): Promise<RefSearchResult | { error: string }> => {
+    try {
+      const session = loadedCodeViewSessionId(event, payload);
+      if (!session.ok) return { error: session.error };
+      return await codeModeRefSearch.active(session.sessionId);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+);
 
 ipcMain.handle(CODE_VIEW_STATE_CHANNEL, (event): CodeViewState | null =>
   senderMayUseCodeView(event) ? codeViewHost.state() : null,

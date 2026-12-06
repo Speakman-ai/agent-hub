@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   codeModeRefSearchApi,
+  codeViewRefSearchApi,
   codeRefDisplay,
   codeRefFromItem,
   encodeComposerCodeRefs,
@@ -121,5 +122,35 @@ describe('codeModeRefSearchApi', () => {
     } as never;
     expect(codeModeRefSearchApi()).not.toBeNull();
     delete window.electronAPI;
+  });
+});
+
+describe('codeViewRefSearchApi', () => {
+  const session = { hubUrl: 'https://hub.test', projectId: 'p', sessionId: 's1' };
+  it('binds both requests to the composer session', async () => {
+    const result = { items: [], active: null, symbols: false };
+    const api = {
+      searchRefs: vi.fn().mockResolvedValue(result),
+      activeEditorRef: vi.fn().mockResolvedValue(result),
+    };
+    const bound = codeViewRefSearchApi(api, session)!;
+    expect(await bound.searchRefs({ query: 'render', kind: 'symbol', limit: 5 })).toBe(result);
+    expect(api.searchRefs).toHaveBeenCalledWith({
+      ...session,
+      query: 'render',
+      kind: 'symbol',
+      limit: 5,
+    });
+    expect(await bound.activeEditorRef()).toBe(result);
+    expect(api.activeEditorRef).toHaveBeenCalledWith(session);
+  });
+  it('requires both methods and a session, keeping older apps unchanged', () => {
+    expect(codeViewRefSearchApi(null, session)).toBeNull();
+    expect(codeViewRefSearchApi({}, session)).toBeNull();
+    expect(codeViewRefSearchApi({ searchRefs: vi.fn() }, session)).toBeNull();
+    expect(codeViewRefSearchApi({ activeEditorRef: vi.fn() }, session)).toBeNull();
+    expect(
+      codeViewRefSearchApi({ searchRefs: vi.fn(), activeEditorRef: vi.fn() }, null),
+    ).toBeNull();
   });
 });
