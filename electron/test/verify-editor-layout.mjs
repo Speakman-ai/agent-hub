@@ -10,9 +10,12 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 const repo = process.cwd();
 const { chromium } = await import(`${repo}/node_modules/playwright/index.mjs`);
-const { createCodeServerRuntime, readBundledExtension } = await import(
-  `${repo}/electron/code-server-runtime.ts`
-);
+const {
+  createCodeServerRuntime,
+  readBundledExtension,
+  codeServerInstallExtensionArgv,
+  installedExtensionFolder,
+} = await import(`${repo}/electron/code-server-runtime.ts`);
 const { codeModeWorkspaceContent, codeModeWorkspaceUrl } = await import(
   `${repo}/electron/code-mode-workspace.ts`
 );
@@ -41,11 +44,29 @@ fs.writeFileSync(
 );
 const work = path.join(root, 'work');
 fs.mkdirSync(work, { recursive: true });
+const bundled = readBundledExtension(path.join(repo, 'electron/vscode-extension/dist'));
+assert.ok(bundled, 'run npm run build:vscode-extension first');
+// What earlier app versions did: install the extension into the Default profile only.
+fs.writeFileSync(path.join(root, 'config.yaml'), 'auth: password\n');
+const legacyVsix = path.join(root, 'legacy.vsix');
+fs.copyFileSync(bundled.vsixPath, legacyVsix);
+execFileSync(
+  path.join(install, 'lib', 'node'),
+  codeServerInstallExtensionArgv({
+    installDir: install,
+    extension: legacyVsix,
+    extensionsDir: path.join(root, 'extensions'),
+    userDataDir: path.join(root, 'user-data'),
+    configPath: path.join(root, 'config.yaml'),
+  }),
+  { env: { ...process.env, XDG_DATA_HOME: path.join(root, 'data') }, stdio: 'ignore' },
+);
+assert.ok(await installedExtensionFolder(path.join(root, 'extensions'), bundled.id));
 let runtime;
 function newRuntime() {
   return createCodeServerRuntime({
     rootDir: root,
-    extension: readBundledExtension(path.join(repo, 'electron/vscode-extension/dist')),
+    extension: bundled,
   });
 }
 runtime = newRuntime();
@@ -220,6 +241,27 @@ async function tabs(p) {
 async function sidebar(p) {
   return p.locator('.part.sidebar').evaluate((e) => e.getBoundingClientRect().width);
 }
+const themeBackground = JSON.parse(
+  fs.readFileSync(
+    path.join(repo, 'electron/vscode-extension/themes/agent-hub-dark-color-theme.json'),
+    'utf8',
+  ),
+).colors['editor.background'].toLowerCase();
+// Opens the Extensions view on the bundled extension and returns its enabled context menu labels.
+async function agentHubExtensionMenu(p) {
+  await palette(p, 'Extensions: Show Built-in Extensions');
+  await p.locator('.extensions-viewlet .suggest-input-container').first().click();
+  await p.keyboard.press('Control+a');
+  await p.keyboard.type('@builtin Agent Hub');
+  await p.waitForTimeout(2500);
+  const item = p
+    .locator('.extensions-viewlet .extension-list-item')
+    .filter({ hasText: 'Agent Hub' });
+  await item.first().click({ button: 'right' });
+  await p.waitForTimeout(800);
+  // Disabled entries stay listed; only enabled ones are offered.
+  return p.locator('.context-view .action-item:not(.disabled) .action-label').allTextContents();
+}
 try {
   const a = await open('fresh');
   assert.equal(await sidebar(a.page), 0);
@@ -259,7 +301,13 @@ try {
   for (const label of ['Output', 'Debug Console', 'Ports'])
     assert.ok((await tabs(restart.page)).includes(label));
   await restart.page.screenshot({ path: root + '/restart.png' });
+  assert.equal((await editorBackground(restart.page)).toLowerCase(), themeBackground);
   await restart.close();
+  assert.equal(
+    await installedExtensionFolder(path.join(root, 'extensions'), bundled.id),
+    null,
+    'the Default-profile copy from earlier versions is removed',
+  );
   report.push(
     'fresh defaults; Search/SCM/Extensions; sidebar shortcut; Output/Debug Console/Ports restoration; concurrent workspaces; close/server/app restart',
   );
@@ -411,6 +459,76 @@ try {
   assert.equal(saved.version, 2);
   report.push(
     'named profiles: two profiles with distinct settings/pins, switching, two workspaces, reload, code-server and app restart, both sessions reopening together on their own profiles',
+  );
+
+  // The bundled extension in named profiles: a profile created with empty
+  // contents has it (CI tab, Agent Hub theme), it cannot be uninstalled, and
+  // disabling it in that profile survives an app restart while Default keeps it.
+  await runtime.stopAll();
+  runtime = newRuntime();
+  const extFile = path.join(root, 'ext-layout.json');
+  layouts = createEditorLayouts(extFile, console.log);
+  const extFolder = path.join(root, 'ext');
+  fs.mkdirSync(extFolder);
+  const E = 'ext-folder';
+  const g = await open('ext-ws', undefined, extFolder, E);
+  await createProfile(g.page, 'Gamma');
+  await switchProfile(g.page, 'Gamma');
+  const gammaId = (await storageOf(g.page)).profiles.find((d) => d.name === 'Gamma').id;
+  const gammaDir = path.join(root, 'user-data', 'User', 'profiles', gammaId);
+  const gammaExtensions = path.join(gammaDir, 'extensions.json');
+  assert.ok(
+    !fs.existsSync(gammaExtensions) ||
+      !fs.readFileSync(gammaExtensions, 'utf8').includes(bundled.id),
+    'Gamma was created empty',
+  );
+  await showPanel(g.page);
+  console.log('new empty profile', await tabs(g.page));
+  assert.ok((await tabs(g.page)).includes('Agent Hub CI'), 'CI tab in a new empty profile');
+  assert.equal((await editorBackground(g.page)).toLowerCase(), themeBackground, 'Agent Hub theme');
+  await g.page.screenshot({ path: `${root}/new-profile-extension.png` });
+  const menu = await agentHubExtensionMenu(g.page);
+  console.log('extension menu', menu);
+  assert.ok(!menu.some((l) => /^Uninstall/.test(l)), 'built in: Uninstall not offered');
+  assert.ok(menu.includes('Disable'), 'Disable offered');
+  await g.page
+    .locator('.context-view .action-label')
+    .filter({ hasText: /^Disable$/ })
+    .click();
+  await g.page.waitForTimeout(3000);
+  const restartExtensions = g.page.getByRole('button', { name: /Restart Extensions|Reload/ });
+  if (
+    await restartExtensions
+      .first()
+      .isVisible()
+      .catch(() => false)
+  ) {
+    await restartExtensions.first().click();
+    await g.page.waitForTimeout(1000);
+    await g.page.waitForSelector('.monaco-workbench');
+    await g.page.waitForTimeout(4000);
+  }
+  await showPanel(g.page);
+  assert.ok(!(await tabs(g.page)).includes('Agent Hub CI'), 'disabled in Gamma');
+  await g.page.screenshot({ path: `${root}/disabled-in-profile.png` });
+  await g.close();
+  await runtime.stopAll();
+  runtime = newRuntime();
+  layouts = createEditorLayouts(extFile, console.log);
+  const g2 = await open('ext-ws', undefined, extFolder, E);
+  const { associations } = await storageOf(g2.page);
+  assert.ok(Object.values(associations).includes(gammaId), 'Gamma restored');
+  await showPanel(g2.page);
+  assert.ok(!(await tabs(g2.page)).includes('Agent Hub CI'), 'disable survives restart');
+  await g2.page.screenshot({ path: `${root}/disabled-after-restart.png` });
+  await g2.close();
+  const d = await open('ext-default', undefined, extFolder, E);
+  await showPanel(d.page);
+  assert.ok((await tabs(d.page)).includes('Agent Hub CI'), 'Default keeps the extension');
+  assert.equal((await editorBackground(d.page)).toLowerCase(), themeBackground);
+  await d.close();
+  report.push(
+    'bundled extension: Default-profile copy removed, new empty named profile has the CI tab and Agent Hub theme, no Uninstall, per-profile disable survives app restart, Default unaffected',
   );
   console.log('PASS', report);
   fs.writeFileSync(root + '/report.json', JSON.stringify(report, null, 2));

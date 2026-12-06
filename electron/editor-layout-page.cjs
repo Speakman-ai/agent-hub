@@ -10,7 +10,11 @@ async function editorLayoutPage(input) {
   const sidebar = 'workbench.sideBar.hidden';
   const pins = 'workbench.panel.pinnedPanels';
   const targets = '__$__targetStorageMarker';
-  const profileKeys = [pins, marker];
+  // Per-profile extension disables. ah3 keeps them in this origin-bound
+  // database and removes the key when the list empties, so an absent key on an
+  // owned database is reported as an empty list: re-enabling is a choice too.
+  const disabled = 'extensionsIdentifiers/disabled';
+  const profileKeys = [pins, marker, disabled];
   const workspaceKeys = [sidebar, marker];
   const defaults = [
     ['terminal', true],
@@ -343,6 +347,21 @@ async function editorLayoutPage(input) {
                 if (k === marker && v !== '1') throw new Error('unknown initializer version');
                 if (k === sidebar && v !== 'true' && v !== 'false')
                   throw new Error('invalid sidebar state');
+                if (k === disabled) {
+                  const list = JSON.parse(v);
+                  if (
+                    !Array.isArray(list) ||
+                    list.some(
+                      (e) =>
+                        !e ||
+                        typeof e !== 'object' ||
+                        typeof e.id !== 'string' ||
+                        Object.keys(e).some((x) => x !== 'id' && x !== 'uuid') ||
+                        (e.uuid !== undefined && typeof e.uuid !== 'string'),
+                    )
+                  )
+                    throw new Error('invalid extension enablement state');
+                }
                 if (k === pins) {
                   const list = JSON.parse(v);
                   if (
@@ -370,7 +389,7 @@ async function editorLayoutPage(input) {
             const changes = {};
             if (saved)
               for (const [k, v] of Object.entries(saved))
-                if (!Object.hasOwn(values, k)) changes[k] = v;
+                if (!Object.hasOwn(values, k) && !(k === disabled && v === '[]')) changes[k] = v;
             const combined = { ...changes, ...selected };
             if (isWorkspace) {
               if (!Object.hasOwn(combined, sidebar)) changes[sidebar] = 'true';
@@ -404,7 +423,12 @@ async function editorLayoutPage(input) {
             );
           }
         };
-        tx.oncomplete = () => resolve(selected);
+        tx.oncomplete = () =>
+          resolve(
+            selected && !isWorkspace && !Object.hasOwn(selected, disabled)
+              ? { ...selected, [disabled]: '[]' }
+              : selected,
+          );
         tx.onerror = () => reject(tx.error);
         tx.onabort = () => reject(tx.error || new Error('Layout transaction aborted'));
       });

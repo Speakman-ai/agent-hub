@@ -497,6 +497,65 @@ describe('named profile definitions and selection across origins', () => {
     }
   });
 
+  it('keeps a per-profile extension disable, and a later re-enable, across fresh origins', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const DISABLED = 'extensionsIdentifiers/disabled';
+    const ours = JSON.stringify([{ id: 'agent-hub.agent-hub' }]);
+    const identity = { profile: 'folder', workspace: 'hub/a' };
+    const reopen = async (port: number) => {
+      const fresh = new IDBFactory();
+      const url = `http://127.0.0.1:${port}/?workspace=%2Ftmp%2Fw${port}.code-workspace`;
+      const opened = await open(file, identity, url, fresh);
+      return { fresh, opened, url };
+    };
+
+    const a = await open(file, identity, URL_A);
+    await editorSelects(URL_A, ALPHA);
+    // The editor writes the disable into the profile's own database (MACHINE target).
+    await contents(`${GLOBAL}-${ALPHA}`, { [DISABLED]: ours });
+    await a.layout.prepareClose();
+    a.layout.dispose();
+
+    const b = await reopen(43001);
+    expect((await contents(`${GLOBAL}-${ALPHA}`, undefined, b.fresh))[DISABLED]).toBe(ours);
+    // Only Alpha: Default keeps the extension enabled.
+    expect((await contents(GLOBAL, undefined, b.fresh))[DISABLED]).toBeUndefined();
+    // Re-enabling removes the key, as ah3 does for an empty list.
+    const database = await new Promise<IDBDatabase>((resolve) => {
+      const req = b.fresh.open(`${GLOBAL}-${ALPHA}`);
+      req.onsuccess = () => resolve(req.result);
+    });
+    await new Promise<void>((resolve) => {
+      const tx = database.transaction('ItemTable', 'readwrite');
+      tx.objectStore('ItemTable').delete(DISABLED);
+      tx.oncomplete = () => resolve();
+    });
+    database.close();
+    await b.opened.layout.prepareClose();
+    b.opened.layout.dispose();
+
+    const c = await reopen(43002);
+    expect((await contents(`${GLOBAL}-${ALPHA}`, undefined, c.fresh))[DISABLED]).toBeUndefined();
+    expect((await contents(`${GLOBAL}-${ALPHA}`, undefined, c.fresh))[PINS]).toBeDefined();
+    c.opened.layout.dispose();
+  });
+
+  it('rejects a malformed saved extension disable list without replacing the checkpoint', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const text = JSON.stringify({
+      version: 2,
+      profiles: { x: { global: { 'extensionsIdentifiers/disabled': '[{"name":1}]' } } },
+      workspaces: {},
+      definitions: {},
+      selections: {},
+    });
+    await writeFile(file, text);
+    const log = vi.fn();
+    await open(file, { profile: 'p', workspace: 'w' }, URL_A, db, log);
+    expect(log.mock.calls.join('\n')).toMatch(/Invalid saved extension enablement/);
+    expect(await readFile(file, 'utf8')).toBe(text);
+  });
+
   const claimed = async (id: string) =>
     (await contents(`${GLOBAL}-${id}`))['agentHub.layout.owner.v1'];
   const savedPins = async (file: string, id: string) =>

@@ -23,6 +23,7 @@ SQLite extension-state files. Its databases use version 1, object store
 | -------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | Panel pin/order list | Profile                  | `vscode-web-state-db-global` for the default profile, `vscode-web-state-db-global-<profile-id>` otherwise; `workbench.panel.pinnedPanels` |
 | Sidebar visibility   | Workspace                | `vscode-web-state-db-<workspace-id>-<path-hash>`; `workbench.sideBar.hidden` (`true` / `false`)                                           |
+| Extension disables   | Profile                  | Same profile database; `extensionsIdentifiers/disabled` = JSON `[{id, uuid?}]`, removed by ah3 when empty                                 |
 | Ownership marker     | Each applicable database | `agentHub.layout.owner.v1` = hashed Hub/folder or Hub/session identity; `ambiguous` after reuse                                           |
 | Initializer marker   | Each applicable database | `agentHub.layout.v1` = `1`                                                                                                                |
 | Named profile list   | Origin localStorage      | `userDataProfiles`: JSON `[{name, location, icon?, useDefaultFlags?}]`; profile id = last segment of `location.path`                      |
@@ -32,7 +33,7 @@ SQLite extension-state files. Its databases use version 1, object store
 The panel list contains `{id, pinned, visible, order?}` objects. The CI container
 is `workbench.view.extension.agentHubCI`; the view/action identity remains
 `agentHub.checks`. `__$__targetStorageMarker` records panel pins as USER (`0`)
-and sidebar/initializer/ownership state as MACHINE (`1`). Existing target entries remain.
+and sidebar/initializer/ownership state and extension disables as MACHINE (`1`). Existing target entries remain.
 Application-shared storage, panel placeholders, per-view visibility and all
 unrelated records remain untouched.
 
@@ -195,6 +196,40 @@ gives the repair path. Profile files on disk are never deleted or rewritten by
 the app. Opening on a fresh origin (close Code views, restart Agent Hub) applies
 the saved profiles again.
 
+## The bundled extension in every profile
+
+The Agent Hub extension (CI panel, editor actions, the Agent Hub theme that the
+managed Machine setting names) is a **builtin** extension, so it is present in
+every profile: Default, existing named profiles and a profile created empty
+mid-session. A Default-profile `--install-extension` cannot reach the others:
+ah3 lists a user extension only in the profile whose `extensions.json` names
+it, and the CLI has no way to install it application scoped.
+
+`code-server-runtime.ts` builds `<editor root>/builtin-extensions/<editor
+version>-<extension id>-<version>/` once per app run, before the first server
+starts: every entry of the install's `lib/vscode/extensions` is linked
+(directories; junctions on Windows) or copied (top-level files), and the
+bundled `.vsix` is unpacked next to them by the code-server CLI into throwaway
+staging dirs. The dir is published by rename and passed as
+`--builtin-extensions-dir`, which ah3 reads instead of its own builtin dir. The
+versioned name gives an app or editor update a new dir and a new builtin scan
+cache; other versions' dirs are removed, links first so a delete never follows
+one into the install. A copy that earlier versions installed into the Default
+profile is uninstalled with the CLI. If building fails the editor opens without
+the extension, logs `installing the Agent Hub extension failed`, and the next
+start retries.
+
+Choices: a profile can **disable** the extension (`Disable` or `Disable
+(Workspace)` in the Extensions view). It cannot be uninstalled: ah3 never
+offers Uninstall for a builtin. It is always present because it is the Code
+mode integration itself (CI and review surfaces, editor actions over the
+bridge, the default theme), shipped with the app the way Git ships with the
+editor; disabling covers opting out per profile. ah3 keeps a profile's disables
+in that profile's origin-bound database, so the adapter checkpoints
+`extensionsIdentifiers/disabled` with the profile's pins and restores it on a
+fresh origin. An absent key on an owned database is saved as `[]`, so
+re-enabling is restored too. Workspace-scoped disables are not checkpointed.
+
 ## Accounts exception
 
 Accounts is intentionally **not restorable** in the pinned editor build.
@@ -211,7 +246,8 @@ corruption, preservation, concurrent bootstraps, checkpoint restart and
 cancellation. For named profiles it covers per-workspace selection and per-profile
 pins on a fresh origin, mid-session database claims, sibling and dropped
 associations, switching back to Default, legacy and corrupt lists, and
-checkpoint version 1 upgrade. Hosted lifecycle tests verify that accepted
+checkpoint version 1 upgrade, and per-profile extension disables and re-enables
+across fresh origins. Hosted lifecycle tests verify that accepted
 closes flush before teardown and canceled closes never unload the editor.
 
 For the actual published Linux x64 build, run from the repo root:
@@ -224,4 +260,8 @@ node --import tsx electron/test/verify-editor-layout.mjs /path/to/code-server-4.
 The opt-in verifier checks the archive SHA-256, extracts an isolated build, starts
 the real runtime and bundled extension, and drives Chromium. It retains reports
 and screenshots in the temporary directory it prints. It starts no agent CLI.
+It also seeds the old Default-profile install, then checks that it is removed, that
+a profile created empty has the Agent Hub CI tab and theme, that Uninstall is
+not offered, and that disabling the extension in that profile survives an app
+restart while Default keeps it.
 See `electron/test/fixtures/code-server-chrome-verification.md` for results.
