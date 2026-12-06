@@ -186,3 +186,41 @@ code-server CLI:
   reopened the workspace on that profile without the CI tab; a Default
   workspace on the same folder still had the CI tab and theme.
 - The existing named-profile checks (Alpha and Beta) passed unchanged.
+
+## Panel defaults in profiles created while the editor runs
+
+Before this change, a profile created empty in the Profiles editor showed
+Problems, Output, Debug Console, Terminal, Ports and Agent Hub CI: ah3 creates
+the profile's database on first use and writes its all-pinned list, and the
+initializer only ran at startup. Observed in the ah3 bundle
+(`storageService.ts`, `paneCompositeBar.ts`, `userDataProfile.ts`): profile
+storage is `vscode-web-state-db-global-<id>`; an empty profile gets no database
+at creation; a copy (`createFromProfile`) writes the copied UI state into it at
+creation; ah3 posts `{added, removed, updated}` on `userDataProfiles.changes`
+when a profile is created.
+
+Verified 2026-12-06 with `verify-editor-layout.mjs` against the same archive
+(SHA-256 checked), real runtime, bundled extension and Chromium; no agent CLI:
+
+- Right after **Delta** was created empty in the Profiles editor, before any
+  switch, its database already held the marker and the Agent Hub pin list
+  (Terminal, Problems, Agent Hub CI pinned; Output, Debug Console, Ports
+  unpinned).
+- Switched to Delta: tabs exactly Terminal, Problems, Agent Hub CI.
+- Restored Output in Delta, switched to Default: Default's stored pins still had
+  Output unpinned and Delta's had it pinned. The strip showed Output until
+  another panel was opened, because restoring a tab opens it and the workbench
+  always shows the active panel's tab (workspace state, pinned or not); with
+  Problems active, Default showed exactly the three defaults.
+- Switched back to Delta: Output present with the three defaults.
+- App restart (new code-server origin, new coordinator reading the checkpoint):
+  the workspace reopened on Delta with Output still restored.
+- Every earlier scenario, including the Gamma empty profile (now asserted to be
+  exactly the three defaults) and its per-profile extension disable, passed.
+  Artifacts: `/tmp/ah-layout-verification-XyeMNC` in the implementation
+  environment.
+
+Copied profiles and databases ah3 created before the adapter saw the profile
+(including ah3's own all-pinned list) are left as written; this is covered by
+`editor-layout.test.ts`, since the Profiles editor's copy flow is not driven by
+the verifier.

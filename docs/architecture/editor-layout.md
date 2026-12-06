@@ -196,6 +196,55 @@ gives the repair path. Profile files on disk are never deleted or rewritten by
 the app. Opening on a fresh origin (close Code views, restart Agent Hub) applies
 the saved profiles again.
 
+## Profiles created while the editor runs
+
+A profile created in a running editor has no bootstrap before its first use,
+and ah3 writes the standard all-pinned list into its database on first use.
+Those bytes have no provenance, so once the editor has opened the database the
+layout is treated like any other existing record and left alone. Defaults
+therefore go in **before** the editor first opens the database, and only when
+that is provable:
+
+- An empty profile (Profiles editor, no Copy from) gets no database at
+  creation; ah3 creates it when the profile is first used. A copy gets its
+  database from ah3 at creation, filled with the copied UI state.
+- When the adapter's own `indexedDB.open` creates a named profile's database,
+  its `onupgradeneeded` writes the layout in the same versionchange
+  transaction: this identity's checkpoint for that profile, or the default pin
+  list, plus the initializer marker, ownership and storage targets. IndexedDB
+  runs that transaction alone, so no editor connection can read or write the
+  database before it commits. If the editor's open created the database first,
+  the upgrade never fires on our side and nothing is seeded; the existing claim
+  (ownership metadata only) applies.
+- The profile must be in a profile list this identity owns. Legacy, foreign or
+  ambiguous lists seed nothing and create no databases.
+- Transient preview profiles are not in the stored list and are not seeded.
+  When one is saved, its database already exists, so it is left as written.
+
+Triggers, all of the same read-only-or-seed `read` operation in the editor
+document (`editorLayoutPage`):
+
+1. ah3 announces a created profile on the `userDataProfiles.changes`
+   BroadcastChannel. Every channel of that name in the origin receives it,
+   including one in the editor's own document, so the sampler's first read
+   installs one listener per document (`Symbol.for('agentHub.layout.profileSeeder')`)
+   that reruns the read with the latest input when `added` is non-empty. This
+   seeds the database right after creation, before the user can switch to it.
+   The listener posts nothing and touches no workbench object.
+2. The two-second sampler, which also passes this identity's checkpoint so a
+   profile known from an earlier origin restores its own pins and disables
+   rather than defaults.
+3. A sibling bootstrap that is not allowed to write a live profile still seeds
+   a listed profile whose database is absent, since no editor holds it.
+
+A copied profile keeps its copied state: either ah3 created its database first
+(nothing is seeded), or the listener seeded it first and ah3's copy then writes
+the source's keys over the seed (copied values win; the defaults remain only for
+keys the source did not have). Choices made after the first use, including
+restoring Output, Debug Console or Ports, are checkpointed by the sampler and
+restored per profile on a fresh origin. Nothing is reapplied on a switch,
+reload or restart, because only a database this adapter creates is seeded.
+
 ## The bundled extension in every profile
 
 The Agent Hub extension (CI panel, editor actions, the Agent Hub theme that the
@@ -247,7 +296,12 @@ cancellation. For named profiles it covers per-workspace selection and per-profi
 pins on a fresh origin, mid-session database claims, sibling and dropped
 associations, switching back to Default, legacy and corrupt lists, and
 checkpoint version 1 upgrade, and per-profile extension disables and re-enables
-across fresh origins. Hosted lifecycle tests verify that accepted
+across fresh origins. For profiles created while the editor runs it covers
+defaults seeded before first use (from the sampler, a sibling bootstrap and the
+creation broadcast), the checkpoint taking precedence over defaults, a later
+restored tab surviving a fresh origin, unowned lists creating nothing, and
+copied or editor-created databases (including ah3's own all-pinned list) left
+as written. Hosted lifecycle tests verify that accepted
 closes flush before teardown and canceled closes never unload the editor.
 
 For the actual published Linux x64 build, run from the repo root:
@@ -263,5 +317,9 @@ and screenshots in the temporary directory it prints. It starts no agent CLI.
 It also seeds the old Default-profile install, then checks that it is removed, that
 a profile created empty has the Agent Hub CI tab and theme, that Uninstall is
 not offered, and that disabling the extension in that profile survives an app
-restart while Default keeps it.
+restart while Default keeps it. A profile created empty while the editor runs
+must have its seeded database right after creation and exactly Terminal,
+Problems and Agent Hub CI on first use; restoring Output there must survive
+switching to Default and back and an app restart, while Default keeps its
+defaults.
 See `electron/test/fixtures/code-server-chrome-verification.md` for results.
