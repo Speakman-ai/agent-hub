@@ -131,10 +131,144 @@
         --ah-status-bar-height: 24px;
         --ah-divider-width: 1px;
       }
+      .code-view-surface {
+        color: var(--ah-color-fg);
+        background: var(--ah-color-canvas);
+        font: var(--ah-font-size-ui) / 1.5 var(--ah-font-sans);
+      }
+      .code-view-surface :focus-visible {
+        outline: var(--ah-divider-width) solid var(--ah-color-accent);
+        outline-offset: -1px;
+      }
+      .code-view-surface ::-webkit-scrollbar {
+        width: var(--ah-space-1_5);
+        height: var(--ah-space-1_5);
+      }
+      .code-view-surface ::-webkit-scrollbar-track,
+      .code-view-surface ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+      .code-view-surface ::-webkit-scrollbar-thumb {
+        background: color-mix(in srgb, var(--ah-color-border) 60%, transparent);
+        border-radius: var(--ah-radius-base);
+      }
+      .code-view-surface ::-webkit-scrollbar-thumb:hover {
+        background: color-mix(in srgb, var(--ah-palette-gray-600) 80%, transparent);
+      }
+      .code-view-surface .code-pane-tabs {
+        height: var(--ah-tab-strip-height);
+        background: var(--ah-color-subtle);
+        box-shadow: inset 0 -1px var(--ah-color-border-muted);
+      }
+      .code-view-surface .code-pane-tab {
+        height: 100%;
+        border: 0;
+        border-radius: 0;
+        padding: 0 var(--ah-space-3);
+        background: transparent;
+        color: var(--ah-color-muted);
+        font-size: var(--ah-font-size-ui);
+      }
+      .code-view-surface .code-pane-tab:hover {
+        color: var(--ah-color-fg);
+        background: var(--ah-color-overlay);
+      }
+      .code-view-surface .code-pane-tab[aria-selected='true'],
+      .code-view-surface .code-pane-tab[aria-pressed='true'] {
+        color: var(--ah-color-fg);
+        background: var(--ah-color-subtle);
+        box-shadow: inset 0 calc(-1 * var(--ah-space-0_5)) var(--ah-color-accent);
+      }
+      .code-view-surface:is([role='menu'], [role='tooltip']),
+      .code-view-surface :is([role='menu'], [role='tooltip']) {
+        color: var(--ah-color-fg);
+        background: var(--ah-color-subtle);
+        border: var(--ah-divider-width) solid var(--ah-color-border);
+        border-radius: var(--ah-radius-lg);
+        font-size: var(--ah-font-size-ui);
+      }
+      .code-view-surface [role='menuitem'] {
+        border-radius: var(--ah-radius-md);
+      }
+      .code-view-surface [role='menuitem']:hover {
+        background: var(--ah-color-overlay);
+      }
+      .code-view-surface .code-pane-state {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: var(--ah-space-3);
+        padding: var(--ah-space-6);
+        color: var(--ah-color-muted);
+        background: var(--ah-color-canvas);
+        font-size: var(--ah-font-size-ui);
+        text-align: center;
+        overflow-wrap: anywhere;
+      }
+      .code-view-surface .code-pane-state > :is(h1, h2, p) {
+        margin: 0;
+        font-size: inherit;
+      }
+      .code-view-surface .code-pane-state > :is(h1, h2, p:first-of-type) {
+        color: var(--ah-color-fg);
+      }
+      .code-view-surface .code-pane-state[data-state='error'] > :is(h1, h2, p:first-of-type),
+      .code-view-surface .code-pane-state[data-state='offline'] > :is(h1, h2, p:first-of-type) {
+        color: var(--ah-color-danger);
+      }
+      .code-view-surface .code-pane-spinner {
+        border-color: var(--ah-color-border);
+        border-top-color: var(--ah-color-accent);
+      }
+      .code-view-surface .code-pane-state > svg {
+        width: var(--ah-space-6);
+        height: var(--ah-space-6);
+        margin: 0;
+      }
+      .code-view-surface .code-pane-action,
+      .code-view-surface .code-pane-state button {
+        border: var(--ah-divider-width) solid var(--ah-color-border);
+        border-radius: var(--ah-radius-md);
+        background: var(--ah-color-subtle);
+        color: var(--ah-color-fg);
+        padding: var(--ah-space-1) var(--ah-space-2_5);
+        font: inherit;
+        cursor: pointer;
+      }
+      .code-view-surface .code-pane-action:hover,
+      .code-view-surface .code-pane-state button:hover {
+        background: var(--ah-color-overlay);
+      }
+      /* The rail already owns the hairline; its resize target stays wide and transparent. */
+      .code-view-rail [data-testid='sidebar-resize-handle'] {
+        background: transparent;
+        outline: none;
+      }
+      .code-view-rail [data-testid='sidebar-resize-handle'] > svg {
+        display: none;
+      }
+      .code-view-rail [data-testid='sidebar-resize-handle']::after {
+        content: '';
+        position: absolute;
+        inset: 0 0 0 auto;
+        width: var(--ah-divider-width);
+        background: var(--ah-color-border-muted);
+      }
+      .code-view-rail [data-testid='sidebar-resize-handle']:is(:hover, :focus-visible, [data-dragging='true'])::after {
+        background: var(--ah-color-accent);
+      }
+      .code-view-surface .code-pane-divider {
+        background: var(--ah-color-border-muted);
+      }
+      .code-view-surface .code-pane-divider:is(:hover, :focus-visible, [data-dragging='true'], .dragging) {
+        background: var(--ah-color-accent);
+        outline: none;
+      }
       /* design-tokens:end */
       :root {
         --panel-width: 380px;
-        --divider: 6px;
+        --divider: var(--ah-divider-width);
       }
       * {
         box-sizing: border-box;
@@ -144,7 +278,7 @@
         margin: 0;
         height: 100%;
         background: var(--ah-color-canvas);
-        color: var(--ah-palette-gray-300);
+        color: var(--ah-color-fg);
         font: var(--ah-font-size-ui) / 1.5 var(--ah-font-sans);
         overflow: hidden;
         user-select: none;
@@ -171,15 +305,7 @@
         padding: 24px;
         text-align: center;
       }
-      #status h1 {
-        font-size: 15px;
-        font-weight: 600;
-        color: var(--ah-color-fg);
-        margin: 0 0 8px;
-      }
       #status p {
-        margin: 0 0 12px;
-        color: var(--ah-color-muted);
         white-space: pre-wrap;
         user-select: text;
       }
@@ -188,8 +314,8 @@
         height: 6px;
       }
       button {
-        background: var(--ah-palette-blue-600);
-        color: white;
+        background: var(--ah-color-subtle);
+        color: var(--ah-color-fg);
         border: 0;
         border-radius: 6px;
         padding: 6px 14px;
@@ -197,7 +323,7 @@
         cursor: pointer;
       }
       button:hover {
-        background: var(--ah-palette-blue-700);
+        background: var(--ah-color-overlay);
       }
       [hidden] {
         display: none !important;
@@ -208,37 +334,30 @@
         bottom: 0;
         right: var(--panel-width);
         width: var(--divider);
-        background: var(--ah-color-overlay);
+        background: var(--ah-color-border-muted);
         cursor: col-resize;
         z-index: 2;
       }
       #browser-divider {
         position: absolute;
-        background: var(--ah-color-overlay);
+        background: var(--ah-color-border-muted);
         cursor: col-resize;
         z-index: 2;
       }
       #browser-divider.bottom {
         cursor: row-resize;
       }
-      #divider:hover,
-      #browser-divider:hover,
-      #divider.dragging,
-      #browser-divider.dragging {
-        background: var(--ah-palette-blue-500);
+      /* Native divider views own the wider pointer target above the panes.
+         These shell separators retain keyboard resizing and focus styling. */
+      #divider:is(:hover, :focus-visible, .dragging),
+      #browser-divider:is(:hover, :focus-visible, .dragging) {
+        background: var(--ah-color-accent);
       }
       body.dragging {
         cursor: col-resize;
       }
       body.dragging-rows {
         cursor: row-resize;
-      }
-      /* Which pane has keyboard focus: an accent edge on the divider, on that pane's side. */
-      body[data-focus='editor'] #divider {
-        box-shadow: inset 2px 0 0 var(--ah-palette-blue-500);
-      }
-      body[data-focus='panel'] #divider {
-        box-shadow: inset -2px 0 0 var(--ah-palette-blue-500);
       }
       body.collapsed #divider,
       body.collapsed #panel {
@@ -251,25 +370,17 @@
         right: 0;
         width: var(--panel-width);
         background: var(--ah-color-subtle);
-        border-left: 1px solid var(--ah-color-border-muted);
+
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 24px;
-        color: var(--ah-palette-gray-500);
+        padding: 0;
+        color: var(--ah-color-muted);
         text-align: center;
         min-width: 0;
         overflow: hidden;
       }
-      #panel h2 {
-        font-size: 14px;
-        font-weight: 600;
-        color: var(--ah-color-fg);
-        margin: 0 0 8px;
-      }
       #panel p {
-        margin: 0 0 12px;
-        color: var(--ah-color-muted);
         user-select: text;
         overflow-wrap: anywhere;
       }
@@ -283,22 +394,24 @@
       }
       #browser-chrome {
         flex: none;
-        height: 77px;
+        height: calc(2 * var(--ah-tab-strip-height));
         display: flex;
         flex-direction: column;
         background: var(--ah-color-subtle);
-        border-top: 2px solid transparent;
       }
       body[data-focus='browser'] #browser-chrome {
-        border-top-color: var(--ah-palette-blue-500);
+        box-shadow: inset 0 2px var(--ah-color-accent);
       }
       #browser-tabs-row {
         display: flex;
         align-items: stretch;
         height: var(--ah-tab-strip-height);
         flex: none;
-        background: var(--ah-color-canvas);
+        background: var(--ah-color-subtle);
         overflow: hidden;
+      }
+      #browser-tabs-row > .icon-button {
+        align-self: center;
       }
       /* Tabs keep a readable width and the strip scrolls sideways when they do not fit. */
       #browser-tabs {
@@ -307,11 +420,6 @@
         flex: 1;
         overflow-x: auto;
         overflow-y: hidden;
-        scrollbar-width: thin;
-      }
-      .browser-tab:focus-visible {
-        outline: 2px solid var(--ah-palette-blue-500);
-        outline-offset: -2px;
       }
       .browser-tab {
         display: flex;
@@ -324,7 +432,6 @@
         padding: 0 4px 0 8px;
         color: var(--ah-color-muted);
         background: var(--ah-color-subtle);
-        border-right: 1px solid var(--ah-color-border-muted);
         cursor: default;
       }
       .browser-tab.active {
@@ -349,14 +456,14 @@
       }
       .icon-button {
         background: transparent;
-        color: var(--ah-palette-gray-300);
+        color: var(--ah-color-fg);
         border: 0;
         border-radius: 4px;
         padding: 0 6px;
         min-width: 26px;
-        height: 26px;
+        height: calc(var(--ah-tab-strip-height) - var(--ah-space-2));
         font: inherit;
-        line-height: 26px;
+        line-height: calc(var(--ah-tab-strip-height) - var(--ah-space-2));
         cursor: pointer;
       }
       .icon-button:hover {
@@ -375,28 +482,29 @@
       }
       #browser-bar {
         display: flex;
+        flex: none;
         align-items: center;
         gap: 2px;
-        height: 40px;
+        height: var(--ah-tab-strip-height);
         padding: 0 6px;
         border-bottom: 1px solid var(--ah-color-border-muted);
       }
       #browser-address {
         flex: 1;
         min-width: 80px;
-        height: 28px;
+        height: calc(var(--ah-tab-strip-height) - var(--ah-space-2));
         margin: 0 4px;
         padding: 0 10px;
         background: var(--ah-color-canvas);
         color: var(--ah-color-fg);
         border: 1px solid var(--ah-color-border);
-        border-radius: 14px;
+        border-radius: var(--ah-radius-md);
         font: inherit;
         user-select: text;
       }
       #browser-address:focus {
         outline: none;
-        border-color: var(--ah-palette-blue-500);
+        border-color: var(--ah-color-accent);
       }
       #browser-address.refused {
         border-color: var(--ah-color-danger);
@@ -494,8 +602,10 @@
       #browser-paused-resume:hover {
         background: var(--ah-palette-white);
       }
-      .browser-tab.unmasked {
-        box-shadow: inset 0 -2px 0 var(--ah-palette-amber-500);
+      .browser-tab.unmasked .title::before {
+        content: '●';
+        color: var(--ah-color-attention);
+        margin-right: var(--ah-space-1);
       }
       #browser-flow-record {
         display: inline-flex;
@@ -522,10 +632,10 @@
       #browser-flow {
         display: flex;
         flex-direction: column;
-        gap: 2px;
-        padding: 3px 6px;
+        gap: 0;
+        padding: 0 var(--ah-space-1_5);
         background: var(--ah-color-subtle);
-        border-bottom: 1px solid var(--ah-color-border-muted);
+        box-shadow: inset 0 -1px var(--ah-color-border-muted);
         min-height: 0;
         overflow: hidden;
       }
@@ -536,8 +646,8 @@
       .flow-row {
         display: flex;
         align-items: center;
-        gap: 6px;
-        height: 26px;
+        gap: var(--ah-space-1_5);
+        height: var(--ah-tab-strip-height);
         flex: none;
         min-width: 0;
       }
@@ -554,7 +664,7 @@
         font-weight: 600;
       }
       #browser-flow input {
-        height: 22px;
+        height: calc(var(--ah-tab-strip-height) - var(--ah-space-2));
         padding: 0 6px;
         border: 1px solid var(--ah-color-border);
         border-radius: 4px;
@@ -571,7 +681,6 @@
         list-style: none;
         overflow-x: auto;
         overflow-y: hidden;
-        scrollbar-width: thin;
       }
       .flow-step {
         display: inline-flex;
@@ -582,7 +691,7 @@
         padding: 0 2px 0 6px;
         border-radius: 10px;
         background: var(--ah-color-overlay);
-        color: var(--ah-palette-gray-300);
+        color: var(--ah-color-fg);
       }
       .flow-step span {
         overflow: hidden;
@@ -608,14 +717,14 @@
       #browser-flow-fields {
         flex: 0 1 auto;
         min-height: 0;
-        max-height: 112px;
+        max-height: calc(4 * var(--ah-tab-strip-height));
         overflow-y: auto;
       }
       .flow-field {
         display: flex;
         align-items: center;
-        gap: 6px;
-        height: 28px;
+        gap: var(--ah-space-1_5);
+        height: var(--ah-tab-strip-height);
         flex: none;
       }
       .flow-field label {
@@ -623,7 +732,7 @@
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
-        color: var(--ah-palette-gray-300);
+        color: var(--ah-color-fg);
       }
       .flow-field input {
         flex: 1;
@@ -641,7 +750,7 @@
         height: 10px;
         margin: 0 4px;
         border-radius: 50%;
-        border: 2px solid var(--ah-palette-blue-500);
+        border: 2px solid var(--ah-color-accent);
         border-right-color: transparent;
         animation: spin 0.8s linear infinite;
       }
@@ -653,13 +762,18 @@
       #browser-content {
         position: relative;
         flex: 1;
+        min-height: 0;
+        overflow: auto;
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 24px;
+        padding: 0;
         text-align: center;
         color: var(--ah-color-muted);
         background: var(--ah-color-canvas);
+      }
+      #browser-content > .code-pane-state {
+        margin: auto;
       }
       #browser-problems-toggle {
         display: inline-flex;
@@ -686,9 +800,9 @@
         display: flex;
         flex-direction: column;
         height: 180px;
-        border-top: 1px solid var(--ah-color-border);
+        box-shadow: inset 0 1px var(--ah-color-border-muted);
         background: var(--ah-color-subtle);
-        font-size: 12px;
+        font-size: var(--ah-font-size-ui);
       }
       #browser-problems[hidden] {
         display: none;
@@ -698,13 +812,9 @@
         display: flex;
         align-items: center;
         gap: 4px;
-        height: 30px;
+        height: var(--ah-tab-strip-height);
         padding: 0 6px;
-        border-bottom: 1px solid var(--ah-color-border-muted);
-      }
-      #problems-head .filter[aria-pressed='true'] {
-        background: var(--ah-palette-gray-700);
-        color: var(--ah-palette-gray-50);
+        box-shadow: inset 0 -1px var(--ah-color-border-muted);
       }
       #problems-notice {
         flex: 1;
@@ -787,22 +897,15 @@
         padding: 12px;
         color: var(--ah-palette-gray-500);
       }
-      #browser-content h2 {
-        font-size: 14px;
-        font-weight: 600;
-        color: var(--ah-color-fg);
-        margin: 0 0 8px;
-      }
       #browser-content p {
-        margin: 0 0 12px;
         user-select: text;
       }
     </style>
   </head>
-  <body>
+  <body class="code-view-surface">
     <div id="layout">
       <section id="editor" aria-live="polite">
-        <div id="status">
+        <div id="status" class="code-pane-state">
           <h1 id="status-title">Opening the editor</h1>
           <p id="status-detail">Finding the session folder.</p>
           <progress id="status-progress" hidden></progress>
@@ -811,6 +914,9 @@
       </section>
       <div
         id="browser-divider"
+        class="code-pane-divider"
+        tabindex="0"
+        aria-label="Resize the browser"
         role="separator"
         aria-orientation="vertical"
         title="Drag to resize"
@@ -818,7 +924,7 @@
       ></div>
       <section id="browser" data-testid="code-mode-browser" aria-label="Browser" hidden>
         <div id="browser-chrome">
-          <div id="browser-tabs-row">
+          <div id="browser-tabs-row" class="code-pane-tabs">
             <div id="browser-tabs" role="tablist"></div>
             <button id="browser-new-tab" class="icon-button" type="button" title="New tab">
               +
@@ -945,11 +1051,11 @@
           </div>
         </div>
         <div id="browser-content">
-          <div id="browser-empty">
+          <div id="browser-empty" class="code-pane-state">
             <h2>Open a page</h2>
             <p>Type a dev server address such as localhost:3000, or any web address.</p>
           </div>
-          <div id="browser-crashed" hidden>
+          <div id="browser-crashed" class="code-pane-state" data-state="error" hidden>
             <h2 id="browser-crashed-title">This page stopped</h2>
             <p>Reload it to start it again.</p>
             <button id="browser-crashed-reload" type="button">Reload</button>
@@ -963,9 +1069,13 @@
           hidden
         >
           <div id="problems-head">
-            <button class="icon-button filter" type="button" data-filter="all">All</button>
-            <button class="icon-button filter" type="button" data-filter="errors">Errors</button>
-            <button class="icon-button filter" type="button" data-filter="requests">
+            <button class="icon-button filter code-pane-tab" type="button" data-filter="all">
+              All
+            </button>
+            <button class="icon-button filter code-pane-tab" type="button" data-filter="errors">
+              Errors
+            </button>
+            <button class="icon-button filter code-pane-tab" type="button" data-filter="requests">
               Requests
             </button>
             <span id="problems-notice" role="status"></span>
@@ -980,10 +1090,18 @@
           <div id="problems-empty" hidden>No problems on this tab.</div>
         </div>
       </section>
-      <div id="divider" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
+      <div
+        id="divider"
+        class="code-pane-divider"
+        tabindex="0"
+        aria-label="Resize the panel"
+        role="separator"
+        aria-orientation="vertical"
+        title="Drag to resize"
+      ></div>
       <aside id="panel" data-testid="code-mode-panel" aria-live="polite">
-        <div id="panel-loading">Loading Agent Hub</div>
-        <div id="panel-offline" hidden>
+        <div id="panel-loading" class="code-pane-state">Loading Agent Hub</div>
+        <div id="panel-offline" class="code-pane-state" data-state="offline" hidden>
           <h2>Agent Hub is offline</h2>
           <p id="panel-offline-detail"></p>
           <button id="panel-retry" type="button">Retry</button>
@@ -1007,6 +1125,7 @@
         const mb = (n) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
 
         function render(status) {
+          document.getElementById('status').dataset.state = status.state;
           retry.hidden = status.state !== 'error';
           progress.hidden = true;
           progress.removeAttribute('value');
@@ -1171,6 +1290,24 @@
           });
         });
 
+        browserDivider.addEventListener('keydown', (event) => {
+          const b = lastLayout && lastLayout.browser;
+          if (!b) return;
+          const bottom = b.orientation === 'bottom';
+          const grow = bottom ? 'ArrowUp' : 'ArrowLeft';
+          const shrink = bottom ? 'ArrowDown' : 'ArrowRight';
+          if (event.key !== grow && event.key !== shrink) return;
+          event.preventDefault();
+          api.browserDragEnd(
+            (bottom ? b.rect.height : b.rect.width) + (event.key === grow ? 16 : -16),
+          );
+        });
+        divider.addEventListener('keydown', (event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          api.dragEnd(panelWidth + (event.key === 'ArrowLeft' ? 16 : -16));
+        });
+
         // The browser's tab strip and address bar. Main owns the tabs; this draws them.
         const tabsEl = document.getElementById('browser-tabs');
         const address = document.getElementById('browser-address');
@@ -1221,7 +1358,7 @@
 
         function createTabEl(id) {
           const el = document.createElement('div');
-          el.className = 'browser-tab';
+          el.className = 'browser-tab code-pane-tab';
           el.setAttribute('role', 'tab');
           el.dataset.tabId = String(id);
           const icon = blankIcon();

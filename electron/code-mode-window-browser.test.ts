@@ -107,6 +107,7 @@ class FakeWindow extends EventEmitter {
   destroyed = false;
   contentView = {
     addChildView: (v: FakeView, index?: number) => {
+      this.children = this.children.filter((c) => c !== v);
       if (index === undefined) this.children.push(v);
       else this.children.splice(index, 0, v);
     },
@@ -213,7 +214,10 @@ function open(
     ...extra,
   });
   const [editor, panel] = FakeView.all;
-  const tabs = () => FakeView.all.slice(2);
+  const tabs = () =>
+    FakeView.all.filter(
+      (v) => v.options.webPreferences.partition === 'persist:agent-hub-debug-browser',
+    );
   return { handle, editor, panel, tabs, win: FakeWindow.last, saved };
 }
 
@@ -511,9 +515,19 @@ describe('Code mode debug browser in the window', () => {
       1,
     );
     await new Promise((r) => setTimeout(r, 20));
-    const cover = FakeView.all.find((v) => v.webContents.loads[0]?.startsWith('data:text/html'));
+    const cover = FakeView.all.find(
+      (v) =>
+        v.webContents.loads[0]?.startsWith('data:text/html') && !v.options.webPreferences.preload,
+    );
     expect(cover).toBeDefined();
-    expect(win.children.at(-1)).toBe(cover);
+    expect(win.children.indexOf(cover!)).toBeGreaterThan(win.children.indexOf(tab));
+    expect(
+      win.children
+        .slice(win.children.indexOf(cover!) + 1)
+        .every((v) =>
+          String(v.options.webPreferences.preload).endsWith('code-mode-divider-preload.cjs'),
+        ),
+    ).toBe(true);
     // The page takes focus (the window came back to the front): the cover takes it back.
     const before = cover!.webContents.focused;
     tab.webContents.focus();

@@ -877,8 +877,8 @@ export default function EpicView({
 
   if (loading) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-gray-950 text-gray-500">
-        <div className="h-8 w-8 rounded-full border-2 border-gray-700 border-t-indigo-500 animate-spin" />
+      <div className="code-pane-state flex-1 flex flex-col items-center justify-center gap-3 bg-gray-950 text-gray-500">
+        <div className="code-pane-spinner h-8 w-8 rounded-full border-2 border-gray-700 border-t-indigo-500 animate-spin" />
         <p className="text-sm">Loading epics…</p>
       </div>
     );
@@ -887,7 +887,7 @@ export default function EpicView({
   if (error) {
     return (
       <div className="flex-1 flex items-center justify-center bg-gray-950 text-gray-400">
-        <div className="text-center max-w-sm px-6">
+        <div className="code-pane-state text-center max-w-sm px-6" data-state="error">
           <p className="mb-1 text-base font-medium text-gray-200">Failed to load epics</p>
           <p className="text-sm text-gray-500">{error}</p>
         </div>
@@ -897,7 +897,7 @@ export default function EpicView({
 
   if (epicId && !epic) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-4 bg-gray-950 text-gray-400">
+      <div className="code-pane-state flex-1 flex flex-col items-center justify-center gap-4 bg-gray-950 text-gray-400">
         <p>Epic not found.</p>
         <button
           type="button"

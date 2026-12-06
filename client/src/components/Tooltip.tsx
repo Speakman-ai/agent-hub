@@ -45,6 +45,7 @@ export default function Tooltip({
 }: TooltipProps) {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [codeSurface, setCodeSurface] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const anchor = useRef<HTMLElement | null>(null);
@@ -57,6 +58,7 @@ export default function Tooltip({
   const show = useCallback(
     (el: HTMLElement) => {
       anchor.current = el;
+      setCodeSurface(!!el.closest('.code-view-surface'));
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => {
         timer.current = null;
@@ -132,7 +134,7 @@ export default function Tooltip({
             {...workbenchOverlay}
             id={id}
             role="tooltip"
-            className="pointer-events-none fixed z-[1000] whitespace-nowrap rounded border border-gray-700 bg-gray-900 px-2 py-1 text-[11px] text-gray-200 shadow-lg"
+            className={`${codeSurface ? 'code-view-surface ' : ''}pointer-events-none fixed z-[1000] whitespace-nowrap rounded border border-gray-700 bg-gray-900 px-2 py-1 text-[11px] text-gray-200 shadow-lg`}
             style={{
               left: pos?.left ?? 0,
               top: pos?.top ?? 0,

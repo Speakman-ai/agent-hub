@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { designTokenCssVariables, layout } from '../shared/designTokens.js';
 import {
   BROWSER_ADDRESS_BAR_HEIGHT,
-  BROWSER_CHROME_FOCUS_BORDER,
+  DIVIDER_WIDTH,
+  FLOW_BAR_HEIGHT,
+  FLOW_PROMPT_ROW_HEIGHT,
   BROWSER_CHROME_HEIGHT,
 } from './code-mode-layout.js';
 
@@ -35,19 +37,20 @@ describe('browser chrome height', () => {
     );
   });
 
-  it('adds up to BROWSER_CHROME_HEIGHT, so the browser view sits right under it', () => {
-    expect(rule('#browser-bar').get('height')).toBe(`${BROWSER_ADDRESS_BAR_HEIGHT}px`);
-    expect(rule('#browser-chrome').get('border-top')).toMatch(
-      new RegExp(`^${BROWSER_CHROME_FOCUS_BORDER}px solid`),
-    );
-    expect(BROWSER_CHROME_HEIGHT).toBe(
-      BROWSER_CHROME_FOCUS_BORDER + layout.tabStrip + BROWSER_ADDRESS_BAR_HEIGHT,
-    );
-    expect(rule('#browser-chrome').get('height')).toBe(`${BROWSER_CHROME_HEIGHT}px`);
+  it('aligns tabs without a focus border consuming layout space', () => {
+    expect(rule('#browser-chrome').get('border-top')).toBeUndefined();
+    expect(rule('#browser-bar').get('height')).toBe('var(--ah-tab-strip-height)');
+    expect(BROWSER_ADDRESS_BAR_HEIGHT).toBe(layout.tabStrip);
+    expect(BROWSER_CHROME_HEIGHT).toBe(2 * layout.tabStrip);
+    expect(rule('#browser-chrome').get('height')).toBe('calc(2 * var(--ah-tab-strip-height))');
   });
 
-  it('matches the editor tab strip', () => {
-    expect(layout.tabStrip).toBe(35);
-    expect(BROWSER_CHROME_HEIGHT).toBe(77);
+  it('uses one hairline between panes and full-height flow rows', () => {
+    expect(DIVIDER_WIDTH).toBe(layout.divider);
+    expect(FLOW_BAR_HEIGHT).toBe(2 * layout.tabStrip);
+    expect(FLOW_PROMPT_ROW_HEIGHT).toBe(layout.tabStrip);
+    expect(rule('.flow-row').get('height')).toBe('var(--ah-tab-strip-height)');
+    expect(rule('.flow-field').get('height')).toBe('var(--ah-tab-strip-height)');
+    expect(rule('#problems-head').get('height')).toBe('var(--ah-tab-strip-height)');
   });
 });

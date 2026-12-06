@@ -77,14 +77,18 @@ export default function CodeViewCardTab({
   if (loaded.state !== 'card') {
     return (
       <div
-        className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-gh-muted"
+        className="code-pane-state flex-1"
         data-testid="code-view-card-empty"
+        data-state={loaded.state}
+        role={loaded.state === 'error' ? 'alert' : 'status'}
       >
-        {loaded.state === 'loading'
-          ? 'Loading the card…'
-          : loaded.state === 'error'
-            ? loaded.message
-            : 'This session is not linked to a card.'}
+        <p>
+          {loaded.state === 'loading'
+            ? 'Loading the card…'
+            : loaded.state === 'error'
+              ? loaded.message
+              : 'This session is not linked to a card.'}
+        </p>
         {loaded.state === 'none' && (
           <button
             type="button"

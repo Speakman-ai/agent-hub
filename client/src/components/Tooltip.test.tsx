@@ -17,6 +17,23 @@ describe('Tooltip', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it.each([false, true])(
+    'carries Code styling into its portal only for a Code trigger (%s)',
+    (code) => {
+      render(
+        <div className={code ? 'code-view-surface' : undefined}>
+          <Tooltip label="Layout">
+            <button>Layout</button>
+          </Tooltip>
+        </div>,
+      );
+      fireEvent.focus(screen.getByRole('button', { name: 'Layout' }));
+      act(() => vi.advanceTimersByTime(TOOLTIP_DELAY_MS));
+      expect(screen.getByRole('tooltip').classList.contains('code-view-surface')).toBe(code);
+      expect(screen.getByRole('tooltip')).toHaveAttribute('data-workbench-overlay');
+    },
+  );
+
   it('shows on hover only after the delay and wires aria-describedby', () => {
     const btn = setup();
     fireEvent.mouseEnter(btn);

@@ -1,9 +1,10 @@
 /**
  * The shell page (code-mode-shell.html) is a static file loaded with loadFile,
  * so it cannot import the shared design tokens. It carries them as a generated
- * block of CSS variables between two marker comments instead; this module
+ * block of CSS variables and shared Code view chrome between two markers; this module
  * builds that block, and `npm run generate:design-tokens` writes it.
  */
+import { codeModeChromeCss } from '../shared/codeModeChrome.js';
 import { designTokenCss } from '../shared/designTokens.js';
 
 export const SHELL_TOKENS_START =
@@ -13,7 +14,11 @@ export const SHELL_TOKENS_END = '/* design-tokens:end */';
 const INDENT = '      ';
 
 export function shellTokenBlock(): string {
-  return `${INDENT}${SHELL_TOKENS_START}\n${designTokenCss(INDENT)}\n${INDENT}${SHELL_TOKENS_END}`;
+  return `${INDENT}${SHELL_TOKENS_START}\n${designTokenCss(INDENT)}\n${codeModeChromeCss(false)
+    .trim()
+    .split('\n')
+    .map((line) => INDENT + line)
+    .join('\n')}\n${INDENT}${SHELL_TOKENS_END}`;
 }
 
 /** The page with its token block replaced by the current tokens. */

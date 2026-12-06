@@ -79,6 +79,7 @@ import {
 import { captureSiteOf } from '../shared/utils/devtoolsCapture.js';
 import type { FlowSiteSealer } from './flow-site-seal.js';
 import { routeCodeViewKey, type SessionView } from './code-view-shortcuts.js';
+import { createNativeDivider, type DividerPlacement } from './code-mode-divider.js';
 import { palette, colors } from '../shared/designTokens.js';
 
 /** Shell keys the surface handles itself; the rest go to `onAppShortcut`. */
@@ -171,6 +172,7 @@ export interface WorkbenchSurface {
 export interface WorkbenchPanel {
   /** Whether the layout gives the panel a column at the right edge. */
   hasColumn: boolean;
+  resize?(width: number): void;
   /** The panel column's width for a content area `contentWidth` wide. */
   width(contentWidth: number): number;
   /** Place the panel column, or take it away (null); hidden while a divider drags. */
@@ -232,6 +234,12 @@ export function createWorkbench(
   let editorRectNow: Rect | null = null;
   const browserSplit = opts.browserSplit ?? memoryBrowserSplit();
   let disposed = false;
+  let browserDivider: ReturnType<typeof createNativeDivider> | null = null;
+  let panelDivider: ReturnType<typeof createNativeDivider> | null = null;
+  const raiseDividers = () => {
+    browserDivider?.raise();
+    panelDivider?.raise();
+  };
 
   // The person's choice of sites shown unmasked; the recorder only reads it.
   const masking = opts.masking ?? createMaskingStore(null, { log });
@@ -270,7 +278,10 @@ export function createWorkbench(
       return view as unknown as TabView;
     },
     attach: (view) => {
-      if (!dead()) surface.container.addChildView(view as unknown as WebContentsView);
+      if (!dead()) {
+        surface.container.addChildView(view as unknown as WebContentsView);
+        raiseDividers();
+      }
     },
     detach: (view) => {
       if (!dead()) surface.container.removeChildView(view as unknown as WebContentsView);
@@ -398,7 +409,10 @@ export function createWorkbench(
       return view as unknown as OverlayView;
     },
     attach: (v) => {
-      if (!dead()) surface.container.addChildView(v as unknown as WebContentsView);
+      if (!dead()) {
+        surface.container.addChildView(v as unknown as WebContentsView);
+        raiseDividers();
+      }
     },
     detach: (v) => {
       if (!dead()) surface.container.removeChildView(v as unknown as WebContentsView);
@@ -453,6 +467,27 @@ export function createWorkbench(
       })
     : [];
 
+  browserDivider = createNativeDivider({
+    container: surface.container,
+    start: startDrag,
+    log,
+    end: (size, restoreFocus) => {
+      if (size !== null) saveBrowserSize(size);
+      endDrag();
+      if (restoreFocus) restorePaneFocus();
+    },
+  });
+  panelDivider = createNativeDivider({
+    container: surface.container,
+    start: startDrag,
+    log,
+    end: (size, restoreFocus) => {
+      if (size !== null) panel.resize?.(size);
+      endDrag();
+      if (restoreFocus) restorePaneFocus();
+    },
+  });
+
   const layout = () => {
     if (dead()) return;
     const { width, height } = surface.size();
@@ -499,6 +534,28 @@ export function createWorkbench(
       edge.setVisible(!!focusRect && !dragging);
       if (edges[i]) edge.setBounds(edges[i]);
     });
+    const placement = (rect: Rect, axis: 'x' | 'y', size: number): DividerPlacement => ({
+      rect,
+      axis,
+      size,
+      surface: { width, height },
+    });
+    browserDivider?.update(
+      bounds.browser
+        ? placement(
+            bounds.browser.divider,
+            bounds.browser.orientation === 'side' ? 'x' : 'y',
+            bounds.browser.orientation === 'side'
+              ? bounds.browser.rect.width
+              : bounds.browser.rect.height,
+          )
+        : null,
+    );
+    panelDivider?.update(
+      bounds.panelDivider && bounds.panel && panel.resize
+        ? placement(bounds.panelDivider, 'x', bounds.panel.width)
+        : null,
+    );
     shellWc.send(CODE_MODE_SHELL_CHANNELS.layout, {
       panelWidth: panelWidth(),
       divider: DIVIDER_WIDTH,
@@ -738,19 +795,23 @@ export function createWorkbench(
   shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.retry, () => {
     for (const l of retryListeners) l();
   });
-  shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.dragStart, () => {
+  function startDrag() {
     dragging = true;
+    focusEdges.forEach((edge) => edge.setVisible(false));
     if (editorAttached) editor.setVisible(false);
     panel.setDragging(true);
     browser.setSuspended(true);
-  });
-  const endDrag = () => {
+    raiseDividers();
+  }
+  shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.dragStart, startDrag);
+  function endDrag() {
     dragging = false;
     layout();
     browser.setSuspended(false);
     if (editorAttached) editor.setVisible(true);
-  };
-  shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.browserDragEnd, (_e, size: unknown) => {
+    raiseDividers();
+  }
+  function saveBrowserSize(size: unknown) {
     const current = browserLayout;
     if (current) {
       // The saved size belongs to the orientation on screen.
@@ -764,6 +825,9 @@ export function createWorkbench(
         log(`[code-mode] saving browser size failed: ${(err as Error)?.message ?? err}`);
       });
     }
+  }
+  shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.browserDragEnd, (_e, size: unknown) => {
+    saveBrowserSize(size);
     endDrag();
   });
   shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.browserChromeFocus, (_e, focused: unknown) => {
@@ -920,6 +984,8 @@ export function createWorkbench(
   function dispose() {
     if (disposed) return;
     disposed = true;
+    browserDivider?.dispose();
+    panelDivider?.dispose();
     control?.dispose();
     browserDebugger?.dispose();
     recorder.dispose();

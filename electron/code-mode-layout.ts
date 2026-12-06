@@ -25,7 +25,7 @@ export const CODE_MODE_SHELL_CHANNELS = {
 } as const;
 
 export const CODE_MODE_PARTITION = 'persist:code-mode';
-export const DIVIDER_WIDTH = 6;
+export const DIVIDER_WIDTH = layout.divider;
 export const DEFAULT_PANEL_WIDTH = 380;
 const MIN_PANEL_WIDTH = 260;
 const MIN_EDITOR_WIDTH = 360;
@@ -50,20 +50,17 @@ export function editorBounds(size: { width: number; height: number }, panelWidth
 
 export type BrowserOrientation = 'side' | 'bottom';
 
-/** The shell's #browser-chrome top border, blue while the browser has focus. */
-export const BROWSER_CHROME_FOCUS_BORDER = 2;
 /** The shell's #browser-bar: navigation buttons and the address field. */
-export const BROWSER_ADDRESS_BAR_HEIGHT = 40;
+export const BROWSER_ADDRESS_BAR_HEIGHT = layout.tabStrip;
 /**
  * Height of the browser's tab strip and address bar, drawn by the window's own
  * page. The browser view sits right under it, so it must equal the shell's
  * #browser-chrome height.
  */
-export const BROWSER_CHROME_HEIGHT =
-  BROWSER_CHROME_FOCUS_BORDER + layout.tabStrip + BROWSER_ADDRESS_BAR_HEIGHT;
+export const BROWSER_CHROME_HEIGHT = layout.tabStrip + BROWSER_ADDRESS_BAR_HEIGHT;
 /** The flow recording bar under the address bar, and each prompt row it adds. */
-export const FLOW_BAR_HEIGHT = 64;
-export const FLOW_PROMPT_ROW_HEIGHT = 30;
+export const FLOW_BAR_HEIGHT = 2 * layout.tabStrip;
+export const FLOW_PROMPT_ROW_HEIGHT = layout.tabStrip;
 /** Prompt fields the bar grows for; more scroll inside it (the shell caps the list at the same height). */
 export const FLOW_PROMPT_VISIBLE_ROWS = 4;
 
