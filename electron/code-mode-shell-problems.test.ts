@@ -8,7 +8,7 @@ import {
   codeModeLayout,
   PROBLEMS_DRAWER_HEIGHT,
   BROWSER_CHROME_HEIGHT,
-} from './code-mode-window.js';
+} from './code-mode-layout.js';
 
 const html = readFileSync(
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'code-mode-shell.html'),
@@ -189,11 +189,14 @@ describe('the browser layout with the Problems drawer', () => {
   };
 
   it('gives the drawer room under the page', () => {
-    const closed = codeModeLayout({ width: 1600, height: 900 }, 400, false, split).browser!;
-    const open = codeModeLayout({ width: 1600, height: 900 }, 400, false, {
-      ...split,
-      problems: true,
-    }).browser!;
+    const closed = codeModeLayout({ width: 1600, height: 900 }, split).browser!;
+    const open = codeModeLayout(
+      { width: 1600, height: 900 },
+      {
+        ...split,
+        problems: true,
+      },
+    ).browser!;
     expect(closed.problems).toBeNull();
     expect(open.content.height).toBe(closed.content.height - PROBLEMS_DRAWER_HEIGHT);
     expect(open.problems).toEqual({
@@ -205,11 +208,14 @@ describe('the browser layout with the Problems drawer', () => {
   });
 
   it('keeps some of the page in a short browser', () => {
-    const open = codeModeLayout({ width: 1600, height: 500 }, 400, false, {
-      ...split,
-      sizes: { side: 560, bottom: 200 },
-      problems: true,
-    }).browser!;
+    const open = codeModeLayout(
+      { width: 1600, height: 500 },
+      {
+        ...split,
+        sizes: { side: 560, bottom: 200 },
+        problems: true,
+      },
+    ).browser!;
     expect(open.problems!.height).toBe(200 - BROWSER_CHROME_HEIGHT - 60);
     expect(open.content.height).toBe(60);
   });

@@ -1,24 +1,8 @@
 /**
- * Code mode windows: one per session, each showing a local code-server on the
- * session's folder. A session is a desktop-run session of a remote Hub or a
- * session of the bundled local server; windows are keyed by the Hub origin
- * plus the session id, since the two are separate id spaces.
- *
- * Windows on the same folder (sessions that work in place share their
- * project folder) share one code-server. Each window opens its own workspace
- * file whose settings carry that window's editor bridge token and session id
- * (see code-mode-workspace.ts), so the server's env holds nothing that
- * belongs to one window. Closing a window stops the server only when no other
- * open window uses its folder.
- *
- * Order matters on every start: startCodeServer resolves only after its
- * health check, then the auth cookie goes into the editor view's session,
- * and only then does the editor load, so the code-server login page never
- * shows. Until then the window shows progress; a failure shows the error and
- * a Retry, never a blank editor.
- *
- * Electron specifics live behind `CodeModeWindowHandle` (see
- * code-mode-window.ts), so this module runs under plain Node in tests.
+ * Session lifecycle for hosted Code views. A single registry owns code-server
+ * reuse by folder, per-session workspaces, editor bridge tokens, ship/epic
+ * followers and unsaved-file guards. Electron views live behind the handle;
+ * only code-view-host creates them in the main window.
  */
 import type { FlowRunSecrets } from './debug-browser-flows.js';
 import path from 'path';
@@ -47,7 +31,7 @@ import {
   type FileOpenRequest,
   type WorktreePathResult,
 } from './code-mode-worktree-path.js';
-import type { PanelTab } from '../shared/utils/panelRoute.js';
+import type { PanelTab } from '../shared/utils/editorNavigation.js';
 import { isEditorCommand, type EditorCommandId } from './code-mode-editor-protocol.js';
 import type { CodeModePane } from './code-mode-shortcuts.js';
 import type { DebugBrowser } from './debug-browser.js';
@@ -56,7 +40,7 @@ import type { BrowserControl } from './debug-browser-control.js';
 import type { BrowserDebugger } from './debug-browser-debugger.js';
 import type { FrameMapper } from './debug-browser-frames.js';
 
-/** What the window's status area shows while the editor is not up. */
+/** What the workbench's status area shows while the editor is not up. */
 export type CodeModeStatus =
   | { state: 'resolving' }
   | { state: 'download'; receivedBytes: number; totalBytes: number }
@@ -66,7 +50,7 @@ export type CodeModeStatus =
   | { state: 'ready' }
   | { state: 'error'; message: string };
 
-export interface CodeModeWindowHandle {
+export interface CodeModeSessionHandle {
   focus(): void;
   isDestroyed(): boolean;
   isFocused(): boolean;
@@ -109,8 +93,6 @@ export interface CodeModeWindowHandle {
    * check when false); `confirm` asks and resolves true when it may close.
    */
   setCloseGuard(guard: { needed(): boolean; confirm(): Promise<boolean> }): void;
-  /** Windows and Linux: drop the app menu bar the app put back on this window. */
-  removeMenuBar(): void;
   /** Show the panel, switched to `tab` (opened on `target` when given), and focus it. */
   focusPanelTab(tab: PanelTab, target?: EditorPanelTarget): void;
   /** Bring the editor view to the front and give it keyboard focus. */
@@ -120,8 +102,6 @@ export interface CodeModeWindowHandle {
    * Held until a loading panel finishes; refused while the panel is offline.
    */
   insertIntoComposer(insert: ComposerInsert): { ok: true } | { ok: false; message: string };
-  /** Reload the panel when it shows the offline state; a no-op otherwise. */
-  retryPanelIfOffline(): void;
   close(): void;
 }
 
@@ -134,8 +114,6 @@ export interface CodeModeOpenTarget {
   tab?: PanelTab;
   /** See `CodeModeOpenRequest.waitForEditor`. */
   waitForEditor?: boolean;
-  /** Show the workbench inside the main window (the Code view) instead of its own window. */
-  hosted?: boolean;
 }
 
 type OpenResult = { ok: true } | { ok: false; error: string };
@@ -144,42 +122,29 @@ type OpenResult = { ok: true } | { ok: false; error: string };
 export const CODE_MODE_FOLDER_ATTEMPTS = 5;
 export const CODE_MODE_FOLDER_RETRY_MS = 1_000;
 
-export interface CodeModeWindowsDeps {
+export interface CodeModeSessionsDeps {
   runtime: Pick<CodeServerRuntime, 'startCodeServer' | 'stopCodeServer'>;
   /** The session's local folder; refuses sessions this machine does not run. */
   resolveFolder(target: CodeModeOpenTarget): Promise<CodeModeFolderResult>;
-  createWindow(opts: {
+  /** Create a hosted session handle in the main window (code-view-host.ts). */
+  createHostedView(opts: {
     sessionId: string;
-    title: string;
-    hubUrl: string;
-    projectId: string;
-    hub: CodeModeHub;
-    /** The session folder on this machine; recorded browser flows are saved in it. */
-    folder?: string;
-  }): CodeModeWindowHandle;
-  /**
-   * The same workbench hosted in the main window (code-view-host.ts). Without
-   * it, hosted opens are refused.
-   */
-  createHostedView?(opts: {
-    sessionId: string;
-    title: string;
     hubUrl: string;
     projectId: string;
     hub: CodeModeHub;
     folder?: string;
-  }): CodeModeWindowHandle;
-  /** Gives each window a token for the editor extension to reach main with. */
+  }): CodeModeSessionHandle;
+  /** Gives each session a token for the editor extension to reach main with. */
   editorBridge?: {
     register(target: EditorBridgeTarget): EditorBridgeRegistration;
     push?(sessionId: string, event: EditorBridgeEventBody): Promise<EditorPushResult>;
   };
-  /** Follows each open window's session's Finalize state for the editor extension. */
+  /** Follows each loaded session's Finalize state for the editor extension. */
   shipState?: {
     start(target: EditorBridgeTarget): void;
     stop(sessionId: string): void;
   };
-  /** Follows each open window's session's epic for the editor extension's Epic view. */
+  /** Follows each loaded session's epic for the editor extension's Epic view. */
   epicProgress?: {
     start(target: EditorBridgeTarget): void;
     stop(sessionId: string): void;
@@ -187,7 +152,7 @@ export interface CodeModeWindowsDeps {
     refresh(sessionId: string): unknown;
   };
   /**
-   * Per-window workspace files carrying the bridge settings. Without it the
+   * Per-session workspace files carrying the bridge settings. Without it the
    * editor opens the bare folder and the extension stays disconnected.
    */
   workspaces?: Pick<CodeModeWorkspaces, 'write' | 'remove'>;
@@ -228,7 +193,7 @@ export function codeModeErrorMessage(err: unknown): string {
 }
 
 /** The window map key: one window per session of each Hub. */
-export function codeModeWindowKey(hubUrl: string, sessionId: string): string {
+export function codeModeSessionKey(hubUrl: string, sessionId: string): string {
   return `${urlOrigin(hubUrl) ?? hubUrl}\n${sessionId}`;
 }
 
@@ -237,11 +202,9 @@ interface Entry {
   sessionId: string;
   hub: CodeModeHub;
   folder: string;
-  /** Its own window, or hosted in the main window. */
-  kind: 'window' | 'hosted';
   /** This window's workspace file, once written. */
   workspaceFile: string | null;
-  win: CodeModeWindowHandle;
+  win: CodeModeSessionHandle;
   /** Revoked when the window closes. */
   bridge: EditorBridgeRegistration | null;
   /** The start in progress, if any. */
@@ -254,7 +217,7 @@ interface Entry {
 /** `created`: this open, or the lookup it joined, made the window. */
 type EntryResult = { ok: true; entry: Entry; created: boolean } | { ok: false; error: string };
 
-export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
+export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
   const log = deps.log ?? (() => {});
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const windows = new Map<string, Entry>();
@@ -353,7 +316,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       return outcome;
     }
     if (!outcome || entry.closed || entry.win.isDestroyed()) {
-      return { ok: false, error: 'The Code mode window was closed.' };
+      return { ok: false, error: 'The Code view was closed.' };
     }
     // Loading the editor focuses it; hand focus back to the panel tab asked for.
     if (tab) entry.win.focusPanelTab(tab);
@@ -413,26 +376,22 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   async function createEntry(target: CodeModeOpenTarget, retry: boolean): Promise<EntryResult> {
     const resolved = await resolveFolder(target, retry);
     if (!resolved.ok) return resolved;
-    const key = codeModeWindowKey(target.hubUrl, target.sessionId);
+    const key = codeModeSessionKey(target.hubUrl, target.sessionId);
     const existing = liveEntryByKey(key);
     if (existing) return { ok: true, entry: existing, created: false };
-    const kind = target.hosted ? 'hosted' : 'window';
     const viewOpts = {
       sessionId: target.sessionId,
-      title: `${path.basename(resolved.folder)} (Code mode)`,
       hubUrl: target.hubUrl,
       projectId: target.projectId,
       hub: target.hub ?? 'remote',
       folder: resolved.folder,
     };
-    const win = kind === 'hosted' ? deps.createHostedView?.(viewOpts) : deps.createWindow(viewOpts);
-    if (!win) return { ok: false, error: 'The Code view is not available in this window.' };
+    const win = deps.createHostedView(viewOpts);
     const entry: Entry = {
       key,
       sessionId: target.sessionId,
       hub: target.hub ?? 'remote',
       folder: resolved.folder,
-      kind,
       workspaceFile: null,
       win,
       bridge:
@@ -498,7 +457,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
    * editor) are applied by `open`, never here, so a joining caller keeps its own.
    */
   async function ensureEntry(target: CodeModeOpenTarget): Promise<EntryResult> {
-    const key = codeModeWindowKey(target.hubUrl, target.sessionId);
+    const key = codeModeSessionKey(target.hubUrl, target.sessionId);
     const existing = liveEntryByKey(key);
     if (existing) return { ok: true, entry: existing, created: false };
     const retry = !!target.waitForEditor;
@@ -524,9 +483,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     if (!got.ok) return got;
     const { entry, created } = got;
     entry.win.focus();
-    if (target.hosted && entry.kind === 'window') {
-      return { ok: false, error: 'This session is open in its own Code mode window.' };
-    }
+
     if (target.tab) entry.win.focusPanelTab(target.tab);
     if (target.waitForEditor) return awaitEditor(entry, target.tab, created);
     const tab = target.tab;
@@ -539,7 +496,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return { ok: true };
   }
 
-  /** Focus the most recently used Code mode window; false when none is open. */
+  /** Focus the most recently used Code view; false when none is open. */
   function focusLast(): boolean {
     const entry =
       lastFocused && !lastFocused.closed && !lastFocused.win.isDestroyed()
@@ -550,7 +507,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return true;
   }
 
-  /** View > Toggle Agent Hub Panel: acts on the focused Code mode window only. */
+  /** View > Toggle Agent Hub Panel: acts on the focused Code view only. */
   function togglePanel(): boolean {
     const entry = [...windows.values()].find((e) => !e.win.isDestroyed() && e.win.isFocused());
     if (!entry) return false;
@@ -558,7 +515,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return true;
   }
 
-  /** View > Toggle Browser: acts on the focused Code mode window only. */
+  /** View > Toggle Browser: acts on the focused Code view only. */
   function toggleBrowser(): boolean {
     const entry = [...windows.values()].find((e) => isLive(e) && e.win.isFocused());
     if (!entry) return false;
@@ -576,7 +533,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     opts?: { newTab?: boolean },
   ): { ok: true } | { ok: false; error: string } {
     const entry = liveEntry(sessionId);
-    if (!entry) return { ok: false, error: 'The Code mode window for this session is closed.' };
+    if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
     const opened = entry.win.openInBrowser(url, opts);
     return opened.ok ? opened : { ok: false, error: opened.message };
   }
@@ -609,7 +566,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     folder: string | null;
     flowSecrets: FlowRunSecrets | null;
   } | null {
-    const key = hubUrl ? codeModeWindowKey(hubUrl, sessionId) : null;
+    const key = hubUrl ? codeModeSessionKey(hubUrl, sessionId) : null;
     for (const entry of windows.values()) {
       if (entry.sessionId !== sessionId || !isLive(entry)) continue;
       if (key ? entry.hub !== 'remote' || entry.key !== key : entry.hub !== 'local') continue;
@@ -677,7 +634,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
   /** Panel to editor: open a worktree file at a line. Paths outside the worktree are refused. */
   async function openFile(sessionId: string, request: FileOpenRequest): Promise<OpenResult> {
     const entry = liveEntry(sessionId);
-    if (!entry) return { ok: false, error: 'The Code mode window for this session is closed.' };
+    if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
     const push = deps.editorBridge?.push;
     if (!push) return { ok: false, error: 'The editor is not connected to Agent Hub.' };
     const resolved = await (deps.resolvePath ?? resolveWorktreePath)(entry.folder, request.path);
@@ -704,21 +661,11 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       return {
         ok: false,
         error: 'no-window',
-        message: 'The Code mode window for this session is closed.',
+        message: 'The Code view for this session is closed.',
       };
     }
     const sent = entry.win.insertIntoComposer(selection);
     return sent.ok ? sent : { ok: false, error: 'no-panel', message: sent.message };
-  }
-
-  /**
-   * The local server came back after a restart: reload the panels of local
-   * sessions that went offline while it was down, so nobody has to press Retry.
-   */
-  function retryOfflinePanels(hub: CodeModeHub): void {
-    for (const entry of windows.values()) {
-      if (entry.hub === hub && isLive(entry)) entry.win.retryPanelIfOffline();
-    }
   }
 
   /**
@@ -770,7 +717,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     if (!isEditorCommand(command))
       return { ok: false, error: 'That editor command is not allowed.' };
     const entry = liveEntry(sessionId);
-    if (!entry) return { ok: false, error: 'The Code mode window for this session is closed.' };
+    if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
     const push = deps.editorBridge?.push;
     if (!push) return { ok: false, error: 'The editor is not connected to Agent Hub.' };
     if (entry.outcome?.ok !== true) return { ok: false, error: 'The editor is not ready yet.' };
@@ -779,7 +726,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     return result.ok ? { ok: true } : result;
   }
 
-  /** The focused Code mode window, for the macOS menu bar; null when none has focus. */
+  /** The focused Code view, for the macOS menu bar; null when none has focus. */
   function focused(): { sessionId: string; pane: CodeModePane | null; ready: boolean } | null {
     const entry = [...windows.values()].find((e) => isLive(e) && e.win.isFocused());
     if (!entry) return null;
@@ -788,18 +735,6 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
       pane: entry.win.focusedPane(),
       ready: entry.outcome?.ok === true,
     };
-  }
-
-  /** Sessions whose workbench is hosted in the main window (the Code view). */
-  function hostedSessions(): string[] {
-    return [...windows.values()]
-      .filter((e) => isLive(e) && e.kind === 'hosted')
-      .map((e) => e.sessionId);
-  }
-
-  /** Windows and Linux: the app menu was set again; keep it off Code mode windows. */
-  function removeMenuBars(): void {
-    for (const entry of windows.values()) if (isLive(entry)) entry.win.removeMenuBar();
   }
 
   /** The worktree of the session's open window; null when it has none. */
@@ -824,20 +759,15 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     openFile,
     sendSelection,
     askAgent: (sessionId: string, prompt: AgentPrompt) => sendSelection(sessionId, prompt),
-    retryOfflinePanels,
     confirmQuit,
     skipCloseChecks,
     focusEditor,
     readySessions,
-    hostedSessions,
     switchFocus,
     closeWindow,
     runCommand,
     focused,
-    removeMenuBars,
     /** Session ids with an open window; a worktree removal waits while one is open. */
     sessions: () => [...windows.values()].filter(isLive).map((e) => e.sessionId),
   };
 }
-
-export type CodeModeWindows = ReturnType<typeof createCodeModeWindows>;

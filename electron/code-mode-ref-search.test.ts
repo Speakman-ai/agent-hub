@@ -11,11 +11,6 @@ import {
   type EditorBridgeEventBody,
   type RefAnswer,
 } from './code-mode-editor-protocol.js';
-import {
-  CODE_MODE_ACTIVE_REF_CHANNEL,
-  CODE_MODE_SEARCH_REFS_CHANNEL,
-  codeModePanelApiAllowed,
-} from './code-mode-panel.js';
 import { createRefSearch, parseRefSearchRequest } from './code-mode-ref-search.js';
 import { createBridgeClient } from './vscode-extension/src/bridge-client.js';
 import { parseEventStream } from './vscode-extension/src/events-client.js';
@@ -200,24 +195,6 @@ describe('createRefSearch', () => {
     expect(await search.search('s1', { query: 'a', kind: 'all' })).toMatchObject({
       reason: 'editor-not-ready',
     });
-  });
-});
-
-describe('panel gate for the search channels', () => {
-  const allowed = (origin: string, panelHubUrl: string | null, panelSessionId: string | null) =>
-    codeModePanelApiAllowed({
-      senderOrigin: origin,
-      panelHubUrl,
-      panelSessionId,
-      isAllowedBridgeOrigin: (o) => o === 'https://hub.example.com',
-    });
-
-  it('allows only a registered panel on its own Hub origin', () => {
-    expect(CODE_MODE_SEARCH_REFS_CHANNEL).toBe('code-mode:search-refs');
-    expect(CODE_MODE_ACTIVE_REF_CHANNEL).toBe('code-mode:active-ref');
-    expect(allowed('https://hub.example.com', 'https://hub.example.com', 's1')).toBe(true);
-    expect(allowed('https://evil.example.com', 'https://hub.example.com', 's1')).toBe(false);
-    expect(allowed('https://hub.example.com', null, null)).toBe(false);
   });
 });
 

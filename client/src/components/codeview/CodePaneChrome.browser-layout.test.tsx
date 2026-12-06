@@ -112,13 +112,16 @@ it('keeps shell chrome and native page bounds aligned for recording and long pro
               }
             : null,
         };
-        const layout = codeModeLayout({ width: 1440, height: 900 }, 0, true, {
-          visible: true,
-          orientation,
-          sizes: { side: 760, bottom: 360 },
-          chromeExtra: flowBarHeight(flow),
-          problems: true,
-        });
+        const layout = codeModeLayout(
+          { width: 1440, height: 900 },
+          {
+            visible: true,
+            orientation,
+            sizes: { side: 760, bottom: 360 },
+            chromeExtra: flowBarHeight(flow),
+            problems: true,
+          },
+        );
         await page.evaluate(
           ({ layout, flow }) => {
             const send = (name: string, detail: unknown) =>

@@ -15,7 +15,7 @@ const CONSUMERS = [
   'electron/code-mode-shell.html',
   'electron/debug-browser-overlay.ts',
   'electron/main.ts',
-  'electron/code-mode-window.ts',
+  'electron/code-view-workbench.ts',
   'electron/editor-import-window.ts',
   'electron/editor-theme.ts',
   'electron/vscode-extension/src/hunk-review.ts',

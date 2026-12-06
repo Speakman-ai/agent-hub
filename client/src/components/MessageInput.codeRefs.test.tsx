@@ -7,7 +7,7 @@ vi.mock('../utils/api', () => ({
 
 import MessageInput from './MessageInput';
 import ChatMessage from './ChatMessage';
-import HubPanelShell from './HubPanelShell';
+import { panelClickCapture } from './codeview/chatColumn';
 import { api } from '../utils/api';
 import { codeViewRefSearchApi, type RefSearchResult } from '../utils/codeRefs';
 
@@ -38,6 +38,8 @@ const AGENTS = [
   { id: 'a2', name: 'Renderer' },
 ];
 
+let installedApi: ReturnType<typeof installApi> | null = null;
+
 function installApi(result: Partial<RefSearchResult> = {}) {
   const searchRefs = vi.fn(async () => ({
     items: [FILE, SYMBOL],
@@ -50,14 +52,7 @@ function installApi(result: Partial<RefSearchResult> = {}) {
     active: { path: 'src/a.ts', selection: { startLine: 11, endLine: 14 } },
     symbols: false,
   }));
-  window.electronAPI = {
-    codeMode: {
-      openFile: vi.fn(async () => ({ ok: true })),
-      onInsertIntoComposer: () => () => {},
-      searchRefs,
-      activeEditorRef,
-    },
-  } as never;
+  installedApi = { searchRefs, activeEditorRef };
   return { searchRefs, activeEditorRef };
 }
 
@@ -73,6 +68,7 @@ function pickOption(key: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installedApi = null;
   chat.searchRefs.mockResolvedValue({ suggestions: [] });
   chat.resolveRefs.mockResolvedValue({ refs: [] });
 });
@@ -86,7 +82,7 @@ describe('composer @ references in Code mode', () => {
   it('searches the editor and sends a picked file as its path', async () => {
     const { searchRefs } = installApi();
     const onSend = vi.fn();
-    render(<MessageInput {...baseProps} onSend={onSend} />);
+    render(<MessageInput {...baseProps} codeRefSearchApi={installedApi} onSend={onSend} />);
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
     type(textarea, 'Look at @ren');
@@ -107,7 +103,7 @@ describe('composer @ references in Code mode', () => {
   it('sends a picked symbol as its path and line range', async () => {
     installApi();
     const onSend = vi.fn();
-    render(<MessageInput {...baseProps} onSend={onSend} />);
+    render(<MessageInput {...baseProps} codeRefSearchApi={installedApi} onSend={onSend} />);
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
     type(textarea, 'Explain @renderV');
@@ -123,7 +119,7 @@ describe('composer @ references in Code mode', () => {
   it('reads the current selection from the editor when it is picked', async () => {
     const { activeEditorRef } = installApi();
     const onSend = vi.fn();
-    render(<MessageInput {...baseProps} onSend={onSend} />);
+    render(<MessageInput {...baseProps} codeRefSearchApi={installedApi} onSend={onSend} />);
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
     type(textarea, '@');
@@ -140,7 +136,15 @@ describe('composer @ references in Code mode', () => {
   it('merges agent mentions into the same picker in multi-agent sessions', async () => {
     installApi({ items: [FILE] });
     const onSend = vi.fn();
-    render(<MessageInput {...baseProps} onSend={onSend} enableMentions sessionAgents={AGENTS} />);
+    render(
+      <MessageInput
+        {...baseProps}
+        codeRefSearchApi={installedApi}
+        onSend={onSend}
+        enableMentions
+        sessionAgents={AGENTS}
+      />,
+    );
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
     type(textarea, '@Re');
@@ -162,7 +166,7 @@ describe('composer @ references in Code mode', () => {
       ],
     });
     const onSend = vi.fn();
-    render(<MessageInput {...baseProps} onSend={onSend} />);
+    render(<MessageInput {...baseProps} codeRefSearchApi={installedApi} onSend={onSend} />);
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
     type(textarea, '@ren');
@@ -185,7 +189,15 @@ describe('composer @ references in Code mode', () => {
 describe('composer @ outside Code mode', () => {
   it('does not search the editor and keeps the agent picker', async () => {
     const onSend = vi.fn();
-    render(<MessageInput {...baseProps} onSend={onSend} enableMentions sessionAgents={AGENTS} />);
+    render(
+      <MessageInput
+        {...baseProps}
+        codeRefSearchApi={installedApi}
+        onSend={onSend}
+        enableMentions
+        sessionAgents={AGENTS}
+      />,
+    );
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
     type(textarea, '@Rev');
     await waitFor(() => expect(screen.getByText('Reviewer')).toBeTruthy());
@@ -194,7 +206,7 @@ describe('composer @ outside Code mode', () => {
 
   it('sends @text as typed in a single-agent session', async () => {
     const onSend = vi.fn();
-    render(<MessageInput {...baseProps} onSend={onSend} />);
+    render(<MessageInput {...baseProps} codeRefSearchApi={installedApi} onSend={onSend} />);
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
     type(textarea, 'ping @render');
     await new Promise((r) => setTimeout(r, 200));
@@ -215,16 +227,19 @@ describe('code reference chips in sent messages', () => {
   it('renders references as chips that open the editor at the range in Code mode', () => {
     const onOpenFile = vi.fn();
     render(
-      <HubPanelShell
-        projectId="p"
-        activeTab="chat"
-        onSelectTab={vi.fn()}
-        onOpenLink={vi.fn()}
-        onOpenFile={onOpenFile}
-        origin="https://hub.test"
+      <div
+        data-code-mode-files=""
+        onClickCapture={(event) =>
+          panelClickCapture(event, {
+            projectId: 'p',
+            onOpenLink: vi.fn(),
+            onOpenFile,
+            origin: 'https://hub.test',
+          })
+        }
       >
         <ChatMessage message={message('Explain `src/view.ts:120-164` vs `src/app.ts`') as never} />
-      </HubPanelShell>,
+      </div>,
     );
     const chips = screen.getAllByTestId('code-ref-chip');
     expect(chips.map((c) => c.textContent)).toEqual(['view.ts:120-164', 'app.ts']);

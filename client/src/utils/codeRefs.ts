@@ -49,15 +49,6 @@ export interface CodeModeRefSearchApi {
   activeEditorRef(): Promise<RefSearchResult | { error: string }>;
 }
 
-/** The editor search, or null outside a Code mode panel (plain browser, main window, mobile web). */
-export function codeModeRefSearchApi(): CodeModeRefSearchApi | null {
-  if (typeof window === 'undefined') return null;
-  const api = window.electronAPI?.codeMode as Partial<CodeModeRefSearchApi> | undefined;
-  return api && typeof api.searchRefs === 'function' && typeof api.activeEditorRef === 'function'
-    ? (api as CodeModeRefSearchApi)
-    : null;
-}
-
 /**
  * The Code view's editor search bound to one session, or null when this
  * desktop app has no such methods (older apps keep `@` as before).

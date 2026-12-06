@@ -8,17 +8,17 @@ import {
 } from './code-server-runtime.js';
 import {
   CODE_MODE_FOLDER_ATTEMPTS,
-  codeModeWindowKey,
-  createCodeModeWindows,
+  codeModeSessionKey,
+  createCodeModeSessions,
   type CodeModeStatus,
-  type CodeModeWindowHandle,
-  type CodeModeWindowsDeps,
-} from './code-mode-windows.js';
+  type CodeModeSessionHandle,
+  type CodeModeSessionsDeps,
+} from './code-mode-sessions.js';
 import type { ComposerInsert, EditorSelection } from './code-mode-editor-protocol.js';
 
 const TARGET = { sessionId: 's-1', hubUrl: 'https://hub.example.com', projectId: 'proj' };
 const FOLDER = '/work/proj/session-s-1';
-const owner = (sessionId: string) => codeModeWindowKey(TARGET.hubUrl, sessionId);
+const owner = (sessionId: string) => codeModeSessionKey(TARGET.hubUrl, sessionId);
 
 function instance(folder = FOLDER): CodeServerInstance {
   return {
@@ -31,7 +31,7 @@ function instance(folder = FOLDER): CodeServerInstance {
   };
 }
 
-interface FakeWindow extends CodeModeWindowHandle {
+interface FakeWindow extends CodeModeSessionHandle {
   calls: string[];
   statuses: CodeModeStatus[];
   close(): void;
@@ -70,9 +70,6 @@ function fakeWindow(log: string[]): FakeWindow {
     focusedPane: () => w.pane,
     setCloseGuard: (guard) => {
       w.closeGuard = guard;
-    },
-    removeMenuBar: () => {
-      w.panelCalls.push('remove-menu');
     },
     requestClose: async () => {
       if (w.closeGuard?.needed() && !(await w.closeGuard.confirm())) return false;
@@ -126,9 +123,6 @@ function fakeWindow(log: string[]): FakeWindow {
     loadEditor: vi.fn(async (url: string) => {
       log.push(`load ${url}`);
     }),
-    retryPanelIfOffline: () => {
-      w.panelCalls.push('retry-panel');
-    },
     close: () => {
       destroyed = true;
       for (const l of closed) l();
@@ -140,10 +134,10 @@ function fakeWindow(log: string[]): FakeWindow {
   return w;
 }
 
-function setup(overrides: Partial<CodeModeWindowsDeps> = {}) {
+function setup(overrides: Partial<CodeModeSessionsDeps> = {}) {
   const log: string[] = [];
   const windows: FakeWindow[] = [];
-  const created: Array<Parameters<CodeModeWindowsDeps['createWindow']>[0]> = [];
+  const created: Array<Parameters<CodeModeSessionsDeps['createHostedView']>[0]> = [];
   const runtime = {
     startCodeServer: vi.fn(async ({ folder }: StartCodeServerOptions) => {
       log.push(`start ${folder}`);
@@ -154,10 +148,10 @@ function setup(overrides: Partial<CodeModeWindowsDeps> = {}) {
     }),
   };
   const resolveFolder = vi.fn(async () => ({ ok: true as const, folder: FOLDER }));
-  const manager = createCodeModeWindows({
+  const manager = createCodeModeSessions({
     runtime,
     resolveFolder,
-    createWindow: (opts) => {
+    createHostedView: (opts) => {
       created.push(opts);
       const w = fakeWindow(log);
       windows.push(w);
@@ -168,14 +162,13 @@ function setup(overrides: Partial<CodeModeWindowsDeps> = {}) {
   return { manager, runtime, resolveFolder, windows, created, log };
 }
 
-describe('Code mode windows', () => {
+describe('Code views', () => {
   it('gives the window its Hub, project and folder, so the panel loads the session there and flows save in it', async () => {
     const h = setup();
     await h.manager.open(TARGET);
     expect(h.created).toEqual([
       {
         sessionId: 's-1',
-        title: 'session-s-1 (Code mode)',
         hubUrl: TARGET.hubUrl,
         projectId: 'proj',
         hub: 'remote',
@@ -222,7 +215,7 @@ describe('Code mode windows', () => {
     ]);
   });
 
-  it('toggles the panel only in the focused Code mode window', async () => {
+  it('toggles the panel only in the focused Code view', async () => {
     const h = setup();
     await h.manager.open(TARGET);
     expect(h.manager.togglePanel()).toBe(false);
@@ -231,7 +224,7 @@ describe('Code mode windows', () => {
     expect(h.windows[0].panelCalls).toEqual(['toggle']);
   });
 
-  it('toggles the browser only in the focused Code mode window', async () => {
+  it('toggles the browser only in the focused Code view', async () => {
     const h = setup();
     await h.manager.open(TARGET);
     expect(h.manager.toggleBrowser()).toBe(false);
@@ -244,7 +237,7 @@ describe('Code mode windows', () => {
     const h = setup();
     expect(h.manager.openInBrowser('s-1', 'http://localhost:3000/')).toEqual({
       ok: false,
-      error: 'The Code mode window for this session is closed.',
+      error: 'The Code view for this session is closed.',
     });
     await h.manager.open(TARGET);
     expect(h.manager.openInBrowser('s-1', 'http://localhost:3000/')).toEqual({ ok: true });
@@ -385,7 +378,7 @@ describe('Code mode windows', () => {
 
   it('shows an error when the editor page fails to load', async () => {
     const h = setup({
-      createWindow: () => {
+      createHostedView: () => {
         const w = fakeWindow([]);
         (w.loadEditor as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
           new Error('ERR_CONNECTION_REFUSED'),
@@ -932,18 +925,6 @@ describe('windows across Hubs', () => {
     expect(h.manager.sessions()).toEqual(['s-1']);
   });
 
-  it('reloads offline panels of local windows only when the local server is back', async () => {
-    const h = setup();
-    h.resolveFolder
-      .mockResolvedValueOnce({ ok: true, folder: FOLDER })
-      .mockResolvedValueOnce({ ok: true, folder: '/local/ws/session-s-1' });
-    await h.manager.open(TARGET);
-    await h.manager.open(LOCAL);
-    h.manager.retryOfflinePanels('local');
-    expect(h.windows[0].panelCalls).not.toContain('retry-panel');
-    expect(h.windows[1].panelCalls).toContain('retry-panel');
-  });
-
   it("routes a local session's turn snapshot to its own window and pushes its changes", async () => {
     const h = setup();
     h.resolveFolder
@@ -1000,7 +981,7 @@ describe('windows across Hubs', () => {
   });
 });
 
-describe('Code mode window close, quit and routed commands', () => {
+describe('Code view close, quit and routed commands', () => {
   function guarded(answer = true) {
     const push = vi.fn(async () => ({ ok: true as const }));
     const confirmClose = vi.fn(async (_sessions: () => string[], _quitting: boolean) => answer);
@@ -1106,16 +1087,9 @@ describe('Code mode window close, quit and routed commands', () => {
     expect(manager.switchFocus('s-1')).toBe(true);
     expect(windows[0].panelCalls).toContain('switch');
   });
-
-  it('keeps the app menu bar off Code mode windows', async () => {
-    const { manager, windows } = guarded();
-    await manager.open(TARGET);
-    manager.removeMenuBars();
-    expect(windows[0].panelCalls).toContain('remove-menu');
-  });
 });
 
-describe('Code mode windows: debug browser lookup for agent tools', () => {
+describe('Code views: debug browser lookup for agent tools', () => {
   it("returns only the asking session's own window, on the Hub it asked from", async () => {
     const h = setup();
     await h.manager.open(TARGET);

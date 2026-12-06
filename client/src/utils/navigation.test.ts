@@ -10,13 +10,6 @@ import {
   parseNavigationPath,
   readNavigationStateFromLocation,
   seedSessionDeepLink,
-  PANEL_NO_EPIC_VIEW,
-  PANEL_TABS,
-  buildPanelPath,
-  panelTabForView,
-  panelViewForTab,
-  parsePanelPath,
-  panelNavigationState,
   resolvePanelLink,
 } from './navigation';
 
@@ -457,127 +450,6 @@ describe('session deep link', () => {
   });
 });
 
-describe('panel route', () => {
-  afterEach(() => {
-    window.history.replaceState(null, '', '/');
-  });
-
-  it('parses the session panel path with the chat tab by default', () => {
-    expect(parsePanelPath('/panel/agent-hub/session/s-1')).toEqual({
-      projectId: 'agent-hub',
-      sessionId: 's-1',
-      tab: 'chat',
-      agentId: null,
-      basePath: '',
-    });
-  });
-
-  it('reads the tab from a path segment or a query, and keeps a path prefix', () => {
-    expect(parsePanelPath('/hub/panel/p/session/s/board', '?agent=dev')).toMatchObject({
-      tab: 'board',
-      agentId: 'dev',
-      basePath: '/hub',
-    });
-    expect(parsePanelPath('/panel/p/session/s', '?tab=wiki')?.tab).toBe('wiki');
-    expect(parsePanelPath('/panel/p/session/s/nonsense')?.tab).toBe('chat');
-  });
-
-  it('carries a card for the Board tab and an epic for the Epic tab', () => {
-    const board = buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'board', cardId: 'c 1' });
-    expect(board).toBe('/panel/p/session/s/board?card=c+1');
-    const [boardPath, boardQuery] = board.split('?');
-    expect(parsePanelPath(boardPath, `?${boardQuery}`)).toMatchObject({
-      tab: 'board',
-      cardId: 'c 1',
-    });
-    const epic = buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'epic', epicId: 'e1' });
-    expect(epic).toBe('/panel/p/session/s/epic?epic=e1');
-    // A target only applies to its own tab.
-    expect(buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'chat', cardId: 'c' })).toBe(
-      '/panel/p/session/s',
-    );
-    expect(parsePanelPath('/panel/p/session/s/wiki', '?card=c&epic=e')).not.toHaveProperty(
-      'cardId',
-    );
-  });
-
-  it('carries a Finalize step log on the Chat tab', () => {
-    const log = { runId: 'run-1', stepIndex: 3, name: 'lint' };
-    const path = buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'chat', log });
-    expect(path).toBe('/panel/p/session/s?log=run-1%3A3&logName=lint');
-    const [pathname, query] = path.split('?');
-    expect(parsePanelPath(pathname, `?${query}`)?.log).toEqual(log);
-    expect(parsePanelPath('/panel/p/session/s', '?log=run-1:2')?.log).toEqual({
-      runId: 'run-1',
-      stepIndex: 2,
-      name: null,
-    });
-    // Only on the Chat tab, and only a well-formed run id and step.
-    expect(buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'board', log })).toBe(
-      '/panel/p/session/s/board',
-    );
-    expect(parsePanelPath('/panel/p/session/s/board', '?log=run-1:3')).not.toHaveProperty('log');
-    expect(parsePanelPath('/panel/p/session/s', '?log=run-1:0')).not.toHaveProperty('log');
-    expect(parsePanelPath('/panel/p/session/s', '?log=../x:3')).not.toHaveProperty('log');
-  });
-
-  it('opens the panel on the card or epic it names', () => {
-    const card = parsePanelPath('/panel/p/session/s/board', '?card=c1')!;
-    expect(panelNavigationState(card)).toMatchObject({ view: 'kanban:p', cardId: 'c1' });
-    const epic = parsePanelPath('/panel/p/session/s/epic', '?epic=e1')!;
-    expect(panelNavigationState(epic).view).toBe('epic:p:e1');
-  });
-
-  it('rejects paths that are not a session panel', () => {
-    expect(parsePanelPath('/')).toBeNull();
-    expect(parsePanelPath('/panel/p')).toBeNull();
-    expect(parsePanelPath('/panel/p/cards/s')).toBeNull();
-    expect(parsePanelPath('/projects/p/board')).toBeNull();
-  });
-
-  it('round-trips through buildPanelPath', () => {
-    for (const tab of PANEL_TABS) {
-      const path = buildPanelPath({ projectId: 'a b', sessionId: 's/1', tab, basePath: '/x' });
-      const [pathname, query] = path.split('?');
-      expect(parsePanelPath(pathname, query ? `?${query}` : '')).toEqual({
-        projectId: 'a b',
-        sessionId: 's/1',
-        tab,
-        agentId: null,
-        basePath: '/x',
-      });
-    }
-    expect(buildPanelPath({ projectId: 'p', sessionId: 's', tab: 'epic', agentId: 'dev' })).toBe(
-      '/panel/p/session/s/epic?agent=dev',
-    );
-  });
-
-  it('maps tabs to views and back', () => {
-    expect(panelViewForTab('chat', 'p')).toBe('chat');
-    expect(panelViewForTab('board', 'p')).toBe('kanban:p');
-    expect(panelViewForTab('epic', 'p', 'e1')).toBe('epic:p:e1');
-    expect(panelViewForTab('epic', 'p')).toBe(PANEL_NO_EPIC_VIEW);
-    expect(panelViewForTab('wiki', 'p')).toBe('wiki');
-    for (const tab of PANEL_TABS) {
-      expect(panelTabForView(panelViewForTab(tab, 'p', 'e1'))).toBe(tab);
-    }
-    expect(panelTabForView(PANEL_NO_EPIC_VIEW)).toBe('epic');
-    expect(panelTabForView('epics:p')).toBe('epic');
-    expect(panelTabForView('pulls')).toBeNull();
-  });
-
-  it('starts the app on the panel session and tab', () => {
-    window.history.replaceState(null, '', '/panel/p/session/s-1/board?agent=dev');
-    expect(getInitialNavigation()).toMatchObject({
-      view: 'kanban:p',
-      projectId: 'p',
-      sessionId: 's-1',
-      agentId: 'dev',
-      panel: { projectId: 'p', sessionId: 's-1', tab: 'board' },
-    });
-  });
-});
-
 describe('resolvePanelLink', () => {
   const origin = 'https://hub.test';
 
@@ -628,4 +500,10 @@ describe('resolvePanelLink', () => {
     expect(resolvePanelLink('', origin, 'p')).toBeNull();
     expect(resolvePanelLink('mailto:a@b.c', origin, 'p')).toBeNull();
   });
+});
+
+it('retired panel paths no longer hide the app chrome or select a panel session', () => {
+  window.history.replaceState(null, '', '/panel/p/session/s/board');
+  expect(getInitialNavigation()).toEqual({ view: DEFAULT_VIEW, hubPane: 'agent' });
+  window.history.replaceState(null, '', '/');
 });

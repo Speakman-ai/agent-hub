@@ -43,14 +43,6 @@ export interface CodeModePanelApi extends Partial<CodeModeRefSearchApi> {
   onInsertIntoComposer(callback: (insert: ComposerInsertFromEditor) => void): () => void;
 }
 
-export function codeModePanelApi(): CodeModePanelApi | null {
-  if (typeof window === 'undefined') return null;
-  const api = window.electronAPI?.codeMode as Partial<CodeModePanelApi> | undefined;
-  return api && typeof api.openFile === 'function' && typeof api.onInsertIntoComposer === 'function'
-    ? (api as CodeModePanelApi)
-    : null;
-}
-
 // Names that are files without an extension.
 const BARE_FILES = new Set([
   'Dockerfile',

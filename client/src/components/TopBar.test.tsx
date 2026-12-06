@@ -393,7 +393,7 @@ describe('<TopBar /> Open in Code mode', () => {
     }
   }
 
-  it('shows in the desktop app for a session that runs on this machine, and opens it', async () => {
+  it('keeps Open in Code mode on older desktop apps without codeView and calls the legacy bridge', async () => {
     const openCodeMode = vi.fn().mockResolvedValue({ ok: true });
     const bridge = { desktopRunnerMachineId: 'mac-1', openCodeMode };
     const previous = window.electronAPI;

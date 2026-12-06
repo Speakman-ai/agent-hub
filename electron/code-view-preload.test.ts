@@ -21,7 +21,7 @@ const src = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
 
 type Listener = (event: unknown, data: unknown) => void;
 
-function run(allowed: boolean) {
+function run(allowed: boolean, legacyWidth: number | null = null) {
   let api: Record<string, any> = {};
   const listeners = new Map<string, Listener[]>();
   const invoke = vi.fn(async () => ({ ok: true }));
@@ -43,7 +43,12 @@ function run(allowed: boolean) {
           (listeners.get(channel) ?? []).filter((x) => x !== l),
         ),
       // Every other gate stays closed, so only the Code view API is in question.
-      sendSync: (channel: string) => (channel === CODE_VIEW_ALLOWED_CHANNEL ? allowed : null),
+      sendSync: (channel: string) =>
+        channel === CODE_VIEW_ALLOWED_CHANNEL
+          ? allowed
+          : channel === 'code-view:legacy-chat-width'
+            ? legacyWidth
+            : null,
     },
   };
   new Function('require', 'process', src)(() => electron, { platform: 'darwin' });
@@ -59,10 +64,12 @@ describe('preload codeView API', () => {
     expect(Object.keys(run(true).codeView).sort()).toEqual([
       'activeEditorRef',
       'automation',
+      'chatLayoutMigrated',
       'close',
       'confirmPageFocus',
       'files',
       'getState',
+      'legacyChatWidth',
       'onEditorState',
       'onFilesChanged',
       'onFocusPanelTab',
@@ -208,4 +215,13 @@ it('scopes automation reads and Stop requests through the trusted Code view API'
   expect(invoke).toHaveBeenLastCalledWith('code-view:automation', ref);
   await codeView.automation({ ...ref, stop: true });
   expect(invoke).toHaveBeenLastCalledWith('code-view:automation', { ...ref, stop: true });
+});
+
+it('exposes only the hosted migration and acknowledges persisted chat layout', () => {
+  const { api, codeView, send } = run(true, 512);
+  expect(api.codeMode).toBeUndefined();
+  expect(codeView.legacyChatWidth).toBe(512);
+  codeView.chatLayoutMigrated();
+  expect(send).toHaveBeenCalledWith('code-view:chat-layout-migrated');
+  expect(run(false, 512).api.codeView).toBeUndefined();
 });

@@ -63,15 +63,15 @@ interface ElectronAPI {
     /** Resolve once the editor is up; a start failure closes the window and returns the error. */
     waitForEditor?: boolean;
   }) => Promise<{ ok: true } | { ok: false; error: string }>;
-  /** Desktop Code mode panel only: open files in the editor, take selections from it. */
-  codeMode?: import('./utils/fileRef').CodeModePanelApi;
   /**
    * Desktop main window only, where Code mode may open: a session's editor and
    * browser shown inside this window over a rectangle the page reserves.
    * Present means supported.
    */
   codeView?: CodeViewApi;
-  /** Desktop only: focus the most recent Code mode window; false when none is open. */
+  /** Compatibility only: older desktops expose this in their session-bound panel page. */
+  codeMode?: import('./utils/fileRef').CodeModePanelApi;
+  /** Desktop only: focus the most recent Code view; false when none is open. */
   focusCodeMode?: () => Promise<boolean>;
   /** Desktop only: auto-update state and an on-demand check. */
   appUpdates?: import('./utils/appUpdatesBridge').AppUpdatesBridge;
@@ -81,7 +81,7 @@ interface ElectronAPI {
   aiProviders?: import('./utils/aiProvidersBridge').AiProvidersBridge;
   /** Desktop local UI only: first-run setup's import row. */
   desktopSetup?: {
-    /** True once across setup and the first Code mode window: the import may be offered. */
+    /** True once across setup and the first Code view: the import may be offered. */
     claimImportOffer(): Promise<boolean>;
     openImport(): Promise<boolean>;
   };
@@ -133,6 +133,9 @@ interface CodeViewRect {
 }
 
 interface CodeViewApi {
+  /** One-time native panel width migration; older desktop apps omit it. */
+  legacyChatWidth?: number | null;
+  chatLayoutMigrated?(): void;
   automation?(
     payload: CodeViewSessionRef & { stop?: boolean },
   ): Promise<

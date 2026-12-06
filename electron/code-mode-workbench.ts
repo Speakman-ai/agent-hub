@@ -2,10 +2,8 @@
  * One session's Code mode workbench: the shell page (code-mode-shell.html)
  * with its status area, dividers and the browser pane's toolbar, the editor
  * view over the status area, and the debug browser's tab views beside or
- * below it. It fills a surface: a whole Code mode window (code-mode-window.ts,
- * which adds the Agent Hub panel column), or a rectangle of the main window
- * (code-view-workbench.ts, where the page's own chat sits outside the
- * workbench and the layout has no panel column).
+ * below it. It fills the main window's hosted rectangle; the client's normal
+ * session chat sits outside that rectangle.
  *
  * The editor is a WebContentsView in its own persistent partition, so
  * code-server's cookie and storage never mix with the Hub UI's; it is laid
@@ -20,7 +18,7 @@
  */
 import { View, WebContentsView, dialog, shell as electronShell } from 'electron';
 import type { BrowserWindow, WebContents } from 'electron';
-import type { CodeModeStatus } from './code-mode-windows.js';
+import type { CodeModeStatus } from './code-mode-sessions.js';
 import type { ComposerInsert, EditorCommandId } from './code-mode-editor-protocol.js';
 import {
   routeKey,
@@ -85,7 +83,7 @@ import { palette, colors } from '../shared/designTokens.js';
 /** Shell keys the surface handles itself; the rest go to `onAppShortcut`. */
 export type WorkbenchShellAction = 'switchFocus' | 'togglePanel' | 'toggleBrowser' | 'closeWindow';
 
-/** Options both surfaces pass through from main. */
+/** Options the hosted workbench receives from main. */
 export interface WorkbenchOptions {
   sessionId: string;
   hostedShortcuts?: { allowed(): boolean; showView(view: SessionView): void };
@@ -165,20 +163,8 @@ export interface WorkbenchSurface {
   window(): BrowserWindow | null;
 }
 
-/**
- * The Agent Hub panel beside the editor. A Code mode window has a panel column;
- * in the main window the page's own chat stands in for it outside the layout.
- */
+/** The main page's chat is outside native layout, but participates in focus cycling. */
 export interface WorkbenchPanel {
-  /** Whether the layout gives the panel a column at the right edge. */
-  hasColumn: boolean;
-  resize?(width: number): void;
-  /** The panel column's width for a content area `contentWidth` wide. */
-  width(contentWidth: number): number;
-  /** Place the panel column, or take it away (null); hidden while a divider drags. */
-  sync(bounds: Rect | null, dragging: boolean): void;
-  /** Hide or show it while a divider drags. */
-  setDragging(dragging: boolean): void;
   canFocus(): boolean;
   focus(): void;
   isFocused(): boolean;
@@ -218,7 +204,6 @@ export function createWorkbench(
 
   let editorOrigin: string | null = null;
   let editorAttached = false;
-  let collapsed = false;
   let dragging = false;
   let lastStatus: CodeModeStatus = { state: 'resolving' };
   const retryListeners: Array<() => void> = [];
@@ -235,10 +220,8 @@ export function createWorkbench(
   const browserSplit = opts.browserSplit ?? memoryBrowserSplit();
   let disposed = false;
   let browserDivider: ReturnType<typeof createNativeDivider> | null = null;
-  let panelDivider: ReturnType<typeof createNativeDivider> | null = null;
   const raiseDividers = () => {
     browserDivider?.raise();
-    panelDivider?.raise();
   };
 
   // The person's choice of sites shown unmasked; the recorder only reads it.
@@ -458,7 +441,6 @@ export function createWorkbench(
     sendBrowserState();
   });
 
-  const panelWidth = () => panel.width(surface.size().width);
   const focusEdges = opts.hostedShortcuts
     ? Array.from({ length: 4 }, () => {
         const edge = new View();
@@ -477,17 +459,6 @@ export function createWorkbench(
       if (restoreFocus) restorePaneFocus();
     },
   });
-  panelDivider = createNativeDivider({
-    container: surface.container,
-    start: startDrag,
-    log,
-    end: (size, restoreFocus) => {
-      if (size !== null) panel.resize?.(size);
-      endDrag();
-      if (restoreFocus) restorePaneFocus();
-    },
-  });
-
   const layout = () => {
     if (dead()) return;
     const { width, height } = surface.size();
@@ -499,12 +470,10 @@ export function createWorkbench(
           problems: problems.isOpen(),
         }
       : null;
-    const noPanel = !panel.hasColumn || collapsed;
-    const bounds = codeModeLayout({ width, height }, panelWidth(), noPanel, split);
+    const bounds = codeModeLayout({ width, height }, split);
     browserLayout = bounds.browser;
     editorRectNow = bounds.editor;
     editor.setBounds(bounds.editor);
-    panel.sync(bounds.panel, dragging);
     browser.setBounds(bounds.browser?.content ?? null);
     browserContentBounds = bounds.browser?.content ?? null;
     browser.setVisible(browserShown);
@@ -551,19 +520,10 @@ export function createWorkbench(
           )
         : null,
     );
-    panelDivider?.update(
-      bounds.panelDivider && bounds.panel && panel.resize
-        ? placement(bounds.panelDivider, 'x', bounds.panel.width)
-        : null,
-    );
     shellWc.send(CODE_MODE_SHELL_CHANNELS.layout, {
-      panelWidth: panelWidth(),
       divider: DIVIDER_WIDTH,
-      collapsed: noPanel,
-      focused: noPanel && pane === 'panel' ? null : pane,
+      focused: pane === 'panel' ? null : pane,
       editor: bounds.editor,
-      panel: bounds.panel,
-      panelDivider: bounds.panelDivider,
       browser: bounds.browser,
     });
   };
@@ -655,10 +615,6 @@ export function createWorkbench(
       // An empty tab or a stopped page has nothing to focus but the address bar.
       if (!focusBrowserPage()) focusBrowserAddress();
       return true;
-    }
-    if (panel.hasColumn && collapsed) {
-      collapsed = false;
-      layout();
     }
     if (!panel.canFocus()) return false;
     panel.focus();
@@ -799,7 +755,6 @@ export function createWorkbench(
     dragging = true;
     focusEdges.forEach((edge) => edge.setVisible(false));
     if (editorAttached) editor.setVisible(false);
-    panel.setDragging(true);
     browser.setSuspended(true);
     raiseDividers();
   }
@@ -985,7 +940,6 @@ export function createWorkbench(
     if (disposed) return;
     disposed = true;
     browserDivider?.dispose();
-    panelDivider?.dispose();
     control?.dispose();
     browserDebugger?.dispose();
     recorder.dispose();
@@ -1001,25 +955,15 @@ export function createWorkbench(
   return {
     layout,
     switchFocus,
-    restorePaneFocus,
     focusedNativeContents: () => focusedNativeContents,
-    focusPane,
     setPane,
     onKey,
-    endDrag,
     dispose,
     clearChromeFocus() {
       browserChromeFocused = false;
     },
-    /** The panel column is collapsed (a window's panel only). */
-    collapsed: () => collapsed,
-    setCollapsed(next: boolean) {
-      collapsed = next;
-    },
     pane: () => pane,
-    editorAttached: () => editorAttached,
     onRetry: (listener: () => void) => retryListeners.push(listener),
-    status: () => lastStatus,
     showStatus(status: CodeModeStatus) {
       lastStatus = status;
       if (status.state !== 'ready') detachEditor();

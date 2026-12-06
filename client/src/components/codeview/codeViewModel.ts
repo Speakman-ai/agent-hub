@@ -16,7 +16,7 @@ export type CodeViewSessionRef = { hubUrl: string; projectId: string; sessionId:
 
 /**
  * The main window's Code view API, or null where the app does not offer it (a
- * browser, mobile, an older desktop app, the Code mode panel). A desktop app
+ * browser, mobile, an older desktop app). A desktop app
  * can be older than this client, so every method the page needs is checked.
  */
 export function codeViewApi(): CodeViewApi | null {
@@ -79,10 +79,22 @@ export function chatWidthAtPointer(
 /** The saved layout; anything missing or malformed falls back to the default. */
 export function readCodeViewLayout(storage: Storage | null = safeStorage()): CodeViewLayout {
   let raw: unknown = null;
+  const api = typeof window === 'undefined' ? undefined : window.electronAPI?.codeView;
+  const width = api?.legacyChatWidth;
+  const seed =
+    typeof width === 'number' && Number.isFinite(width) && width > 0
+      ? { ...DEFAULT_CODE_VIEW_LAYOUT, width: clampChatWidth(width) }
+      : null;
   try {
-    raw = JSON.parse(storage?.getItem(CODE_VIEW_LAYOUT_KEY) ?? 'null');
+    const saved = storage?.getItem(CODE_VIEW_LAYOUT_KEY) ?? null;
+    raw = saved === null ? seed : JSON.parse(saved);
+    if (storage) {
+      if (saved === null && seed) storage.setItem(CODE_VIEW_LAYOUT_KEY, JSON.stringify(seed));
+      // A saved layout wins; cleanup follows a successful read/write only.
+      api?.chatLayoutMigrated?.();
+    }
   } catch {
-    raw = null;
+    raw ??= seed;
   }
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {

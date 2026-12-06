@@ -1,13 +1,5 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
-import {
-  useState,
-  useRef,
-  useEffect,
-  useCallback,
-  useMemo,
-  forwardRef,
-  useImperativeHandle,
-} from 'react';
+import { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { spliceBlockAtCaret } from '../utils/fileRef';
 import { partitionAttachmentFiles } from '../utils/attachmentValidation';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
@@ -15,7 +7,7 @@ import { formatShortcut, getPlatform } from '../utils/shortcuts';
 import { isImeComposing } from '../utils/keyboard';
 import { useHubChatRefPicker } from './HubChatRefs';
 import { useCodeRefPicker } from './CodeRefPicker';
-import { codeModeRefSearchApi, encodeComposerCodeRefs } from '../utils/codeRefs';
+import { encodeComposerCodeRefs } from '../utils/codeRefs';
 import { locateChatMarkdownCode } from '../utils/hubChatMarkdown';
 import {
   decodeToComposer,
@@ -92,9 +84,8 @@ function MessageInput(
   const mentionDraftsRef = useRef<Map<any, ComposerMention[]>>(new Map());
   // Code mode: `@` file and symbol tags, tracked the same way and sent as
   // their path and line range (`encodeComposerCodeRefs`). The main window
-  // passes the Code view's search for this session; the panel uses its own.
-  const panelCodeRefApi = useMemo(() => codeModeRefSearchApi(), []);
-  const codeRefApi = codeRefSearchApi ?? panelCodeRefApi;
+  // passes the Code view's search bound to this session.
+  const codeRefApi = codeRefSearchApi ?? null;
   const [codeRefs, setCodeRefs] = useState<ComposerMention[]>([]);
   const codeRefsTextRef = useRef('');
   const codeRefDraftsRef = useRef<Map<any, ComposerMention[]>>(new Map());

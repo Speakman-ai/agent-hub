@@ -6,7 +6,7 @@ import path from 'node:path';
  * as a WebContentsView at the bottom, the editor above it, and the debug
  * browser's tab views and agent cover above that. Child bounds are relative
  * to the container, so the shared workbench (code-mode-workbench.ts) lays out
- * from (0, 0) exactly as in a Code mode window, with no panel column: the
+ * from (0, 0), with no native panel column: the
  * page's chat stands in for the panel outside the rectangle.
  *
  * Detaching takes the container out of the main window; the editor, its
@@ -97,10 +97,6 @@ export function createCodeViewWorkbench(
     },
     editor,
     panel: {
-      hasColumn: false,
-      width: () => 0,
-      sync() {},
-      setDragging() {},
       canFocus: () => !main.isDestroyed(),
       focus() {
         if (opts.events.focusChat()) main.webContents.focus();

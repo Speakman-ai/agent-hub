@@ -203,12 +203,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         // `runsOn.machineId` matches can show its localhost preview here.
         desktopRunnerMachineId: ipcRenderer.sendSync('local-session:machine-id') || null,
         localSessionStatus: (payload) => ipcRenderer.invoke('local-session:status', payload),
-        // Open (or focus) the Code mode window for a desktop-run session this
+        // Open (or focus) the Code view for a desktop-run session this
         // machine runs: ({ hubUrl, projectId, sessionId }) => { ok } | { ok: false, error }.
         ...(codeModeSupported
           ? { openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload) }
           : {}),
-        // Focus the most recent Code mode window; resolves false when none is open.
+        // Focus the most recent Code view; resolves false when none is open.
         focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
         // View > Code mode was picked. Returns an unsubscribe function.
         onCodeModeRequest: (callback) => {
@@ -269,11 +269,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
         },
       }
     : {}),
-  // Code mode panel only: main answers true for a Code mode panel on its own
-  // session's Hub. Absent everywhere else, so the page feature-detects it.
-  ...(ipcRenderer.sendSync('code-mode:panel-allowed') === true
-    ? { codeMode: codeModePanelApi() }
-    : {}),
   // The main window's page only, where it may open Code mode (main decides):
   // a session's editor and browser shown inside this window over a
   // rectangle the page reserves. Absent everywhere else, so the page
@@ -304,6 +299,8 @@ function codeViewApi() {
     return () => listeners[type].delete(callback);
   };
   return {
+    legacyChatWidth: ipcRenderer.sendSync('code-view:legacy-chat-width'),
+    chatLayoutMigrated: () => ipcRenderer.send('code-view:chat-layout-migrated'),
     /**
      * Show a session's workbench in this window, starting its editor or reusing it.
      * @param {{ hubUrl: string, projectId: string, sessionId: string }} payload
@@ -383,47 +380,6 @@ function codeViewApi() {
     onFocusPanelTab: (callback) => subscribe('focusPanelTab', callback),
     /** callback({ hubUrl, projectId, sessionId }): show or hide the chat beside the workbench. */
     onToggleChat: (callback) => subscribe('toggleChat', callback),
-  };
-}
-
-function codeModePanelApi() {
-  // A selection can arrive before the page subscribes (the panel was still
-  // booting); hold it for the first subscriber.
-  const listeners = new Set();
-  const early = [];
-  ipcRenderer.on('code-mode:insert-into-composer', (_event, selection) => {
-    if (listeners.size === 0) early.push(selection);
-    else for (const l of listeners) l(selection);
-  });
-  return {
-    /**
-     * Open a worktree file in the editor at a 1-based line and column.
-     * @param {{ path: string, line?: number, column?: number }} payload
-     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
-     */
-    openFile: (payload) => ipcRenderer.invoke('code-mode:open-file', payload),
-    /**
-     * Search worktree files and symbols through the editor, for the composer's
-     * `@` picker. Paths are worktree-relative.
-     * @param {{ query: string, kind?: 'all' | 'file' | 'symbol', limit?: number }} payload
-     * @returns {Promise<{ items: object[], active: object | null, symbols: boolean, reason?: string } | { error: string }>}
-     */
-    searchRefs: (payload) => ipcRenderer.invoke('code-mode:search-refs', payload),
-    /**
-     * The editor's active file and selected lines, read now.
-     * @returns {Promise<{ items: [], active: { path: string, selection: { startLine: number, endLine: number } | null } | null, symbols: boolean, reason?: string } | { error: string }>}
-     */
-    activeEditorRef: () => ipcRenderer.invoke('code-mode:active-ref'),
-    /**
-     * Something from the editor for the composer: a selection
-     * callback({ path, startLine, endLine, languageId, text }), or a message
-     * for the agent callback({ prompt, selection? }). Returns an unsubscribe.
-     */
-    onInsertIntoComposer: (callback) => {
-      listeners.add(callback);
-      for (const selection of early.splice(0)) callback(selection);
-      return () => listeners.delete(callback);
-    },
   };
 }
 

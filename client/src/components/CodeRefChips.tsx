@@ -6,7 +6,7 @@ import { splitCodeRefs } from '../utils/codeRefs';
  * Plain message text with inline-code file references (`src/view.ts:120-164`)
  * shown as compact chips. The chip carries `data-file-path` and
  * `data-file-line`, so in the Code mode panel a click opens that file at that
- * line in the editor (HubPanelShell); elsewhere it is just a label.
+ * line in the editor (the hosted chat column); elsewhere it is just a label.
  */
 export function CodeRefText({ text }: { text: string }) {
   const segments = splitCodeRefs(text);
