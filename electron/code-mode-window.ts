@@ -157,6 +157,7 @@ export function createCodeModeWindow(
     editor,
     panel: {
       hasColumn: true,
+      resize: savePanelWidth,
       width: (contentWidth) => clampPanelWidth(opts.panelWidth.get(), contentWidth),
       sync: syncPanelView,
       setDragging(dragging) {
@@ -281,11 +282,14 @@ export function createCodeModeWindow(
     panel.webContents.loadURL(current).catch(() => {});
   }
   win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.panelRetry, retryPanel);
-  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.dragEnd, (_e, width: unknown) => {
+  function savePanelWidth(width: unknown) {
     const next = clampPanelWidth(width, win.getContentSize()[0]);
     opts.panelWidth.set(next).catch((err: unknown) => {
       log(`[code-mode] saving panel width failed: ${(err as Error)?.message ?? err}`);
     });
+  }
+  win.webContents.ipc.on(CODE_MODE_SHELL_CHANNELS.dragEnd, (_e, width: unknown) => {
+    savePanelWidth(width);
     workbench.endDrag();
   });
 

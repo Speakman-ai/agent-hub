@@ -8120,7 +8120,7 @@ export default function App({ initialView }: any = {}) {
         {/* Sidebar */}
         {!panelMode && (
           <div
-            className={`fixed md:relative inset-y-0 left-0 z-50 md:z-auto flex h-dvh max-h-dvh max-w-full md:h-full md:max-h-none overflow-hidden transition-transform duration-200 ${
+            className={`${codeView.onScreen ? 'code-view-surface code-view-rail' : ''} fixed md:relative inset-y-0 left-0 z-50 md:z-auto flex h-dvh max-h-dvh max-w-full md:h-full md:max-h-none overflow-hidden transition-transform duration-200 ${
               sidebarResizing ? 'select-none' : ''
             } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'} ${
               shellMode === 'hub' && sidebarCollapsed ? 'md:hidden' : ''
@@ -8379,6 +8379,7 @@ export default function App({ initialView }: any = {}) {
                 <div
                   {...sidebarResizeHandleProps}
                   data-testid="sidebar-resize-handle"
+                  data-dragging={sidebarResizing}
                   aria-label="Resize sidebar"
                   title="Drag to resize sidebar. Double-click to reset."
                   onDoubleClick={(event) => {
@@ -9230,6 +9231,7 @@ export default function App({ initialView }: any = {}) {
               ) : (
                 <CodeViewFrame
                   controller={codeView}
+                  connected={connected}
                   onOpenView={codeView.openMainView}
                   epic={{
                     project: activeChatProject,
@@ -9404,7 +9406,10 @@ export default function App({ initialView }: any = {}) {
                                 activeSessionComposerWorkspaceReady
                               ) && (
                                 <div
-                                  className="flex flex-col items-center justify-center h-full text-gray-500 py-20 px-6 text-center"
+                                  className="code-pane-state flex flex-col items-center justify-center h-full text-gray-500 py-20 px-6 text-center"
+                                  data-state={
+                                    activeSessionWorkspaceEnsureError ? 'error' : 'loading'
+                                  }
                                   data-testid={
                                     sessionMessagesLoading
                                       ? 'chat-messages-loading'

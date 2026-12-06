@@ -69,11 +69,13 @@ export default function CodeViewFrame({
   epic,
   onOpenView,
   children,
+  connected = true,
 }: {
   controller: CodeViewController;
   epic: CodeViewEpicProps;
   onOpenView: (target: MainViewTarget) => void;
   children: ReactNode;
+  connected?: boolean;
 }) {
   const { api, onScreen: active, session, layout, column } = controller;
   const chatRef = useRef<HTMLDivElement | null>(null);
@@ -209,7 +211,7 @@ export default function CodeViewFrame({
   return (
     <div
       ref={rowRef}
-      className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${active ? 'flex-row bg-gh-canvas' : 'flex-col'}`}
+      className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${active ? 'code-view-surface flex-row bg-gh-canvas' : 'flex-col'}`}
       data-testid={active ? 'code-view' : undefined}
     >
       {active ? (
@@ -232,11 +234,12 @@ export default function CodeViewFrame({
           ))}
           {snapshots.length === 0 && statusLine ? (
             <div
-              className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-gh-muted"
+              className="code-pane-state absolute inset-0"
               data-testid="code-view-status"
+              data-state={failed ? 'error' : 'loading'}
               role={failed ? 'alert' : 'status'}
             >
-              <span className={failed ? 'text-gh-danger' : undefined}>{statusLine}</span>
+              <p>{statusLine}</p>
               {failed ? (
                 <div className="flex gap-2">
                   <button
@@ -277,19 +280,11 @@ export default function CodeViewFrame({
           onLostPointerCapture={endDrag}
           onDoubleClick={() => controller.updateLayout({ width: DEFAULT_CHAT_WIDTH })}
           onKeyDown={onDividerKey}
-          className="group relative flex-shrink-0 cursor-col-resize touch-none focus:outline-none"
-          style={{ order: 1, width: 5 }}
+          className="code-pane-divider relative z-10 flex-shrink-0 cursor-col-resize touch-none before:absolute before:inset-y-0 before:-left-1 before:w-2"
+          data-dragging={dragWidth !== null}
+          style={{ order: 1, width: layoutTokens.divider }}
           data-testid="code-view-divider"
-        >
-          <div
-            className={`absolute inset-y-0 ${side === 'right' ? 'left-0' : 'right-0'} ${
-              dragWidth !== null
-                ? 'bg-gh-accent'
-                : 'bg-gh-borderMuted group-hover:bg-gh-border group-focus-visible:bg-gh-accent'
-            }`}
-            style={{ width: layoutTokens.divider }}
-          />
-        </div>
+        />
       ) : null}
       {collapsed ? (
         <div
@@ -340,7 +335,7 @@ export default function CodeViewFrame({
         )}
         {active ? (
           <div
-            className="relative flex flex-shrink-0 items-stretch border-b border-gh-borderMuted bg-gh-subtle"
+            className="code-pane-tabs relative flex flex-shrink-0 items-stretch"
             style={{ height: layoutTokens.tabStrip }}
           >
             <div role="tablist" aria-label="Session" className="flex min-w-0 flex-1">
@@ -353,11 +348,7 @@ export default function CodeViewFrame({
                     role="tab"
                     aria-selected={selected}
                     onClick={() => controller.selectTab(id)}
-                    className={`flex min-w-0 items-center gap-1.5 border-b-2 px-3 text-[13px] ${
-                      selected
-                        ? 'border-gh-accent text-gh-fg'
-                        : 'border-transparent text-gh-muted hover:text-gh-fg'
-                    }`}
+                    className="code-pane-tab flex min-w-0 items-center gap-1.5"
                     data-testid={`code-view-tab-${id}`}
                   >
                     <Icon size={14} className="flex-shrink-0" aria-hidden />
@@ -434,6 +425,12 @@ export default function CodeViewFrame({
               onRetry={async () => controller.setView('code')}
               onDismiss={dismiss}
             />
+          )}
+          {active && !connected && (
+            <div className="code-pane-state" data-state="offline" role="status">
+              <p>Hub offline</p>
+              <p>Reconnecting. The editor keeps working.</p>
+            </div>
           )}
           {children}
         </div>

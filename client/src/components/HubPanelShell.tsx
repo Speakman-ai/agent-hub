@@ -148,7 +148,7 @@ export function panelClickCapture(
 export function HubPanelNoEpic({ loading }: { loading: boolean }) {
   return (
     <div
-      className="flex flex-1 items-center justify-center p-6 text-center text-sm text-gray-500"
+      className="code-pane-state flex flex-1 items-center justify-center p-6 text-center text-sm text-gray-500"
       data-testid="hub-panel-no-epic"
     >
       {loading ? 'Loading the session…' : 'This session is not linked to an epic.'}

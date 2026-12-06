@@ -44,20 +44,22 @@ const tab = (id: number, extra: Partial<Tab> = {}): Tab => ({
 function shell() {
   let onBrowser: (state: unknown) => void = () => {};
   const browserCommand = vi.fn();
+  const browserDragEnd = vi.fn();
+  const layouts: Array<(layout: unknown) => void> = [];
   const dom = new JSDOM(html, {
     runScripts: 'dangerously',
     pretendToBeVisual: true,
     beforeParse(window) {
       (window as unknown as { codeModeShell: unknown }).codeModeShell = {
         onStatus() {},
-        onLayout() {},
+        onLayout: (cb: (layout: unknown) => void) => layouts.push(cb),
         onPanel() {},
         onBrowser: (cb: (s: unknown) => void) => (onBrowser = cb),
         onBrowserFocusAddress() {},
         onProblems() {},
         browserCommand,
         browserChromeFocus: vi.fn(),
-        browserDragEnd() {},
+        browserDragEnd,
         retry() {},
         retryPanel() {},
         dragStart() {},
@@ -71,8 +73,47 @@ function shell() {
   const push = (tabs: Tab[], activeId: number, masking?: unknown, flow?: unknown) =>
     onBrowser({ tabs, activeId, message: null, visible: true, masking, flow });
   const tabEl = (id: number) => doc.querySelector(`[data-tab-id="${id}"]`) as HTMLElement;
-  return { dom, doc, push, tabEl, browserCommand };
+  return {
+    dom,
+    doc,
+    push,
+    tabEl,
+    browserCommand,
+    browserDragEnd,
+    layout: (value: unknown) => layouts.forEach((cb) => cb(value)),
+  };
 }
+
+describe('the browser hairline resize handle', () => {
+  it.each(['side', 'bottom'])(
+    'resizes %s with the keyboard through the persisted split API',
+    (orientation) => {
+      const { dom, doc, layout, browserDragEnd } = shell();
+      layout({
+        panelWidth: 0,
+        divider: 1,
+        collapsed: true,
+        focused: 'browser',
+        browser: {
+          orientation,
+          rect: { x: 400, y: 0, width: 560, height: 360 },
+          chrome: { height: 70 },
+          divider: { x: 399, y: 0, width: 1, height: 360 },
+        },
+      });
+      const handle = doc.getElementById('browser-divider')!;
+      expect(handle.tabIndex).toBe(0);
+      handle.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', {
+          key: orientation === 'bottom' ? 'ArrowUp' : 'ArrowLeft',
+          bubbles: true,
+        }),
+      );
+      expect(browserDragEnd).toHaveBeenCalledWith(orientation === 'bottom' ? 376 : 576);
+      dom.window.close();
+    },
+  );
+});
 
 describe('the browser tab strip in the window page', () => {
   it('shows whether the active tab is recorded and toggles it', () => {
@@ -301,7 +342,7 @@ describe('flow recording in the window page', () => {
     expect(list.querySelectorAll('input')).toHaveLength(6);
     const style = doc.defaultView!.getComputedStyle(list);
     expect(style.overflowY).toBe('auto');
-    expect(style.maxHeight).toBe('112px');
+    expect(style.maxHeight).toBe('calc(4 * var(--ah-tab-strip-height))');
     expect(list.contains(doc.getElementById('browser-flow-run'))).toBe(false);
   });
 

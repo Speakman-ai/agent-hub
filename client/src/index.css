@@ -1,6 +1,7 @@
 /* Code block colors, generated from the shared syntax tokens so chat code
    looks like the same code in the Code mode editor. */
 @import './styles/syntax-highlight.css';
+@import './styles/code-mode-chrome.css';
 
 @tailwind base;
 @tailwind components;

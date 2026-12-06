@@ -503,7 +503,7 @@ function SessionFiles({ api, session }: Props) {
             ref={menuRoot}
             role="menu"
             aria-label="File actions"
-            className="fixed z-[10000] w-48 rounded border border-gh-border bg-gh-subtle p-1 text-xs text-gh-fg shadow-xl"
+            className="code-view-surface fixed z-[10000] w-48 rounded border border-gh-border bg-gh-subtle p-1 text-xs text-gh-fg shadow-xl"
             style={{
               left: Math.max(0, Math.min(menu.x, window.innerWidth - 200)),
               top: Math.max(0, Math.min(menu.y, window.innerHeight - 310)),
@@ -565,7 +565,7 @@ function SessionFiles({ api, session }: Props) {
               role="dialog"
               aria-modal="true"
               aria-label={dialog.op === 'trash' ? 'Move to Trash' : 'File name'}
-              className="w-80 rounded-lg border border-gh-border bg-gh-subtle p-4 text-sm text-gh-fg shadow-xl"
+              className="code-view-surface w-80 rounded-lg border border-gh-border bg-gh-subtle p-4 text-sm text-gh-fg shadow-xl"
             >
               <form
                 onSubmit={(e) => {

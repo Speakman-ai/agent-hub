@@ -69,9 +69,10 @@ function Harness(
     api: CodeViewApi;
     startInCode?: boolean;
     composer?: ReactNode;
+    connected?: boolean;
   },
 ) {
-  const { api, startInCode = true, composer, ...rest } = props;
+  const { api, startInCode = true, composer, connected, ...rest } = props;
   const params: UseCodeViewParams = {
     enabled: true,
     session: { id: 's1', project_id: 'p', linked_epic_id: 'e1' },
@@ -97,7 +98,12 @@ function Harness(
       {controller.offered ? (
         <CodeViewToggle view={controller.view} onChange={controller.setView} />
       ) : null}
-      <CodeViewFrame controller={controller} epic={{}} onOpenView={params.openView}>
+      <CodeViewFrame
+        controller={controller}
+        epic={{}}
+        onOpenView={params.openView}
+        connected={connected}
+      >
         <div data-testid="chat">
           {composer ?? <textarea aria-label="Message" data-message-composer />}
           chat <code data-file-ref="">src/app.ts:42</code>
@@ -145,6 +151,39 @@ async function flush() {
 }
 
 describe('CodeViewFrame', () => {
+  it('keeps the transcript and editor visible while the Hub reconnects, only in Code', async () => {
+    const { api } = fakeCodeView();
+    const view = render(<Harness api={api} connected={false} />);
+    await flush();
+    expect(
+      screen.getByText('Hub offline').closest('.code-pane-state')?.getAttribute('data-state'),
+    ).toBe('offline');
+    expect(screen.getByTestId('chat')).toBeTruthy();
+    expect(screen.getByTestId('code-view-workbench')).toBeTruthy();
+    view.rerender(<Harness api={api} connected />);
+    expect(screen.queryByText('Hub offline')).toBeNull();
+    view.rerender(<Harness api={api} connected={false} />);
+    fireEvent.click(screen.getByTestId('code-view-toggle-chat'));
+    await flush();
+    expect(screen.queryByText('Hub offline')).toBeNull();
+  });
+
+  it('scopes shared chrome to Code and reserves only one pixel for the chat seam', async () => {
+    const { api } = fakeCodeView();
+    render(<Harness api={api} />);
+    await flush();
+    expect(screen.getByTestId('code-view').classList.contains('code-view-surface')).toBe(true);
+    expect(screen.getByTestId('code-view-divider').style.width).toBe('1px');
+    expect(screen.getByRole('tab', { name: 'Chat' }).classList.contains('code-pane-tab')).toBe(
+      true,
+    );
+    const chat = screen.getByTestId('chat');
+    fireEvent.click(screen.getByTestId('code-view-toggle-chat'));
+    await flush();
+    expect(chat.closest('.code-view-surface')).toBeNull();
+    expect(screen.getByTestId('chat')).toBe(chat);
+  });
+
   it.each([false, true])(
     'holds the workbench for the real title bar Review branch menu with left chat (collapsed=%s)',
     async (collapsed) => {

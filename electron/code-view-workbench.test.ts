@@ -153,6 +153,7 @@ vi.mock('electron', () => ({
 }));
 
 const { createCodeViewWorkbench } = await import('./code-view-workbench.js');
+const { DIVIDER_INPUT, DIVIDER_STATE } = await import('./code-mode-divider.js');
 const { EDITOR_UI_FONT_CSS } = await import('./editor-ui-font.js');
 const { codeModeMenuTemplate } = await import('./code-mode-shortcuts.js');
 const { CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT } =
@@ -170,6 +171,7 @@ function open(onTextFocus = vi.fn()) {
     close: vi.fn(),
     focusChat: vi.fn(() => true),
   };
+  const setBrowserSize = vi.fn(async () => {});
   const wb = createCodeViewWorkbench({
     sessionId: 's-1',
     onTextFocus,
@@ -181,15 +183,18 @@ function open(onTextFocus = vi.fn()) {
     events,
     browserSplit: {
       get: () => ({ orientation: 'side', sizes: { side: 400, bottom: 300 } }),
-      setSize: async () => {},
+      setSize: setBrowserSize,
       setOrientation: async () => {},
     },
     platform: 'darwin',
   });
   const [shellView, editor] = FakeView.all;
   const container = FakeContainer.all[0];
-  const tabs = () => FakeView.all.slice(2);
-  return { wb, main, events, shellView, editor, container, tabs, runCommand };
+  const tabs = () =>
+    FakeView.all.filter(
+      (v) => v.options.webPreferences.partition === 'persist:agent-hub-debug-browser',
+    );
+  return { wb, main, events, shellView, editor, container, tabs, runCommand, setBrowserSize };
 }
 
 function lastLayout(shell: FakeView) {
@@ -263,6 +268,96 @@ describe('Code view workbench in the main window', () => {
     expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
     expect(lastLayout(shellView).browser).toBeNull();
     expect(container.children).not.toContain(tabs()[0]);
+  });
+
+  it('keeps a native 7px resize target above mounted pages, through focus, tab changes and drags', async () => {
+    const { wb, shellView, editor, container, tabs, setBrowserSize } = open();
+    wb.setBounds({ x: 240, y: 40, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    wb.toggleBrowser();
+    const divider = FakeView.all.find((v) =>
+      String(v.options.webPreferences.preload).endsWith('code-mode-divider-preload.cjs'),
+    )!;
+    expect(divider).toBeDefined();
+    // Native panes still reserve just one pixel, but input overlaps both by three.
+    expect(editor.bounds).toMatchObject({ width: 599 });
+    expect(divider.bounds).toEqual({ x: 596, y: 0, width: 7, height: 700 });
+    expect(container.children.at(-1)).toBe(divider);
+    shellView.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserCommand, {}, { op: 'newTab' });
+    expect(tabs()).toHaveLength(2);
+    shellView.webContents.ipc.emit(
+      CODE_MODE_SHELL_CHANNELS.browserCommand,
+      {},
+      { op: 'navigate', url: 'localhost:3000' },
+    );
+    tabs().at(-1)!.webContents.emit('focus');
+    expect(container.children).toContain(tabs().at(-1));
+    expect(container.children.at(-1)).toBe(divider);
+    editor.webContents.focus();
+    const beforeFocus = editor.webContents.focused;
+    vi.spyOn(divider.webContents, 'isFocused').mockReturnValue(true);
+    divider.webContents.emit('did-finish-load');
+    const input = (phase: string, x: number) =>
+      divider.webContents.ipc.emit(
+        DIVIDER_INPUT,
+        { senderFrame: divider.webContents.mainFrame },
+        { phase, x, y: 400 },
+      );
+    input('start', 837);
+    expect(editor.visible).toBe(false);
+    expect(divider.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+    input('move', 857);
+    expect(divider.webContents.lastSent(DIVIDER_STATE)).toMatchObject({
+      dragging: true,
+      line: { x: 619, width: 1 },
+    });
+    input('end', 877);
+    expect(setBrowserSize).toHaveBeenCalledWith('side', 360);
+    expect(editor.webContents.focused).toBe(beforeFocus + 1);
+    expect(editor.visible).toBe(true);
+    expect(container.children.at(-1)).toBe(divider);
+    expect(divider.bounds).toMatchObject({ width: 7 });
+    wb.dispose();
+    expect(divider.webContents.closed).toBe(true);
+    expect(container.children).not.toContain(divider);
+  });
+
+  it('rejects foreign resize input and restores native panes on cancellation', async () => {
+    const { wb, editor, setBrowserSize } = open();
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    wb.toggleBrowser();
+    const divider = FakeView.all.find((v) =>
+      String(v.options.webPreferences.preload).endsWith('code-mode-divider-preload.cjs'),
+    )!;
+    divider.webContents.ipc.emit(
+      DIVIDER_INPUT,
+      { senderFrame: {} },
+      { phase: 'start', x: 598, y: 200 },
+    );
+    expect(editor.visible).toBe(true);
+    for (const cancel of ['blur', 'render-process-gone', 'ipc', 'hide']) {
+      divider.webContents.ipc.emit(
+        DIVIDER_INPUT,
+        { senderFrame: divider.webContents.mainFrame },
+        { phase: 'start', x: 598, y: 200 },
+      );
+      expect(editor.visible).toBe(false);
+      if (cancel === 'ipc')
+        divider.webContents.ipc.emit(
+          DIVIDER_INPUT,
+          { senderFrame: divider.webContents.mainFrame },
+          { phase: 'cancel' },
+        );
+      else if (cancel === 'hide') wb.toggleBrowser();
+      else divider.webContents.emit(cancel);
+      expect(editor.visible).toBe(true);
+      expect(setBrowserSize).not.toHaveBeenCalled();
+    }
+    expect(divider.visible).toBe(false);
+    wb.dispose();
   });
 
   it('lays out again when the rectangle changes size', async () => {
@@ -503,7 +598,7 @@ describe('hosted page keyboard routing and focus rings', () => {
     });
     wb.switchFocus();
     expect(wb.pane()).toBe('editor');
-    expect(container.children.slice(-4)).toEqual(edges());
+    expect(container.children.filter((v) => v instanceof FakeContainer).slice(-4)).toEqual(edges());
   });
 });
 
