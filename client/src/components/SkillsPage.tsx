@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -216,6 +217,7 @@ export function SkillEditor({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={onClose}
     >

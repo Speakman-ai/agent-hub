@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useCallback, useEffect, useState } from 'react';
 import { CloudUpload, Loader2, X } from 'lucide-react';
 import {
@@ -126,6 +127,7 @@ export default function CloudFinalizeDialog({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-[10vh]"
       onClick={() => (submitting ? null : onClose())}
       data-testid="cloud-finalize-backdrop"

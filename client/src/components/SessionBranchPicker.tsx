@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState } from 'react';
 import { GitBranch, GitMerge, Loader2, Check, Lock, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
@@ -178,6 +179,7 @@ export default function SessionBranchPicker({
 
       {open && (
         <div
+          {...workbenchOverlay}
           className={sessionActionSubmenuClass(
             variant,
             'absolute z-30 bottom-full mb-1 left-0 w-72 max-h-80 overflow-auto rounded-lg border border-gray-700 bg-gray-900 shadow-xl p-1 text-xs',

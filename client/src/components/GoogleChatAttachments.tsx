@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -218,6 +219,7 @@ function AttachmentViewer({
 
   return createPortal(
     <div
+      {...workbenchOverlay}
       ref={dialogRef}
       role="dialog"
       aria-modal="true"

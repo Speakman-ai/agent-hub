@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, XCircle, Clock, CircleAlert, Camera, X, Loader2 } from 'lucide-react';
 import { api } from '../../utils/api';
@@ -209,6 +210,7 @@ export function VerificationEvidencePanel({
       ) : null}
       {fullImage ? (
         <div
+          {...workbenchOverlay}
           role="dialog"
           aria-label={fullImage.alt}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"

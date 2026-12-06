@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 import { isFormalTraceView, type FormalTraceView as FormalTrace } from '@shared/utils/formalTrace';
@@ -61,6 +62,7 @@ export default function FinalizeStepLogModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60"
       role="dialog"
       aria-modal="true"

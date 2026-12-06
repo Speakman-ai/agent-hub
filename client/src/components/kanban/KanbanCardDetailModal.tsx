@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import {
   X,
   MessageSquare,
@@ -106,6 +107,7 @@ export default function KanbanCardDetailModal({
     <>
       {selectedCard && (
         <div
+          {...workbenchOverlay}
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           data-testid="card-detail-modal"
         >

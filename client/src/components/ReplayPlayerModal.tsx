@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { X, AlertCircle, Film, Layers, Star, Loader2 } from 'lucide-react';
 // rrweb-player UMD bundle + stylesheet, inlined into the sandboxed iframe as raw
@@ -324,6 +325,7 @@ export default function ReplayPlayerModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
       onClick={onClose}
       data-testid="replay-player-overlay"

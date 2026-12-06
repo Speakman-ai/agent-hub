@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Check, Loader2, X } from 'lucide-react';
 import { api } from '../utils/api';
@@ -118,7 +119,10 @@ export default function CaptureToTicketModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <div
+      {...workbenchOverlay}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+    >
       <div className="flex w-full max-w-lg flex-col rounded-lg border border-gray-700 bg-gray-900 shadow-xl">
         <div className="flex items-center justify-between gap-2 border-b border-gray-800 px-4 py-3">
           <h3 className="text-sm font-semibold text-white">Create ticket from capture</h3>

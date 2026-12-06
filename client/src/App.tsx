@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './components/codeview/workbenchOverlay';
 import {
   applyNeedsInputEvent,
   sessionStatePatch,
@@ -8030,6 +8031,7 @@ export default function App({ initialView }: any = {}) {
         {/* Mobile sidebar overlay */}
         {sidebarOpen && !panelMode && (
           <div
+            {...workbenchOverlay}
             className="fixed inset-0 bg-black/50 z-40 md:hidden"
             onClick={() => setSidebarOpen(false)}
           />
@@ -10528,6 +10530,7 @@ export default function App({ initialView }: any = {}) {
             legacy fullscreen wizard). */}
         {currentView === 'new-project-adaptive' && (
           <div
+            {...workbenchOverlay}
             data-testid="new-project-adaptive-mount"
             className="fixed inset-0 z-[100] flex flex-col bg-gray-950 text-white"
           >
@@ -10617,6 +10620,7 @@ function Toast({ toast, onDismiss }: any) {
 
   return (
     <div
+      {...workbenchOverlay}
       role={interactive ? 'button' : undefined}
       tabIndex={interactive ? 0 : undefined}
       aria-label={interactive ? String(toast.message) : undefined}

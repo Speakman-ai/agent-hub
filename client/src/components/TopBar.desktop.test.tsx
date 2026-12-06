@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { layout } from '@shared/designTokens';
 import TopBar from './TopBar';
 import { CodeViewToggle } from './codeview/CodeViewFrame';
@@ -9,12 +9,27 @@ import { useCodeViewHeld } from './codeview/useWorkbenchRect';
 vi.mock('./OnDemandReviewButton', () => ({ default: () => <button>Review</button> }));
 vi.mock('./HubChatBacklinks', () => ({ default: () => <button>Discussed in chat</button> }));
 
+import { useWorkbenchOverlays } from './codeview/workbenchOverlay';
+const slot = { current: document.createElement('div') };
+beforeEach(() => {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    width: 600,
+    height: 400,
+  } as DOMRect);
+});
+
 const original = window.electronAPI;
 afterEach(() => {
   window.electronAPI = original;
+  vi.restoreAllMocks();
 });
 
 function Probe() {
+  useWorkbenchOverlays(true, slot);
   return <span data-testid="held">{String(useCodeViewHeld())}</span>;
 }
 function header(overrides: Record<string, any> = {}) {
@@ -106,6 +121,7 @@ describe('desktop session title bar', () => {
     expect(screen.getByRole('button', { name: 'Finalize' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Select engine' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Session menu' }));
+    await act(async () => {});
     expect(screen.getByTestId('held')).toHaveTextContent('true');
     const menu = within(screen.getByRole('dialog', { name: 'Session actions' }));
     // Explicit inventory of all pre-existing header actions, including the
@@ -140,6 +156,7 @@ describe('desktop session title bar', () => {
     expect(props.onOpenForward).toHaveBeenCalledOnce();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Session actions' })).toBeNull();
+    await act(async () => {});
     expect(screen.getByTestId('held')).toHaveTextContent('false');
     expect(screen.getByRole('button', { name: 'Session menu' })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: 'Rename session' }));
@@ -164,10 +181,11 @@ describe('desktop session title bar', () => {
     });
   });
 
-  it('releases the workbench and closes the menu when the selected session changes', () => {
+  it('releases the workbench and closes the menu when the selected session changes', async () => {
     window.electronAPI = { isElectron: true };
     const { rerender, props } = header();
     fireEvent.click(screen.getByRole('button', { name: 'Session menu' }));
+    await act(async () => {});
     expect(screen.getByTestId('held')).toHaveTextContent('true');
     rerender(
       <>
@@ -175,6 +193,7 @@ describe('desktop session title bar', () => {
         <Probe />
       </>,
     );
+    await act(async () => {});
     expect(screen.getByTestId('held')).toHaveTextContent('false');
     expect(screen.queryByRole('dialog', { name: 'Session actions' })).toBeNull();
   });

@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Loader2, Sparkles, X } from 'lucide-react';
 import { api } from '../utils/api';
@@ -100,6 +101,7 @@ export default function VotingScaffolderModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       data-testid="voting-setup-modal"
     >

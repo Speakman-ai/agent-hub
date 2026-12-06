@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { History, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
@@ -151,6 +152,7 @@ function TicketCell({
       )}
       {open && (
         <div
+          {...workbenchOverlay}
           id={popoverId}
           role="tooltip"
           data-testid="session-history-ticket-popover"

@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Eye, Image as ImageIcon, Loader2, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../utils/api';
@@ -290,6 +291,7 @@ export default function ProjectEmailLogoSection({
 
       {previewHtml !== null && (
         <div
+          {...workbenchOverlay}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
           role="dialog"
           aria-modal="true"

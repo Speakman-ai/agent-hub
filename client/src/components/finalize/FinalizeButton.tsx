@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FlaskConical,
@@ -533,6 +534,7 @@ function ReviewEngineOfferToggle({
   const [open, setOpen] = useState(inline);
   const panel = (
     <div
+      {...workbenchOverlay}
       data-testid="finalize-strip-review-engine"
       className={
         inline

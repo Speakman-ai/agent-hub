@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import {
   useState,
   useRef,
@@ -863,6 +864,7 @@ function MessageInput(
         {/* Slash-command autocomplete popup */}
         {slashQuery !== null && filteredSkills.length > 0 && (
           <div
+            {...workbenchOverlay}
             ref={popupRef}
             className="absolute bottom-full mb-1 left-0 w-80 bg-gray-800 border border-gray-700 rounded-lg shadow-xl overflow-hidden z-10 max-h-64 overflow-y-auto"
           >
@@ -912,6 +914,7 @@ function MessageInput(
 
         {mentionQuery !== null && mentionAgents.length > 0 && (
           <div
+            {...workbenchOverlay}
             ref={mentionPopupRef}
             className="absolute bottom-full mb-1 left-0 w-64 bg-gray-800 border border-gray-700 rounded-lg shadow-xl overflow-hidden z-10"
           >
@@ -1189,7 +1192,10 @@ function MessageInput(
 
       {/* Drag overlay hint */}
       {dragOver && (
-        <div className="absolute inset-0 flex items-center justify-center bg-blue-900/30 rounded-lg pointer-events-none z-10">
+        <div
+          {...workbenchOverlay}
+          className="absolute inset-0 flex items-center justify-center bg-blue-900/30 rounded-lg pointer-events-none z-10"
+        >
           <div className="text-blue-300 font-medium text-lg">Drop image here</div>
         </div>
       )}

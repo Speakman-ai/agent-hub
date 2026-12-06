@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronRight, Folder, FolderPlus, Pencil, Trash2 } from 'lucide-react';
 import type { SessionFolderWire } from '@shared/utils/sessionFolders';
@@ -166,6 +167,7 @@ export function MoveToFolderMenu({
     'w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 text-gray-300 hover:bg-gray-700 disabled:opacity-50 disabled:hover:bg-transparent';
   return (
     <div
+      {...workbenchOverlay}
       ref={ref}
       role="menu"
       data-testid={`session-folder-menu-${sessionId}`}

@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { MessagesSquare } from 'lucide-react';
@@ -45,6 +46,7 @@ export default function EpicCreateDialog({
 
   return createPortal(
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4"
       onClick={() => {
         if (!busy) onClose();

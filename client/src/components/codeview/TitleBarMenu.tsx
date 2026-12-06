@@ -1,7 +1,7 @@
+import { workbenchOverlay } from './workbenchOverlay';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { holdCodeViewWorkbench } from './codeViewModel';
 
-/** A title-bar dropdown must hold the native editor until its last child closes. */
+/** Register the dropdown so it holds the native editor only while overlapping it. */
 export default function TitleBarMenu({
   label,
   panelLabel = label,
@@ -21,7 +21,6 @@ export default function TitleBarMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
-    const release = holdCodeViewWorkbench();
     const close = (event: MouseEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -34,7 +33,6 @@ export default function TitleBarMenu({
     document.addEventListener('mousedown', close);
     document.addEventListener('keydown', key);
     return () => {
-      release();
       document.removeEventListener('mousedown', close);
       document.removeEventListener('keydown', key);
     };
@@ -59,7 +57,7 @@ export default function TitleBarMenu({
           id={id}
           role="dialog"
           aria-label={panelLabel}
-          data-code-view-hold=""
+          {...workbenchOverlay}
           className={`absolute right-0 top-full z-40 mt-2 max-w-[calc(100vw-2rem)] rounded-md border border-gh-border bg-gh-subtle text-gh-fg shadow-xl ${panelClassName}`}
         >
           {children}

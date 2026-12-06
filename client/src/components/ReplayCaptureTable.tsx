@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Link2, Unlink, RefreshCw, X, AlertCircle, ListVideo, Plus } from 'lucide-react';
 import { api } from '../utils/api';
@@ -464,6 +465,7 @@ function AddToPlaylistModal({ projectId, replay, onClose, onAdded, onError }: an
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={onClose}
     >
@@ -578,6 +580,7 @@ function LinkToTicketModal({ projectId, replay, onClose, onLinked, onError }: an
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={onClose}
     >

@@ -55,6 +55,8 @@ export function createCodeViewWorkbench(
   let size = { width: 0, height: 0 };
   let attached = false;
   let disposed = false;
+  let overlayFocus: (() => void) | null = null;
+  let prePageFocus: { focus(): void; isDestroyed(): boolean } | null = null;
   const dead = () => disposed || main.isDestroyed();
 
   const workbench = createWorkbench({
@@ -91,6 +93,9 @@ export function createCodeViewWorkbench(
   // routed keys act on the composer, not the editor that had focus before.
   const onPageFocus = () => {
     if (!attached || dead()) return;
+    // A click focuses this page before React opens its menu. Keep the native
+    // predecessor until the page confirms that the interaction opened no overlay.
+    if (workbench.pane() !== 'panel') prePageFocus = workbench.focusedNativeContents();
     workbench.clearChromeFocus();
     workbench.setPane('panel');
   };
@@ -126,6 +131,8 @@ export function createCodeViewWorkbench(
     detach() {
       if (!attached) return;
       attached = false;
+      overlayFocus = null;
+      prePageFocus = null;
       if (!main.isDestroyed()) main.contentView.removeChildView(container);
     },
     setBounds: place,
@@ -144,7 +151,31 @@ export function createCodeViewWorkbench(
     browserFrames: workbench.browserFrames,
     pane: workbench.pane,
     focusEditorView: workbench.focusEditorView,
-    snapshot: workbench.snapshot,
+    snapshot() {
+      // Capture before an asynchronous image request or hiding moves focus to
+      // the page. Preserve shell address-bar focus as well as browser/editor.
+      const browser = workbench.debugBrowser()?.activeWebContents();
+      const target = shellView.webContents.isFocused()
+        ? shellView.webContents
+        : editor.webContents.isFocused()
+          ? editor.webContents
+          : browser?.isFocused?.()
+            ? browser
+            : (prePageFocus ?? main.webContents);
+      overlayFocus = () => {
+        if (!dead() && attached && bounds && !target.isDestroyed()) target.focus();
+      };
+      return workbench.snapshot();
+    },
+    confirmPageFocus() {
+      if (!dead() && attached && main.webContents.isFocused()) prePageFocus = null;
+    },
+    restoreOverlayFocus() {
+      const restore = overlayFocus;
+      overlayFocus = null;
+      prePageFocus = null;
+      restore?.();
+    },
     dispose() {
       if (disposed) return;
       if (!main.isDestroyed()) main.webContents.removeListener('focus', onPageFocus);

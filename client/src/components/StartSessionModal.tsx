@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Loader2, MessageSquarePlus, X } from 'lucide-react';
 import { api } from '../utils/api';
@@ -122,6 +123,7 @@ export default function StartSessionModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       data-testid="start-session-modal"
     >

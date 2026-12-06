@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -2254,6 +2255,7 @@ export default function GoogleChatPage({
                             </div>
                             {!message.deleted && !isEditing && (
                               <div
+                                {...workbenchOverlay}
                                 data-testid="chat-message-actions"
                                 className={`absolute -top-3 z-10 flex items-center gap-0.5 rounded-full border border-gray-700 bg-gray-900 p-0.5 shadow-lg transition-opacity focus-within:opacity-100 group-hover:opacity-100 ${
                                   own ? 'left-2' : 'right-2'
@@ -2351,6 +2353,7 @@ export default function GoogleChatPage({
                                 </button>
                                 {menuOpen && (
                                   <div
+                                    {...workbenchOverlay}
                                     role="menu"
                                     aria-label="Reactions"
                                     className={`absolute top-full mt-1 flex gap-0.5 rounded-full border border-gray-700 bg-gray-900 p-1 shadow-lg ${

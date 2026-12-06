@@ -1,13 +1,27 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import { useCodeViewHeld, useModalDialogHold } from './codeview/useWorkbenchRect';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { useCodeViewHeld } from './codeview/useWorkbenchRect';
+
+import { useWorkbenchOverlays } from './codeview/workbenchOverlay';
+const slot = { current: document.createElement('div') };
+beforeEach(() => {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    width: 600,
+    height: 400,
+  } as DOMRect);
+});
+afterEach(() => vi.restoreAllMocks());
 
 const TopBar = (await import('./TopBar')).default;
 
 // What CodeViewFrame does while the Code view is on screen: hold the editor
 // off screen for as long as an open menu or dialog asks for it.
 function CodeViewProbe() {
-  useModalDialogHold(true);
+  useWorkbenchOverlays(true, slot);
   return <div data-testid="held">{String(useCodeViewHeld())}</div>;
 }
 

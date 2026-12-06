@@ -339,6 +339,8 @@ function codeViewApi() {
      * @returns {Promise<Array<{ x: number, y: number, width: number, height: number, dataUrl: string }>>}
      */
     snapshot: () => ipcRenderer.invoke('code-view:snapshot'),
+    confirmPageFocus: () => ipcRenderer.send('code-view:confirm-page-focus'),
+    setOverlayHidden: (hidden) => ipcRenderer.invoke('code-view:overlay', hidden),
     /** callback({ hubUrl, projectId, sessionId, insert }): a selection or a prompt for the composer. */
     onInsertIntoComposer: (callback) => subscribe('insertIntoComposer', callback),
     /** callback({ hubUrl, projectId, sessionId, tab, target? }): show that tab of the session. */

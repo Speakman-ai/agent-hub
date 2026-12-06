@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import React, { memo, useState, useMemo } from 'react';
 import OnDemandReviewBlock from './OnDemandReviewBlock';
 import FinalizeReviewEngineBlock from './finalize/FinalizeReviewEngineBlock';
@@ -47,6 +48,7 @@ import { canTurnMessageIntoCheck } from '@shared/utils/correctionCheck';
 function ImageLightbox({ src, alt, onClose }: any) {
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 cursor-zoom-out"
       onClick={onClose}
     >
@@ -103,6 +105,7 @@ function isImageLikeAttachment(att: any) {
 function VideoLightbox({ src, onClose }: any) {
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 cursor-default"
       onClick={onClose}
     >

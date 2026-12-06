@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../utils/api';
 import { isImeComposing } from '../utils/keyboard';
@@ -186,6 +187,7 @@ export default function SupportLinkTargetPicker({
       />
       {open ? (
         <ul
+          {...workbenchOverlay}
           id={listId}
           role="listbox"
           data-testid="link-target-list"

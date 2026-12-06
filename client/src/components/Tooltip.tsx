@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import {
   cloneElement,
   useCallback,
@@ -128,6 +129,7 @@ export default function Tooltip({
       {open &&
         createPortal(
           <div
+            {...workbenchOverlay}
             id={id}
             role="tooltip"
             className="pointer-events-none fixed z-[1000] whitespace-nowrap rounded border border-gray-700 bg-gray-900 px-2 py-1 text-[11px] text-gray-200 shadow-lg"

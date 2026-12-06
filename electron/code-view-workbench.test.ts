@@ -72,6 +72,7 @@ class FakeWebContents extends EventEmitter {
   isFocused() {
     return false;
   }
+  capturePage = vi.fn(async () => ({ toDataURL: () => 'data:image/png;base64,AA==' }));
   isDestroyed() {
     return this.closed;
   }
@@ -327,6 +328,100 @@ describe('Code view workbench in the main window', () => {
     edit.click!();
     expect(panelEdit).toHaveBeenCalledWith('undo');
     expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it.each(['editor', 'browser', 'shell', 'page'] as const)(
+    'restores the exact %s contents after a snapshot even when the page took focus',
+    async (pane) => {
+      const { wb, main, editor, shellView, tabs, container } = open();
+      wb.attach();
+      wb.setBounds({ x: 100, y: 40, width: 900, height: 600 });
+      await wb.loadEditor('http://127.0.0.1:1234/');
+      wb.openInBrowser('http://localhost:3000');
+      const target =
+        pane === 'editor'
+          ? editor.webContents
+          : pane === 'browser'
+            ? tabs()[0].webContents
+            : pane === 'shell'
+              ? shellView.webContents
+              : main.webContents;
+      vi.spyOn(target, 'isFocused').mockReturnValue(true);
+      await wb.snapshot();
+      const before = target.focused;
+      wb.setBounds(null);
+      main.webContents.emit('focus');
+      wb.setBounds({ x: 100, y: 40, width: 900, height: 600 });
+      expect(container.visible).toBe(true);
+      wb.restoreOverlayFocus();
+      expect(target.focused).toBe(before + 1);
+      wb.restoreOverlayFocus();
+      expect(target.focused).toBe(before + 1);
+      wb.dispose();
+    },
+  );
+
+  it.each(['editor', 'browser', 'shell'] as const)(
+    'restores %s focus when the opening click focuses the page before snapshot',
+    async (pane) => {
+      const { wb, main, editor, shellView, tabs } = open();
+      wb.attach();
+      wb.setBounds({ x: 0, y: 0, width: 900, height: 600 });
+      await wb.loadEditor('http://127.0.0.1:1234/');
+      wb.openInBrowser('http://localhost:3000');
+      const target =
+        pane === 'editor'
+          ? editor.webContents
+          : pane === 'browser'
+            ? tabs()[0].webContents
+            : shellView.webContents;
+      target.focus();
+      main.webContents.focus();
+      vi.spyOn(main.webContents, 'isFocused').mockReturnValue(true);
+      expect(target.isFocused()).toBe(false);
+      await wb.snapshot();
+      const before = target.focused;
+      wb.setBounds(null);
+      wb.setBounds({ x: 0, y: 0, width: 900, height: 600 });
+      wb.restoreOverlayFocus();
+      expect(target.focused).toBe(before + 1);
+      wb.dispose();
+    },
+  );
+
+  it('keeps focus in chat after a page interaction without an overlay, rather than using stale native history', async () => {
+    const { wb, main, editor } = open();
+    wb.attach();
+    wb.setBounds({ x: 0, y: 0, width: 900, height: 600 });
+    await wb.loadEditor('http://127.0.0.1:1234/');
+    editor.webContents.focus();
+    main.webContents.focus();
+    vi.spyOn(main.webContents, 'isFocused').mockReturnValue(true);
+    wb.confirmPageFocus();
+    await wb.snapshot();
+    const before = main.webContents.focused;
+    wb.restoreOverlayFocus();
+    expect(main.webContents.focused).toBe(before + 1);
+    wb.dispose();
+  });
+
+  it('a capture failure still retains focus, while a detached workbench never regains focus', async () => {
+    const { wb, editor, shellView } = open();
+    wb.attach();
+    wb.setBounds({ x: 0, y: 0, width: 800, height: 600 });
+    await wb.loadEditor('http://127.0.0.1:1234/');
+    vi.spyOn(editor.webContents, 'isFocused').mockReturnValue(true);
+    editor.webContents.capturePage.mockRejectedValue(new Error('failed'));
+    shellView.webContents.capturePage.mockRejectedValue(new Error('failed'));
+    expect(await wb.snapshot()).toEqual([]);
+    const before = editor.webContents.focused;
+    wb.restoreOverlayFocus();
+    expect(editor.webContents.focused).toBe(before + 1);
+    await wb.snapshot();
+    wb.detach();
+    wb.restoreOverlayFocus();
+    expect(editor.webContents.focused).toBe(before + 1);
+    wb.dispose();
   });
 
   it('page focus leaves a detached workbench alone and stops once disposed', async () => {

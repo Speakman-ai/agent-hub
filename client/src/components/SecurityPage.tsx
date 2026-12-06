@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ShieldAlert,
@@ -355,6 +356,7 @@ function FixAllMenu({ disabled, busy, onPick }: any) {
       </button>
       {open ? (
         <div
+          {...workbenchOverlay}
           data-testid="security-fixall-menu"
           className="absolute right-0 mt-1 z-10 min-w-[10rem] rounded-md border border-gray-700 bg-gray-900 shadow-lg py-1"
         >

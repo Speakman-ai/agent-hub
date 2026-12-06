@@ -222,6 +222,7 @@ export function createWorkbench(
   // last one that had it, which gets focus back after a dialog.
   let pane: CodeModePane | null = null;
   let lastPane: CodeModePane = 'editor';
+  let focusedNativeContents: { focus(): void; isDestroyed(): boolean } | null = null;
   let browserShown = false;
   // The browser's address bar or tab strip (in the shell page) has focus.
   let browserChromeFocused = false;
@@ -280,6 +281,7 @@ export function createWorkbench(
       else sendBrowserState(state);
     },
     onFocus: () => {
+      focusedNativeContents = browser.activeWebContents();
       browserChromeFocused = false;
       setPane('browser');
       // The page took focus while an agent op holds it (the window came back
@@ -665,10 +667,14 @@ export function createWorkbench(
     onKey(browserChromeFocused ? 'browser' : 'editor')(event, input),
   );
   editor.webContents.on('focus', () => {
+    focusedNativeContents = editor.webContents;
     browserChromeFocused = false;
     setPane('editor');
   });
-  shellWc.on('focus', () => setPane(browserChromeFocused ? 'browser' : null));
+  shellWc.on('focus', () => {
+    focusedNativeContents = shellWc;
+    setPane(browserChromeFocused ? 'browser' : null);
+  });
 
   shellWc.on('did-finish-load', () => {
     layout();
@@ -882,6 +888,7 @@ export function createWorkbench(
     layout,
     switchFocus,
     restorePaneFocus,
+    focusedNativeContents: () => focusedNativeContents,
     focusPane,
     setPane,
     onKey,

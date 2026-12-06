@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useMemo } from 'react';
 import { Palette, X, Search } from 'lucide-react';
 
@@ -30,6 +31,7 @@ export default function LinkDesignModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
       onClick={onClose}
       data-testid="link-design-modal"

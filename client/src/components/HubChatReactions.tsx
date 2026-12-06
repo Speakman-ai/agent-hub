@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Pin, SmilePlus, X } from 'lucide-react';
 import { api } from '../utils/api';
@@ -116,6 +117,7 @@ export function HubChatReactionPicker({
       </button>
       {open && (
         <div
+          {...workbenchOverlay}
           role="menu"
           data-testid="hub-chat-reaction-picker"
           className="absolute right-0 top-6 z-20 flex gap-0.5 rounded-lg border border-gray-700 bg-gray-900 p-1 shadow-lg"
@@ -271,6 +273,7 @@ export function HubChatPinsButton({
       </button>
       {open && (
         <div
+          {...workbenchOverlay}
           data-testid="hub-chat-pins-panel"
           className="absolute right-0 top-8 z-30 w-80 max-w-[80vw] rounded-lg border border-gray-700 bg-gray-900 shadow-xl"
         >

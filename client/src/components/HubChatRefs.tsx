@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import {
   createContext,
   useContext,
@@ -216,6 +217,7 @@ export function useHubChatRefPicker({
 
   const popup = open ? (
     <ul
+      {...workbenchOverlay}
       role="listbox"
       aria-label="Mention suggestions"
       data-testid="hub-chat-mention-popup"

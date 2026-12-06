@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 /**
  * RepositoryPage — GitHub Code-tab parity for Agent Hub-hosted repos
  * (gitHost: 'agenthub'): file tree with last-commit columns, blob viewer,
@@ -1045,7 +1046,10 @@ function RepositoryPageInner({ projectId, project, onOpenPulls, onOpenRunners, o
         <ChevronDown size={12} />
       </button>
       {branchMenuOpen && (
-        <div className="absolute z-20 mt-1 w-72 rounded-xl border border-gh-border bg-gh-overlay shadow-xl">
+        <div
+          {...workbenchOverlay}
+          className="absolute z-20 mt-1 w-72 rounded-xl border border-gh-border bg-gh-overlay shadow-xl"
+        >
           <div className="p-2 border-b border-gh-border">
             <input
               autoFocus
@@ -1311,7 +1315,10 @@ function RepositoryPageInner({ projectId, project, onOpenPulls, onOpenRunners, o
               <ChevronDown size={12} />
             </button>
             {codeMenuOpen && (
-              <div className="absolute right-0 z-20 mt-1 w-80 rounded-xl border border-gh-border bg-gh-overlay shadow-xl p-3 space-y-2">
+              <div
+                {...workbenchOverlay}
+                className="absolute right-0 z-20 mt-1 w-80 rounded-xl border border-gh-border bg-gh-overlay shadow-xl p-3 space-y-2"
+              >
                 <p className="text-xs font-semibold text-gh-fg">Clone</p>
                 <p className="text-[11px] text-gh-muted">HTTPS</p>
                 <div className="flex items-center gap-1">
@@ -1534,6 +1541,7 @@ function RepositoryPageInner({ projectId, project, onOpenPulls, onOpenRunners, o
 
       {goToFileOpen && (
         <div
+          {...workbenchOverlay}
           className="fixed inset-0 z-30 bg-black/50 flex items-start justify-center pt-[15vh]"
           onClick={() => setGoToFileOpen(false)}
         >

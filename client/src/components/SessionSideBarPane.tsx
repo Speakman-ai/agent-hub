@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   GripVertical,
@@ -118,6 +119,7 @@ export default function SessionSideBarPane({
   // Below lg there is no room for a column, so the SideBar covers the chat.
   return (
     <aside
+      {...workbenchOverlay}
       className={`fixed inset-0 z-40 flex flex-col bg-gray-950 lg:relative lg:inset-auto lg:z-auto lg:w-[var(--sidebar-pane-w)] lg:shrink-0 lg:border-l lg:border-gray-800 ${
         isResizing ? 'select-none' : ''
       }`}

@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Copy,
@@ -1479,6 +1480,7 @@ function AddUserModal({ callerRole, onClose, onCreated }: any) {
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
       role="dialog"
       aria-label="Add user"
@@ -1827,6 +1829,7 @@ function CreateApiKeyModal({ onClose, onCreated }: any) {
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
       role="dialog"
       aria-label={created ? 'API key created' : 'Generate API key'}

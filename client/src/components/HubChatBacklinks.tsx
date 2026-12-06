@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState } from 'react';
 import { MessagesSquare } from 'lucide-react';
 import { api } from '../utils/api';
@@ -144,6 +145,7 @@ export default function HubChatBacklinks({
         </button>
         {open ? (
           <div
+            {...workbenchOverlay}
             data-testid="hub-chat-backlinks"
             className="absolute left-0 top-full z-50 mt-1 w-80 max-h-80 overflow-y-auto rounded-lg border border-gray-700 bg-gray-900 p-2 shadow-xl"
             onClick={() => setOpen(false)}

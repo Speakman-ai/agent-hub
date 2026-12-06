@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Send, X, ArrowLeftRight } from 'lucide-react';
 
@@ -82,6 +83,7 @@ export default function ForwardDesignModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] bg-black/60"
       onClick={() => (submitting ? null : onClose())}
       data-testid="forward-design-modal-backdrop"

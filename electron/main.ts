@@ -210,6 +210,8 @@ import {
   CODE_VIEW_SEARCH_REFS_CHANNEL,
   CODE_VIEW_SHOW_CHANNEL,
   CODE_VIEW_SNAPSHOT_CHANNEL,
+  CODE_VIEW_OVERLAY_CHANNEL,
+  CODE_VIEW_PAGE_FOCUS_CHANNEL,
   CODE_VIEW_STATE_CHANNEL,
   codeViewSenderAllowed,
   createCodeViewHost,
@@ -1941,6 +1943,15 @@ ipcMain.on(CODE_VIEW_RECT_CHANNEL, (event, raw: unknown) => {
   if (!senderMayUseCodeView(event)) return;
   const parsed = parseCodeViewRect(raw);
   if (parsed.ok) codeViewHost.setRect(parsed.rect);
+});
+
+ipcMain.on(CODE_VIEW_PAGE_FOCUS_CHANNEL, (event) => {
+  if (senderMayUseCodeView(event)) codeViewHost.confirmPageFocus();
+});
+
+ipcMain.handle(CODE_VIEW_OVERLAY_CHANNEL, (event, hidden: unknown) => {
+  if (!senderMayUseCodeView(event) || typeof hidden !== 'boolean') return;
+  codeViewHost.setOverlayHidden(hidden);
 });
 
 ipcMain.handle(CODE_VIEW_CLOSE_CHANNEL, async (event, payload): Promise<CodeModeOpenResult> => {

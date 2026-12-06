@@ -153,7 +153,11 @@ interface CodeViewApi {
   getState(): Promise<CodeViewState | null>;
   onState(callback: (state: CodeViewState) => void): () => void;
   /** Still images of the shown workbench in CSS pixels, to draw under a menu while it is hidden. */
-  snapshot(): Promise<Array<CodeViewRect & { dataUrl: string }>>;
+  snapshot(): Promise<Array<CodeViewRect & { dataUrl: string; frame?: CodeViewRect }>>;
+  /** Swap only after images are painted; resolves after native visibility/focus is restored. */
+  setOverlayHidden?(hidden: boolean): Promise<void>;
+  /** A page interaction settled without opening an overlay; keep subsequent focus in chat. */
+  confirmPageFocus?(): void;
   /** A selection or a prompt from the session's editor for the composer. */
   onInsertIntoComposer(
     callback: (
