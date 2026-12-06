@@ -1,0 +1,173 @@
+Give the workbench Agent Hub's shapes: tabs, headers, radii, scrollbars
+
+Code mode shows the editor beside Agent Hub's own chat column and browser
+pane, which use one set of design tokens. A color theme can only change
+colors and fonts, so the shapes come from this stylesheet: editor tabs
+without boxed borders and with a 2px underline on the active tab, side bar
+and panel titles at the tab strip's type size instead of small caps,
+rounded list rows, inputs and buttons, VS Code's corner radius scale (used by
+menus, hovers and notifications) set to Agent Hub's radii, thin rounded
+scrollbar sliders and a hairline focus ring.
+
+This is the one style-only patch in the series: it adds a CSS file and the
+one import line that loads it, and changes no behavior. Colors come only
+from --vscode-* theme variables, so any color theme still works. Sizes are
+--ah-* properties copied from shared/designTokens.ts in the Agent Hub repo;
+a test there fails when they drift. Heights that VS Code computes in
+TypeScript (tab strip 35px, view headers 22px, list rows) are not changed.
+
+To check: open a few files; the tabs have no separators, the active one is
+underlined in the theme's tab.activeBorder color, and the Explorer and
+Problems titles are not upper case. Right-click in the editor; the menu has
+8px corners.
+
+Index: code-server/lib/vscode/src/vs/workbench/browser/media/agentHubStyle.css
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/browser/media/agentHubStyle.css
+@@ -0,0 +1,133 @@
++/*---------------------------------------------------------------------------------------------
++ *  Agent Hub: shapes and spacing that match the rest of the Agent Hub app.
++ *
++ *  Colors come only from theme variables (--vscode-*), so every color theme
++ *  still works. Sizes are the --ah-* properties below, copied from Agent Hub's
++ *  design tokens; a test in the Agent Hub repo fails when they drift.
++ *
++ *  Selectors start with "html" so they outrank upstream rules of the same
++ *  shape whatever order the bundler emits the stylesheets in.
++ *--------------------------------------------------------------------------------------------*/
++
++html .monaco-workbench {
++	--ah-style-patch: 1;
++	--ah-font-size-small: 12px;
++	--ah-font-size-ui: 13px;
++	--ah-radius-sm: 2px;
++	--ah-radius-base: 4px;
++	--ah-radius-md: 6px;
++	--ah-radius-lg: 8px;
++	--ah-radius-xl: 12px;
++	--ah-space-0_5: 2px;
++	--ah-space-1: 4px;
++	--ah-space-1_5: 6px;
++	--ah-space-2: 8px;
++	--ah-space-3: 12px;
++	--ah-divider-width: 1px;
++
++	/* VS Code's radius scale. Menus draw in a shadow root, which these inherit into. */
++	--vscode-cornerRadius-xSmall: var(--ah-radius-sm);
++	--vscode-cornerRadius-small: var(--ah-radius-base);
++	--vscode-cornerRadius-medium: var(--ah-radius-md);
++	--vscode-cornerRadius-large: var(--ah-radius-lg);
++	--vscode-cornerRadius-xLarge: var(--ah-radius-xl);
++}
++
++/*
++ * Each override repeats the upstream selector it replaces, so with the "html"
++ * prefix it outranks that rule (scripts/lib.mjs STYLE_OVERRIDES lists them).
++ */
++
++/* Editor tabs: muted labels, no boxed borders, a 2px underline on the active tab. */
++
++html .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab {
++	border-right-width: 0 !important; /* the tab.border color is set inline */
++	padding-left: var(--ah-space-3);
++	font-size: var(--ah-font-size-ui);
++}
++
++html .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.active.tab-border-bottom > .tab-border-bottom-container {
++	height: var(--ah-space-0_5);
++}
++
++html .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.active.tab-border-top > .tab-border-top-container,
++html .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.selected.tab-border-top > .tab-border-top-container {
++	display: none;
++}
++
++/* Side bar, panel and auxiliary bar titles: the tab strip's type size, not small caps. */
++
++html .monaco-workbench .part > .title > .title-label h2,
++html .monaco-workbench .part.sidebar > .title > .title-label h2,
++html .monaco-workbench .part.auxiliarybar > .title > .title-label h2 {
++	font-size: var(--ah-font-size-ui);
++	text-transform: none;
++}
++
++html .monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item {
++	font-size: var(--ah-font-size-ui);
++	text-transform: none;
++	padding-left: var(--ah-space-3);
++	padding-right: var(--ah-space-3);
++}
++
++html .monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator {
++	left: var(--ah-space-3);
++	width: calc(100% - 2 * var(--ah-space-3));
++}
++
++html .monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked .active-item-indicator:before,
++html .monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:focus .active-item-indicator:before {
++	bottom: 0;
++	border-top-width: var(--ah-space-0_5);
++}
++
++/* Section headers inside a view (Open Editors, Outline, Timeline). */
++
++html .monaco-workbench .monaco-pane-view .pane > .pane-header h3.title,
++html .monaco-workbench .monaco-pane-view .pane > .pane-header > .title {
++	font-size: var(--ah-font-size-small);
++	text-transform: none;
++	font-weight: normal;
++}
++
++/* Lists and trees: rounded rows. Row height is set by each list, not by CSS. */
++
++html .monaco-workbench .monaco-list .monaco-list-row {
++	border-radius: var(--ah-radius-md);
++}
++
++/* Inputs, buttons and dropdowns. Menus, hovers and notifications take the radius variables above. */
++
++html .monaco-workbench .monaco-inputbox,
++html .monaco-workbench .monaco-select-box,
++html .monaco-workbench .monaco-text-button,
++html .monaco-workbench .monaco-button-dropdown,
++html .monaco-workbench .monaco-findInput .monaco-inputbox {
++	border-radius: var(--ah-radius-md);
++}
++
++/* Scrollbars: the slider keeps its hit area but draws a thin rounded bar inside it. */
++
++html .monaco-workbench .monaco-scrollable-element > .scrollbar > .slider {
++	box-sizing: border-box;
++	border: var(--ah-space-0_5) solid transparent;
++	background-clip: padding-box;
++	border-radius: var(--ah-radius-lg);
++}
++
++/* Focus rings: one hairline in the theme's focus color, following the element's corners. */
++
++html .monaco-workbench [tabindex="0"]:focus,
++html .monaco-workbench [tabindex="-1"]:focus,
++html .monaco-workbench .synthetic-focus,
++html .monaco-workbench select:focus,
++html .monaco-workbench button:focus,
++html .monaco-workbench textarea:focus,
++html .monaco-workbench input[type="text"]:focus,
++html .monaco-workbench input[type="search"]:focus {
++	outline-width: var(--ah-divider-width);
++	outline-style: solid;
++	outline-offset: calc(-1 * var(--ah-divider-width));
++	outline-color: var(--vscode-focusBorder);
++}
+Index: code-server/lib/vscode/src/vs/workbench/browser/style.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/browser/style.ts
++++ code-server/lib/vscode/src/vs/workbench/browser/style.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import './media/style.css';
++import './media/agentHubStyle.css';
+ import { registerThemingParticipant } from '../../platform/theme/common/themeService.js';
+ import { WORKBENCH_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND } from '../common/theme.js';
+ import { isWeb, isIOS } from '../../base/common/platform.js';

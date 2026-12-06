@@ -188,6 +188,365 @@ export function patchProblems(name, body) {
 }
 
 /**
+ * The one patch that adds instead of removing: a stylesheet giving the
+ * workbench Agent Hub's shapes and spacing, and the line that loads it. It may
+ * add or change only .css files plus that line, so it carries no behavior.
+ */
+export const STYLE_PATCH = {
+  name: 'agent-hub-style.diff',
+  stylesheet: 'lib/vscode/src/vs/workbench/browser/media/agentHubStyle.css',
+  loader: 'lib/vscode/src/vs/workbench/browser/style.ts',
+  loadLine: "import './media/agentHubStyle.css';",
+  /** A custom property only this stylesheet declares; minifiers keep it, so the release check finds it. */
+  marker: '--ah-style-patch',
+};
+
+/**
+ * The upstream rules the stylesheet overrides, copied from the pinned
+ * release: each selector verbatim with the values it sets there. The
+ * stylesheet repeats every selector behind "html" (or "html .monaco-workbench"
+ * when the selector does not start at the workbench), so it outranks the
+ * upstream rule whatever order the bundle emits them in. check-source fails
+ * when a selector is no longer in its file, which is how a bump that renames
+ * one shows up; editor-build-style.test.mjs loads these rules after the
+ * stylesheet in Chromium and checks the computed values.
+ */
+export const STYLE_OVERRIDES = [
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css',
+    selector:
+      '.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab',
+    upstream: { 'padding-left': '10px' },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css',
+    selector:
+      '.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.active.tab-border-bottom > .tab-border-bottom-container',
+    upstream: { height: '1px' },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css',
+    selector:
+      '.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.active.tab-border-top > .tab-border-top-container',
+    upstream: { display: 'block' },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/editor/media/multieditortabscontrol.css',
+    selector:
+      '.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.selected.tab-border-top > .tab-border-top-container',
+    upstream: { display: 'block' },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/media/part.css',
+    selector: '.monaco-workbench .part > .title > .title-label h2',
+    upstream: { 'font-size': '11px' },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/sidebar/media/sidebarpart.css',
+    selector: '.monaco-workbench .part.sidebar > .title > .title-label h2',
+    upstream: { 'text-transform': 'uppercase' },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/auxiliarybar/media/auxiliaryBarPart.css',
+    selector: '.monaco-workbench .part.auxiliarybar > .title > .title-label h2',
+    upstream: { 'text-transform': 'uppercase' },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/media/paneCompositePart.css',
+    selector:
+      '.monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item',
+    upstream: {
+      'text-transform': 'uppercase',
+      'font-size': '11px',
+      'padding-left': '10px',
+      'padding-right': '10px',
+    },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/media/paneCompositePart.css',
+    selector:
+      '.monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator',
+    upstream: { position: 'absolute', left: '10px', width: 'calc(100% - 20px)' },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/media/paneCompositePart.css',
+    selector:
+      '.monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked .active-item-indicator:before',
+    upstream: {
+      content: '""',
+      position: 'absolute',
+      bottom: '2px',
+      'border-top-width': '1px',
+      'border-top-style': 'solid',
+    },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/media/paneCompositePart.css',
+    selector:
+      '.monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:focus .active-item-indicator:before',
+    upstream: {
+      content: '""',
+      position: 'absolute',
+      bottom: '2px',
+      'border-top-width': '1px',
+      'border-top-style': 'solid',
+    },
+  },
+  {
+    file: 'lib/vscode/src/vs/workbench/browser/parts/views/media/paneviewlet.css',
+    selector: '.monaco-pane-view .pane > .pane-header h3.title',
+    upstream: { 'font-size': '11px' },
+  },
+  {
+    file: 'lib/vscode/src/vs/base/browser/ui/splitview/paneview.css',
+    selector: '.monaco-pane-view .pane > .pane-header > .title',
+    upstream: { 'text-transform': 'uppercase' },
+  },
+  {
+    file: 'lib/vscode/src/vs/base/browser/ui/inputbox/inputBox.css',
+    selector: '.monaco-inputbox',
+    upstream: { 'border-radius': '4px' },
+  },
+  {
+    file: 'lib/vscode/src/vs/base/browser/ui/button/button.css',
+    selector: '.monaco-text-button',
+    upstream: { 'border-radius': '4px' },
+  },
+];
+
+/** The selector the stylesheet must use to outrank an upstream one. */
+export function overrideSelector(upstreamSelector) {
+  return upstreamSelector.startsWith('.monaco-workbench ')
+    ? `html ${upstreamSelector}`
+    : `html .monaco-workbench ${upstreamSelector}`;
+}
+
+/** Selectors of a stylesheet's rules, one entry per comma-separated selector, comments dropped. */
+export function cssSelectors(css) {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const out = [];
+  for (const m of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    for (const sel of m[1].split(','))
+      out.push({ selector: sel.trim().replace(/\s+/g, ' '), body: m[2] });
+  }
+  return out;
+}
+
+/**
+ * Per-file changes of a patch: `{ file, isNew, added, removed }`, with the
+ * added and removed lines without their +/- prefix. Hunks are read by their
+ * line counts, so a removed line starting with "--" is not taken for a header.
+ */
+export function patchSections(body) {
+  const lines = body.split('\n');
+  const sections = [];
+  let current = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
+      const m = /^\+\+\+ code-server\/(\S+)/.exec(lines[i + 1]);
+      current = {
+        file: m ? m[1] : lines[i + 1].slice(4).trim(),
+        isNew: line.startsWith('--- /dev/null'),
+        added: [],
+        removed: [],
+      };
+      sections.push(current);
+      i++;
+      continue;
+    }
+    const h = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (!h || !current) continue;
+    let oldLeft = h[1] === undefined ? 1 : Number(h[1]);
+    let newLeft = h[2] === undefined ? 1 : Number(h[2]);
+    while ((oldLeft > 0 || newLeft > 0) && i + 1 < lines.length) {
+      const l = lines[++i];
+      if (l.startsWith('\\')) continue;
+      if (l.startsWith('+')) {
+        current.added.push(l.slice(1));
+        newLeft--;
+      } else if (l.startsWith('-')) {
+        current.removed.push(l.slice(1));
+        oldLeft--;
+      } else {
+        oldLeft--;
+        newLeft--;
+      }
+    }
+  }
+  return sections;
+}
+
+/** The text of the stylesheet the style patch adds, or null when it adds none. */
+export function styleSheetFromPatch(body) {
+  const s = patchSections(body).find((x) => x.file === STYLE_PATCH.stylesheet && x.isNew);
+  return s ? `${s.added.join('\n')}\n` : null;
+}
+
+/** VS Code size variables (its size registry) the stylesheet may point at --ah-* sizes. Theme colors are never set. */
+const STYLE_SIZE_VARIABLES = ['--vscode-cornerRadius-'];
+
+/** Words a declaration value may use besides var(), numbers and calc(): none of them is a color. */
+const STYLE_KEYWORDS = new Set([
+  'transparent',
+  'currentcolor',
+  'inherit',
+  'initial',
+  'unset',
+  'none',
+  'normal',
+  'solid',
+  'border-box',
+  'padding-box',
+  'calc',
+]);
+
+/** Declarations of a stylesheet as `{ prop, value }`, comments dropped, `!important` kept in value. */
+export function cssDeclarations(css) {
+  const out = [];
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const block of text.matchAll(/\{([^{}]*)\}/g)) {
+    for (const part of block[1].split(';')) {
+      const i = part.indexOf(':');
+      if (i < 0) continue;
+      const prop = part.slice(0, i).trim();
+      const value = part.slice(i + 1).trim();
+      if (prop) out.push({ prop, value });
+    }
+  }
+  return out;
+}
+
+/**
+ * Rules for the style patch's stylesheet: colors only through --vscode-* theme
+ * variables, lengths only in --ah-* size properties (which a test compares
+ * with the design tokens), no url(), @import or script hooks.
+ */
+export function styleSheetProblems(css) {
+  const problems = [];
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  if (/@import|url\(|expression\(|behavior\s*:|-moz-binding|javascript:/i.test(text)) {
+    problems.push(
+      'the stylesheet loads or runs something (@import, url(), expression, behavior or binding).',
+    );
+  }
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === '{' && ++depth > 1) break;
+    if (ch === '}' && --depth < 0) break;
+  }
+  if (depth !== 0)
+    problems.push('the stylesheet has unbalanced or nested braces; keep it to plain rules.');
+  const decls = cssDeclarations(text);
+  const declared = new Set(decls.filter((d) => d.prop.startsWith('--ah-')).map((d) => d.prop));
+  if (!declared.has(STYLE_PATCH.marker))
+    problems.push(`the stylesheet does not declare ${STYLE_PATCH.marker}.`);
+  for (const { prop, value } of decls) {
+    const where = `${prop}: ${value}`;
+    if (prop.startsWith('--ah-')) {
+      if (!/^(\d+px|1)$/.test(value))
+        problems.push(`${where}: an --ah-* property holds one px size.`);
+      continue;
+    }
+    if (prop.startsWith('--')) {
+      const sizeVariable = STYLE_SIZE_VARIABLES.some((v) => prop.startsWith(v));
+      if (!sizeVariable || !/^var\(--ah-[\w-]+\)$/.test(value)) {
+        problems.push(
+          `${where}: only --vscode-* sizes (${STYLE_SIZE_VARIABLES.join(', ')}) may be set, and only to an --ah-* property.`,
+        );
+      }
+      continue;
+    }
+    for (const ref of value.matchAll(/var\((--[\w-]+)/g)) {
+      const name = ref[1];
+      if (name.startsWith('--ah-') ? !declared.has(name) : !name.startsWith('--vscode-')) {
+        problems.push(
+          `${where}: ${name} is neither a declared --ah-* size nor a --vscode-* theme variable.`,
+        );
+      }
+    }
+    const rest = value
+      .replace(/!important$/, '')
+      .replace(/var\(--[\w-]+\)/g, ' ')
+      .replace(/[()*+/,]/g, ' ')
+      .replace(/(^|\s)-(?=\s|$)/g, ' ');
+    if (/#[0-9a-f]{3,8}\b/i.test(rest))
+      problems.push(`${where}: hex color; use a --vscode-* theme variable.`);
+    for (const word of rest.split(/\s+/).filter(Boolean)) {
+      if (/^-?\d*\.?\d+%?$/.test(word)) continue;
+      if (/^-?\d*\.?\d+[a-z]+$/i.test(word)) {
+        problems.push(
+          `${where}: ${word} is a literal size; use an --ah-* property from the design tokens.`,
+        );
+      } else if (!STYLE_KEYWORDS.has(word.toLowerCase())) {
+        problems.push(
+          `${where}: "${word}" may be a color; colors come from --vscode-* theme variables.`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * Every STYLE_OVERRIDES selector must appear in the stylesheet behind the
+ * prefix that outranks it, in a rule that sets one of the properties the
+ * upstream rule sets.
+ */
+export function overrideProblems(css, overrides = STYLE_OVERRIDES) {
+  const rules = cssSelectors(css);
+  const problems = [];
+  for (const o of overrides) {
+    const want = overrideSelector(o.selector);
+    const hits = rules.filter((r) => r.selector === want);
+    if (hits.length === 0) {
+      problems.push(
+        `no rule for ${JSON.stringify(want)}; it must repeat the upstream selector to outrank it.`,
+      );
+      continue;
+    }
+    const props = Object.keys(o.upstream);
+    if (!hits.some((r) => cssDeclarations(`{${r.body}}`).some((d) => props.includes(d.prop)))) {
+      problems.push(`${JSON.stringify(want)} sets none of ${props.join(', ')}.`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Scope rules for the style patch: it adds the stylesheet, may change other
+ * .css files, and changes no other file except the loader, which gains
+ * exactly the load line and loses nothing.
+ */
+export function stylePatchProblems(name, body, overrides = STYLE_OVERRIDES) {
+  const problems = [];
+  const sections = patchSections(body);
+  for (const s of sections) {
+    if (s.file === STYLE_PATCH.loader) {
+      if (s.removed.length > 0 || s.added.length !== 1 || s.added[0] !== STYLE_PATCH.loadLine) {
+        problems.push(
+          `${name} may only add ${JSON.stringify(STYLE_PATCH.loadLine)} to ${s.file}, nothing else.`,
+        );
+      }
+    } else if (!s.file.endsWith('.css')) {
+      problems.push(
+        `${name} changes ${s.file}; a style patch may change only .css files and the load line.`,
+      );
+    }
+  }
+  if (!sections.some((s) => s.file === STYLE_PATCH.loader)) {
+    problems.push(`${name} does not load its stylesheet from ${STYLE_PATCH.loader}.`);
+  }
+  const css = styleSheetFromPatch(body);
+  if (css === null) problems.push(`${name} does not add ${STYLE_PATCH.stylesheet}.`);
+  else {
+    problems.push(...styleSheetProblems(css).map((p) => `${name}: ${p}`));
+    problems.push(...overrideProblems(css, overrides).map((p) => `${name}: ${p}`));
+  }
+  return problems;
+}
+
+/**
  * Check the series against the patch directory. `files` is the directory
  * listing (names only); `readPatch(name)` returns a patch's text.
  */
@@ -211,6 +570,7 @@ export function validatePatchDir(seriesText, files, readPatch) {
       );
     }
     errors.push(...patchProblems(n, body));
+    if (n === STYLE_PATCH.name) errors.push(...stylePatchProblems(n, body));
   }
   const listed = new Set(names);
   for (const f of files) {

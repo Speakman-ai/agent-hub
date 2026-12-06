@@ -1,5 +1,6 @@
 // What our patches remove from code-server, and the checks that keep it
-// removed. Two places run them:
+// removed, plus the checks that the style patch's stylesheet is loaded and
+// shipped. Two places run them:
 //
 // - checkSource: the patched source tree, right after apply.sh, so a patch that
 //   applies but no longer does its job fails in the Finalize apply check, long
@@ -9,6 +10,8 @@
 //   shipping.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
+
+import { STYLE_OVERRIDES, STYLE_PATCH } from './lib.mjs';
 
 export const AGENT_HUB_NAME = 'Agent Hub';
 
@@ -106,7 +109,29 @@ export const SOURCE_RULES = [
       "'toggleAccountsVisibility'",
     ],
   },
+  {
+    patch: STYLE_PATCH.name,
+    file: STYLE_PATCH.loader,
+    what: 'the line that loads the Agent Hub stylesheet',
+    present: [STYLE_PATCH.loadLine],
+  },
+  {
+    patch: STYLE_PATCH.name,
+    file: STYLE_PATCH.stylesheet,
+    what: 'the Agent Hub stylesheet',
+    present: [STYLE_PATCH.marker],
+  },
+  ...STYLE_OVERRIDES.map((o) => ({
+    patch: STYLE_PATCH.name,
+    file: o.file,
+    what: 'an upstream rule the Agent Hub stylesheet overrides (update STYLE_OVERRIDES and the stylesheet)',
+    present: [new RegExp(`(^|,|\\n)${escapeRegExp(o.selector)}\\s*(,|\\{)`, 'm')],
+  })),
 ];
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /** Paths that must not exist in the built release. */
 export const RELEASE_ABSENT_PATHS = [
@@ -115,6 +140,15 @@ export const RELEASE_ABSENT_PATHS = [
     patch: 'no-copilot-extension.diff',
     what: 'the built-in Copilot extension',
   },
+];
+
+/**
+ * Text that must be in at least one built stylesheet under lib/vscode/out:
+ * the workbench bundles its CSS imports, so a missing marker means the
+ * stylesheet was dropped from the build.
+ */
+export const RELEASE_PRESENT_CSS = [
+  { text: STYLE_PATCH.marker, patch: STYLE_PATCH.name, what: 'the Agent Hub stylesheet' },
 ];
 
 function hasMatch(text, needle) {
@@ -266,5 +300,23 @@ export function checkRelease(root, buildVersion) {
     isScannedReleaseFile,
   );
   problems.push(...hits);
+  problems.push(...missingReleaseCss(root));
   return { problems, scanned };
+}
+
+/** RELEASE_PRESENT_CSS entries found in no stylesheet of the release. */
+export function missingReleaseCss(root, wanted = RELEASE_PRESENT_CSS) {
+  const left = new Set(wanted);
+  const out = join(root, 'lib/vscode/out');
+  if (existsSync(out)) {
+    for (const rel of walk(root, out, (p) => p.endsWith('.css'))) {
+      const text = readFileSync(join(root, rel), 'utf8');
+      for (const w of left) if (text.includes(w.text)) left.delete(w);
+      if (left.size === 0) break;
+    }
+  }
+  return [...left].map(
+    (w) =>
+      `no stylesheet under lib/vscode/out has ${JSON.stringify(w.text)} (${w.patch}: ${w.what})`,
+  );
 }

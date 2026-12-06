@@ -4,3 +4,4 @@ no-builtin-ai.diff
 no-copilot-extension.diff
 no-web-walkthrough.diff
 no-accounts-entry.diff
+agent-hub-style.diff

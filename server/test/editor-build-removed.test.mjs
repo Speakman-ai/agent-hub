@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   MAX_PATCH_FILES,
+  STYLE_OVERRIDES,
+  STYLE_PATCH,
   buildVersion,
   parsePin,
   parseSeries,
@@ -14,6 +16,7 @@ import {
 } from '../../editor-build/scripts/lib.mjs';
 import {
   RELEASE_ABSENT_PATHS,
+  RELEASE_PRESENT_CSS,
   REMOVED_STRINGS,
   SOURCE_RULES,
   checkRelease,
@@ -103,10 +106,13 @@ describe('patch headers and scope', () => {
     for (const name of committedSeries) expect(readme).toContain(`| \`${name}\``);
   });
 
-  it('names only committed patches in the removed-UI rules', () => {
-    const named = [...REMOVED_STRINGS, ...SOURCE_RULES, ...RELEASE_ABSENT_PATHS].map(
-      (r) => r.patch,
-    );
+  it('names only committed patches in the source and release rules', () => {
+    const named = [
+      ...REMOVED_STRINGS,
+      ...SOURCE_RULES,
+      ...RELEASE_ABSENT_PATHS,
+      ...RELEASE_PRESENT_CSS,
+    ].map((r) => r.patch);
     for (const n of named) expect(committedSeries).toContain(n);
     for (const n of committedSeries) expect(named).toContain(n);
   });
@@ -193,6 +199,11 @@ function goodRelease(version) {
     JSON.stringify(['Agent Hub: {0}', 'Open Folder']),
   );
   write(root, 'lib/vscode/out/vs/workbench/workbench.web.main.internal.js', 'var x=1;');
+  write(
+    root,
+    'lib/vscode/out/vs/workbench/workbench.web.main.internal.css',
+    `html .monaco-workbench{${STYLE_PATCH.marker}:1}`,
+  );
   write(root, 'lib/vscode/extensions/git/package.json', '{"name":"git"}');
   return root;
 }
@@ -286,8 +297,15 @@ describe('checkSource', () => {
     const byFile = new Map();
     for (const rule of SOURCE_RULES) {
       const parts = byFile.get(rule.file) ?? [];
-      for (const p of rule.present ?? [])
-        parts.push(typeof p === 'string' ? p : SAMPLES[rule.file]);
+      for (const p of rule.present ?? []) {
+        // The style patch's override rules match upstream selectors, which the patch does not write.
+        const override = STYLE_OVERRIDES.find(
+          (o) => o.file === rule.file && p.test?.(`${o.selector} {`),
+        );
+        parts.push(
+          typeof p === 'string' ? p : override ? `${override.selector} {\n}` : SAMPLES[rule.file],
+        );
+      }
       byFile.set(rule.file, parts);
     }
     for (const [file, parts] of byFile) write(root, file, parts.join('\n'));
