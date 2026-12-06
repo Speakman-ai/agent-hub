@@ -31,6 +31,11 @@ vi.stubGlobal('fetch', fetchMock);
 import FinalizeButton, { pushConfirmMessage } from './FinalizeButton';
 import { api } from '../../utils/api';
 import { useFinalizeRun } from '../../hooks/useFinalizeRun';
+import { useCodeViewHeld } from '../codeview/useWorkbenchRect';
+
+function WorkbenchHoldProbe() {
+  return <span data-testid="workbench-held">{String(useCodeViewHeld())}</span>;
+}
 
 const setHookState = (state: any) => {
   (useFinalizeRun as any).mockReturnValue({
@@ -442,41 +447,46 @@ describe('FinalizeButton', () => {
     expect(screen.queryByTestId('finalize-push-to-github-button')).not.toBeInTheDocument();
   });
 
-  it('pushes without a confirm when both phases passed on the same commit', async () => {
-    window.confirm = vi.fn(() => true);
-    setHookState({
-      run: { id: 'run-ready', status: 'ready_to_push', phase: null, mode: 'full' },
-      status: 'ready_to_push',
-      phase: null,
-      isActive: false,
-      isTerminal: false,
-      phases: {
-        checks: {
-          run_id: 'run-ready',
-          status: 'ready_to_push',
-          mode: 'full',
-          validated_head_sha: 'sha1',
+  it.each(['default', 'titlebar'])(
+    'pushes from %s without a confirm when both phases passed on the same commit',
+    async (variant) => {
+      window.confirm = vi.fn(() => true);
+      setHookState({
+        run: { id: 'run-ready', status: 'ready_to_push', phase: null, mode: 'full' },
+        status: 'ready_to_push',
+        phase: null,
+        isActive: false,
+        isTerminal: false,
+        phases: {
+          checks: {
+            run_id: 'run-ready',
+            status: 'ready_to_push',
+            mode: 'full',
+            validated_head_sha: 'sha1',
+          },
+          review: {
+            run_id: 'run-ready',
+            status: 'ready_to_push',
+            mode: 'full',
+            validated_head_sha: 'sha1',
+          },
         },
-        review: {
-          run_id: 'run-ready',
-          status: 'ready_to_push',
-          mode: 'full',
-          validated_head_sha: 'sha1',
-        },
-      },
-    });
-    (api.pushFinalizeRun as any).mockResolvedValue({
-      ok: true,
-      pr_url: 'https://github.com/x/y/pull/1',
-    } as any);
-    render(<FinalizeButton {...baseProps} />);
-    const pushBtn = await screen.findByTestId('finalize-push-to-github-button');
-    fireEvent.click(pushBtn as any);
-    await waitFor(() => {
-      expect(api.pushFinalizeRun).toHaveBeenCalledWith('proj-1', 'run-ready');
-    });
-    expect(window.confirm).not.toHaveBeenCalled();
-  });
+      });
+      (api.pushFinalizeRun as any).mockResolvedValue({
+        ok: true,
+        pr_url: 'https://github.com/x/y/pull/1',
+      } as any);
+      render(<FinalizeButton {...baseProps} variant={variant} />);
+      if (variant === 'titlebar')
+        fireEvent.click(screen.getByRole('button', { name: 'Finalize options' }));
+      const pushBtn = await screen.findByTestId('finalize-push-to-github-button');
+      fireEvent.click(pushBtn as any);
+      await waitFor(() => {
+        expect(api.pushFinalizeRun).toHaveBeenCalledWith('proj-1', 'run-ready');
+      });
+      expect(window.confirm).not.toHaveBeenCalled();
+    },
+  );
 
   it('treats push-step infra_error with validated_head_sha as still finalized', async () => {
     // Auto-push can fail after gates (stale lease, etc.) and leave the run at
@@ -641,6 +651,31 @@ describe('FinalizeButton', () => {
       expect(window.confirm).toHaveBeenCalled();
     });
     expect(api.pushFinalizeRun).not.toHaveBeenCalled();
+  });
+
+  it('keeps Finalize options in a downward menu with the existing actions and an editor hold', async () => {
+    render(
+      <>
+        <FinalizeButton {...baseProps} variant="titlebar" />
+        <WorkbenchHoldProbe />
+      </>,
+    );
+    expect(screen.getByTestId('finalize-button')).toHaveAttribute(
+      'title',
+      expect.stringContaining('Rebase'),
+    );
+    expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Finalize options' }));
+    expect(screen.getByRole('dialog', { name: 'Finalize options' })).toHaveClass('top-full');
+    expect(await screen.findByTestId('finalize-push-to-github-button')).toBeEnabled();
+    expect(screen.getByTestId('workbench-held')).toHaveTextContent('true');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByTestId('workbench-held')).toHaveTextContent('false');
+    expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
+    fireEvent.click(screen.getByTestId('finalize-button'));
+    await waitFor(() =>
+      expect(api.startFinalizeRun).toHaveBeenCalledWith('proj-1', 'card-1', { mode: 'full' }),
+    );
   });
 
   it('honors the compact variant by applying tighter padding classes', () => {

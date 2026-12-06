@@ -22,6 +22,7 @@ import EpicView from '../EpicView';
 import { ActiveTaskSessionsProvider } from '../ActiveTaskSessionsContext';
 import { HubPanelNoEpic, panelClickCapture } from '../HubPanelShell';
 import CodeViewCardTab from './CodeViewCardTab';
+import type { SessionView } from './sessionViews';
 import type { CodeViewController } from './useCodeView';
 import { useCodeViewSession } from './useCodeViewSession';
 import { useCodeViewHeld, useModalDialogHold, useWorkbenchRect } from './useWorkbenchRect';
@@ -425,35 +426,43 @@ export default function CodeViewFrame({
   );
 }
 
-/** The session header's Chat / Code switch, until the title bar draws one. */
+/** Four views of the selected session; Code is offered only where it can run. */
 export function CodeViewToggle({
   view,
   onChange,
+  codeOffered = true,
+  codeDisabledReason = null,
 }: {
-  view: 'chat' | 'code';
-  onChange: (view: 'chat' | 'code') => void;
+  view: SessionView;
+  onChange: (view: SessionView) => void;
+  codeOffered?: boolean;
+  codeDisabledReason?: string | null;
 }) {
   return (
     <div
       role="group"
       aria-label="Session view"
-      className="hidden flex-shrink-0 items-center rounded-md border border-gh-border bg-gh-subtle p-0.5 text-[11px] sm:inline-flex"
+      className="inline-flex flex-shrink-0 items-center rounded-md border border-gh-border bg-gh-subtle p-0.5 text-[11px]"
       data-testid="code-view-toggle"
     >
-      {(['chat', 'code'] as const).map((id) => (
-        <button
-          key={id}
-          type="button"
-          aria-pressed={view === id}
-          onClick={() => onChange(id)}
-          className={`rounded px-2 py-0.5 ${
-            view === id ? 'bg-gh-overlay text-gh-fg' : 'text-gh-muted hover:text-gh-fg'
-          }`}
-          data-testid={`code-view-toggle-${id}`}
-        >
-          {id === 'chat' ? 'Chat' : 'Code'}
-        </button>
-      ))}
+      {(['chat', 'code', 'board', 'wiki'] as const)
+        .filter((id) => id !== 'code' || codeOffered || codeDisabledReason)
+        .map((id) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={view === id}
+            disabled={id === 'code' && !codeOffered}
+            title={id === 'code' ? (codeDisabledReason ?? undefined) : undefined}
+            onClick={() => onChange(id)}
+            className={`rounded px-2 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
+              view === id ? 'bg-gh-overlay text-gh-fg' : 'text-gh-muted hover:text-gh-fg'
+            }`}
+            data-testid={`code-view-toggle-${id}`}
+          >
+            {id[0].toUpperCase() + id.slice(1)}
+          </button>
+        ))}
     </div>
   );
 }

@@ -41,6 +41,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** Platform string (darwin, win32, linux). */
   platform: process.platform,
 
+  /** Main window uses native Windows controls over the web title bar. */
+  titleBarOverlay: process.platform === 'win32',
+
   /**
    * CPU architecture to pick a DMG for (arm64, x64, ia32). This is the
    * *machine's* architecture, not the binary's: an Intel build running under

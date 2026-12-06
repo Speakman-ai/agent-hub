@@ -46,6 +46,9 @@ import { readSelectedOrganization, writeSelectedOrganization } from './utils/sid
 import NotificationBell, { NOTIFICATION_WS_EVENT } from './components/NotificationBell';
 import type { NotificationTarget } from './utils/notificationTarget';
 import BrandLogo from './components/BrandLogo';
+import { layout as layoutTokens } from '@shared/designTokens';
+import { desktopTitleBarInsets } from './components/codeview/DesktopSessionTitleBar';
+import { sessionCodeViewChoice } from './components/codeview/sessionViews';
 import TopBar from './components/TopBar';
 import ChatMessage from './components/ChatMessage';
 import ThinkingIndicator from './components/ThinkingIndicator';
@@ -5625,6 +5628,8 @@ export default function App({ initialView }: any = {}) {
     session: activeSession ?? null,
     projectId: activeChatProject?.id ?? null,
     onSessionPage: currentView === 'chat' && !!activeSessionId,
+    currentView,
+    wikiProjectId,
     insertIntoComposer: (text) => messageInputRef.current?.insertBlock?.(text) === true,
     sendToAgent: (text) => void handleSend(text),
     notify: (message) => showToast(message, 'warning', 6000),
@@ -7874,25 +7879,152 @@ export default function App({ initialView }: any = {}) {
     </HubChatRefOpenContext.Provider>
   );
 
+  const desktopSessionBar =
+    isElectron && !panelMode && shellMode !== 'simple' && codeView.sessionViewActive;
+  const sessionFinalizeAction =
+    activeSessionId && activeChatProject?.id ? (
+      <>
+        {cloudFinalizeAvailable && !cloudHandedOff[activeSessionId] ? (
+          <button
+            type="button"
+            data-testid="cloud-finalize-open"
+            disabled={!connected}
+            onClick={() => setCloudFinalizeOpen(true)}
+            title={`Push this branch and finalize it on ${activeChatProject.remoteLink.projectName}`}
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-900/50 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800/70 disabled:opacity-60"
+          >
+            <CloudUpload size={14} className="shrink-0" />
+            Finalize
+          </button>
+        ) : null}
+        {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
+          <FinalizeButton
+            variant={desktopSessionBar ? 'titlebar' : 'default'}
+            projectId={activeChatProject.id}
+            cardId={activeSession?.card_id ?? null}
+            sessionId={activeSessionId}
+            branchLabel={activeSession?.worktree_branch || ''}
+            pendingChanges={changesReady[activeSessionId] ?? null}
+            onError={(msg: any) => showToast(msg, 'error', 8000)}
+            hosted={activeChatProject?.gitHost === 'agenthub'}
+            isResolveSession={isResolvePrSessionTitle(activeSession?.name)}
+            desktopRun={
+              activeRunsOnDesktop
+                ? {
+                    block: desktopRunFinalizeBlock(activeSession, clientMachineId()),
+                    machineId: clientMachineId(),
+                  }
+                : null
+            }
+          />
+        )}
+      </>
+    ) : null;
+  const sessionAutomationAction =
+    activeSessionId && activeChatProject?.id ? (
+      <FinalizeAutomationSelect
+        variant={desktopSessionBar ? 'menu' : 'default'}
+        sessionId={activeSessionId}
+        session={activeSession}
+        agent={activeAgent}
+        project={activeChatProject}
+        disabled={!connected}
+        legacyAskMode={Number(activeSession?.ask_mode ?? 0) !== 0}
+        onControlChange={handleSessionControlChange}
+        onError={(msg: any) => showToast(msg, 'error', 8000)}
+      />
+    ) : null;
+  const sessionTopBar = (
+    <TopBar
+      desktopTitleBar={
+        desktopSessionBar
+          ? {
+              projectName: activeChatProject?.name,
+              onRename: (name: string) => handleRenameSession(activeSessionId, name),
+              finalizeAction: sessionFinalizeAction,
+              automationAction: sessionAutomationAction,
+              finalizeStatus:
+                finalizeStatusBySession[activeSessionId] ?? activeSession?.finalize_status,
+            }
+          : null
+      }
+      agent={chatAgent}
+      accentColor={chatAccentColor}
+      onNewSession={handleNewSession}
+      onToggleSidebar={() => {
+        if (isElectron) setSidebarCollapsed(false);
+        else setSidebarOpen((prev: any) => !prev);
+      }}
+      sessionEngine={sessionEngine}
+      onEngineChange={handleEngineChange}
+      sessionModel={sessionModel}
+      onModelChange={handleModelChange}
+      sessionReasoningEffort={sessionReasoningEffort}
+      onReasoningEffortChange={handleReasoningEffortChange}
+      computerToolOn={resolveComputerToolEnabled(
+        chatAgent?.computerToolEnabled,
+        activeSession?.computer_tool_enabled,
+      )}
+      computerToolSetting={describeComputerToolSetting(
+        chatAgent?.computerToolEnabled,
+        activeSession?.computer_tool_enabled,
+      )}
+      onComputerToolChange={handleComputerToolChange}
+      modelConfig={modelConfig}
+      messages={messages}
+      activeSessionId={activeSessionId}
+      activeSessionState={activeSessionState}
+      activeSessionPollerNextRunAt={activeSession?.poller_next_run_at ?? null}
+      backgroundShellWatch={
+        activeSessionId ? deriveWatchIndicator(backgroundShellsBySession[activeSessionId]) : null
+      }
+      projectId={
+        workflowEditRoute?.projectId ||
+        projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId))?.id
+      }
+      remoteLink={
+        projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId))?.remoteLink ??
+        null
+      }
+      desktopRunSession={activeSession ?? null}
+      showOnDemandReview={!panelRoute}
+      viewToggle={
+        isElectron ? (
+          <CodeViewToggle
+            view={codeView.view}
+            onChange={codeView.setView}
+            {...sessionCodeViewChoice(activeSession, codeView.offered)}
+          />
+        ) : null
+      }
+      showToast={showToast}
+      onOpenForward={() => setShowForward(true)}
+      canForward={!!activeSessionId && filterForwardTargets(agents, activeAgent).length > 0}
+    />
+  );
+
   return (
     <div
       className="flex flex-col h-dvh max-h-dvh overflow-hidden bg-gray-950 text-gray-100"
       data-shell-mode={shellMode}
     >
       {/* Electron title bar — draggable region for window movement */}
-      {isElectron && !panelMode && (
-        <div
-          className="electron-drag flex-shrink-0 bg-gray-900 border-b border-gray-800 flex items-center justify-center relative"
-          style={{ height: isMac ? 38 : 32 }}
-        >
-          {/* Spacer for macOS traffic lights (left side) */}
-          {isMac && <div style={{ width: 78 }} />}
-          <span className="flex-1 flex items-center justify-center select-none">
-            <BrandLogo size="sm" />
-          </span>
-          {isMac && <div style={{ width: 78 }} />}
-        </div>
-      )}
+      {desktopSessionBar
+        ? sessionTopBar
+        : isElectron &&
+          !panelMode && (
+            <div
+              className="electron-drag flex-shrink-0 bg-gray-900 border-b border-gray-800 flex items-center justify-center relative"
+              style={{ height: layoutTokens.titleBar, ...desktopTitleBarInsets() }}
+            >
+              {/* Spacer for macOS traffic lights (left side) */}
+              {isMac && <div style={{ width: 78 }} />}
+              <span className="flex-1 flex items-center justify-center select-none">
+                <BrandLogo size="sm" />
+              </span>
+              {isMac && <div style={{ width: 78 }} />}
+            </div>
+          )}
 
       <div className="flex w-full min-h-0 min-w-0 max-w-full flex-1 overflow-x-hidden">
         {/* Mobile sidebar overlay */}
@@ -8245,62 +8377,7 @@ export default function App({ initialView }: any = {}) {
                       </button>
                     </div>
                   )}
-                  {shellMode !== 'simple' && (
-                    <TopBar
-                      agent={chatAgent}
-                      accentColor={chatAccentColor}
-                      onNewSession={handleNewSession}
-                      onToggleSidebar={() => setSidebarOpen((prev: any) => !prev)}
-                      sessionEngine={sessionEngine}
-                      onEngineChange={handleEngineChange}
-                      sessionModel={sessionModel}
-                      onModelChange={handleModelChange}
-                      sessionReasoningEffort={sessionReasoningEffort}
-                      onReasoningEffortChange={handleReasoningEffortChange}
-                      computerToolOn={resolveComputerToolEnabled(
-                        chatAgent?.computerToolEnabled,
-                        activeSession?.computer_tool_enabled,
-                      )}
-                      computerToolSetting={describeComputerToolSetting(
-                        chatAgent?.computerToolEnabled,
-                        activeSession?.computer_tool_enabled,
-                      )}
-                      onComputerToolChange={handleComputerToolChange}
-                      modelConfig={modelConfig}
-                      messages={messages}
-                      activeSessionId={activeSessionId}
-                      activeSessionState={activeSessionState}
-                      activeSessionPollerNextRunAt={activeSession?.poller_next_run_at ?? null}
-                      backgroundShellWatch={
-                        activeSessionId
-                          ? deriveWatchIndicator(backgroundShellsBySession[activeSessionId])
-                          : null
-                      }
-                      projectId={
-                        workflowEditRoute?.projectId ||
-                        projects.find((p: any) =>
-                          p.agents?.some((a: any) => a.id === activeAgentId),
-                        )?.id
-                      }
-                      remoteLink={
-                        projects.find((p: any) =>
-                          p.agents?.some((a: any) => a.id === activeAgentId),
-                        )?.remoteLink ?? null
-                      }
-                      desktopRunSession={activeSession ?? null}
-                      showOnDemandReview={!panelRoute}
-                      viewToggle={
-                        codeView.offered ? (
-                          <CodeViewToggle view={codeView.view} onChange={codeView.setView} />
-                        ) : null
-                      }
-                      showToast={showToast}
-                      onOpenForward={() => setShowForward(true)}
-                      canForward={
-                        !!activeSessionId && filterForwardTargets(agents, activeAgent).length > 0
-                      }
-                    />
-                  )}
+                  {shellMode !== 'simple' && !desktopSessionBar && sessionTopBar}
 
                   {shellMode !== 'simple' && organizationComputerChat && (
                     <OrganizationComputerBar
@@ -9102,7 +9179,7 @@ export default function App({ initialView }: any = {}) {
               ) : (
                 <CodeViewFrame
                   controller={codeView}
-                  onOpenView={openMainView}
+                  onOpenView={codeView.openMainView}
                   epic={{
                     project: activeChatProject,
                     agents,
@@ -9952,16 +10029,7 @@ export default function App({ initialView }: any = {}) {
                             )}
                             {activeSessionId && activeChatProject?.id ? (
                               <>
-                                <FinalizeAutomationSelect
-                                  sessionId={activeSessionId}
-                                  session={activeSession}
-                                  agent={activeAgent}
-                                  project={activeChatProject}
-                                  disabled={!connected}
-                                  legacyAskMode={Number(activeSession?.ask_mode ?? 0) !== 0}
-                                  onControlChange={handleSessionControlChange}
-                                  onError={(msg: any) => showToast(msg, 'error', 8000)}
-                                />
+                                {!desktopSessionBar && sessionAutomationAction}
                                 <EpicPlanningToggle
                                   session={activeSession}
                                   projectId={activeChatProject?.id}
@@ -9981,42 +10049,7 @@ export default function App({ initialView }: any = {}) {
                                   }}
                                   onError={(msg: string) => showToast(msg, 'error', 8000)}
                                 />
-                                {cloudFinalizeAvailable && !cloudHandedOff[activeSessionId] ? (
-                                  <button
-                                    type="button"
-                                    data-testid="cloud-finalize-open"
-                                    disabled={!connected}
-                                    onClick={() => setCloudFinalizeOpen(true)}
-                                    title={`Push this branch and finalize it on ${activeChatProject.remoteLink.projectName}`}
-                                    className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-900/50 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800/70 disabled:opacity-60"
-                                  >
-                                    <CloudUpload size={14} className="shrink-0" />
-                                    Finalize
-                                  </button>
-                                ) : null}
-                                {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
-                                  <FinalizeButton
-                                    projectId={activeChatProject.id}
-                                    cardId={activeSession?.card_id ?? null}
-                                    sessionId={activeSessionId}
-                                    branchLabel={activeSession?.worktree_branch || ''}
-                                    pendingChanges={changesReady[activeSessionId] ?? null}
-                                    onError={(msg: any) => showToast(msg, 'error', 8000)}
-                                    hosted={activeChatProject?.gitHost === 'agenthub'}
-                                    isResolveSession={isResolvePrSessionTitle(activeSession?.name)}
-                                    desktopRun={
-                                      activeRunsOnDesktop
-                                        ? {
-                                            block: desktopRunFinalizeBlock(
-                                              activeSession,
-                                              clientMachineId(),
-                                            ),
-                                            machineId: clientMachineId(),
-                                          }
-                                        : null
-                                    }
-                                  />
-                                )}
+                                {!desktopSessionBar && sessionFinalizeAction}
                                 {/* Not gated on Consult: a shipped session flips to Consult,
                                     which is when the post-merge button is needed. */}
                                 {!chatProjectIsWorkflow &&
@@ -10059,16 +10092,7 @@ export default function App({ initialView }: any = {}) {
                           onNewSession={() => handleNewSession()}
                         />
                       ) : null}
-                      {cloudFinalizeOpen && cloudFinalizeAvailable && activeSessionId ? (
-                        <CloudFinalizeDialog
-                          sessionId={activeSessionId}
-                          onClose={() => setCloudFinalizeOpen(false)}
-                          onHandedOff={() => {
-                            setCloudHandedOff((prev) => ({ ...prev, [activeSessionId]: true }));
-                          }}
-                          onAttempted={() => setCloudHandoffRefresh((n) => n + 1)}
-                        />
-                      ) : null}
+
                       {/* Input */}
                       <div className="shrink-0">
                         {activeSessionWorkspaceEnsureError && messages.length > 0 && (
@@ -10364,6 +10388,19 @@ export default function App({ initialView }: any = {}) {
             </>
           )}
         </HubPanelFrame>
+        {cloudFinalizeOpen &&
+        cloudFinalizeAvailable &&
+        activeSessionId &&
+        (desktopSessionBar || currentView === 'chat') ? (
+          <CloudFinalizeDialog
+            sessionId={activeSessionId}
+            onClose={() => setCloudFinalizeOpen(false)}
+            onHandedOff={() => {
+              setCloudHandedOff((prev) => ({ ...prev, [activeSessionId]: true }));
+            }}
+            onAttempted={() => setCloudHandoffRefresh((n) => n + 1)}
+          />
+        ) : null}
         {(panelRoute?.projectId || codeView.session?.projectId) && panelLog && (
           <FinalizeStepLogModal
             open

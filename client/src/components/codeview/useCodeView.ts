@@ -21,7 +21,8 @@ import {
   type MainViewTarget,
 } from './codeViewModel';
 
-export type SessionView = 'chat' | 'code';
+import { sessionViewTarget, sessionViewForTarget, type SessionView } from './sessionViews';
+export type { SessionView } from './sessionViews';
 
 interface CodeViewSession {
   id?: string | null;
@@ -41,6 +42,9 @@ export interface UseCodeViewParams {
   projectId: string | null;
   /** The session page (chat view of a session) is what the main window shows. */
   onSessionPage: boolean;
+  /** Main route, so Board/Wiki reached through this session keep its title bar. */
+  currentView?: string;
+  wikiProjectId?: string | null;
   /** Insert text into the session composer; false when it is not mounted yet. */
   insertIntoComposer: (text: string) => boolean;
   sendToAgent: (text: string) => void;
@@ -56,7 +60,7 @@ export interface UseCodeViewParams {
 
 /**
  * The session page's Code view: whether it is offered for the active session,
- * which of Chat or Code the person picked, the chat column's tab and saved
+ * which of Chat, Code, Board or Wiki the person picked, the chat column's tab and saved
  * layout, and the editor's requests (composer inserts, tab focus, the chat
  * toggle) routed to the column.
  */
@@ -69,18 +73,47 @@ export function useCodeView(params: UseCodeViewParams) {
   const sessionId = session?.id ?? null;
   const offered = enabled && !!projectId && codeViewOffered(session, api);
   const [viewBySession, setViewBySession] = useState<Record<string, SessionView>>({});
-  const view: SessionView = (sessionId && viewBySession[sessionId]) || 'chat';
+  const savedView: SessionView = (sessionId && viewBySession[sessionId]) || 'chat';
+  const [pageOwner, setPageOwner] = useState<{ sessionId: string; view: SessionView } | null>(null);
+  const ownedTarget = pageOwner && projectId ? sessionViewTarget(pageOwner.view, projectId) : null;
+  const ownsPage =
+    pageOwner?.sessionId === sessionId &&
+    !!ownedTarget &&
+    params.currentView === ownedTarget.view &&
+    (ownedTarget.view !== 'wiki' || params.wikiProjectId === projectId);
+  const sessionViewActive = enabled && !!sessionId && !!projectId && (onSessionPage || ownsPage);
+  const view =
+    (savedView === 'code' && !offered) ||
+    (onSessionPage && (savedView === 'board' || savedView === 'wiki'))
+      ? 'chat'
+      : savedView;
   const onScreen = offered && onSessionPage && view === 'code';
 
   const setView = useCallback(
     (next: SessionView) => {
-      if (!sessionId) return;
+      if (!sessionId || !projectId || (next === 'code' && !offered)) return;
+      setPageOwner(next === 'board' || next === 'wiki' ? { sessionId, view: next } : null);
+      latest.current.openView(sessionViewTarget(next, projectId));
       setViewBySession((prev) =>
         prev[sessionId] === next ? prev : { ...prev, [sessionId]: next },
       );
     },
-    [sessionId],
+    [sessionId, projectId, offered],
   );
+
+  // Keep view choices in memory per session. A route opened independently of
+  // the switch does not acquire the selected session's title bar.
+  useEffect(() => {
+    if (params.currentView !== undefined && !ownsPage) setPageOwner(null);
+  }, [params.currentView, params.wikiProjectId, sessionId, ownsPage]);
+  const previousSession = useRef(sessionId);
+  useEffect(() => {
+    const changed = previousSession.current !== sessionId;
+    previousSession.current = sessionId;
+    if (changed && onSessionPage && (savedView === 'board' || savedView === 'wiki')) {
+      setView(savedView);
+    }
+  }, [sessionId, onSessionPage, savedView, setView]);
 
   const [layout, setLayoutState] = useState<CodeViewLayout>(() => readCodeViewLayout());
   const updateLayout = useCallback((patch: Partial<CodeViewLayout>) => {
@@ -151,6 +184,11 @@ export function useCodeView(params: UseCodeViewParams) {
   const applyRoute = useCallback(
     (route: CodeViewRoute) => {
       if (route.kind === 'view') {
+        const next = projectId ? sessionViewForTarget(route.target, projectId) : null;
+        if (next && sessionId) {
+          setViewBySession((prev) => ({ ...prev, [sessionId]: next }));
+          setPageOwner({ sessionId, view: next });
+        }
         latest.current.openView(route.target);
         return;
       }
@@ -159,7 +197,7 @@ export function useCodeView(params: UseCodeViewParams) {
       const log = route.log as { log?: PanelLogTarget } | undefined;
       if (log?.log) latest.current.openLog(log.log);
     },
-    [updateLayout],
+    [updateLayout, projectId, sessionId],
   );
 
   const openLink = useCallback(
@@ -234,6 +272,9 @@ export function useCodeView(params: UseCodeViewParams) {
     offered,
     view,
     setView,
+    sessionViewActive,
+    /** All editor and column navigation shares the title bar's view state. */
+    openMainView: (target: MainViewTarget) => applyRoute({ kind: 'view', target }),
     /** The Code view is on the main window's screen now. */
     onScreen,
     session: ref,

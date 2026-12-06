@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FlaskConical, Loader2, Upload, Square, CheckCircle2, AlertTriangle } from 'lucide-react';
+import {
+  FlaskConical,
+  Loader2,
+  Upload,
+  Square,
+  CheckCircle2,
+  AlertTriangle,
+  ChevronDown,
+} from 'lucide-react';
+import TitleBarMenu from '../codeview/TitleBarMenu';
 import { finalizeReviewEngineOffer } from '@shared/utils/finalizePhaseDetail';
 import { FinalizeEngineChoice } from './FinalizeReviewEngineBlock';
 import {
@@ -293,7 +302,8 @@ export default function FinalizeButton({
     }
   }, [projectId, runId, stopping, onError]);
 
-  const compact = variant === 'compact';
+  const titleBar = variant === 'titlebar';
+  const compact = variant === 'compact' || titleBar;
   const isMenu = variant === 'menu';
   const runningStep = steps.find((s: any) => s.state === 'running');
   let phaseLabel = inFlight
@@ -361,51 +371,8 @@ export default function FinalizeButton({
   const selectedLabel = runPassed ? selectedRunLabel(run) : null;
   const forcedFull = runPassed && !selectedLabel ? forcedFullLabel(readTestSelection(run)) : null;
 
-  return (
-    <div
-      className={
-        isMenu
-          ? 'relative flex w-full flex-col'
-          : 'relative flex shrink-0 gap-2 sm:inline-flex sm:items-center sm:gap-1'
-      }
-    >
-      <button
-        type="button"
-        onClick={inFlight ? handleStop : handleStart}
-        disabled={inFlight ? !finalizeStoppable : triggerDisabled}
-        title={
-          compact
-            ? undefined
-            : inFlight
-              ? `Stop finalize — halts the run and waits for input (${phaseLabel}${activeSuffix})`
-              : noChangesOr(
-                  desktopRun
-                    ? 'Push this branch to the Hub; the session then runs on the Hub and Finalize starts there'
-                    : fullyValidated
-                      ? 'Tests and reviewer passed. Run again to re-finalize'
-                      : `Rebase, run CI checks and the reviewer${
-                          branchLabel ? ` · ${branchLabel}` : ''
-                        } (does not push)`,
-                )
-        }
-        aria-label={finalizeLabel}
-        aria-busy={inFlight}
-        data-testid="finalize-button"
-        className={triggerClasses(inFlight, fullyValidated)}
-      >
-        {inFlight ? (
-          finalizeStoppable ? (
-            <Square size={compact ? 12 : 14} className="shrink-0 fill-current" />
-          ) : (
-            <Loader2 size={compact ? 12 : 14} className="animate-spin shrink-0" />
-          )
-        ) : fullyValidated ? (
-          <CheckCircle2 size={compact ? 12 : 14} className="shrink-0 text-emerald-400" />
-        ) : (
-          <FlaskConical size={compact ? 12 : 14} />
-        )}
-        {finalizeLabel}
-      </button>
+  const secondaryActions = (
+    <>
       {inheritedLabel ? (
         inheritedHref ? (
           <a
@@ -449,7 +416,7 @@ export default function FinalizeButton({
           cardId={cardId ?? null}
           sessionId={sessionId}
           machineId={desktopRun?.machineId ?? null}
-          inline={isMenu}
+          inline={isMenu || titleBar}
         />
       ) : null}
       {showPush ? (
@@ -458,7 +425,7 @@ export default function FinalizeButton({
           onClick={handlePush}
           disabled={pushPending || !hasCommittableChanges}
           title={
-            compact
+            compact && !titleBar
               ? undefined
               : !hasCommittableChanges
                 ? noChangesHint
@@ -479,6 +446,66 @@ export default function FinalizeButton({
           Push changes
         </button>
       ) : null}
+    </>
+  );
+
+  return (
+    <div
+      className={
+        isMenu
+          ? 'relative flex w-full flex-col'
+          : 'relative flex shrink-0 gap-2 sm:inline-flex sm:items-center sm:gap-1'
+      }
+    >
+      <button
+        type="button"
+        onClick={inFlight ? handleStop : handleStart}
+        disabled={inFlight ? !finalizeStoppable : triggerDisabled}
+        title={
+          compact && !titleBar
+            ? undefined
+            : inFlight
+              ? `Stop finalize: halts the run and waits for input (${phaseLabel}${activeSuffix})`
+              : noChangesOr(
+                  desktopRun
+                    ? 'Push this branch to the Hub; the session then runs on the Hub and Finalize starts there'
+                    : fullyValidated
+                      ? 'Tests and reviewer passed. Run again to re-finalize'
+                      : `Rebase, run CI checks and the reviewer${
+                          branchLabel ? ` · ${branchLabel}` : ''
+                        } (does not push)`,
+                )
+        }
+        aria-label={finalizeLabel}
+        aria-busy={inFlight}
+        data-testid="finalize-button"
+        className={triggerClasses(inFlight, fullyValidated)}
+      >
+        {inFlight ? (
+          finalizeStoppable ? (
+            <Square size={compact ? 12 : 14} className="shrink-0 fill-current" />
+          ) : (
+            <Loader2 size={compact ? 12 : 14} className="animate-spin shrink-0" />
+          )
+        ) : fullyValidated ? (
+          <CheckCircle2 size={compact ? 12 : 14} className="shrink-0 text-emerald-400" />
+        ) : (
+          <FlaskConical size={compact ? 12 : 14} />
+        )}
+        {finalizeLabel}
+      </button>
+      {titleBar ? (
+        <TitleBarMenu
+          key={sessionId}
+          label="Finalize options"
+          icon={<ChevronDown size={14} />}
+          panelClassName="w-80 p-3 flex flex-col gap-2"
+        >
+          {secondaryActions}
+        </TitleBarMenu>
+      ) : (
+        secondaryActions
+      )}
     </div>
   );
 }

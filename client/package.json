@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "pretest": "node ./scripts/check-test-deps.mjs",
     "test": "vitest run",
+    "test:layout": "vitest run --config vitest.layout.config.ts",
     "test:watch": "node ./scripts/check-test-deps.mjs && vitest",
     "test:coverage": "node ./scripts/check-test-deps.mjs && vitest run --coverage",
     "typecheck": "tsc --noEmit"

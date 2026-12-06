@@ -1,6 +1,8 @@
 /** Electron preload bridge (see electron/preload). */
 interface ElectronAPI {
   isElectron?: boolean;
+  /** Windows native controls share the client title bar in this desktop build. */
+  titleBarOverlay?: boolean;
   getConnectionConfig?: (...args: any[]) => any;
   saveConnectionConfig?: (...args: any[]) => any;
   saveAuthToken?: (...args: any[]) => any;

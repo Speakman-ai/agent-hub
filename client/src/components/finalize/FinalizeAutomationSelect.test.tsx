@@ -17,6 +17,26 @@ describe('FinalizeAutomationSelect', () => {
     vi.clearAllMocks();
   });
 
+  it('expands automation inside a title-bar menu without opening above the window', async () => {
+    const onControlChange = vi.fn().mockResolvedValue(undefined);
+    render(
+      <FinalizeAutomationSelect
+        variant="menu"
+        sessionId={sid}
+        session={{ finalize_automation: 'manual' }}
+        onControlChange={onControlChange}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('finalize-automation-select'));
+    expect(screen.getByRole('listbox', { name: 'Runner automation' })).not.toHaveClass(
+      'bottom-full',
+    );
+    fireEvent.click(screen.getByTestId('finalize-automation-option-merge'));
+    await waitFor(() =>
+      expect(onControlChange).toHaveBeenCalledWith({ finalize_automation: 'merge' }),
+    );
+  });
+
   it('renders current session automation level', () => {
     render(<FinalizeAutomationSelect sessionId={sid} session={{ finalize_automation: 'push' }} />);
     expect(screen.getByTestId('finalize-automation-select')).toHaveTextContent('Build and Push');
