@@ -5,15 +5,6 @@ import {
   parseHubPane,
   type HubWorkspacePane,
 } from '@shared/utils/hub';
-import {
-  DEFAULT_PANEL_TAB,
-  PANEL_TABS,
-  buildPanelPath,
-  parsePanelLog,
-  parsePanelTab,
-  type PanelLogTarget,
-  type PanelTab,
-} from '@shared/utils/panelRoute';
 
 /**
  * Top-level navigation helpers for the web client.
@@ -78,8 +69,6 @@ export type NavigationState = {
   finalizeRunId?: string | null;
   /** Messaging shell. Present only when the simple chat view is the location. */
   shell?: 'simple' | null;
-  /** Set when the location is the compact Hub panel route. */
-  panel?: PanelRoute | null;
 };
 
 function cleanSegment(value: any) {
@@ -384,110 +373,7 @@ export function getInitialNavigation(requested?: any): NavigationState {
   if (typeof requested === 'string' && requested.trim() !== '') {
     return { view: requested };
   }
-  const panel =
-    typeof window !== 'undefined' && window.location
-      ? parsePanelPath(window.location.pathname, window.location.search)
-      : null;
-  if (panel) return panelNavigationState(panel);
   return readNavigationStateFromLocation() ?? { view: DEFAULT_VIEW, hubPane: DEFAULT_HUB_PANE };
-}
-
-/**
- * Navigation state for a panel route. The session is named so the normal
- * restore selects it; the Epic tab waits on the session's linked epic.
- */
-export function panelNavigationState(panel: PanelRoute): NavigationState {
-  return {
-    view: panelViewForTab(panel.tab, panel.projectId, panel.epicId),
-    projectId: panel.projectId,
-    hubPane: null,
-    sessionId: panel.sessionId,
-    agentId: panel.agentId ?? null,
-    ...(panel.cardId ? { cardId: panel.cardId } : {}),
-    panel,
-  };
-}
-
-/**
- * The compact Hub panel: one session's chat plus its project's board, epic
- * page and wiki, laid out to sit beside the desktop editor. It is a path
- * route (`/panel/<projectId>/session/<sessionId>/<tab>`) so the editor window
- * can load it directly, with an optional `?agent=` that skips the session
- * lookup.
- */
-export { PANEL_TABS, DEFAULT_PANEL_TAB, parsePanelTab, buildPanelPath };
-export type { PanelTab, PanelLogTarget };
-
-export type PanelRoute = {
-  projectId: string;
-  sessionId: string;
-  tab: PanelTab;
-  agentId?: string | null;
-  /** Board tab: the card the desktop editor asked the panel to open. */
-  cardId?: string | null;
-  /** Epic tab: the epic the desktop editor asked the panel to show. */
-  epicId?: string | null;
-  /** Chat tab: the Finalize step log the desktop editor asked the panel to open. */
-  log?: PanelLogTarget | null;
-  /** Whatever precedes `/panel` (a deployment path prefix, if any). */
-  basePath: string;
-};
-
-/** The Epic tab before the session's linked epic is known, or when it has none. */
-export const PANEL_NO_EPIC_VIEW = 'panel-epic';
-
-export function parsePanelPath(pathname?: unknown, search?: unknown): PanelRoute | null {
-  const raw = typeof pathname === 'string' ? pathname.trim() : '';
-  if (!raw) return null;
-  const parts = raw.split('/');
-  const anchor = parts.lastIndexOf('panel');
-  if (anchor === -1) return null;
-  const segments = parts.slice(anchor + 1).map((part) => {
-    try {
-      return decodeURIComponent(part);
-    } catch {
-      return '';
-    }
-  });
-  const [projectId, sessionKeyword, sessionId, tab] = segments;
-  if (!cleanSegment(projectId) || sessionKeyword !== 'session' || !cleanSegment(sessionId)) {
-    return null;
-  }
-  const params = new URLSearchParams(typeof search === 'string' ? search : '');
-  const route: PanelRoute = {
-    projectId: projectId.trim(),
-    sessionId: sessionId.trim(),
-    tab: parsePanelTab(tab || params.get('tab')),
-    agentId: cleanSegment(params.get('agent')),
-    basePath: parts.slice(0, anchor).join('/'),
-  };
-  const cardId = route.tab === 'board' ? cleanSegment(params.get('card')) : null;
-  const epicId = route.tab === 'epic' ? cleanSegment(params.get('epic')) : null;
-  if (cardId) route.cardId = cardId;
-  if (epicId) route.epicId = epicId;
-  const log = route.tab === 'chat' ? parsePanelLog(params) : null;
-  if (log) route.log = log;
-  return route;
-}
-
-/** The panel tab a top-level view belongs to, or null for a view outside the four tabs. */
-export function panelTabForView(view: unknown): PanelTab | null {
-  if (typeof view !== 'string') return null;
-  if (view === 'chat') return 'chat';
-  if (view.startsWith('kanban:')) return 'board';
-  if (view.startsWith('epic:') || view.startsWith('epics:') || view === PANEL_NO_EPIC_VIEW) {
-    return 'epic';
-  }
-  if (view === 'wiki') return 'wiki';
-  return null;
-}
-
-/** The view a panel tab shows. The Epic tab needs the session's linked epic. */
-export function panelViewForTab(tab: PanelTab, projectId: string, epicId?: string | null): string {
-  if (tab === 'board') return `kanban:${projectId}`;
-  if (tab === 'epic') return epicId ? `epic:${projectId}:${epicId}` : PANEL_NO_EPIC_VIEW;
-  if (tab === 'wiki') return 'wiki';
-  return 'chat';
 }
 
 export type PanelLinkTarget =

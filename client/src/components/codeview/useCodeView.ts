@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { currentHubUrl } from '../LocalSessionAction';
 import { useCodeModePanelBridge } from '../../hooks/useCodeModePanelBridge';
 import type { CodeModePanelApi, FileRef } from '../../utils/fileRef';
-import type { PanelLinkTarget, PanelLogTarget } from '../../utils/navigation';
+import type { PanelLinkTarget } from '../../utils/navigation';
+import type { PanelLogTarget } from '@shared/utils/editorNavigation';
 import { codeViewRefSearchApi } from '../../utils/codeRefs';
 import {
   clampChatWidth,
@@ -44,7 +45,7 @@ interface CodeViewSession {
 }
 
 export interface UseCodeViewParams {
-  /** False where the session page has no header to switch from (the panel route, the simple shell). */
+  /** False where the session page has no header to switch from (the simple shell). */
   enabled: boolean;
   session: CodeViewSession | null;
   projectId: string | null;

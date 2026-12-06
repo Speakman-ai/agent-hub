@@ -267,7 +267,6 @@
       }
       /* design-tokens:end */
       :root {
-        --panel-width: 380px;
         --divider: var(--ah-divider-width);
       }
       * {
@@ -293,7 +292,7 @@
         left: 0;
         top: 0;
         bottom: 0;
-        right: calc(var(--panel-width) + var(--divider));
+        right: 0;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -328,16 +327,6 @@
       [hidden] {
         display: none !important;
       }
-      #divider {
-        position: absolute;
-        top: 0;
-        bottom: 0;
-        right: var(--panel-width);
-        width: var(--divider);
-        background: var(--ah-color-border-muted);
-        cursor: col-resize;
-        z-index: 2;
-      }
       #browser-divider {
         position: absolute;
         background: var(--ah-color-border-muted);
@@ -349,7 +338,6 @@
       }
       /* Native divider views own the wider pointer target above the panes.
          These shell separators retain keyboard resizing and focus styling. */
-      #divider:is(:hover, :focus-visible, .dragging),
       #browser-divider:is(:hover, :focus-visible, .dragging) {
         background: var(--ah-color-accent);
       }
@@ -358,31 +346,6 @@
       }
       body.dragging-rows {
         cursor: row-resize;
-      }
-      body.collapsed #divider,
-      body.collapsed #panel {
-        visibility: hidden;
-      }
-      #panel {
-        position: absolute;
-        top: 0;
-        bottom: 0;
-        right: 0;
-        width: var(--panel-width);
-        background: var(--ah-color-subtle);
-
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0;
-        color: var(--ah-color-muted);
-        text-align: center;
-        min-width: 0;
-        overflow: hidden;
-      }
-      #panel p {
-        user-select: text;
-        overflow-wrap: anywhere;
       }
       #browser {
         position: absolute;
@@ -1090,23 +1053,6 @@
           <div id="problems-empty" hidden>No problems on this tab.</div>
         </div>
       </section>
-      <div
-        id="divider"
-        class="code-pane-divider"
-        tabindex="0"
-        aria-label="Resize the panel"
-        role="separator"
-        aria-orientation="vertical"
-        title="Drag to resize"
-      ></div>
-      <aside id="panel" data-testid="code-mode-panel" aria-live="polite">
-        <div id="panel-loading" class="code-pane-state">Loading Agent Hub</div>
-        <div id="panel-offline" class="code-pane-state" data-state="offline" hidden>
-          <h2>Agent Hub is offline</h2>
-          <p id="panel-offline-detail"></p>
-          <button id="panel-retry" type="button">Retry</button>
-        </div>
-      </aside>
     </div>
     <script>
       (() => {
@@ -1116,11 +1062,6 @@
         const detail = document.getElementById('status-detail');
         const progress = document.getElementById('status-progress');
         const retry = document.getElementById('retry');
-        const divider = document.getElementById('divider');
-        const panelLoading = document.getElementById('panel-loading');
-        const panelOffline = document.getElementById('panel-offline');
-        const panelOfflineDetail = document.getElementById('panel-offline-detail');
-        const panelRetry = document.getElementById('panel-retry');
 
         const mb = (n) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -1173,7 +1114,6 @@
         }
 
         const editorArea = document.getElementById('editor');
-        const panelArea = document.getElementById('panel');
         const browserArea = document.getElementById('browser');
         const browserDivider = document.getElementById('browser-divider');
 
@@ -1187,19 +1127,13 @@
           el.style.bottom = 'auto';
         }
 
-        let panelWidth = 380;
         let lastLayout = null;
         api.onStatus(render);
         api.onLayout((layout) => {
           lastLayout = layout;
-          panelWidth = layout.panelWidth;
-          root.style.setProperty('--panel-width', `${layout.panelWidth}px`);
           root.style.setProperty('--divider', `${layout.divider}px`);
-          document.body.classList.toggle('collapsed', !!layout.collapsed);
           document.body.dataset.focus = layout.focused || '';
           if (layout.editor) place(editorArea, layout.editor);
-          if (layout.panel) place(panelArea, layout.panel);
-          if (layout.panelDivider) place(divider, layout.panelDivider);
           const b = layout.browser;
           browserArea.hidden = !b;
           browserDivider.hidden = !b;
@@ -1215,19 +1149,6 @@
               ? 'Move the browser beside the editor'
               : 'Move the browser below the editor';
           }
-        });
-        api.onPanel((panel) => {
-          const offline = panel.state === 'offline';
-          panelOffline.hidden = !offline;
-          panelLoading.hidden = offline;
-          if (offline) {
-            panelOfflineDetail.textContent = `Could not reach ${panel.host}. ${panel.message || ''} The editor keeps working.`;
-          }
-        });
-        panelRetry.addEventListener('click', () => {
-          panelOffline.hidden = true;
-          panelLoading.hidden = false;
-          api.retryPanel();
         });
         retry.addEventListener('click', () => {
           retry.hidden = true;
@@ -1259,20 +1180,6 @@
           el.addEventListener('pointercancel', up);
         }
 
-        divider.addEventListener('pointerdown', (e) => {
-          drag(divider, e, {
-            initial: panelWidth,
-            value: (ev) => window.innerWidth - ev.clientX,
-            show: (ev) => {
-              divider.style.left = `${ev.clientX}px`;
-            },
-            end: (value) => {
-              panelWidth = value;
-              api.dragEnd(value);
-            },
-          });
-        });
-
         browserDivider.addEventListener('pointerdown', (e) => {
           const b = lastLayout && lastLayout.browser;
           if (!b) return;
@@ -1302,12 +1209,6 @@
             (bottom ? b.rect.height : b.rect.width) + (event.key === grow ? 16 : -16),
           );
         });
-        divider.addEventListener('keydown', (event) => {
-          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-          event.preventDefault();
-          api.dragEnd(panelWidth + (event.key === 'ArrowLeft' ? 16 : -16));
-        });
-
         // The browser's tab strip and address bar. Main owns the tabs; this draws them.
         const tabsEl = document.getElementById('browser-tabs');
         const address = document.getElementById('browser-address');

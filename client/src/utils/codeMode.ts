@@ -1,5 +1,5 @@
 import { canOpenCodeModeHere, desktopRunMachineBoundReason } from '@shared/utils/desktopRunSession';
-import type { PanelTab } from '@shared/utils/panelRoute';
+import type { PanelTab } from '@shared/utils/editorNavigation';
 import { currentHubUrl } from '../components/LocalSessionAction';
 import { clientMachineId } from './clientMachine';
 

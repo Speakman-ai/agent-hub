@@ -17,7 +17,7 @@ import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
   DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
 } from '../shared/utils/desktopRunnerProtocol.js';
-import { PANEL_TABS, type PanelTab } from '../shared/utils/panelRoute.js';
+import { PANEL_TABS, type PanelTab } from '../shared/utils/editorNavigation.js';
 
 /** Page to main: open (or focus) the Code mode window for a session. */
 export const CODE_MODE_OPEN_CHANNEL = 'code-mode:open';

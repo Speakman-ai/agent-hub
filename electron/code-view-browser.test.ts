@@ -9,6 +9,9 @@ class FakeWebContents extends EventEmitter {
   loads: string[] = [];
   sent: Array<{ channel: string; payload: unknown }> = [];
   ipc = new EventEmitter();
+  mainFrame = {};
+  insertCSS = vi.fn(async () => 'key');
+  loadFile = vi.fn(async () => {});
   focused = 0;
   closed = false;
   openHandler: ((d: { url: string }) => { action: string }) | null = null;
@@ -100,6 +103,31 @@ class FakeView {
   setBackgroundColor() {}
 }
 
+class FakeContainer {
+  setBackgroundColor() {}
+  static all: FakeContainer[] = [];
+  children: FakeView[] = [];
+  bounds: unknown = null;
+  visible = true;
+  constructor() {
+    FakeContainer.all.push(this);
+  }
+  addChildView(v: FakeView, index?: number) {
+    this.children = this.children.filter((c) => c !== v);
+    if (index === undefined) this.children.push(v);
+    else this.children.splice(index, 0, v);
+  }
+  removeChildView(v: FakeView) {
+    this.children = this.children.filter((c) => c !== v);
+  }
+  setBounds(b: unknown) {
+    this.bounds = b;
+  }
+  setVisible(v: boolean) {
+    this.visible = v;
+  }
+}
+
 class FakeWindow extends EventEmitter {
   static last: FakeWindow;
   webContents = new FakeWebContents();
@@ -155,19 +183,14 @@ class FakeWindow extends EventEmitter {
 const openExternal = vi.fn(async (_url: string) => {});
 
 vi.mock('electron', () => ({
-  BrowserWindow: FakeWindow,
+  View: FakeContainer,
   WebContentsView: FakeView,
   shell: { openExternal: (url: string) => openExternal(url) },
 }));
 
-const {
-  createCodeModeWindow,
-  CODE_MODE_SHELL_CHANNELS,
-  DIVIDER_WIDTH,
-  BROWSER_CHROME_HEIGHT,
-  PROBLEMS_DRAWER_HEIGHT,
-} = await import('./code-mode-window.js');
-const { createCodeModePanelRegistry } = await import('./code-mode-panel.js');
+const { CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT, PROBLEMS_DRAWER_HEIGHT } =
+  await import('./code-mode-layout.js');
+const { createCodeViewWorkbench } = await import('./code-view-workbench.js');
 const { DEBUG_BROWSER_PARTITION, INTERNAL_PORT_MESSAGE } = await import('./debug-browser.js');
 const { createMaskingStore } = await import('./debug-browser-masking.js');
 type MaskingMenuItem = import('./debug-browser-masking.js').MaskingMenuItem;
@@ -179,23 +202,26 @@ const runCommand = vi.fn();
 
 function open(
   platform: NodeJS.Platform = 'darwin',
-  extra: Partial<Parameters<typeof createCodeModeWindow>[0]> = {},
+  extra: Partial<Parameters<typeof createCodeViewWorkbench>[0]> = {},
 ) {
   FakeView.all = [];
   const saved: Array<[string, unknown]> = [];
   let orientation: 'side' | 'bottom' = 'side';
   const sizes = { side: 500, bottom: 300 };
-  const handle = createCodeModeWindow({
+  const main = new FakeWindow({});
+  const handle = createCodeViewWorkbench({
+    mainWindow: main as never,
+    events: {
+      focusChat: () => true,
+      insertIntoComposer: () => ({ ok: true }),
+      togglePanel() {},
+      close() {},
+    },
     sessionId: 's-1',
-    title: 'repo (Code mode)',
     hubUrl: HUB,
     projectId: 'proj',
-    hub: 'remote',
     shellHtml: '/shell.html',
     shellPreload: '/shell-preload.cjs',
-    panelPreload: '/preload.cjs',
-    panels: createCodeModePanelRegistry(),
-    panelWidth: { get: () => 400, set: async () => {} },
     browserSplit: {
       get: () => ({ orientation, sizes: { ...sizes } }),
       setSize: async (o, size) => {
@@ -213,19 +239,30 @@ function open(
     runCommand,
     ...extra,
   });
-  const [editor, panel] = FakeView.all;
+  const [shell, editor] = FakeView.all;
+  const panel = { webContents: main.webContents };
+  handle.attach();
+  handle.setBounds({ x: 0, y: 0, width: FakeWindow.size[0], height: FakeWindow.size[1] });
+  const win = {
+    webContents: shell.webContents,
+    get children() {
+      return container.children;
+    },
+    close: () => handle.dispose(),
+  };
+  const container = FakeContainer.all.find((c) => c.children.includes(shell))!;
   const tabs = () =>
     FakeView.all.filter(
       (v) => v.options.webPreferences.partition === 'persist:agent-hub-debug-browser',
     );
-  return { handle, editor, panel, tabs, win: FakeWindow.last, saved };
+  return { handle, editor, panel, tabs, win, saved };
 }
 
-function command(win: FakeWindow, payload: unknown) {
+function command(win: ReturnType<typeof open>['win'], payload: unknown) {
   win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserCommand, {}, payload);
 }
 
-function lastBrowser(win: FakeWindow) {
+function lastBrowser(win: ReturnType<typeof open>['win']) {
   return win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.browser) as {
     visible: boolean;
     tabs: Array<{ id: number; url: string }>;
@@ -248,12 +285,12 @@ function press(wc: FakeWebContents, input: ReturnType<typeof key>) {
 
 beforeEach(() => openExternal.mockClear());
 
-describe('Code mode debug browser in the window', () => {
+describe('Code view debug browser in the main window', () => {
   it('is hidden at first and takes no room', async () => {
     const { handle, editor, tabs, win } = open();
     await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
     expect(tabs()).toHaveLength(0);
-    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1400 - 400 - DIVIDER_WIDTH, height: 900 });
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1400, height: 900 });
     expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout)).toMatchObject({
       browser: null,
     });
@@ -268,7 +305,7 @@ describe('Code mode debug browser in the window', () => {
     expect(prefs.partition).toBe(DEBUG_BROWSER_PARTITION);
     expect(prefs.preload).toBeUndefined();
     expect(prefs).toMatchObject({ contextIsolation: true, sandbox: true, nodeIntegration: false });
-    const work = 1400 - 400 - DIVIDER_WIDTH;
+    const work = 1400;
     expect(editor.bounds).toEqual({ x: 0, y: 0, width: work - 500 - DIVIDER_WIDTH, height: 900 });
     expect(lastBrowser(win)).toMatchObject({ visible: true, activeId: 1 });
     // The empty tab shows the hint, and the address bar gets focus.
@@ -332,7 +369,7 @@ describe('Code mode debug browser in the window', () => {
   });
 
   it('saves and uses the height dragged while a narrow window shows the side browser below', () => {
-    FakeWindow.size = [800, 900];
+    FakeWindow.size = [640, 900];
     try {
       const { handle, win, saved } = open();
       handle.toggleBrowser();
@@ -360,15 +397,15 @@ describe('Code mode debug browser in the window', () => {
     await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
     handle.openInBrowser('localhost:3000');
     editor.webContents.focus();
-    expect(handle.focusedPane()).toBe('editor');
+    expect(handle.pane()).toBe('editor');
     handle.switchFocus();
-    expect(handle.focusedPane()).toBe('browser');
+    expect(handle.pane()).toBe('browser');
     expect(tabs()[0].webContents.focused).toBeGreaterThan(0);
     handle.switchFocus();
-    expect(handle.focusedPane()).toBe('panel');
+    expect(handle.pane()).toBe('panel');
     expect(panel.webContents.focused).toBeGreaterThan(0);
     handle.switchFocus();
-    expect(handle.focusedPane()).toBe('editor');
+    expect(handle.pane()).toBe('editor');
   });
 
   it('gives Cmd+W and Cmd+T their tab meaning in the browser, and Close Editor in the editor', async () => {
@@ -383,7 +420,7 @@ describe('Code mode debug browser in the window', () => {
     expect(lastBrowser(win).tabs.map((t) => t.id)).toEqual([1]);
     // Cmd+W in the editor never closes a browser tab.
     expect(press(editor.webContents, key('KeyW', { meta: true }))).toBe(true);
-    expect(runCommand).toHaveBeenCalledWith('agentHub.closeEditorOrWindow');
+    expect(runCommand).toHaveBeenCalledWith('workbench.action.closeActiveEditor');
     expect(page.closed).toBe(false);
     // The last tab closing hides the browser.
     press(page, key('KeyW', { meta: true }));
@@ -394,7 +431,7 @@ describe('Code mode debug browser in the window', () => {
     const { handle, tabs, win } = open('linux');
     handle.openInBrowser('localhost:3000');
     win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserChromeFocus, {}, true);
-    expect(handle.focusedPane()).toBe('browser');
+    expect(handle.pane()).toBe('browser');
     expect(press(win.webContents, key('KeyR', { control: true }))).toBe(true);
     expect(tabs()[0].webContents.reload).toHaveBeenCalled();
   });
@@ -422,7 +459,7 @@ describe('Code mode debug browser in the window', () => {
     });
   });
 
-  it('closes every tab when the window closes', () => {
+  it('closes every tab when the workbench is disposed', () => {
     const { handle, tabs, win } = open();
     handle.openInBrowser('localhost:3000');
     handle.openInBrowser('example.com', { newTab: true });

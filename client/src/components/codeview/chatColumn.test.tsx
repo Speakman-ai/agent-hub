@@ -1,29 +1,33 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import HubPanelShell from './HubPanelShell';
-import { MarkdownContent } from './MarkdownRenderer';
-import type { FileRef } from '../utils/fileRef';
+import { panelClickCapture } from './chatColumn';
+import { MarkdownContent } from '../MarkdownRenderer';
+import type { FileRef } from '../../utils/fileRef';
 
 afterEach(cleanup);
 
 function renderShell(children: React.ReactNode, onOpenFile: ((ref: FileRef) => void) | null) {
   const onOpenLink = vi.fn();
   render(
-    <HubPanelShell
-      projectId="p"
-      activeTab="chat"
-      onSelectTab={vi.fn()}
-      onOpenLink={onOpenLink}
-      onOpenFile={onOpenFile}
-      origin="https://hub.test"
+    <div
+      data-testid="chat-column"
+      data-code-mode-files={onOpenFile ? '' : undefined}
+      onClickCapture={(event) =>
+        panelClickCapture(event, {
+          projectId: 'p',
+          origin: 'https://hub.test',
+          onOpenFile,
+          onOpenLink,
+        })
+      }
     >
       {children}
-    </HubPanelShell>,
+    </div>,
   );
   return { onOpenLink };
 }
 
-describe('HubPanelShell file references (Code mode)', () => {
+describe('Chat column file references (Code mode)', () => {
   it('opens inline code paths from chat markdown in the editor', () => {
     const onOpenFile = vi.fn();
     renderShell(
@@ -55,7 +59,7 @@ describe('HubPanelShell file references (Code mode)', () => {
     renderShell(<MarkdownContent content={'`src/a.ts` and `npm test`'} />, vi.fn());
     expect(screen.getByText('src/a.ts').hasAttribute('data-file-ref')).toBe(true);
     expect(screen.getByText('npm test').hasAttribute('data-file-ref')).toBe(false);
-    expect(screen.getByTestId('hub-panel').hasAttribute('data-code-mode-files')).toBe(true);
+    expect(screen.getByTestId('chat-column').hasAttribute('data-code-mode-files')).toBe(true);
   });
 
   it('opens relative markdown links to files, and leaves web and Hub links alone', () => {
@@ -111,7 +115,7 @@ describe('HubPanelShell file references (Code mode)', () => {
 
   it('does nothing with paths without the desktop bridge (plain browser)', () => {
     renderShell(<MarkdownContent content={'`src/a.ts`'} />, null);
-    expect(screen.getByTestId('hub-panel').hasAttribute('data-code-mode-files')).toBe(false);
+    expect(screen.getByTestId('chat-column').hasAttribute('data-code-mode-files')).toBe(false);
     // No handler to call and no error: the click is an ordinary click.
     fireEvent.click(screen.getByText('src/a.ts'));
   });

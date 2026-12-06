@@ -228,9 +228,8 @@ describe('Code view workbench in the main window', () => {
     // Child bounds are relative to the container: the editor fills it.
     expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
     expect(lastLayout(shellView)).toMatchObject({
-      collapsed: true,
-      panel: null,
-      panelDivider: null,
+      editor: { x: 0, y: 0, width: 1000, height: 700 },
+      browser: null,
     });
   });
 

@@ -22,7 +22,7 @@ import { layout as layoutTokens } from '@shared/designTokens';
 import CodeModeFallbackBanner from '../CodeModeFallbackBanner';
 import EpicView from '../EpicView';
 import { ActiveTaskSessionsProvider } from '../ActiveTaskSessionsContext';
-import { HubPanelNoEpic, panelClickCapture } from '../HubPanelShell';
+import { CodeViewNoEpic, panelClickCapture } from './chatColumn';
 import CodeViewCardTab from './CodeViewCardTab';
 import type { SessionView } from './sessionViews';
 import type { CodeViewController } from './useCodeView';
@@ -467,7 +467,7 @@ export default function CodeViewFrame({
               </ActiveTaskSessionsProvider>
             </div>
           ) : (
-            <HubPanelNoEpic loading={false} />
+            <CodeViewNoEpic loading={false} />
           )
         ) : null}
       </div>

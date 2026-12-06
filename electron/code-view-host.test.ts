@@ -5,11 +5,7 @@ import {
   type CodeServerProgressListener,
   type StartCodeServerOptions,
 } from './code-server-runtime.js';
-import {
-  createCodeModeWindows,
-  type CodeModeStatus,
-  type CodeModeWindowHandle,
-} from './code-mode-windows.js';
+import { createCodeModeSessions, type CodeModeStatus } from './code-mode-sessions.js';
 import {
   CODE_VIEW_EVENT,
   CODE_VIEW_MAX_LOADED,
@@ -56,7 +52,6 @@ function setup(
     ) => Promise<CodeServerInstance>;
     unsaved?: Set<string>;
     keep?: boolean;
-    window?: boolean;
     /** Holds a session's folder lookup until the test releases it. */
     holdFolder?: Map<string, Promise<void>>;
     /** Choose Save for unsaved files: like main, the editor comes forward for its Save As. */
@@ -82,8 +77,7 @@ function setup(
   };
   const asked: string[][] = [];
   const stopped: string[] = [];
-  const windows: CodeModeWindowHandle[] = [];
-  const registry = createCodeModeWindows({
+  const registry = createCodeModeSessions({
     runtime: {
       startCodeServer: vi.fn(async ({ folder, onProgress }: StartCodeServerOptions) =>
         opts.start ? opts.start(folder, onProgress) : instance(folder),
@@ -95,12 +89,6 @@ function setup(
     resolveFolder: async (t) => {
       await opts.holdFolder?.get(t.sessionId);
       return { ok: true, folder: `/work/${t.sessionId}` };
-    },
-    createWindow: () => {
-      if (!opts.window) throw new Error('no window in this test');
-      const w = hostedLikeWindow();
-      windows.push(w);
-      return w;
     },
     createHostedView: (o) => host.createHandle(o),
     confirmClose: (ids) => answerClose(ids, true),
@@ -245,49 +233,12 @@ function setup(
     page,
     asked,
     stopped,
-    windows,
     wbOf,
     lastState,
     events,
     ref,
     show,
     settle,
-  };
-}
-
-/** A stand-in Code mode window, for the case where a session already has one. */
-function hostedLikeWindow(): CodeModeWindowHandle {
-  let destroyed = false;
-  const closed: Array<() => void> = [];
-  return {
-    focus: vi.fn(),
-    isDestroyed: () => destroyed,
-    isFocused: () => false,
-    onClosed: (l) => closed.push(l),
-    onFocused: () => undefined,
-    onRetry: () => undefined,
-    showStatus: () => undefined,
-    setCookie: async () => undefined,
-    loadEditor: async () => undefined,
-    togglePanel: () => undefined,
-    switchFocus: () => undefined,
-    toggleBrowser: () => undefined,
-    openInBrowser: () => ({ ok: true }),
-    debugBrowser: () => null,
-    browserCapture: () => null,
-    browserControl: () => null,
-    browserDebugger: () => null,
-    focusedPane: () => null,
-    setCloseGuard: () => undefined,
-    removeMenuBar: () => undefined,
-    focusPanelTab: () => undefined,
-    focusEditor: () => undefined,
-    insertIntoComposer: () => ({ ok: true }),
-    retryPanelIfOffline: () => undefined,
-    close: () => {
-      destroyed = true;
-      for (const l of closed) l();
-    },
   };
 }
 
@@ -327,7 +278,6 @@ describe('hosted editor upgrade', () => {
       { state: 'ready' },
     ]);
     expect(h.lastState().loaded[0].status).toEqual({ state: 'ready' });
-    expect(h.windows).toHaveLength(0);
     expect(attempts).toBe(2);
     await h.show('s1');
     expect(attempts).toBe(2);
@@ -758,7 +708,7 @@ describe('Code view host', () => {
     expect(t.log).toContain('focus-editor a');
     expect(await t.registry.runCommand('a', 'workbench.action.files.save')).toEqual({ ok: true });
     expect(t.registry.readySessions().sort()).toEqual(['a', 'b']);
-    expect(t.registry.hostedSessions().sort()).toEqual(['a', 'b']);
+    expect(t.registry.sessions().sort()).toEqual(['a', 'b']);
     expect(t.registry.focused()).toEqual({ sessionId: 'a', pane: 'editor', ready: true });
     t.page.focused = false;
     expect(t.registry.focused()).toBeNull();
@@ -773,20 +723,6 @@ describe('Code view host', () => {
     expect(t.wbOf('b').attached).toBe(true);
     expect(t.wbOf('a').attached).toBe(false);
     expect(t.lastState().shown?.sessionId).toBe('b');
-  });
-
-  it('refuses a hosted show for a session open in its own window', async () => {
-    const t = setup({ window: true });
-    await t.registry.open({ ...t.ref('a') });
-    expect(await t.show('a')).toEqual({
-      ok: false,
-      error: 'This session is open in its own Code mode window.',
-    });
-    expect(t.windows[0].focus).toHaveBeenCalled();
-    expect(t.lastState().shown?.status).toEqual({
-      state: 'error',
-      message: 'This session is open in its own Code mode window.',
-    });
   });
 
   it('asks once about every loaded session before the main window closes', async () => {
@@ -1362,7 +1298,6 @@ it.each(['Download failed', 'Checksum mismatch'])(
     const t = setup({ start });
     expect(await t.show('a')).toEqual({ ok: false, error: expect.stringContaining(message) });
     expect(t.wbOf('a').disposed).toBe(true);
-    expect(t.windows).toHaveLength(0);
     expect(await t.show('a')).toEqual({ ok: true });
     expect(t.wbOf('a').disposed).toBe(false);
     expect(start).toHaveBeenCalledTimes(2);

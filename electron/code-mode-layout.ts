@@ -1,8 +1,7 @@
 /**
- * Code mode workbench geometry and the settings it keeps: where the editor,
- * the debug browser and the Agent Hub panel go in the area the workbench
- * fills, and the saved panel width and browser split. Pure apart from the
- * small JSON stores, so it runs under plain Node.
+ * Hosted workbench geometry: the editor and debug browser share the native
+ * rectangle. The client lays out chat separately. Only browser split settings
+ * are persisted here; the old native chat width is migrated by the host.
  */
 import { promises as fsp, readFileSync } from 'fs';
 import path from 'path';
@@ -12,10 +11,7 @@ export const CODE_MODE_SHELL_CHANNELS = {
   status: 'code-mode-shell:status',
   layout: 'code-mode-shell:layout',
   retry: 'code-mode-shell:retry',
-  panel: 'code-mode-shell:panel',
-  panelRetry: 'code-mode-shell:panel-retry',
   dragStart: 'code-mode-shell:drag-start',
-  dragEnd: 'code-mode-shell:drag-end',
   browserDragEnd: 'code-mode-shell:browser-drag-end',
   browser: 'code-mode-shell:browser',
   browserCommand: 'code-mode-shell:browser-command',
@@ -26,26 +22,13 @@ export const CODE_MODE_SHELL_CHANNELS = {
 
 export const CODE_MODE_PARTITION = 'persist:code-mode';
 export const DIVIDER_WIDTH = layout.divider;
-export const DEFAULT_PANEL_WIDTH = 380;
-const MIN_PANEL_WIDTH = 260;
 const MIN_EDITOR_WIDTH = 360;
-
-export function clampPanelWidth(width: unknown, contentWidth: number): number {
-  const n = typeof width === 'number' && Number.isFinite(width) ? width : DEFAULT_PANEL_WIDTH;
-  const max = Math.max(MIN_PANEL_WIDTH, contentWidth - DIVIDER_WIDTH - MIN_EDITOR_WIDTH);
-  return Math.round(Math.min(Math.max(n, MIN_PANEL_WIDTH), max));
-}
 
 export interface Rect {
   x: number;
   y: number;
   width: number;
   height: number;
-}
-
-/** Editor bounds in a content area of `size`, with the panel on the right. */
-export function editorBounds(size: { width: number; height: number }, panelWidth: number): Rect {
-  return codeModeLayout(size, panelWidth, false).editor;
 }
 
 export type BrowserOrientation = 'side' | 'bottom';
@@ -115,9 +98,6 @@ export interface BrowserLayout {
 
 export interface CodeModeLayout {
   editor: Rect;
-  panel: Rect | null;
-  /** The divider between the editor (or browser) and the panel. */
-  panelDivider: Rect | null;
   browser: BrowserLayout | null;
 }
 
@@ -135,7 +115,7 @@ export function browserFitsBeside(width: number): boolean {
   return width >= MIN_EDITOR_WIDTH + DIVIDER_WIDTH + MIN_BROWSER_WIDTH;
 }
 
-/** Clamp a browser size for `orientation` in the area left of the panel. */
+/** Clamp a browser size for `orientation` in the hosted workbench area. */
 export function clampBrowserSplitSize(
   size: unknown,
   orientation: BrowserOrientation,
@@ -144,38 +124,16 @@ export function clampBrowserSplitSize(
   return clampBrowserSize(size, orientation, orientation === 'side' ? work.width : work.height);
 }
 
-/**
- * Editor, browser and panel bounds. The panel keeps the right edge; a
- * collapsed panel gives its room to the rest and takes its divider with it.
- * The browser splits what is left with the editor, beside it or below it.
- * Beside falls back to below when the window is too narrow for both minimum
- * widths; below always fits the window's minimum height. A hidden browser
- * takes no room.
- */
+/** Editor and debug browser share the hosted rectangle; chat is laid out by the client. */
 export function codeModeLayout(
   size: { width: number; height: number },
-  panelWidth: number,
-  collapsed: boolean,
   browser: BrowserSplit | null = null,
 ): CodeModeLayout {
   const height = Math.max(0, size.height);
   const width = Math.max(0, size.width);
-  let workWidth = width;
-  let panel: Rect | null = null;
-  let panelDivider: Rect | null = null;
-  if (!collapsed) {
-    const p = clampPanelWidth(panelWidth, width);
-    workWidth = Math.max(0, width - p - DIVIDER_WIDTH);
-    panelDivider = { x: workWidth, y: 0, width: DIVIDER_WIDTH, height };
-    panel = {
-      x: workWidth + DIVIDER_WIDTH,
-      y: 0,
-      width: Math.max(0, width - workWidth - DIVIDER_WIDTH),
-      height,
-    };
-  }
+  const workWidth = width;
   if (!browser?.visible) {
-    return { editor: { x: 0, y: 0, width: workWidth, height }, panel, panelDivider, browser: null };
+    return { editor: { x: 0, y: 0, width: workWidth, height }, browser: null };
   }
   const orientation: BrowserOrientation =
     browser.orientation === 'side' && browserFitsBeside(workWidth) ? 'side' : 'bottom';
@@ -208,8 +166,6 @@ export function codeModeLayout(
   const contentHeight = Math.max(0, rect.height - chromeHeight - drawerHeight);
   return {
     editor,
-    panel,
-    panelDivider,
     browser: {
       orientation,
       rect,
@@ -234,7 +190,7 @@ export function codeModeLayout(
 }
 
 /**
- * The browser split every Code mode window shares: orientation and a size per
+ * The browser split every Code view shares: orientation and a size per
  * orientation, saved as JSON so switching between side and bottom keeps each.
  */
 export function createBrowserSplitStore(filePath: string) {
@@ -277,33 +233,6 @@ export function createBrowserSplitStore(filePath: string) {
 }
 
 export type BrowserSplitStore = ReturnType<typeof createBrowserSplitStore>;
-
-/** The panel width every Code mode window shares, saved as JSON. */
-export function createPanelWidthStore(filePath: string) {
-  let cached: number | null = null;
-  return {
-    get(): number {
-      if (cached !== null) return cached;
-      try {
-        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as { panelWidth?: unknown };
-        cached =
-          typeof parsed.panelWidth === 'number' && Number.isFinite(parsed.panelWidth)
-            ? parsed.panelWidth
-            : DEFAULT_PANEL_WIDTH;
-      } catch {
-        cached = DEFAULT_PANEL_WIDTH;
-      }
-      return cached;
-    },
-    async set(width: number): Promise<void> {
-      cached = width;
-      await fsp.mkdir(path.dirname(filePath), { recursive: true });
-      await fsp.writeFile(filePath, JSON.stringify({ panelWidth: width }));
-    },
-  };
-}
-
-export type PanelWidthStore = ReturnType<typeof createPanelWidthStore>;
 
 export function memoryBrowserSplit(): Pick<
   BrowserSplitStore,

@@ -4,16 +4,15 @@
  * rectangle the page reserves. The page's own session chat sits outside that
  * rectangle, so the workbench has no panel column.
  *
- * Sessions go through the same registry as Code mode windows
- * (code-mode-windows.ts): one code-server per folder, the auth cookie before
+ * Sessions go through the shared lifecycle registry
+ * (code-mode-sessions.ts): one code-server per folder, the auth cookie before
  * the editor loads, the per-session workspace file, the editor bridge and the
  * ship state and epic followers. This module supplies the registry's handle
  * for a hosted session and decides which one is attached: one at a time, the
  * others detached but running, at most `CODE_VIEW_MAX_LOADED` loaded, the
  * least recently shown closed first (through the unsaved files check).
  *
- * What the registry would send a window's panel (composer inserts, panel tab
- * focus, the panel toggle) goes to the main window's page as events, only
+ * Editor commands for chat (composer inserts, tab focus, the chat toggle) goes to the main window's page as events, only
  * while that page is on the session's Hub.
  *
  * Electron lives behind `HostedWorkbench` and `CodeViewPage`, so this runs
@@ -22,13 +21,13 @@
 import type {
   CodeModeOpenTarget,
   CodeModeStatus,
-  CodeModeWindowHandle,
-} from './code-mode-windows.js';
-import { codeModeWindowKey } from './code-mode-windows.js';
+  CodeModeSessionHandle,
+} from './code-mode-sessions.js';
+import { codeModeSessionKey } from './code-mode-sessions.js';
 import type { CodeModeHub } from './code-mode-bridge.js';
 import type { ComposerInsert, EditorPanelTarget } from './code-mode-editor-protocol.js';
 import type { CodeModePane, KeyInput } from './code-mode-shortcuts.js';
-import type { PanelTab } from '../shared/utils/panelRoute.js';
+import type { PanelTab } from '../shared/utils/editorNavigation.js';
 import type { Rect } from './code-mode-layout.js';
 import type { DebugBrowser } from './debug-browser.js';
 import type { CaptureRecorder } from './debug-browser-capture.js';
@@ -176,7 +175,6 @@ export interface CodeViewPage {
 export interface CodeViewHostDeps {
   createWorkbench(opts: {
     sessionId: string;
-    title: string;
     hubUrl: string;
     projectId: string;
     hub: CodeModeHub;
@@ -184,9 +182,7 @@ export interface CodeViewHostDeps {
     events: HostedWorkbenchEvents;
   }): HostedWorkbench;
   /** The registry's open, which calls `createHandle` for a session it has no entry for. */
-  open(
-    target: CodeModeOpenTarget & { hosted: true },
-  ): Promise<{ ok: true } | { ok: false; error: string }>;
+  open(target: CodeModeOpenTarget): Promise<{ ok: true } | { ok: false; error: string }>;
   page: CodeViewPage;
   /** One dialog about unsaved files in `sessionIds`; resolves true when they may close. */
   confirmClose?(sessionIds: () => string[]): Promise<boolean>;
@@ -544,7 +540,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       const refused = await granted(record);
       if (record.cancelled) return CLOSED;
       if (refused) return fail(refused);
-      const result = await deps.open({ ...target, hosted: true, waitForEditor: true });
+      const result = await deps.open({ ...target, waitForEditor: true });
       if (record.cancelled) {
         discard();
         emit();
@@ -600,13 +596,12 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
   /** The registry's handle for a session hosted in the main window. */
   function createHandle(opts: {
     sessionId: string;
-    title: string;
     hubUrl: string;
     projectId: string;
     hub: CodeModeHub;
     folder?: string;
-  }): CodeModeWindowHandle {
-    const key = codeModeWindowKey(opts.hubUrl, opts.sessionId);
+  }): CodeModeSessionHandle {
+    const key = codeModeSessionKey(opts.hubUrl, opts.sessionId);
     const ref = { hubUrl: opts.hubUrl, projectId: opts.projectId, sessionId: opts.sessionId };
     // Set below, before anything can call the events.
     let slot!: Slot;
@@ -648,7 +643,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
     slots.set(key, slot);
 
     const shown = () => live(slot) && attached === slot && !!rect;
-    const handle: CodeModeWindowHandle = {
+    const handle: CodeModeSessionHandle = {
       focus() {
         if (!live(slot)) return;
         // While it opens, its open presents it if the page still asks for it.
@@ -685,8 +680,6 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       setCloseGuard(guard) {
         slot.guard = guard;
       },
-      // The main window keeps the app menu.
-      removeMenuBar() {},
       focusPanelTab(tab, target) {
         if (!present(slot, true)) return;
         sendToPage(slot, { ...ref, type: 'focusPanelTab', tab, ...(target ? { target } : {}) });
@@ -710,8 +703,6 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
         deps.page.focus();
         return { ok: true };
       },
-      // The page's chat reconnects on its own.
-      retryPanelIfOffline() {},
       close() {
         void closeByRequest(slot);
       },
@@ -727,7 +718,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
     async show(
       target: CodeViewSessionRef & { hub: CodeModeHub },
     ): Promise<{ ok: true } | { ok: false; error: string }> {
-      const key = codeModeWindowKey(target.hubUrl, target.sessionId);
+      const key = codeModeSessionKey(target.hubUrl, target.sessionId);
       const ref = {
         hubUrl: target.hubUrl,
         projectId: target.projectId,
@@ -842,7 +833,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
 
     /** Close a session's workbench; false when the person kept it for unsaved files. */
     async close(target: CodeViewSessionRef): Promise<boolean> {
-      const key = codeModeWindowKey(target.hubUrl, target.sessionId);
+      const key = codeModeSessionKey(target.hubUrl, target.sessionId);
       const slot = slots.get(key);
       if (!live(slot)) {
         const open = opening.get(key);

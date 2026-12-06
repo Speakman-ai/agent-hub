@@ -1,3 +1,4 @@
+import type { PanelLogTarget } from '@shared/utils/editorNavigation';
 import { currentHubUrl } from './components/LocalSessionAction';
 import StatusBar from './components/codeview/StatusBar';
 import { workbenchOverlay } from './components/codeview/workbenchOverlay';
@@ -395,23 +396,19 @@ import {
   getInitialNavigation,
   seedSessionDeepLink,
   parseNavigationPath,
-  buildPanelPath,
-  panelTabForView,
-  panelViewForTab,
-  parsePanelPath,
-  PANEL_NO_EPIC_VIEW,
-  type PanelLinkTarget,
-  type PanelLogTarget,
-  type PanelTab,
 } from './utils/navigation';
-import { HubPanelFrame, HubPanelNoEpic } from './components/HubPanelShell';
-import { codeModePanelApi } from './utils/fileRef';
-import { useCodeModePanelBridge } from './hooks/useCodeModePanelBridge';
 import CodeViewFrame, { CodeViewToggle } from './components/codeview/CodeViewFrame';
 import { useCodeView } from './components/codeview/useCodeView';
+import {
+  LegacyCodeModePage,
+  readLegacyCodeModeTarget,
+  legacyCodeModePath,
+  type LegacyCodeModeContext,
+} from './components/codeview/LegacyCodeModePage';
+import { useCodeModePanelBridge } from './hooks/useCodeModePanelBridge';
+import { panelClickCapture } from './components/codeview/chatColumn';
 import { withoutSidePanes, type MainViewTarget } from './components/codeview/codeViewModel';
 import { ON_DEMAND_REVIEW_WINDOW_EVENT } from './hooks/useOnDemandReview';
-import OnDemandReviewButton from './components/OnDemandReviewButton';
 import { ON_DEMAND_REVIEW_EVENT } from '@shared/utils/onDemandReview';
 import { isSessionOwnedByOtherUser } from './utils/sessionNotificationOwnership';
 import {
@@ -474,10 +471,23 @@ const aiSignInGuideStorage = {
  *   (test seam). Production renders `<App />` with no prop, so the app lands
  *   on the URL hash view or the default home view via `getInitialNavigation`.
  */
-export default function App({ initialView }: any = {}) {
+export default function App(props: any = {}) {
+  const [legacyTarget] = useState(() => (props.initialView ? null : readLegacyCodeModeTarget()));
+  if (!legacyTarget) return <HubApp {...props} />;
+  return (
+    <LegacyCodeModePage target={legacyTarget}>
+      {(legacyCodeMode) => <HubApp {...props} legacyCodeMode={legacyCodeMode} />}
+    </LegacyCodeModePage>
+  );
+}
+
+function HubApp({
+  initialView,
+  legacyCodeMode,
+}: { initialView?: string; legacyCodeMode?: LegacyCodeModeContext } = {}) {
   const initialNavigationRef = useRef<any>(null);
   if (!initialNavigationRef.current) {
-    initialNavigationRef.current = getInitialNavigation(initialView);
+    initialNavigationRef.current = legacyCodeMode?.navigation ?? getInitialNavigation(initialView);
     // Before the agent selection below reads storage, so a desktop session
     // window opens on its session.
     if (!initialView && seedSessionDeepLink(initialNavigationRef.current)) {
@@ -591,14 +601,8 @@ export default function App({ initialView }: any = {}) {
   // Messaging-style shell. The URL (`shell=simple`) wins when it names the
   // simple view; otherwise the last choice sticks, so a reload does not
   // drop back to the full Hub.
-  // The compact panel beside the desktop editor (`/panel/<project>/session/<id>`).
-  // Fixed to one session for the life of the page; it hides the app chrome and
-  // swaps in a tab strip over the same views.
-  const panelRoute = initialView ? null : (initialNavigation.panel ?? null);
-  const panelMode = !!panelRoute;
-  const panelSelectTabRef = useRef<(tab: PanelTab) => void>(() => undefined);
   const [shellMode, setShellMode] = useState<ShellMode>(() =>
-    panelMode ? 'hub' : initialNavigation.shell === 'simple' ? 'simple' : readShellMode(),
+    initialNavigation.shell === 'simple' ? 'simple' : readShellMode(),
   );
   const {
     width: sidebarWidth,
@@ -1161,9 +1165,8 @@ export default function App({ initialView }: any = {}) {
   }, [sidebarCollapsed]);
 
   useEffect(() => {
-    // The panel always runs the full shell; that is not the user's choice.
-    if (!panelMode) writeShellMode(shellMode);
-  }, [shellMode, panelMode]);
+    writeShellMode(shellMode);
+  }, [shellMode]);
   const shellModeRef = useRef(shellMode);
   shellModeRef.current = shellMode;
   // Bumped by every navigation. An async roster open captures it at the
@@ -1268,8 +1271,7 @@ export default function App({ initialView }: any = {}) {
 
   // Track when a session was explicitly navigated to (e.g. from kanban assign)
   // so the agent-change useEffect doesn't overwrite it with a stale session ID.
-  // A panel route that names its agent selects the session on the first load.
-  const pendingSessionIdRef = useRef<any>(panelRoute?.agentId ? panelRoute.sessionId : null);
+  const pendingSessionIdRef = useRef<any>(legacyCodeMode?.sessionId ?? null);
   /** Populated after `focusAgentSession` is defined — WebSocket toasts call `.current(...)`. */
   const focusAgentSessionRef = useRef<any>(null);
 
@@ -1381,11 +1383,6 @@ export default function App({ initialView }: any = {}) {
     if (typeof window === 'undefined') return;
     const onRouteChange = () => {
       bumpNavGeneration();
-      if (panelMode) {
-        const panel = parsePanelPath(window.location.pathname, window.location.search);
-        if (panel) panelSelectTabRef.current(panel.tab);
-        return;
-      }
       const route = getInitialNavigation();
       // The desktop app reuses a folder's window for its next session.
       if (route.sessionId && route.agentId) {
@@ -1414,7 +1411,6 @@ export default function App({ initialView }: any = {}) {
   }, [
     applyNavigationState,
     initialView,
-    panelMode,
     bumpNavGeneration,
     captureShellReturnTarget,
     setActiveAgentId,
@@ -1425,7 +1421,7 @@ export default function App({ initialView }: any = {}) {
   // before the hash-writing effect below reads `location.pathname`. Otherwise
   // the URL keeps growing a stale path in front of the canonical hash.
   useEffect(() => {
-    if (initialView || panelMode) return;
+    if (initialView) return;
     if (typeof window === 'undefined' || !window.history) return;
     const parsed = parseNavigationPath(window.location.pathname, window.location.search);
     if (!parsed) return;
@@ -1441,29 +1437,11 @@ export default function App({ initialView }: any = {}) {
       '',
       `${base}/${query ? `?${query}` : ''}${window.location.hash}`,
     );
-  }, [initialView, panelMode]);
+  }, [initialView]);
 
   useEffect(() => {
     if (initialView) return;
     if (typeof window === 'undefined' || !window.history) return;
-    if (panelRoute) {
-      // The panel keeps its own path; only the tab changes. A view outside the
-      // four tabs (a PR, a ticket) keeps the last tab in the URL.
-      const tab = panelTabForView(currentView);
-      if (!tab) return;
-      // The card or epic the page opened on is not kept once the user moves on.
-      const nextUrl = `${buildPanelPath({ ...panelRoute, tab, cardId: null, epicId: null, log: null })}${window.location.hash}`;
-      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      if (current === nextUrl) {
-        routeUrlInitializedRef.current = true;
-        return;
-      }
-      const method = routeUrlInitializedRef.current ? 'pushState' : 'replaceState';
-      window.history[method](null, '', nextUrl);
-      routeUrlInitializedRef.current = true;
-      return;
-    }
-
     const hash = buildNavigationHash({
       view: currentView,
       projectId: routeProjectId,
@@ -1480,7 +1458,10 @@ export default function App({ initialView }: any = {}) {
       return;
     }
 
-    const nextUrl = `${window.location.pathname}${window.location.search}${hash}`;
+    const pathname = legacyCodeMode
+      ? legacyCodeModePath(legacyCodeMode, currentView)
+      : window.location.pathname;
+    const nextUrl = `${pathname}${window.location.search}${hash}`;
     const method = routeUrlInitializedRef.current ? 'pushState' : 'replaceState';
     window.history[method](null, '', nextUrl);
     routeUrlInitializedRef.current = true;
@@ -1489,12 +1470,12 @@ export default function App({ initialView }: any = {}) {
     currentView,
     initialView,
     pullsOpenPrNumber,
+    legacyCodeMode,
     routeProjectId,
     supportTicketId,
     hubPane,
     organizationRouteId,
     shellMode,
-    panelRoute,
   ]);
 
   const isWizardView = (v: any) =>
@@ -5526,100 +5507,11 @@ export default function App({ initialView }: any = {}) {
     isLocalBundledDeployment() && !!activeSessionId,
   );
 
-  // Panel: the session row names its agent (when the URL does not) and its epic.
-  const [panelSession, setPanelSession] = useState<any>(null);
-  // The editor's Open job log loads the panel on the Chat tab with the step to show.
-  const [panelLog, setPanelLog] = useState<PanelLogTarget | null>(panelRoute?.log ?? null);
-  const [panelSessionLoaded, setPanelSessionLoaded] = useState(false);
-  useEffect(() => {
-    if (!panelRoute) return;
-    let cancelled = false;
-    api
-      .getSession(panelRoute.sessionId)
-      .then((row: any) => {
-        if (cancelled || !row?.id) return;
-        setPanelSession(row);
-        if (!panelRoute.agentId && row.agent_id) {
-          pendingSessionIdRef.current = row.id;
-          setActiveAgentId(row.agent_id);
-          setActiveSessionId(row.id);
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setPanelSessionLoaded(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [panelRoute, setActiveAgentId]);
-  const panelLiveSession =
-    panelRoute && activeSession?.id === panelRoute.sessionId ? activeSession : panelSession;
-  const panelEpicId: string | null = panelLiveSession?.linked_epic_id ?? null;
-  const panelAgentId: string | null = panelRoute?.agentId ?? panelSession?.agent_id ?? null;
-  const selectPanelTab = useCallback(
-    (tab: PanelTab) => {
-      if (!panelRoute) return;
-      if (tab === 'wiki') setWikiProjectId(panelRoute.projectId);
-      // Chat is always this session, even after a link opened another one.
-      if (tab === 'chat' && activeSessionId !== panelRoute.sessionId && panelAgentId) {
-        focusAgentSession(panelAgentId, panelRoute.sessionId);
-      }
-      setCurrentView(panelViewForTab(tab, panelRoute.projectId, panelEpicId));
-    },
-    [panelRoute, activeSessionId, panelAgentId, panelEpicId, focusAgentSession],
-  );
-  panelSelectTabRef.current = selectPanelTab;
-  // The Epic tab opened before the session row arrived.
-  useEffect(() => {
-    if (panelRoute && currentView === PANEL_NO_EPIC_VIEW && panelEpicId) {
-      setCurrentView(panelViewForTab('epic', panelRoute.projectId, panelEpicId));
-    }
-  }, [panelRoute, currentView, panelEpicId]);
-  const openPanelLink = useCallback((target: PanelLinkTarget) => {
-    if (target.tab === 'board') {
-      if (target.cardId) setKanbanFocusCardId(target.cardId);
-      setCurrentView(`kanban:${target.projectId}`);
-    } else if (target.tab === 'epic') {
-      setCurrentView(
-        target.epicId ? `epic:${target.projectId}:${target.epicId}` : `epics:${target.projectId}`,
-      );
-    } else {
-      setWikiProjectId(target.projectId);
-      setWikiFocusSlug(target.slug);
-      setCurrentView('wiki');
-    }
-  }, []);
-  // Desktop Code mode: the panel and the editor beside it trade file opens and selections.
-  const codeModePanel = useMemo(() => (panelRoute ? codeModePanelApi() : null), [panelRoute]);
-  const { openFile: openFileInEditor } = useCodeModePanelBridge({
-    api: codeModePanel,
-    showChat: () => selectPanelTab('chat'),
-    insertIntoComposer: (text) => messageInputRef.current?.insertBlock?.(text) === true,
-    sendToAgent: (text) => void handleSend(text),
-    notify: (message) => showToast(message, 'warning', 6000),
-  });
+  const [panelLog, setPanelLog] = useState<PanelLogTarget | null>(legacyCodeMode?.log ?? null);
   // Ask agent to fix on a finding in the chat: the finding is sent to the session agent.
   const askAgentFromChat = (text: string) => {
     void handleSend(text);
   };
-  const hubPanelProps = panelRoute
-    ? {
-        projectId: panelRoute.projectId,
-        sessionName: panelLiveSession?.name ?? null,
-        activeTab: panelTabForView(currentView),
-        onSelectTab: selectPanelTab,
-        onOpenLink: openPanelLink,
-        onOpenFile: openFileInEditor,
-        headerAction: (
-          <OnDemandReviewButton
-            session={panelLiveSession ?? null}
-            currentUserId={getAuthRecord()?.user?.id ?? null}
-            showToast={showToast}
-          />
-        ),
-      }
-    : null;
   // Desktop app: the session's editor beside its chat in this window.
   const openMainView = (target: MainViewTarget) => {
     if (target.focusCardId) setKanbanFocusCardId(target.focusCardId);
@@ -5628,7 +5520,7 @@ export default function App({ initialView }: any = {}) {
     setCurrentView(target.view);
   };
   const codeView = useCodeView({
-    enabled: !panelMode && shellMode !== 'simple',
+    enabled: shellMode !== 'simple',
     session: activeSession ?? null,
     projectId: activeChatProject?.id ?? null,
     onSessionPage: currentView === 'chat' && !!activeSessionId,
@@ -5640,6 +5532,26 @@ export default function App({ initialView }: any = {}) {
     openView: openMainView,
     openLog: setPanelLog,
   });
+  // The old preload is tied to one session. Never attach its editor to another chat.
+  const legacyApi =
+    legacyCodeMode && legacyCodeMode.sessionId === activeSessionId ? legacyCodeMode.api : null;
+  const legacyBridge = useCodeModePanelBridge({
+    api: legacyApi,
+    showChat: () => setCurrentView('chat'),
+    insertIntoComposer: (text) => messageInputRef.current?.insertBlock?.(text) === true,
+    sendToAgent: (text) => void handleSend(text),
+    notify: (message) => showToast(message, 'warning', 6000),
+  });
+  const legacyRefSearchApi = useMemo(
+    () =>
+      legacyApi?.searchRefs && legacyApi.activeEditorRef
+        ? {
+            searchRefs: legacyApi.searchRefs.bind(legacyApi),
+            activeEditorRef: legacyApi.activeEditorRef.bind(legacyApi),
+          }
+        : null,
+    [legacyApi],
+  );
   useCodeModeMenu(activeSession, activeChatProject?.id, (message) => showToast(message, 'error'), {
     active: !!codeView.api && codeView.sessionViewActive,
     setView: codeView.setView,
@@ -5655,7 +5567,7 @@ export default function App({ initialView }: any = {}) {
     insertCreatedSession(agentId, row);
   };
   useCodeViewOpenRequests({
-    enabled: !!codeView.api && !panelMode && shellMode !== 'simple',
+    enabled: !!codeView.api && shellMode !== 'simple',
     navigationKey: `${activeSessionId}:${currentView}:${codeView.view}`,
     navigationVersion: () => navGenerationRef.current,
     getSession: (id) => sessionsByIdRef.current.get(id) ?? api.getSession(id),
@@ -5915,7 +5827,7 @@ export default function App({ initialView }: any = {}) {
     cacheSessionForOpen(agentId, session);
     const projectId =
       session.project_id ?? agents.find((a: any) => a.id === agentId)?.projectId ?? null;
-    if (codeView.api && !panelMode && projectId) {
+    if (codeView.api && projectId) {
       const useCode = opensLocalSessionsInCodeMode(session, {
         workflowProject: agentIsInWorkflowProject(agentId),
       });
@@ -7925,7 +7837,7 @@ export default function App({ initialView }: any = {}) {
   );
 
   const desktopSessionBar =
-    isElectron && !panelMode && shellMode !== 'simple' && codeView.sessionViewActive;
+    isElectron && !!codeView.api && shellMode !== 'simple' && codeView.sessionViewActive;
   const sessionFinalizeAction =
     activeSessionId && activeChatProject?.id ? (
       <>
@@ -8032,9 +7944,9 @@ export default function App({ initialView }: any = {}) {
         null
       }
       desktopRunSession={activeSession ?? null}
-      showOnDemandReview={!panelRoute}
+      showOnDemandReview
       viewToggle={
-        isElectron ? (
+        isElectron && codeView.api ? (
           <CodeViewToggle
             view={codeView.view}
             onChange={codeView.setView}
@@ -8052,12 +7964,39 @@ export default function App({ initialView }: any = {}) {
     <div
       className="flex flex-col h-dvh max-h-dvh overflow-hidden bg-gray-950 text-gray-100"
       data-shell-mode={shellMode}
+      onClickCapture={
+        legacyApi && legacyCodeMode
+          ? (event) =>
+              panelClickCapture(event, {
+                projectId: legacyCodeMode.projectId,
+                onOpenFile: legacyBridge.openFile,
+                onOpenLink: (target) => {
+                  if (target.tab === 'board')
+                    openMainView({
+                      view: `kanban:${target.projectId}`,
+                      focusCardId: target.cardId,
+                    });
+                  else if (target.tab === 'epic')
+                    openMainView({
+                      view: target.epicId
+                        ? `epic:${target.projectId}:${target.epicId}`
+                        : `epics:${target.projectId}`,
+                    });
+                  else
+                    openMainView({
+                      view: 'wiki',
+                      wikiProjectId: target.projectId,
+                      wikiSlug: target.slug,
+                    });
+                },
+              })
+          : undefined
+      }
     >
       {/* Electron title bar — draggable region for window movement */}
       {desktopSessionBar
         ? sessionTopBar
-        : isElectron &&
-          !panelMode && (
+        : isElectron && (
             <div
               className="electron-drag flex-shrink-0 bg-gray-900 border-b border-gray-800 flex items-center justify-center relative"
               style={{ height: layoutTokens.titleBar, ...desktopTitleBarInsets() }}
@@ -8073,7 +8012,7 @@ export default function App({ initialView }: any = {}) {
 
       <div className="flex w-full min-h-0 min-w-0 max-w-full flex-1 overflow-x-hidden">
         {/* Mobile sidebar overlay */}
-        {sidebarOpen && !panelMode && (
+        {sidebarOpen && (
           <div
             {...workbenchOverlay}
             className="fixed inset-0 bg-black/50 z-40 md:hidden"
@@ -8084,7 +8023,7 @@ export default function App({ initialView }: any = {}) {
         {/* Collapsed rail (desktop only) — lets users re-open the sidebar from
             any view after collapsing it. Hidden on mobile, which uses the
             slide-out drawer instead. */}
-        {shellMode === 'hub' && sidebarCollapsed && !panelMode && (
+        {shellMode === 'hub' && sidebarCollapsed && (
           <div className="hidden md:flex flex-col items-center w-10 flex-shrink-0 border-r border-gray-800 bg-gray-900 pt-2.5 electron-no-drag">
             <BrandLogo variant="mark" size="sm" className="mb-2" />
             <button
@@ -8118,290 +8057,286 @@ export default function App({ initialView }: any = {}) {
         )}
 
         {/* Sidebar */}
-        {!panelMode && (
-          <div
-            className={`${codeView.onScreen ? 'code-view-surface code-view-rail' : ''} fixed md:relative inset-y-0 left-0 z-50 md:z-auto flex h-dvh max-h-dvh max-w-full md:h-full md:max-h-none overflow-hidden transition-transform duration-200 ${
-              sidebarResizing ? 'select-none' : ''
-            } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'} ${
-              shellMode === 'hub' && sidebarCollapsed ? 'md:hidden' : ''
-            }`}
-            style={
-              shellMode === 'hub'
-                ? ({ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties)
-                : undefined
-            }
-          >
-            {shellMode === 'simple' ? (
-              <SimpleRoster
-                agents={agents}
-                loadedSessionsAgentId={loadedSessionsAgentId}
-                activeSessions={sessions}
-                sessionsByAgentId={sessionsByAgentId}
-                activeTaskSessionIds={activeTasks}
-                needsInputBySession={needsInputBySession}
-                finalizeStatusBySession={finalizeStatusBySession}
-                activeAgentId={currentView === 'chat' ? activeAgentId : null}
-                activeSessionId={
-                  currentView === 'chat' && activeSession?.session_mode === 'consult'
-                    ? activeSessionId
+        <div
+          className={`${codeView.onScreen ? 'code-view-surface code-view-rail' : ''} fixed md:relative inset-y-0 left-0 z-50 md:z-auto flex h-dvh max-h-dvh max-w-full md:h-full md:max-h-none overflow-hidden transition-transform duration-200 ${
+            sidebarResizing ? 'select-none' : ''
+          } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'} ${
+            shellMode === 'hub' && sidebarCollapsed ? 'md:hidden' : ''
+          }`}
+          style={
+            shellMode === 'hub'
+              ? ({ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties)
+              : undefined
+          }
+        >
+          {shellMode === 'simple' ? (
+            <SimpleRoster
+              agents={agents}
+              loadedSessionsAgentId={loadedSessionsAgentId}
+              activeSessions={sessions}
+              sessionsByAgentId={sessionsByAgentId}
+              activeTaskSessionIds={activeTasks}
+              needsInputBySession={needsInputBySession}
+              finalizeStatusBySession={finalizeStatusBySession}
+              activeAgentId={currentView === 'chat' ? activeAgentId : null}
+              activeSessionId={
+                currentView === 'chat' && activeSession?.session_mode === 'consult'
+                  ? activeSessionId
+                  : null
+              }
+              apiBase={getServerBase()}
+              serverAgent={{
+                id: HUB_ASSISTANT_AGENT_ID,
+                name: serverAgentName,
+                preview:
+                  hubSessionId &&
+                  sessionShowsNeedsYou(
+                    { id: hubSessionId },
+                    {
+                      activeTaskSessionIds: activeTasks,
+                      finalizeStatusBySession,
+                      needsInputBySession,
+                    },
+                  )
+                    ? 'Needs you'
+                    : hubSessionId && activeTasks[hubSessionId]
+                      ? 'Working…'
+                      : 'Ask about the Hub',
+                status:
+                  hubSessionId &&
+                  sessionShowsNeedsYou(
+                    { id: hubSessionId },
+                    {
+                      activeTaskSessionIds: activeTasks,
+                      finalizeStatusBySession,
+                      needsInputBySession,
+                    },
+                  )
+                    ? 'needs-you'
+                    : hubSessionId && activeTasks[hubSessionId]
+                      ? 'working'
+                      : 'idle',
+                selected: currentView === 'hub' && hubPane === 'agent',
+              }}
+              onOpenServerAgent={openServerAgentInSimpleView}
+              onOpenAgent={(agentId) => {
+                void openAgentInSimpleView(agentId);
+              }}
+              onOpenFullHub={openFullHub}
+              onEnsureSessions={loadSidebarAgentSessions}
+              activePane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
+              googleChatAvailable={chatEnabled}
+              onOpenPane={(pane) => {
+                setCurrentView('hub');
+                setHubPane(pane);
+                setHubMobileTab(pane);
+                setSidebarOpen(false);
+              }}
+            />
+          ) : (
+            <>
+              <Sidebar
+                codeFiles={
+                  codeView.onScreen && codeView.api?.files && codeView.session
+                    ? { api: codeView.api, session: codeView.session }
                     : null
                 }
-                apiBase={getServerBase()}
-                serverAgent={{
-                  id: HUB_ASSISTANT_AGENT_ID,
-                  name: serverAgentName,
-                  preview:
-                    hubSessionId &&
-                    sessionShowsNeedsYou(
-                      { id: hubSessionId },
-                      {
-                        activeTaskSessionIds: activeTasks,
-                        finalizeStatusBySession,
-                        needsInputBySession,
-                      },
-                    )
-                      ? 'Needs you'
-                      : hubSessionId && activeTasks[hubSessionId]
-                        ? 'Working…'
-                        : 'Ask about the Hub',
-                  status:
-                    hubSessionId &&
-                    sessionShowsNeedsYou(
-                      { id: hubSessionId },
-                      {
-                        activeTaskSessionIds: activeTasks,
-                        finalizeStatusBySession,
-                        needsInputBySession,
-                      },
-                    )
-                      ? 'needs-you'
-                      : hubSessionId && activeTasks[hubSessionId]
-                        ? 'working'
-                        : 'idle',
-                  selected: currentView === 'hub' && hubPane === 'agent',
-                }}
-                onOpenServerAgent={openServerAgentInSimpleView}
-                onOpenAgent={(agentId) => {
-                  void openAgentInSimpleView(agentId);
-                }}
-                onOpenFullHub={openFullHub}
-                onEnsureSessions={loadSidebarAgentSessions}
-                activePane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
-                googleChatAvailable={chatEnabled}
-                onOpenPane={(pane) => {
+                showAiSignInGuide={showAiSignInGuide && !currentView.startsWith('settings')}
+                onDismissAiSignInGuide={dismissAiSignInGuide}
+                desktopUpdateHintVersion={
+                  versionCheck.showUpdateHint && !currentView.startsWith('settings')
+                    ? versionCheck.serverVersion
+                    : null
+                }
+                onDismissDesktopUpdateHint={versionCheck.dismiss}
+                onOpenChat={() => {
                   setCurrentView('hub');
-                  setHubPane(pane);
-                  setHubMobileTab(pane);
+                  setHubPane('chat');
+                  setHubMobileTab('chat');
                   setSidebarOpen(false);
                 }}
+                chatActive={currentView === 'hub' && hubPane === 'chat'}
+                chatUnread={hubChatUnread.badge}
+                serverAgentName={serverAgentName}
+                serverAgentUnread={hubAssistantUnread}
+                googleChatAvailable={chatEnabled}
+                googleChatUnread={googleChatBadge}
+                onCollapseSidebar={() => setSidebarCollapsed(true)}
+                onOpenSimpleView={openSimpleView}
+                onOpenNotificationTarget={openNotificationTarget}
+                onOpenNotificationSettings={openNotificationSettings}
+                isLoading={sidebarDataLoading}
+                projects={projects}
+                agents={agents}
+                activeAgentId={activeAgentId}
+                onSelectAgent={(id: any) => {
+                  pendingSessionIdRef.current = null;
+                  setActiveSessionId(null);
+                  setActiveAgentId(id);
+                  setSidebarOpen(false);
+                }}
+                onExpandAgent={loadSidebarAgentSessions}
+                sessionsByAgentId={sessionsByAgentId}
+                archivedSessionsByAgentId={archivedSessionsByAgentId}
+                loadedSessionsAgentId={loadedSessionsAgentId}
+                loadedArchivedAgentId={loadedArchivedAgentId}
+                onFocusSession={focusAgentSession}
+                showToast={showToast}
+                connected={connected}
+                reconnecting={reconnecting}
+                bugReportProjectId={currentProjectId}
+                bugReportAgentId={activeAgentId}
+                sessions={sessions}
+                activeSessionId={activeSessionId}
+                onSelectSession={(id: any) => focusAgentSession(undefined, id)}
+                onNewSession={handleNewSession}
+                onDeleteSession={handleDeleteSession}
+                onClearAllSessions={handleClearAllSessions}
+                onClearMergedSessions={handleClearMergedSessions}
+                archivedSessions={archivedSessions}
+                onRestoreSession={handleRestoreSession}
+                restoringSessionIds={restoringSessionIds}
+                deletingSessionIds={deletingSessionIds}
+                deletingBulk={deletingBulk}
+                onRenameSession={handleRenameSession}
+                onTogglePinSession={handleTogglePinSession}
+                sessionFoldersByAgentId={sessionFolders.foldersByAgentId}
+                onLoadSessionFolders={sessionFolders.loadFolders}
+                onCreateSessionFolder={sessionFolders.createFolder}
+                onRenameSessionFolder={sessionFolders.renameFolder}
+                onDeleteSessionFolder={sessionFolders.deleteFolder}
+                onMoveSessionToFolder={sessionFolders.moveSession}
+                renderLocalSessionAction={localSessionLauncher?.renderAction}
+                renderLocalSessionFeedback={localSessionLauncher?.renderFeedback}
+                onOpenOrganizationChat={handleOpenOrganizationChat}
+                hubPane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
+                onNavigate={(view: any, extra: any) => {
+                  setCurrentView(view);
+                  if (view === 'hub' && isHubWorkspacePane(extra)) {
+                    setHubPane(extra);
+                    setHubMobileTab(extra);
+                  }
+                  if (view === 'organizations') {
+                    const routed =
+                      typeof extra === 'string' && extra && extra !== 'independent' ? extra : null;
+                    const sidebarOrg =
+                      sidebarOrganizationId && sidebarOrganizationId !== 'independent'
+                        ? sidebarOrganizationId
+                        : null;
+                    setOrganizationRouteId(routed ?? sidebarOrg ?? organizationRouteId);
+                  }
+                  if (view === 'wiki' && extra) setWikiProjectId(extra);
+                  if (view === 'notes' && extra) setNotesProjectId(extra);
+                  if (view === 'reviewer' && extra) setReviewerProjectId(extra);
+                  if (view === 'pulls' && extra) setPullsProjectId(extra);
+                  if (view === 'design' && extra) setActiveDesignId(extra);
+                  if (view === 'designs') {
+                    // Opening the list view shouldn't clobber the last-opened design
+                    // context, but we do clear any in-progress transient state.
+                    setDesignStreaming(null);
+                    setDesignThinking(false);
+                  }
+                  if (view === 'support') {
+                    if (extra) setSupportProjectId(extra);
+                    // Opening support from the sidebar is not a ticket deep-link.
+                    setSupportTicketId(null);
+                  }
+                  if (view === 'deployments' && extra) setDeploymentsProjectId(extra);
+                  if (view === 'replays' && extra) setReplaysProjectId(extra);
+                  if (view === 'security' && extra) setSecurityProjectId(extra);
+                  setSidebarOpen(false);
+                }}
+                currentView={currentView}
+                selectedOrganizationId={sidebarOrganizationId}
+                onSelectOrganization={(id: string) => {
+                  setSidebarOrganizationId(id);
+                  writeSelectedOrganization(id);
+                  if (id !== 'independent') setOrganizationRouteId(id);
+                }}
+                activeTaskSessionIds={activeTasks}
+                awaitingInputBySession={awaitingInputBySession}
+                subagentsBySession={subagents}
+                backgroundShellsBySession={backgroundShellsBySession}
+                previewEventBySession={previewEventBySession}
+                previewStartingBySession={previewStartingBySession}
+                changesReadyBySession={changesReady}
+                finalizeStatusBySession={finalizeStatusBySession}
+                needsInputBySession={needsInputBySession}
+                onOpenProject={openAdaptiveProjectWizard}
+                onImportProject={openImportProjectWizard}
+                onOpenFolder={openFolderAvailable ? handleOpenFolder : undefined}
+                onReorderProjects={handleReorderProjects}
+                wikiProjectId={wikiProjectId}
+                notesProjectId={notesProjectId}
+                reviewerProjectId={reviewerProjectId}
+                supportProjectId={supportProjectId}
+                googleCalendarNavVisible={googleCalendarNavVisible}
+                googleGmailNavVisible={googleGmailNavVisible}
+                deploymentsProjectId={deploymentsProjectId}
+                replaysProjectId={replaysProjectId}
+                securityProjectId={securityProjectId}
+                pullsProjectId={pullsProjectId}
+                onOpenPrDetail={handleOpenPrDetail}
+                workflowBadgeByProject={workflowSidebarBadgeByProject}
+                unreadTicketCounts={unreadTicketCounts}
+                openPullCounts={openPullCounts}
+                securityOpenCounts={securityOpenCounts}
+                skillImprovementCounts={skillImprovementCounts}
+                activeReviews={activeReviews}
+                electronSuppressHealthFetch={isElectron}
+                electronHealthSnapshot={electronDesktopHealth}
+                kanbanProjectId={
+                  currentView.startsWith('kanban:') ? currentView.split(':')[1] : null
+                }
+                kanbanProjectName={
+                  currentView.startsWith('kanban:')
+                    ? projects.find((p: any) => p.id === currentView.split(':')[1])?.name
+                    : null
+                }
+                kanbanSearchQuery={kanbanSearchQuery}
+                onKanbanSearchChange={setKanbanSearchQuery}
+                kanbanSelectedEpicIds={kanbanSelectedEpicIds}
+                onKanbanSelectedEpicIdsChange={setKanbanSelectedEpicIds}
+                kanbanAvailableLabels={kanbanAvailableLabels}
+                kanbanSelectedLabels={kanbanSelectedLabels}
+                onKanbanSelectedLabelsChange={setKanbanSelectedLabels}
+                kanbanAssignableUsers={kanbanAssignableUsers}
+                kanbanSelectedUserIds={kanbanSelectedUserIds}
+                onKanbanSelectedUserIdsChange={setKanbanSelectedUserIds}
+                kanbanCollapsedColumnIds={kanbanCollapsedColumnIds}
+                onKanbanCollapsedColumnIdsChange={applyKanbanCollapsedColumnIds}
+                onOpenKanbanEpics={() => {
+                  const projectId = currentView.split(':')[1];
+                  setCurrentView(`epics:${projectId}`);
+                  setSidebarOpen(false);
+                }}
+                kanbanRefreshKey={kanbanRefreshKey}
               />
-            ) : (
-              <>
-                <Sidebar
-                  codeFiles={
-                    codeView.onScreen && codeView.api?.files && codeView.session
-                      ? { api: codeView.api, session: codeView.session }
-                      : null
-                  }
-                  showAiSignInGuide={showAiSignInGuide && !currentView.startsWith('settings')}
-                  onDismissAiSignInGuide={dismissAiSignInGuide}
-                  desktopUpdateHintVersion={
-                    versionCheck.showUpdateHint && !currentView.startsWith('settings')
-                      ? versionCheck.serverVersion
-                      : null
-                  }
-                  onDismissDesktopUpdateHint={versionCheck.dismiss}
-                  onOpenChat={() => {
-                    setCurrentView('hub');
-                    setHubPane('chat');
-                    setHubMobileTab('chat');
-                    setSidebarOpen(false);
-                  }}
-                  chatActive={currentView === 'hub' && hubPane === 'chat'}
-                  chatUnread={hubChatUnread.badge}
-                  serverAgentName={serverAgentName}
-                  serverAgentUnread={hubAssistantUnread}
-                  googleChatAvailable={chatEnabled}
-                  googleChatUnread={googleChatBadge}
-                  onCollapseSidebar={() => setSidebarCollapsed(true)}
-                  onOpenSimpleView={openSimpleView}
-                  onOpenNotificationTarget={openNotificationTarget}
-                  onOpenNotificationSettings={openNotificationSettings}
-                  isLoading={sidebarDataLoading}
-                  projects={projects}
-                  agents={agents}
-                  activeAgentId={activeAgentId}
-                  onSelectAgent={(id: any) => {
-                    pendingSessionIdRef.current = null;
-                    setActiveSessionId(null);
-                    setActiveAgentId(id);
-                    setSidebarOpen(false);
-                  }}
-                  onExpandAgent={loadSidebarAgentSessions}
-                  sessionsByAgentId={sessionsByAgentId}
-                  archivedSessionsByAgentId={archivedSessionsByAgentId}
-                  loadedSessionsAgentId={loadedSessionsAgentId}
-                  loadedArchivedAgentId={loadedArchivedAgentId}
-                  onFocusSession={focusAgentSession}
-                  showToast={showToast}
-                  connected={connected}
-                  reconnecting={reconnecting}
-                  bugReportProjectId={currentProjectId}
-                  bugReportAgentId={activeAgentId}
-                  sessions={sessions}
-                  activeSessionId={activeSessionId}
-                  onSelectSession={(id: any) => focusAgentSession(undefined, id)}
-                  onNewSession={handleNewSession}
-                  onDeleteSession={handleDeleteSession}
-                  onClearAllSessions={handleClearAllSessions}
-                  onClearMergedSessions={handleClearMergedSessions}
-                  archivedSessions={archivedSessions}
-                  onRestoreSession={handleRestoreSession}
-                  restoringSessionIds={restoringSessionIds}
-                  deletingSessionIds={deletingSessionIds}
-                  deletingBulk={deletingBulk}
-                  onRenameSession={handleRenameSession}
-                  onTogglePinSession={handleTogglePinSession}
-                  sessionFoldersByAgentId={sessionFolders.foldersByAgentId}
-                  onLoadSessionFolders={sessionFolders.loadFolders}
-                  onCreateSessionFolder={sessionFolders.createFolder}
-                  onRenameSessionFolder={sessionFolders.renameFolder}
-                  onDeleteSessionFolder={sessionFolders.deleteFolder}
-                  onMoveSessionToFolder={sessionFolders.moveSession}
-                  renderLocalSessionAction={localSessionLauncher?.renderAction}
-                  renderLocalSessionFeedback={localSessionLauncher?.renderFeedback}
-                  onOpenOrganizationChat={handleOpenOrganizationChat}
-                  hubPane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
-                  onNavigate={(view: any, extra: any) => {
-                    setCurrentView(view);
-                    if (view === 'hub' && isHubWorkspacePane(extra)) {
-                      setHubPane(extra);
-                      setHubMobileTab(extra);
-                    }
-                    if (view === 'organizations') {
-                      const routed =
-                        typeof extra === 'string' && extra && extra !== 'independent'
-                          ? extra
-                          : null;
-                      const sidebarOrg =
-                        sidebarOrganizationId && sidebarOrganizationId !== 'independent'
-                          ? sidebarOrganizationId
-                          : null;
-                      setOrganizationRouteId(routed ?? sidebarOrg ?? organizationRouteId);
-                    }
-                    if (view === 'wiki' && extra) setWikiProjectId(extra);
-                    if (view === 'notes' && extra) setNotesProjectId(extra);
-                    if (view === 'reviewer' && extra) setReviewerProjectId(extra);
-                    if (view === 'pulls' && extra) setPullsProjectId(extra);
-                    if (view === 'design' && extra) setActiveDesignId(extra);
-                    if (view === 'designs') {
-                      // Opening the list view shouldn't clobber the last-opened design
-                      // context, but we do clear any in-progress transient state.
-                      setDesignStreaming(null);
-                      setDesignThinking(false);
-                    }
-                    if (view === 'support') {
-                      if (extra) setSupportProjectId(extra);
-                      // Opening support from the sidebar is not a ticket deep-link.
-                      setSupportTicketId(null);
-                    }
-                    if (view === 'deployments' && extra) setDeploymentsProjectId(extra);
-                    if (view === 'replays' && extra) setReplaysProjectId(extra);
-                    if (view === 'security' && extra) setSecurityProjectId(extra);
-                    setSidebarOpen(false);
-                  }}
-                  currentView={currentView}
-                  selectedOrganizationId={sidebarOrganizationId}
-                  onSelectOrganization={(id: string) => {
-                    setSidebarOrganizationId(id);
-                    writeSelectedOrganization(id);
-                    if (id !== 'independent') setOrganizationRouteId(id);
-                  }}
-                  activeTaskSessionIds={activeTasks}
-                  awaitingInputBySession={awaitingInputBySession}
-                  subagentsBySession={subagents}
-                  backgroundShellsBySession={backgroundShellsBySession}
-                  previewEventBySession={previewEventBySession}
-                  previewStartingBySession={previewStartingBySession}
-                  changesReadyBySession={changesReady}
-                  finalizeStatusBySession={finalizeStatusBySession}
-                  needsInputBySession={needsInputBySession}
-                  onOpenProject={openAdaptiveProjectWizard}
-                  onImportProject={openImportProjectWizard}
-                  onOpenFolder={openFolderAvailable ? handleOpenFolder : undefined}
-                  onReorderProjects={handleReorderProjects}
-                  wikiProjectId={wikiProjectId}
-                  notesProjectId={notesProjectId}
-                  reviewerProjectId={reviewerProjectId}
-                  supportProjectId={supportProjectId}
-                  googleCalendarNavVisible={googleCalendarNavVisible}
-                  googleGmailNavVisible={googleGmailNavVisible}
-                  deploymentsProjectId={deploymentsProjectId}
-                  replaysProjectId={replaysProjectId}
-                  securityProjectId={securityProjectId}
-                  pullsProjectId={pullsProjectId}
-                  onOpenPrDetail={handleOpenPrDetail}
-                  workflowBadgeByProject={workflowSidebarBadgeByProject}
-                  unreadTicketCounts={unreadTicketCounts}
-                  openPullCounts={openPullCounts}
-                  securityOpenCounts={securityOpenCounts}
-                  skillImprovementCounts={skillImprovementCounts}
-                  activeReviews={activeReviews}
-                  electronSuppressHealthFetch={isElectron}
-                  electronHealthSnapshot={electronDesktopHealth}
-                  kanbanProjectId={
-                    currentView.startsWith('kanban:') ? currentView.split(':')[1] : null
-                  }
-                  kanbanProjectName={
-                    currentView.startsWith('kanban:')
-                      ? projects.find((p: any) => p.id === currentView.split(':')[1])?.name
-                      : null
-                  }
-                  kanbanSearchQuery={kanbanSearchQuery}
-                  onKanbanSearchChange={setKanbanSearchQuery}
-                  kanbanSelectedEpicIds={kanbanSelectedEpicIds}
-                  onKanbanSelectedEpicIdsChange={setKanbanSelectedEpicIds}
-                  kanbanAvailableLabels={kanbanAvailableLabels}
-                  kanbanSelectedLabels={kanbanSelectedLabels}
-                  onKanbanSelectedLabelsChange={setKanbanSelectedLabels}
-                  kanbanAssignableUsers={kanbanAssignableUsers}
-                  kanbanSelectedUserIds={kanbanSelectedUserIds}
-                  onKanbanSelectedUserIdsChange={setKanbanSelectedUserIds}
-                  kanbanCollapsedColumnIds={kanbanCollapsedColumnIds}
-                  onKanbanCollapsedColumnIdsChange={applyKanbanCollapsedColumnIds}
-                  onOpenKanbanEpics={() => {
-                    const projectId = currentView.split(':')[1];
-                    setCurrentView(`epics:${projectId}`);
-                    setSidebarOpen(false);
-                  }}
-                  kanbanRefreshKey={kanbanRefreshKey}
-                />
-                <div
-                  {...sidebarResizeHandleProps}
-                  data-testid="sidebar-resize-handle"
-                  data-dragging={sidebarResizing}
-                  aria-label="Resize sidebar"
-                  title="Drag to resize sidebar. Double-click to reset."
-                  onDoubleClick={(event) => {
-                    event.preventDefault();
-                    resetSidebarWidth();
-                  }}
-                  className={`absolute top-0 right-0 z-30 hidden h-full w-1.5 cursor-col-resize touch-none items-center justify-center focus:outline-none focus-visible:bg-sky-500/50 md:flex ${
-                    sidebarResizing ? 'bg-sky-500/50' : 'hover:bg-sky-500/35'
-                  }`}
-                >
-                  <GripVertical size={14} className="text-gray-500" aria-hidden />
-                </div>
-              </>
-            )}
-          </div>
-        )}
+              <div
+                {...sidebarResizeHandleProps}
+                data-testid="sidebar-resize-handle"
+                data-dragging={sidebarResizing}
+                aria-label="Resize sidebar"
+                title="Drag to resize sidebar. Double-click to reset."
+                onDoubleClick={(event) => {
+                  event.preventDefault();
+                  resetSidebarWidth();
+                }}
+                className={`absolute top-0 right-0 z-30 hidden h-full w-1.5 cursor-col-resize touch-none items-center justify-center focus:outline-none focus-visible:bg-sky-500/50 md:flex ${
+                  sidebarResizing ? 'bg-sky-500/50' : 'hover:bg-sky-500/35'
+                }`}
+              >
+                <GripVertical size={14} className="text-gray-500" aria-hidden />
+              </div>
+            </>
+          )}
+        </div>
 
-        <HubPanelFrame panel={hubPanelProps}>
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           {/* Session top bar — only on an active chat session, not dashboard/kanban/etc. */}
           {!isWizardView(currentView) && (
             <>
-              {panelMode ? null : currentView === 'chat' && activeSessionId ? (
+              {currentView === 'chat' && activeSessionId ? (
                 <>
                   {shellMode === 'simple' && (
                     <div className="sticky top-0 z-20 md:hidden flex w-full items-center px-3 py-2 border-b border-gray-800 bg-gray-950 electron-no-drag">
@@ -8492,9 +8427,7 @@ export default function App({ initialView }: any = {}) {
                 </div>
               )}
 
-              {currentView === PANEL_NO_EPIC_VIEW ? (
-                <HubPanelNoEpic loading={!panelSessionLoaded} />
-              ) : currentView === 'organizations' ? (
+              {currentView === 'organizations' ? (
                 <OrganizationsPage
                   initialOrganizationId={organizationRouteId}
                   onSelectOrganization={(id: string | null) => {
@@ -9466,15 +9399,6 @@ export default function App({ initialView }: any = {}) {
                                             Sessions are syncing…
                                           </p>
                                         </>
-                                      ) : panelRoute && activeSessionId !== panelRoute.sessionId ? (
-                                        <p
-                                          className="text-sm text-gray-500"
-                                          data-testid="hub-panel-session-missing"
-                                        >
-                                          {panelSessionLoaded
-                                            ? 'This session could not be opened. It may have been deleted, or you may not have access to it.'
-                                            : 'Loading the session…'}
-                                        </p>
                                       ) : activeAgent ? (
                                         <>
                                           <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-1">
@@ -9513,9 +9437,7 @@ export default function App({ initialView }: any = {}) {
                                       )}
                                     </>
                                   )}
-                                  <p
-                                    className={`text-xs text-gray-700 mt-5 hidden ${panelMode ? '' : 'sm:block'}`}
-                                  >
+                                  <p className={`text-xs text-gray-700 mt-5 hidden sm:block`}>
                                     Ctrl+K to switch agents · Esc to cancel
                                   </p>
                                 </div>
@@ -10199,7 +10121,7 @@ export default function App({ initialView }: any = {}) {
                           }
                           readOnly={activeAgent?.role === 'reviewer'}
                           draftKey={activeSessionId || activeAgentId || 'none'}
-                          codeRefSearchApi={codeView.refSearchApi}
+                          codeRefSearchApi={codeView.refSearchApi ?? legacyRefSearchApi}
                           onFileError={(msg: any) => showToast(msg, 'error', 6000)}
                           composerPrefill={composerPrefill}
                           onComposerPrefillClear={() => setComposerPrefill(null)}
@@ -10443,7 +10365,7 @@ export default function App({ initialView }: any = {}) {
               )}
             </>
           )}
-        </HubPanelFrame>
+        </div>
         {cloudFinalizeOpen &&
         cloudFinalizeAvailable &&
         activeSessionId &&
@@ -10457,10 +10379,10 @@ export default function App({ initialView }: any = {}) {
             onAttempted={() => setCloudHandoffRefresh((n) => n + 1)}
           />
         ) : null}
-        {(panelRoute?.projectId || codeView.session?.projectId) && panelLog && (
+        {(codeView.session?.projectId || legacyCodeMode?.projectId) && panelLog && (
           <FinalizeStepLogModal
             open
-            projectId={(panelRoute?.projectId || codeView.session?.projectId) as string}
+            projectId={codeView.session?.projectId ?? legacyCodeMode!.projectId}
             runId={panelLog.runId}
             stepIndex={panelLog.stepIndex}
             stepName={panelLog.name}
@@ -10645,7 +10567,7 @@ export default function App({ initialView }: any = {}) {
       </div>
       {/* close flex row wrapper */}
       <StatusBar
-        desktop={isElectron && !panelMode}
+        desktop={isElectron}
         api={codeView.api}
         sessionRef={
           activeSessionId && activeChatProject?.id

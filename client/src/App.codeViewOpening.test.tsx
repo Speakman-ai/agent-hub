@@ -4,6 +4,8 @@ import { render, act, waitFor, cleanup, screen, fireEvent } from '@testing-libra
 const ctl = vi.hoisted(() => ({
   ws: null as any,
   onSend: null as any,
+  insertBlock: vi.fn(() => true),
+  refSearchApi: null as any,
   openRequest: null as any,
   folder: null as any,
   forward: null as any,
@@ -134,6 +136,10 @@ const PROJECT_FIXTURE = [
   },
 ];
 
+vi.mock('./components/WikiBrowser', () => ({
+  default: () => <div data-testid="legacy-wiki">Wiki</div>,
+}));
+
 vi.mock('./hooks/useOpenFolder', () => ({
   useOpenFolder: (deps: any) => {
     ctl.folder = deps;
@@ -150,11 +156,18 @@ vi.mock('./components/SessionForwardCard', async (original) => ({
   },
 }));
 vi.mock('./components/MessageInput', async () => {
-  const { forwardRef } = await import('react');
+  const { forwardRef, useImperativeHandle } = await import('react');
   return {
     default: forwardRef((props: any, _ref) => {
       ctl.onSend = props.onSend;
-      return <textarea data-message-composer />;
+      ctl.refSearchApi = props.codeRefSearchApi;
+      useImperativeHandle(_ref, () => ({ insertBlock: ctl.insertBlock }));
+      return (
+        <>
+          <textarea data-message-composer />
+          <code>src/app.ts:42:7</code>
+        </>
+      );
     }),
   };
 });
@@ -387,4 +400,96 @@ it('mounts one whole-window status bar beneath the desktop workspace', async () 
   expect(bar.parentElement).toHaveAttribute('data-shell-mode');
   expect(bar).toHaveTextContent('Claude');
   expect(bar).toHaveStyle({ height: '24px' });
+});
+
+it('offers the legacy Open in Code mode action when the desktop has no codeView API', async () => {
+  delete bridge.codeView;
+  bridge.openCodeMode = vi.fn(async () => ({ ok: true }));
+  await start();
+  fireEvent.click(await screen.findByTestId('topbar-open-code-mode'));
+  expect(bridge.openCodeMode).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionId: ctl.CONSULT.id, projectId: 'proj-1' }),
+  );
+});
+
+describe('pages opened by an older desktop', () => {
+  it.each([
+    [true, 'chat'],
+    [false, 'chat'],
+    [true, 'wiki'],
+  ] as const)(
+    'loads the URL session (in list: %s, tab: %s) and connects its editor selection, file clicks and reference search',
+    async (listed, tab) => {
+      delete bridge.codeView;
+      delete bridge.onOpenCodeViewRequest;
+      let insert: any;
+      const unsubscribe = vi.fn();
+      bridge.codeMode = {
+        openFile: vi.fn(async () => ({ ok: true })),
+        onInsertIntoComposer: vi.fn((callback) => {
+          insert = callback;
+          return unsubscribe;
+        }),
+        searchRefs: vi.fn(async () => ({ items: [], active: null, symbols: true })),
+        activeEditorRef: vi.fn(async () => ({ items: [], active: null, symbols: true })),
+      };
+      localStorage.setItem('activeSessionId:agent-a', ctl.CONSULT.id);
+      window.history.replaceState(
+        null,
+        '',
+        `/panel/proj-1/session/${ctl.NEW_SESSION.id}${tab === 'wiki' ? '/wiki' : ''}`,
+      );
+      render(<App />);
+      await waitFor(() => expect(ctl.resolveProjects).toBeTypeOf('function'));
+      await act(async () => ctl.resolveProjects(PROJECT_FIXTURE));
+      await waitFor(() => expect(ctl.resolveSessionsByAgent['agent-a']).toBeTypeOf('function'));
+      await act(async () =>
+        ctl.resolveSessionsByAgent['agent-a'](
+          listed ? [ctl.CONSULT, ctl.NEW_SESSION] : [ctl.CONSULT],
+        ),
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId('sidebar')).toHaveAttribute(
+          'data-active-session-id',
+          ctl.NEW_SESSION.id,
+        ),
+      );
+      expect(api.getSession).toHaveBeenCalledWith(ctl.NEW_SESSION.id);
+      await waitFor(() =>
+        expect(api.getMessages).toHaveBeenCalledWith(ctl.NEW_SESSION.id, { limit: 40 }),
+      );
+      if (tab === 'wiki') expect(screen.getByTestId('legacy-wiki')).toBeInTheDocument();
+      await waitFor(() => expect(insert).toBeTypeOf('function'));
+      act(() =>
+        insert({
+          path: 'src/app.ts',
+          startLine: 3,
+          endLine: 4,
+          languageId: 'typescript',
+          text: 'const x = 1;',
+        }),
+      );
+      await waitFor(() =>
+        expect(ctl.insertBlock).toHaveBeenCalledWith(expect.stringContaining('const x = 1;')),
+      );
+      expect(window.location.pathname).toBe(`/panel/proj-1/session/${ctl.NEW_SESSION.id}`);
+      fireEvent.click(screen.getByText('src/app.ts:42:7'));
+      expect(bridge.codeMode.openFile).toHaveBeenCalledWith({
+        path: 'src/app.ts',
+        line: 42,
+        column: 7,
+      });
+      await ctl.refSearchApi.searchRefs({ query: 'app' });
+      await ctl.refSearchApi.activeEditorRef();
+      expect(bridge.codeMode.searchRefs).toHaveBeenCalledWith({ query: 'app' });
+      expect(bridge.codeMode.activeEditorRef).toHaveBeenCalled();
+      await act(async () => ctl.onFocusSession('agent-a', ctl.CONSULT.id));
+      expect(unsubscribe).toHaveBeenCalled();
+      bridge.codeMode.openFile.mockClear();
+      fireEvent.click(screen.getByText('src/app.ts:42:7'));
+      expect(bridge.codeMode.openFile).not.toHaveBeenCalled();
+      expect(ctl.refSearchApi).toBeNull();
+      cleanup();
+    },
+  );
 });

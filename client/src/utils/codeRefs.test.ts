@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  codeModeRefSearchApi,
   codeViewRefSearchApi,
   codeRefDisplay,
   codeRefFromItem,
@@ -109,19 +108,6 @@ describe('format and split round trip', () => {
 
   it('leaves an unmatched backtick run as text', () => {
     expect(splitCodeRefs('a `` b `src/c.ts`').map((s) => s.kind)).toEqual(['text', 'ref']);
-  });
-});
-
-describe('codeModeRefSearchApi', () => {
-  it('is null unless the desktop panel exposes the search', () => {
-    expect(codeModeRefSearchApi()).toBeNull();
-    window.electronAPI = { codeMode: { openFile: async () => ({ ok: true }) } } as never;
-    expect(codeModeRefSearchApi()).toBeNull();
-    window.electronAPI = {
-      codeMode: { searchRefs: async () => ({}), activeEditorRef: async () => ({}) },
-    } as never;
-    expect(codeModeRefSearchApi()).not.toBeNull();
-    delete window.electronAPI;
   });
 });
 
