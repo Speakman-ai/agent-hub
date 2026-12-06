@@ -219,3 +219,21 @@ describe('saving new files when a window closes', () => {
     });
   });
 });
+
+it('checks a session that becomes ready during the final clean query before quitting', async () => {
+  const sessions = ['first'];
+  const ask = {
+    unsaved: vi.fn(async () => 'cancel' as const),
+    unreachable: vi.fn(async () => 'cancel' as const),
+    saveFailed: vi.fn(async () => {}),
+  };
+  const confirm = createCodeModeCloseGuard({
+    unsavedFiles: vi.fn(async (id) => {
+      if (id === 'first' && sessions.length === 1) sessions.push('newly-ready');
+      return { ok: true as const, files: id === 'newly-ready' ? ['unsaved.ts'] : [] };
+    }),
+    ask,
+  });
+  expect(await confirm(() => [...sessions])).toBe(false);
+  expect(ask.unsaved).toHaveBeenCalledWith([{ sessionId: 'newly-ready', files: ['unsaved.ts'] }]);
+});

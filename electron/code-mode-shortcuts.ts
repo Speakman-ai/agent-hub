@@ -27,7 +27,11 @@
  */
 import type { MenuItemConstructorOptions } from 'electron';
 import { CLOSE_EDITOR_OR_WINDOW, type EditorCommandId } from './code-mode-editor-protocol.js';
-import { TOGGLE_BROWSER_ACCELERATOR, TOGGLE_HUB_PANEL_ACCELERATOR } from './app-menu.js';
+import {
+  TOGGLE_BROWSER_ACCELERATOR,
+  TOGGLE_HUB_PANEL_ACCELERATOR,
+  CODE_VIEW_FOCUS_ACCELERATOR,
+} from './app-menu.js';
 
 export type CodeModePane = 'editor' | 'panel' | 'browser';
 
@@ -689,9 +693,23 @@ export function routeKey(
   return s.unready ? { action: 'shell', shell: s.unready } : { action: 'pass' };
 }
 
+/** Editor actions that work from chat as well as the editor in the hosted layout. */
+export const HOSTED_EDITOR_SHORTCUT_IDS = new Set([
+  'closeEditor',
+  'newFile',
+  'workspaceSymbol',
+  'quickOpen',
+  'commandPalette',
+  'settings',
+  'terminal',
+]);
+
 export interface CodeModeMenuHandlers {
   /** Which pane of the focused Code mode window has keyboard focus. */
   focusedPane(): CodeModePane | null;
+  /** Hosted menus stay in Code mode during a popup, but cannot steal its keys. */
+  hosted?: boolean;
+  blocked?(): boolean;
   editorReady(): boolean;
   runCommand(command: EditorCommandId): void;
   shell(action: CodeModeShellAction): void;
@@ -716,7 +734,10 @@ export function codeModeMenuTemplate(
 ): MenuItemConstructorOptions[] {
   const ready = handlers.editorReady();
   const item = (s: CodeModeShortcut): MenuItemConstructorOptions => {
-    const accelerator = shortcutAccelerator(s, 'darwin');
+    const accelerator =
+      handlers.hosted && s.id === 'switchFocus'
+        ? CODE_VIEW_FOCUS_ACCELERATOR
+        : shortcutAccelerator(s, 'darwin');
     const base: MenuItemConstructorOptions = {
       id: `code-mode:${s.id}`,
       label: s.label,
@@ -724,29 +745,45 @@ export function codeModeMenuTemplate(
     };
     if (s.handler === 'shell' && s.shell) {
       const shell = s.shell;
-      return { ...base, click: () => handlers.shell(shell) };
+      return {
+        ...base,
+        click: () => {
+          if (!handlers.blocked?.()) handlers.shell(shell);
+        },
+      };
     }
     const command = s.command!;
     const { inPanel, unready } = s;
     return {
       ...base,
-      enabled: ready || !!unready,
+      enabled: ready || (!handlers.hosted && !!unready),
       click: (_item: unknown, _win: unknown, event: ClickEvent) => {
+        if (handlers.blocked?.()) return;
         const pane = handlers.focusedPane();
-        if (event?.triggeredByAccelerator && pane !== 'editor') {
+        if (
+          event?.triggeredByAccelerator &&
+          pane !== 'editor' &&
+          !(handlers.hosted && pane === 'panel' && HOSTED_EDITOR_SHORTCUT_IDS.has(s.id))
+        ) {
           if (pane === 'panel' && inPanel) handlers.shell(inPanel);
           return;
         }
         if (!handlers.editorReady()) {
-          if (unready) handlers.shell(unready);
+          if (!handlers.hosted && unready) handlers.shell(unready);
           return;
         }
-        handlers.runCommand(command);
+        handlers.runCommand(
+          handlers.hosted && s.id === 'closeEditor'
+            ? 'workbench.action.closeActiveEditor'
+            : command,
+        );
       },
     };
   };
   const section = (menu: ShortcutMenu) =>
-    CODE_MODE_SHORTCUTS.filter((s) => s.menu === menu).map(item);
+    CODE_MODE_SHORTCUTS.filter((s) => s.menu === menu).map((s) =>
+      item(handlers.hosted && s.id === 'togglePanel' ? { ...s, label: 'Toggle Chat Column' } : s),
+    );
   // Undo, redo and select all go to whichever pane has focus: the editor's
   // own command there, the text field's native action in the panel.
   const paneEdit = (
@@ -758,7 +795,7 @@ export function codeModeMenuTemplate(
     label,
     accelerator,
     click: () => {
-      if (handlers.focusedPane() === 'editor' && handlers.editorReady()) {
+      if (!handlers.blocked?.() && handlers.focusedPane() === 'editor' && handlers.editorReady()) {
         handlers.runCommand(command);
       } else handlers.panelEdit(native);
     },

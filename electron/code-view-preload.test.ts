@@ -63,12 +63,14 @@ describe('preload codeView API', () => {
       'getState',
       'onFocusPanelTab',
       'onInsertIntoComposer',
+      'onPaneFocus',
       'onState',
       'onToggleChat',
       'openFile',
       'searchRefs',
       'setOverlayHidden',
       'setRect',
+      'setShortcutsBlocked',
       'show',
       'snapshot',
     ]);
@@ -138,4 +140,26 @@ describe('preload codeView API', () => {
     emit(CODE_VIEW_STATE_EVENT, { shown: null, visible: false, loaded: [] });
     expect(states).toHaveLength(1);
   });
+});
+
+it('carries shortcut blocking, pane focus and session view requests through preload', () => {
+  const { api, codeView, send, emit } = run(true);
+  codeView.setShortcutsBlocked(true);
+  expect(send).toHaveBeenCalledWith('code-view:shortcuts-blocked', true);
+  const pane = vi.fn();
+  const view = vi.fn();
+  const offPane = codeView.onPaneFocus(pane);
+  const offView = api.onSessionViewRequest(view);
+  const payload = { sessionId: 's', hubUrl: 'https://hub.example.com', pane: 'panel' };
+  emit('code-view:pane-focus', payload);
+  emit('menu:session-view', 'wiki');
+  emit('menu:session-view', 'untrusted-value');
+  expect(pane).toHaveBeenCalledWith(payload);
+  expect(view).toHaveBeenCalledExactlyOnceWith('wiki');
+  offPane();
+  offView();
+  emit('code-view:pane-focus', payload);
+  emit('menu:session-view', 'code');
+  expect(pane).toHaveBeenCalledTimes(1);
+  expect(view).toHaveBeenCalledTimes(1);
 });

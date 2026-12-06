@@ -18,7 +18,7 @@
  * divider is dragged the views are hidden and the page tracks the pointer;
  * the final size is saved under userData.
  */
-import { WebContentsView, dialog, shell as electronShell } from 'electron';
+import { View, WebContentsView, dialog, shell as electronShell } from 'electron';
 import type { BrowserWindow, WebContents } from 'electron';
 import type { CodeModeStatus } from './code-mode-windows.js';
 import type { ComposerInsert, EditorCommandId } from './code-mode-editor-protocol.js';
@@ -78,7 +78,8 @@ import {
 } from './debug-browser-masking.js';
 import { captureSiteOf } from '../shared/utils/devtoolsCapture.js';
 import type { FlowSiteSealer } from './flow-site-seal.js';
-import { palette } from '../shared/designTokens.js';
+import { routeCodeViewKey, type SessionView } from './code-view-shortcuts.js';
+import { palette, colors } from '../shared/designTokens.js';
 
 /** Shell keys the surface handles itself; the rest go to `onAppShortcut`. */
 export type WorkbenchShellAction = 'switchFocus' | 'togglePanel' | 'toggleBrowser' | 'closeWindow';
@@ -86,6 +87,7 @@ export type WorkbenchShellAction = 'switchFocus' | 'togglePanel' | 'toggleBrowse
 /** Options both surfaces pass through from main. */
 export interface WorkbenchOptions {
   sessionId: string;
+  hostedShortcuts?: { allowed(): boolean; showView(view: SessionView): void };
   /** The browser split; without it the split lives in memory only. */
   browserSplit?: Pick<BrowserSplitStore, 'get' | 'setSize' | 'setOrientation'>;
   /** The app's own loopback ports, which the browser refuses to open. */
@@ -146,8 +148,8 @@ export interface WorkbenchOptions {
 export interface WorkbenchSurface {
   /** Holds the editor, the browser tab views and the agent cover, above the shell page. */
   container: {
-    addChildView(view: WebContentsView, index?: number): void;
-    removeChildView(view: WebContentsView): void;
+    addChildView(view: View, index?: number): void;
+    removeChildView(view: View): void;
   };
   /** Index the editor view is added at: above the shell page, below everything else. */
   editorIndex: number;
@@ -443,6 +445,14 @@ export function createWorkbench(
   });
 
   const panelWidth = () => panel.width(surface.size().width);
+  const focusEdges = opts.hostedShortcuts
+    ? Array.from({ length: 4 }, () => {
+        const edge = new View();
+        edge.setBackgroundColor(colors.accent);
+        return edge;
+      })
+    : [];
+
   const layout = () => {
     if (dead()) return;
     const { width, height } = surface.size();
@@ -464,6 +474,31 @@ export function createWorkbench(
     browserContentBounds = bounds.browser?.content ?? null;
     browser.setVisible(browserShown);
     syncOverlay();
+    const focusRect =
+      pane === 'editor' ? bounds.editor : pane === 'browser' ? bounds.browser?.rect : null;
+    const edges = focusRect
+      ? [
+          { x: focusRect.x, y: focusRect.y, width: focusRect.width, height: 2 },
+          {
+            x: focusRect.x,
+            y: focusRect.y + focusRect.height - 2,
+            width: focusRect.width,
+            height: 2,
+          },
+          { x: focusRect.x, y: focusRect.y, width: 2, height: focusRect.height },
+          {
+            x: focusRect.x + focusRect.width - 2,
+            y: focusRect.y,
+            width: 2,
+            height: focusRect.height,
+          },
+        ]
+      : [];
+    focusEdges.forEach((edge, i) => {
+      surface.container.addChildView(edge);
+      edge.setVisible(!!focusRect && !dragging);
+      if (edges[i]) edge.setBounds(edges[i]);
+    });
     shellWc.send(CODE_MODE_SHELL_CHANNELS.layout, {
       panelWidth: panelWidth(),
       divider: DIVIDER_WIDTH,
@@ -544,7 +579,9 @@ export function createWorkbench(
   /** Focus the browser's address bar in the shell page. */
   function focusBrowserAddress() {
     if (dead()) return;
+    browserChromeFocused = true;
     shellWc.focus();
+    setPane('browser');
     shellWc.send(CODE_MODE_SHELL_CHANNELS.browserFocusAddress);
   }
 
@@ -649,15 +686,26 @@ export function createWorkbench(
 
   // Every key in the workbench passes here before its page or the menu sees it.
   const onKey = (keyPane: CodeModePane) => (event: { preventDefault(): void }, input: KeyInput) => {
-    const route = routeKey(input, {
+    const keyOptions = {
       platform,
       pane: keyPane,
       editorConnected: editorAttached && (opts.editorConnected?.() ?? false),
-    });
+    };
+    const route = opts.hostedShortcuts
+      ? routeCodeViewKey(input, {
+          ...keyOptions,
+          active: true,
+          blocked: !opts.hostedShortcuts.allowed(),
+        })
+      : routeKey(input, keyOptions);
     if (route.action === 'pass') return;
     event.preventDefault();
-    if (route.action === 'route') opts.runCommand?.(route.command);
-    else if (route.action === 'browser') runBrowserKey(route.browser);
+    if (route.action === 'consume') return;
+    if (route.action === 'view') opts.hostedShortcuts?.showView(route.view);
+    else if (route.action === 'route') {
+      if (opts.hostedShortcuts) focusPane('editor');
+      opts.runCommand?.(route.command);
+    } else if (route.action === 'browser') runBrowserKey(route.browser);
     else runShell(route.shell);
   };
   editor.webContents.on('before-input-event', onKey('editor'));

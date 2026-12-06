@@ -347,6 +347,7 @@ export const CLOSE_EDITOR_OR_WINDOW = 'agentHub.closeEditorOrWindow';
  */
 export const EDITOR_COMMANDS = [
   CLOSE_EDITOR_OR_WINDOW,
+  'workbench.action.closeActiveEditor',
   'undo',
   'redo',
   'editor.action.selectAll',

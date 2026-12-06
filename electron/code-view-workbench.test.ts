@@ -102,6 +102,7 @@ class FakeView {
 }
 
 class FakeContainer {
+  setBackgroundColor() {}
   static all: FakeContainer[] = [];
   children: FakeView[] = [];
   bounds: unknown = null;
@@ -126,6 +127,7 @@ class FakeContainer {
 }
 
 class FakeMainWindow {
+  close = vi.fn();
   webContents = new FakeWebContents();
   children: unknown[] = [];
   destroyed = false;
@@ -159,7 +161,9 @@ function open() {
   FakeView.all = [];
   FakeContainer.all = [];
   const main = new FakeMainWindow();
+  const runCommand = vi.fn();
   const events = {
+    shortcutsAllowed: vi.fn(() => true),
     insertIntoComposer: vi.fn(() => ({ ok: true as const })),
     togglePanel: vi.fn(),
     close: vi.fn(),
@@ -167,6 +171,8 @@ function open() {
   };
   const wb = createCodeViewWorkbench({
     sessionId: 's-1',
+    runCommand,
+    editorConnected: () => true,
     mainWindow: main as never,
     shellHtml: '/shell.html',
     shellPreload: '/shell-preload.cjs',
@@ -181,7 +187,7 @@ function open() {
   const [shellView, editor] = FakeView.all;
   const container = FakeContainer.all[0];
   const tabs = () => FakeView.all.slice(2);
-  return { wb, main, events, shellView, editor, container, tabs };
+  return { wb, main, events, shellView, editor, container, tabs, runCommand };
 }
 
 function lastLayout(shell: FakeView) {
@@ -209,7 +215,7 @@ describe('Code view workbench in the main window', () => {
     wb.attach();
     await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
     expect(main.children).toEqual([container]);
-    expect(container.children).toEqual([shellView, editor]);
+    expect(container.children.slice(0, 2)).toEqual([shellView, editor]);
     expect(container.bounds).toEqual({ x: 240, y: 40, width: 1000, height: 700 });
     expect(shellView.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
     // Child bounds are relative to the container: the editor fills it.
@@ -298,7 +304,7 @@ describe('Code view workbench in the main window', () => {
       { preventDefault() {} },
       { type: 'keyDown', code: 'KeyW', meta: true, control: false, alt: false, shift: false },
     );
-    expect(events.close).toHaveBeenCalled();
+    expect(events.close).not.toHaveBeenCalled();
   });
 
   it('focus moving to the page chat is focus on the panel, so the Edit menu acts there', async () => {
@@ -436,4 +442,79 @@ describe('Code view workbench in the main window', () => {
     wb.dispose();
     expect(main.webContents.listenerCount('focus')).toBe(0);
   });
+});
+
+describe('hosted page keyboard routing and focus rings', () => {
+  it('closes only the editor tab from chat, and blocks keys while a popup owns focus', async () => {
+    const { wb, main, editor, events, runCommand } = open();
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    main.webContents.focus();
+    const event = { preventDefault: vi.fn() };
+    const key = {
+      type: 'keyDown',
+      code: 'KeyW',
+      meta: true,
+      control: false,
+      alt: false,
+      shift: false,
+    };
+    wb.pageKey!(event, key);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(runCommand).toHaveBeenCalledWith('workbench.action.closeActiveEditor');
+    expect(editor.webContents.focused).toBeGreaterThan(0);
+    expect(events.close).not.toHaveBeenCalled();
+    runCommand.mockClear();
+    event.preventDefault.mockClear();
+    events.shortcutsAllowed.mockReturnValue(false);
+    wb.pageKey!(event, key);
+    editor.webContents.emit('before-input-event', event, key);
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    events.shortcutsAllowed.mockReturnValue(true);
+    wb.detach();
+    wb.pageKey!(event, key);
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it('cycles editor, browser, chat and editor with a ring around only the native focused pane', async () => {
+    const { wb, main, editor, events, container } = open();
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    wb.toggleBrowser();
+    editor.webContents.focus();
+    const edges = () => FakeContainer.all.slice(1);
+    expect(edges().every((e) => e.visible)).toBe(true);
+    expect(edges()[0].bounds).toMatchObject({ x: 0, y: 0, height: 2 });
+    wb.switchFocus();
+    expect(wb.pane()).toBe('browser');
+    expect(edges()[0].bounds).toMatchObject({ x: 600, height: 2 });
+    wb.switchFocus();
+    expect(events.focusChat).toHaveBeenCalled();
+    expect(wb.pane()).toBe('panel');
+    expect(edges().every((e) => !e.visible)).toBe(true);
+    expect(main.webContents.lastSent('code-view:pane-focus')).toMatchObject({
+      pane: 'panel',
+      sessionId: 's-1',
+    });
+    wb.switchFocus();
+    expect(wb.pane()).toBe('editor');
+    expect(container.children.slice(-4)).toEqual(edges());
+  });
+});
+
+it('Close Window from a hosted pane goes through the main window close guard', async () => {
+  const { wb, main, editor, events } = open();
+  wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+  wb.attach();
+  await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+  editor.webContents.emit(
+    'before-input-event',
+    { preventDefault: vi.fn() },
+    { type: 'keyDown', code: 'KeyW', meta: true, control: false, alt: false, shift: true },
+  );
+  expect(main.close).toHaveBeenCalledOnce();
+  expect(events.close).not.toHaveBeenCalled();
 });

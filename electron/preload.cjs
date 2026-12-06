@@ -35,6 +35,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('menu:open-recent-folder', handler);
   },
 
+  onSessionViewRequest: (callback) => {
+    const handler = (_event, view) => {
+      if (['chat', 'code', 'board', 'wiki'].includes(view)) callback(view);
+    };
+    ipcRenderer.on('menu:session-view', handler);
+    return () => ipcRenderer.removeListener('menu:session-view', handler);
+  },
+
   /** True when running inside Electron (vs. a regular browser). */
   isElectron: true,
 
@@ -291,6 +299,12 @@ function codeViewApi() {
      * @param {{ hubUrl: string, projectId: string, sessionId: string }} payload
      * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
      */
+    setShortcutsBlocked: (blocked) => ipcRenderer.send('code-view:shortcuts-blocked', blocked),
+    onPaneFocus: (callback) => {
+      const handler = (_event, data) => callback(data);
+      ipcRenderer.on('code-view:pane-focus', handler);
+      return () => ipcRenderer.removeListener('code-view:pane-focus', handler);
+    },
     show: (payload) => ipcRenderer.invoke('code-view:show', payload),
     /**
      * Where the workbench goes, in CSS pixels of this page's viewport, or null

@@ -27,7 +27,7 @@ import type {
 import { codeModeWindowKey } from './code-mode-windows.js';
 import type { CodeModeHub } from './code-mode-bridge.js';
 import type { ComposerInsert, EditorPanelTarget } from './code-mode-editor-protocol.js';
-import type { CodeModePane } from './code-mode-shortcuts.js';
+import type { CodeModePane, KeyInput } from './code-mode-shortcuts.js';
 import type { PanelTab } from '../shared/utils/panelRoute.js';
 import type { Rect } from './code-mode-layout.js';
 import type { DebugBrowser } from './debug-browser.js';
@@ -126,6 +126,7 @@ export interface HostedWorkbench {
   loadEditor(url: string): Promise<void>;
   onRetry(listener: () => void): void;
   switchFocus(): void;
+  pageKey?(event: { preventDefault(): void }, input: KeyInput): void;
   toggleBrowser(): void;
   openInBrowser(
     url: string,
@@ -153,6 +154,7 @@ export interface HostedWorkbenchEvents {
   close(): void;
   /** Keyboard focus to the page's chat; false when the page cannot take it. */
   focusChat(): boolean;
+  shortcutsAllowed?(): boolean;
 }
 
 /** The main window's page, as the host sees it. */
@@ -304,6 +306,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
   let saves: Promise<unknown> = Promise.resolve();
   let rect: Rect | null = null;
   let overlayHidden = false;
+  let pageShortcutsBlocked = false;
   let captured: Slot | null = null;
   let clock = 0;
 
@@ -346,7 +349,9 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
     // Everything that follows the session on screen hears it from here, as the page does.
     const active = live(attached)
       ? `${attached.key}\n${now.visible}\n${attached.status.state}`
-      : null;
+      : requested && rect
+        ? `${requested.key}\nloading`
+        : null;
     if (active !== lastActive) {
       lastActive = active;
       deps.onActiveChange?.();
@@ -611,6 +616,14 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
         insertIntoComposer: (insert) => handle.insertIntoComposer(insert),
         togglePanel: () => handle.togglePanel(),
         close: () => handle.close(),
+        shortcutsAllowed: () =>
+          live(slot) &&
+          attached === slot &&
+          !!rect &&
+          !overlayHidden &&
+          !pageShortcutsBlocked &&
+          !captured &&
+          pageOnHub(ref.hubUrl),
         focusChat: () => {
           if (!sendToPage(slot, { ...ref, type: 'focusPanelTab', tab: 'chat' })) return false;
           deps.page.focus();
@@ -843,6 +856,27 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
     },
 
     state,
+    /** Logical Code view, including a workbench temporarily covered by a popup. */
+    activeSession() {
+      const ref = live(attached) ? attached.ref : requested?.ref;
+      return ref && rect && pageOnHub(ref.hubUrl) ? ref.sessionId : null;
+    },
+    shortcutsBlocked: () => pageShortcutsBlocked || overlayHidden || !!captured,
+    setShortcutsBlocked(blocked: boolean) {
+      pageShortcutsBlocked = blocked;
+    },
+    pageKey(event: { preventDefault(): void }, input: KeyInput) {
+      if (
+        live(attached) &&
+        rect &&
+        !pageShortcutsBlocked &&
+        !overlayHidden &&
+        !captured &&
+        pageOnHub(attached.ref.hubUrl)
+      ) {
+        attached.wb.pageKey?.(event, input);
+      }
+    },
 
     /** Still images of the shown workbench, in the page's CSS pixels. */
     async snapshot(): Promise<CodeViewSnapshotPart[]> {
@@ -887,6 +921,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
 
     /** The page navigated: nothing is shown until it asks again; sessions stay loaded. */
     pageNavigated() {
+      pageShortcutsBlocked = false;
       overlayHidden = false;
       captured = null;
       // Opens the previous page asked for are its own; they stop.
@@ -945,6 +980,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
 
     /** The main window is gone: its views went with it. */
     mainWindowClosed() {
+      pageShortcutsBlocked = false;
       for (const slot of [...slots.values()]) dispose(slot);
       attached = null;
       reveal = null;

@@ -5509,7 +5509,6 @@ export default function App({ initialView }: any = {}) {
       null,
     [sessions, activeSessionId, sessionsIndexTick],
   );
-  useCodeModeMenu(activeSession, activeChatProject?.id, (message) => showToast(message, 'error'));
   // Desktop-run sessions: the owner sends from any device; the line under the
   // composer names the machine that runs the turn.
   const activeDesktopComposer = desktopRunComposerState(activeSession, {
@@ -5636,6 +5635,10 @@ export default function App({ initialView }: any = {}) {
     notify: (message) => showToast(message, 'warning', 6000),
     openView: openMainView,
     openLog: setPanelLog,
+  });
+  useCodeModeMenu(activeSession, activeChatProject?.id, (message) => showToast(message, 'error'), {
+    active: !!codeView.api && codeView.sessionViewActive,
+    setView: codeView.setView,
   });
   const terminalExplicitChoice: boolean | undefined = activeSessionId
     ? terminalPaneOpenBySession[activeSessionId]

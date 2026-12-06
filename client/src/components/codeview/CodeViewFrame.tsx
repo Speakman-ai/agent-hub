@@ -75,6 +75,47 @@ export default function CodeViewFrame({
   children: ReactNode;
 }) {
   const { api, onScreen: active, session, layout, column } = controller;
+  const chatRef = useRef<HTMLDivElement | null>(null);
+  const [chatFocused, setChatFocused] = useState(false);
+  const [focusChat, setFocusChat] = useState<{ sessionId: string; hubUrl: string } | null>(null);
+  useEffect(() => {
+    if (!api || !active || !session) return;
+    const mine = (event: { sessionId: string; hubUrl?: string }) =>
+      event.sessionId === session.sessionId && (!event.hubUrl || event.hubUrl === session.hubUrl);
+    const offFocus = api.onPaneFocus?.((event) => {
+      if (mine(event)) setChatFocused(event.pane === 'panel');
+    });
+    const offChat = api.onFocusPanelTab?.((event) => {
+      if (mine(event) && event.tab === 'chat') setFocusChat(session);
+    });
+    return () => {
+      offFocus?.();
+      offChat?.();
+    };
+  }, [api, active, session]);
+  useEffect(() => {
+    if (
+      !active ||
+      !focusChat ||
+      focusChat.sessionId !== session?.sessionId ||
+      focusChat.hubUrl !== session.hubUrl ||
+      layout.collapsed ||
+      column.tab !== 'chat'
+    )
+      return;
+    const frame = requestAnimationFrame(() => {
+      const column = chatRef.current;
+      const input = column?.querySelector<HTMLElement>(
+        'textarea[data-message-composer]:not([disabled])',
+      );
+      (input ?? column)?.focus();
+      setFocusChat(null);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      setFocusChat((pending) => (pending === focusChat ? null : pending));
+    };
+  }, [active, focusChat, session, layout.collapsed, column.tab]);
   const slotRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
@@ -265,7 +306,7 @@ export default function CodeViewFrame({
       ) : null}
       <div
         className={`${collapsed ? 'hidden' : 'flex'} min-h-0 flex-col overflow-hidden ${
-          active ? 'flex-shrink-0' : 'min-w-0 flex-1'
+          active ? 'relative flex-shrink-0' : 'min-w-0 flex-1'
         }`}
         style={
           active
@@ -277,10 +318,20 @@ export default function CodeViewFrame({
               }
             : undefined
         }
+        ref={chatRef}
+        tabIndex={active ? -1 : undefined}
+        data-chat-focused={active && chatFocused ? '' : undefined}
         data-testid={active ? 'code-view-chat-column' : undefined}
         data-code-mode-files={active && controller.openFile ? '' : undefined}
         onClickCapture={onColumnClick}
       >
+        {active && chatFocused && !held && (
+          <div
+            data-testid="chat-focus-ring"
+            aria-hidden
+            className="pointer-events-none absolute inset-0 z-20 border-2 border-gh-accent"
+          />
+        )}
         {active ? (
           <div
             className="relative flex flex-shrink-0 items-stretch border-b border-gh-borderMuted bg-gh-subtle"

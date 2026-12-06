@@ -142,6 +142,7 @@ function setup(
           log.push(`load ${sessionId} ${url}`);
         },
         onRetry: (l) => retry.push(l),
+        pageKey: () => log.push(`key ${sessionId}`),
         switchFocus: () => log.push(`switch ${sessionId}`),
         toggleBrowser: () => log.push(`browser ${sessionId}`),
         openInBrowser: (url) => {
@@ -1230,4 +1231,69 @@ describe('main window close guard', () => {
     guard(e);
     expect(e.preventDefault).not.toHaveBeenCalled();
   });
+});
+
+it('routes only the active hosted page and preserves Code menu ownership through overlays', async () => {
+  const t = setup();
+  t.host.setRect({ x: 0, y: 0, width: 800, height: 600 });
+  await t.show('s1');
+  const event = { preventDefault: vi.fn() };
+  const key = {
+    type: 'keyDown',
+    code: 'KeyW',
+    meta: true,
+    control: false,
+    alt: false,
+    shift: false,
+  };
+  expect(t.host.activeSession()).toBe('s1');
+  t.host.pageKey(event, key);
+  expect(t.log.at(-1)).toBe('key s1');
+  t.host.setShortcutsBlocked(true);
+  expect(t.wbOf('s1').events.shortcutsAllowed?.()).toBe(false);
+  t.log.length = 0;
+  t.host.pageKey(event, key);
+  expect(t.log).toEqual([]);
+  t.host.setShortcutsBlocked(false);
+  await t.host.snapshot();
+  expect(t.host.shortcutsBlocked()).toBe(true);
+  t.host.pageKey(event, key);
+  expect(t.log).toEqual([]);
+  t.host.setOverlayHidden(true);
+  expect(t.host.activeSession()).toBe('s1');
+  expect(t.registry.focused()?.sessionId).toBe('s1');
+  t.host.setOverlayHidden(false);
+  expect(t.host.shortcutsBlocked()).toBe(false);
+  await t.show('s2');
+  expect(t.wbOf('s1').events.shortcutsAllowed?.()).toBe(false);
+  t.host.pageKey(event, key);
+  expect(t.log.at(-1)).toBe('key s2');
+  t.host.setRect(null);
+  expect(t.host.activeSession()).toBeNull();
+  expect(t.registry.focused()).toBeNull();
+  t.log.length = 0;
+  t.host.pageKey(event, key);
+  expect(t.log).toEqual([]);
+});
+
+it('owns the main menu while Code is opening, before there is an editor to focus', async () => {
+  let release!: () => void;
+  const t = setup({
+    holdFolder: new Map([
+      [
+        'opening',
+        new Promise<void>((r) => {
+          release = r;
+        }),
+      ],
+    ]),
+  });
+  t.host.setRect({ x: 0, y: 0, width: 800, height: 600 });
+  const opening = t.show('opening');
+  expect(t.host.activeSession()).toBe('opening');
+  expect(t.registry.readySessions()).toEqual([]);
+  t.host.setRect(null);
+  expect(t.host.activeSession()).toBeNull();
+  release();
+  await opening;
 });

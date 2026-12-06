@@ -208,9 +208,10 @@ export function createCodeModeCloseGuard(
       },
     };
     for (;;) {
-      const result = await checkUnsavedEditors(sessions(), pass, acceptedUnreachable);
+      const checked = sessions();
+      const result = await checkUnsavedEditors(checked, pass, acceptedUnreachable);
       if (result === 'cancel') return false;
-      if (result === 'clean') return true;
+      if (result === 'clean' && sessions().every((id) => checked.includes(id))) return true;
     }
   };
 }
