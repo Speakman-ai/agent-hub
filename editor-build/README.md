@@ -2,21 +2,23 @@
 
 Code mode in the desktop app runs code-server (Coder, MIT). We build it
 ourselves: the upstream release pinned in `upstream.json`, upstream's own patch
-series, then the small Agent Hub series in `patches/`. Our patches only remove
-or rename things configuration cannot reach. Features go in the bundled Agent
-Hub extension, so a version bump stays a re-apply.
+series, then the small Agent Hub series in `patches/`. Our patches remove or
+rename things configuration cannot reach, plus one style-only patch that gives
+the workbench Agent Hub's shapes (see [The style patch](#the-style-patch)).
+Features go in the bundled Agent Hub extension, so a version bump stays a
+re-apply.
 
 ```
 upstream.json        upstream repository, tag, commit SHA, our build revision
 patches/series       our quilt series, applied after upstream's
 patches/*.diff       our patches
 scripts/             fetch, apply, package, publish, manifest (run locally on Linux or macOS)
-scripts/removed.mjs  what the patches remove, and the checks that keep it removed
+scripts/removed.mjs  what the patches remove, the checks that keep it removed, and the style patch's checks
 ```
 
 ## The patches
 
-In series order. Each has a header saying what it removes, why, and how to see
+In series order. Each has a header saying what it changes, why, and how to see
 it; `validate` refuses a patch without one, or one that touches more than four
 files. "Upstream neighbour" is the code-server patch that already changes the
 same spot: when ours stops applying after a bump, read that one's new version
@@ -31,12 +33,87 @@ first.
 | `no-web-walkthrough.diff`   | The "Get Started with VS Code for the Web" walkthrough (`SetupWeb`)                                                                                                                                                                            | `welcomeGettingStarted/common/gettingStartedContent.ts`                                                                    | `getting-started.diff`                                      | Delete the `SetupWeb` entry again (`quilt push -f`, remove the block, `quilt refresh`).                                                                                                                                                                                                         |
 | `no-accounts-entry.diff`    | The Accounts icon in the activity bar and title bar, and the "Accounts" toggles that bring it back                                                                                                                                             | `workbench/browser/parts/globalCompositeBar.ts`                                                                            | none                                                        | Make `isAccountsActionVisible` return false and drop the "Accounts" toggle actions from both context menus.                                                                                                                                                                                     |
 
+| Patch                  | Adds                                                                                                                                                                                                                     | Files                                                                                             | Upstream neighbour | When it stops applying                                                                                                    |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `agent-hub-style.diff` | A stylesheet with Agent Hub's shapes: unboxed editor tabs with a 2px active underline, titles at the tab strip's type size, rounded rows, inputs and buttons, VS Code's radius scale, thin scrollbar sliders, focus ring | `workbench/browser/media/agentHubStyle.css` (new), `workbench/browser/style.ts` (one import line) | none               | The CSS file is new and always applies; only the import line can fail. Put it back next to `import './media/style.css';`. |
+
 VS Code paths above are under `lib/vscode/src/vs/` unless shown in full.
+
+### The style patch
+
+A color theme changes colors and fonts only, so the shapes in the approved
+Code mode layout (wiki: `code-mode-one-app-layout-approved-reference`) come
+from `agent-hub-style.diff`. It is the one patch that adds instead of
+removing, and `validate` holds it to its own rules (`STYLE_PATCH` and
+`stylePatchProblems` in `scripts/lib.mjs`) on top of the header and
+four-file rules every patch follows:
+
+- It adds `agentHubStyle.css`, may change other `.css` files, and changes no
+  other file except `style.ts`, which gains exactly the line
+  `import './media/agentHubStyle.css';` and loses nothing. No JavaScript, no
+  behavior change.
+- Colors come only from `--vscode-*` theme variables, so any color theme the
+  user picks still works. A hex value, a color function or a color keyword
+  fails.
+- Lengths appear only as `--ah-*` properties at the top of the stylesheet,
+  named like the CSS variables of `shared/designTokens.ts`
+  (`designTokenCssVariables`). `server/test/editor-build-style.test.mjs` fails
+  when one of them differs from the token or is not a token. The only VS Code
+  variables it sets are the `--vscode-cornerRadius-*` sizes, each to an
+  `--ah-*` property.
+- No `@import`, `url()`, nested blocks or script hooks.
+
+`check-source` checks that the import line and the stylesheet are in the
+patched tree; `check-release` checks that a built stylesheet under
+`lib/vscode/out` carries `--ah-style-patch` (the workbench bundles its CSS
+imports, so its absence means the stylesheet was dropped).
+
+Each override repeats the upstream selector it replaces behind `html` (or
+`html .monaco-workbench` when the selector does not start at the workbench),
+so it outranks that rule whatever order the bundler emits stylesheets in. A
+similar selector with one class fewer loses, so a rule must copy the upstream
+selector exactly. `STYLE_OVERRIDES` in `scripts/lib.mjs` lists every upstream
+rule overridden, with the file it is in and the values it sets:
+
+- `validate` fails when the stylesheet has no rule for one of them;
+- `check-source` fails when one of the selectors is no longer in its file, so
+  a bump that renames a selector fails even though the patch still applies;
+- `server/test/editor-build-style.test.mjs` loads the stylesheet and then
+  those upstream rules in Chromium and checks the computed values against the
+  design tokens.
+
+When a bump renames a selector, find the rule's new form in the file named in
+the error, update `STYLE_OVERRIDES` and the stylesheet together, and add any
+new upstream rule that sets the same property more specifically. The
+selectors most likely to move:
+
+- the editor tab chain `.editor-group-container > .title .tabs-container > .tab`
+  and its `.tab-border-bottom-container` / `.tab-border-top-container`
+  (`browser/parts/editor/media/multieditortabscontrol.css`; VS Code is
+  reworking tabs, see `modern-ui-tabs`);
+- the panel tab chain `.pane-composite-part > .title > .composite-bar-container
+  > .composite-bar > .monaco-action-bar .action-item`and its`.active-item-indicator:before` (`browser/parts/media/paneCompositePart.css`);
+- `.monaco-pane-view .pane > .pane-header h3.title`
+  (`browser/parts/views/media/paneviewlet.css`);
+- the size variable names `--vscode-cornerRadius-*`
+  (`platform/theme/common/sizes/baseSizes.ts`).
+
+The stylesheet relies on these theme colors: `tab.activeBorder` and
+`tab.unfocusedActiveBorder` (the active tab underline; VS Code draws it only
+when the theme sets them), `panelTitle.activeBorder` (the panel tab
+underline), `tab.activeForeground` and `tab.inactiveForeground` (label
+colors), `scrollbarSlider.*Background` and `focusBorder`. A theme should leave
+`tab.activeBorderTop` unset; the stylesheet hides the top border anyway.
+
+What CSS cannot do, so the stylesheet leaves it: heights VS Code computes in
+TypeScript. The editor tab strip and the part titles stay 35px (not 36px),
+view section headers 22px, list rows at each list's row height, and scrollbar
+hit areas at their configured size (only the drawn slider is thinner).
 
 ### Keeping removed UI removed
 
-`scripts/removed.mjs` holds the checks, and every patch is named by at least
-one of them:
+`scripts/removed.mjs` holds the checks, and every patch (the style patch
+included) is named by at least one of them:
 
 - `check-source <code-server-dir>` runs at the end of `apply.sh`, so in the
   Finalize apply check and in every build job. It checks per-file rules (the
