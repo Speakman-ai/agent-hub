@@ -1,0 +1,108 @@
+import { readFileSync } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CODE_VIEW_ALLOWED_CHANNEL,
+  CODE_VIEW_CLOSE_CHANNEL,
+  CODE_VIEW_EVENT,
+  CODE_VIEW_RECT_CHANNEL,
+  CODE_VIEW_SHOW_CHANNEL,
+  CODE_VIEW_SNAPSHOT_CHANNEL,
+  CODE_VIEW_STATE_CHANNEL,
+  CODE_VIEW_STATE_EVENT,
+} from './code-view-host.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const src = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
+
+type Listener = (event: unknown, data: unknown) => void;
+
+function run(allowed: boolean) {
+  let api: Record<string, any> = {};
+  const listeners = new Map<string, Listener[]>();
+  const invoke = vi.fn(async () => ({ ok: true }));
+  const send = vi.fn();
+  const electron = {
+    contextBridge: {
+      exposeInMainWorld: (_k: string, v: Record<string, unknown>) => {
+        api = v;
+      },
+    },
+    ipcRenderer: {
+      invoke,
+      send,
+      on: (channel: string, l: Listener) =>
+        listeners.set(channel, [...(listeners.get(channel) ?? []), l]),
+      removeListener: (channel: string, l: Listener) =>
+        listeners.set(
+          channel,
+          (listeners.get(channel) ?? []).filter((x) => x !== l),
+        ),
+      // Every other gate stays closed, so only the Code view API is in question.
+      sendSync: (channel: string) => (channel === CODE_VIEW_ALLOWED_CHANNEL ? allowed : null),
+    },
+  };
+  new Function('require', 'process', src)(() => electron, { platform: 'darwin' });
+  const emit = (channel: string, data: unknown) => {
+    for (const l of listeners.get(channel) ?? []) l({}, data);
+  };
+  return { api, codeView: api.codeView, invoke, send, emit };
+}
+
+describe('preload codeView API', () => {
+  it('is present only where main allows it', () => {
+    expect('codeView' in run(false).api).toBe(false);
+    expect(Object.keys(run(true).codeView).sort()).toEqual([
+      'close',
+      'getState',
+      'onFocusPanelTab',
+      'onInsertIntoComposer',
+      'onState',
+      'onToggleChat',
+      'setRect',
+      'show',
+      'snapshot',
+    ]);
+  });
+
+  it('sends its calls to main on the Code view channels', () => {
+    const { codeView, invoke, send } = run(true);
+    const ref = { hubUrl: 'https://hub.example.com', projectId: 'p', sessionId: 's' };
+    void codeView.show(ref);
+    codeView.setRect({ x: 1, y: 2, width: 3, height: 4 });
+    codeView.setRect(null);
+    void codeView.close(ref);
+    void codeView.getState();
+    void codeView.snapshot();
+    expect(invoke).toHaveBeenCalledWith(CODE_VIEW_SHOW_CHANNEL, ref);
+    expect(invoke).toHaveBeenCalledWith(CODE_VIEW_CLOSE_CHANNEL, ref);
+    expect(invoke).toHaveBeenCalledWith(CODE_VIEW_STATE_CHANNEL);
+    expect(invoke).toHaveBeenCalledWith(CODE_VIEW_SNAPSHOT_CHANNEL);
+    expect(send).toHaveBeenCalledWith(CODE_VIEW_RECT_CHANNEL, { x: 1, y: 2, width: 3, height: 4 });
+    expect(send).toHaveBeenCalledWith(CODE_VIEW_RECT_CHANNEL, null);
+  });
+
+  it('delivers state and editor events, holding inserts until the page subscribes', () => {
+    const { codeView, emit } = run(true);
+    const insert = { type: 'insertIntoComposer', sessionId: 's', insert: { prompt: 'hi' } };
+    emit(CODE_VIEW_EVENT, insert);
+    const inserts: unknown[] = [];
+    const off = codeView.onInsertIntoComposer((e: unknown) => inserts.push(e));
+    expect(inserts).toEqual([insert]);
+    const tabs: unknown[] = [];
+    codeView.onFocusPanelTab((e: unknown) => tabs.push(e));
+    emit(CODE_VIEW_EVENT, { type: 'focusPanelTab', sessionId: 's', tab: 'board' });
+    emit(CODE_VIEW_EVENT, { type: 'unknown' });
+    expect(tabs).toEqual([{ type: 'focusPanelTab', sessionId: 's', tab: 'board' }]);
+    off();
+    emit(CODE_VIEW_EVENT, insert);
+    expect(inserts).toHaveLength(1);
+    const states: unknown[] = [];
+    const stop = codeView.onState((s: unknown) => states.push(s));
+    emit(CODE_VIEW_STATE_EVENT, { shown: null, visible: false, loaded: [] });
+    stop();
+    emit(CODE_VIEW_STATE_EVENT, { shown: null, visible: false, loaded: [] });
+    expect(states).toHaveLength(1);
+  });
+});

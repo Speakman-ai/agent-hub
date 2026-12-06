@@ -1,0 +1,156 @@
+/**
+ * The Electron side of one session's workbench in the main window (the Code
+ * view, see code-view-host.ts). Everything sits in one container View the
+ * host puts over the page's rectangle: the shell page (code-mode-shell.html)
+ * as a WebContentsView at the bottom, the editor above it, and the debug
+ * browser's tab views and agent cover above that. Child bounds are relative
+ * to the container, so the shared workbench (code-mode-workbench.ts) lays out
+ * from (0, 0) exactly as in a Code mode window, with no panel column: the
+ * page's chat stands in for the panel outside the rectangle.
+ *
+ * Detaching takes the container out of the main window; the editor, its
+ * terminals and the browser tabs keep running until the host disposes it.
+ */
+import { View, WebContentsView, type BrowserWindow } from 'electron';
+import { CODE_MODE_PARTITION, type Rect } from './code-mode-layout.js';
+import { colors } from '../shared/designTokens.js';
+import { createWorkbench, type WorkbenchOptions } from './code-mode-workbench.js';
+import type { HostedWorkbench, HostedWorkbenchEvents } from './code-view-host.js';
+
+export function createCodeViewWorkbench(
+  opts: WorkbenchOptions & {
+    /** The main window the workbench is shown in. */
+    mainWindow: BrowserWindow;
+    shellHtml: string;
+    shellPreload: string;
+    events: HostedWorkbenchEvents;
+  },
+): HostedWorkbench {
+  const log = opts.log ?? (() => {});
+  const main = opts.mainWindow;
+  const container = new View();
+  const shellView = new WebContentsView({
+    webPreferences: {
+      preload: opts.shellPreload,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  container.addChildView(shellView);
+  const editor = new WebContentsView({
+    webPreferences: {
+      partition: CODE_MODE_PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  editor.setBackgroundColor(colors.canvas);
+
+  let bounds: Rect | null = null;
+  // The last size laid out; a hidden workbench keeps it so nothing reflows.
+  let size = { width: 0, height: 0 };
+  let attached = false;
+  let disposed = false;
+  const dead = () => disposed || main.isDestroyed();
+
+  const workbench = createWorkbench({
+    ...opts,
+    surface: {
+      container,
+      // Above the shell page, below the browser tabs and the cover.
+      editorIndex: 1,
+      shell: shellView.webContents,
+      size: () => size,
+      origin: () => (bounds ? { x: bounds.x, y: bounds.y } : { x: 0, y: 0 }),
+      isDestroyed: dead,
+      window: () => (main.isDestroyed() ? null : main),
+    },
+    editor,
+    panel: {
+      hasColumn: false,
+      width: () => 0,
+      sync() {},
+      setDragging() {},
+      canFocus: () => !main.isDestroyed(),
+      focus() {
+        if (opts.events.focusChat()) main.webContents.focus();
+      },
+      isFocused: () => !main.isDestroyed() && main.webContents.isFocused(),
+    },
+    insertIntoComposer: (insert) => opts.events.insertIntoComposer(insert),
+    togglePanel: () => opts.events.togglePanel(),
+    close: () => opts.events.close(),
+  });
+
+  // The page's chat stands in for the panel: while this workbench is attached,
+  // focus moving to the page is focus on the panel, so the Edit menu and
+  // routed keys act on the composer, not the editor that had focus before.
+  const onPageFocus = () => {
+    if (!attached || dead()) return;
+    workbench.clearChromeFocus();
+    workbench.setPane('panel');
+  };
+  main.webContents.on('focus', onPageFocus);
+
+  // The page keeps its title; the shell page's <title> is not the window's.
+  void shellView.webContents.loadFile(opts.shellHtml).catch((err: unknown) => {
+    log(`[code-view] shell page failed to load: ${(err as Error)?.message ?? err}`);
+  });
+
+  function place(next: Rect | null) {
+    bounds = next;
+    if (dead()) return;
+    if (!next || next.width <= 0 || next.height <= 0) {
+      container.setVisible(false);
+      return;
+    }
+    container.setBounds(next);
+    container.setVisible(true);
+    const changed = next.width !== size.width || next.height !== size.height;
+    size = { width: next.width, height: next.height };
+    shellView.setBounds({ x: 0, y: 0, width: size.width, height: size.height });
+    if (changed) workbench.layout();
+  }
+
+  return {
+    attach() {
+      if (dead() || attached) return;
+      main.contentView.addChildView(container);
+      attached = true;
+      place(bounds);
+    },
+    detach() {
+      if (!attached) return;
+      attached = false;
+      if (!main.isDestroyed()) main.contentView.removeChildView(container);
+    },
+    setBounds: place,
+    showStatus: workbench.showStatus,
+    setCookie: workbench.setCookie,
+    loadEditor: workbench.loadEditor,
+    onRetry: workbench.onRetry,
+    switchFocus: workbench.switchFocus,
+    toggleBrowser: workbench.toggleBrowser,
+    openInBrowser: workbench.openInBrowser,
+    debugBrowser: workbench.debugBrowser,
+    browserCapture: workbench.browserCapture,
+    browserControl: workbench.browserControl,
+    browserDebugger: workbench.browserDebugger,
+    flowSecrets: workbench.flowSecrets,
+    browserFrames: workbench.browserFrames,
+    pane: workbench.pane,
+    focusEditorView: workbench.focusEditorView,
+    snapshot: workbench.snapshot,
+    dispose() {
+      if (disposed) return;
+      if (!main.isDestroyed()) main.webContents.removeListener('focus', onPageFocus);
+      workbench.dispose();
+      if (attached && !main.isDestroyed()) main.contentView.removeChildView(container);
+      attached = false;
+      disposed = true;
+      if (!shellView.webContents.isDestroyed()) shellView.webContents.close();
+    },
+  };
+}

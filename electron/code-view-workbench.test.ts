@@ -1,0 +1,334 @@
+import { EventEmitter } from 'events';
+import { describe, expect, it, vi } from 'vitest';
+
+class FakeWebContents extends EventEmitter {
+  static nextId = 1;
+  id = FakeWebContents.nextId++;
+  loads: string[] = [];
+  sent: Array<{ channel: string; payload: unknown }> = [];
+  ipc = new EventEmitter();
+  focused = 0;
+  closed = false;
+  openHandler: ((d: { url: string }) => { action: string }) | null = null;
+  session = { cookies: { set: vi.fn(async () => {}) } };
+  devtools: unknown[] = [];
+  debugger = Object.assign(new EventEmitter(), {
+    attached: false,
+    attach(this: { attached: boolean }) {
+      this.attached = true;
+    },
+    detach(this: EventEmitter & { attached: boolean }) {
+      this.attached = false;
+      this.emit('detach', {}, 'target closed');
+    },
+    isAttached(this: { attached: boolean }) {
+      return this.attached;
+    },
+    sendCommand: vi.fn(async () => ({})),
+  });
+  reload = vi.fn();
+  stop = vi.fn();
+  navigationHistory = {
+    canGoBack: () => false,
+    canGoForward: () => false,
+    goBack: vi.fn(),
+    goForward: vi.fn(),
+  };
+  getTitle() {
+    return '';
+  }
+  isLoading() {
+    return false;
+  }
+  isCrashed() {
+    return false;
+  }
+  openDevTools(options: unknown) {
+    this.devtools.push(options);
+  }
+  isDevToolsOpened() {
+    return this.devtools.length > 0;
+  }
+  url = '';
+  loadFile = vi.fn(async (_file: string) => {});
+  loadURL = vi.fn(async (url: string) => {
+    this.loads.push(url);
+    this.url = url;
+  });
+  getURL() {
+    return this.url;
+  }
+  send(channel: string, payload: unknown) {
+    this.sent.push({ channel, payload });
+  }
+  setWindowOpenHandler(h: (d: { url: string }) => { action: string }) {
+    this.openHandler = h;
+  }
+  focus() {
+    this.focused += 1;
+    this.emit('focus');
+  }
+  isFocused() {
+    return false;
+  }
+  isDestroyed() {
+    return this.closed;
+  }
+  close() {
+    this.closed = true;
+  }
+  lastSent(channel: string) {
+    return this.sent.filter((s) => s.channel === channel).at(-1)?.payload;
+  }
+}
+
+class FakeView {
+  static all: FakeView[] = [];
+  webContents = new FakeWebContents();
+  bounds: unknown = null;
+  visible = true;
+  constructor(public options: { webPreferences: Record<string, unknown> }) {
+    FakeView.all.push(this);
+  }
+  setBounds(b: unknown) {
+    this.bounds = b;
+  }
+  setVisible(v: boolean) {
+    this.visible = v;
+  }
+  setBackgroundColor() {}
+}
+
+class FakeContainer {
+  static all: FakeContainer[] = [];
+  children: FakeView[] = [];
+  bounds: unknown = null;
+  visible = true;
+  constructor() {
+    FakeContainer.all.push(this);
+  }
+  addChildView(v: FakeView, index?: number) {
+    this.children = this.children.filter((c) => c !== v);
+    if (index === undefined) this.children.push(v);
+    else this.children.splice(index, 0, v);
+  }
+  removeChildView(v: FakeView) {
+    this.children = this.children.filter((c) => c !== v);
+  }
+  setBounds(b: unknown) {
+    this.bounds = b;
+  }
+  setVisible(v: boolean) {
+    this.visible = v;
+  }
+}
+
+class FakeMainWindow {
+  webContents = new FakeWebContents();
+  children: unknown[] = [];
+  destroyed = false;
+  contentView = {
+    addChildView: (v: unknown) => {
+      this.children.push(v);
+    },
+    removeChildView: (v: unknown) => {
+      this.children = this.children.filter((c) => c !== v);
+    },
+  };
+  isDestroyed() {
+    return this.destroyed;
+  }
+}
+
+vi.mock('electron', () => ({
+  View: FakeContainer,
+  WebContentsView: FakeView,
+  shell: { openExternal: vi.fn() },
+  dialog: { showOpenDialog: vi.fn() },
+}));
+
+const { createCodeViewWorkbench } = await import('./code-view-workbench.js');
+const { codeModeMenuTemplate } = await import('./code-mode-shortcuts.js');
+const { CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT } =
+  await import('./code-mode-layout.js');
+
+function open() {
+  FakeView.all = [];
+  FakeContainer.all = [];
+  const main = new FakeMainWindow();
+  const events = {
+    insertIntoComposer: vi.fn(() => ({ ok: true as const })),
+    togglePanel: vi.fn(),
+    close: vi.fn(),
+    focusChat: vi.fn(() => true),
+  };
+  const wb = createCodeViewWorkbench({
+    sessionId: 's-1',
+    mainWindow: main as never,
+    shellHtml: '/shell.html',
+    shellPreload: '/shell-preload.cjs',
+    events,
+    browserSplit: {
+      get: () => ({ orientation: 'side', sizes: { side: 400, bottom: 300 } }),
+      setSize: async () => {},
+      setOrientation: async () => {},
+    },
+    platform: 'darwin',
+  });
+  const [shellView, editor] = FakeView.all;
+  const container = FakeContainer.all[0];
+  const tabs = () => FakeView.all.slice(2);
+  return { wb, main, events, shellView, editor, container, tabs };
+}
+
+function lastLayout(shell: FakeView) {
+  return shell.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout) as {
+    collapsed: boolean;
+    panel: unknown;
+    panelDivider: unknown;
+    editor: unknown;
+    browser: { content: unknown } | null;
+  };
+}
+
+describe('Code view workbench in the main window', () => {
+  it('loads the shell page as a view under the editor, with no panel column', async () => {
+    const { wb, main, shellView, editor, container } = open();
+    expect(shellView.options.webPreferences).toMatchObject({
+      preload: '/shell-preload.cjs',
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    });
+    expect(shellView.webContents.loadFile).toHaveBeenCalledWith('/shell.html');
+    expect(editor.options.webPreferences.partition).toBe('persist:code-mode');
+    wb.setBounds({ x: 240, y: 40, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    expect(main.children).toEqual([container]);
+    expect(container.children).toEqual([shellView, editor]);
+    expect(container.bounds).toEqual({ x: 240, y: 40, width: 1000, height: 700 });
+    expect(shellView.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+    // Child bounds are relative to the container: the editor fills it.
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+    expect(lastLayout(shellView)).toMatchObject({
+      collapsed: true,
+      panel: null,
+      panelDivider: null,
+    });
+  });
+
+  it('splits the rectangle with the browser when shown, and gives it back when hidden', async () => {
+    const { wb, shellView, editor, container, tabs } = open();
+    wb.setBounds({ x: 240, y: 40, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    wb.toggleBrowser();
+    const editorWidth = 1000 - 400 - DIVIDER_WIDTH;
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: editorWidth, height: 700 });
+    expect(tabs()).toHaveLength(1);
+    // The shell page's address bar opens a page; the tab goes into the container.
+    shellView.webContents.ipc.emit(
+      CODE_MODE_SHELL_CHANNELS.browserCommand,
+      {},
+      { op: 'navigate', url: 'localhost:3000' },
+    );
+    expect(container.children).toContain(tabs()[0]);
+    expect(tabs()[0].bounds).toEqual({
+      x: editorWidth + DIVIDER_WIDTH,
+      y: BROWSER_CHROME_HEIGHT,
+      width: 400,
+      height: 700 - BROWSER_CHROME_HEIGHT,
+    });
+    wb.toggleBrowser();
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+    expect(lastLayout(shellView).browser).toBeNull();
+    expect(container.children).not.toContain(tabs()[0]);
+  });
+
+  it('lays out again when the rectangle changes size', async () => {
+    const { wb, editor } = open();
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    wb.setBounds({ x: 10, y: 10, width: 600, height: 500 });
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 600, height: 500 });
+  });
+
+  it('hides on null and detaches without closing anything', async () => {
+    const { wb, main, editor, container, shellView } = open();
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    wb.setBounds(null);
+    expect(container.visible).toBe(false);
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    expect(container.visible).toBe(true);
+    wb.detach();
+    expect(main.children).toEqual([]);
+    expect(editor.webContents.closed).toBe(false);
+    wb.attach();
+    expect(main.children).toEqual([container]);
+    wb.dispose();
+    expect(main.children).toEqual([]);
+    expect(editor.webContents.closed).toBe(true);
+    expect(shellView.webContents.closed).toBe(true);
+    expect(wb.debugBrowser()).toBeNull();
+  });
+
+  it('sends the panel keys and the Problems drawer ask to the page', () => {
+    const { wb, events, shellView } = open();
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    wb.switchFocus();
+    // No editor, no browser: focus goes to the page's chat.
+    expect(events.focusChat).toHaveBeenCalled();
+    shellView.webContents.emit(
+      'before-input-event',
+      { preventDefault() {} },
+      { type: 'keyDown', code: 'KeyW', meta: true, control: false, alt: false, shift: false },
+    );
+    expect(events.close).toHaveBeenCalled();
+  });
+
+  it('focus moving to the page chat is focus on the panel, so the Edit menu acts there', async () => {
+    const { wb, main, editor } = open();
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    editor.webContents.focus();
+    expect(wb.pane()).toBe('editor');
+    main.webContents.emit('focus');
+    expect(wb.pane()).toBe('panel');
+    const runCommand = vi.fn();
+    const panelEdit = vi.fn();
+    const menu = codeModeMenuTemplate({
+      focusedPane: () => wb.pane(),
+      editorReady: () => true,
+      runCommand,
+      shell: vi.fn(),
+      panelEdit,
+    } as never);
+    const edit = (
+      menu.find((m) => m.label === 'Edit')!.submenu as Array<{
+        label?: string;
+        click?: () => void;
+      }>
+    ).find((i) => i.label === 'Undo')!;
+    edit.click!();
+    expect(panelEdit).toHaveBeenCalledWith('undo');
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it('page focus leaves a detached workbench alone and stops once disposed', async () => {
+    const { wb, main, editor } = open();
+    wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    wb.attach();
+    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
+    editor.webContents.focus();
+    wb.detach();
+    main.webContents.emit('focus');
+    expect(wb.pane()).toBe('editor');
+    wb.dispose();
+    expect(main.webContents.listenerCount('focus')).toBe(0);
+  });
+});
