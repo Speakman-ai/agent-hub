@@ -77,6 +77,39 @@ describe('EpicRunTargetSection', () => {
     );
   });
 
+  it('tells the caller after a saved change so cached targets reload', async () => {
+    const view = { target: { kind: 'cloud' }, wait: null, machines: [mac], canSetMachine: true };
+    const saved = {
+      ...view,
+      target: { kind: 'desktop', machineId: 'mac-1', machineName: 'Ana Mac', userId: 'u1' },
+    };
+    getEpicRunTarget.mockResolvedValue(view);
+    setEpicRunTarget.mockResolvedValue(saved);
+    const onChanged = vi.fn();
+    render(<EpicRunTargetSection projectId="p" epicId="e1" epic={{}} onChanged={onChanged} />);
+    fireEvent.change(await screen.findByTestId('epic-run-target-select'), {
+      target: { value: 'mac-1' },
+    });
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(saved));
+  });
+
+  it('does not report a change when the save fails', async () => {
+    getEpicRunTarget.mockResolvedValue({
+      target: { kind: 'cloud' },
+      wait: null,
+      machines: [mac],
+      canSetMachine: true,
+    });
+    setEpicRunTarget.mockRejectedValue(new Error('nope'));
+    const onChanged = vi.fn();
+    render(<EpicRunTargetSection projectId="p" epicId="e1" epic={{}} onChanged={onChanged} />);
+    fireEvent.change(await screen.findByTestId('epic-run-target-select'), {
+      target: { value: 'mac-1' },
+    });
+    expect(await screen.findByText('nope')).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
   it('disables machines for someone other than the starter', async () => {
     getEpicRunTarget.mockResolvedValue({
       target: { kind: 'cloud' },

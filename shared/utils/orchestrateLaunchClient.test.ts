@@ -44,6 +44,31 @@ describe('createOrchestrateLaunchClient', () => {
     await Promise.all([a, b]);
   });
 
+  it('reload follows a load in flight, so a target saved meanwhile is not lost', async () => {
+    const { api, client } = setup();
+    let releaseOld!: (v: unknown) => void;
+    api.getOrchestrateLaunch
+      .mockReturnValueOnce(new Promise((r) => (releaseOld = r)))
+      .mockResolvedValue({
+        settings: { mode: 'manual', autoStart: false, revision: 1 },
+        epicRunTarget: { kind: 'desktop', machineId: 'mac-1', machineName: 'Ana Mac' },
+      });
+    const old = client.load('chat');
+    // The epic's target is saved while the first request is out.
+    const fresh = client.reload('chat');
+    releaseOld({
+      settings: { mode: 'manual', autoStart: false, revision: 1 },
+      epicRunTarget: { kind: 'cloud' },
+    });
+    await Promise.all([old, fresh]);
+    expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(2);
+    expect(client.useEpicRunTarget('chat')).toEqual({
+      kind: 'desktop',
+      machineId: 'mac-1',
+      machineName: 'Ana Mac',
+    });
+  });
+
   it('ignores a server value older than the one it holds, wherever it came from', async () => {
     const { api, client } = setup();
     api.putOrchestrateLaunch.mockResolvedValue({

@@ -10,6 +10,8 @@ import EpicScopeWorkbench from './epic-scope/EpicScopeWorkbench';
 import { ticketsForEpic } from '../utils/epicScopeStats';
 import { useResizablePaneWidth } from '../hooks/useResizablePaneWidth';
 import EpicPlanningToggle from './EpicPlanningToggle';
+import EpicRunTargetSection from './EpicRunTargetSection';
+import { orchestrateLaunch } from '../utils/orchestrateLaunchSettings';
 import KanbanCardDetailModal from './kanban/KanbanCardDetailModal';
 import { useKanbanCardDetail } from '../hooks/useKanbanCardDetail';
 import {
@@ -470,6 +472,16 @@ export default function SessionScopingModePane({
             {planningError}
           </p>
         )}
+
+        {epic ? (
+          <EpicRunTargetSection
+            projectId={projectId}
+            epicId={epic.id}
+            epic={epic}
+            compact
+            onChanged={() => void orchestrateLaunch.reload(sessionId).catch(() => {})}
+          />
+        ) : null}
 
         {epic ? (
           <EpicScopeWorkbench

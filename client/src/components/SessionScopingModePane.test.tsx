@@ -21,7 +21,14 @@ import { api } from '../utils/api';
     setEpicSessionPlanning: vi.fn(),
     getCardComments: vi.fn().mockResolvedValue([]),
     getCardReplay: vi.fn().mockResolvedValue(null),
+    getEpicRunTarget: vi.fn(),
+    setEpicRunTarget: vi.fn(),
   },
+}));
+
+const loadOrchestrate = vi.fn().mockResolvedValue(undefined);
+vi.mock('../utils/orchestrateLaunchSettings', () => ({
+  orchestrateLaunch: { reload: (...args: any[]) => loadOrchestrate(...args) },
 }));
 
 function boardWith(phaseOverrides: Record<string, any> = {}) {
@@ -51,6 +58,12 @@ describe('SessionScopingModePane', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     (api.createPhase as any).mockResolvedValue({});
+    (api.getEpicRunTarget as any).mockResolvedValue({
+      target: { kind: 'cloud' },
+      wait: null,
+      machines: [],
+      canSetMachine: true,
+    });
     (api.getModelConfig as any).mockResolvedValue({
       defaultModel: 'claude-opus-4-8',
       engineDefaultModels: {
@@ -573,6 +586,45 @@ describe('SessionScopingModePane', () => {
     fireEvent.click(link);
 
     expect(onOpenEpic).toHaveBeenCalledWith('e1');
+  });
+
+  it("lets the person run the epic's workers on their machine from the pane", async () => {
+    (api.getBoard as any).mockResolvedValue(boardWith());
+    const mac = { machineId: 'mac-1', machineName: 'Ana Mac', online: true, linked: true };
+    (api.getEpicRunTarget as any).mockResolvedValue({
+      target: { kind: 'cloud' },
+      wait: null,
+      machines: [mac],
+      canSetMachine: true,
+    });
+    (api.setEpicRunTarget as any).mockResolvedValue({
+      target: { kind: 'desktop', machineId: 'mac-1', machineName: 'Ana Mac', userId: 'u1' },
+      wait: null,
+      machines: [mac],
+      canSetMachine: true,
+    });
+
+    render(
+      <SessionScopingModePane
+        sessionId="s1"
+        projectId="p1"
+        linkedEpicId="e1"
+        onLinkEpic={vi.fn()}
+      />,
+    );
+
+    const select = await screen.findByTestId('epic-run-target-select' as any);
+    expect(api.getEpicRunTarget).toHaveBeenCalledWith('p1', 'e1');
+    fireEvent.change(select, { target: { value: 'mac-1' } });
+
+    await waitFor(() =>
+      expect(api.setEpicRunTarget).toHaveBeenCalledWith('p1', 'e1', {
+        kind: 'desktop',
+        machineId: 'mac-1',
+      }),
+    );
+    // Forward cards in this chat read the epic's target from the orchestrate snapshot.
+    await waitFor(() => expect(loadOrchestrate).toHaveBeenCalledWith('s1'));
   });
 
   it('hides the epic link when no epic is linked', async () => {
