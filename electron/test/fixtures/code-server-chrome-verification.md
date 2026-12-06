@@ -84,13 +84,10 @@ corrupt checkpoint recovery, concurrent bootstraps and canceled/accepted closes.
 bytes, so these ambiguous records are preserved. Existing profiles with absent
 layout keys receive defaults; no periodic reset is performed.
 
-**Remaining implementation gap:** named profile definitions and selection live
-in separate origin-bound localStorage (`userDataProfiles`, `profileAssociations`).
-Checkpointing each profile's pins does not restore named-profile selection on a
-new origin. Card `92657ad0-cfc0-40f9-8de8-521e80f50892` owns this persistence
-contract in the same epic; the source card is Partial. No named-profile UI
-restart verification is claimed here. Unknown legacy-origin associations are
-not guessed. See `docs/architecture/editor-layout.md`.
+**Named profiles resolved:** profile definitions and per-workspace selection
+are now persisted by the same initializer (see "Named profile verification"
+below and `docs/architecture/editor-layout.md`). Legacy origin-bound profile
+lists with no Agent Hub owner are still not guessed.
 
 **Accounts decision resolved:** keep `no-accounts-entry.diff`, including removal
 of its visibility toggle. The Accounts icon is intentionally not restorable;
@@ -111,8 +108,7 @@ Manual testing at epic completion: in packaged macOS, Windows and Linux, count
 one title/menu/status area; exercise Toggle Editor Menu, native menu commands,
 rail Search/SCM/Extensions and shortcuts; restore chrome, restart, and confirm
 choices persist. Check CI findings and logs from the panel. Also check restored panel tabs and sidebar choices across hosted session switching,
-eviction, accepted/canceled unsaved-file prompts and app restart. Named-profile
-selection persistence is the implementation follow-up above, not manual QA.
+eviction, accepted/canceled unsaved-file prompts and app restart.
 
 ## Review regression verification (2026-12-06)
 
@@ -132,3 +128,44 @@ Cancelled update restarts do not prepare layouts. Hosted preparation covers all
 loaded sessions, acknowledges their later window close, and runs once even for
 repeated quit requests. These are automated lifecycle checks; packaged native
 quit/update prompts and restart remain manual desktop checks.
+
+## Named profile verification (2026-12-06)
+
+Ran `electron/test/verify-editor-layout.mjs` against the published Linux x64
+`4.146.0-ah3` archive (SHA-256 checked as above) with the real runtime, bundled
+extension and Chromium; no agent CLI. All earlier scenarios passed again, then:
+
+- Created **Alpha** and **Beta** through the Profiles editor. Observed storage:
+  `userDataProfiles` entries `{location: {$mid: 1, external, path, scheme:
+"vscode-remote"}, name}` with no authority, paths
+  `<user-data>/User/profiles/<id>`, ids such as `-6bda28d8`;
+  `profileAssociations.workspaces` keyed by
+  `vscode-remote://127.0.0.1:<port>/<workspace file>`, Default written as
+  `__default__profile__`. Switching creates `vscode-web-state-db-global-<id>` on
+  first use.
+- ah3 switches profiles in place and then asks to reload ("The current workspace
+  has been removed from the current profile"); the stock build without the
+  initializer shows the same dialog. The verifier accepts it as a user would.
+  Profile settings files are read through the remote file system on load.
+- Alpha: `workbench.colorCustomizations` editor background `#123456`, Output
+  pinned, Ports unpinned. Beta: no customization, Ports pinned, Output unpinned.
+  Workspace one selected Beta and workspace two (another session on the same
+  folder and origin) selected Alpha, each with its own pins and settings.
+- Reload kept Beta. After a code-server restart (new origins and workspace
+  filenames, same coordinator) and after an app restart (new coordinator reading
+  the checkpoint), workspace one reopened on Beta and workspace two on Alpha,
+  with identical panel tabs, the right editor background and unchanged
+  `extensions.json` in both profile folders.
+- Two sessions reopened together on one fresh origin, after a code-server
+  restart and again after an app restart: the first restored Beta (then Alpha)
+  and the sibling, bootstrapped under the live editor, restored Alpha. The live
+  editor then switched profiles and reloaded; the sibling's association was
+  still stored. No fallback diagnostic was logged. Reopened alone, the second
+  workspace restored Alpha. The checkpoint was written as schema version 2.
+
+Observed separately: a profile created with empty contents has no Agent Hub CI
+tab and shows a stock light theme. The runtime installs the bundled extension
+with `--install-extension`, which adds it to the Default profile; the managed
+Machine setting names the Agent Hub theme, but that theme ships inside the
+extension, so it cannot resolve in a profile without it. That is a
+profile-defaults gap, not persistence, and is tracked as its own follow-up.

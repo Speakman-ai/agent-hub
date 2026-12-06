@@ -41,11 +41,11 @@ async function editorLayoutPage(input) {
       ),
     )
     .join('/');
-  const workspaceDb =
-    prefix +
-    hash('vscode-remote://' + url.host + uriPath) +
-    '-' +
-    hash(url.pathname.replace(/\/$/, ''));
+  const workspaceUri = 'vscode-remote://' + url.host + uriPath;
+  const workspaceDb = prefix + hash(workspaceUri) + '-' + hash(url.pathname.replace(/\/$/, ''));
+  const result = {};
+  const diagnostics = [];
+  const named = await namedProfiles();
   const databases = await indexedDB.databases();
   const profiles = [
     prefix + 'global',
@@ -55,9 +55,184 @@ async function editorLayoutPage(input) {
     ...databases
       .map((d) => d.name)
       .filter((n) => n?.startsWith(prefix + 'global-') && n !== prefix + 'global-shared'),
+    // Every defined profile gets its pin database claimed before first use.
+    ...(named?.ids ?? []).map((id) => prefix + 'global-' + id),
   ];
-  const result = {};
-  const diagnostics = [];
+
+  /**
+   * Named profile definitions (`userDataProfiles`) and workspace selections
+   * (`profileAssociations`, keyed by the origin-bearing workspace URI) live in
+   * this origin's localStorage. Profile ids and file locations do not depend
+   * on the origin, so a fresh origin can be given its identity's saved list and
+   * this workspace's saved selection before the editor reads them.
+   */
+  async function namedProfiles() {
+    const lsOwner = 'agentHub.profiles.owner.v1';
+    const definitionsKey = 'userDataProfiles';
+    const associationsKey = 'profileAssociations';
+    const defaultId = '__default__profile__';
+    const owner = input.profileOwner;
+    const current = {
+      owner: localStorage.getItem(lsOwner),
+      definitions: localStorage.getItem(definitionsKey),
+      associations: localStorage.getItem(associationsKey),
+    };
+    const owned = typeof owner === 'string' && current.owner === owner;
+    const unclaimed =
+      current.owner === null && current.definitions === null && current.associations === null;
+    const writable = input.op === 'initialize' && input.profileWritable;
+    if (!owned && !(writable && unclaimed && typeof owner === 'string')) {
+      if (
+        input.op === 'initialize' &&
+        typeof owner === 'string' &&
+        /^[a-f0-9]{64}$/.test(current.owner ?? '')
+      ) {
+        localStorage.setItem(lsOwner, 'ambiguous');
+      }
+      if (!unclaimed)
+        diagnostics.push(
+          'profiles: named profiles on this origin have no proven Agent Hub owner (saved before profile persistence, or by another folder); unchanged and not checkpointed. Their settings and extensions remain in the editor user-data profiles folder. Close Code views and restart Agent Hub to open on a fresh origin with the saved profiles.',
+        );
+      return null;
+    }
+    const ids = (text) => {
+      const list = JSON.parse(text);
+      if (!Array.isArray(list)) throw new Error('profile list is not an array');
+      const found = list.map((p) => {
+        const loc = p?.location;
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Object.keys(p).some(
+            (k) => !['location', 'name', 'icon', 'useDefaultFlags'].includes(k),
+          ) ||
+          typeof p.name !== 'string' ||
+          !p.name.trim() ||
+          (p.icon !== undefined && typeof p.icon !== 'string') ||
+          (p.useDefaultFlags !== undefined &&
+            (!p.useDefaultFlags ||
+              typeof p.useDefaultFlags !== 'object' ||
+              Object.values(p.useDefaultFlags).some((v) => typeof v !== 'boolean'))) ||
+          !loc ||
+          typeof loc !== 'object' ||
+          Object.keys(loc).some(
+            (k) => !['$mid', 'fsPath', '_sep', 'external', 'path', 'scheme'].includes(k),
+          ) ||
+          loc.$mid !== 1 ||
+          loc.scheme !== 'vscode-remote' ||
+          typeof loc.path !== 'string' ||
+          !/\/User\/profiles\/[\w-]+$/.test(loc.path)
+        )
+          throw new Error('unknown profile definition');
+        return loc.path.split('/').pop();
+      });
+      if (new Set(found).size !== found.length) throw new Error('duplicate profile id');
+      return found;
+    };
+    const parseAssociations = (text) => {
+      const value = JSON.parse(text);
+      const map = (m) =>
+        m === undefined ||
+        (m &&
+          typeof m === 'object' &&
+          !Array.isArray(m) &&
+          Object.values(m).every((v) => typeof v === 'string'));
+      if (
+        !value ||
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        !map(value.workspaces) ||
+        !map(value.emptyWindows)
+      )
+        throw new Error('unknown profile associations');
+      return value;
+    };
+    let definitions = current.definitions;
+    let associations;
+    let known;
+    try {
+      known = definitions === null ? [] : ids(definitions);
+      associations =
+        current.associations === null ? undefined : parseAssociations(current.associations);
+      if (input.savedDefinitions !== undefined) ids(input.savedDefinitions);
+    } catch (err) {
+      diagnostics.push(
+        `profiles: ${err.message}; unchanged and not checkpointed. Close Code views, repair the saved state and retry.`,
+      );
+      return null;
+    }
+    let selected = associations?.workspaces?.[workspaceUri];
+    const saved = input.savedSelection;
+    let selectionSkipped = false;
+    if (writable) {
+      // Existing records on a proven origin win; only absent state is restored.
+      if (!owned) localStorage.setItem(lsOwner, owner);
+      if (definitions === null && input.savedDefinitions !== undefined) {
+        definitions = input.savedDefinitions;
+        known = ids(definitions);
+        localStorage.setItem(definitionsKey, definitions);
+      }
+      if (selected === undefined && typeof saved === 'string') {
+        if (saved === defaultId || known.includes(saved)) {
+          associations ??= { workspaces: {}, emptyWindows: {} };
+          associations.workspaces = { ...associations.workspaces, [workspaceUri]: saved };
+          localStorage.setItem(associationsKey, JSON.stringify(associations));
+          selected = saved;
+        } else {
+          diagnostics.push(
+            'profiles: the saved profile for this workspace is no longer defined; the editor opens with its default profile.',
+          );
+        }
+      }
+    } else if (input.op === 'initialize' && selected === undefined && typeof saved === 'string') {
+      // A live editor on this origin caches the list and associations and
+      // writes its cached copy back on its next profile change. ah3 keeps
+      // same-origin tabs consistent by posting on this channel; an empty change
+      // makes each live editor drop its cache and re-read storage. Only this
+      // workspace's own entry is added, and it is confirmed after the notice.
+      if (saved !== defaultId && !known.includes(saved)) {
+        diagnostics.push(
+          'profiles: the saved profile for this workspace is no longer defined; the editor opens with its default profile.',
+        );
+      } else {
+        for (let attempt = 0; attempt < 3 && selected === undefined; attempt++) {
+          const text = localStorage.getItem(associationsKey);
+          let latest;
+          try {
+            latest = text === null ? { workspaces: {}, emptyWindows: {} } : parseAssociations(text);
+          } catch {
+            break;
+          }
+          latest.workspaces = { ...latest.workspaces, [workspaceUri]: saved };
+          localStorage.setItem(associationsKey, JSON.stringify(latest));
+          if (typeof BroadcastChannel === 'function') {
+            const channel = new BroadcastChannel('userDataProfiles.changes');
+            channel.postMessage({ added: [], removed: [], updated: [] });
+            channel.close();
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          try {
+            const now = parseAssociations(localStorage.getItem(associationsKey) ?? '{}');
+            if (now.workspaces?.[workspaceUri] === saved) selected = saved;
+          } catch {
+            break;
+          }
+        }
+        if (selected === undefined) {
+          selectionSkipped = true;
+          diagnostics.push(
+            'profiles: another editor on this folder kept replacing the profile list, so this workspace opens with the default profile; its saved profile is kept and restored when it reopens.',
+          );
+        }
+      }
+    }
+    if (definitions !== null) result.definitions = { [definitionsKey]: definitions };
+    // A missing association is unknown, not a choice: a sibling editor's cached
+    // write can drop it. Only a present association is checkpointed.
+    if (typeof selected === 'string' && (selected === defaultId || /^[\w-]+$/.test(selected)))
+      result.selection = { profile: selected };
+    return { ids: known, owned: true, selectionSkipped };
+  }
   for (const name of [...new Set([...profiles, workspaceDb])]) {
     const isWorkspace = name === workspaceDb;
     const key = isWorkspace ? 'workspace' : name.slice(prefix.length);
@@ -95,11 +270,21 @@ async function editorLayoutPage(input) {
       }
       result[key] = await new Promise((resolve, reject) => {
         const writable = input.op === 'initialize' && (isWorkspace || input.profileWritable);
+        // A profile database created during this origin's lease, on an origin
+        // whose profile list (which defines the profile) this identity owns, was
+        // created by an editor on that list. Claiming writes only app-owned
+        // metadata, so it is safe while sibling editors are live.
+        const claimable =
+          input.op === 'read' &&
+          !isWorkspace &&
+          named?.owned === true &&
+          Array.isArray(input.bootstrapDbs) &&
+          !input.bootstrapDbs.includes(name);
         // Initialization may revoke only our ownership metadata even while a
         // sibling editor is live. Actual layout writes still require writable.
         const tx = db.transaction(
           'ItemTable',
-          input.op === 'initialize' ? 'readwrite' : 'readonly',
+          input.op === 'initialize' || claimable ? 'readwrite' : 'readonly',
         );
         const store = tx.objectStore('ItemTable');
         const requests = [...allowed, ownerKey, ...(writable ? [targets] : [])].map((key) => ({
@@ -120,7 +305,17 @@ async function editorLayoutPage(input) {
           // An initializer marker proves a version, never which Hub/folder owned
           // this dynamically allocated origin. Claim only absent layout state.
           const owner = isWorkspace ? input.workspaceOwner : input.profileOwner;
-          const owned = typeof owner === 'string' && values[ownerKey] === owner;
+          let owned = typeof owner === 'string' && values[ownerKey] === owner;
+          if (
+            !owned &&
+            claimable &&
+            typeof owner === 'string' &&
+            !Object.hasOwn(values, ownerKey)
+          ) {
+            // Only app-owned metadata: the editor's own layout keys stay as written.
+            store.put(owner, ownerKey);
+            owned = true;
+          }
           const unclaimed = !Object.hasOwn(values, ownerKey) && Object.keys(selected).length === 0;
           if (!owned && !(writable && unclaimed && typeof owner === 'string')) {
             // Once another identity can write this origin, the old owner is no
@@ -218,6 +413,13 @@ async function editorLayoutPage(input) {
       db.close();
     }
   }
-  return { records: result, diagnostics, workspaceDb };
+  const present = (await indexedDB.databases()).map((d) => d.name);
+  return {
+    records: result,
+    diagnostics,
+    workspaceDb,
+    databases: present,
+    selectionSkipped: named?.selectionSkipped === true,
+  };
 }
 module.exports = { editorLayoutPage };

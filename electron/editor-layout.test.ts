@@ -22,6 +22,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   disposers.splice(0).forEach((dispose) => dispose());
+  broadcasts.length = 0;
   await rm(tmp, { recursive: true, force: true });
 });
 
@@ -47,8 +48,35 @@ async function contents(name: string, set?: Record<string, unknown>, factory = d
     database.close();
   }
 }
+// localStorage is per origin, like IndexedDB; each fake factory models one origin's storage.
+const storages = new WeakMap<IDBFactory, Map<string, string>>();
+function storage(factory = db) {
+  let map = storages.get(factory);
+  if (!map) storages.set(factory, (map = new Map()));
+  return map;
+}
+function localStorageOf(factory = db) {
+  const map = storage(factory);
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, String(v)),
+    removeItem: (k: string) => void map.delete(k),
+  };
+}
+const broadcasts: Array<{ name: string; data: unknown }> = [];
+/** What a live editor on the origin does when it receives a profile change notice. */
+const liveEditors = new WeakMap<IDBFactory, () => void>();
 function context(factory = db, origin = new URL(URL_A).origin) {
   return vm.createContext({
+    BroadcastChannel: class {
+      constructor(readonly name: string) {}
+      postMessage(data: unknown) {
+        broadcasts.push({ name: this.name, data });
+        liveEditors.get(factory)?.();
+      }
+      close() {}
+    },
+    localStorage: localStorageOf(factory),
     indexedDB: factory,
     location: { origin },
     URL,
@@ -385,4 +413,381 @@ it('joins simultaneous session close and application shutdown into one final flu
   await Promise.all([layout.prepareClose(), layout.prepareClose()]);
   await layout.prepareClose();
   expect(p.loadURL).toHaveBeenCalledExactlyOnceWith(new URL(URL_A).origin + '/healthz');
+});
+
+describe('named profile definitions and selection across origins', () => {
+  const OWNER = 'agentHub.profiles.owner.v1';
+  const LIST = 'userDataProfiles';
+  const ASSOC = 'profileAssociations';
+  const DEFAULT = '__default__profile__';
+  const def = (id: string, name: string) => ({
+    location: {
+      $mid: 1,
+      external: `vscode-remote:/ud/User/profiles/${id}`,
+      path: `/ud/User/profiles/${id}`,
+      scheme: 'vscode-remote',
+    },
+    name,
+  });
+  const ALPHA = '-6bda28d8'; // ids observed in published ah3: hash(uuid).toString(16)
+  const BETA = '-5b798faa';
+  const definitions = JSON.stringify([def(ALPHA, 'Alpha'), def(BETA, 'Beta')]);
+  const uriOf = (url: string) => {
+    const u = new URL(url);
+    return `vscode-remote://${u.host}${u.searchParams.get('workspace')}`;
+  };
+  const pinsOf = (id: string) => JSON.stringify([{ id, pinned: true, visible: true, order: 0 }]);
+  /** What the running editor writes when the user creates profiles and switches. */
+  async function editorSelects(url: string, id: string, factory = db) {
+    const ls = storage(factory);
+    ls.set(LIST, definitions);
+    const assoc = JSON.parse(ls.get(ASSOC) ?? '{"workspaces":{},"emptyWindows":{}}');
+    assoc.workspaces[uriOf(url)] = id;
+    ls.set(ASSOC, JSON.stringify(assoc));
+  }
+  async function open(
+    file: string,
+    identity: { profile: string; workspace: string },
+    url: string,
+    factory = db,
+    log = vi.fn(),
+    store = createEditorLayouts(file, log),
+  ) {
+    const p = page(factory);
+    const layout = store.forWorkbench(p, identity);
+    disposers.push(layout.dispose);
+    await layout.load(url, p.loadURL);
+    return { p, layout, log, store };
+  }
+  const URL_B = URL_A.replace('test.code', 'second.code');
+
+  it('restores both profiles, each workspace selection and each profile pin list on a fresh origin', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const folder = 'hub\nfolder';
+    const a = await open(file, { profile: folder, workspace: 'hub\na' }, URL_A);
+    await editorSelects(URL_A, BETA);
+    // Switching creates the profile's database after bootstrap; the editor writes its pins.
+    await contents(`${GLOBAL}-${BETA}`, { [PINS]: pinsOf('workbench.panel.output') });
+    await contents(`${GLOBAL}-${ALPHA}`, { [PINS]: pinsOf('terminal') });
+    await a.layout.prepareClose();
+    a.layout.dispose();
+    const b = await open(file, { profile: folder, workspace: 'hub\nb' }, URL_B);
+    await editorSelects(URL_B, ALPHA);
+    await b.layout.prepareClose();
+    b.layout.dispose();
+
+    // App restart: new IndexedDB/localStorage origin, new port, new workspace files.
+    for (const [workspace, selected] of [
+      ['hub\na', BETA],
+      ['hub\nb', ALPHA],
+    ]) {
+      const fresh = new IDBFactory();
+      const url = `http://127.0.0.1:4${workspace.length}999/?workspace=%2Ftmp%2Fnew-${workspace.slice(-1)}.code-workspace`;
+      const next = await open(file, { profile: folder, workspace }, url, fresh);
+      const ls = storage(fresh);
+      expect(ls.get(LIST)).toBe(definitions);
+      expect(JSON.parse(ls.get(ASSOC)!).workspaces).toEqual({ [uriOf(url)]: selected });
+      expect((await contents(`${GLOBAL}-${BETA}`, undefined, fresh))[PINS]).toBe(
+        pinsOf('workbench.panel.output'),
+      );
+      expect((await contents(`${GLOBAL}-${ALPHA}`, undefined, fresh))[PINS]).toBe(
+        pinsOf('terminal'),
+      );
+      next.layout.dispose();
+    }
+  });
+
+  const claimed = async (id: string) =>
+    (await contents(`${GLOBAL}-${id}`))['agentHub.layout.owner.v1'];
+  const savedPins = async (file: string, id: string) =>
+    (Object.values(JSON.parse(await readFile(file, 'utf8')).profiles)[0] as Records)?.[
+      `global-${id}`
+    ]?.[PINS];
+  type Records = Record<string, Record<string, string>>;
+
+  it('claims and saves a new profile when sibling views prepare close together', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const store = createEditorLayouts(file, vi.fn());
+    const first = await open(file, { profile: 'p', workspace: 'a' }, URL_A, db, vi.fn(), store);
+    const second = await open(file, { profile: 'p', workspace: 'b' }, URL_B, db, vi.fn(), store);
+    await editorSelects(URL_B, BETA);
+    await contents(`${GLOBAL}-${BETA}`, { [PINS]: pinsOf('terminal') });
+    // Application shutdown prepares every view before disposing any of them.
+    await Promise.all([first.layout.prepareClose(), second.layout.prepareClose()]);
+    expect(await claimed(BETA)).toMatch(/^[a-f0-9]{64}$/);
+    expect(await savedPins(file, BETA)).toBe(pinsOf('terminal'));
+  });
+
+  it('claims a profile created before a sibling joined, from the surviving sibling', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const store = createEditorLayouts(file, vi.fn());
+    const first = await open(file, { profile: 'p', workspace: 'a' }, URL_A, db, vi.fn(), store);
+    // The first editor creates and uses a profile before its next sample.
+    await editorSelects(URL_A, BETA);
+    await contents(`${GLOBAL}-${BETA}`, { [PINS]: pinsOf('terminal') });
+    const second = await open(file, { profile: 'p', workspace: 'b' }, URL_B, db, vi.fn(), store);
+    first.layout.dispose();
+    await second.layout.prepareClose();
+    expect(await claimed(BETA)).toMatch(/^[a-f0-9]{64}$/);
+    expect(await savedPins(file, BETA)).toBe(pinsOf('terminal'));
+  });
+
+  it('claims a profile the surviving sibling creates after the first view closes', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const store = createEditorLayouts(file, vi.fn());
+    const first = await open(file, { profile: 'p', workspace: 'a' }, URL_A, db, vi.fn(), store);
+    const second = await open(file, { profile: 'p', workspace: 'b' }, URL_B, db, vi.fn(), store);
+    await first.layout.prepareClose();
+    first.layout.dispose();
+    await editorSelects(URL_B, ALPHA);
+    await contents(`${GLOBAL}-${ALPHA}`, { [PINS]: pinsOf('workbench.panel.output') });
+    await second.layout.prepareClose();
+    expect(await savedPins(file, ALPHA)).toBe(pinsOf('workbench.panel.output'));
+  });
+
+  it('claims nothing once another identity has opened on the origin', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const store = createEditorLayouts(file, vi.fn());
+    const owner = await open(file, { profile: 'p', workspace: 'a' }, URL_A, db, vi.fn(), store);
+    const other = await open(file, { profile: 'q', workspace: 'b' }, URL_B, db, vi.fn(), store);
+    await editorSelects(URL_A, BETA);
+    await contents(`${GLOBAL}-${BETA}`, { [PINS]: pinsOf('terminal') });
+    await other.layout.prepareClose();
+    expect(await claimed(BETA)).toBeUndefined();
+    // Another identity on the origin makes the list's ownership unprovable.
+    expect(storage().get(OWNER)).toBe('ambiguous');
+    await owner.layout.prepareClose();
+    expect(await claimed(BETA)).toBeUndefined();
+  });
+
+  it('does not claim a database that predates the lease after the lease ends', async () => {
+    await contents(`${GLOBAL}-${BETA}`, { [PINS]: pinsOf('terminal') });
+    const file = path.join(tmp, 'layout.json');
+    const only = await open(file, { profile: 'p', workspace: 'a' }, URL_A);
+    await editorSelects(URL_A, BETA);
+    await only.layout.prepareClose();
+    expect((await contents(`${GLOBAL}-${BETA}`))['agentHub.layout.owner.v1']).toBeUndefined();
+  });
+
+  it('restores a sibling on a live origin and tells live editors to re-read', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const first = await open(file, { profile: 'p', workspace: 'b' }, URL_B);
+    await editorSelects(URL_B, BETA);
+    await first.layout.prepareClose();
+    first.layout.dispose();
+
+    const fresh = new IDBFactory();
+    const store = createEditorLayouts(file, vi.fn());
+    await open(file, { profile: 'p', workspace: 'a' }, URL_A, fresh, vi.fn(), store);
+    await editorSelects(URL_A, ALPHA, fresh);
+    const url = URL_A.replace('test.code', 'other.code');
+    const sibling = await open(file, { profile: 'p', workspace: 'b' }, url, fresh, vi.fn(), store);
+    expect(sibling.p.executeJavaScript.mock.calls[0][0]).toContain('"profileWritable":false');
+    expect(JSON.parse(storage(fresh).get(ASSOC)!).workspaces).toEqual({
+      [uriOf(URL_A)]: ALPHA,
+      [uriOf(url)]: BETA,
+    });
+    expect(broadcasts).toEqual([
+      { name: 'userDataProfiles.changes', data: { added: [], removed: [], updated: [] } },
+    ]);
+  });
+
+  it('falls back to Default without clobbering when a live editor keeps dropping the entry', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const first = await open(file, { profile: 'p', workspace: 'b' }, URL_B);
+    await editorSelects(URL_B, BETA);
+    await first.layout.prepareClose();
+    first.layout.dispose();
+
+    const fresh = new IDBFactory();
+    const log = vi.fn();
+    const store = createEditorLayouts(file, log);
+    const live = await open(file, { profile: 'p', workspace: 'a' }, URL_A, fresh, vi.fn(), store);
+    await editorSelects(URL_A, ALPHA, fresh);
+    const stale = storage(fresh).get(ASSOC)!;
+    liveEditors.set(fresh, () => storage(fresh).set(ASSOC, stale));
+    const url = URL_A.replace('test.code', 'other.code');
+    const sibling = await open(file, { profile: 'p', workspace: 'b' }, url, fresh, log, store);
+    expect(storage(fresh).get(ASSOC)).toBe(stale);
+    expect(broadcasts).toHaveLength(3);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('opens with the default profile'));
+    const assoc = JSON.parse(stale);
+    assoc.workspaces[uriOf(url)] = DEFAULT;
+    storage(fresh).set(ASSOC, JSON.stringify(assoc));
+    await sibling.layout.prepareClose();
+    await live.layout.prepareClose();
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    expect(Object.values(saved.selections)).toContain(BETA);
+    expect(Object.values(saved.selections)).not.toContain(DEFAULT);
+  });
+
+  it('ignores the fallback Default after it was dropped and written again', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const first = await open(file, { profile: 'p', workspace: 'b' }, URL_B);
+    await editorSelects(URL_B, BETA);
+    await first.layout.prepareClose();
+    first.layout.dispose();
+    // Drive the two-second sampler by hand; IndexedDB keeps its real timers.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const fresh = new IDBFactory();
+      const store = createEditorLayouts(file, vi.fn());
+      const live = await open(file, { profile: 'p', workspace: 'a' }, URL_A, fresh, vi.fn(), store);
+      // A live editor that keeps writing back its stale copy defeats the restore.
+      liveEditors.set(fresh, () => storage(fresh).delete(ASSOC));
+      const url = URL_A.replace('test.code', 'other.code');
+      const sibling = await open(
+        file,
+        { profile: 'p', workspace: 'b' },
+        url,
+        fresh,
+        vi.fn(),
+        store,
+      );
+      const assoc = (id?: string) => {
+        const value = JSON.parse(storage(fresh).get(ASSOC) ?? '{"workspaces":{}}');
+        if (id) value.workspaces[uriOf(url)] = id;
+        else delete value.workspaces[uriOf(url)];
+        storage(fresh).set(ASSOC, JSON.stringify(value));
+      };
+      const saved = async () => JSON.parse(await readFile(file, 'utf8')).selections;
+      const sample = async () => {
+        vi.advanceTimersByTime(2_000);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      };
+      // Fallback Default, then a sibling's cached write drops it, then it returns.
+      assoc(DEFAULT);
+      await sample();
+      assoc();
+      await sample();
+      assoc(DEFAULT);
+      await sample();
+      expect(Object.values(await saved())).toEqual([BETA]);
+      // A real choice ends the suppression; switching back to Default is then saved.
+      assoc(ALPHA);
+      await sample();
+      assoc(DEFAULT);
+      await sibling.layout.prepareClose();
+      await live.layout.prepareClose();
+      expect(Object.values(await saved())).toEqual([DEFAULT]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not overwrite a saved selection when another editor dropped the association', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const first = await open(file, { profile: 'p', workspace: 'a' }, URL_A);
+    await editorSelects(URL_A, ALPHA);
+    await first.layout.prepareClose();
+    first.layout.dispose();
+    const fresh = new IDBFactory();
+    const next = await open(file, { profile: 'p', workspace: 'a' }, URL_B, fresh);
+    storage(fresh).set(ASSOC, '{"workspaces":{},"emptyWindows":{}}');
+    await next.layout.prepareClose();
+    expect(Object.values(JSON.parse(await readFile(file, 'utf8')).selections)).toEqual([ALPHA]);
+  });
+
+  it('records a switch back to the default profile', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const first = await open(file, { profile: 'p', workspace: 'a' }, URL_A);
+    await editorSelects(URL_A, ALPHA);
+    await first.layout.prepareClose();
+    first.layout.dispose();
+    const fresh = new IDBFactory();
+    const next = await open(file, { profile: 'p', workspace: 'a' }, URL_B, fresh);
+    await editorSelects(URL_B, DEFAULT, fresh);
+    await next.layout.prepareClose();
+    expect(Object.values(JSON.parse(await readFile(file, 'utf8')).selections)).toEqual([DEFAULT]);
+  });
+
+  it('leaves legacy unowned origin profiles untouched, unsaved, with a recovery diagnostic', async () => {
+    const legacy = { [LIST]: definitions, [ASSOC]: JSON.stringify({ workspaces: { x: BETA } }) };
+    for (const [k, v] of Object.entries(legacy)) storage().set(k, v);
+    const file = path.join(tmp, 'layout.json');
+    const { layout, log } = await open(file, { profile: 'p', workspace: 'w' }, URL_A);
+    await contents(`${GLOBAL}-${BETA}`, { [PINS]: pinsOf('terminal') });
+    await layout.prepareClose();
+    expect(Object.fromEntries(storage())).toEqual(legacy);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('no proven Agent Hub owner'));
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    expect(saved.definitions).toEqual({});
+    expect(saved.selections).toEqual({});
+    expect(JSON.stringify(saved.profiles)).not.toContain(BETA);
+  });
+
+  it.each([
+    ['unknown fields', JSON.stringify([{ ...def(ALPHA, 'Alpha'), extra: 1 }])],
+    [
+      'an origin-bound location',
+      JSON.stringify([
+        { ...def(ALPHA, 'Alpha'), location: { $mid: 1, path: '/x', scheme: 'file' } },
+      ]),
+    ],
+    ['malformed JSON', '[{'],
+  ])('leaves an owned but corrupt profile list with %s untouched', async (_label, list) => {
+    const file = path.join(tmp, 'layout.json');
+    const first = await open(file, { profile: 'p', workspace: 'w' }, URL_A);
+    storage().set(LIST, list);
+    await first.layout.prepareClose();
+    first.layout.dispose();
+    const log = vi.fn();
+    const again = await open(file, { profile: 'p', workspace: 'w' }, URL_A, db, log);
+    await again.layout.prepareClose();
+    expect(storage().get(LIST)).toBe(list);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('unchanged and not checkpointed'));
+    expect(JSON.parse(await readFile(file, 'utf8')).definitions).toEqual({});
+  });
+
+  it.each(['[]', '{"workspaces":[]}', '{"workspaces":{"x":1}}'])(
+    'leaves corrupt profile associations %s untouched with a recovery diagnostic',
+    async (corrupt) => {
+      const file = path.join(tmp, 'layout.json');
+      const first = await open(file, { profile: 'p', workspace: 'w' }, URL_A);
+      await editorSelects(URL_A, BETA);
+      await first.layout.prepareClose();
+      first.layout.dispose();
+      const fresh = new IDBFactory();
+      const ls = storage(fresh);
+      ls.set(OWNER, storage().get(OWNER)!);
+      ls.set(ASSOC, corrupt);
+      const before = Object.fromEntries(ls);
+      const next = await open(file, { profile: 'p', workspace: 'w' }, URL_B, fresh);
+      expect(Object.fromEntries(ls)).toEqual(before);
+      expect(next.log).toHaveBeenCalledWith(
+        expect.stringContaining('unknown profile associations; unchanged and not checkpointed'),
+      );
+      await next.layout.prepareClose();
+      expect(Object.values(JSON.parse(await readFile(file, 'utf8')).selections)).toEqual([BETA]);
+    },
+  );
+
+  it('keeps existing profiles on a proven origin over the checkpoint', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const first = await open(file, { profile: 'p', workspace: 'w' }, URL_A);
+    await editorSelects(URL_A, BETA);
+    await first.layout.prepareClose();
+    first.layout.dispose();
+    const only = JSON.stringify([def(ALPHA, 'Alpha')]);
+    const fresh = new IDBFactory();
+    storage(fresh).set(OWNER, storage().get(OWNER)!);
+    storage(fresh).set(LIST, only);
+    const next = await open(file, { profile: 'p', workspace: 'w' }, URL_B, fresh);
+    expect(storage(fresh).get(LIST)).toBe(only);
+    // Beta is not defined here, so its selection is not applied to this origin.
+    expect(storage(fresh).get(ASSOC)).toBeUndefined();
+    expect(next.log).toHaveBeenCalledWith(expect.stringContaining('no longer defined'));
+  });
+
+  it('reads a version 1 checkpoint and writes version 2 with profile state', async () => {
+    const file = path.join(tmp, 'layout.json');
+    await writeFile(file, JSON.stringify({ version: 1, profiles: {}, workspaces: {} }));
+    const first = await open(file, { profile: 'p', workspace: 'w' }, URL_A);
+    await editorSelects(URL_A, BETA);
+    await first.layout.prepareClose();
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    expect(saved.version).toBe(2);
+    expect(Object.values(saved.definitions)).toEqual([definitions]);
+    expect(Object.values(saved.selections)).toEqual([BETA]);
+  });
 });
