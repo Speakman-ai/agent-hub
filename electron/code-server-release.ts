@@ -19,33 +19,33 @@ import { releaseBucketBaseUrl, UPDATE_FEED_PREFIX } from './update-feed.mjs';
 // The upstream code-server release our build starts from, our build revision
 // on top of it (`revision` in editor-build/upstream.json), and the files.
 export const CODE_SERVER_UPSTREAM_VERSION = '4.146.0';
-export const CODE_SERVER_REVISION = 2;
+export const CODE_SERVER_REVISION = 3;
 
 export const CODE_SERVER_ASSETS: Record<CodeServerTarget, CodeServerAsset> = {
   'darwin-arm64': {
-    name: 'code-server-4.146.0-ah2-macos-arm64.tar.gz',
-    sha256: '3e7aa029e9a4c3537b0575c946bd3b9d7efcf9ff015736b2bc8f99558ab4c023',
-    size: 198855181,
+    name: 'code-server-4.146.0-ah3-macos-arm64.tar.gz',
+    sha256: 'b87dfc949d272ba894adf8cc07a023db67ae133d80d7f10c7d892da43032a957',
+    size: 198856166,
   },
   'darwin-x64': {
-    name: 'code-server-4.146.0-ah2-macos-amd64.tar.gz',
-    sha256: '32de9e6b9693962320bbabaabc963501cdd1fcf3009af04248d662c44c686392',
-    size: 216662547,
+    name: 'code-server-4.146.0-ah3-macos-amd64.tar.gz',
+    sha256: '934864a42a1d1fcbbc10b8f9d6ffc3eea0f44129df0962cce0c12d34df9c4c64',
+    size: 216662725,
   },
   'linux-arm64': {
-    name: 'code-server-4.146.0-ah2-linux-arm64.tar.gz',
-    sha256: '53a8b4da8225e845cde82d8dc154f498daabed7335f8b2575a718691eddcbc26',
-    size: 210314985,
+    name: 'code-server-4.146.0-ah3-linux-arm64.tar.gz',
+    sha256: '4a142ff2256f8564c1539a59ee6a63fc575714a4ee5be54baa9b879ce9ff6b95',
+    size: 210316047,
   },
   'linux-x64': {
-    name: 'code-server-4.146.0-ah2-linux-amd64.tar.gz',
-    sha256: '4035380e30f027a5b8653c4094974bfa598a3f587900ad33c7c4ddd3643dc348',
-    size: 209136054,
+    name: 'code-server-4.146.0-ah3-linux-amd64.tar.gz',
+    sha256: '6b7b71cb577256d45a9dbdd552d7f36919427ebc5cec1685c34ec6324dce7f1a',
+    size: 209136314,
   },
   'win32-x64': {
-    name: 'code-server-4.146.0-ah2-windows-amd64.tar.gz',
-    sha256: '7aa3d840d63d99069e125bb53b6f5f2f818f8fc8e650fb58186f60659af796f0',
-    size: 198145480,
+    name: 'code-server-4.146.0-ah3-windows-amd64.tar.gz',
+    sha256: '09b76d753fb2f9ba2593cb3a0a0ed1236f0195172d976c32acf26ed149f9e298',
+    size: 198142724,
   },
 };
 

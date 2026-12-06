@@ -560,24 +560,33 @@ describe('startCodeServer', () => {
   });
 });
 
-describe('upgrade from a cached stock install', () => {
-  const STOCK = '4.146.0';
-
-  /** What an app on Coder's stock build leaves under <userData>/code-server. */
-  function seedStockInstall() {
+describe.each(['4.146.0', '4.146.0-ah2'])('upgrade from cached %s', (previousVersion) => {
+  /** The shared profile and versioned install left by the previous app. */
+  function seedPreviousInstall() {
     const root = path.join(tmp, 'code-server');
-    const stock = path.join(root, STOCK);
-    mkdirSync(path.join(stock, 'lib'), { recursive: true });
-    writeFileSync(path.join(stock, 'lib', 'node'), '');
+    const previousInstall = path.join(root, previousVersion);
+    mkdirSync(path.join(previousInstall, 'lib'), { recursive: true });
+    writeFileSync(path.join(previousInstall, 'lib', 'node'), '');
     writeFileSync(
-      path.join(stock, '.agent-hub-sha256'),
-      'cf7e82ca5fe1df664d43a43d900c3c9710f8f3403a5e8d0e18f6a12d10d7401b\n',
+      path.join(previousInstall, '.agent-hub-sha256'),
+      previousVersion === '4.146.0-ah2'
+        ? '4035380e30f027a5b8653c4094974bfa598a3f587900ad33c7c4ddd3643dc348\n'
+        : 'cf7e82ca5fe1df664d43a43d900c3c9710f8f3403a5e8d0e18f6a12d10d7401b\n',
     );
     mkdirSync(path.join(root, '4.145.0.partial'), { recursive: true });
     const profile = {
       settings: path.join(root, 'user-data', 'User', 'settings.json'),
       keybindings: path.join(root, 'user-data', 'User', 'keybindings.json'),
       state: path.join(root, 'user-data', 'User', 'globalStorage', 'state.vscdb'),
+      workspaceState: path.join(
+        root,
+        'user-data',
+        'User',
+        'workspaceStorage',
+        'session',
+        'state.vscdb',
+      ),
+      backup: path.join(root, 'user-data', 'Backups', 'session', 'file', 'unsaved'),
       extension: path.join(root, 'extensions', 'acme.theme-1.0.0', 'package.json'),
       extensionsJson: path.join(root, 'extensions', 'extensions.json'),
       log: path.join(root, 'data', 'code-server', 'coder-logs', 'x.log'),
@@ -586,6 +595,8 @@ describe('upgrade from a cached stock install', () => {
       settings: '{ "editor.fontSize": 15 }',
       keybindings: '[]',
       state: 'sqlite bytes',
+      workspaceState: 'open tabs and cursor positions',
+      backup: 'unsaved editor buffer',
       extension: '{ "name": "theme", "version": "1.0.0" }',
       extensionsJson: '[]',
       log: 'old log',
@@ -594,11 +605,22 @@ describe('upgrade from a cached stock install', () => {
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, contents[key]);
     }
-    return { root, stock, profile, contents };
+    const previousSettings = managedMachineSettings(null).settings;
+    // The previous app did not manage this newly added layout default.
+    delete previousSettings['workbench.experimental.modernUI'];
+    mkdirSync(path.join(root, 'user-data', 'Machine'), { recursive: true });
+    writeFileSync(
+      path.join(root, 'user-data', 'Machine', 'settings.json'),
+      machineSettingsText({
+        ...previousSettings,
+        'workbench.colorTheme': 'Solarized Dark',
+      }),
+    );
+    return { root, previousInstall, profile, contents };
   }
 
-  it('downloads ours with progress, starts it, then removes the stock install and keeps the profile', async () => {
-    const { root, stock, profile, contents } = seedStockInstall();
+  it('downloads the pin once with progress, cleans the previous install and preserves the profile', async () => {
+    const { root, previousInstall, profile, contents } = seedPreviousInstall();
     const progress: CodeServerProgress[] = [];
     const logs: string[] = [];
     const rt = runtime({ log: (m) => logs.push(m) });
@@ -612,9 +634,22 @@ describe('upgrade from a cached stock install', () => {
     const [cmd] = spawnMock.mock.calls[0] as unknown as [string];
     expect(cmd).toBe(path.join(root, CODE_SERVER_VERSION, 'lib', 'node'));
     expect(instance.port).toBeGreaterThan(0);
+    expect(progress.map((p) => p.phase)).toEqual([
+      'download',
+      'download',
+      'download',
+      'verify',
+      'extract',
+      'start',
+    ]);
+    const machine = parse(
+      readFileSync(path.join(root, 'user-data', 'Machine', 'settings.json'), 'utf8'),
+    );
+    expect(machine['workbench.colorTheme']).toBe('Solarized Dark');
+    expect(machine['workbench.experimental.modernUI']).toBe(false);
 
     await vi.waitFor(() => {
-      expect(existsSync(stock)).toBe(false);
+      expect(existsSync(previousInstall)).toBe(false);
       expect(existsSync(path.join(root, '4.145.0.partial'))).toBe(false);
     });
     expect(existsSync(path.join(root, CODE_SERVER_VERSION, 'lib', 'node'))).toBe(true);
@@ -622,21 +657,35 @@ describe('upgrade from a cached stock install', () => {
       expect(readFileSync(file, 'utf8')).toBe(contents[key]);
     }
     expect(existsSync(path.join(root, 'config.yaml'))).toBe(true);
-    expect(logs).toContain(`code-server: removed the old editor install ${STOCK}`);
+    expect(logs).toContain(`code-server: removed the old editor install ${previousVersion}`);
+    await rt.stopAll();
+    const reopened = runtime();
+    const nextProgress: CodeServerProgress[] = [];
+    await reopened.startCodeServer({
+      folder: workFolder(),
+      onProgress: (p) => nextProgress.push(p),
+    });
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('.tar.gz'))).toHaveLength(1);
+    expect(nextProgress).toEqual([{ phase: 'start' }]);
+    await reopened.stopAll();
   });
 
-  it('keeps the old install until ours has started', async () => {
-    const { stock } = seedStockInstall();
+  it('keeps the old install after startup failure and reuses the new download on Retry', async () => {
+    const { previousInstall } = seedPreviousInstall();
+    const rt = runtime();
+    const folder = workFolder();
     healthy = false;
-    const err = (await runtime()
-      .startCodeServer({ folder: workFolder() })
-      .catch((e: unknown) => e)) as CodeServerError;
-    expect(err.code).toBe('timeout');
-    expect(existsSync(stock)).toBe(true);
+    await expect(rt.startCodeServer({ folder })).rejects.toMatchObject({ code: 'timeout' });
+    expect(existsSync(previousInstall)).toBe(true);
+    healthy = true;
+    await rt.startCodeServer({ folder });
+    await vi.waitFor(() => expect(existsSync(previousInstall)).toBe(false));
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('.tar.gz'))).toHaveLength(1);
+    await rt.stopAll();
   });
 
-  it('offline on the first open after the update: reports the download failure and never runs the stock build', async () => {
-    const { stock } = seedStockInstall();
+  it('offline on the first open after the update: reports the download failure and never runs the previous build', async () => {
+    const { previousInstall } = seedPreviousInstall();
     fetchMock.mockImplementation(async () => {
       throw new TypeError('fetch failed');
     });
@@ -646,18 +695,83 @@ describe('upgrade from a cached stock install', () => {
     expect(err).toBeInstanceOf(CodeServerError);
     expect(err.code).toBe('download');
     expect(spawnMock).not.toHaveBeenCalled();
-    expect(existsSync(stock)).toBe(true);
+    expect(existsSync(previousInstall)).toBe(true);
+  });
+
+  it('retries a failed download on the same runtime and only cleans up after success', async () => {
+    const { previousInstall, profile, contents } = seedPreviousInstall();
+    const rt = runtime();
+    const folder = workFolder();
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    await expect(rt.startCodeServer({ folder })).rejects.toMatchObject({ code: 'download' });
+    expect(existsSync(previousInstall)).toBe(true);
+    expect(spawnMock).not.toHaveBeenCalled();
+    for (const [key, file] of Object.entries(profile)) {
+      expect(readFileSync(file, 'utf8')).toBe(contents[key]);
+    }
+    await rt.startCodeServer({ folder });
+    await vi.waitFor(() => expect(existsSync(previousInstall)).toBe(false));
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('.tar.gz'))).toHaveLength(2);
+    await rt.stopAll();
+  });
+
+  it('keeps the old install and profile when verification fails, then retries cleanly', async () => {
+    const { root, previousInstall, profile, contents } = seedPreviousInstall();
+    const rt = runtime();
+    const folder = workFolder();
+    downloadBody = new Uint8Array(1024).fill(1);
+    await expect(rt.startCodeServer({ folder })).rejects.toMatchObject({ code: 'checksum' });
+    expect(existsSync(previousInstall)).toBe(true);
+    expect(existsSync(path.join(root, CODE_SERVER_VERSION))).toBe(false);
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(readdirSync(path.join(root, 'downloads'))).toEqual([]);
+    downloadBody = fixture.body;
+    await rt.startCodeServer({ folder });
+    await vi.waitFor(() => expect(existsSync(previousInstall)).toBe(false));
+    for (const [key, file] of Object.entries(profile)) {
+      expect(readFileSync(file, 'utf8')).toBe(contents[key]);
+    }
+    await rt.stopAll();
+  });
+
+  it('opens successfully when the previous install is locked and retries cleanup on the next app run', async () => {
+    const { previousInstall, profile, contents } = seedPreviousInstall();
+    const logs: string[] = [];
+    const remove = fsPromisesForSpy.rm.bind(fsPromisesForSpy);
+    const rm = vi.spyOn(fsPromisesForSpy, 'rm').mockImplementation(async (...args) => {
+      if (args[0] === previousInstall)
+        throw Object.assign(new Error('file in use'), { code: 'EPERM' });
+      return remove(...args);
+    });
+    const rt = runtime({ log: (m) => logs.push(m) });
+    try {
+      await rt.startCodeServer({ folder: workFolder() });
+      await vi.waitFor(() => expect(logs.some((m) => m.includes('file in use'))).toBe(true));
+      expect(existsSync(previousInstall)).toBe(true);
+    } finally {
+      rm.mockRestore();
+      await rt.stopAll();
+    }
+    const next = runtime();
+    await next.startCodeServer({ folder: workFolder() });
+    await vi.waitFor(() => expect(existsSync(previousInstall)).toBe(false));
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('.tar.gz'))).toHaveLength(1);
+    for (const [key, file] of Object.entries(profile)) {
+      expect(readFileSync(file, 'utf8')).toBe(contents[key]);
+    }
+    await next.stopAll();
   });
 
   it('lists only editor install dirs as stale', async () => {
-    const { root } = seedStockInstall();
+    const { root } = seedPreviousInstall();
     mkdirSync(path.join(root, CODE_SERVER_VERSION), { recursive: true });
     mkdirSync(path.join(root, '4.140.0-ah1'), { recursive: true });
     mkdirSync(path.join(root, 'downloads'), { recursive: true });
+    symlinkSync(path.join(root, 'user-data'), path.join(root, '4.100.0'), 'junction');
     writeFileSync(path.join(root, '4.0.0'), 'a file, not an install');
     expect(
       (await staleInstallDirs(root, CODE_SERVER_VERSION)).map((d) => path.basename(d)),
-    ).toEqual(['4.140.0-ah1', '4.145.0.partial', STOCK]);
+    ).toEqual(['4.140.0-ah1', '4.145.0.partial', previousVersion]);
     expect(await staleInstallDirs(path.join(tmp, 'missing'), CODE_SERVER_VERSION)).toEqual([]);
   });
 });
