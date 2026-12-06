@@ -19,7 +19,14 @@ import { enforcedWorkspaceSettings } from './code-server-defaults.js';
 
 /** Editor URL for a workspace file on a running code-server. */
 export function codeModeWorkspaceUrl(origin: string, workspaceFile: string): string {
-  return `${origin.replace(/\/+$/, '')}/?workspace=${encodeURIComponent(workspaceFile)}`;
+  // ah3's web WorkspaceProvider treats a leading slash as a remote path.
+  // A bare C:\ path is instead parsed as a URI with scheme 'c'.
+  let remotePath = workspaceFile;
+  if (/^[a-z]:[\\/]|^\\\\/i.test(remotePath)) {
+    remotePath = remotePath.replace(/\\/g, '/');
+    if (/^[a-z]:\//i.test(remotePath)) remotePath = `/${remotePath}`;
+  }
+  return `${origin.replace(/\/+$/, '')}/?workspace=${encodeURIComponent(remotePath)}`;
 }
 
 /** The window's settings plus the enforced editor settings, which win. */

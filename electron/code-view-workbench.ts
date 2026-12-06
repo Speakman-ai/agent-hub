@@ -18,6 +18,7 @@ import type { KeyInput } from './code-mode-shortcuts.js';
 import { SESSION_VIEW_CHANNEL } from './code-view-shortcuts.js';
 import { colors } from '../shared/designTokens.js';
 import { createWorkbench, type WorkbenchOptions } from './code-mode-workbench.js';
+import type { EditorLayouts } from './editor-layout.js';
 import { applyEditorUiFont } from './editor-ui-font.js';
 import type { HostedWorkbench, HostedWorkbenchEvents } from './code-view-host.js';
 
@@ -25,6 +26,7 @@ export function createCodeViewWorkbench(
   opts: WorkbenchOptions & {
     /** The main window the workbench is shown in. */
     mainWindow: BrowserWindow;
+    editorLayouts?: EditorLayouts;
     hubUrl?: string;
     projectId?: string;
     shellHtml: string;
@@ -53,6 +55,10 @@ export function createCodeViewWorkbench(
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+  const editorLayout = opts.editorLayouts?.forWorkbench(editor.webContents, {
+    profile: `${opts.hubUrl ?? 'local'}\n${opts.folder ?? opts.sessionId}`,
+    workspace: `${opts.hubUrl ?? 'local'}\n${opts.sessionId}`,
   });
   editor.setBackgroundColor(colors.canvas);
   applyEditorUiFont(editor.webContents);
@@ -158,7 +164,14 @@ export function createCodeViewWorkbench(
     setBounds: place,
     showStatus: workbench.showStatus,
     setCookie: workbench.setCookie,
-    loadEditor: workbench.loadEditor,
+    loadEditor: (url) =>
+      editorLayout ? editorLayout.load(url, workbench.loadEditor) : workbench.loadEditor(url),
+    prepareClose: editorLayout
+      ? async () => {
+          editor.setVisible(false);
+          await editorLayout.prepareClose();
+        }
+      : undefined,
     onRetry: workbench.onRetry,
     switchFocus: workbench.switchFocus,
     pageKey: (event: { preventDefault(): void }, input: KeyInput) =>
@@ -201,6 +214,7 @@ export function createCodeViewWorkbench(
     dispose() {
       if (disposed) return;
       if (!main.isDestroyed()) main.webContents.removeListener('focus', onPageFocus);
+      editorLayout?.dispose();
       workbench.dispose();
       if (attached && !main.isDestroyed()) main.contentView.removeChildView(container);
       attached = false;

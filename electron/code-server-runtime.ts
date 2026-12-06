@@ -473,6 +473,8 @@ export async function isBundledExtensionInstalled(
  * again. Returns true once the app may finish quitting.
  */
 export function createCodeServerQuitGuard(options: {
+  /** Run after quit confirmation, while the editors can still flush to their origin. */
+  prepareLayouts?: () => Promise<void>;
   stopAll: () => Promise<void>;
   quit: () => void;
   /** Upper bound on the wait, so a wedged child can't block quitting forever. */
@@ -485,15 +487,26 @@ export function createCodeServerQuitGuard(options: {
     event.preventDefault();
     if (state === 'stopping') return false;
     state = 'stopping';
-    let timer: NodeJS.Timeout | undefined;
-    const cap = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, maxWaitMs);
-    });
-    void Promise.race([options.stopAll().catch(() => {}), cap]).then(() => {
-      clearTimeout(timer);
-      state = 'done';
-      options.quit();
-    });
+    const stop = () => {
+      let timer: NodeJS.Timeout | undefined;
+      const cap = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, maxWaitMs);
+      });
+      void Promise.race([options.stopAll().catch(() => {}), cap]).then(() => {
+        clearTimeout(timer);
+        state = 'done';
+        options.quit();
+      });
+    };
+    if (options.prepareLayouts) {
+      void options
+        .prepareLayouts()
+        .then(stop)
+        .catch((err: unknown) => {
+          state = 'idle';
+          console.error('[code-server] quit layout preparation failed; retry quitting', err);
+        });
+    } else stop();
     return false;
   };
 }

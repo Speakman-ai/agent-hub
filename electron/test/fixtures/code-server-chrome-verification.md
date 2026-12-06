@@ -43,30 +43,61 @@ The view keeps `agentHub.checks` as its ID, so focus commands, review findings,
 failed-job logs and context actions keep their existing targets. Existing
 review-thread and CI-diagnostic tests exercise those actions.
 
-## Concrete limitations of the pinned build
+## Layout initializer verification (2026-12-06)
 
-These are implementation gaps, tracked in the same epic by
-`cfbd2992-2261-49c1-a510-766ab8d719a7` (blocked by the originating card
-`534001f0-dcde-4ef0-b2d5-479a9b4c0f0d`). The originating card is Partial.
+Follow-up `cfbd2992-2261-49c1-a510-766ab8d719a7` adds the approved app-owned
+initializer. The archive SHA-256 above was checked again; verification extracted
+it into an isolated directory and used the real desktop runtime, bundled Agent
+Hub extension and Chromium. The workbench bundle SHA-256 was
+`2b73dd6287bd0c0c49b0f9298472b24d72207cce505ea23ebbc9e06a2ac184a3`.
+The reproducible verifier is `electron/test/verify-editor-layout.mjs`; it starts
+code-server and Chromium, never an agent CLI.
 
-- The primary sidebar still opens on an uncustomized workspace. There is no
-  registered `workbench.sideBar.defaultVisibility`. In the published workbench
-  bundle, `SIDEBAR_HIDDEN.defaultValue` depends on workspace type and secondary
-  sidebar maximization; visibility is saved layout state. Search, SCM,
-  Extensions and normal sidebar shortcuts are unchanged.
-- Output, Debug Console and Ports remain visible next to Problems, Terminal
-  and Agent Hub CI. Panel pinning uses the storage key
-  `workbench.panel.pinnedPanels`, not a configuration setting. The published
-  settings cover panel location, labels and maximization, not initial pinned
-  tabs. No SQLite state is edited and no unsupported setting is emitted.
-- Accounts is already absent because `no-accounts-entry.diff` unconditionally
-  removes the entry and its visibility toggle. Restoring Accounts conflicts
-  with that existing build decision. Restoring the activity bar restores
-  Manage, but cannot restore Accounts.
+Observed ah3 state: browser IndexedDB version 1, `ItemTable`, string values.
+Panel pins are PROFILE state (`workbench.panel.pinnedPanels`), in
+`vscode-web-state-db-global` for the default profile. Sidebar visibility is
+WORKSPACE state (`workbench.sideBar.hidden`) in the workspace/path-hashed database.
+No server SQLite database is edited. Source paths checked against the published
+bundle were `services/storage/browser/storageService.ts`, `browser/layout.ts`,
+`browser/parts/paneCompositeBar.ts`, `browser/parts/panel/panelPart.ts`,
+`platform/workspaces/common/workspaceIdentifier.ts` and `base/common/hash.ts`.
 
-A supported implementation or an explicit spec/build-policy decision is needed
-for those defaults and restoration promises. No behavior was added to the
-CSS-only patch.
+| Scenario                                         | Observed result                                                                                                                    |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Fresh default profile/workspace                  | Sidebar width 0; panel labels exactly Terminal, Problems, Agent Hub CI.                                                            |
+| Existing records with layout keys absent         | Defaults applied; unrelated records retained.                                                                                      |
+| Explicit visible sidebar and custom pins/order   | Sidebar visible; custom Output / Terminal ordering and hidden Problems / CI retained.                                              |
+| Search / SCM / Extensions shortcuts              | Each opens the sidebar; Ctrl+B closes it and Ctrl+Shift+F reopens Search.                                                          |
+| Restore Output, Debug Console and Ports          | Each is selectable in the workbench panel context menu and becomes a tab. Dismiss the menu before measuring the updated tab strip. |
+| Two simultaneous hosted workspaces on one server | Profile pin choices shared; the second workspace starts with its own closed sidebar.                                               |
+| Close, server restart and new app coordinator    | New origin and new workspace filename; restored sidebar visibility and all three restored tabs persist from the checkpoint.        |
+
+The adapter initializes only in an editor-free same-origin `/healthz` document
+before the workbench loads. Live reads are read-only. Accepted close unloads the
+workbench and reads its queued final storage writes before disposal/server stop.
+Unit regression coverage additionally exercises version markers, current-origin
+precedence, separate named-profile databases, invalid records/target maps,
+corrupt checkpoint recovery, concurrent bootstraps and canceled/accepted closes.
+
+**Conservative migration:** even an untouched ah3 workspace saves sidebar
+`false` and an all-pinned built-in list. Explicit choices can have identical
+bytes, so these ambiguous records are preserved. Existing profiles with absent
+layout keys receive defaults; no periodic reset is performed.
+
+**Remaining implementation gap:** named profile definitions and selection live
+in separate origin-bound localStorage (`userDataProfiles`, `profileAssociations`).
+Checkpointing each profile's pins does not restore named-profile selection on a
+new origin. Card `92657ad0-cfc0-40f9-8de8-521e80f50892` owns this persistence
+contract in the same epic; the source card is Partial. No named-profile UI
+restart verification is claimed here. Unknown legacy-origin associations are
+not guessed. See `docs/architecture/editor-layout.md`.
+
+**Accounts decision resolved:** keep `no-accounts-entry.diff`, including removal
+of its visibility toggle. The Accounts icon is intentionally not restorable;
+restoring the activity bar can restore Manage. Authentication services/account
+commands are unchanged by this implementation. This is separate from restorable
+sidebar, panel and supported chrome defaults. `agentHub.checks` and all existing
+CI actions remain unchanged. No editor-core or CSS patch was added.
 
 ## Regression and desktop checks
 
@@ -79,6 +110,25 @@ and the native entry that restores the full upstream menu.
 Manual testing at epic completion: in packaged macOS, Windows and Linux, count
 one title/menu/status area; exercise Toggle Editor Menu, native menu commands,
 rail Search/SCM/Extensions and shortcuts; restore chrome, restart, and confirm
-choices persist. Check CI findings and logs from the panel. The duplicate
-Explorer and extra panel tabs remain the implementation follow-up above, not a
-manual-testing follow-up.
+choices persist. Check CI findings and logs from the panel. Also check restored panel tabs and sidebar choices across hosted session switching,
+eviction, accepted/canceled unsaved-file prompts and app restart. Named-profile
+selection persistence is the implementation follow-up above, not manual QA.
+
+## Review regression verification (2026-12-06)
+
+Reran the published-archive verifier after adding per-database ownership proof;
+all scenarios above passed. Artifacts from this run are at
+`/tmp/ah-layout-verification-5jZpOs` in the implementation environment.
+
+Regression tests reproduce sequential A/B/A identity reuse of one origin across
+new app coordinators. Foreign and legacy unowned records do not enter another
+identity's checkpoint; an ownership marker becomes ambiguous after foreign reuse
+so the original owner cannot later adopt the intervening editor's changes.
+User layout records remain untouched. Fresh owned records still restore normally.
+
+Application quit and update restart tests hold layout preparation pending and
+verify that neither server shutdown nor installation begins until it finishes.
+Cancelled update restarts do not prepare layouts. Hosted preparation covers all
+loaded sessions, acknowledges their later window close, and runs once even for
+repeated quit requests. These are automated lifecycle checks; packaged native
+quit/update prompts and restart remain manual desktop checks.

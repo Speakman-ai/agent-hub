@@ -63,3 +63,21 @@ describe('Code mode workspace files', () => {
     );
   });
 });
+
+it('uses a remote absolute workspace URI for Windows drives and UNC paths', () => {
+  expect(
+    new URL(
+      codeModeWorkspaceUrl('http://127.0.0.1:4000', 'C:\\Users\\Me\\work.code-workspace'),
+    ).searchParams.get('workspace'),
+  ).toBe('/C:/Users/Me/work.code-workspace');
+  expect(
+    new URL(
+      codeModeWorkspaceUrl('http://127.0.0.1:4000', '\\\\host\\share\\work.code-workspace'),
+    ).searchParams.get('workspace'),
+  ).toBe('//host/share/work.code-workspace');
+  expect(
+    new URL(
+      codeModeWorkspaceUrl('http://127.0.0.1:4000', '/tmp/back\\slash.code-workspace'),
+    ).searchParams.get('workspace'),
+  ).toBe('/tmp/back\\slash.code-workspace');
+});

@@ -143,6 +143,7 @@ export interface HostedWorkbench {
   snapshot(): Promise<CodeViewSnapshotPart[]>;
   restoreOverlayFocus(): void;
   confirmPageFocus(): void;
+  prepareClose?(): Promise<void>;
   dispose(): void;
 }
 
@@ -455,6 +456,25 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
     }
   }
 
+  let mainClosing = false;
+
+  let mainPreparation: Promise<Slot[]> | undefined;
+
+  function prepareMainClose() {
+    if (mainPreparation) return mainPreparation;
+    mainClosing = true;
+    for (const open of opening.values()) open.cancelled = true;
+    const prepared = [...slots.values()].filter(live);
+    mainPreparation = Promise.all(prepared.map((s) => s.wb.prepareClose?.()))
+      .then(() => prepared)
+      .catch((err: unknown) => {
+        mainPreparation = undefined;
+        mainClosing = false;
+        throw err;
+      });
+    return mainPreparation;
+  }
+
   function dispose(slot: Slot) {
     if (slot.disposed) return;
     slot.disposed = true;
@@ -493,6 +513,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
         if (!ok) return 'kept';
       }
       if (!stillNeeded()) return 'skipped';
+      await slot.wb.prepareClose?.();
       dispose(slot);
       return 'closed';
     })()
@@ -718,6 +739,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
     async show(
       target: CodeViewSessionRef & { hub: CodeModeHub },
     ): Promise<{ ok: true } | { ok: false; error: string }> {
+      if (mainClosing) return { ok: false, error: 'The main window is closing.' };
       const key = codeModeSessionKey(target.hubUrl, target.sessionId);
       const ref = {
         hubUrl: target.hubUrl,
@@ -931,11 +953,16 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       if (live(attached) && rect) for (const l of attached.focusListeners) l();
     },
 
-    /** Whether closing the main window must ask about unsaved files first. */
+    /** Whether closing must check unsaved files or finish layout persistence. */
     closeNeeded(): boolean {
       return [...slots.values()].some(
-        (s) => live(s) && !!s.guard?.needed() && !mainCloseAcked?.has(s),
+        (s) => live(s) && (!!s.guard?.needed() || !!s.wb.prepareClose) && !mainCloseAcked?.has(s),
       );
+    },
+
+    /** After quit/update has confirmed unsaved files, flush while servers still run. */
+    async prepareQuit(): Promise<void> {
+      mainCloseAcked = new Set(await prepareMainClose());
     },
 
     /** Ask once about unsaved files in every loaded session; true when the window may close. */
@@ -945,7 +972,10 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       // true always means every loaded session was checked. The answers
       // belong to this close attempt only: no session's own check changes,
       // and a Cancel in any round drops them all.
-      if (!deps.confirmClose) return true;
+      if (!deps.confirmClose) {
+        mainCloseAcked = new Set(await prepareMainClose());
+        return true;
+      }
       const acked = mainCloseAcked ?? new Set<Slot>();
       for (;;) {
         const asked = new Set<Slot>();
@@ -957,6 +987,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
           return now.map((s) => s.ref.sessionId);
         };
         if (asking().length === 0) {
+          for (const slot of await prepareMainClose()) acked.add(slot);
           mainCloseAcked = acked;
           return true;
         }
@@ -971,6 +1002,8 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
 
     /** The main window is gone: its views went with it. */
     mainWindowClosed() {
+      mainClosing = false;
+      mainPreparation = undefined;
       pageShortcutsBlocked = false;
       for (const slot of [...slots.values()]) dispose(slot);
       attached = null;
@@ -989,7 +1022,7 @@ export type CodeViewHost = ReturnType<typeof createCodeViewHost>;
 /**
  * The main window's `close` handler: with a loaded session that may hold
  * unsaved files, the close waits for one question about all of them. The
- * check is synchronous when nothing needs asking, so a confirmed quit is never held.
+ * check is synchronous when no unsaved-files or persistence work remains.
  */
 export function createMainWindowCloseGuard(deps: {
   needed(): boolean;
