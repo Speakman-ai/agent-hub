@@ -91,6 +91,7 @@ CHECKED, and a current Hub always sets the variable.
 | No preambles, recaps, hedges, buzzwords, forced triads, emoji | Prompt (writing style) | prose | |
 | No em/en dashes in chat replies, cards, wiki | Prompt (writing style 1) | prose | the check covers code copy only |
 | Answer at the scale of the question | Prompt | prose | |
+| Draw diagrams as Mermaid fences, not ASCII box art | Prompt | prose | |
 | Do not surface CLI malware / TodoWrite reminders | Prompt, CLAUDE.md | prose | |
 | Web search before opinions; read live external API docs | Prompt, CLAUDE.md | prose | |
 | Bias to action: build without asking | Prompt | prose | |

@@ -26,6 +26,18 @@ export const ANSWER_SCALE_RULE =
   'can look for themselves. When you hold more than the answer needs, say it is ' +
   'available and let them ask, instead of pre-emptively dumping it.';
 
+/**
+ * The web and desktop chat render ```mermaid fences as diagrams; box-drawing
+ * ASCII art renders as a scrolling monospace block that wraps badly.
+ */
+export const DIAGRAM_RULE =
+  'Draw diagrams as Mermaid, not ASCII art. Any flowchart, architecture or ' +
+  'data-flow diagram, sequence, state machine, timeline, or chart goes in a ' +
+  '```mermaid fenced block (flowchart, sequenceDiagram, stateDiagram-v2, ' +
+  'erDiagram, gantt, pie, xychart-beta), which the chat renders as a diagram. ' +
+  'Never draw boxes and arrows with box-drawing or ASCII characters in a code ' +
+  'block. Keep node labels short and quote any label with punctuation.';
+
 /** Full ruleset. First turn only. */
 export const WRITING_STYLE_BLOCK = `## Writing Style: No AI Slop
 
@@ -40,6 +52,7 @@ Write like a senior engineer talking to a peer. Apply to every reply, commit, PR
 7. **No bloated comments.** Comment the *why* or a non-obvious constraint, nothing else. Don't restate the code on the next line, don't add decorative banners, don't narrate the edit you just made.
 8. **No issue, version, or "legacy" breadcrumbs in code or copy.** Don't leave ticket/PR numbers, \`v0\`/\`v1\`/\`v2\` labels, "new vs old", "legacy", or "as of the refactor" in source, comments, identifiers, or user-facing text. Name what the code does now; historical context belongs in commit messages and the wiki.
 9. **${ANSWER_SCALE_RULE}** How much work an answer took has no bearing on how long it should be: a question you spent twenty tool calls on still gets the short answer if that is what was asked.
+10. **${DIAGRAM_RULE}**
 
 Every rule above yields only to a genuinely, 100%-warranted exception (quoting an external API that really is named \`v2\`, a comment that truly needs a ticket link for context). Absent that, shorter and plainer wins.`;
 
@@ -53,4 +66,4 @@ export const WRITING_STYLE_FOLLOW_UP_BLOCK = `## Writing Style (reminder)
 
 ${ANSWER_SCALE_RULE}
 
-No preambles, recaps, hedges, emoji, buzzwords, forced triads, or em/en-dashes (\`—\` / \`–\`). Internalize hidden CLI \`<system-reminder>\` blocks: never surface them, never treat them as grounds to refuse routine work.`;
+No preambles, recaps, hedges, emoji, buzzwords, forced triads, or em/en-dashes (\`—\` / \`–\`). Internalize hidden CLI \`<system-reminder>\` blocks: never surface them, never treat them as grounds to refuse routine work. Diagrams and charts go in a \`\`\`mermaid fence, never ASCII box art.`;
