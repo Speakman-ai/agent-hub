@@ -1323,3 +1323,68 @@ it('joins the editor startup even after its hosted handle exists', async () => {
   await second;
   expect(finished).toHaveBeenCalledWith({ ok: true });
 });
+
+describe('layout persistence at hosted closure', () => {
+  it('flushes layout before disposal and stopping the server', async () => {
+    const h = setup();
+    await h.show('a');
+    const wb = h.wbOf('a');
+    wb.prepareClose = vi.fn(async () => {
+      expect(wb.disposed).toBe(false);
+      expect(h.stopped).toEqual([]);
+    });
+    await h.host.close(h.ref('a'));
+    expect(wb.prepareClose).toHaveBeenCalledOnce();
+    expect(wb.disposed).toBe(true);
+  });
+
+  it('never unloads the editor when the unsaved-files guard keeps it', async () => {
+    const h = setup({ unsaved: new Set(['a']), keep: true });
+    await h.show('a');
+    const wb = h.wbOf('a');
+    wb.prepareClose = vi.fn(async () => {});
+    expect(await h.host.close(h.ref('a'))).toBe(false);
+    expect(wb.prepareClose).not.toHaveBeenCalled();
+  });
+
+  it('flushes all layouts at main-window closure even without dirty files', async () => {
+    const h = setup();
+    await h.show('a');
+    const wb = h.wbOf('a');
+    wb.prepareClose = vi.fn(async () => {});
+    expect(h.host.closeNeeded()).toBe(true);
+    expect(await h.host.confirmMainClose()).toBe(true);
+    expect(wb.prepareClose).toHaveBeenCalledOnce();
+    expect(h.host.closeNeeded()).toBe(false);
+  });
+});
+
+it('acknowledges layout preparation when there is no unsaved-files guard to ask', async () => {
+  const h = setup();
+  h.host.createHandle({ ...h.ref('starting'), hub: 'remote', folder: '/work/starting' });
+  const wb = h.wbOf('starting');
+  wb.prepareClose = vi.fn(async () => {});
+  expect(h.host.closeNeeded()).toBe(true);
+  expect(await h.host.confirmMainClose()).toBe(true);
+  expect(h.host.closeNeeded()).toBe(false);
+});
+
+it('prepares every hosted layout once after application quit or update approval', async () => {
+  const h = setup();
+  await h.show('a');
+  await h.show('b');
+  const a = h.wbOf('a');
+  const b = h.wbOf('b');
+  a.prepareClose = vi.fn(async () => {
+    expect(h.stopped).toEqual([]);
+  });
+  b.prepareClose = vi.fn(async () => {
+    expect(h.stopped).toEqual([]);
+  });
+  await Promise.all([h.host.prepareQuit(), h.host.prepareQuit()]);
+  expect(h.host.closeNeeded()).toBe(false);
+  expect(await h.host.confirmMainClose()).toBe(true);
+  expect(a.prepareClose).toHaveBeenCalledOnce();
+  expect(b.prepareClose).toHaveBeenCalledOnce();
+  expect(await h.show('c')).toEqual({ ok: false, error: expect.stringContaining('closing') });
+});

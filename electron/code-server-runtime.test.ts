@@ -1395,3 +1395,26 @@ describe('server owners', () => {
     expect(rt.list()).toEqual([b]);
   });
 });
+
+it('flushes hosted layouts before stopping servers on application quit', async () => {
+  let flushed!: () => void;
+  const prepareLayouts = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        flushed = resolve;
+      }),
+  );
+  const stopAll = vi.fn(async () => {});
+  const quit = vi.fn();
+  const guard = createCodeServerQuitGuard({ prepareLayouts, stopAll, quit });
+  const event = { preventDefault: vi.fn() };
+  guard(event);
+  guard(event);
+  expect(prepareLayouts).toHaveBeenCalledOnce();
+  expect(stopAll).not.toHaveBeenCalled();
+  expect(quit).not.toHaveBeenCalled();
+  flushed();
+  await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce());
+  expect(stopAll).toHaveBeenCalledOnce();
+  expect(guard(event)).toBe(true);
+});

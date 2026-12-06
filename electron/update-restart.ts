@@ -53,6 +53,8 @@ export interface UpdateRestartDeps {
   installable?(): Promise<void>;
   /** The update could not be made ready; nothing was stopped. */
   notInstallable?(message: string): Promise<void>;
+  /** Confirmed restart: flush hosted layouts before any server is stopped. */
+  prepareLayouts?(): Promise<void>;
   /** Stop code-server and the rest cleanly, then quit and install. No waiting for anything else. */
   install(): Promise<void>;
   onWaiting?(waiting: boolean): void;
@@ -198,6 +200,7 @@ export function createUpdateRestart(deps: UpdateRestartDeps) {
         } else if (fromWait) {
           deps.log('[updater] running turns finished, restarting to install');
         }
+        await deps.prepareLayouts?.();
         await deps.install();
         return 'installing';
       }

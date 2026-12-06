@@ -232,6 +232,7 @@ import {
   type CodeViewSnapshotPart,
   type CodeViewState,
 } from './code-view-host.js';
+import { createEditorLayouts } from './editor-layout.js';
 import { createCodeViewWorkbench } from './code-view-workbench.js';
 import type { WorkbenchOptions } from './code-mode-workbench.js';
 import { lazyFlowSiteSealer } from './flow-site-seal.js';
@@ -725,6 +726,10 @@ const codeFiles = createFilesController({
   send: (channel, value) => liveMainWindow()?.webContents.send(channel, value),
   runCommand: (id, command) => codeModeSessions.runCommand(id, command),
 });
+const editorLayouts = createEditorLayouts(
+  path.join(app.getPath('userData'), 'editor-layout.json'),
+  (message) => console.log(message),
+);
 const codeViewHost = createCodeViewHost({
   createWorkbench: ({ sessionId, folder, hubUrl, projectId, events }) => {
     const win = liveMainWindow();
@@ -733,6 +738,7 @@ const codeViewHost = createCodeViewHost({
     return createCodeViewWorkbench({
       ...workbenchOptions(sessionId, folder),
       mainWindow: win,
+      editorLayouts,
       hubUrl,
       projectId,
       onTextFocus: (focused) => {
@@ -2549,6 +2555,7 @@ function macSignature(): Promise<MacSignature> {
 }
 
 const updateRestart = createUpdateRestart({
+  prepareLayouts: () => codeViewHost.prepareQuit(),
   editorSessions: () => codeModeSessions.sessions(),
   unsavedFiles: (sessionId, save) => codeModeUnsavedFiles.query(sessionId, save),
   runningTurns: listRunningTurns,
@@ -2974,6 +2981,7 @@ const holdQuitForUnsavedEditors = createUnsavedQuitGuard({
 });
 
 const holdQuitForCodeServers = createCodeServerQuitGuard({
+  prepareLayouts: () => codeViewHost.prepareQuit(),
   stopAll: () => codeServerRuntime.stopAll(),
   quit: () => app.quit(),
 });

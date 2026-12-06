@@ -26,6 +26,7 @@ import {
 } from './code-mode-editor-protocol.js';
 
 function harness(opts: {
+  prepareLayouts?: () => Promise<void>;
   sessions?: string[];
   unsaved?: Record<string, string[] | 'unreachable'>;
   afterSave?: Record<string, string[]>;
@@ -71,6 +72,7 @@ function harness(opts: {
       },
     },
     install,
+    prepareLayouts: opts.prepareLayouts,
     onWaiting: (w) => waiting.push(w),
     log: () => {},
     setTimer: (fn) => {
@@ -799,4 +801,35 @@ describe('update dialogs and menu', () => {
     expect(summarizeNames(['a', 'b'])).toBe('a, b');
     expect(summarizeNames(['a', 'b', 'c', 'd'], 2)).toBe('a, b and 2 more');
   });
+});
+
+it('flushes layouts only after update confirmation and before install stops servers', async () => {
+  let flushed!: () => void;
+  const prepareLayouts = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        flushed = resolve;
+      }),
+  );
+  const h = harness({ sessions: ['s1'], unsaved: { s1: ['a.ts'] }, prepareLayouts });
+  const restarting = h.restart.restart();
+  await vi.waitFor(() => expect(prepareLayouts).toHaveBeenCalledOnce());
+  expect(h.asked).toEqual(['unsaved']);
+  expect(h.install).not.toHaveBeenCalled();
+  flushed();
+  expect(await restarting).toBe('installing');
+  expect(h.install).toHaveBeenCalledOnce();
+});
+
+it('does not unload layouts on a cancelled update restart', async () => {
+  const prepareLayouts = vi.fn(async () => {});
+  const h = harness({
+    sessions: ['s1'],
+    unsaved: { s1: ['a.ts'] },
+    answers: { unsaved: 'cancel' },
+    prepareLayouts,
+  });
+  expect(await h.restart.restart()).toBe('cancelled');
+  expect(prepareLayouts).not.toHaveBeenCalled();
+  expect(h.install).not.toHaveBeenCalled();
 });
