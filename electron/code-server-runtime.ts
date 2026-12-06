@@ -121,7 +121,7 @@ export interface CodeServerRuntimeOptions {
   stopGraceMs?: number;
   /** How often a stop checks whether the process group is gone. */
   stopPollMs?: number;
-  /** The bundled Agent Hub extension, installed into the extensions dir before a server starts. */
+  /** The bundled Agent Hub extension, built in to every profile before a server starts. */
   extension?: BundledExtension;
   log?: (message: string) => void;
   /** Called whenever `processes()` may have changed: a server spawned or its tree is gone. */
@@ -311,6 +311,8 @@ export interface CodeServerArgvInput {
   sessionSocket: string;
   cookieSuffix: string;
   folder: string;
+  /** Stock builtins plus the bundled Agent Hub extension; see prepareBuiltinExtensionsDir. */
+  builtinExtensionsDir?: string | null;
 }
 
 /**
@@ -338,6 +340,7 @@ export function codeServerArgv(input: CodeServerArgvInput): string[] {
     '--cookie-suffix',
     input.cookieSuffix,
     '--ignore-last-opened',
+    ...(input.builtinExtensionsDir ? ['--builtin-extensions-dir', input.builtinExtensionsDir] : []),
     ...codeServerDefaultArgv(),
     input.folder,
   ];
@@ -423,47 +426,167 @@ export function readBundledExtension(distDir: string): BundledExtension | null {
 }
 
 /**
- * True when the extensions dir already has this exact version: listed in the
- * extensions.json VS Code keeps there, its folder present, and not queued
- * for removal in `.obsolete`. Two small reads, so a warm start stays fast.
+ * The folder (relative to the extensions dir) of an installed extension:
+ * listed in the extensions.json VS Code keeps there, its folder present with
+ * a matching manifest, and not queued for removal in `.obsolete`. Any version
+ * when `version` is omitted. Null when there is none.
  */
-export async function isBundledExtensionInstalled(
+export async function installedExtensionFolder(
   extensionsDir: string,
-  ext: Pick<BundledExtension, 'id' | 'version'>,
-): Promise<boolean> {
+  id: string,
+  version?: string,
+): Promise<string | null> {
   let listed: unknown;
   try {
     listed = JSON.parse(await fsp.readFile(path.join(extensionsDir, 'extensions.json'), 'utf8'));
   } catch {
-    return false;
+    return null;
   }
-  if (!Array.isArray(listed)) return false;
-  const match = listed.find((raw: unknown) => {
-    const e = raw as { identifier?: { id?: unknown }; version?: unknown };
-    return (
-      typeof e?.identifier?.id === 'string' &&
-      e.identifier.id.toLowerCase() === ext.id &&
-      e.version === ext.version
-    );
-  }) as { relativeLocation?: unknown } | undefined;
-  if (!match || typeof match.relativeLocation !== 'string') return false;
-  const folder = match.relativeLocation;
+  if (!Array.isArray(listed)) return null;
+  let obsolete: Record<string, unknown> = {};
   try {
-    const obsolete = JSON.parse(
-      await fsp.readFile(path.join(extensionsDir, '.obsolete'), 'utf8'),
-    ) as Record<string, unknown>;
-    if (obsolete && obsolete[folder]) return false;
+    obsolete =
+      (JSON.parse(await fsp.readFile(path.join(extensionsDir, '.obsolete'), 'utf8')) as Record<
+        string,
+        unknown
+      >) ?? {};
   } catch {
     // No .obsolete file: nothing is queued for removal.
   }
-  try {
-    const manifest = JSON.parse(
-      await fsp.readFile(path.join(extensionsDir, folder, 'package.json'), 'utf8'),
-    ) as { version?: unknown };
-    return manifest.version === ext.version;
-  } catch {
-    return false;
+  for (const raw of listed as unknown[]) {
+    const e = raw as {
+      identifier?: { id?: unknown };
+      version?: unknown;
+      relativeLocation?: unknown;
+    };
+    if (
+      typeof e?.identifier?.id !== 'string' ||
+      e.identifier.id.toLowerCase() !== id ||
+      (version !== undefined && e.version !== version) ||
+      typeof e.relativeLocation !== 'string' ||
+      path.basename(e.relativeLocation) !== e.relativeLocation ||
+      obsolete[e.relativeLocation]
+    )
+      continue;
+    try {
+      const manifest = JSON.parse(
+        await fsp.readFile(path.join(extensionsDir, e.relativeLocation, 'package.json'), 'utf8'),
+      ) as { version?: unknown };
+      if (manifest.version === e.version) return e.relativeLocation;
+    } catch {
+      // Listed but gone: not installed.
+    }
   }
+  return null;
+}
+
+/** True when the extensions dir already has this exact version. */
+export async function isBundledExtensionInstalled(
+  extensionsDir: string,
+  ext: Pick<BundledExtension, 'id' | 'version'>,
+): Promise<boolean> {
+  return (await installedExtensionFolder(extensionsDir, ext.id, ext.version)) !== null;
+}
+
+/** Version-keyed, so an app or editor update gets a fresh dir and a fresh builtin scan cache. */
+export function builtinExtensionsDirName(ext: Pick<BundledExtension, 'id' | 'version'>): string {
+  return `${CODE_SERVER_VERSION}-${ext.id}-${ext.version}`.replace(/[^\w.+-]/g, '_');
+}
+
+/**
+ * Remove a dir that may hold links into the editor install. Links are
+ * removed one by one first, so a recursive delete can never follow a link
+ * (or a Windows junction) into the stock extensions it points at.
+ */
+export async function removeBuiltinExtensionsDir(dir: string): Promise<void> {
+  let entries: import('fs').Dirent[];
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) continue;
+    const link = path.join(dir, entry.name);
+    await fsp.unlink(link).catch(() => fsp.rmdir(link));
+  }
+  await fsp.rm(dir, { recursive: true, force: true });
+}
+
+/**
+ * The dir passed as `--builtin-extensions-dir`: every entry of the editor's
+ * own builtin extensions dir (directories linked, junctions on Windows, so
+ * nothing large is copied; top-level files copied) plus the bundled Agent Hub
+ * extension, extracted by `extract` into a staging dir.
+ *
+ * ah3 lists builtin extensions in every profile, including a profile created
+ * empty mid-session, which a Default-profile install cannot reach. A profile
+ * may disable a builtin extension but cannot uninstall it. See
+ * docs/architecture/editor-layout.md.
+ *
+ * Built under a temporary name and renamed into place, so a dir that exists
+ * is complete. Other versions' dirs are removed: servers from an earlier app
+ * run are gone, and every server of this run uses this one.
+ */
+export async function prepareBuiltinExtensionsDir(input: {
+  stockDir: string;
+  parentDir: string;
+  ext: Pick<BundledExtension, 'id' | 'version'>;
+  platform: NodeJS.Platform;
+  /** Extracts the extension under `stagingDir`; resolves to the extracted folder. */
+  extract: (stagingDir: string) => Promise<string>;
+}): Promise<string> {
+  const name = builtinExtensionsDirName(input.ext);
+  const target = path.join(input.parentDir, name);
+  await fsp.mkdir(input.parentDir, { recursive: true });
+  // The extension folder is moved in last and the dir is published by rename,
+  // so a target holding it is complete.
+  const complete = async () => {
+    try {
+      return (await fsp.readdir(target)).some((n) =>
+        n.toLowerCase().startsWith(`${input.ext.id}-`),
+      );
+    } catch {
+      return false;
+    }
+  };
+  if (!(await complete())) {
+    const temp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+    const staging = `${temp}-staging`;
+    try {
+      await fsp.mkdir(temp);
+      for (const entry of await fsp.readdir(input.stockDir, { withFileTypes: true })) {
+        const from = path.join(input.stockDir, entry.name);
+        const to = path.join(temp, entry.name);
+        if (entry.name.toLowerCase().startsWith(`${input.ext.id}-`)) continue;
+        if (entry.isFile()) await fsp.copyFile(from, to);
+        else if (statSync(from).isDirectory())
+          await fsp.symlink(from, to, input.platform === 'win32' ? 'junction' : 'dir');
+      }
+      await fsp.mkdir(staging);
+      const extracted = await input.extract(staging);
+      await fsp.rename(extracted, path.join(temp, path.basename(extracted)));
+      try {
+        await fsp.rename(temp, target);
+      } catch (err) {
+        if (!(await complete())) {
+          // A leftover incomplete target (an interrupted earlier build) is replaced.
+          await removeBuiltinExtensionsDir(target);
+          await fsp.rename(temp, target).catch(() => {
+            throw err;
+          });
+        }
+      }
+    } finally {
+      await removeBuiltinExtensionsDir(temp);
+      await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  for (const other of await fsp.readdir(input.parentDir)) {
+    if (other !== name)
+      await removeBuiltinExtensionsDir(path.join(input.parentDir, other)).catch(() => {});
+  }
+  return target;
 }
 
 /**
@@ -605,7 +728,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
   const live = new Set<Entry>();
   let ensuring: Promise<CodeServerInstall> | null = null;
   let preparing: Promise<CodeServerProfileFiles> | null = null;
-  let extensionReady: Promise<void> | null = null;
+  let builtinsReady: Promise<string | null> | null = null;
   let cleanedUp: Promise<void> | null = null;
   const ensureListeners = new Set<CodeServerProgressListener>();
   const shutdown = new AbortController();
@@ -925,52 +1048,90 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     return managed;
   }
 
-  async function installExtension(
+  /** One code-server CLI run with the shared env and our own config. */
+  function runCli(installed: CodeServerInstall, files: CodeServerProfileFiles, args: string[]) {
+    return execFileAsync(installed.nodePath, args, {
+      env: codeServerEnv(baseEnv, '', { platform, dataDir: files.dataDir }),
+      timeout: 120_000,
+      signal: shutdown.signal,
+    });
+  }
+
+  async function prepareBuiltins(
     ext: BundledExtension,
     installed: CodeServerInstall,
     files: CodeServerProfileFiles,
-  ): Promise<void> {
-    if (await isBundledExtensionInstalled(files.extensionsDir, ext)) return;
-    // The bundled Node can't read inside app.asar, so hand it a copy.
-    const copy = path.join(rootDir, `agent-hub-extension-${ext.version}.vsix`);
-    await fsp.writeFile(copy, await fsp.readFile(ext.vsixPath));
-    try {
-      await execFileAsync(
-        installed.nodePath,
-        codeServerInstallExtensionArgv({
-          installDir: installed.installDir,
-          extension: copy,
-          extensionsDir: files.extensionsDir,
-          userDataDir: files.userDataDir,
-          configPath: files.configPath,
-        }),
-        {
-          env: codeServerEnv(baseEnv, '', { platform, dataDir: files.dataDir }),
-          timeout: 120_000,
-          signal: shutdown.signal,
-        },
-      );
-      log(`code-server: installed the Agent Hub extension ${ext.version}`);
-    } finally {
-      await fsp.rm(copy, { force: true }).catch(() => {});
+  ): Promise<string> {
+    const dir = await prepareBuiltinExtensionsDir({
+      stockDir: path.join(installed.installDir, 'lib', 'vscode', 'extensions'),
+      parentDir: path.join(rootDir, 'builtin-extensions'),
+      ext,
+      platform,
+      extract: async (staging) => {
+        // The CLI unpacks the .vsix the way the editor expects. Its own
+        // extensions and user-data dirs are throwaway; the shared ones are
+        // never touched. The bundled Node can't read inside app.asar, so it
+        // gets a copy.
+        const copy = path.join(staging, `agent-hub-extension-${ext.version}.vsix`);
+        await fsp.writeFile(copy, await fsp.readFile(ext.vsixPath));
+        const extensionsDir = path.join(staging, 'extensions');
+        await runCli(
+          installed,
+          files,
+          codeServerInstallExtensionArgv({
+            installDir: installed.installDir,
+            extension: copy,
+            extensionsDir,
+            userDataDir: path.join(staging, 'user-data'),
+            configPath: files.configPath,
+          }),
+        );
+        const folder = await installedExtensionFolder(extensionsDir, ext.id, ext.version);
+        if (!folder) throw new Error(`the ${ext.version} package did not unpack`);
+        return path.join(extensionsDir, folder);
+      },
+    });
+    log(`code-server: the Agent Hub extension ${ext.version} is built in`);
+    // Before builtins, the runtime installed it into the Default profile. That
+    // copy would shadow a newer builtin only in Default, so it is removed.
+    if (await installedExtensionFolder(files.extensionsDir, ext.id)) {
+      try {
+        await runCli(installed, files, [
+          installed.installDir,
+          '--config',
+          files.configPath,
+          '--extensions-dir',
+          files.extensionsDir,
+          '--user-data-dir',
+          files.userDataDir,
+          '--uninstall-extension',
+          ext.id,
+        ]);
+        log('code-server: removed the Default-profile copy of the Agent Hub extension');
+      } catch (err) {
+        log(`code-server: removing the old Agent Hub extension copy failed: ${errorText(err)}`);
+      }
     }
+    return dir;
   }
 
   /**
-   * Install the bundled extension once per app run. A failure is logged and
-   * the editor still opens without it; the next start tries again.
+   * Prepare the builtin extensions dir once per app run. A failure is logged
+   * and the editor still opens without the extension; the next start tries
+   * again.
    */
-  function ensureExtension(
+  function ensureBuiltins(
     installed: CodeServerInstall,
     files: CodeServerProfileFiles,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const ext = options.extension;
-    if (!ext) return Promise.resolve();
-    extensionReady ??= installExtension(ext, installed, files).catch((err: unknown) => {
-      extensionReady = null;
+    if (!ext) return Promise.resolve(null);
+    builtinsReady ??= prepareBuiltins(ext, installed, files).catch((err: unknown) => {
+      builtinsReady = null;
       log(`code-server: installing the Agent Hub extension failed: ${errorText(err)}`);
+      return null;
     });
-    return extensionReady;
+    return builtinsReady;
   }
 
   async function launch(
@@ -985,7 +1146,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
     const shared = await step(entry, prepareShared());
     const { userDataDir, extensionsDir, configPath, dataDir, preloadPath } = shared;
     // Before the port lookup: a first install takes a few seconds.
-    await step(entry, ensureExtension(installed, shared));
+    const builtinExtensionsDir = await step(entry, ensureBuiltins(installed, shared));
     const managed = await step(entry, writeManagedSettings(userDataDir));
     const port = await step(entry, findFreeLoopbackPort());
     const id = randomBytes(8).toString('hex');
@@ -1016,6 +1177,7 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
       sessionSocket,
       cookieSuffix: id,
       folder: entry.folder,
+      builtinExtensionsDir,
     });
 
     // Every await above went through step(), and nothing awaits between the

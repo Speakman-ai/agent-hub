@@ -79,6 +79,19 @@ function validateCheckpoint(data: StoredLayouts): void {
       } else if (workspace && key === 'workbench.sideBar.hidden') {
         if (value !== 'true' && value !== 'false')
           throw new Error('Invalid saved sidebar visibility');
+      } else if (!workspace && key === 'extensionsIdentifiers/disabled') {
+        const list: unknown = JSON.parse(value);
+        if (
+          !Array.isArray(list) ||
+          list.some(
+            (e: unknown) =>
+              !record(e) ||
+              typeof e.id !== 'string' ||
+              Object.keys(e).some((k) => k !== 'id' && k !== 'uuid') ||
+              (e.uuid !== undefined && typeof e.uuid !== 'string'),
+          )
+        )
+          throw new Error('Invalid saved extension enablement');
       } else if (!workspace && key === 'workbench.panel.pinnedPanels') {
         const pins: unknown = JSON.parse(value);
         if (

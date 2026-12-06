@@ -3,6 +3,8 @@ import { EventEmitter } from 'events';
 import { createHash } from 'crypto';
 import {
   symlinkSync,
+  lstatSync,
+  realpathSync,
   promises as fsPromisesForSpy,
   readdirSync,
   existsSync,
@@ -49,8 +51,9 @@ import {
   CODE_SERVER_PRELOAD_SOURCE,
   RESTORE_ENV_KEY,
   codeServerEnv,
-  codeServerInstallExtensionArgv,
+  builtinExtensionsDirName,
   isBundledExtensionInstalled,
+  removeBuiltinExtensionsDir,
   publishFile,
   readBundledExtension,
   createCodeServerRuntime,
@@ -173,6 +176,11 @@ beforeEach(() => {
       mkdirSync(path.join(dest, 'lib'), { recursive: true });
       writeFileSync(path.join(dest, 'lib', 'node'), '');
       writeFileSync(path.join(dest, 'lib', 'node.exe'), '');
+      const stock = path.join(dest, 'lib', 'vscode', 'extensions');
+      mkdirSync(path.join(stock, 'git'), { recursive: true });
+      writeFileSync(path.join(stock, 'git', 'package.json'), '{"name":"git"}');
+      mkdirSync(path.join(stock, 'node_modules', 'typescript'), { recursive: true });
+      writeFileSync(path.join(stock, 'package.json'), '{"private":true}');
     }
     cb(null, '', '');
     return new EventEmitter();
@@ -1192,8 +1200,21 @@ describe('bundled Agent Hub extension', () => {
       (args as string[]).includes('--install-extension'),
     );
   }
+  function uninstallCalls() {
+    return execFileMock.mock.calls.filter(([, args]) =>
+      (args as string[]).includes('--uninstall-extension'),
+    );
+  }
+  const root = () => path.join(tmp, 'code-server');
+  const stockDir = () => path.join(root(), CODE_SERVER_VERSION, 'lib', 'vscode', 'extensions');
+  const builtinsParent = () => path.join(root(), 'builtin-extensions');
+  function serverArg(call: number, flag: string): string | undefined {
+    const args = spawnMock.mock.calls[call][1] as string[];
+    const i = args.indexOf(flag);
+    return i < 0 ? undefined : args[i + 1];
+  }
 
-  let installed: Array<{ vsix: string; contents: string }>;
+  let installed: Array<{ vsix: string; contents: string; args: string[] }>;
   beforeEach(() => {
     installed = [];
     const base = execFileMock.getMockImplementation()!;
@@ -1205,7 +1226,7 @@ describe('bundled Agent Hub extension', () => {
     ) => {
       if (args.includes('--install-extension')) {
         const vsix = args[args.indexOf('--install-extension') + 1];
-        installed.push({ vsix, contents: readFileSync(vsix, 'utf8') });
+        installed.push({ vsix, contents: readFileSync(vsix, 'utf8'), args });
         const dir = args[args.indexOf('--extensions-dir') + 1];
         seedInstalled(
           dir,
@@ -1214,59 +1235,94 @@ describe('bundled Agent Hub extension', () => {
         cb(null, '', '');
         return new EventEmitter();
       }
+      if (args.includes('--uninstall-extension')) {
+        const dir = args[args.indexOf('--extensions-dir') + 1];
+        writeFileSync(path.join(dir, 'extensions.json'), '[]');
+        cb(null, '', '');
+        return new EventEmitter();
+      }
       return (base as unknown as (...a: unknown[]) => unknown)(file, args, opts, cb);
     }) as unknown as typeof execFile);
   });
 
-  it('installs the bundled .vsix before the first server starts', async () => {
+  it('builds it in with the stock builtins before the first server starts', async () => {
     const ext = bundle('0.1.0-ha');
-    const rt = runtime({ extension: ext });
-    await rt.startCodeServer({ folder: workFolder() });
+    await runtime({ extension: ext }).startCodeServer({ folder: workFolder() });
 
-    const root = path.join(tmp, 'code-server');
+    const dir = serverArg(0, '--builtin-extensions-dir')!;
+    expect(dir).toBe(path.join(builtinsParent(), builtinExtensionsDirName(ext)));
+    // Stock builtins are linked, not copied; top-level files are copied.
+    expect(lstatSync(path.join(dir, 'git')).isSymbolicLink()).toBe(true);
+    expect(realpathSync(path.join(dir, 'git'))).toBe(realpathSync(path.join(stockDir(), 'git')));
+    expect(lstatSync(path.join(dir, 'node_modules')).isSymbolicLink()).toBe(true);
+    expect(readFileSync(path.join(dir, 'package.json'), 'utf8')).toBe('{"private":true}');
+    expect(readFileSync(path.join(dir, `${EXT_ID}-0.1.0-ha`, 'package.json'), 'utf8')).toContain(
+      '0.1.0-ha',
+    );
+    expect(readdirSync(builtinsParent())).toEqual([builtinExtensionsDirName(ext)]);
+
+    // Unpacked into throwaway dirs, never the shared extensions or user data.
     const calls = installCalls();
     expect(calls).toHaveLength(1);
     const [cmd, args, opts] = calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }];
-    expect(cmd).toBe(path.join(root, CODE_SERVER_VERSION, 'lib', 'node'));
-    expect(args).toEqual(
-      codeServerInstallExtensionArgv({
-        installDir: path.join(root, CODE_SERVER_VERSION),
-        extension: installed[0].vsix,
-        extensionsDir: path.join(root, 'extensions'),
-        userDataDir: path.join(root, 'user-data'),
-        configPath: path.join(root, 'config.yaml'),
-      }),
-    );
-    expect(args).toContain('--force');
-    // Our config, never the user's ~/.config/code-server/config.yaml.
-    expect(args[args.indexOf('--config') + 1]).toBe(path.join(root, 'config.yaml'));
-    // A copy outside the app archive, removed after the install.
+    expect(cmd).toBe(path.join(root(), CODE_SERVER_VERSION, 'lib', 'node'));
+    expect(args[args.indexOf('--extensions-dir') + 1]).not.toBe(path.join(root(), 'extensions'));
+    expect(args[args.indexOf('--user-data-dir') + 1]).not.toBe(path.join(root(), 'user-data'));
+    expect(args[args.indexOf('--config') + 1]).toBe(path.join(root(), 'config.yaml'));
     expect(installed[0].contents).toBe('vsix 0.1.0-ha');
-    expect(path.dirname(installed[0].vsix)).toBe(root);
     expect(existsSync(installed[0].vsix)).toBe(false);
+    expect(readdirSync(path.join(root(), 'extensions'))).toEqual([]);
     expect(opts.env.PASSWORD).toBeUndefined();
-    expect(opts.env.XDG_DATA_HOME).toBe(path.join(root, 'data'));
-    // The install finishes before the server spawns.
+    expect(opts.env.XDG_DATA_HOME).toBe(path.join(root(), 'data'));
     expect(execFileMock.mock.invocationCallOrder.at(-1)!).toBeLessThan(
       spawnMock.mock.invocationCallOrder[0],
     );
+    expect(uninstallCalls()).toHaveLength(0);
   });
 
-  it('skips the install when the same version is already there', async () => {
+  it('reuses a complete dir on the next app run', async () => {
     const ext = bundle('0.1.0-ha');
-    seedInstalled(path.join(tmp, 'code-server', 'extensions'), '0.1.0-ha');
-    await runtime({ extension: ext }).startCodeServer({ folder: workFolder() });
-    expect(installCalls()).toHaveLength(0);
-    expect(spawnMock).toHaveBeenCalledTimes(1);
+    await runtime({ extension: ext }).startCodeServer({ folder: workFolder('a') });
+    await runtime({ extension: ext }).startCodeServer({ folder: workFolder('b') });
+    expect(installCalls()).toHaveLength(1);
+    expect(serverArg(1, '--builtin-extensions-dir')).toBe(serverArg(0, '--builtin-extensions-dir'));
   });
 
-  it('upgrades when the bundled version differs from the installed one', async () => {
+  it('replaces the dir on a new version without touching the stock builtins', async () => {
+    await runtime({ extension: bundle('0.1.0-ha') }).startCodeServer({ folder: workFolder('a') });
     const ext = bundle('0.2.0-hb');
-    const extensionsDir = path.join(tmp, 'code-server', 'extensions');
-    seedInstalled(extensionsDir, '0.1.0-ha');
+    await runtime({ extension: ext }).startCodeServer({ folder: workFolder('b') });
+    expect(installCalls()).toHaveLength(2);
+    expect(readdirSync(builtinsParent())).toEqual([builtinExtensionsDirName(ext)]);
+    expect(readFileSync(path.join(stockDir(), 'git', 'package.json'), 'utf8')).toBe(
+      '{"name":"git"}',
+    );
+    expect(existsSync(path.join(stockDir(), 'node_modules', 'typescript'))).toBe(true);
+  });
+
+  it('replaces an incomplete dir left by an interrupted build', async () => {
+    const ext = bundle('0.1.0-ha');
+    const leftover = path.join(builtinsParent(), builtinExtensionsDirName(ext));
+    mkdirSync(leftover, { recursive: true });
+    symlinkSync(path.join(stockDir(), '..'), path.join(leftover, 'partial'), 'dir');
     await runtime({ extension: ext }).startCodeServer({ folder: workFolder() });
-    expect(installCalls()).toHaveLength(1);
-    expect(await isBundledExtensionInstalled(extensionsDir, ext)).toBe(true);
+    expect(readdirSync(leftover)).toContain(`${EXT_ID}-0.1.0-ha`);
+    expect(readdirSync(leftover)).not.toContain('partial');
+  });
+
+  it('removes the copy an earlier version installed into the Default profile', async () => {
+    seedInstalled(path.join(root(), 'extensions'), '0.0.9');
+    const logs: string[] = [];
+    await runtime({ extension: bundle('0.1.0-ha'), log: (m) => logs.push(m) }).startCodeServer({
+      folder: workFolder(),
+    });
+    const calls = uninstallCalls();
+    expect(calls).toHaveLength(1);
+    const args = calls[0][1] as string[];
+    expect(args[args.indexOf('--uninstall-extension') + 1]).toBe(EXT_ID);
+    expect(args[args.indexOf('--extensions-dir') + 1]).toBe(path.join(root(), 'extensions'));
+    expect(logs.join('\n')).toMatch(/removed the Default-profile copy/);
+    expect(serverArg(0, '--builtin-extensions-dir')).toBeDefined();
   });
 
   it('checks once per app run, not on every window', async () => {
@@ -1277,7 +1333,7 @@ describe('bundled Agent Hub extension', () => {
     expect(spawnMock).toHaveBeenCalledTimes(2);
   });
 
-  it('still opens the editor when the install fails, and retries on the next start', async () => {
+  it('still opens the editor when the build fails, and retries on the next start', async () => {
     const ext = bundle('0.1.0-ha');
     const base = execFileMock.getMockImplementation()!;
     let failures = 1;
@@ -1297,14 +1353,31 @@ describe('bundled Agent Hub extension', () => {
     const rt = runtime({ extension: ext, log: (m) => logs.push(m) });
     await rt.startCodeServer({ folder: workFolder('a') });
     expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(serverArg(0, '--builtin-extensions-dir')).toBeUndefined();
     expect(logs.join('\n')).toMatch(/installing the Agent Hub extension failed.*corrupt vsix/);
+    expect(readdirSync(builtinsParent())).toEqual([]);
     await rt.startCodeServer({ folder: workFolder('b') });
     expect(installCalls()).toHaveLength(2);
+    expect(serverArg(1, '--builtin-extensions-dir')).toBeDefined();
   });
 
   it('does nothing without a bundled extension', async () => {
     await runtime().startCodeServer({ folder: workFolder() });
     expect(installCalls()).toHaveLength(0);
+    expect(serverArg(0, '--builtin-extensions-dir')).toBeUndefined();
+  });
+
+  it('removeBuiltinExtensionsDir never follows a link into its target', async () => {
+    const target = path.join(tmp, 'target');
+    mkdirSync(path.join(target, 'inner'), { recursive: true });
+    writeFileSync(path.join(target, 'inner', 'keep.txt'), 'keep');
+    const dir = path.join(tmp, 'links');
+    mkdirSync(dir);
+    symlinkSync(target, path.join(dir, 'linked'), 'dir');
+    mkdirSync(path.join(dir, 'own'));
+    await removeBuiltinExtensionsDir(dir);
+    expect(existsSync(dir)).toBe(false);
+    expect(readFileSync(path.join(target, 'inner', 'keep.txt'), 'utf8')).toBe('keep');
   });
 
   it('treats a version queued in .obsolete as not installed', async () => {

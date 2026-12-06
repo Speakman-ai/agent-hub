@@ -163,9 +163,26 @@ extension and Chromium; no agent CLI. All earlier scenarios passed again, then:
   still stored. No fallback diagnostic was logged. Reopened alone, the second
   workspace restored Alpha. The checkpoint was written as schema version 2.
 
-Observed separately: a profile created with empty contents has no Agent Hub CI
-tab and shows a stock light theme. The runtime installs the bundled extension
-with `--install-extension`, which adds it to the Default profile; the managed
-Machine setting names the Agent Hub theme, but that theme ships inside the
-extension, so it cannot resolve in a profile without it. That is a
-profile-defaults gap, not persistence, and is tracked as its own follow-up.
+Observed separately: a profile created with empty contents had no Agent Hub
+CI tab and showed a stock light theme, because the runtime installed the
+bundled extension into the Default profile only. The extension is now built in
+(`--builtin-extensions-dir`, see `docs/architecture/editor-layout.md`).
+
+## Bundled extension in named profiles
+
+Verified 2026-12-06 with `verify-editor-layout.mjs` against the same archive
+(SHA-256 checked), after seeding the old Default-profile install with the
+code-server CLI:
+
+- The first start removed the Default-profile copy; Default showed the Agent
+  Hub CI tab and the Agent Hub theme (`--vscode-editor-background` `#030712`).
+- A profile created in the Profiles editor with empty contents had no
+  `extensions.json` entry for the extension, yet showed the tabs Problems,
+  Output, Debug Console, Terminal, Ports and Agent Hub CI and the Agent Hub
+  theme.
+- The extension's context menu offered Disable and Disable (Workspace);
+  Uninstall and Install Specific Version were listed but disabled.
+- After Disable in that profile, an app restart (new origin, new coordinator)
+  reopened the workspace on that profile without the CI tab; a Default
+  workspace on the same folder still had the CI tab and theme.
+- The existing named-profile checks (Alpha and Beta) passed unchanged.
