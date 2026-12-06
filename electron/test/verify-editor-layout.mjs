@@ -1,7 +1,7 @@
 // Opt-in integration verification against the published ah3 archive. Starts
 // code-server and Chromium only; never starts an agent CLI. Run from repo root
 // after npm run build:vscode-extension. Keeps screenshots and reports in /tmp.
-/* global indexedDB */
+/* global indexedDB, getComputedStyle */
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -59,11 +59,11 @@ const opened = [];
 let counter = 0;
 const report = [];
 const script = (x) => `(${editorLayoutPage.toString()})(${JSON.stringify(x)})`;
-async function open(id, seed) {
-  const ins = await runtime.startCodeServer({ folder: work });
+async function open(id, seed, folder = work, profile = 'folder') {
+  const ins = await runtime.startCodeServer({ folder });
   await ctx.addCookies([{ ...ins.cookie, url: ins.origin }]);
   const ws = path.join(root, `w-${++counter}.code-workspace`);
-  fs.writeFileSync(ws, codeModeWorkspaceContent(work, {}));
+  fs.writeFileSync(ws, codeModeWorkspaceContent(folder, {}));
   const url = codeModeWorkspaceUrl(ins.origin, ws);
   const page = await ctx.newPage();
   page.on('pageerror', (e) =>
@@ -106,7 +106,7 @@ async function open(id, seed) {
       getURL: () => page.url(),
       isDestroyed: () => page.isClosed(),
     },
-    { profile: 'folder', workspace: id },
+    { profile, workspace: id },
   );
   await layout.load(url, async (u) => {
     await page.goto(u);
@@ -134,6 +134,86 @@ async function command(p, label) {
   await p.keyboard.press('Enter');
   await p.waitForTimeout(600);
 }
+// Palette that waits for the quick input: reliable while modal editors are open.
+async function palette(p, label, pick) {
+  await p.locator('.monaco-workbench').click({ position: { x: 700, y: 300 } });
+  await p.keyboard.press('F1');
+  await p.locator('.quick-input-widget input').waitFor();
+  await p.keyboard.type(label);
+  await p.waitForTimeout(1200);
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(1000);
+  if (pick) {
+    // The follow-up picker can open late; typing earlier lands in the terminal.
+    await p.locator('.quick-input-widget input').waitFor();
+    await p.keyboard.type(pick);
+    await p.waitForTimeout(800);
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(4000);
+  }
+}
+// ah3 switches in place, then asks to reload ("The current workspace has been
+// removed from the current profile"); the user's path is to accept the reload.
+async function switchProfile(p, name) {
+  await palette(p, 'Profiles: Switch Profile', name);
+  const reload = p.getByRole('button', { name: 'Reload', exact: true });
+  await reload.waitFor({ timeout: 8000 }).catch(() => {});
+  if (await reload.isVisible()) {
+    await reload.click();
+    await p.waitForTimeout(1000);
+    await p.waitForSelector('.monaco-workbench');
+    await p.waitForTimeout(3000);
+  }
+  const { profiles, associations } = await storageOf(p);
+  const id = profiles.find((d) => d.name === name)?.id;
+  const u = new URL(p.url());
+  const uri = `vscode-remote://${u.host}${u.searchParams.get('workspace')}`;
+  if (!(id && associations[uri] === id)) {
+    await p.screenshot({ path: `${root}/switch-${name}-failed.png` });
+    assert.fail(`switched to ${name}: ${JSON.stringify({ uri, profiles, associations })}`);
+  }
+}
+async function createProfile(p, name) {
+  await palette(p, 'Profiles: New Profile');
+  await p.locator('.profiles-editor input.input').first().fill(name);
+  await p.getByText('Create', { exact: true }).last().click();
+  await p.waitForTimeout(2500);
+  // Close the modal Profiles editor.
+  await p.mouse.click(1240, 107);
+  await p.waitForTimeout(800);
+}
+const storageOf = (p) =>
+  p.evaluate(() => ({
+    profiles: JSON.parse(localStorage.getItem('userDataProfiles') ?? '[]').map((d) => ({
+      name: d.name,
+      id: d.location.path.split('/').pop(),
+    })),
+    associations: JSON.parse(localStorage.getItem('profileAssociations') ?? '{}').workspaces ?? {},
+  }));
+async function showPanel(p) {
+  if (!(await p.locator('.part.panel .composite-bar').isVisible()))
+    await palette(p, 'View: Toggle Panel');
+  await p.locator('.part.panel .composite-bar').waitFor();
+}
+async function setPinned(p, label, pinned) {
+  await showPanel(p);
+  // Match items by text: their computed accessible names are not reliable here.
+  const item = p.locator('[role=menuitemcheckbox]').filter({ hasText: new RegExp(`^${label}$`) });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if ((await tabs(p)).includes(label) === pinned) return;
+    await p.locator('.part.panel .composite-bar').click({ button: 'right' });
+    // The menu fades in; a click during the animation can miss.
+    await p.waitForTimeout(500);
+    await item.click();
+    await p.waitForTimeout(600);
+    if (await item.isVisible()) await p.keyboard.press('Escape');
+  }
+  assert.equal((await tabs(p)).includes(label), pinned, label);
+}
+const editorBackground = (p) =>
+  p
+    .locator('.monaco-workbench')
+    .evaluate((e) => getComputedStyle(e).getPropertyValue('--vscode-editor-background').trim());
 async function tabs(p) {
   return p.locator('.part.panel .composite-bar .action-item .action-label').allTextContents();
 }
@@ -160,15 +240,7 @@ try {
   await a.page.keyboard.press('Control+Shift+f');
   await a.page.waitForTimeout(500);
   assert.ok((await sidebar(a.page)) > 0);
-  for (const label of ['Output', 'Debug Console', 'Ports']) {
-    await a.page.locator('.part.panel .composite-bar').click({ button: 'right' });
-    await a.page.getByRole('menuitemcheckbox', { name: label, exact: true }).click();
-    await a.page.keyboard.press('Enter');
-    await a.page.waitForTimeout(400);
-    await a.page.keyboard.press('Escape');
-    await a.page.waitForTimeout(400);
-    assert.ok((await tabs(a.page)).includes(label), label);
-  }
+  for (const label of ['Output', 'Debug Console', 'Ports']) await setPinned(a.page, label, true);
   await a.page.screenshot({ path: root + '/restored.png' });
   // A second hosted workspace shares profile pins and has its own hidden sidebar.
   const b = await open('second');
@@ -224,8 +296,128 @@ try {
   assert.deepEqual(await tabs(custom.page), ['Output', 'Terminal']);
   await custom.close();
   report.push('explicit sidebar visibility and custom panel order/pins preserved');
+
+  // Named profiles: two profiles with distinct settings and pins, two workspaces
+  // (sessions) on one folder selecting different profiles, switching, reload,
+  // code-server restart (new origins) and app restart (new coordinator).
+  await runtime.stopAll();
+  runtime = newRuntime();
+  const profilesFile = path.join(root, 'profiles-layout.json');
+  layouts = createEditorLayouts(profilesFile, console.log);
+  const named = path.join(root, 'named');
+  fs.mkdirSync(named);
+  const P = 'named-folder';
+  const one = await open('ws-one', undefined, named, P);
+  await createProfile(one.page, 'Alpha');
+  await createProfile(one.page, 'Beta');
+  const ids = Object.fromEntries((await storageOf(one.page)).profiles.map((d) => [d.name, d.id]));
+  assert.ok(ids.Alpha && ids.Beta && ids.Alpha !== ids.Beta);
+  const profileDir = (name) => path.join(root, 'user-data', 'User', 'profiles', ids[name]);
+  await switchProfile(one.page, 'Alpha');
+  fs.writeFileSync(
+    path.join(profileDir('Alpha'), 'settings.json'),
+    JSON.stringify({ 'workbench.colorCustomizations': { 'editor.background': '#123456' } }),
+  );
+  // ah3 reads a profile's settings file through the remote file system on load.
+  await one.page.reload();
+  await one.page.waitForSelector('.monaco-workbench');
+  await one.page.waitForTimeout(3000);
+  const lightBg = await editorBackground(one.page);
+  assert.equal(lightBg.toLowerCase(), '#123456', 'Alpha settings apply');
+  await setPinned(one.page, 'Output', true);
+  await setPinned(one.page, 'Ports', false);
+  const alphaTabs = await tabs(one.page);
+  await switchProfile(one.page, 'Beta');
+  const darkBg = await editorBackground(one.page);
+  assert.notEqual(lightBg, darkBg, 'profile settings apply per profile');
+  await setPinned(one.page, 'Ports', true);
+  await setPinned(one.page, 'Output', false);
+  const betaTabs = await tabs(one.page);
+  assert.notDeepEqual(alphaTabs, betaTabs);
+  const two = await open('ws-two', undefined, named, P);
+  await switchProfile(two.page, 'Alpha');
+  await showPanel(two.page);
+  assert.deepEqual(await tabs(two.page), alphaTabs, 'second workspace uses Alpha pins');
+  assert.equal(await editorBackground(two.page), lightBg);
+  await one.page.reload();
+  await one.page.waitForSelector('.monaco-workbench');
+  await one.page.waitForTimeout(3000);
+  await showPanel(one.page);
+  assert.deepEqual(await tabs(one.page), betaTabs, 'reload keeps Beta');
+  const extensionsBefore = Object.fromEntries(
+    ['Alpha', 'Beta'].map((n) => {
+      const f = path.join(profileDir(n), 'extensions.json');
+      return [n, fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null];
+    }),
+  );
+  await two.close();
+  await one.close();
+  const expectProfile = async (x, name) => {
+    const { profiles, associations } = await storageOf(x.page);
+    assert.deepEqual(
+      profiles.map((d) => d.name),
+      ['Alpha', 'Beta'],
+    );
+    const u = new URL(x.page.url());
+    const uri = `vscode-remote://${u.host}${u.searchParams.get('workspace')}`;
+    assert.equal(associations[uri], ids[name], `${name} selected`);
+    await showPanel(x.page);
+    assert.deepEqual(await tabs(x.page), name === 'Alpha' ? alphaTabs : betaTabs, name);
+    assert.equal(await editorBackground(x.page), name === 'Alpha' ? lightBg : darkBg);
+  };
+  for (const restart of ['code-server', 'app']) {
+    await runtime.stopAll();
+    runtime = newRuntime();
+    if (restart === 'app') layouts = createEditorLayouts(profilesFile, console.log);
+    const first = await open('ws-one', undefined, named, P);
+    await expectProfile(first, 'Beta');
+    await first.page.screenshot({ path: `${root}/${restart}-restart-beta.png` });
+    await first.close();
+    const second = await open('ws-two', undefined, named, P);
+    await expectProfile(second, 'Alpha');
+    await second.page.screenshot({ path: `${root}/${restart}-restart-alpha.png` });
+    await second.close();
+  }
+  for (const n of ['Alpha', 'Beta']) {
+    const f = path.join(profileDir(n), 'extensions.json');
+    assert.equal(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null, extensionsBefore[n]);
+  }
+  // Concurrent sessions reopening together on one fresh origin (and after an
+  // app restart): both restore their own profile. The sibling's entry is added
+  // under a live editor, which is told to re-read; its later profile switch
+  // must not write back a stale copy that drops the sibling.
+  let liveProfile = 'Beta';
+  for (const restart of ['code-server', 'app']) {
+    await runtime.stopAll();
+    runtime = newRuntime();
+    if (restart === 'app') layouts = createEditorLayouts(profilesFile, console.log);
+    const live = await open('ws-one', undefined, named, P);
+    const sibling = await open('ws-two', undefined, named, P);
+    await expectProfile(live, liveProfile);
+    await expectProfile(sibling, 'Alpha');
+    await sibling.page.screenshot({ path: `${root}/${restart}-concurrent-alpha.png` });
+    liveProfile = liveProfile === 'Beta' ? 'Alpha' : 'Beta';
+    await switchProfile(live.page, liveProfile);
+    await expectProfile(sibling, 'Alpha');
+    await sibling.close();
+    await live.close();
+  }
+  await runtime.stopAll();
+  runtime = newRuntime();
+  const alone = await open('ws-two', undefined, named, P);
+  await expectProfile(alone, 'Alpha');
+  await alone.close();
+  const saved = JSON.parse(fs.readFileSync(profilesFile, 'utf8'));
+  assert.equal(saved.version, 2);
+  report.push(
+    'named profiles: two profiles with distinct settings/pins, switching, two workspaces, reload, code-server and app restart, both sessions reopening together on their own profiles',
+  );
   console.log('PASS', report);
   fs.writeFileSync(root + '/report.json', JSON.stringify(report, null, 2));
+} catch (err) {
+  for (const [i, x] of opened.entries())
+    if (!x.page.isClosed()) await x.page.screenshot({ path: `${root}/failure-${i}.png` });
+  throw err;
 } finally {
   for (const x of opened) {
     x.layout.dispose();

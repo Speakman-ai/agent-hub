@@ -25,6 +25,9 @@ SQLite extension-state files. Its databases use version 1, object store
 | Sidebar visibility   | Workspace                | `vscode-web-state-db-<workspace-id>-<path-hash>`; `workbench.sideBar.hidden` (`true` / `false`)                                           |
 | Ownership marker     | Each applicable database | `agentHub.layout.owner.v1` = hashed Hub/folder or Hub/session identity; `ambiguous` after reuse                                           |
 | Initializer marker   | Each applicable database | `agentHub.layout.v1` = `1`                                                                                                                |
+| Named profile list   | Origin localStorage      | `userDataProfiles`: JSON `[{name, location, icon?, useDefaultFlags?}]`; profile id = last segment of `location.path`                      |
+| Profile selection    | Origin localStorage      | `profileAssociations`: `{workspaces: {<workspace URI>: <profile id>}, emptyWindows}`; Default is `__default__profile__`                   |
+| Profiles owner       | Origin localStorage      | `agentHub.profiles.owner.v1` = hashed Hub/folder identity; `ambiguous` after reuse                                                        |
 
 The panel list contains `{id, pinned, visible, order?}` objects. The CI container
 is `workbench.view.extension.agentHubCI`; the view/action identity remains
@@ -73,7 +76,7 @@ checkpoint. Unknown/corrupt ownership metadata is left unchanged.
 The coordinator reads selected layout records every two seconds while an editor
 is open. This is read-only access to live editor storage; the editor controls its
 own flush timing. Only changed records are checkpointed, with serialized atomic
-file replacement, into private `<userData>/editor-layout.json` (schema version 1).
+file replacement, into private `<userData>/editor-layout.json` (schema version 2).
 Profile records are grouped by Hub and folder, and workspace records by Hub and
 session, using hashed keys. This bridges the runtime's changing loopback ports
 and random workspace filenames without copying unrelated editor state.
@@ -110,17 +113,87 @@ Unreadable/unknown checkpoint files are not replaced. Diagnostics are logged wit
 reported data, and restart Agent Hub to retry. A failed checkpoint write retains
 the previous file and reports the failure; it does not prevent opening the editor.
 
-## Remaining identity conflict
+## Named profiles
 
-This implementation is **Partial** for card
-`cfbd2992-2261-49c1-a510-766ab8d719a7`. Follow-up
-`92657ad0-cfc0-40f9-8de8-521e80f50892` owns named-profile persistence across origin
-changes. In ah3, profile definitions and selection associations live separately
-in origin-bound localStorage (`userDataProfiles`, `profileAssociations`). Saving
-pins for each named profile database does not restore which profile is selected
-on a new origin. This initializer does not copy that unrelated metadata or guess
-associations for legacy origin-bound state. Full named-profile restart behavior
-requires the follow-up's explicit persistence contract and verification.
+ah3's `BrowserUserDataProfilesService` keeps the profile list and the
+workspace-to-profile map in the **origin's localStorage**, while each profile's
+settings, keybindings, snippets and `extensions.json` live on the server under
+`<code-server>/user-data/User/profiles/<id>`. A profile `location` is
+`vscode-remote:` with no authority, and its id is a random hash fixed at
+creation, so both survive a new origin. Only two things are origin-bound: the
+list itself, and the association key, which is the workspace URI containing the
+loopback port and the per-session workspace filename.
+
+Identity and schema:
+
+- The profile list belongs to the Hub/folder identity, like profile pins, since
+  one code-server (one origin) serves one folder.
+- The selection belongs to the Hub/session identity, like sidebar visibility,
+  keyed by the stable identity instead of the changing workspace URI.
+- Pins are stored per profile id (`global-<id>`), so each profile restores its
+  own list; one profile's pins are never written into another's database.
+
+The checkpoint is `editor-layout.json` **schema version 2**: `profiles` and
+`workspaces` as before, plus `definitions` (raw `userDataProfiles` per Hub/folder
+key) and `selections` (profile id per Hub/session key). A version 1 file is read
+as version 2 with no saved profiles and rewritten on the next change.
+
+Bootstrap, in the same `/healthz` step and the same coordinator queue as layout:
+
+1. Origin localStorage with no owner, profile list or associations is claimed
+   (owner marker written) when this view holds the origin alone.
+2. On a claimed or owned origin, an absent profile list is set from the
+   checkpoint, and an absent association for this workspace URI is set to the
+   saved selection if that profile (or Default) is in the list. Existing records
+   on an owned origin win over the checkpoint, as with layout.
+3. Every listed profile's pin database is created and claimed before the editor
+   loads, so pins restore before first use.
+
+While the editor runs, the read-only sampler checkpoints the list and this
+workspace's association. A missing association is never saved as a choice:
+another tab's cached write can drop it. ah3 writes `__default__profile__`
+explicitly when the user picks Default, so that switch is still recorded.
+Switching profiles happens in place, after which ah3 asks to reload. The
+editor creates a profile's pin database on first use. The coordinator records
+which databases existed when an origin's lease began (its first bootstrap) and
+keeps that record until the last view on the origin is disposed. A database
+created later was made by an editor of the identity holding the lease, whichever
+of its views is still open. The sampler claims such a database when the
+origin's profile list, which defines the profile, is owned by this identity.
+That proof does not depend on how many views are open, so siblings preparing
+close together (application quit) still claim and checkpoint it. Reads run in
+the coordinator queue so they never interleave with a sibling's bootstrap.
+Another identity opening on the origin marks the list `ambiguous`, after which
+nothing is claimed. The claim writes only the app-owned
+ownership key; the editor's own records are left as written. Associations that
+are not a plain object of string maps (for example `[]`) count as corrupt. The final checkpoint runs in the existing accepted-close/quit/update
+ordering.
+
+Concurrency: a hosted session that opens on an origin another live editor is
+using still restores its selection. The live editor caches the profile list and
+associations and writes its cached copy back on its next profile change, which
+would drop an entry written behind it. ah3 keeps same-origin tabs consistent
+with a `userDataProfiles.changes` BroadcastChannel; a message on it makes every
+live editor drop that cache and re-read storage. The bootstrap therefore adds
+only this workspace's association to the current stored map, posts an empty
+change (`{added: [], removed: [], updated: []}`, which no handler treats as a
+change to its current profile), and confirms the entry is still stored, retrying
+up to three times. The live editor's own records are never rewritten. If the
+entry keeps disappearing, the session opens on Default with a diagnostic. Its
+fallback Default is then not checkpointed, even if the association is dropped
+and written again, until the user picks a named profile, and the saved profile
+returns on the next open.
+
+Migration and recovery: a profile list or association on an origin without our
+owner marker (written before this persistence existed, or by another folder on
+a reused port) is legacy. Its owner cannot be proven, so it is left untouched
+and not checkpointed, and the log says so. A foreign hashed owner becomes
+`ambiguous`. A list or association that fails validation is left as is: unknown
+fields, a location that is not an authority-less `vscode-remote:` profile path,
+duplicate ids, or bad JSON. Such data is not checkpointed and the diagnostic
+gives the repair path. Profile files on disk are never deleted or rewritten by
+the app. Opening on a fresh origin (close Code views, restart Agent Hub) applies
+the saved profiles again.
 
 ## Accounts exception
 
@@ -132,9 +205,13 @@ supported chrome defaults. CI identity and actions are unchanged.
 
 ## Validation
 
-`editor-layout.test.ts` runs the adapter against an in-memory IndexedDB and tests
-scope, initialization, migration, corruption, preservation, concurrent bootstraps,
-checkpoint restart and cancellation. Hosted lifecycle tests verify that accepted
+`editor-layout.test.ts` runs the adapter against an in-memory IndexedDB and a
+per-origin localStorage double. It tests scope, initialization, migration,
+corruption, preservation, concurrent bootstraps, checkpoint restart and
+cancellation. For named profiles it covers per-workspace selection and per-profile
+pins on a fresh origin, mid-session database claims, sibling and dropped
+associations, switching back to Default, legacy and corrupt lists, and
+checkpoint version 1 upgrade. Hosted lifecycle tests verify that accepted
 closes flush before teardown and canceled closes never unload the editor.
 
 For the actual published Linux x64 build, run from the repo root:

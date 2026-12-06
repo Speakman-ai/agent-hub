@@ -22,7 +22,7 @@ The acknowledgment removes only `code-mode-layout.json`. The width is cached for
 
 The hosted workbench now initializes absent sidebar/panel state before ah3 loads, checkpoints only those layout records across runtime origin changes, and reads final state after an accepted close. Saved and ambiguous existing choices win. See [the initializer contract](editor-layout.md) for storage scope, lifecycle ordering, concurrency and recovery.
 
-Card `cfbd2992-2261-49c1-a510-766ab8d719a7` is Partial: named editor profile selection across origin changes remains implementation follow-up `92657ad0-cfc0-40f9-8de8-521e80f50892`. Accounts icon/toggle removal is the intentional locked-build exception; authentication services and commands remain unchanged.
+Named editor profiles (definitions, per-session selection and per-profile pins) are carried across origin changes by the same initializer. Accounts icon/toggle removal is the intentional locked-build exception; authentication services and commands remain unchanged.
 
 ## Automated coverage
 
