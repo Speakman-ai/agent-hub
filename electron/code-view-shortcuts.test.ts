@@ -156,3 +156,39 @@ it.each(['chat', 'code', 'board', 'wiki'])(
     );
   },
 );
+
+it.each(['win32', 'linux'] as const)(
+  'keeps the complete upstream menu reachable from the %s native menu',
+  (platform) => {
+    const toggleEditorMenu = vi.fn();
+    for (const codeActive of [false, true]) {
+      const items = mainWindowViewMenuItems({
+        showView: vi.fn(),
+        shell: vi.fn(),
+        codeActive,
+        platform,
+        toggleEditorMenu,
+      });
+      const item = items.find((i) => i.label === 'Toggle Editor Menu')!;
+      expect(item.enabled).toBe(codeActive);
+      (item.click as () => void)();
+    }
+    expect(toggleEditorMenu).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('routes the macOS native menu to the upstream menu including commands absent from the palette', () => {
+  const runCommand = vi.fn();
+  const menu = codeModeMenuTemplate({
+    hosted: true,
+    focusedPane: () => 'panel',
+    editorReady: () => true,
+    runCommand,
+    shell: vi.fn(),
+    panelEdit: vi.fn(),
+  });
+  const view = menu.find((m) => m.label === 'View')!;
+  const items = view.submenu as Array<{ id: string; click: (...args: unknown[]) => void }>;
+  items.find((i) => i.id === 'code-mode:editorMenu')!.click(null, null, {});
+  expect(runCommand).toHaveBeenCalledWith('workbench.action.toggleMenuBar');
+});

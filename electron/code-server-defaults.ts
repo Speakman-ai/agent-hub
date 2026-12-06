@@ -12,7 +12,15 @@
  * bump must re-check them: code-server-defaults.test.ts fails until
  * DEFAULTS_VERIFIED_ON matches CODE_SERVER_VERSION.
  *
- * Three layers apply them:
+ * Primary-sidebar visibility and panel pinning are saved layout state, not
+ * settings in ah3. See test/fixtures/code-server-chrome-verification.md for
+ * the unsupported defaults and the follow-up tracking them.
+ *
+ * Four layers apply them:
+ *
+ * - Application-scoped defaults are inserted into User/settings.json only
+ *   when absent. Machine settings and extension configurationDefaults cannot
+ *   set them in the web build. Comments and existing user values are kept.
  *
  * - Launch flags, which the user cannot override.
  * - `<user-data-dir>/Machine/settings.json`, code-server's machine settings
@@ -43,7 +51,7 @@
  */
 import { promises as fsp } from 'fs';
 import path from 'path';
-import { parse, type ParseError } from 'jsonc-parser';
+import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
 import { fonts } from '../shared/designTokens.js';
 import { EDITOR_THEME_ID } from './editor-theme.js';
 
@@ -97,8 +105,36 @@ export const ENFORCED_SETTINGS: readonly SettingDefault[] = [
   },
 ];
 
+/** Application settings must be seeded in User/settings.json, never Machine. */
+export const DEFAULT_APPLICATION_SETTINGS: readonly SettingDefault[] = [
+  {
+    key: 'window.menuBarVisibility',
+    value: 'hidden',
+    hides: 'the editor menu bar and its otherwise empty title area',
+    why: 'Agent Hub draws the title and native menu. Toggle Editor Menu restores the full upstream menu. Application scope is ignored in Machine/settings.json on ah3.',
+  },
+];
+
 /** Applied unless the user's settings.json sets the key. */
 export const DEFAULT_SETTINGS: readonly SettingDefault[] = [
+  {
+    key: 'window.commandCenter',
+    value: false,
+    hides: 'the editor command center in the title area',
+    why: 'Agent Hub draws the session title. Go to File and Command Palette remain available from the desktop menu and shortcuts.',
+  },
+  {
+    key: 'workbench.layoutControl.enabled',
+    value: false,
+    hides: 'the editor layout buttons in the title area',
+    why: 'Agent Hub owns the surrounding layout. Editor layout commands remain available in the command palette.',
+  },
+  {
+    key: 'workbench.activityBar.location',
+    value: 'hidden',
+    hides: 'the editor activity bar and its Manage entry',
+    why: 'The Files rail provides Search, Source Control and Extensions. Settings and other Manage commands remain in the desktop menu and command palette; restoring the activity bar restores Manage.',
+  },
   {
     key: 'workbench.statusBar.visible',
     value: false,
@@ -115,7 +151,7 @@ export const DEFAULT_SETTINGS: readonly SettingDefault[] = [
     key: 'workbench.startupEditor',
     value: 'none',
     hides: 'the Welcome tab and its walkthroughs on open',
-    why: 'Opening Code mode should land on the file explorer.',
+    why: 'Opening Code mode should land on the session files without a Welcome tab.',
   },
   {
     key: 'workbench.welcomePage.walkthroughs.openOnInstall',
@@ -196,6 +232,8 @@ export interface ManagedSettings {
   settings: Record<string, unknown>;
   /** Enforced keys whose value in the user's settings.json is being overridden. */
   overridden: string[];
+  /** Updated JSONC only when a missing application default needs inserting. */
+  userSettingsText?: string | null;
 }
 
 function parseSettings(text: string | null): Record<string, unknown> {
@@ -240,6 +278,36 @@ export function managedMachineSettings(
   return { settings, overridden };
 }
 
+/**
+ * Seed missing application defaults without rewriting user choices or JSONC.
+ * Invalid input is left untouched. A previous machine choice is migrated because
+ * ah3 ignores application settings in Machine even though its UI can write there.
+ */
+export function managedUserSettingsText(
+  userText: string | null,
+  previousMachineText: string | null = null,
+): string | null {
+  const errors: ParseError[] = [];
+  const original = userText ?? '{}\n';
+  const user: unknown = parse(original, errors, { allowTrailingComma: true });
+  if (errors.length || !user || typeof user !== 'object' || Array.isArray(user)) return null;
+  const previous = parseSettings(previousMachineText);
+  let text = original;
+  for (const entry of DEFAULT_APPLICATION_SETTINGS) {
+    if (Object.prototype.hasOwnProperty.call(user, entry.key)) continue;
+    const value = Object.prototype.hasOwnProperty.call(previous, entry.key)
+      ? previous[entry.key]
+      : entry.value;
+    text = applyEdits(
+      text,
+      modify(text, [entry.key], value, {
+        formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' },
+      }),
+    );
+  }
+  return text === original ? null : text;
+}
+
 export function machineSettingsText(settings: Record<string, unknown>): string {
   return `${MACHINE_SETTINGS_HEADER}${JSON.stringify(settings, null, 2)}\n`;
 }
@@ -255,8 +323,9 @@ export function machineSettingsPath(userDataDir: string): string {
 async function readText(file: string): Promise<string | null> {
   try {
     return await fsp.readFile(file, 'utf8');
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
 }
 
@@ -265,10 +334,12 @@ async function readText(file: string): Promise<string | null> {
  * this start's machine settings.
  */
 export async function readManagedSettings(userDataDir: string): Promise<ManagedSettings> {
-  return managedMachineSettings(
-    await readText(userSettingsPath(userDataDir)),
-    await readText(machineSettingsPath(userDataDir)),
-  );
+  const user = await readText(userSettingsPath(userDataDir));
+  const machine = await readText(machineSettingsPath(userDataDir));
+  return {
+    ...managedMachineSettings(user, machine),
+    userSettingsText: managedUserSettingsText(user, machine),
+  };
 }
 
 /**

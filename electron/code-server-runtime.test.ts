@@ -62,6 +62,7 @@ import {
   codeServerDefaultArgv,
   machineSettingsText,
   managedMachineSettings,
+  managedUserSettingsText,
 } from './code-server-defaults.js';
 import { ENFORCED_SETTINGS_ENV } from './code-mode-editor-protocol.js';
 
@@ -457,7 +458,7 @@ describe('startCodeServer', () => {
     expect(argv.join(' ')).not.toMatch(/VSCODE_OPTIONS|--vscode-option/);
   });
 
-  it('writes the managed machine settings and leaves the user settings.json alone', async () => {
+  it('writes managed defaults while preserving user settings and comments', async () => {
     const userDir = path.join(tmp, 'code-server', 'user-data', 'User');
     mkdirSync(userDir, { recursive: true });
     const userText =
@@ -466,7 +467,9 @@ describe('startCodeServer', () => {
 
     await runtime().startCodeServer({ folder: workFolder() });
 
-    expect(readFileSync(path.join(userDir, 'settings.json'), 'utf8')).toBe(userText);
+    expect(readFileSync(path.join(userDir, 'settings.json'), 'utf8')).toBe(
+      managedUserSettingsText(userText),
+    );
     const machine = readFileSync(
       path.join(tmp, 'code-server', 'user-data', 'Machine', 'settings.json'),
       'utf8',
@@ -477,6 +480,24 @@ describe('startCodeServer', () => {
     expect(expected.settings).not.toHaveProperty('workbench.startupEditor');
     const env = (spawnMock.mock.calls[0][2] as { env: NodeJS.ProcessEnv }).env;
     expect(env[ENFORCED_SETTINGS_ENV]).toBe('chat.disableAIFeatures');
+  });
+
+  it('migrates a machine menu choice to application settings once and preserves later choices', async () => {
+    const root = path.join(tmp, 'code-server', 'user-data');
+    const machine = path.join(root, 'Machine', 'settings.json');
+    const user = path.join(root, 'User', 'settings.json');
+    mkdirSync(path.dirname(machine), { recursive: true });
+    writeFileSync(machine, '{"window.menuBarVisibility":"classic"}');
+    const rt = runtime();
+    await rt.startCodeServer({ folder: workFolder() });
+    expect(parse(readFileSync(user, 'utf8'))['window.menuBarVisibility']).toBe('classic');
+    expect(parse(readFileSync(machine, 'utf8'))).not.toHaveProperty('window.menuBarVisibility');
+    await rt.stopAll();
+    writeFileSync(user, '// chosen in Settings\n{"window.menuBarVisibility":"visible"}');
+    await runtime().startCodeServer({ folder: workFolder() });
+    expect(readFileSync(user, 'utf8')).toBe(
+      '// chosen in Settings\n{"window.menuBarVisibility":"visible"}',
+    );
   });
 
   it('keeps a theme picked in the editor, which the editor saved in the machine file', async () => {
@@ -592,7 +613,7 @@ describe.each(['4.146.0', '4.146.0-ah2'])('upgrade from cached %s', (previousVer
       log: path.join(root, 'data', 'code-server', 'coder-logs', 'x.log'),
     };
     const contents: Record<string, string> = {
-      settings: '{ "editor.fontSize": 15 }',
+      settings: '{ "editor.fontSize": 15, "window.menuBarVisibility": "classic" }',
       keybindings: '[]',
       state: 'sqlite bytes',
       workspaceState: 'open tabs and cursor positions',

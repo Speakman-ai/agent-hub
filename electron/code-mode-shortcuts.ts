@@ -283,6 +283,17 @@ export const CODE_MODE_SHORTCUTS: readonly CodeModeShortcut[] = [
     menu: 'Selection',
   },
   // View
+  // Restore the actual upstream menu so dynamically contributed, contextual and
+  // extension-only commands remain reachable without maintaining a second copy.
+  {
+    id: 'editorMenu',
+    label: 'Toggle Editor Menu',
+    mac: null,
+    other: null,
+    handler: 'editor',
+    command: 'workbench.action.toggleMenuBar',
+    menu: 'View',
+  },
   {
     id: 'commandPalette',
     label: 'Command Palette…',

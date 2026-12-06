@@ -2983,6 +2983,13 @@ function buildMenu() {
           showView: showSessionView,
           codeActive: !!codeViewHost.activeSession(),
           platform: process.platform,
+          toggleEditorMenu: () => {
+            if (codeViewHost.shortcutsBlocked()) return;
+            const sessionId = codeViewHost.activeSession();
+            if (!sessionId) return;
+            codeModeWindows.focusEditor(sessionId);
+            void codeModeWindows.runCommand(sessionId, 'workbench.action.toggleMenuBar');
+          },
           shell: (action) => {
             if (codeViewHost.shortcutsBlocked()) return;
             const sessionId = codeViewHost.activeSession();

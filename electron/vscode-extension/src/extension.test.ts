@@ -23,6 +23,8 @@ const manifest = JSON.parse(readFileSync(path.join(HERE, '..', 'package.json'), 
   activationEvents: string[];
   capabilities?: { untrustedWorkspaces?: { supported?: unknown } };
   contributes: {
+    viewsContainers: Record<string, Array<{ id: string; title: string }>>;
+    views: Record<string, Array<{ id: string; name: string }>>;
     commands: Array<{ command: string; title: string; category: string }>;
     menus: Record<string, Array<{ command: string }>>;
     keybindings: Array<{ command: string; key: string; mac: string; when: string }>;
@@ -77,6 +79,27 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => resetVscodeMock());
 
 describe('manifest', () => {
+  it('puts the existing checks tree in the Agent Hub CI panel and retains its context actions', () => {
+    expect(manifest.contributes.viewsContainers.panel).toContainEqual(
+      expect.objectContaining({ id: 'agentHubCI', title: 'Agent Hub CI' }),
+    );
+    expect(manifest.contributes.views.agentHubCI).toEqual([
+      { id: 'agentHub.checks', name: 'Agent Hub CI' },
+    ]);
+    expect(manifest.contributes.views.agentHub.map((v) => v.id)).toEqual([
+      'agentHub.changes',
+      'agentHub.epic',
+    ]);
+    expect(manifest.contributes.menus['view/item/context'].map((m) => m.command)).toEqual(
+      expect.arrayContaining([
+        'agentHub.review.askToFix',
+        'agentHub.review.dispute',
+        'agentHub.checks.openJobLog',
+        'agentHub.checks.sendJobFailures',
+        'agentHub.checks.sendFailure',
+      ]),
+    );
+  });
   it('is named Agent Hub and contributes its palette commands', () => {
     expect(manifest.displayName).toBe('Agent Hub');
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);

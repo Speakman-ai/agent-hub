@@ -100,10 +100,22 @@ export function mainWindowViewMenuItems(handlers: {
   showView(view: SessionView): void;
   shell(action: CodeModeShellAction): void;
   codeActive: boolean;
+  toggleEditorMenu?(): void;
   platform: NodeJS.Platform;
 }): MenuItemConstructorOptions[] {
   return [
     ...sessionViewMenuItems(handlers.showView),
+    ...(handlers.toggleEditorMenu
+      ? [
+          {
+            label: 'Toggle Editor Menu',
+            enabled: handlers.codeActive,
+            click: () => {
+              if (handlers.codeActive) handlers.toggleEditorMenu?.();
+            },
+          },
+        ]
+      : []),
     { type: 'separator' },
     ...CODE_MODE_SHORTCUTS.filter((s) =>
       ['switchFocus', 'togglePanel', 'toggleBrowser'].includes(s.id),
