@@ -5,6 +5,7 @@
  */
 import { BrowserWindow } from 'electron';
 import { parseImportChoices, type EditorImport } from './editor-import.js';
+import { colors } from '../shared/designTokens.js';
 
 export const EDITOR_IMPORT_CHANNELS = {
   start: 'editor-import:start',
@@ -37,7 +38,7 @@ export function createEditorImportWindows(opts: {
       minWidth: 560,
       minHeight: 420,
       title: 'Import Editor Settings',
-      backgroundColor: '#111827',
+      backgroundColor: colors.subtle,
       show: false,
       parent: parent && !parent.isDestroyed() ? parent : undefined,
       webPreferences: {
