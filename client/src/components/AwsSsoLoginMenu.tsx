@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useState } from 'react';
 import { Cloud, ChevronDown, ExternalLink, Loader2 } from 'lucide-react';
 import { api } from '../utils/api';
@@ -159,6 +160,7 @@ export default function AwsSsoLoginMenu({
             />
           ) : null}
           <ul
+            {...workbenchOverlay}
             role="listbox"
             aria-label="AWS SSO profiles"
             data-testid="aws-sso-login-menu"

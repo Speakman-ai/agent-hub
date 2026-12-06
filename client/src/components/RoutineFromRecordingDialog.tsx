@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Loader2, Wand2, X } from 'lucide-react';
@@ -89,6 +90,7 @@ export default function RoutineFromRecordingDialog({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[8vh] bg-black/60"
       onClick={() => (busy ? null : onClose())}
       data-testid="routine-dialog-backdrop"

@@ -18,6 +18,7 @@ vi.mock('../../utils/api', () => ({
   },
 }));
 
+import { workbenchOverlay, WORKBENCH_OVERLAY_SELECTOR } from './workbenchOverlay';
 import OnDemandReviewButton from '../OnDemandReviewButton';
 import DesktopSessionTitleBar from './DesktopSessionTitleBar';
 import CodeViewFrame, { CodeViewToggle } from './CodeViewFrame';
@@ -108,7 +109,10 @@ beforeEach(() => {
   ]);
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     const id = this.getAttribute('data-testid') ?? '';
-    return rects.get(id) ?? rectOf(0, 0, 0, 0);
+    return (
+      rects.get(id) ??
+      (this.matches(WORKBENCH_OVERLAY_SELECTOR) ? rectOf(300, 50, 250, 300) : rectOf(0, 0, 0, 0))
+    );
   });
   getSessionSummary.mockResolvedValue({ linkedCard: { id: 'c1', columnName: 'In Progress' } });
   getBoardCards.mockResolvedValue([
@@ -197,7 +201,7 @@ describe('CodeViewFrame', () => {
     // Another view of the main window: hidden, and the chat is still there.
     view.rerender(<Harness api={api} onSessionPage={false} />);
     await flush();
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
     expect(screen.queryByTestId('code-view')).toBeNull();
     expect(screen.getByTestId('chat')).toBeTruthy();
 
@@ -206,7 +210,7 @@ describe('CodeViewFrame', () => {
     expect(api.setRect).toHaveBeenLastCalledWith({ x: 60, y: 40, width: 960, height: 600 });
 
     view.unmount();
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
   });
 
   it('reports null when switching to the Chat view with the toggle', async () => {
@@ -215,7 +219,7 @@ describe('CodeViewFrame', () => {
     await flush();
     fireEvent.click(screen.getByTestId('code-view-toggle-chat'));
     await flush();
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
     expect(screen.getByTestId('chat')).toBeTruthy();
   });
 
@@ -235,7 +239,7 @@ describe('CodeViewFrame', () => {
     fireEvent.pointerDown(divider, { button: 0, pointerId: 1, clientX: 1040 });
     await flush();
     expect(api.snapshot).toHaveBeenCalled();
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
     expect(document.querySelector('[data-testid="code-view-workbench"] img')).toBeTruthy();
 
     // Row is 220..1420; chat on the right, so the pointer at 920 makes it 500 wide.
@@ -259,11 +263,12 @@ describe('CodeViewFrame', () => {
     const dialog = document.createElement('div');
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
+    for (const [key, value] of Object.entries(workbenchOverlay)) dialog.setAttribute(key, value);
     document.body.appendChild(dialog);
     await flush();
     await flush();
     expect(api.snapshot).toHaveBeenCalled();
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
 
     dialog.remove();
     await flush();
@@ -277,10 +282,11 @@ describe('CodeViewFrame', () => {
     await flush();
     const dialog = document.createElement('div');
     dialog.setAttribute('aria-modal', 'true');
+    for (const [key, value] of Object.entries(workbenchOverlay)) dialog.setAttribute(key, value);
     document.body.appendChild(dialog);
     await flush();
     expect(api.snapshot).not.toHaveBeenCalled();
-    expect(api.setRect).not.toHaveBeenCalled();
+    expect(api.setRect.mock.calls.every(([rect]) => rect === null)).toBe(true);
     dialog.remove();
   });
 
@@ -472,7 +478,7 @@ describe('four session views in the main window', () => {
     expect(screen.getByTestId('selected')).toHaveTextContent('s1');
     expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('session-chat')).toBeNull();
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
     fireEvent.click(screen.getByRole('button', { name: 'Wiki' }));
     await flush();
     expect(screen.getByTestId('route')).toHaveTextContent('wiki');
@@ -486,7 +492,7 @@ describe('four session views in the main window', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
     await flush();
     expect(screen.queryByTestId('code-view')).toBeNull();
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
   });
 
   it('remembers each session view in memory and keeps standalone project pages independent', async () => {
@@ -517,7 +523,7 @@ describe('four session views in the main window', () => {
     await flush();
     expect(screen.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('code-view')).toBeNull();
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
   });
 
   it('routes editor Board and Wiki requests into the same switch state', async () => {
@@ -531,6 +537,6 @@ describe('four session views in the main window', () => {
     act(() => emit('focusPanelTab', { ...REF, tab: 'wiki' }));
     await flush();
     expect(screen.getByRole('button', { name: 'Wiki' })).toHaveAttribute('aria-pressed', 'true');
-    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
   });
 });

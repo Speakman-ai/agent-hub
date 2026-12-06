@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Play,
@@ -460,6 +461,7 @@ function PlaylistFormModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={onClose}
     >

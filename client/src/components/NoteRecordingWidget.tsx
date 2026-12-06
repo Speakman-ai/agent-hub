@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useState } from 'react';
 import { Copy, Loader2, Square, X } from 'lucide-react';
 import { useNoteRecording } from './NoteRecordingProvider';
@@ -51,6 +52,7 @@ export default function NoteRecordingWidget({
 
   return (
     <div
+      {...workbenchOverlay}
       role="status"
       aria-label="Note recording"
       className="fixed top-3 left-1/2 z-[60] flex w-max max-w-[min(24rem,calc(100vw-2rem))] -translate-x-1/2 items-center gap-3 rounded-lg border border-gray-700 bg-gray-900/95 px-3 py-2 text-sm text-gray-200 shadow-lg"

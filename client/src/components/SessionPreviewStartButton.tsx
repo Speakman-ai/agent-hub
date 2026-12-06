@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState } from 'react';
 import { Monitor, Loader2, Settings2, ChevronDown, Hammer, RefreshCw } from 'lucide-react';
 import { isPreviewConfigured, hasDevServerBuildCommand } from '../utils/sessionPreviewState';
@@ -117,6 +118,7 @@ export default function SessionPreviewStartButton({
               />
             )}
             <div
+              {...workbenchOverlay}
               role="menu"
               // Menu variant renders in-flow (the Actions dropdown is
               // `overflow-y-auto`, which clips an `absolute top-full` flyout —

@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { getApiBase, getAuthHeaders, getConnectionConfig } from '../utils/connection';
@@ -908,6 +909,7 @@ export default function OpenProjectWizard({
 
   return (
     <div
+      {...workbenchOverlay}
       className={
         isFullscreen
           ? 'fixed inset-0 z-[100] flex flex-col bg-gray-950 text-white'

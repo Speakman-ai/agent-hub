@@ -48,6 +48,9 @@ export const CODE_VIEW_CLOSE_CHANNEL = 'code-view:close';
 export const CODE_VIEW_STATE_CHANNEL = 'code-view:state';
 /** Page to main: still images of the workbench, for drawing it under the page's menus. */
 export const CODE_VIEW_SNAPSHOT_CHANNEL = 'code-view:snapshot';
+/** Acknowledged visibility swap after the page has painted snapshot images. */
+export const CODE_VIEW_OVERLAY_CHANNEL = 'code-view:overlay';
+export const CODE_VIEW_PAGE_FOCUS_CHANNEL = 'code-view:confirm-page-focus';
 /** Page to main: open a worktree file in a loaded session's editor, at a line. */
 export const CODE_VIEW_OPEN_FILE_CHANNEL = 'code-view:open-file';
 /** Page to main: search a loaded session's worktree files and symbols for the composer's `@` picker. */
@@ -108,7 +111,7 @@ export type CodeViewPageEvent =
   | (CodeViewSessionRef & { type: 'toggleChat' });
 
 /** One still image of the workbench, placed in the page's CSS pixels. */
-export type CodeViewSnapshotPart = Rect & { dataUrl: string };
+export type CodeViewSnapshotPart = Rect & { dataUrl: string; frame?: Rect };
 
 /** The Electron side of one hosted session (code-view-workbench.ts). */
 export interface HostedWorkbench {
@@ -138,6 +141,8 @@ export interface HostedWorkbench {
   focusEditorView(): void;
   /** Images of what is on screen, in window content coordinates relative to the workbench. */
   snapshot(): Promise<CodeViewSnapshotPart[]>;
+  restoreOverlayFocus(): void;
+  confirmPageFocus(): void;
   dispose(): void;
 }
 
@@ -298,6 +303,8 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
   // Saves with an editor on screen, one at a time.
   let saves: Promise<unknown> = Promise.resolve();
   let rect: Rect | null = null;
+  let overlayHidden = false;
+  let captured: Slot | null = null;
   let clock = 0;
 
   const live = (slot: Slot | null | undefined): slot is Slot => !!slot && !slot.disposed;
@@ -319,7 +326,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
     const shown = onScreen ?? (requested && pageOnHub(requested.ref.hubUrl) ? requested : null);
     return {
       shown: shown ? { ...shown.ref, status: statusOf(shown.key) } : null,
-      visible: !!onScreen && (!!rect || onScreen === reveal),
+      visible: !overlayHidden && !!onScreen && (!!rect || onScreen === reveal),
       loaded: [...slots.values()]
         .filter((s) => live(s) && pageOnHub(s.ref.hubUrl))
         .sort((a, b) => b.lastShown - a.lastShown)
@@ -348,6 +355,10 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
 
   function applyBounds() {
     if (!live(attached)) return;
+    if (overlayHidden) {
+      attached.wb.setBounds(null);
+      return;
+    }
     // A Save As uses the page's rectangle while it can, and the whole window
     // while it cannot (hidden, or the page on another Hub), decided each time
     // the views are placed.
@@ -748,7 +759,40 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
     /** The page's rectangle for the workbench in CSS pixels; null hides it and stops nothing. */
     setRect(next: Rect | null) {
       rect = next;
+      if (!next) {
+        overlayHidden = false;
+        captured = null;
+      }
       applyBounds();
+      emit();
+    },
+
+    /** The renderer finished a page interaction without opening an overlay. */
+    confirmPageFocus() {
+      if (!overlayHidden && !captured && live(attached) && pageOnHub(attached.ref.hubUrl)) {
+        attached.wb.confirmPageFocus();
+      }
+    },
+
+    /** Keep bounds while hidden. Restore focus only to the captured session,
+     * after its views are visible, and never on a different page/session. */
+    setOverlayHidden(hidden: boolean) {
+      const wasHidden = overlayHidden;
+      overlayHidden = hidden && !!rect;
+      applyBounds();
+      if (!hidden) {
+        if (
+          wasHidden &&
+          rect &&
+          live(captured) &&
+          attached === captured &&
+          pageOnHub(captured.ref.hubUrl) &&
+          deps.page.isFocused()
+        ) {
+          captured.wb.restoreOverlayFocus();
+        }
+        captured = null;
+      }
       emit();
     },
 
@@ -802,21 +846,49 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
 
     /** Still images of the shown workbench, in the page's CSS pixels. */
     async snapshot(): Promise<CodeViewSnapshotPart[]> {
-      if (!live(attached) || !rect || !pageOnHub(attached.ref.hubUrl)) return [];
+      if (
+        !live(attached) ||
+        !rect ||
+        rect.width <= 0 ||
+        rect.height <= 0 ||
+        !pageOnHub(attached.ref.hubUrl)
+      )
+        return [];
       const at = rect;
       const zoom = deps.page.zoomFactor() || 1;
-      const parts = await attached.wb.snapshot();
+      const slot = attached;
+      captured = slot;
+      const parts = await slot.wb.snapshot();
+      if (
+        attached !== slot ||
+        captured !== slot ||
+        !live(slot) ||
+        !rect ||
+        !pageOnHub(slot.ref.hubUrl)
+      )
+        return [];
+      // Divider movement and zoom can change geometry while capture is pending.
+      // Keep the successful still for this hold, fitted to the current slot;
+      // only leaving the view/session invalidates it, not a layout update.
+      const currentRect = rect;
+      const scaleX = currentRect.width / at.width / zoom;
+      const scaleY = currentRect.height / at.height / zoom;
       return parts.map((p) => ({
-        x: at.x + p.x / zoom,
-        y: at.y + p.y / zoom,
-        width: p.width / zoom,
-        height: p.height / zoom,
+        x: currentRect.x + p.x * scaleX,
+        y: currentRect.y + p.y * scaleY,
+        width: p.width * scaleX,
+        height: p.height * scaleY,
         dataUrl: p.dataUrl,
+        // Carry the exact coordinate frame across IPC: the page may have sent
+        // another rectangle before this response reaches it.
+        frame: { ...currentRect },
       }));
     },
 
     /** The page navigated: nothing is shown until it asks again; sessions stay loaded. */
     pageNavigated() {
+      overlayHidden = false;
+      captured = null;
       // Opens the previous page asked for are its own; they stop.
       for (const open of opening.values()) open.cancelled = true;
       failed.clear();

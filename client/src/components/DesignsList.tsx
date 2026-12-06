@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import ProjectIcon from './ProjectIcon';
 import { useState } from 'react';
 import { Palette, Plus, Trash2, X } from 'lucide-react';
@@ -157,6 +158,7 @@ export default function DesignsList({ designs = [], projects = [], onNavigate, o
       {/* New Design modal */}
       {showNew && (
         <div
+          {...workbenchOverlay}
           className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
           onClick={resetModal}
         >

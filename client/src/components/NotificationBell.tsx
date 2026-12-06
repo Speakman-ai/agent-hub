@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, Loader2, Settings } from 'lucide-react';
@@ -393,6 +394,7 @@ export default function NotificationBell({
         position &&
         createPortal(
           <div
+            {...workbenchOverlay}
             ref={popoverRef}
             role="dialog"
             aria-label="Notifications"

@@ -59,6 +59,7 @@ describe('preload codeView API', () => {
     expect(Object.keys(run(true).codeView).sort()).toEqual([
       'activeEditorRef',
       'close',
+      'confirmPageFocus',
       'getState',
       'onFocusPanelTab',
       'onInsertIntoComposer',
@@ -66,6 +67,7 @@ describe('preload codeView API', () => {
       'onToggleChat',
       'openFile',
       'searchRefs',
+      'setOverlayHidden',
       'setRect',
       'show',
       'snapshot',
@@ -81,6 +83,12 @@ describe('preload codeView API', () => {
     void codeView.close(ref);
     void codeView.getState();
     void codeView.snapshot();
+    codeView.confirmPageFocus();
+    expect(send).toHaveBeenCalledWith('code-view:confirm-page-focus');
+    void codeView.setOverlayHidden(true);
+    void codeView.setOverlayHidden(false);
+    expect(invoke).toHaveBeenCalledWith('code-view:overlay', true);
+    expect(invoke).toHaveBeenCalledWith('code-view:overlay', false);
     void codeView.openFile({ ...ref, path: 'src/a.ts', line: 3 });
     expect(invoke).toHaveBeenCalledWith(CODE_VIEW_OPEN_FILE_CHANNEL, {
       ...ref,

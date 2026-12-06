@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useCallback, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { api } from '../../utils/api';
@@ -184,6 +185,7 @@ export default function FinalizeAutomationSelect({
             />
           ) : null}
           <ul
+            {...workbenchOverlay}
             role="listbox"
             aria-label="Runner automation"
             className={sessionActionSubmenuClass(

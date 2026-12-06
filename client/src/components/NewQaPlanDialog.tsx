@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { api, type QaCreatePlanInput } from '../utils/api';
@@ -188,6 +189,7 @@ export default function NewQaPlanDialog({ projectId, onClose, onCreated }: NewQa
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose();

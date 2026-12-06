@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useEffect, useMemo, useRef, forwardRef, useImperativeHandle } from 'react';
 import {
   LifeBuoy,
@@ -1571,6 +1572,7 @@ function SupportTicketDetailModal({
   return (
     <>
       <div
+        {...workbenchOverlay}
         className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4 sm:p-8"
         onClick={onClose}
         data-testid="support-ticket-detail-modal"

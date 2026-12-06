@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { api } from '../utils/api';
@@ -55,6 +56,7 @@ export default function SessionContextUsagePanel({
 
   return (
     <div
+      {...workbenchOverlay}
       role="dialog"
       aria-label="Context usage"
       data-testid="session-context-usage-panel"

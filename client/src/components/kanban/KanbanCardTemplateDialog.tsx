@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import {
@@ -51,6 +52,7 @@ export default function KanbanCardTemplateDialog({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-[60] flex items-center justify-center p-4"
       data-testid="kanban-card-template-dialog"
     >

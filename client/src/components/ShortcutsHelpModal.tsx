@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useMemo } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import { DEFAULT_SHORTCUTS, formatShortcut, getPlatform } from '../utils/shortcuts';
@@ -39,6 +40,7 @@ export default function ShortcutsHelpModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] bg-black/60"
       onClick={onClose}
     >

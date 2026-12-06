@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bug, Camera, ImagePlus, Loader2, Paperclip, X } from 'lucide-react';
 import { MAX_BUG_REPORT_ATTACHMENTS, captureScreenshot, submitBugReport } from '../utils/bugReport';
@@ -220,6 +221,7 @@ export default function BugReportModal({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
       role="dialog"
       aria-modal="true"

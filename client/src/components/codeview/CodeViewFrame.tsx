@@ -1,3 +1,4 @@
+import { workbenchOverlay, useWorkbenchOverlays } from './workbenchOverlay';
 import {
   useCallback,
   useEffect,
@@ -25,7 +26,7 @@ import CodeViewCardTab from './CodeViewCardTab';
 import type { SessionView } from './sessionViews';
 import type { CodeViewController } from './useCodeView';
 import { useCodeViewSession } from './useCodeViewSession';
-import { useCodeViewHeld, useModalDialogHold, useWorkbenchRect } from './useWorkbenchRect';
+import { useCodeViewHeld, useWorkbenchRect } from './useWorkbenchRect';
 import {
   CHAT_MIN_WIDTH,
   DEFAULT_CHAT_WIDTH,
@@ -79,7 +80,7 @@ export default function CodeViewFrame({
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const releaseDrag = useRef<(() => void) | null>(null);
-  useModalDialogHold(active);
+  useWorkbenchOverlays(active, slotRef);
   const held = useCodeViewHeld();
   const collapsed = active && layout.collapsed;
   const side = layout.side;
@@ -143,18 +144,9 @@ export default function CodeViewFrame({
     });
   };
 
-  // The menu opens inside the column, but it holds the workbench anyway so it
-  // stays readable if the column is narrower than the menu.
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const release = holdCodeViewWorkbench();
-    return release;
-  }, [menuOpen]);
-
   const projectId = session?.projectId ?? '';
   const statusLine = describeCodeViewStatus(status);
   const failed = status?.state === 'error';
-  const slotOrigin = slotRef.current?.getBoundingClientRect();
   const workbenchOrder = side === 'right' ? 0 : 2;
   const chatOrder = side === 'right' ? 2 : 0;
 
@@ -188,12 +180,7 @@ export default function CodeViewFrame({
               aria-hidden
               draggable={false}
               className="pointer-events-none absolute select-none"
-              style={{
-                left: part.x - (slotOrigin?.left ?? 0),
-                top: part.y - (slotOrigin?.top ?? 0),
-                width: part.width,
-                height: part.height,
-              }}
+              style={part.style}
             />
           ))}
           {snapshots.length === 0 && statusLine ? (
@@ -342,6 +329,7 @@ export default function CodeViewFrame({
                   onClick={() => setMenuOpen(false)}
                 />
                 <div
+                  {...workbenchOverlay}
                   role="menu"
                   className="absolute right-1 top-full z-50 mt-1 w-52 rounded-md border border-gh-border bg-gh-overlay py-1 text-[13px] text-gh-fg shadow-lg"
                 >

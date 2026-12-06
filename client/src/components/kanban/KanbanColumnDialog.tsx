@@ -1,3 +1,4 @@
+import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useEffect, useState } from 'react';
 import { X, Trash2, ChevronLeft, ChevronRight, AlertTriangle, Lock } from 'lucide-react';
 
@@ -93,6 +94,7 @@ export default function KanbanColumnDialog({
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
       data-testid="kanban-column-dialog"
     >

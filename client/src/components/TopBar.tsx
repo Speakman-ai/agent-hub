@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useRef, useEffect } from 'react';
 import DesktopSessionTitleBar from './codeview/DesktopSessionTitleBar';
 import RemoteLinkBadge from './RemoteLinkBadge';
@@ -456,7 +457,7 @@ function SessionHeaderActions({
               </button>
               {engineOpen && (
                 <div
-                  data-code-view-hold=""
+                  {...workbenchOverlay}
                   className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1"
                 >
                   {engineOptions.map((e: any) => (
@@ -513,7 +514,7 @@ function SessionHeaderActions({
               </button>
               {modelOpen && (
                 <div
-                  data-code-view-hold=""
+                  {...workbenchOverlay}
                   className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1"
                 >
                   {engineModels.map((m: any) => (
@@ -564,7 +565,7 @@ function SessionHeaderActions({
               </button>
               {reasoningOpen && (
                 <div
-                  data-code-view-hold=""
+                  {...workbenchOverlay}
                   className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[200px] py-1"
                 >
                   {REASONING_OPTIONS.map((o: any) => (
@@ -660,7 +661,7 @@ function SessionHeaderActions({
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setMobileMenuOpen(false)} />
                 <div
-                  data-code-view-hold=""
+                  {...workbenchOverlay}
                   className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[200px] py-1"
                 >
                   <div className="px-3 py-1.5 text-xs text-gray-500 font-semibold uppercase">
@@ -834,7 +835,7 @@ function SessionHeaderActions({
             </button>
             {exportOpen && (
               <div
-                data-code-view-hold=""
+                {...workbenchOverlay}
                 className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1"
               >
                 <button

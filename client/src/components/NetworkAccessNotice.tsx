@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useState } from 'react';
 import { api } from '../utils/api';
 
@@ -31,6 +32,7 @@ export default function NetworkAccessNotice() {
 
   return (
     <div
+      {...workbenchOverlay}
       role="status"
       className="fixed bottom-4 right-4 z-50 max-w-sm space-y-2 rounded-lg border border-amber-800 bg-gray-900 p-3 text-sm text-amber-200 shadow-lg"
     >

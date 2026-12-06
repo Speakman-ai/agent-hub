@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import ProjectIcon from './ProjectIcon';
 import { cardMachineWait } from '@shared/utils/epicRunTarget';
 import { useState, useEffect, useCallback, useRef, useMemo, memo } from 'react';
@@ -551,6 +552,7 @@ function KanbanBulkActionBar({
 }: any) {
   return (
     <div
+      {...workbenchOverlay}
       data-testid="kanban-bulk-bar"
       className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex max-w-[calc(100vw-1rem)] items-center gap-2 overflow-x-auto px-3 py-2 rounded-xl border border-white/[0.1] bg-gray-900/95 backdrop-blur-md shadow-2xl shadow-black/50"
     >
@@ -694,7 +696,10 @@ function BulkAssignDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
+    <div
+      {...workbenchOverlay}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -2446,6 +2451,7 @@ export default function KanbanBoard({
       {/* Confirm move — blocked-card → blocker-sensitive column */}
       {pendingMove && (
         <div
+          {...workbenchOverlay}
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           data-testid="confirm-move-dialog"
         >
@@ -2499,6 +2505,7 @@ export default function KanbanBoard({
       {/* Confirm move — premature Done (server 409: Done is written on merge) */}
       {pendingForceDone && (
         <div
+          {...workbenchOverlay}
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           data-testid="confirm-force-done-dialog"
         >
@@ -2555,6 +2562,7 @@ export default function KanbanBoard({
 
       {pendingBulkMove && (
         <div
+          {...workbenchOverlay}
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           data-testid="confirm-bulk-move-dialog"
         >

@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useRef, useEffect } from 'react';
 import { Building2, ChevronDown, Monitor, Cloud, Check, Settings } from 'lucide-react';
 import { getOrgs, getActiveOrg, switchOrg } from '../utils/orgs';
@@ -55,7 +56,10 @@ export default function OrgSwitcher({ onNavigateSettings }: any) {
       </button>
 
       {open && (
-        <div className="absolute left-0 right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-xl shadow-xl z-50 overflow-hidden">
+        <div
+          {...workbenchOverlay}
+          className="absolute left-0 right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-xl shadow-xl z-50 overflow-hidden"
+        >
           <div className="py-1">
             {orgs.map((org: any) => {
               const isActive = org.id === activeOrg.id;

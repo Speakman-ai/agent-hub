@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -1623,7 +1624,10 @@ function NotesEditorBody({
                       </button>
                     </div>
                     {showTargetDropdown && (
-                      <div className="absolute right-0 top-full mt-1 w-64 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-20 py-1">
+                      <div
+                        {...workbenchOverlay}
+                        className="absolute right-0 top-full mt-1 w-64 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-20 py-1"
+                      >
                         {PROCESS_TARGETS.map((target: any) => (
                           <button
                             key={target.value}

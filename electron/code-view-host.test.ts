@@ -156,6 +156,8 @@ function setup(
         browserFrames: () => null,
         pane: () => 'editor',
         focusEditorView: () => log.push(`focus-editor ${sessionId}`),
+        confirmPageFocus: () => log.push(`page-focus ${sessionId}`),
+        restoreOverlayFocus: () => log.push(`restore-focus ${sessionId}`),
         snapshot: async () => [{ x: 0, y: 0, width: 200, height: 100, dataUrl: 'data:x' }],
         dispose: () => {
           wb.disposed = true;
@@ -1007,13 +1009,168 @@ describe('Code view host', () => {
     expect(t.lastState().shown).toBeNull();
   });
 
+  it('hides every live view after capture, keeps new bounds, and restores focus after visibility', async () => {
+    const t = setup();
+    t.host.setRect({ x: 10, y: 20, width: 400, height: 300 });
+    await t.show('a');
+    await t.host.snapshot();
+    t.host.setOverlayHidden(true);
+    expect(t.wbOf('a').bounds).toBeNull();
+    expect(t.lastState().visible).toBe(false);
+    t.host.setRect({ x: 30, y: 40, width: 500, height: 300 });
+    expect(t.wbOf('a').bounds).toBeNull();
+    t.log.length = 0;
+    t.host.setOverlayHidden(false);
+    expect(t.wbOf('a').bounds).toEqual({ x: 30, y: 40, width: 500, height: 300 });
+    expect(t.log).toContain('restore-focus a');
+    expect(t.lastState().visible).toBe(true);
+    t.host.setOverlayHidden(false);
+    expect(t.log.filter((l) => l === 'restore-focus a')).toHaveLength(1);
+  });
+
+  it('accepts page focus only outside capture and hide, and only on the attached Hub page', async () => {
+    const t = setup();
+    t.host.setRect({ x: 0, y: 0, width: 400, height: 300 });
+    await t.show('a');
+    t.host.confirmPageFocus();
+    expect(t.log.filter((l) => l === 'page-focus a')).toHaveLength(1);
+    let finish!: (parts: []) => void;
+    t.wbOf('a').snapshot = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const capture = t.host.snapshot();
+    t.host.confirmPageFocus();
+    finish([]);
+    await capture;
+    t.host.setOverlayHidden(true);
+    t.host.confirmPageFocus();
+    expect(t.log.filter((l) => l === 'page-focus a')).toHaveLength(1);
+    t.host.setOverlayHidden(false);
+    t.host.confirmPageFocus();
+    expect(t.log.filter((l) => l === 'page-focus a')).toHaveLength(2);
+    t.host.pageNavigated();
+    t.host.confirmPageFocus();
+    expect(t.log.filter((l) => l === 'page-focus a')).toHaveLength(2);
+  });
+
+  it('does not restore focus across session changes or when the Code view leaves', async () => {
+    const t = setup();
+    t.host.setRect({ x: 0, y: 0, width: 400, height: 300 });
+    await t.show('a');
+    await t.host.snapshot();
+    t.host.setOverlayHidden(true);
+    await t.show('b');
+    t.host.setOverlayHidden(false);
+    expect(t.log).not.toContain('restore-focus a');
+    expect(t.log).not.toContain('restore-focus b');
+    await t.host.snapshot();
+    t.host.setOverlayHidden(true);
+    t.host.setRect(null);
+    t.host.setOverlayHidden(false);
+    expect(t.wbOf('b').bounds).toBeNull();
+    expect(t.log).not.toContain('restore-focus b');
+  });
+
+  it('drops a late snapshot after a session switch or navigation', async () => {
+    const t = setup();
+    t.host.setRect({ x: 0, y: 0, width: 400, height: 300 });
+    await t.show('a');
+    let resolve!: (
+      value: Array<{ x: number; y: number; width: number; height: number; dataUrl: string }>,
+    ) => void;
+    t.wbOf('a').snapshot = () =>
+      new Promise((r) => {
+        resolve = r;
+      });
+    const pending = t.host.snapshot();
+    await t.show('b');
+    resolve([{ x: 0, y: 0, width: 400, height: 300, dataUrl: 'data:old-session' }]);
+    expect(await pending).toEqual([]);
+    t.host.pageNavigated();
+    expect(await t.host.snapshot()).toEqual([]);
+    t.host.setOverlayHidden(false);
+    expect(t.log).not.toContain('restore-focus a');
+  });
+
+  it.each([
+    { width: 0, height: 300 },
+    { width: 400, height: 0 },
+  ])('does not capture an empty slot ($width x $height)', async (size) => {
+    const t = setup();
+    t.host.setRect({ x: 0, y: 0, ...size });
+    await t.show('a');
+    const capture = vi.spyOn(t.wbOf('a'), 'snapshot');
+    expect(await t.host.snapshot()).toEqual([]);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending capture usable when divider movement changes the rectangle', async () => {
+    const t = setup();
+    t.page.zoom = 2;
+    t.host.setRect({ x: 10, y: 20, width: 400, height: 300 });
+    await t.show('a');
+    let finish!: (
+      parts: Array<{ x: number; y: number; width: number; height: number; dataUrl: string }>,
+    ) => void;
+    t.wbOf('a').snapshot = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const capture = t.host.snapshot();
+    t.host.setRect({ x: 30, y: 40, width: 500, height: 300 });
+    finish([{ x: 0, y: 0, width: 800, height: 600, dataUrl: 'data:drag-still' }]);
+    expect(await capture).toEqual([
+      {
+        x: 30,
+        y: 40,
+        width: 500,
+        height: 300,
+        dataUrl: 'data:drag-still',
+        frame: { x: 30, y: 40, width: 500, height: 300 },
+      },
+    ]);
+    t.host.setOverlayHidden(true);
+    expect(t.wbOf('a').bounds).toBeNull();
+    t.host.setRect({ x: 50, y: 40, width: 480, height: 300 });
+    t.host.setOverlayHidden(false);
+    expect(t.wbOf('a').bounds).toEqual({ x: 100, y: 80, width: 960, height: 600 });
+    expect(t.log).toContain('restore-focus a');
+  });
+
+  it('drops a pending capture when the rectangle is cleared even if the same session returns', async () => {
+    const t = setup();
+    const bounds = { x: 0, y: 0, width: 400, height: 300 };
+    t.host.setRect(bounds);
+    await t.show('a');
+    let finish!: (
+      parts: Array<{ x: number; y: number; width: number; height: number; dataUrl: string }>,
+    ) => void;
+    t.wbOf('a').snapshot = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const capture = t.host.snapshot();
+    t.host.setRect(null);
+    t.host.setRect(bounds);
+    finish([{ ...bounds, dataUrl: 'data:stale' }]);
+    expect(await capture).toEqual([]);
+  });
+
   it('scales snapshot images back to page pixels', async () => {
     const t = setup();
     t.page.zoom = 2;
     t.host.setRect({ x: 10, y: 20, width: 400, height: 300 });
     await t.show('a');
     expect(await t.host.snapshot()).toEqual([
-      { x: 10, y: 20, width: 100, height: 50, dataUrl: 'data:x' },
+      {
+        x: 10,
+        y: 20,
+        width: 100,
+        height: 50,
+        dataUrl: 'data:x',
+        frame: { x: 10, y: 20, width: 400, height: 300 },
+      },
     ]);
   });
 });

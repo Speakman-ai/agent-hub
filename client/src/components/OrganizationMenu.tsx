@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Building2, Check, ChevronDown, Folder, Settings } from 'lucide-react';
 
@@ -107,7 +108,10 @@ export default function OrganizationMenu({
         />
       </button>
       {open && (
-        <div className="absolute left-0 right-0 top-full z-40 mt-1 overflow-hidden rounded-xl border border-gray-700 bg-gray-900 shadow-xl">
+        <div
+          {...workbenchOverlay}
+          className="absolute left-0 right-0 top-full z-40 mt-1 overflow-hidden rounded-xl border border-gray-700 bg-gray-900 shadow-xl"
+        >
           <div className="border-b border-gray-800 p-1.5">
             <input
               ref={searchRef}

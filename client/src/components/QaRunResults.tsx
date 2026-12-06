@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useState } from 'react';
 import { Check, ImageIcon, Stethoscope, Undo2, X } from 'lucide-react';
 import { artifactRenderKind, isGenericArtifactType } from '@shared/utils/artifactView';
@@ -112,6 +113,7 @@ function ScreenshotViewer({
 
   return (
     <div
+      {...workbenchOverlay}
       role="dialog"
       aria-label={shot.filename}
       data-testid="qa-screenshot-viewer"

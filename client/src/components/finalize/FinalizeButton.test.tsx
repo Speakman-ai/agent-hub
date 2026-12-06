@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { useRef } from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 
 (vi as any).mock('../../utils/api.js', () => ({
@@ -32,9 +33,16 @@ import FinalizeButton, { pushConfirmMessage } from './FinalizeButton';
 import { api } from '../../utils/api';
 import { useFinalizeRun } from '../../hooks/useFinalizeRun';
 import { useCodeViewHeld } from '../codeview/useWorkbenchRect';
+import { useWorkbenchOverlays } from '../codeview/workbenchOverlay';
 
 function WorkbenchHoldProbe() {
-  return <span data-testid="workbench-held">{String(useCodeViewHeld())}</span>;
+  const slot = useRef<HTMLDivElement>(null);
+  useWorkbenchOverlays(true, slot);
+  return (
+    <div ref={slot} data-testid="workbench-held">
+      {String(useCodeViewHeld())}
+    </div>
+  );
 }
 
 const setHookState = (state: any) => {
@@ -653,30 +661,58 @@ describe('FinalizeButton', () => {
     expect(api.pushFinalizeRun).not.toHaveBeenCalled();
   });
 
-  it('keeps Finalize options in a downward menu with the existing actions and an editor hold', async () => {
-    render(
-      <>
-        <FinalizeButton {...baseProps} variant="titlebar" />
-        <WorkbenchHoldProbe />
-      </>,
-    );
-    expect(screen.getByTestId('finalize-button')).toHaveAttribute(
-      'title',
-      expect.stringContaining('Rebase'),
-    );
-    expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Finalize options' }));
-    expect(screen.getByRole('dialog', { name: 'Finalize options' })).toHaveClass('top-full');
-    expect(await screen.findByTestId('finalize-push-to-github-button')).toBeEnabled();
-    expect(screen.getByTestId('workbench-held')).toHaveTextContent('true');
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.getByTestId('workbench-held')).toHaveTextContent('false');
-    expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
-    fireEvent.click(screen.getByTestId('finalize-button'));
-    await waitFor(() =>
-      expect(api.startFinalizeRun).toHaveBeenCalledWith('proj-1', 'card-1', { mode: 'full' }),
-    );
-  });
+  it.each([true, false])(
+    'keeps Finalize actions in a downward menu and holds only on overlap (overlaps=%s)',
+    async (overlaps) => {
+      // JSDOM has no layout. Supply slot/menu geometry and mount the same
+      // overlap observer as CodeViewFrame, rather than expecting a global hold.
+      const measure = vi
+        .spyOn(Element.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: Element) {
+          const x = this.getAttribute('role') === 'dialog' && !overlaps ? 200 : 0;
+          return {
+            x,
+            y: 0,
+            left: x,
+            top: 0,
+            right: x + 100,
+            bottom: 100,
+            width: 100,
+            height: 100,
+          } as DOMRect;
+        });
+      try {
+        render(
+          <>
+            <FinalizeButton {...baseProps} variant="titlebar" />
+            <WorkbenchHoldProbe />
+          </>,
+        );
+        expect(screen.getByTestId('finalize-button')).toHaveAttribute(
+          'title',
+          expect.stringContaining('Rebase'),
+        );
+        expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Finalize options' }));
+        expect(screen.getByRole('dialog', { name: 'Finalize options' })).toHaveClass('top-full');
+        expect(await screen.findByTestId('finalize-push-to-github-button')).toBeEnabled();
+        await waitFor(() =>
+          expect(screen.getByTestId('workbench-held')).toHaveTextContent(String(overlaps)),
+        );
+        fireEvent.keyDown(document, { key: 'Escape' });
+        await waitFor(() =>
+          expect(screen.getByTestId('workbench-held')).toHaveTextContent('false'),
+        );
+        expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
+        fireEvent.click(screen.getByTestId('finalize-button'));
+        await waitFor(() =>
+          expect(api.startFinalizeRun).toHaveBeenCalledWith('proj-1', 'card-1', { mode: 'full' }),
+        );
+      } finally {
+        measure.mockRestore();
+      }
+    },
+  );
 
   it('honors the compact variant by applying tighter padding classes', () => {
     render(<FinalizeButton {...baseProps} variant="compact" />);

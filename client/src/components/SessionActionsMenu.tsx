@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, MoreHorizontal } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -127,6 +128,7 @@ export default function SessionActionsMenu({
 
       {open ? (
         <div
+          {...workbenchOverlay}
           role="menu"
           data-testid="session-actions-dropdown"
           className="absolute z-40 bottom-full mb-1 left-0 w-64 max-h-[min(70vh,28rem)] overflow-y-auto overscroll-contain rounded-lg border border-gray-700 bg-gray-950 shadow-xl p-1"

@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useEffect, useRef } from 'react';
 
 export default function AgentSwitcher({ agents, onSelect, onClose }: any) {
@@ -22,6 +23,7 @@ export default function AgentSwitcher({ agents, onSelect, onClose }: any) {
 
   return (
     <div
+      {...workbenchOverlay}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[20vh] bg-black/60"
       onClick={onClose}
     >

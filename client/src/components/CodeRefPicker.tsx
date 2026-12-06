@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Bot, Braces, FileCode, TextSelect } from 'lucide-react';
 import { isImeComposing } from '../utils/keyboard';
@@ -353,6 +354,7 @@ export function useCodeRefPicker({
   let lastSection = '';
   const popup = open ? (
     <ul
+      {...workbenchOverlay}
       role="listbox"
       aria-label="File and symbol references"
       data-testid="code-ref-popup"

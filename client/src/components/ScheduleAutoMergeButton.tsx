@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState } from 'react';
 import { CalendarClock, Loader2, X } from 'lucide-react';
 import { api } from '../utils/api';
@@ -101,6 +102,7 @@ export default function ScheduleAutoMergeButton({
       </button>
       {open && (
         <div
+          {...workbenchOverlay}
           role="dialog"
           aria-label="Schedule auto-merge"
           className="absolute right-0 z-20 mt-2 w-72 rounded-lg border border-gray-700 bg-gray-900 p-3 shadow-xl"

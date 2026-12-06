@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -286,6 +287,7 @@ export default function CardContextMenu({
 
   return createPortal(
     <div
+      {...workbenchOverlay}
       ref={rootRef}
       role="menu"
       aria-label="Card actions"
@@ -360,6 +362,7 @@ export default function CardContextMenu({
 
                 {item.submenu && isOpen && (
                   <div
+                    {...workbenchOverlay}
                     role="menu"
                     data-testid={`ctx-submenu-${item.key}`}
                     className="absolute top-0 rounded-lg border border-white/10 bg-gray-900/95 backdrop-blur shadow-2xl shadow-black/50 py-1 max-h-72 overflow-y-auto"

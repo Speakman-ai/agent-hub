@@ -1,3 +1,4 @@
+import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Layers } from 'lucide-react';
 import { epicsWithActiveCards } from '../utils/epics';
@@ -84,6 +85,7 @@ export default function EpicFilterDropdown({
 
       {open ? (
         <div
+          {...workbenchOverlay}
           role="listbox"
           className="absolute left-0 top-full z-50 mt-1.5 w-[min(100vw-2rem,320px)] overflow-hidden rounded-xl border border-white/[0.1] bg-gray-900/95 shadow-2xl shadow-black/50 backdrop-blur-md"
         >
