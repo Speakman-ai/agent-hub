@@ -72,6 +72,8 @@ const COLS = [
 
 interface Fixture {
   deps: EpicSiblingRebaseDeps;
+  /** The sibling's latest Finalize run, as the run table reads it. */
+  finalize: { run: { id: string; status: string } | null };
   messages: Array<{ sessionId: string; content: string }>;
   dispatched: Array<{ sessionId: string; content: string }>;
   activeProcesses: Map<string, unknown>;
@@ -126,7 +128,21 @@ function fixture(
   const messages: Fixture['messages'] = [];
   const dispatched: Fixture['dispatched'] = [];
   const activeProcesses = new Map<string, unknown>();
+  const finalize: Fixture['finalize'] = { run: null };
+  const forSibling = (id: string) => (id === 'sess-b' ? finalize.run : null);
   const stmts = {
+    getUnfinishedFinalizeRunForSession: {
+      get: (id: string) => {
+        const run = forSibling(id);
+        return run && !['pushed', 'failed', 'cancelled'].includes(run.status) ? run : undefined;
+      },
+    },
+    getPushedFinalizeRunForSession: {
+      get: (id: string) => {
+        const run = forSibling(id);
+        return run?.status === 'pushed' ? run : undefined;
+      },
+    },
     getKanbanCard: { get: (id: string) => cards.find((c) => c.id === id) },
     getKanbanEpic: { get: (id: string) => (id === EPIC.id ? EPIC : undefined) },
     getSession: { get: (id: string) => sessions[id] },
@@ -150,7 +166,7 @@ function fixture(
     },
     drainQueue: vi.fn(),
   };
-  return { deps, messages, dispatched, activeProcesses };
+  return { deps, messages, dispatched, activeProcesses, finalize };
 }
 
 describe('epic sibling rebase', () => {
@@ -347,6 +363,74 @@ describe('epic sibling rebase', () => {
     expect(git(session, 'merge-base', 'HEAD', 'origin/main')).toBe(
       git(writer, 'rev-parse', 'HEAD'),
     );
+  });
+
+  // The interleaving behind an auto-merge refusal: Finalize held the worktree
+  // lock through review and checks, parked at ready to push and let go of the
+  // lock; the rebase waiting on that lock moved the branch before the push.
+  it('does not rebase a session whose Finalize run parked at ready to push', async () => {
+    const { writer, session } = setupRepos();
+    commit(session, 'mine.txt', 'mine\n', 'session work');
+    const validated = git(session, 'rev-parse', 'HEAD');
+    commit(writer, 'other.txt', 'b\n', 'card A');
+    git(writer, 'push', 'origin', 'main');
+    const f = fixture(session);
+    const rebaser = createEpicSiblingRebaser(f.deps);
+    expect(tryAcquireSessionWorktreeLock('sess-b', 'finalize')).toBe(true);
+    f.finalize.run = { id: 'run-1', status: 'running' };
+
+    expect((await rebaser.onCardMerged('card-a')).get('sess-b')).toBe('deferred');
+
+    f.finalize.run = { id: 'run-1', status: 'ready_to_push' };
+    releaseSessionWorktreeLock('sess-b', 'finalize');
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(git(session, 'rev-parse', 'HEAD')).toBe(validated);
+    expect(f.messages).toHaveLength(0);
+    expect(rebaser.pendingSessionIds()).toEqual(['sess-b']);
+
+    // A turn tail while the run is still parked keeps waiting.
+    expect(await rebaser.onTurnTail('sess-b')).toBe('deferred');
+    expect(git(session, 'rev-parse', 'HEAD')).toBe(validated);
+
+    // The run failed and the agent took a turn: now the session follows main.
+    f.finalize.run = { id: 'run-1', status: 'failed' };
+    expect(await rebaser.onTurnTail('sess-b')).toBe('rebased');
+  });
+
+  it('defers when a Finalize run appears while the rebase waits for the lock', async () => {
+    const { writer, session } = setupRepos();
+    commit(session, 'mine.txt', 'mine\n', 'session work');
+    const before = git(session, 'rev-parse', 'HEAD');
+    commit(writer, 'other.txt', 'b\n', 'card A');
+    git(writer, 'push', 'origin', 'main');
+    const f = fixture(session);
+    const rebaser = createEpicSiblingRebaser(f.deps);
+    expect(tryAcquireSessionWorktreeLock('sess-b', 'turn-start')).toBe(true);
+
+    expect((await rebaser.onCardMerged('card-a')).get('sess-b')).toBe('deferred');
+    f.finalize.run = { id: 'run-1', status: 'ready_to_push' };
+    releaseSessionWorktreeLock('sess-b', 'turn-start');
+
+    await vi.waitFor(() => expect(rebaser.lockRetryFor('sess-b')).not.toBeNull());
+    expect(await rebaser.lockRetryFor('sess-b')).toBe('deferred');
+    expect(git(session, 'rev-parse', 'HEAD')).toBe(before);
+  });
+
+  it('never rebases a session that already pushed through Finalize', async () => {
+    const { writer, session } = setupRepos();
+    commit(session, 'mine.txt', 'mine\n', 'session work');
+    const pushed = git(session, 'rev-parse', 'HEAD');
+    commit(writer, 'other.txt', 'b\n', 'card A');
+    git(writer, 'push', 'origin', 'main');
+    const f = fixture(session);
+    f.finalize.run = { id: 'run-1', status: 'pushed' };
+    const rebaser = createEpicSiblingRebaser(f.deps);
+
+    expect((await rebaser.onCardMerged('card-a')).get('sess-b')).toBe('skipped');
+    expect(rebaser.pendingSessionIds()).toEqual([]);
+    expect(git(session, 'rev-parse', 'HEAD')).toBe(pushed);
+    expect(f.messages).toHaveLength(0);
   });
 
   it.each([

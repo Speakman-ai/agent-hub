@@ -49,6 +49,7 @@ import {
 } from './automation.js';
 import { getSessionCommittableChanges } from './worktree-changes.js';
 import {
+  AUTO_MERGE_BLOCKED_EVENT,
   headPushRefusal,
   readPrMergeIntent,
   writePrAwaitingMergeTimeline,
@@ -234,10 +235,61 @@ export async function maybeAutoMergeAfterChecks(args: {
     session.worktree_path ?? process.cwd(),
   );
   if (merge.kind === 'blocked') {
-    noteRetryRefusal([session.id, intent.originSessionId], prUrl, {
+    const noted = noteRetryRefusal([session.id, intent.originSessionId], prUrl, {
       kind: 'blocked',
       detail: merge.detail,
     });
+    if (noted.length) reportAutoMergeBlocked(args.project.id, noted, prUrl, merge.detail);
+  }
+}
+
+/**
+ * An automated merge was refused and the PR waits for a person: tell the
+ * session owner (inbox) and, for an epic worker, the epic manager. The
+ * timeline note alone left a pushed session sitting with an open PR that
+ * nobody was told about. Never throws.
+ */
+function reportAutoMergeBlocked(
+  projectId: string,
+  sessionIds: Array<string | null | undefined>,
+  prUrl: string,
+  detail: string,
+): void {
+  if (!routeDeps) return;
+  const deps = routeDeps;
+  for (const sessionId of new Set(sessionIds)) {
+    if (!sessionId) continue;
+    try {
+      const session = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+      deps.broadcast({
+        type: AUTO_MERGE_BLOCKED_EVENT,
+        sessionId,
+        projectId,
+        prUrl,
+        detail,
+        sessionName: session?.name ?? null,
+      });
+      const card = deps.stmts.getKanbanCardBySession.get(sessionId) as KanbanCardRow | undefined;
+      if (card?.epic_id) {
+        const epicId = card.epic_id;
+        void import('../epic-manager.js')
+          .then(({ getEpicManager }) =>
+            getEpicManager()?.noteWorkerEvent(epicId, {
+              kind: 'merge_blocked',
+              cardId: card.id,
+              sessionId,
+              detail: `${detail}. PR: ${prUrl}`,
+            }),
+          )
+          .catch((err: unknown) => {
+            console.warn(`[finalize-automation] could not tell the epic manager: ${errText(err)}`);
+          });
+      }
+    } catch (err) {
+      console.warn(
+        `[finalize-automation] could not report the refused merge of ${prUrl}: ${errText(err)}`,
+      );
+    }
   }
 }
 
@@ -251,21 +303,23 @@ function noteRetryRefusal(
   sessionIds: Array<string | null | undefined>,
   prUrl: string,
   reason: Extract<PrWaitReason, { kind: 'blocked' | 'turn_error' }>,
-): void {
-  if (!routeDeps) return;
+): string[] {
+  if (!routeDeps) return [];
   try {
     const fresh = [...new Set(sessionIds)].filter(
       (id): id is string => !!id && !lastNoteIs(id, prUrl, reason.kind),
     );
-    if (fresh.length === 0) return;
+    if (fresh.length === 0) return [];
     writePrAwaitingMergeTimeline(
       { stmts: routeDeps.stmts, broadcast: routeDeps.broadcast },
       { sessionIds: fresh, prUrl, reason },
     );
+    return fresh;
   } catch (err) {
     console.warn(
       `[finalize-automation] could not note the refused merge of ${prUrl}: ${errText(err)}`,
     );
+    return [];
   }
 }
 
@@ -965,7 +1019,15 @@ async function attemptAutoPush(args: {
     // hold. `autoMergeFinalizedPr` swallows its own failures.
     const merge = await autoMergeFinalizedPr(prUrl, ctx.project, true, ctx.session.worktree_path!);
     if (merge.kind === 'checks_pending') notify({ kind: 'checks_pending' });
-    else if (merge.kind === 'blocked') notify({ kind: 'blocked', detail: merge.detail });
+    else if (merge.kind === 'blocked') {
+      notify({ kind: 'blocked', detail: merge.detail });
+      reportAutoMergeBlocked(
+        ctx.project.id,
+        [args.sessionId, intent?.originSessionId],
+        prUrl,
+        merge.detail,
+      );
+    }
     return { kind: 'pushed' };
   } finally {
     lock.handle.release();

@@ -192,6 +192,7 @@ const EVENT_LABEL: Record<EpicWorkerEventKind, string> = {
   machine_wait: 'waiting for the machine',
   finalize_wait: 'waiting for Finalize',
   finalize_parked: 'Finalize parked at ready to push',
+  merge_blocked: 'pushed, auto-merge refused',
 };
 
 // Lower sorts first in the wake message; also decides which of a worker's
@@ -202,6 +203,7 @@ const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
   review_disputed: 2,
   finalize_failed: 3,
   finalize_parked: 4,
+  merge_blocked: 4,
   error: 5,
   needs_input: 6,
   done: 7,

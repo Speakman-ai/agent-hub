@@ -137,6 +137,7 @@ export async function resolveExpectedRemoteSha(
 export function buildForceWithLeasePushArgs(
   branch: string,
   expectedRemoteSha: string | null,
+  headSha: string | null = null,
 ): string[] {
   // Empty expect (`branch:`) = "remote must not have this ref". Required when
   // `ls-remote` returned nothing: a bare lease would consult a possibly-phantom
@@ -145,7 +146,48 @@ export function buildForceWithLeasePushArgs(
   const lease = expectedRemoteSha
     ? `--force-with-lease=${branch}:${expectedRemoteSha}`
     : `--force-with-lease=${branch}:`;
+  // Push the validated commit, not whatever the branch points at by now. The
+  // worktree can move between the push gate and this call (an epic sibling
+  // rebase, a turn); naming the branch would ship a commit no Finalize run
+  // recorded, and the land guard then refuses to merge it.
+  if (isCommitId(headSha)) {
+    return ['push', lease, 'origin', `${headSha}:refs/heads/${branch}`];
+  }
   return ['push', lease, '-u', 'origin', branch];
+}
+
+const SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
+
+function isCommitId(headSha: string | null | undefined): headSha is string {
+  return !!headSha && SHA_RE.test(headSha);
+}
+
+/**
+ * The revision PR metadata describes: the pushed commit, so commits made after
+ * validation never show up in a PR they are not part of.
+ */
+export function prHeadRevision(headSha: string | null | undefined): string {
+  return isCommitId(headSha) ? headSha : 'HEAD';
+}
+
+/**
+ * A push by commit id skips `-u`, so record the upstream the branch-name push
+ * used to set. Best-effort: nothing reads it for correctness.
+ */
+export async function recordPushUpstream(
+  worktreePath: string,
+  branch: string,
+  headSha: string | null | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+): Promise<void> {
+  if (!isCommitId(headSha)) return;
+  const opts = { cwd: worktreePath, env, timeout: 30_000, maxBuffer: MAX_BUFFER };
+  try {
+    await execGit('git', ['config', `branch.${branch}.remote`, 'origin'], opts);
+    await execGit('git', ['config', `branch.${branch}.merge`, `refs/heads/${branch}`], opts);
+  } catch {
+    /* best-effort */
+  }
 }
 
 /**
@@ -489,12 +531,13 @@ export function createPushAndCreatePr(deps: {
     // is pinned to an explicit ls-remote SHA so it does not depend on origin's
     // fetch refspec (which only covers `main`). See resolveExpectedRemoteSha.
     const expectedRemoteSha = await resolveExpectedRemoteSha(args.worktreePath, branch, env);
-    await execGit('git', buildForceWithLeasePushArgs(branch, expectedRemoteSha), {
+    await execGit('git', buildForceWithLeasePushArgs(branch, expectedRemoteSha, args.headSha), {
       cwd: args.worktreePath,
       env,
       timeout: PUSH_TIMEOUT_MS,
       maxBuffer: MAX_BUFFER,
     });
+    await recordPushUpstream(args.worktreePath, branch, args.headSha, env);
 
     const { stdout: existingPrStdout } = await execGit(
       'gh',
@@ -510,8 +553,8 @@ export function createPushAndCreatePr(deps: {
     }
 
     const [commits, diffStat] = await Promise.all([
-      collectPrCommits(args.worktreePath, args.baseBranch, env),
-      collectPrDiffStat(args.worktreePath, args.baseBranch, env),
+      collectPrCommits(args.worktreePath, args.baseBranch, env, prHeadRevision(args.headSha)),
+      collectPrDiffStat(args.worktreePath, args.baseBranch, env, prHeadRevision(args.headSha)),
     ]);
     const override = await resolvePrSummaryOverride(args, commits, diffStat, deps.config, complete);
     const { title, body } = buildPrDetails(

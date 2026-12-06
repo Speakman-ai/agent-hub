@@ -618,6 +618,38 @@ describe('buildForceWithLeasePushArgs', () => {
   });
 });
 
+describe('buildForceWithLeasePushArgs with a validated head', () => {
+  const sha = 'a'.repeat(40);
+
+  it('pushes the commit by id onto the branch', () => {
+    expect(__test.buildForceWithLeasePushArgs('feat/x', 'b'.repeat(40), sha)).toEqual([
+      'push',
+      `--force-with-lease=feat/x:${'b'.repeat(40)}`,
+      'origin',
+      `${sha}:refs/heads/feat/x`,
+    ]);
+  });
+
+  it('keeps the empty-expect lease for a brand-new branch', () => {
+    expect(__test.buildForceWithLeasePushArgs('feat/x', null, sha)).toEqual([
+      'push',
+      '--force-with-lease=feat/x:',
+      'origin',
+      `${sha}:refs/heads/feat/x`,
+    ]);
+  });
+
+  it('falls back to the branch name when the head is not a commit id', () => {
+    expect(__test.buildForceWithLeasePushArgs('feat/x', null, 'HEAD')).toEqual([
+      'push',
+      '--force-with-lease=feat/x:',
+      '-u',
+      'origin',
+      'feat/x',
+    ]);
+  });
+});
+
 describe('createPushAndCreatePr — force-with-lease pinning', () => {
   beforeEach(() => {
     mockExecFile.mockReset();
@@ -972,7 +1004,7 @@ describe('createPushAndCreatePr — project pre-push hook', () => {
       ],
     );
     const pushIdx = calls.findIndex(([cmd, a]) => cmd === 'git' && a[0] === 'push');
-    expect(calls[pushIdx][1].slice(-1)).toEqual(['123-fix-the-thing']);
+    expect(calls[pushIdx][1].slice(-1)).toEqual([`${headSha}:refs/heads/123-fix-the-thing`]);
     const create = calls.find(([cmd, a]) => cmd === 'gh' && a[1] === 'create')!;
     expect(create[1][create[1].indexOf('--head') + 1]).toBe('123-fix-the-thing');
     expect(create[1][create[1].indexOf('--body') + 1]).toContain('Fixes #123');

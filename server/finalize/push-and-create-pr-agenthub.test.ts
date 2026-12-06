@@ -120,6 +120,33 @@ describe('pushAndCreateNativePr (via createPushAndCreatePr host branch)', () => 
     expect(call.baseBranch).toBe('main');
   });
 
+  // A merge of another epic card rebased this worktree after the push gate
+  // validated its head. The commit Finalize validated and recorded must be the
+  // one that reaches the remote, or the land guard refuses the merge.
+  it('pushes the validated commit even when the branch moved after validation', async () => {
+    const { service, createOrGetOpenPr } = makeNativePrStub();
+    const fn = createPushAndCreatePr({ config: TEST_CONFIG, nativePr: service });
+    const args = makeArgs();
+    const validated = args.headSha;
+    writeFileSync(path.join(worktree, 'later.txt'), 'later\n');
+    git(worktree, 'add later.txt');
+    git(worktree, 'commit -m "moved after validation"');
+    expect(git(worktree, 'rev-parse HEAD')).not.toBe(validated);
+
+    await fn(args);
+
+    expect(git(bare, 'rev-parse refs/heads/agent-hub/dev/session-12345678')).toBe(validated);
+    expect(createOrGetOpenPr.mock.calls[0][0]).toMatchObject({ headSha: validated });
+    // PR metadata describes the pushed commit, not the later one.
+    const body = String((createOrGetOpenPr.mock.calls[0][0] as { body?: string }).body);
+    expect(body).toContain('feat.txt');
+    expect(body).not.toContain('later.txt');
+    expect(body).not.toContain('moved after validation');
+    expect(git(worktree, 'config branch.agent-hub/dev/session-12345678.merge')).toBe(
+      'refs/heads/agent-hub/dev/session-12345678',
+    );
+  });
+
   it('throws without pushing when the worktree origin is not the hosted repo', async () => {
     git(worktree, 'remote set-url origin https://github.com/owner/repo.git');
     const { service, createOrGetOpenPr } = makeNativePrStub();

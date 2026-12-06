@@ -14,6 +14,11 @@
  * Finalize `rebase` git step, which reports the changed paths when it refuses
  * a dirty worktree.
  *
+ * A session Finalize owns is left alone: while a run is unfinished (including
+ * parked at ready to push) the reviewed and tested commit is the one that must
+ * ship, so the rebase waits for a later turn tail. A session that already
+ * pushed is not rebased at all; its PR head is what lands.
+ *
  * Nothing here starts Finalize. Base-drift handling at Finalize time is
  * unchanged.
  */
@@ -27,6 +32,7 @@ import { rebaseOntoBase, type RebaseOutcome } from './pre-push-rebase.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
 import { overlapOf } from './changed-path-overlap.js';
 import { finalizeStartingForSession } from './on-demand-review/finalize-hook.js';
+import { hasPushedFinalizeRun } from './finalize/post-push-session-lock.js';
 import {
   releaseSessionWorktreeLock,
   tryAcquireSessionWorktreeLock,
@@ -55,6 +61,8 @@ export type SiblingRebaseStmts = Pick<
   | 'countQueuedMessages'
   | 'addMessage'
   | 'touchSession'
+  | 'getUnfinishedFinalizeRunForSession'
+  | 'getPushedFinalizeRunForSession'
 >;
 
 export interface SiblingRebaseChatMessage {
@@ -202,6 +210,16 @@ export function createEpicSiblingRebaser(deps: EpicSiblingRebaseDeps) {
     } catch (err) {
       console.warn(`[epic-rebase] wake threw for ${session.id.slice(0, 8)}:`, err);
     }
+  }
+
+  /**
+   * Finalize owns the worktree from kickoff until the run settles. The worktree
+   * lock covers only the running phases; a run parked at ready to push holds
+   * none, yet its push must ship the commit it validated.
+   */
+  function finalizeOwns(sessionId: string): boolean {
+    if (finalizeStartingForSession(sessionId)) return true;
+    return !!stmts.getUnfinishedFinalizeRunForSession.get(sessionId);
   }
 
   function isBusy(sessionId: string): boolean {
@@ -417,6 +435,11 @@ export function createEpicSiblingRebaser(deps: EpicSiblingRebaseDeps) {
       // A desktop Finalize rebases the machine worktree itself.
       return 'skipped';
     }
+    if (hasPushedFinalizeRun(stmts, sessionId)) return 'skipped';
+    if (finalizeOwns(sessionId)) {
+      pending.set(sessionId, mergedCardId);
+      return 'deferred';
+    }
     if (row?.runner_kind !== 'desktop' && !existsSync(row?.worktree_path ?? '')) return 'skipped';
     // The turn tail runs after the process left activeProcesses but its task row
     // may still read running; the tail itself proves the turn is over.
@@ -436,6 +459,10 @@ export function createEpicSiblingRebaser(deps: EpicSiblingRebaseDeps) {
       const target = await targetFor(mergedCardId, sessionId);
       if (!target) {
         result = null;
+      } else if (finalizeOwns(sessionId)) {
+        // A Finalize kickoff can win the race for the lock we were waiting on.
+        pending.set(sessionId, mergedCardId);
+        result = 'deferred';
       } else {
         const { session, ctx } = target;
         const onMachine = session.runner_kind === 'desktop';
