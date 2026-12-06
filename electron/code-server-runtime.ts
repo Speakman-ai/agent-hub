@@ -43,6 +43,7 @@ import {
   machineSettingsPath,
   machineSettingsText,
   readManagedSettings,
+  userSettingsPath,
 } from './code-server-defaults.js';
 
 export type CodeServerErrorCode =
@@ -900,6 +901,11 @@ export function createCodeServerRuntime(options: CodeServerRuntimeOptions): Code
    */
   async function writeManagedSettings(userDataDir: string) {
     const managed = await readManagedSettings(userDataDir);
+    if (managed.userSettingsText != null) {
+      const userTarget = userSettingsPath(userDataDir);
+      await fsp.mkdir(path.dirname(userTarget), { recursive: true });
+      await publishFile(userTarget, managed.userSettingsText);
+    }
     const target = machineSettingsPath(userDataDir);
     await fsp.mkdir(path.dirname(target), { recursive: true });
     await publishFile(target, machineSettingsText(managed.settings));

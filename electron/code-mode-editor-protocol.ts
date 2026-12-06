@@ -377,6 +377,7 @@ export const EDITOR_COMMANDS = [
   'editor.action.addSelectionToNextFindMatch',
   'editor.action.selectHighlights',
   'workbench.action.showCommands',
+  'workbench.action.toggleMenuBar',
   'workbench.action.quickOpen',
   'workbench.action.showAllSymbols',
   'workbench.view.explorer',

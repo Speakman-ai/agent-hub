@@ -1,9 +1,13 @@
+import { promises as fsp } from 'fs';
 import { parse } from 'jsonc-parser';
 import { fonts } from '../shared/designTokens.js';
 import { CODE_SERVER_VERSION } from './code-server-release.js';
 import {
   DEFAULT_LAUNCH_FLAGS,
   DEFAULT_SETTINGS,
+  DEFAULT_APPLICATION_SETTINGS,
+  managedUserSettingsText,
+  readManagedSettings,
   DEFAULTS_VERIFIED_ON,
   ENFORCED_SETTINGS,
   codeServerDefaultArgv,
@@ -32,7 +36,12 @@ describe('code-server defaults', () => {
   });
 
   it('give every entry a reason', () => {
-    for (const entry of [...DEFAULT_LAUNCH_FLAGS, ...ENFORCED_SETTINGS, ...DEFAULT_SETTINGS]) {
+    for (const entry of [
+      ...DEFAULT_LAUNCH_FLAGS,
+      ...ENFORCED_SETTINGS,
+      ...DEFAULT_SETTINGS,
+      ...DEFAULT_APPLICATION_SETTINGS,
+    ]) {
       expect(entry.hides.length).toBeGreaterThan(0);
       expect(entry.why.length).toBeGreaterThan(0);
     }
@@ -49,6 +58,9 @@ describe('code-server defaults', () => {
 
   it('enforce the AI switch-off and default the quiet first open, theme and fonts', () => {
     expect(managedMachineSettings(null).settings).toEqual({
+      'window.commandCenter': false,
+      'workbench.layoutControl.enabled': false,
+      'workbench.activityBar.location': 'hidden',
       'workbench.statusBar.visible': false,
       'workbench.startupEditor': 'none',
       'workbench.experimental.modernUI': false,
@@ -154,4 +166,66 @@ it('lets the user restore the editor status bar and preserves that choice on res
       'workbench.statusBar.visible'
     ],
   ).toBe(true);
+});
+
+describe('one-window chrome defaults', () => {
+  const chrome = {
+    'window.commandCenter': false,
+    'workbench.layoutControl.enabled': false,
+    'workbench.activityBar.location': 'hidden',
+    'workbench.statusBar.visible': false,
+  };
+  it('hides the duplicate editor chrome on fresh and existing profiles', () => {
+    expect(managedMachineSettings(null).settings).toMatchObject(chrome);
+    expect(
+      managedMachineSettings('{"editor.tabSize": 2}', '{"workbench.startupEditor":"none"}')
+        .settings,
+    ).toMatchObject(chrome);
+  });
+  it.each(Object.keys(chrome))('keeps an explicit user or machine choice for %s', (key) => {
+    const restored =
+      key === 'window.menuBarVisibility'
+        ? 'classic'
+        : key === 'workbench.activityBar.location'
+          ? 'default'
+          : true;
+    expect(managedMachineSettings(JSON.stringify({ [key]: restored })).settings).not.toHaveProperty(
+      key,
+    );
+    expect(managedMachineSettings(null, JSON.stringify({ [key]: restored })).settings[key]).toEqual(
+      restored,
+    );
+  });
+});
+
+describe('application defaults', () => {
+  it('seeds the menu default where ah3 actually reads application settings', () => {
+    expect(parse(managedUserSettingsText(null)!)).toEqual({ 'window.menuBarVisibility': 'hidden' });
+    expect(managedMachineSettings(null).settings).not.toHaveProperty('window.menuBarVisibility');
+  });
+  it('preserves comments, unrelated settings and explicit user choices', () => {
+    const source = '{\n // keep this comment\n "editor.tabSize": 3,\n}';
+    const seeded = managedUserSettingsText(source)!;
+    expect(seeded).toContain('// keep this comment');
+    expect(parse(seeded)).toEqual({ 'editor.tabSize': 3, 'window.menuBarVisibility': 'hidden' });
+    expect(managedUserSettingsText(seeded)).toBeNull();
+    const chosen = '{"window.menuBarVisibility":"classic"}';
+    expect(managedUserSettingsText(chosen, '{"window.menuBarVisibility":"hidden"}')).toBeNull();
+  });
+  it('migrates an explicit machine choice and never repairs malformed user JSON', () => {
+    expect(parse(managedUserSettingsText(null, '{"window.menuBarVisibility":"compact"}')!)).toEqual(
+      { 'window.menuBarVisibility': 'compact' },
+    );
+    for (const source of ['{', '[]', 'null']) expect(managedUserSettingsText(source)).toBeNull();
+  });
+});
+
+it('does not seed defaults when the user settings cannot be read', async () => {
+  const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+  const read = vi.spyOn(fsp, 'readFile').mockRejectedValueOnce(denied);
+  try {
+    await expect(readManagedSettings('/unreadable-profile')).rejects.toBe(denied);
+  } finally {
+    read.mockRestore();
+  }
 });

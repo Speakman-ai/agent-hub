@@ -620,6 +620,13 @@
           "title": "Agent Hub",
           "icon": "media/agent-hub.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "agentHubCI",
+          "title": "Agent Hub CI",
+          "icon": "media/agent-hub.svg"
+        }
       ]
     },
     "views": {
@@ -631,10 +638,12 @@
         {
           "id": "agentHub.epic",
           "name": "Epic"
-        },
+        }
+      ],
+      "agentHubCI": [
         {
           "id": "agentHub.checks",
-          "name": "Checks"
+          "name": "Agent Hub CI"
         }
       ]
     },
