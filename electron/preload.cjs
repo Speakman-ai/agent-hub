@@ -253,7 +253,77 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...(ipcRenderer.sendSync('code-mode:panel-allowed') === true
     ? { codeMode: codeModePanelApi() }
     : {}),
+  // The main window's page only, where it may open Code mode (main decides):
+  // a session's editor and browser shown inside this window over a
+  // rectangle the page reserves. Absent everywhere else, so the page
+  // feature-detects it.
+  ...(ipcRenderer.sendSync('code-view:allowed') === true ? { codeView: codeViewApi() } : {}),
 });
+
+function codeViewApi() {
+  // Editor events for the page; inserts that arrive before anyone subscribes are held.
+  const listeners = {
+    insertIntoComposer: new Set(),
+    focusPanelTab: new Set(),
+    toggleChat: new Set(),
+  };
+  const early = [];
+  ipcRenderer.on('code-view:event', (_event, data) => {
+    const set = data && listeners[data.type];
+    if (!set) return;
+    if (set.size === 0) {
+      if (data.type === 'insertIntoComposer') early.push(data);
+      return;
+    }
+    for (const l of set) l(data);
+  });
+  const subscribe = (type, callback) => {
+    listeners[type].add(callback);
+    if (type === 'insertIntoComposer') for (const data of early.splice(0)) callback(data);
+    return () => listeners[type].delete(callback);
+  };
+  return {
+    /**
+     * Show a session's workbench in this window, starting its editor or reusing it.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    show: (payload) => ipcRenderer.invoke('code-view:show', payload),
+    /**
+     * Where the workbench goes, in CSS pixels of this page's viewport, or null
+     * to hide it (nothing stops). Send again on every resize and zoom change.
+     * @param {{ x: number, y: number, width: number, height: number } | null} rect
+     */
+    setRect: (rect) => ipcRenderer.send('code-view:rect', rect),
+    /**
+     * Close a session's workbench. Asks about unsaved files first; resolves
+     * { ok: false, error } when the person keeps it open.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    close: (payload) => ipcRenderer.invoke('code-view:close', payload),
+    /** The current state: { shown, visible, loaded }. */
+    getState: () => ipcRenderer.invoke('code-view:state'),
+    /** callback({ shown, visible, loaded }) on every change. Returns an unsubscribe function. */
+    onState: (callback) => {
+      const handler = (_event, state) => callback(state);
+      ipcRenderer.on('code-view:state-changed', handler);
+      return () => ipcRenderer.removeListener('code-view:state-changed', handler);
+    },
+    /**
+     * Still images of the shown workbench in this page's CSS pixels, to draw
+     * under a menu or dialog while the workbench is hidden.
+     * @returns {Promise<Array<{ x: number, y: number, width: number, height: number, dataUrl: string }>>}
+     */
+    snapshot: () => ipcRenderer.invoke('code-view:snapshot'),
+    /** callback({ hubUrl, projectId, sessionId, insert }): a selection or a prompt for the composer. */
+    onInsertIntoComposer: (callback) => subscribe('insertIntoComposer', callback),
+    /** callback({ hubUrl, projectId, sessionId, tab, target? }): show that tab of the session. */
+    onFocusPanelTab: (callback) => subscribe('focusPanelTab', callback),
+    /** callback({ hubUrl, projectId, sessionId }): show or hide the chat beside the workbench. */
+    onToggleChat: (callback) => subscribe('toggleChat', callback),
+  };
+}
 
 function codeModePanelApi() {
   // A selection can arrive before the page subscribes (the panel was still

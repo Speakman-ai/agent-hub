@@ -15,6 +15,7 @@ import {
   ipcMain,
   session,
   safeStorage,
+  screen,
   shell,
   systemPreferences,
   Menu,
@@ -199,6 +200,22 @@ import {
   type CodeModeOpenResult,
 } from './code-mode-bridge.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
+import {
+  CODE_VIEW_ALLOWED_CHANNEL,
+  CODE_VIEW_CLOSE_CHANNEL,
+  CODE_VIEW_RECT_CHANNEL,
+  CODE_VIEW_SHOW_CHANNEL,
+  CODE_VIEW_SNAPSHOT_CHANNEL,
+  CODE_VIEW_STATE_CHANNEL,
+  codeViewSenderAllowed,
+  createCodeViewHost,
+  createMainWindowCloseGuard,
+  parseCodeViewRect,
+  type CodeViewSnapshotPart,
+  type CodeViewState,
+} from './code-view-host.js';
+import { createCodeViewWorkbench } from './code-view-workbench.js';
+import type { WorkbenchOptions } from './code-mode-workbench.js';
 import { lazyFlowSiteSealer } from './flow-site-seal.js';
 import { createHubShipStateFetcher, createShipStateFollowers } from './code-mode-ship-state.js';
 import {
@@ -617,6 +634,95 @@ const codeModeWorkspaces = createCodeModeWorkspaces(path.join(USER_DATA, 'code-s
 void codeModeWorkspaces.clear().catch(() => {});
 // Seals recorded flows' secret fields to the site they were typed on.
 const flowSiteSealer = lazyFlowSiteSealer(path.join(app.getPath('userData'), 'flow-seal.key'));
+/** What a session's workbench needs from main, in its own window or in the main window. */
+function workbenchOptions(sessionId: string, folder: string | undefined): WorkbenchOptions {
+  return {
+    sessionId,
+    ...(folder ? { folder } : {}),
+    // The Problems drawer's frame links: the same path as panel chat's file links.
+    openFile: (req) => codeModeWindows.openFile(sessionId, req),
+    copyText: (text) => clipboard.writeText(text),
+    browserSplit: codeModeBrowserSplit,
+    masking: debugBrowserMasking,
+    maskingUi: debugBrowserMaskingUi,
+    flowSealer: flowSiteSealer,
+    internalPorts: appInternalPorts,
+    setGeolocationAllowed: (webContentsId, allowed) => {
+      if (allowed) geolocationTabs.add(webContentsId);
+      else geolocationTabs.delete(webContentsId);
+    },
+    // Through the browser's own session: its request filter applies and the
+    // Hub credential injector (default session only) never sees the request.
+    loadFavicon: (url) =>
+      fetchFaviconDataUrl(
+        (u, init) =>
+          session
+            .fromPartition(DEBUG_BROWSER_PARTITION)
+            .fetch(u, { credentials: 'omit', redirect: 'error', signal: init.signal }),
+        url,
+        ensureDebugBrowserSession(),
+      ),
+    // Read at call time: the bridge is created below.
+    editorConnected: () => editorBridge.connected(sessionId),
+    runCommand: (command) => void codeModeWindows.runCommand(sessionId, command),
+    onAppShortcut: runAppShortcut,
+    log: (message) => console.log(message),
+  };
+}
+
+/** The main window while it is open. */
+function liveMainWindow(): BrowserWindow | null {
+  return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+}
+
+// The Code view: a session's workbench inside the main window, over a
+// rectangle its page reserves (code-view-host.ts).
+const codeViewHost = createCodeViewHost({
+  createWorkbench: ({ sessionId, folder, events }) => {
+    const win = liveMainWindow();
+    if (!win) throw new Error('The Agent Hub window is closed.');
+    ensureDebugBrowserSession();
+    return createCodeViewWorkbench({
+      ...workbenchOptions(sessionId, folder),
+      mainWindow: win,
+      shellHtml: path.join(__dirname, 'code-mode-shell.html'),
+      shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
+      events,
+      onPaneFocus: () => {
+        if (process.platform === 'darwin') buildMenu();
+      },
+    });
+  },
+  open: (target) => codeModeWindows.open(target),
+  page: {
+    alive: () => !!liveMainWindow(),
+    contentSize: () => {
+      const bounds = liveMainWindow()?.getContentBounds();
+      return { width: bounds?.width ?? 0, height: bounds?.height ?? 0 };
+    },
+    origin: () => {
+      const url = liveMainWindow()?.webContents.getURL();
+      return url ? urlOrigin(url) : null;
+    },
+    zoomFactor: () => liveMainWindow()?.webContents.getZoomFactor() ?? 1,
+    isFocused: () => !!liveMainWindow()?.isFocused(),
+    focus: () => {
+      const win = liveMainWindow();
+      if (!win) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    },
+    send: (channel, payload) => liveMainWindow()?.webContents.send(channel, payload),
+  },
+  confirmClose: (sessionIds) => confirmCodeModeClose(sessionIds, false),
+  // The macOS menu's editor items and Close act on the session on screen.
+  onActiveChange: () => {
+    if (process.platform === 'darwin' && app.isReady()) buildMenu();
+  },
+  log: (message) => console.log(message),
+});
+
 const codeModeWindows = createCodeModeWindows({
   runtime: codeServerRuntime,
   resolveFolder: (target) =>
@@ -635,48 +741,21 @@ const codeModeWindows = createCodeModeWindows({
   createWindow: ({ sessionId, title, hubUrl, projectId, hub, folder }) => {
     ensureDebugBrowserSession();
     return createCodeModeWindow({
-      sessionId,
+      ...workbenchOptions(sessionId, folder),
       title,
       hubUrl,
       projectId,
       hub,
-      ...(folder ? { folder } : {}),
-      // The Problems drawer's frame links: the same path as panel chat's file links.
-      openFile: (req) => codeModeWindows.openFile(sessionId, req),
-      copyText: (text) => clipboard.writeText(text),
       shellHtml: path.join(__dirname, 'code-mode-shell.html'),
       shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
       panelPreload: path.join(__dirname, 'preload.cjs'),
       panels: codeModePanels,
       panelWidth: codeModePanelWidth,
-      browserSplit: codeModeBrowserSplit,
-      masking: debugBrowserMasking,
-      maskingUi: debugBrowserMaskingUi,
-      flowSealer: flowSiteSealer,
-      internalPorts: appInternalPorts,
-      setGeolocationAllowed: (webContentsId, allowed) => {
-        if (allowed) geolocationTabs.add(webContentsId);
-        else geolocationTabs.delete(webContentsId);
-      },
-      // Through the browser's own session: its request filter applies and the
-      // Hub credential injector (default session only) never sees the request.
-      loadFavicon: (url) =>
-        fetchFaviconDataUrl(
-          (u, init) =>
-            session
-              .fromPartition(DEBUG_BROWSER_PARTITION)
-              .fetch(u, { credentials: 'omit', redirect: 'error', signal: init.signal }),
-          url,
-          ensureDebugBrowserSession(),
-        ),
       onShown: (win) => void editorImportWindows.offerOnce(win),
-      // Read at call time: the bridge is created below.
-      editorConnected: () => editorBridge.connected(sessionId),
-      runCommand: (command) => void codeModeWindows.runCommand(sessionId, command),
-      onAppShortcut: runAppShortcut,
-      log: (message) => console.log(message),
     });
   },
+  // Read at call time: the host is created right below.
+  createHostedView: (opts) => codeViewHost.createHandle(opts),
   // Each window's workspace file carries its bridge settings; windows on one folder share a server.
   workspaces: codeModeWorkspaces,
   confirmClose: (sessionIds, quitting) => confirmCodeModeClose(sessionIds, quitting),
@@ -1378,10 +1457,36 @@ function createWindow() {
     }
   });
 
+  // The Code view lives in this window: it follows the window's size, the
+  // page's zoom and the page itself, and closing asks about unsaved files.
+  const win = mainWindow;
+  const refreshCodeView = () => codeViewHost.refreshBounds();
+  win.on('resize', refreshCodeView);
+  // The zoom applies after the event; place the workbench once it has.
+  win.webContents.on('zoom-changed', () => setImmediate(refreshCodeView));
+  win.webContents.on('did-navigate', () => codeViewHost.pageNavigated());
+  win.on('focus', () => codeViewHost.pageFocused());
+  win.on(
+    'close',
+    createMainWindowCloseGuard({
+      needed: () => codeViewHost.closeNeeded(),
+      confirm: () => codeViewHost.confirmMainClose(),
+      close: () => {
+        if (!win.isDestroyed()) win.close();
+      },
+    }),
+  );
+
   mainWindow.on('closed', () => {
     mainWindow = null;
+    codeViewHost.mainWindowClosed();
   });
 }
+
+// Display scale changes move the workbench's views in window coordinates.
+app.whenReady().then(() => {
+  screen.on('display-metrics-changed', () => codeViewHost.refreshBounds());
+});
 
 // IPC handlers
 
@@ -1747,6 +1852,80 @@ ipcMain.handle(CODE_MODE_OPEN_CHANNEL, async (event, payload): Promise<CodeModeO
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 });
+
+/** The Code view gate: the main window's own page, where it may open Code mode. */
+function senderMayUseCodeView(event: {
+  sender: { id: number };
+  senderFrame?: { origin?: string } | null;
+}): boolean {
+  const win = liveMainWindow();
+  return codeViewSenderAllowed({
+    supported: codeModeHere.supported,
+    isMainWindowPage: !!win && event.sender.id === win.webContents.id,
+    isPanel: !!codeModePanels.hubFor(event.sender.id),
+    mayOpenCodeMode: senderMayUseBridge(event) || senderIsLocalUi(event),
+  });
+}
+
+ipcMain.on(CODE_VIEW_ALLOWED_CHANNEL, (event) => {
+  try {
+    event.returnValue = senderMayUseCodeView(event);
+  } catch {
+    event.returnValue = false;
+  }
+});
+
+// The page names a session by ids, as for openCodeMode: a configured remote
+// Hub its own desktop-run session, the local UI a session of the bundled server.
+function authorizeCodeView(event: { senderFrame?: { origin?: string } | null }, payload: unknown) {
+  return authorizeCodeModeOpen(event.senderFrame?.origin, payload, {
+    remoteBases: configuredRemoteBases(),
+    localOrigins: localUiOrigins(),
+  });
+}
+
+ipcMain.handle(CODE_VIEW_SHOW_CHANNEL, async (event, payload): Promise<CodeModeOpenResult> => {
+  try {
+    if (!senderMayUseCodeView(event))
+      return { ok: false, error: 'The Code view is not available here.' };
+    const parsed = authorizeCodeView(event, payload);
+    if (!parsed.ok) return parsed;
+    const { hubUrl, projectId, sessionId, hub } = parsed.value;
+    return await codeViewHost.show({ hubUrl, projectId, sessionId, hub });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.on(CODE_VIEW_RECT_CHANNEL, (event, raw: unknown) => {
+  if (!senderMayUseCodeView(event)) return;
+  const parsed = parseCodeViewRect(raw);
+  if (parsed.ok) codeViewHost.setRect(parsed.rect);
+});
+
+ipcMain.handle(CODE_VIEW_CLOSE_CHANNEL, async (event, payload): Promise<CodeModeOpenResult> => {
+  try {
+    if (!senderMayUseCodeView(event))
+      return { ok: false, error: 'The Code view is not available here.' };
+    const parsed = authorizeCodeView(event, payload);
+    if (!parsed.ok) return parsed;
+    return (await codeViewHost.close(parsed.value))
+      ? { ok: true }
+      : { ok: false, error: 'The session has unsaved files and was kept open.' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle(CODE_VIEW_STATE_CHANNEL, (event): CodeViewState | null =>
+  senderMayUseCodeView(event) ? codeViewHost.state() : null,
+);
+
+ipcMain.handle(
+  CODE_VIEW_SNAPSHOT_CHANNEL,
+  async (event): Promise<CodeViewSnapshotPart[]> =>
+    senderMayUseCodeView(event) ? codeViewHost.snapshot() : [],
+);
 
 /**
  * The bridge gate for one IPC sender. A Code mode panel shares the main
@@ -2137,11 +2316,16 @@ ipcMain.handle('agenthub-probe-remote', (_event, rawUrl, rawApiKey) =>
 // files first through the same editor check the update restart uses.
 function confirmCodeModeClose(sessionIds: () => string[], quitting: boolean): Promise<boolean> {
   return createCodeModeCloseGuard({
-    unsavedFiles: (sessionId, save) => {
+    unsavedFiles: async (sessionId, save) => {
       if (!save) return codeModeUnsavedFiles.query(sessionId, false);
-      // New files get their Save As dialog in the editor, so show it.
+      // New files get their Save As dialog in the editor, so show it: a
+      // session in the main window comes forward even when the Code view is
+      // hidden, one save at a time, until its save is done.
+      const saveAll = () => codeModeUnsavedFiles.query(sessionId, true, { untitled: true });
+      const hosted = codeViewHost.saveInView(sessionId, saveAll);
+      if (hosted) return hosted;
       codeModeWindows.focusEditor(sessionId);
-      return codeModeUnsavedFiles.query(sessionId, true, { untitled: true });
+      return saveAll();
     },
     ask: {
       unsaved: async (editors) => {

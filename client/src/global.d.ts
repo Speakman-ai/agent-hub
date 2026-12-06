@@ -58,6 +58,12 @@ interface ElectronAPI {
   }) => Promise<{ ok: true } | { ok: false; error: string }>;
   /** Desktop Code mode panel only: open files in the editor, take selections from it. */
   codeMode?: import('./utils/fileRef').CodeModePanelApi;
+  /**
+   * Desktop main window only, where Code mode may open: a session's editor and
+   * browser shown inside this window over a rectangle the page reserves.
+   * Present means supported.
+   */
+  codeView?: CodeViewApi;
   /** Desktop only: focus the most recent Code mode window; false when none is open. */
   focusCodeMode?: () => Promise<boolean>;
   /** Desktop only: auto-update state and an on-demand check. */
@@ -83,6 +89,77 @@ interface ElectronAPI {
     callback: (data: { projectId: string; message: string }) => void,
   ) => () => void;
   [key: string]: any;
+}
+
+interface CodeViewSessionRef {
+  hubUrl: string;
+  projectId: string;
+  sessionId: string;
+}
+
+/** Where a session's editor is: opening, downloading the editor, starting, ready or failed. */
+type CodeViewStatus =
+  | { state: 'resolving' }
+  | { state: 'download'; receivedBytes: number; totalBytes: number }
+  | { state: 'verify' }
+  | { state: 'extract' }
+  | { state: 'starting' }
+  | { state: 'ready' }
+  | { state: 'error'; message: string };
+
+type CodeViewSessionState = CodeViewSessionRef & { status: CodeViewStatus };
+
+interface CodeViewState {
+  /** The session shown (or opening); null when none. */
+  shown: CodeViewSessionState | null;
+  /** A session is shown and the page set a rectangle, so its workbench is on screen. */
+  visible: boolean;
+  /** Loaded sessions of this page's Hub, most recently shown first (at most four). */
+  loaded: CodeViewSessionState[];
+}
+
+interface CodeViewRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface CodeViewApi {
+  /** Show a session's workbench, starting its editor or reusing the running one. */
+  show(payload: CodeViewSessionRef): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** The workbench's rectangle in CSS pixels of the viewport; null hides it and stops nothing. Send on every resize and zoom change. */
+  setRect(rect: CodeViewRect | null): void;
+  /** Close a session's workbench after the unsaved files check; ok false when the person kept it. */
+  close(payload: CodeViewSessionRef): Promise<{ ok: true } | { ok: false; error: string }>;
+  getState(): Promise<CodeViewState | null>;
+  onState(callback: (state: CodeViewState) => void): () => void;
+  /** Still images of the shown workbench in CSS pixels, to draw under a menu while it is hidden. */
+  snapshot(): Promise<Array<CodeViewRect & { dataUrl: string }>>;
+  /** A selection or a prompt from the session's editor for the composer. */
+  onInsertIntoComposer(
+    callback: (
+      event: CodeViewSessionRef & {
+        type: 'insertIntoComposer';
+        insert: import('./utils/fileRef').ComposerInsertFromEditor;
+      },
+    ) => void,
+  ): () => void;
+  /** The editor asked for a tab of the session (opened on a card, epic or log when `target` is set). */
+  onFocusPanelTab(
+    callback: (
+      event: CodeViewSessionRef & {
+        type: 'focusPanelTab';
+        tab: 'chat' | 'board' | 'epic' | 'wiki';
+        target?:
+          | { cardId: string }
+          | { epicId: string }
+          | { log: { runId: string; stepIndex: number; name: string | null } };
+      },
+    ) => void,
+  ): () => void;
+  /** The editor's toggle-panel key: show or hide the chat beside the workbench. */
+  onToggleChat(callback: (event: CodeViewSessionRef & { type: 'toggleChat' }) => void): () => void;
 }
 
 /** Vitest mock surface on spied/mocked functions. */

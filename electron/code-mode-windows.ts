@@ -134,6 +134,8 @@ export interface CodeModeOpenTarget {
   tab?: PanelTab;
   /** See `CodeModeOpenRequest.waitForEditor`. */
   waitForEditor?: boolean;
+  /** Show the workbench inside the main window (the Code view) instead of its own window. */
+  hosted?: boolean;
 }
 
 type OpenResult = { ok: true } | { ok: false; error: string };
@@ -153,6 +155,18 @@ export interface CodeModeWindowsDeps {
     projectId: string;
     hub: CodeModeHub;
     /** The session folder on this machine; recorded browser flows are saved in it. */
+    folder?: string;
+  }): CodeModeWindowHandle;
+  /**
+   * The same workbench hosted in the main window (code-view-host.ts). Without
+   * it, hosted opens are refused.
+   */
+  createHostedView?(opts: {
+    sessionId: string;
+    title: string;
+    hubUrl: string;
+    projectId: string;
+    hub: CodeModeHub;
     folder?: string;
   }): CodeModeWindowHandle;
   /** Gives each window a token for the editor extension to reach main with. */
@@ -223,6 +237,8 @@ interface Entry {
   sessionId: string;
   hub: CodeModeHub;
   folder: string;
+  /** Its own window, or hosted in the main window. */
+  kind: 'window' | 'hosted';
   /** This window's workspace file, once written. */
   workspaceFile: string | null;
   win: CodeModeWindowHandle;
@@ -400,19 +416,23 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     const key = codeModeWindowKey(target.hubUrl, target.sessionId);
     const existing = liveEntryByKey(key);
     if (existing) return { ok: true, entry: existing, created: false };
-    const win = deps.createWindow({
+    const kind = target.hosted ? 'hosted' : 'window';
+    const viewOpts = {
       sessionId: target.sessionId,
       title: `${path.basename(resolved.folder)} (Code mode)`,
       hubUrl: target.hubUrl,
       projectId: target.projectId,
       hub: target.hub ?? 'remote',
       folder: resolved.folder,
-    });
+    };
+    const win = kind === 'hosted' ? deps.createHostedView?.(viewOpts) : deps.createWindow(viewOpts);
+    if (!win) return { ok: false, error: 'The Code view is not available in this window.' };
     const entry: Entry = {
       key,
       sessionId: target.sessionId,
       hub: target.hub ?? 'remote',
       folder: resolved.folder,
+      kind,
       workspaceFile: null,
       win,
       bridge:
@@ -504,6 +524,9 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     if (!got.ok) return got;
     const { entry, created } = got;
     entry.win.focus();
+    if (target.hosted && entry.kind === 'window') {
+      return { ok: false, error: 'This session is open in its own Code mode window.' };
+    }
     if (target.tab) entry.win.focusPanelTab(target.tab);
     if (target.waitForEditor) return awaitEditor(entry, target.tab, created);
     const tab = target.tab;
@@ -766,6 +789,13 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     };
   }
 
+  /** Sessions whose workbench is hosted in the main window (the Code view). */
+  function hostedSessions(): string[] {
+    return [...windows.values()]
+      .filter((e) => isLive(e) && e.kind === 'hosted')
+      .map((e) => e.sessionId);
+  }
+
   /** Windows and Linux: the app menu was set again; keep it off Code mode windows. */
   function removeMenuBars(): void {
     for (const entry of windows.values()) if (isLive(entry)) entry.win.removeMenuBar();
@@ -798,6 +828,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     skipCloseChecks,
     focusEditor,
     readySessions,
+    hostedSessions,
     switchFocus,
     closeWindow,
     runCommand,
