@@ -133,6 +133,11 @@ interface CodeViewRect {
 }
 
 interface CodeViewApi {
+  automation?(
+    payload: CodeViewSessionRef & { stop?: boolean },
+  ): Promise<
+    { ok: true; state: { source: string; stopping: boolean } | null } | { ok: false; error: string }
+  >;
   files?(
     payload: CodeViewSessionRef & import('../../shared/codeViewFiles').CodeFilesRequest,
   ): Promise<import('../../shared/codeViewFiles').CodeFilesResult>;
@@ -147,6 +152,7 @@ interface CodeViewApi {
     callback: (event: {
       sessionId: string;
       hubUrl?: string;
+      projectId?: string;
       pane: 'editor' | 'browser' | 'panel' | null;
     }) => void,
   ) => () => void;

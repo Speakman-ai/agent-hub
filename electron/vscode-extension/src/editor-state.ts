@@ -4,7 +4,9 @@ import { worktreeRelative } from './selection.js';
 import type { BridgeSend } from './bridge-client.js';
 import type { CodeEditorState } from '../../../shared/codeViewFiles.js';
 
-export function readEditorState(): CodeEditorState {
+export function readEditorState(
+  tabCompletion: CodeEditorState['tabCompletion'] = null,
+): CodeEditorState {
   const editor = vscode.window.activeTextEditor;
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
@@ -14,6 +16,24 @@ export function readEditorState(): CodeEditorState {
   const textActive = !!editor && editor.document.uri.fsPath === uri?.fsPath;
   return {
     path: file || null,
+    focused: textActive && vscode.window.state.focused,
+    selectionSize: textActive
+      ? (editor.selections ?? [editor.selection]).reduce(
+          (n, selection) =>
+            n +
+            Math.abs(
+              editor.document.offsetAt(selection.end) - editor.document.offsetAt(selection.start),
+            ),
+          0,
+        )
+      : 0,
+    indentation:
+      textActive &&
+      typeof editor.options?.tabSize === 'number' &&
+      typeof editor.options.insertSpaces === 'boolean'
+        ? { tabSize: editor.options.tabSize, insertSpaces: editor.options.insertSpaces }
+        : null,
+    tabCompletion,
     dirty: !!file && (tab?.isDirty ?? !!editor?.document.isDirty),
     line: textActive ? editor.selection.active.line + 1 : 0,
     column: textActive ? editor.selection.active.character + 1 : 0,
@@ -30,15 +50,19 @@ export function readEditorState(): CodeEditorState {
       ),
   };
 }
-export function watchEditorState(send: BridgeSend) {
+export function watchEditorState(
+  send: BridgeSend,
+  completion: () => CodeEditorState['tabCompletion'] = () => null,
+) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let last = '';
   const publish = () => {
-    clearTimeout(timer);
+    if (timer) return;
     timer = setTimeout(() => {
+      timer = undefined;
       if (disposed) return;
-      const state = readEditorState();
+      const state = readEditorState(completion());
       const key = JSON.stringify(state);
       if (key === last) return;
       last = key;
@@ -56,6 +80,9 @@ export function watchEditorState(send: BridgeSend) {
     vscode.window.tabGroups.onDidChangeTabGroups(publish),
     vscode.window.onDidChangeActiveTextEditor(publish),
     vscode.window.onDidChangeTextEditorSelection(publish),
+    vscode.window.onDidChangeTextEditorOptions(publish),
+    vscode.window.onDidChangeWindowState(publish),
+    vscode.workspace.onDidChangeConfiguration(publish),
     vscode.workspace.onDidChangeTextDocument(publish),
     vscode.workspace.onDidSaveTextDocument(publish),
     vscode.workspace.onDidCloseTextDocument(publish),
@@ -68,6 +95,7 @@ export function watchEditorState(send: BridgeSend) {
   }, 1000);
   publish();
   return {
+    publish,
     dispose() {
       disposed = true;
       clearTimeout(timer);

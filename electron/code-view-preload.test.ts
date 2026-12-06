@@ -58,6 +58,7 @@ describe('preload codeView API', () => {
     expect('codeView' in run(false).api).toBe(false);
     expect(Object.keys(run(true).codeView).sort()).toEqual([
       'activeEditorRef',
+      'automation',
       'close',
       'confirmPageFocus',
       'files',
@@ -198,4 +199,13 @@ it('forwards scoped Files operations and removes both live subscriptions', async
     emit(channel, ref);
     expect(listener).toHaveBeenCalledTimes(1);
   }
+});
+
+it('scopes automation reads and Stop requests through the trusted Code view API', async () => {
+  const { codeView, invoke } = run(true);
+  const ref = { hubUrl: 'https://hub.test', projectId: 'p', sessionId: 's' };
+  await codeView.automation(ref);
+  expect(invoke).toHaveBeenLastCalledWith('code-view:automation', ref);
+  await codeView.automation({ ...ref, stop: true });
+  expect(invoke).toHaveBeenLastCalledWith('code-view:automation', { ...ref, stop: true });
 });

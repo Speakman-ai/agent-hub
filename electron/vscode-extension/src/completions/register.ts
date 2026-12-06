@@ -9,6 +9,7 @@
  * prompts or completions.
  */
 import * as vscode from 'vscode';
+import type { CodeEditorState } from '../../../../shared/codeViewFiles.js';
 import type { AiGuard } from '../ai-guard.js';
 import type { BridgeSend } from '../bridge-client.js';
 import { createCompletionEngine, type EngineState, type StreamFn } from './engine.js';
@@ -45,6 +46,7 @@ const RECENT_DOCS = 20;
 const MAX_NEIGHBORS = 3;
 
 export interface CompletionsDeps {
+  onStatus?(state: CodeEditorState['tabCompletion']): void;
   send: BridgeSend | null;
   /** Null when the editor is not connected to Agent Hub. */
   stream: StreamFn | null;
@@ -271,7 +273,21 @@ export function registerCompletions(context: vscode.ExtensionContext, deps: Comp
     item.backgroundColor = status.warning
       ? new vscode.ThemeColor('statusBarItem.warningBackground')
       : undefined;
-    item.show();
+    // Agent Hub draws this item in its whole-window bar. Commands stay registered.
+    const labels: Partial<Record<typeof status.kind, string>> = {
+      on: 'Tab: on',
+      off: 'Tab: off',
+      busy: 'Tab: working',
+      'off-language': 'Tab: off for language',
+      'inline-suggest-off': 'Tab: paused',
+      skipped: 'Tab: skipped',
+      error: 'Tab: error',
+    };
+    deps.onStatus?.({
+      enabled: s.enabled,
+      text: (labels[status.kind] ?? status.text.replace(/\$\([^)]*\)\s*/g, '')).slice(0, 200),
+      tooltip: status.tooltip.slice(0, 2000),
+    });
 
     // Count down a rate-limit pause, then show the item as on again.
     const paused = state.pausedUntil !== null && state.pausedUntil > now();

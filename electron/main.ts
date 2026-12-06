@@ -1,3 +1,4 @@
+import { codeViewAutomation } from './code-view-automation.js';
 import { createFilesController } from './code-view-files-ipc.js';
 /**
  * Electron main process for Agent Hub.
@@ -744,7 +745,7 @@ const codeFiles = createFilesController({
   runCommand: (id, command) => codeModeWindows.runCommand(id, command),
 });
 const codeViewHost = createCodeViewHost({
-  createWorkbench: ({ sessionId, folder, hubUrl, events }) => {
+  createWorkbench: ({ sessionId, folder, hubUrl, projectId, events }) => {
     const win = liveMainWindow();
     if (!win) throw new Error('The Agent Hub window is closed.');
     ensureDebugBrowserSession();
@@ -752,6 +753,10 @@ const codeViewHost = createCodeViewHost({
       ...workbenchOptions(sessionId, folder),
       mainWindow: win,
       hubUrl,
+      projectId,
+      onTextFocus: (focused) => {
+        codeFiles.editorFocus({ sessionId, hubUrl, projectId }, focused);
+      },
       shellHtml: path.join(__dirname, 'code-mode-shell.html'),
       shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
       events,
@@ -2103,6 +2108,18 @@ function loadedCodeViewSessionId(
   }
   return { ok: true, sessionId: parsed.value.sessionId };
 }
+
+ipcMain.handle('code-view:automation', (event, payload) => {
+  if (!senderMayUseCodeView(event)) return { ok: false, error: 'Not available here.' };
+  const parsed = authorizeCodeView(event, payload);
+  if (!parsed.ok) return parsed;
+  return codeViewAutomation(
+    parsed.value,
+    payload.stop === true,
+    desktopRunner.automatedTurns(),
+    (hubUrl, turnId) => desktopRunner.stopAutomatedTurn(hubUrl, turnId),
+  );
+});
 
 ipcMain.handle('code-view:files', async (event, payload) => {
   try {

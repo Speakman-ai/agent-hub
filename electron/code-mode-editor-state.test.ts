@@ -42,3 +42,27 @@ it('preserves preview or pinned intent through each open-file parser', () => {
     ).toMatchObject({ preview });
   }
 });
+
+it('validates and preserves the extended status fields', () => {
+  const extra = {
+    ...state,
+    focused: false,
+    selectionSize: 8,
+    indentation: { tabSize: 4, insertSpaces: true },
+    tabCompletion: { enabled: true, text: 'Tab: on', tooltip: 'Ready' },
+  };
+  expect(parseEditorBridgeRequest({ type: 'editorState', state: extra })).toMatchObject({
+    ok: true,
+    value: { state: extra },
+  });
+  for (const invalid of [
+    { selectionSize: -1 },
+    { focused: 'yes' },
+    { indentation: { tabSize: -4, insertSpaces: true } },
+    { tabCompletion: { enabled: true, text: 'x'.repeat(201), tooltip: '' } },
+  ]) {
+    expect(
+      parseEditorBridgeRequest({ type: 'editorState', state: { ...extra, ...invalid } }),
+    ).toMatchObject({ ok: false });
+  }
+});

@@ -100,6 +100,12 @@ export const ENFORCED_SETTINGS: readonly SettingDefault[] = [
 /** Applied unless the user's settings.json sets the key. */
 export const DEFAULT_SETTINGS: readonly SettingDefault[] = [
   {
+    key: 'workbench.statusBar.visible',
+    value: false,
+    hides: 'the editor status bar beneath only the editor pane',
+    why: 'Agent Hub draws one status bar across the whole window. The user can restore editor chrome in Settings.',
+  },
+  {
     key: 'workbench.experimental.modernUI',
     value: false,
     hides: 'upstream floating panels and connected tabs with a shorter tab strip',

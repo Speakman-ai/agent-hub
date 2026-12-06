@@ -1077,6 +1077,8 @@ export function buildCardDescription(messages: MessageRow[], diffStat: string): 
 // Worktree change detection
 
 export interface WorktreeChanges {
+  /** Count against upstream or default branch; null when neither comparison is available. */
+  commitsAhead?: number | null;
   hasUncommitted: boolean;
   hasUnpushed: boolean;
   branch: string;
@@ -1099,10 +1101,13 @@ export async function checkWorktreeChanges(io: SessionWorktreeIo): Promise<Workt
   const hasUncommitted = !!porcelain;
 
   let hasUnpushed = false;
+  let commitsAhead: number | null = null;
+  const countCommits = (log: string) => (log.trim() ? log.trim().split('\n').length : 0);
   const upstreamLog = await io.git(['log', '@{upstream}..HEAD', '--oneline']);
   const hasUpstream = upstreamLog.exitCode === 0;
   if (hasUpstream) {
     hasUnpushed = !!upstreamLog.stdout.trim();
+    commitsAhead = countCommits(upstreamLog.stdout);
   } else {
     // No upstream configured for this branch — fall back to default-branch
     // comparison so a fresh, never-pushed branch with local commits still
@@ -1116,6 +1121,7 @@ export async function checkWorktreeChanges(io: SessionWorktreeIo): Promise<Workt
         const log = await io.git(['log', `${ref}..HEAD`, '--oneline']);
         if (log.exitCode !== 0) continue; // ref not available — try next candidate
         hasUnpushed = !!log.stdout.trim();
+        commitsAhead = countCommits(log.stdout);
         break;
       }
     }
@@ -1130,6 +1136,7 @@ export async function checkWorktreeChanges(io: SessionWorktreeIo): Promise<Workt
   return {
     hasUncommitted,
     hasUnpushed,
+    commitsAhead,
     branch: branchOut.stdout.trim(),
     headSha,
     porcelain,

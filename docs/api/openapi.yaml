@@ -33643,6 +33643,63 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/worktree-changes:
+    get:
+      tags:
+        - Sessions
+      summary: Read session branch and worktree changes, including commits ahead
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Git status from the session worktree, including desktop-run worktrees.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  branch:
+                    type: string
+                    nullable: true
+                  commitsAhead:
+                    type: integer
+                    nullable: true
+                    minimum: 0
+                    description: Commits ahead of upstream, or default branch without upstream; null if unavailable.
+                  hasUncommitted:
+                    type: boolean
+                  hasUnpushed:
+                    type: boolean
+                  committable:
+                    type: boolean
+                  headSha:
+                    type: string
+                    nullable: true
+                required:
+                  - branch
+                  - commitsAhead
+                  - hasUncommitted
+                  - hasUnpushed
+                  - committable
+                  - headSha
+        "404":
+          description: Session or worktree not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: Worktree status failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
   /api/bug-reports:
     options:
       tags:

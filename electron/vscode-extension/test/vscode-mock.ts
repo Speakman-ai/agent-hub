@@ -188,6 +188,7 @@ export function resetVscodeMock(): void {
   mockState.commands.clear();
   mockState.statusItems.length = 0;
   mockState.windowStateListeners.length = 0;
+  window.state.focused = true;
   mockState.workspaceFolders = undefined;
   mockState.settings.clear();
   mockState.output.clear();
@@ -707,6 +708,8 @@ export function mockDocument(fsPath: string, text: string, languageId = 'typescr
     uri: Uri.file(fsPath),
     languageId,
     lineCount: lines.length,
+    offsetAt: (pos: Position) =>
+      lines.slice(0, pos.line).reduce((n, line) => n + line.length + 1, 0) + pos.character,
     getText: (range?: Range) => {
       if (!range) return text;
       const out: string[] = [];
@@ -852,7 +855,9 @@ export const window = {
   get visibleTextEditors() {
     return mockState.visibleEditors;
   },
-  onDidChangeTextEditorSelection: vi.fn(() => disposable()),
+  state: { focused: true },
+  onDidChangeTextEditorOptions: vi.fn(() => disposable()),
+  onDidChangeTextEditorSelection: vi.fn((_listener: Listener<unknown>) => disposable()),
   onDidChangeVisibleTextEditors: vi.fn(() => disposable()),
   createTextEditorDecorationType: vi.fn((options: unknown) => {
     const type = { key: `decoration-${mockState.decorationTypes.length}`, options, dispose() {} };

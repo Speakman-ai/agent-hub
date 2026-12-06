@@ -26,7 +26,7 @@ it('publishes the active worktree file, dirty state, position, language and prob
     [Uri.file('/work/src/a.ts'), [{}]],
     [Uri.file('/outside/secret'), [{}]],
   ] as never);
-  expect(readEditorState()).toEqual({
+  expect(readEditorState()).toMatchObject({
     path: 'src/a.ts',
     dirty: true,
     line: 3,
@@ -75,4 +75,30 @@ it('tracks a custom or binary tab even without an active text editor', () => {
     column: 0,
     language: '',
   });
+});
+
+it('reports selection size and indentation and retains the active tab when focus leaves', () => {
+  const doc = mockDocument('/work/a.ts', 'hello world');
+  const editor = mockEditor(doc);
+  Object.assign(editor, { options: { tabSize: 4, insertSpaces: true } });
+  mockState.activeTextEditor = editor;
+  expect(readEditorState()).toMatchObject({
+    selectionSize: 0,
+    indentation: { tabSize: 4, insertSpaces: true },
+    focused: true,
+  });
+  editorWindow.state.focused = false;
+  expect(readEditorState()).toMatchObject({ path: 'a.ts', focused: false });
+});
+it('publishes during continuous cursor movement instead of waiting for movement to stop', async () => {
+  const send = vi.fn(async () => ({ ok: true as const }));
+  mockState.activeTextEditor = mockEditor(mockDocument('/work/a.ts', 'hello'));
+  const watcher = watchEditorState(send);
+  const changed = vi.mocked(editorWindow.onDidChangeTextEditorSelection).mock.calls.at(-1)![0];
+  for (let i = 0; i < 10; i++) {
+    changed({});
+    await vi.advanceTimersByTimeAsync(20);
+  }
+  expect(send).toHaveBeenCalled();
+  watcher.dispose();
 });

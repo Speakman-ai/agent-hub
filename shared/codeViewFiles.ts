@@ -15,8 +15,17 @@ export interface CodeEditorState {
   column: number;
   language: string;
   problems: number;
+  /** Optional for compatibility with older desktop/extension builds. Path remains the active tab. */
+  focused?: boolean;
+  selectionSize?: number;
+  indentation?: { tabSize: number; insertSpaces: boolean } | null;
+  tabCompletion?: { enabled: boolean; text: string; tooltip: string } | null;
 }
 export type CodeFilesRequest =
+  | {
+      op: 'statusAction';
+      action: 'language' | 'indentation' | 'problems' | 'toggleTab' | 'tabOptions';
+    }
   | { op: 'list'; path: string }
   | { op: 'watch' | 'unwatch' | 'state' }
   | { op: 'newFile' | 'newFolder' | 'reveal' | 'copyPath' | 'copyRelativePath'; path: string }

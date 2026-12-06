@@ -7,6 +7,7 @@ class FakeWebContents extends EventEmitter {
   loads: string[] = [];
   sent: Array<{ channel: string; payload: unknown }> = [];
   ipc = new EventEmitter();
+  mainFrame = {};
   focused = 0;
   closed = false;
   openHandler: ((d: { url: string }) => { action: string }) | null = null;
@@ -157,7 +158,7 @@ const { codeModeMenuTemplate } = await import('./code-mode-shortcuts.js');
 const { CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT } =
   await import('./code-mode-layout.js');
 
-function open() {
+function open(onTextFocus = vi.fn()) {
   FakeView.all = [];
   FakeContainer.all = [];
   const main = new FakeMainWindow();
@@ -171,6 +172,7 @@ function open() {
   };
   const wb = createCodeViewWorkbench({
     sessionId: 's-1',
+    onTextFocus,
     runCommand,
     editorConnected: () => true,
     mainWindow: main as never,
@@ -517,4 +519,17 @@ it('Close Window from a hosted pane goes through the main window close guard', a
   );
   expect(main.close).toHaveBeenCalledOnce();
   expect(events.close).not.toHaveBeenCalled();
+});
+
+it('accepts text focus only from the editor main frame', () => {
+  const changed = vi.fn();
+  const { editor } = open(changed);
+  const wc = editor.webContents;
+  wc.ipc.emit('code-view:text-focus', { senderFrame: {} }, true);
+  wc.ipc.emit('code-view:text-focus', { senderFrame: wc.mainFrame }, 'true');
+  expect(changed).not.toHaveBeenCalled();
+  wc.ipc.emit('code-view:text-focus', { senderFrame: wc.mainFrame }, true);
+  expect(changed).toHaveBeenLastCalledWith(true);
+  wc.ipc.emit('code-view:text-focus', { senderFrame: wc.mainFrame }, false);
+  expect(changed).toHaveBeenLastCalledWith(false);
 });

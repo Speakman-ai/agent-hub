@@ -231,7 +231,7 @@ describe('review status bar item', () => {
     const h = harness();
     expect(h.item.visible).toBe(false);
     h.shipState.set(state(review()));
-    expect(h.item.visible).toBe(true);
+    expect(h.item.visible).toBe(false);
     expect(h.item.text).toBe('$(sync~spin) Reviewing 0:42');
     expect(h.item.command).toBe(REVIEW_CHANGES_COMMANDS.cancelReview);
     await h.run(REVIEW_CHANGES_COMMANDS.cancelReview);

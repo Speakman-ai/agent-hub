@@ -384,6 +384,10 @@ export const EDITOR_COMMANDS = [
   'workbench.view.scm',
   'workbench.view.extensions',
   'workbench.actions.view.problems',
+  'workbench.action.editor.changeLanguageMode',
+  'editor.action.indentation',
+  'agentHub.completions.toggle',
+  'agentHub.completions.menu',
   'workbench.action.terminal.toggleTerminal',
   'workbench.action.toggleSidebarVisibility',
   'workbench.action.closeSidebar',
@@ -703,6 +707,35 @@ export function parseCodeEditorState(raw: unknown): CodeEditorState | null {
     if (typeof r[field] !== 'number' || !Number.isSafeInteger(r[field]) || (r[field] as number) < 0)
       return null;
   }
+  if (r.focused !== undefined && typeof r.focused !== 'boolean') return null;
+  if (
+    r.selectionSize !== undefined &&
+    (typeof r.selectionSize !== 'number' ||
+      !Number.isSafeInteger(r.selectionSize) ||
+      r.selectionSize < 0)
+  )
+    return null;
+  const indentation = r.indentation as CodeEditorState['indentation'];
+  if (
+    indentation != null &&
+    (typeof indentation !== 'object' ||
+      !Number.isSafeInteger(indentation.tabSize) ||
+      indentation.tabSize < 1 ||
+      indentation.tabSize > 1000 ||
+      typeof indentation.insertSpaces !== 'boolean')
+  )
+    return null;
+  const tabCompletion = r.tabCompletion as CodeEditorState['tabCompletion'];
+  if (
+    tabCompletion != null &&
+    (typeof tabCompletion !== 'object' ||
+      typeof tabCompletion.enabled !== 'boolean' ||
+      typeof tabCompletion.text !== 'string' ||
+      tabCompletion.text.length > 200 ||
+      typeof tabCompletion.tooltip !== 'string' ||
+      tabCompletion.tooltip.length > 2000)
+  )
+    return null;
   return {
     path: r.path as string | null,
     dirty: r.dirty,
@@ -710,6 +743,10 @@ export function parseCodeEditorState(raw: unknown): CodeEditorState | null {
     line: r.line as number,
     column: r.column as number,
     problems: r.problems as number,
+    ...(r.focused !== undefined ? { focused: r.focused as boolean } : {}),
+    ...(r.selectionSize !== undefined ? { selectionSize: r.selectionSize as number } : {}),
+    ...(indentation !== undefined ? { indentation } : {}),
+    ...(tabCompletion !== undefined ? { tabCompletion } : {}),
   };
 }
 

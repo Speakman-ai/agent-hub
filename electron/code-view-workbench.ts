@@ -1,3 +1,4 @@
+import path from 'node:path';
 /**
  * The Electron side of one session's workbench in the main window (the Code
  * view, see code-view-host.ts). Everything sits in one container View the
@@ -25,9 +26,11 @@ export function createCodeViewWorkbench(
     /** The main window the workbench is shown in. */
     mainWindow: BrowserWindow;
     hubUrl?: string;
+    projectId?: string;
     shellHtml: string;
     shellPreload: string;
     events: HostedWorkbenchEvents;
+    onTextFocus?(focused: boolean): void;
   },
 ): HostedWorkbench {
   const log = opts.log ?? (() => {});
@@ -45,6 +48,7 @@ export function createCodeViewWorkbench(
   const editor = new WebContentsView({
     webPreferences: {
       partition: CODE_MODE_PARTITION,
+      preload: path.join(path.dirname(opts.shellPreload), 'code-view-editor-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -52,6 +56,10 @@ export function createCodeViewWorkbench(
   });
   editor.setBackgroundColor(colors.canvas);
   applyEditorUiFont(editor.webContents);
+  editor.webContents.ipc.on('code-view:text-focus', (event, focused: unknown) => {
+    if (event.senderFrame !== editor.webContents.mainFrame || typeof focused !== 'boolean') return;
+    opts.onTextFocus?.(focused);
+  });
 
   let bounds: Rect | null = null;
   // The last size laid out; a hidden workbench keeps it so nothing reflows.
@@ -68,6 +76,7 @@ export function createCodeViewWorkbench(
       main.webContents.send('code-view:pane-focus', {
         sessionId: opts.sessionId,
         hubUrl: opts.hubUrl,
+        projectId: opts.projectId,
         pane: workbench.pane(),
       });
       opts.onPaneFocus?.();

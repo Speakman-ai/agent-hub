@@ -1928,3 +1928,35 @@ registerPath({
     500: errorResponse('Task storage unavailable.'),
   },
 });
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/worktree-changes',
+  tags: ['Sessions'],
+  summary: 'Read session branch and worktree changes, including commits ahead',
+  request: { params: sessionIdParams },
+  responses: {
+    200: {
+      description: 'Git status from the session worktree, including desktop-run worktrees.',
+      content: jsonContent(
+        z.object({
+          branch: z.string().nullable(),
+          commitsAhead: z
+            .number()
+            .int()
+            .nonnegative()
+            .nullable()
+            .describe(
+              'Commits ahead of upstream, or default branch without upstream; null if unavailable.',
+            ),
+          hasUncommitted: z.boolean(),
+          hasUnpushed: z.boolean(),
+          committable: z.boolean(),
+          headSha: z.string().nullable(),
+        }),
+      ),
+    },
+    404: errorResponse('Session or worktree not found.'),
+    500: errorResponse('Worktree status failed.'),
+  },
+});
