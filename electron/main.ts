@@ -159,6 +159,7 @@ import {
   DESKTOP_RUNNER_IPC_PREVIEW_OP,
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
 } from '../shared/utils/desktopRunnerProtocol.js';
+import { colors } from '../shared/designTokens.js';
 import { createDebugBrowserInspector, handleDevtoolsOpMessage } from './debug-browser-inspect.js';
 import { createDevtoolsRouter } from './debug-browser-control.js';
 import { createDebugBrowserPerf, nodePerfFiles } from './debug-browser-perf.js';
@@ -823,7 +824,7 @@ const openSettingsView = createRemoteHubsSettingsOpener({
       width: 1100,
       height: 800,
       title: 'Agent Hub',
-      backgroundColor: '#030712',
+      backgroundColor: colors.canvas,
       webPreferences: {
         preload: path.join(__dirname, 'preload.cjs'),
         contextIsolation: true,
@@ -1294,7 +1295,7 @@ function createWindow() {
     minWidth: 800,
     minHeight: 600,
     title: 'Agent Hub',
-    backgroundColor: '#030712', // gray-950
+    backgroundColor: colors.canvas,
     titleBarStyle: 'hiddenInset', // macOS: integrated title bar
     trafficLightPosition: { x: 16, y: 16 },
     webPreferences: {

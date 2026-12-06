@@ -11,6 +11,8 @@
  * navigation to `TAKEOVER_URL`, which is cancelled here and reported.
  */
 
+import { colors, fontSizes, fonts, palette, withAlpha } from '../shared/designTokens.js';
+
 /**
  * A web address, so Chromium reports the navigation (`will-navigate`) instead
  * of handing an unknown scheme to the system; it is cancelled before any
@@ -18,10 +20,13 @@
  */
 export const TAKEOVER_URL = 'https://agenthub-take-over.invalid/';
 
+const BAR_BG = palette.blue900;
+const BAR_FG = palette.blue50;
+
 const OVERLAY_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;height:100%;background:rgba(17,24,39,0.08);cursor:not-allowed;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-#bar{position:fixed;top:8px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;padding:6px 8px 6px 12px;border-radius:16px;background:#1e3a8a;color:#eff6ff;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:default}
-button{border:0;border-radius:10px;padding:3px 10px;background:#eff6ff;color:#1e3a8a;font:inherit;font-weight:600;cursor:pointer}
+html,body{margin:0;height:100%;background:${withAlpha(colors.subtle, 0.08)};cursor:not-allowed;font:${fontSizes.ui}px ${fonts.sans}}
+#bar{position:fixed;top:8px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;padding:6px 8px 6px 12px;border-radius:16px;background:${BAR_BG};color:${BAR_FG};box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:default}
+button{border:0;border-radius:10px;padding:3px 10px;background:${BAR_FG};color:${BAR_BG};font:inherit;font-weight:600;cursor:pointer}
 </style></head><body><div id="bar" role="status"><span>The agent is using this tab</span><button id="take" type="button">Take over</button></div>
 <script>document.getElementById('take').addEventListener('click',function(){location.href=${JSON.stringify(TAKEOVER_URL)};});</script>
 </body></html>`;

@@ -71,6 +71,7 @@
     "editor-build:bump": "node editor-build/scripts/editor-build.mjs bump",
     "editor-build:weekly-check": "node editor-build/scripts/editor-build.mjs weekly-check",
     "check:mirrored-modules": "npx tsx scripts/check-mirrored-modules.ts",
+    "generate:design-tokens": "npx tsx scripts/generate-design-tokens.ts",
     "check:deferral-comments": "npx tsx scripts/check-deferral-comments.ts",
     "check:added-lines": "npx tsx scripts/check-added-lines.mjs",
     "bench:preview-burst": "node scripts/preview-burst-bench.mjs",
