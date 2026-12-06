@@ -57,7 +57,6 @@ function header(overrides: Record<string, any> = {}) {
       onRename: vi.fn().mockResolvedValue(undefined),
       finalizeStatus: 'ready_to_push',
       finalizeAction: <button>Finalize</button>,
-      automationAction: <button>Automation</button>,
     },
     ...overrides,
   };
@@ -135,10 +134,12 @@ describe('desktop session title bar', () => {
       'Select reasoning effort',
       'Forward session to another agent',
       '+ New',
-      'Automation',
     ]) {
       expect(menu.getByRole('button', { name })).toBeTruthy();
     }
+    // The session mode picker lives in the chat composer row, not the title bar.
+    expect(within(bar).queryByTestId('finalize-automation-select')).toBeNull();
+    expect(menu.queryByTestId('finalize-automation-select')).toBeNull();
     expect(menu.getByTitle('Model: GPT-6 Astra')).toBeTruthy();
     expect(menu.getByTestId('session-computer-tool-toggle')).toBeTruthy();
     expect(menu.getByTestId('session-computer-tool-reset')).toBeTruthy();
