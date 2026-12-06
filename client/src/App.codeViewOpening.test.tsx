@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, act, waitFor, cleanup, screen, fireEvent } from '@testing-library/react';
+import { render, act, waitFor, cleanup, screen, fireEvent, within } from '@testing-library/react';
 
 const ctl = vi.hoisted(() => ({
   ws: null as any,
@@ -121,6 +121,7 @@ const ctl = vi.hoisted(() => ({
       getSessionHandoffs: vi.fn().mockResolvedValue([]),
       getSessionProgress: vi.fn().mockResolvedValue({ steps: [] }),
       ensureSessionWorkspace: vi.fn().mockResolvedValue({ ok: true, skipped: true } as any),
+      updateSession: vi.fn(async (id: string, patch: any) => ({ ...ctl.CONSULT, id, ...patch })),
     },
   };
 });
@@ -401,6 +402,44 @@ it('mounts one whole-window status bar beneath the desktop workspace', async () 
   expect(bar).toHaveTextContent('Claude');
   expect(bar).toHaveStyle({ height: '24px' });
 });
+
+it.each(['chat', 'code'] as const)(
+  'keeps the session mode picker in the composer row in desktop %s, not the title bar',
+  async (view) => {
+    await start();
+    if (view === 'code') {
+      fireEvent.click(screen.getByTestId('code-view-toggle-code'));
+      await waitFor(() => expect(screen.getByTestId('code-view-chat-column')).toBeTruthy());
+    }
+    const titleBar = screen.getByTestId('desktop-session-titlebar');
+    expect(within(titleBar).queryByTestId('finalize-automation-select')).toBeNull();
+    fireEvent.click(within(titleBar).getByRole('button', { name: 'Session menu' }));
+    expect(
+      within(screen.getByRole('dialog', { name: 'Session actions' })).queryByTestId(
+        'finalize-automation-select',
+      ),
+    ).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getAllByTestId('finalize-automation-select')).toHaveLength(1);
+    const row = screen.getByTestId('session-composer-controls');
+    if (view === 'code') expect(screen.getByTestId('code-view-chat-column')).toContainElement(row);
+    expect(row).toHaveClass('flex-wrap');
+    expect(row).not.toHaveClass('sm:flex-nowrap');
+    const picker = within(row).getByTestId('finalize-automation-select');
+    expect(picker).toHaveTextContent('Consult');
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByTestId('finalize-automation-option-merge'));
+    await waitFor(() =>
+      expect(api.updateSession).toHaveBeenCalledWith(
+        ctl.CONSULT.id,
+        expect.objectContaining({ finalize_automation: 'merge' }),
+      ),
+    );
+    await waitFor(() =>
+      expect(within(row).getByTestId('finalize-automation-select')).toHaveTextContent('Auto Merge'),
+    );
+  },
+);
 
 it('offers the legacy Open in Code mode action when the desktop has no codeView API', async () => {
   delete bridge.codeView;

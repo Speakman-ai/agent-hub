@@ -7880,7 +7880,6 @@ function HubApp({
   const sessionAutomationAction =
     activeSessionId && activeChatProject?.id ? (
       <FinalizeAutomationSelect
-        variant={desktopSessionBar ? 'menu' : 'default'}
         sessionId={activeSessionId}
         session={activeSession}
         agent={activeAgent}
@@ -7899,7 +7898,6 @@ function HubApp({
               projectName: activeChatProject?.name,
               onRename: (name: string) => handleRenameSession(activeSessionId, name),
               finalizeAction: sessionFinalizeAction,
-              automationAction: sessionAutomationAction,
               finalizeStatus:
                 finalizeStatusBySession[activeSessionId] ?? activeSession?.finalize_status,
             }
@@ -9778,7 +9776,16 @@ function HubApp({
                               />
                             </div>
                           ) : null}
-                          <div className="px-3 md:px-6 pb-2 flex flex-wrap justify-center gap-2 sm:flex-nowrap sm:justify-start sm:items-center pt-2">
+                          {/* The desktop chat column can be narrow at any window width, so
+                              its row wraps instead of following the viewport breakpoint. */}
+                          <div
+                            data-testid="session-composer-controls"
+                            className={
+                              desktopSessionBar
+                                ? 'px-3 pb-2 pt-2 flex flex-wrap items-center justify-start gap-2'
+                                : 'px-3 md:px-6 pb-2 flex flex-wrap justify-center gap-2 sm:flex-nowrap sm:justify-start sm:items-center pt-2'
+                            }
+                          >
                             <SessionActionsMenu
                               inline={chatProjectIsWorkflow}
                               items={[
@@ -10007,7 +10014,7 @@ function HubApp({
                             )}
                             {activeSessionId && activeChatProject?.id ? (
                               <>
-                                {!desktopSessionBar && sessionAutomationAction}
+                                {sessionAutomationAction}
                                 <EpicPlanningToggle
                                   session={activeSession}
                                   projectId={activeChatProject?.id}

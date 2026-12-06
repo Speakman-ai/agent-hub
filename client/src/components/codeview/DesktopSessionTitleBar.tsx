@@ -25,7 +25,6 @@ export default function DesktopSessionTitleBar({
   onRename,
   viewToggle,
   finalizeAction,
-  automationAction,
   finalizeStatus,
   reviewAction,
   showToast,
@@ -37,7 +36,6 @@ export default function DesktopSessionTitleBar({
   onRename: (name: string) => Promise<void>;
   viewToggle: ReactNode;
   finalizeAction?: ReactNode;
-  automationAction?: ReactNode;
   finalizeStatus?: string | null;
   reviewAction?: ReactNode;
   showToast?: (text: string, kind: string) => void;
@@ -151,10 +149,11 @@ export default function DesktopSessionTitleBar({
           icon={<MoreHorizontal size={18} />}
         >
           {children}
-          <div className="flex flex-col items-stretch gap-2 border-t border-gh-borderMuted p-3">
-            {reviewInMenu && reviewAction}
-            {automationAction}
-          </div>
+          {reviewInMenu && reviewAction ? (
+            <div className="flex flex-col items-stretch gap-2 border-t border-gh-borderMuted p-3">
+              {reviewAction}
+            </div>
+          ) : null}
         </TitleBarMenu>
       </div>
     </header>
