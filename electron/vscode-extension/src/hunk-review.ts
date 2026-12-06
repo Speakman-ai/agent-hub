@@ -27,7 +27,7 @@ import {
 import { CHANGES_COMMANDS, type AgentChanges } from './agent-changes.js';
 import type { BridgeSend } from './bridge-client.js';
 import { pendingHunksText, type FileNode, type HunkCount } from './changes-tree.js';
-import { fence, gutterBar } from './editor-decorations.js';
+import { fence, lineBar } from './editor-decorations.js';
 import {
   deletionLine,
   diffLines,
@@ -113,24 +113,20 @@ export function registerHunkReview(
   const lensesChanged = new vscode.EventEmitter<void>();
 
   const added = vscode.window.createTextEditorDecorationType({
-    isWholeLine: true,
+    ...lineBar('agentHub.agentChange.addedBorder'),
     backgroundColor: new vscode.ThemeColor('diffEditor.insertedLineBackground'),
     overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.addedForeground'),
     overviewRulerLane: vscode.OverviewRulerLane.Left,
-    gutterIconPath: gutterBar('#2ea043'),
-    gutterIconSize: 'contain',
   });
   const modified = vscode.window.createTextEditorDecorationType({
-    isWholeLine: true,
+    ...lineBar('agentHub.agentChange.modifiedBorder'),
     backgroundColor: new vscode.ThemeColor('diffEditor.insertedLineBackground'),
     overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.modifiedForeground'),
     overviewRulerLane: vscode.OverviewRulerLane.Left,
-    gutterIconPath: gutterBar('#1f6feb'),
-    gutterIconSize: 'contain',
   });
   const deletedAbove = vscode.window.createTextEditorDecorationType({
     isWholeLine: true,
-    borderColor: new vscode.ThemeColor('editorGutter.deletedBackground'),
+    borderColor: new vscode.ThemeColor('agentHub.agentChange.deletedBorder'),
     borderStyle: 'solid',
     borderWidth: '2px 0 0 0',
     overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.deletedForeground'),
@@ -139,7 +135,7 @@ export function registerHunkReview(
   // A deletion at the end of the file marks the bottom of the last line.
   const deletedBelow = vscode.window.createTextEditorDecorationType({
     isWholeLine: true,
-    borderColor: new vscode.ThemeColor('editorGutter.deletedBackground'),
+    borderColor: new vscode.ThemeColor('agentHub.agentChange.deletedBorder'),
     borderStyle: 'solid',
     borderWidth: '0 0 2px 0',
     overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.deletedForeground'),

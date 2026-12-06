@@ -23,7 +23,7 @@ import * as vscode from 'vscode';
 import type { AiRequest, AiStreamResult } from '../../code-mode-ai-protocol.js';
 import { SKIP_GIT_IGNORED_SETTING, type AiGuard } from './ai-guard.js';
 import type { BridgeSend } from './bridge-client.js';
-import { fence, gutterBar } from './editor-decorations.js';
+import { fence, lineBar } from './editor-decorations.js';
 import {
   buildEditRequest,
   checkSelectionSize,
@@ -150,11 +150,9 @@ export function registerInlineEdit(
   const lensesChanged = new vscode.EventEmitter<void>();
 
   const span = vscode.window.createTextEditorDecorationType({
-    isWholeLine: true,
-    overviewRulerColor: '#a371f7',
+    ...lineBar('agentHub.inlineEdit.border'),
+    overviewRulerColor: new vscode.ThemeColor('agentHub.inlineEdit.border'),
     overviewRulerLane: vscode.OverviewRulerLane.Right,
-    gutterIconPath: gutterBar('#a371f7'),
-    gutterIconSize: 'contain',
   });
   const removed = vscode.window.createTextEditorDecorationType({
     isWholeLine: true,

@@ -72,6 +72,7 @@ describe('buildExtension', () => {
       'extension/dist/extension.js',
       'extension/media/agent-hub.svg',
       'extension/package.json',
+      'extension/themes/agent-hub-dark-color-theme.json',
     ]);
     const manifest = JSON.parse(zip.get('extension/package.json')!.toString());
     expect(manifest.version).toBe(info.version);
@@ -79,6 +80,13 @@ describe('buildExtension', () => {
     // Every icon file the manifest names ships in the package.
     for (const container of manifest.contributes.viewsContainers.activitybar) {
       expect(zip.has(`extension/${container.icon}`)).toBe(true);
+    }
+    // Every theme the manifest contributes ships in the package and parses.
+    expect(manifest.contributes.themes.length).toBeGreaterThan(0);
+    for (const theme of manifest.contributes.themes) {
+      const file = zip.get(`extension/${theme.path.replace(/^\.\//, '')}`);
+      expect(file).toBeDefined();
+      expect(JSON.parse(file!.toString()).colors['editor.background']).toMatch(/^#/);
     }
     expect(zip.get('extension.vsixmanifest')!.toString()).toContain(`Version="${info.version}"`);
     const bundle = zip.get('extension/dist/extension.js')!.toString();

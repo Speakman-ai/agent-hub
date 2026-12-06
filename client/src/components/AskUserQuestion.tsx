@@ -7,7 +7,6 @@ import css from 'highlight.js/lib/languages/css';
 import bash from 'highlight.js/lib/languages/bash';
 import xml from 'highlight.js/lib/languages/xml';
 import python from 'highlight.js/lib/languages/python';
-import 'highlight.js/styles/github-dark.css';
 import { HelpCircle, AlertCircle } from 'lucide-react';
 
 // Register a modest set of languages — keeps bundle light while covering the

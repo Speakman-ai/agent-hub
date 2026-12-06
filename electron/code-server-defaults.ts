@@ -33,10 +33,19 @@
  * Defaults contributed by the bundled extension (configurationDefaults) were
  * tried first and rejected: they register after the startup editor is
  * chosen, so a first open still showed the welcome page.
+ *
+ * When the machine file holds a key, the editor writes a change to that key
+ * there too: picking a color theme with the theme picker lands in
+ * Machine/settings.json, not the user's settings.json. So a default key
+ * whose value in the previous machine file differs from the Agent Hub
+ * default was changed by the user in the editor, and is carried over instead
+ * of being reset.
  */
 import { promises as fsp } from 'fs';
 import path from 'path';
 import { parse, type ParseError } from 'jsonc-parser';
+import { fonts } from '../shared/designTokens.js';
+import { EDITOR_THEME_ID } from './editor-theme.js';
 
 /** The code-server build the tables below were checked against. */
 export const DEFAULTS_VERIFIED_ON = '4.146.0-ah2';
@@ -120,6 +129,36 @@ export const DEFAULT_SETTINGS: readonly SettingDefault[] = [
     hides: 'tips on the empty editor',
     why: 'Quiet first open.',
   },
+  {
+    key: 'workbench.colorTheme',
+    value: EDITOR_THEME_ID,
+    hides: "the stock dark theme's colors",
+    why: 'The editor wears the Agent Hub theme from the bundled extension, generated from the shared design tokens, so it matches the chat beside it. The value is the theme id from the extension manifest.',
+  },
+  {
+    key: 'editor.fontFamily',
+    value: fonts.mono,
+    hides: "the editor's own monospace stack",
+    why: 'Code in the editor uses the same font as code in Agent Hub chat.',
+  },
+  {
+    key: 'terminal.integrated.fontFamily',
+    value: fonts.mono,
+    hides: "the terminal's fallback to the editor font",
+    why: 'Same font as the editor and chat; set on its own so a user who changes only the editor font keeps the app font in the terminal.',
+  },
+  {
+    key: 'debug.console.fontFamily',
+    value: fonts.mono,
+    hides: "the debug console's fallback to the editor font",
+    why: 'Same as the terminal.',
+  },
+  {
+    key: 'markdown.preview.fontFamily',
+    value: fonts.sans,
+    hides: "the Markdown preview's own sans stack",
+    why: 'Rendered Markdown reads like Agent Hub chat and wiki pages.',
+  },
 ];
 
 /**
@@ -127,7 +166,8 @@ export const DEFAULT_SETTINGS: readonly SettingDefault[] = [
  * user's own settings go in the User settings tab.
  */
 export const MACHINE_SETTINGS_HEADER =
-  '// Written by Agent Hub on every Code mode start; edits here are replaced.\n' +
+  '// Written by Agent Hub on every Code mode start; edits here are replaced,\n' +
+  '// except a change to one of the defaults (a theme you pick, for example).\n' +
   '// Put your own settings in the User tab: they override the Agent Hub\n' +
   '// defaults here, except chat.disableAIFeatures.\n';
 
@@ -146,29 +186,42 @@ export interface ManagedSettings {
   overridden: string[];
 }
 
+function parseSettings(text: string | null): Record<string, unknown> {
+  if (text == null) return {};
+  const errors: ParseError[] = [];
+  const value: unknown = parse(text, errors, { allowTrailingComma: true });
+  if (errors.length === 0 && value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
+}
+
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 /**
  * The machine settings for a start, given the text of the user's
- * settings.json (null when it does not exist). A file that does not parse
- * counts as setting nothing, so every default applies.
+ * settings.json and of the machine settings the last start wrote (null when
+ * a file does not exist). A file that does not parse counts as setting
+ * nothing, so every default applies.
  */
-export function managedMachineSettings(userSettingsText: string | null): ManagedSettings {
-  let user: Record<string, unknown> = {};
-  if (userSettingsText != null) {
-    const errors: ParseError[] = [];
-    const value: unknown = parse(userSettingsText, errors, { allowTrailingComma: true });
-    if (errors.length === 0 && value && typeof value === 'object' && !Array.isArray(value)) {
-      user = value as Record<string, unknown>;
-    }
-  }
-  const has = (key: string) => Object.prototype.hasOwnProperty.call(user, key);
+export function managedMachineSettings(
+  userSettingsText: string | null,
+  previousMachineText: string | null = null,
+): ManagedSettings {
+  const user = parseSettings(userSettingsText);
+  const previous = parseSettings(previousMachineText);
+  const has = (obj: Record<string, unknown>, key: string) =>
+    Object.prototype.hasOwnProperty.call(obj, key);
   const settings: Record<string, unknown> = {};
   for (const d of DEFAULT_SETTINGS) {
-    if (!has(d.key)) settings[d.key] = d.value;
+    if (has(user, d.key)) continue;
+    settings[d.key] =
+      has(previous, d.key) && !sameValue(previous[d.key], d.value) ? previous[d.key] : d.value;
   }
   const overridden: string[] = [];
   for (const e of ENFORCED_SETTINGS) {
     settings[e.key] = e.value;
-    if (has(e.key) && JSON.stringify(user[e.key]) !== JSON.stringify(e.value)) {
+    if (has(user, e.key) && !sameValue(user[e.key], e.value)) {
       overridden.push(e.key);
     }
   }
@@ -187,15 +240,23 @@ export function machineSettingsPath(userDataDir: string): string {
   return path.join(userDataDir, 'Machine', 'settings.json');
 }
 
-/** Read the user's settings.json and compute this start's machine settings. */
-export async function readManagedSettings(userDataDir: string): Promise<ManagedSettings> {
-  let text: string | null = null;
+async function readText(file: string): Promise<string | null> {
   try {
-    text = await fsp.readFile(userSettingsPath(userDataDir), 'utf8');
+    return await fsp.readFile(file, 'utf8');
   } catch {
-    // No user settings yet.
+    return null;
   }
-  return managedMachineSettings(text);
+}
+
+/**
+ * Read the user's settings.json and the last machine settings, and compute
+ * this start's machine settings.
+ */
+export async function readManagedSettings(userDataDir: string): Promise<ManagedSettings> {
+  return managedMachineSettings(
+    await readText(userSettingsPath(userDataDir)),
+    await readText(machineSettingsPath(userDataDir)),
+  );
 }
 
 /**

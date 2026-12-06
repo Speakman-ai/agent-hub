@@ -15,6 +15,7 @@ import { View, WebContentsView, type BrowserWindow } from 'electron';
 import { CODE_MODE_PARTITION, type Rect } from './code-mode-layout.js';
 import { colors } from '../shared/designTokens.js';
 import { createWorkbench, type WorkbenchOptions } from './code-mode-workbench.js';
+import { applyEditorUiFont } from './editor-ui-font.js';
 import type { HostedWorkbench, HostedWorkbenchEvents } from './code-view-host.js';
 
 export function createCodeViewWorkbench(
@@ -47,6 +48,7 @@ export function createCodeViewWorkbench(
     },
   });
   editor.setBackgroundColor(colors.canvas);
+  applyEditorUiFont(editor.webContents);
 
   let bounds: Rect | null = null;
   // The last size laid out; a hidden workbench keeps it so nothing reflows.

@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { colors, palette } from '../shared/designTokens.js';
-import { SHELL_TOKENS_END, SHELL_TOKENS_START, withShellTokens } from './design-tokens-shell.js';
+import { GENERATED_FILES, readCurrent } from './design-tokens-generated.js';
+import { SHELL_TOKENS_END, SHELL_TOKENS_START } from './design-tokens-shell.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -16,6 +17,9 @@ const CONSUMERS = [
   'electron/main.ts',
   'electron/code-mode-window.ts',
   'electron/editor-import-window.ts',
+  'electron/editor-theme.ts',
+  'electron/vscode-extension/src/hunk-review.ts',
+  'electron/vscode-extension/src/inline-edit.ts',
 ];
 
 function rgbKey(hex: string): string | null {
@@ -53,10 +57,14 @@ function withoutGeneratedBlock(html: string): string {
 }
 
 describe('design tokens', () => {
-  it('the shell page carries the current tokens (run npm run generate:design-tokens)', () => {
-    const html = read('electron/code-mode-shell.html');
-    expect(withShellTokens(html)).toBe(html);
-  });
+  it.each(GENERATED_FILES.map((f) => f.path))(
+    '%s is up to date (run npm run generate:design-tokens)',
+    (rel) => {
+      const current = readCurrent(root, rel);
+      const file = GENERATED_FILES.find((f) => f.path === rel)!;
+      expect(current).toBe(file.expected(current));
+    },
+  );
 
   it.each(CONSUMERS)('%s takes token-covered colors from the tokens', (rel) => {
     let source = read(rel);

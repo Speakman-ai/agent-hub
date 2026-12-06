@@ -5,6 +5,7 @@ import {
   designTokenCssVariables,
   layout,
   palette,
+  syntax,
   withAlpha,
 } from './designTokens';
 
@@ -13,6 +14,7 @@ describe('designTokens', () => {
     const steps = new Set<string>(Object.values(palette));
     for (const hex of Object.values(palette)) expect(hex).toMatch(/^#[0-9a-f]{6}$/);
     for (const hex of Object.values(colors)) expect(steps.has(hex)).toBe(true);
+    for (const hex of Object.values(syntax)) expect(steps.has(hex)).toBe(true);
   });
 
   it('keeps the bar heights of the approved layout', () => {
@@ -28,6 +30,7 @@ describe('designTokens', () => {
     const vars = new Map(designTokenCssVariables());
     expect(vars.get('--ah-color-border-muted')).toBe(colors.borderMuted);
     expect(vars.get('--ah-palette-gray-950')).toBe(palette.gray950);
+    expect(vars.get('--ah-syntax-keyword')).toBe(syntax.keyword);
     expect(vars.get('--ah-font-size-ui')).toBe('13px');
     expect(vars.get('--ah-space-0_5')).toBe('2px');
     expect(vars.get('--ah-title-bar-height')).toBe('40px');

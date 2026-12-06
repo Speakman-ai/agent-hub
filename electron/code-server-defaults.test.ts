@@ -1,4 +1,5 @@
 import { parse } from 'jsonc-parser';
+import { fonts } from '../shared/designTokens.js';
 import { CODE_SERVER_VERSION } from './code-server-release.js';
 import {
   DEFAULT_LAUNCH_FLAGS,
@@ -36,13 +37,18 @@ describe('code-server defaults', () => {
     ]);
   });
 
-  it('enforce the AI switch-off and default the quiet first open', () => {
+  it('enforce the AI switch-off and default the quiet first open, theme and fonts', () => {
     expect(managedMachineSettings(null).settings).toEqual({
       'workbench.startupEditor': 'none',
       'workbench.welcomePage.walkthroughs.openOnInstall': false,
       'workbench.secondarySideBar.defaultVisibility': 'hidden',
       'extensions.ignoreRecommendations': true,
       'workbench.tips.enabled': false,
+      'workbench.colorTheme': 'agent-hub-dark',
+      'editor.fontFamily': fonts.mono,
+      'terminal.integrated.fontFamily': fonts.mono,
+      'debug.console.fontFamily': fonts.mono,
+      'markdown.preview.fontFamily': fonts.sans,
       'chat.disableAIFeatures': true,
     });
     expect(managedMachineSettings(null).overridden).toEqual([]);
@@ -60,6 +66,43 @@ describe('code-server defaults', () => {
     expect(managed.settings['workbench.tips.enabled']).toBe(false);
     expect(managed.settings['chat.disableAIFeatures']).toBe(true);
     expect(managed.overridden).toEqual(['chat.disableAIFeatures']);
+  });
+
+  it('keep a theme the user chose in their settings.json', () => {
+    const managed = managedMachineSettings('{"workbench.colorTheme": "Default Dark Modern"}');
+    expect(managed.settings).not.toHaveProperty('workbench.colorTheme');
+    expect(managed.settings['editor.fontFamily']).toBe(fonts.mono);
+  });
+
+  it('give an existing profile the Agent Hub theme when it never chose one', () => {
+    const before = machineSettingsText({
+      'workbench.startupEditor': 'none',
+      'chat.disableAIFeatures': true,
+    });
+    expect(managedMachineSettings('{"editor.tabSize": 2}', before).settings).toMatchObject({
+      'workbench.colorTheme': 'agent-hub-dark',
+    });
+  });
+
+  it('carry over a default the user changed in the editor, which writes to the machine file', () => {
+    const previous = managedMachineSettings(null).settings;
+    const picked = machineSettingsText({ ...previous, 'workbench.colorTheme': 'Solarized Dark' });
+    const managed = managedMachineSettings(null, picked);
+    expect(managed.settings['workbench.colorTheme']).toBe('Solarized Dark');
+    expect(managed.settings['editor.fontFamily']).toBe(fonts.mono);
+    // Enforced keys are never carried over.
+    const edited = machineSettingsText({ ...previous, 'chat.disableAIFeatures': false });
+    expect(managedMachineSettings(null, edited).settings['chat.disableAIFeatures']).toBe(true);
+    // The user's settings.json still wins over a carried-over value.
+    expect(
+      managedMachineSettings('{"workbench.colorTheme": "Monokai"}', picked).settings,
+    ).not.toHaveProperty('workbench.colorTheme');
+  });
+
+  it('apply every default when the previous machine file does not parse', () => {
+    expect(managedMachineSettings(null, '{ "workbench.colorTheme": ').settings).toEqual(
+      managedMachineSettings(null).settings,
+    );
   });
 
   it('report nothing overridden when the user value already matches', () => {

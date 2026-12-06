@@ -45,6 +45,7 @@ export const palette = {
   indigo700: '#4338ca',
   violet50: '#f5f3ff',
   violet100: '#ede9fe',
+  violet300: '#c4b5fd',
   violet400: '#a78bfa',
   violet500: '#8b5cf6',
   violet600: '#7c3aed',
@@ -101,6 +102,48 @@ export const colors = {
   orange: palette.sky400,
 };
 
+/**
+ * Code colors, shared by the editor theme's syntax highlighting and chat code
+ * blocks so the same code looks the same in both. Roles, not languages:
+ * shared/syntaxHighlight.ts maps each role to editor scopes and
+ * highlight.js classes.
+ */
+export const syntax = {
+  /** Text no other role claims. */
+  plain: colors.fg,
+  comment: palette.gray500,
+  keyword: palette.sky400,
+  /** Operators such as `=>`, `===`, `+`. */
+  operator: palette.sky300,
+  string: palette.emerald400,
+  regexp: palette.teal300,
+  /** Escapes and interpolation markers inside strings. */
+  escape: palette.amber300,
+  number: palette.amber400,
+  /** `true`, `null`, enum members and other named constants. */
+  constant: palette.amber400,
+  function: palette.violet400,
+  type: palette.teal300,
+  variable: colors.fg,
+  /** Object properties and members. */
+  property: palette.blue300,
+  /** Function parameters. */
+  parameter: palette.gray200,
+  /** Markup tags (HTML, JSX, XML). */
+  tag: palette.sky400,
+  /** Markup attributes and CSS properties. */
+  attribute: palette.indigo300,
+  /** Decorators, annotations, preprocessor lines. */
+  meta: palette.rose400,
+  punctuation: palette.gray400,
+  /** Markdown headings. */
+  heading: palette.sky400,
+  link: palette.blue400,
+  /** Added and removed lines in diffs and patches. */
+  inserted: palette.emerald400,
+  deleted: palette.red400,
+};
+
 /** Font stacks; the same stacks Tailwind uses for `font-sans` and `font-mono`. */
 export const fonts = {
   sans: 'ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"',
@@ -150,10 +193,20 @@ export const layout = {
   divider: 1,
 } as const;
 
-export const designTokens = { palette, colors, fonts, fontSizes, radii, spacing, layout } as const;
+export const designTokens = {
+  palette,
+  colors,
+  syntax,
+  fonts,
+  fontSizes,
+  radii,
+  spacing,
+  layout,
+} as const;
 
 export type PaletteName = keyof typeof palette;
 export type ColorName = keyof typeof colors;
+export type SyntaxRole = keyof typeof syntax;
 
 /** `#rrggbb` plus an alpha, as an `rgba()` string. */
 export function withAlpha(hex: string, alpha: number): string {
@@ -174,7 +227,7 @@ function kebab(name: string): string {
 /**
  * The tokens as CSS custom properties, for pages that cannot import this
  * module (the Electron shell page is a static file). Names:
- * `--ah-color-<role>`, `--ah-palette-<step>`, `--ah-font-<family>`,
+ * `--ah-color-<role>`, `--ah-palette-<step>`, `--ah-syntax-<role>`, `--ah-font-<family>`,
  * `--ah-font-size-<name>`, `--ah-radius-<name>`, `--ah-space-<step>` and
  * `--ah-<bar>-height`.
  */
@@ -182,6 +235,7 @@ export function designTokenCssVariables(): Array<[string, string]> {
   const vars: Array<[string, string]> = [];
   for (const [k, v] of Object.entries(colors)) vars.push([`--ah-color-${kebab(k)}`, v]);
   for (const [k, v] of Object.entries(palette)) vars.push([`--ah-palette-${kebab(k)}`, v]);
+  for (const [k, v] of Object.entries(syntax)) vars.push([`--ah-syntax-${kebab(k)}`, v]);
   for (const [k, v] of Object.entries(fonts)) vars.push([`--ah-font-${kebab(k)}`, v]);
   for (const [k, v] of Object.entries(fontSizes))
     vars.push([`--ah-font-size-${kebab(k)}`, `${v}px`]);

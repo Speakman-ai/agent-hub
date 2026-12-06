@@ -1,3 +1,4 @@
+import { parse } from 'jsonc-parser';
 import { EventEmitter } from 'events';
 import { createHash } from 'crypto';
 import {
@@ -476,6 +477,24 @@ describe('startCodeServer', () => {
     expect(expected.settings).not.toHaveProperty('workbench.startupEditor');
     const env = (spawnMock.mock.calls[0][2] as { env: NodeJS.ProcessEnv }).env;
     expect(env[ENFORCED_SETTINGS_ENV]).toBe('chat.disableAIFeatures');
+  });
+
+  it('keeps a theme picked in the editor, which the editor saved in the machine file', async () => {
+    const machinePath = path.join(tmp, 'code-server', 'user-data', 'Machine', 'settings.json');
+    mkdirSync(path.dirname(machinePath), { recursive: true });
+    writeFileSync(
+      machinePath,
+      machineSettingsText({
+        ...managedMachineSettings(null).settings,
+        'workbench.colorTheme': 'Default Light Modern',
+      }),
+    );
+
+    await runtime().startCodeServer({ folder: workFolder() });
+
+    const machine = parse(readFileSync(machinePath, 'utf8')) as Record<string, unknown>;
+    expect(machine['workbench.colorTheme']).toBe('Default Light Modern');
+    expect(machine['chat.disableAIFeatures']).toBe(true);
   });
 
   it('passes no override notice when the user settings agree', async () => {
