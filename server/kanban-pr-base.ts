@@ -3,7 +3,7 @@
  * and `gh pr create --base`.
  */
 
-import type { KanbanCardRow, KanbanEpicRow, SessionRow } from './types.js';
+import type { KanbanCardRow, KanbanEpicRow, SessionRow, Stmts } from './types.js';
 
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
 
@@ -52,4 +52,25 @@ export function effectiveSessionPrBaseBranch(
   const fromSession = session?.pr_base_branch?.trim();
   if (fromSession) return fromSession;
   return effectivePrBaseBranch(card, epic);
+}
+
+/**
+ * {@link effectiveSessionPrBaseBranch} looked up from the store: the session's
+ * card is the one it works on, and that card's epic. Null when nothing names a
+ * base or the lookup fails.
+ */
+export function resolveSessionPrBaseBranch(
+  stmts: Pick<Stmts, 'getKanbanCardBySession' | 'getKanbanEpic'>,
+  session: Pick<SessionRow, 'id' | 'pr_base_branch'>,
+): string | null {
+  try {
+    const card = stmts.getKanbanCardBySession.get(session.id) as KanbanCardRow | undefined;
+    const epic = card?.epic_id
+      ? (stmts.getKanbanEpic.get(card.epic_id) as KanbanEpicRow | undefined)
+      : undefined;
+    const base = effectiveSessionPrBaseBranch(session, card, epic);
+    return base && parsePrBaseBranchInput(base).ok ? base : null;
+  } catch {
+    return null;
+  }
 }

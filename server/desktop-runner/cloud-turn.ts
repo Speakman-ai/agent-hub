@@ -84,6 +84,8 @@ export interface DesktopTurnArgs {
   content: string;
   systemPrompt: string;
   cliSessionId: string | null;
+  /** The branch a new worktree on the machine is cut from; null for the default branch. */
+  baseBranch?: string | null;
   /** The project's dev server, so the agent's `preview` start can run it on the machine. */
   devServer?: LocalDevServerSpec | null;
   /** Workspace access from the session's mode; null or absent runs unrestricted. */
@@ -357,6 +359,7 @@ export async function runDesktopRunnerTurn(
       message: args.message,
       systemPrompt: skillPaths?.systemPrompt ?? args.systemPrompt,
       cliSessionId: args.cliSessionId,
+      ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}),
       ...(args.devServer ? { devServer: args.devServer } : {}),
       ...(args.access ? { access: args.access } : {}),
       ...(args.newConversation ? { newConversation: true } : {}),

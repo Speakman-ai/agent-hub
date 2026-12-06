@@ -6336,6 +6336,11 @@ function initDb(dataDir: string): void {
     setSessionPrBaseBranch: db.prepare(
       "UPDATE sessions SET pr_base_branch = ?, pr_base_pending_from = ?, pr_base_pending_to_sha = ?, pr_base_pending_fork_sha = ?, pr_base_pending_head_sha = ?, pr_base_target_changed = 1, updated_at = datetime('now') WHERE id = ?",
     ),
+    // Keeps a running epic worker on the base it was cut from when the epic's
+    // target changes. Never overwrites a target the session already has.
+    pinSessionPrBaseBranch: db.prepare(
+      "UPDATE sessions SET pr_base_branch = ?, updated_at = datetime('now') WHERE id = ? AND (pr_base_branch IS NULL OR TRIM(pr_base_branch) = '')",
+    ),
     // Clears only the pending-retarget record; never rewrites the target itself.
     clearSessionPendingRetarget: db.prepare(
       "UPDATE sessions SET pr_base_pending_from = NULL, pr_base_pending_to_sha = NULL, pr_base_pending_fork_sha = NULL, pr_base_pending_head_sha = NULL, updated_at = datetime('now') WHERE id = ?",

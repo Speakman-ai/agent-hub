@@ -927,6 +927,12 @@ export interface HubTurnFrame {
    * asks the person for a flow's values and says the Hub needs updating.
    */
   flowSecrets?: boolean;
+  /**
+   * The branch a new session worktree is cut from (the session's PR target,
+   * else its card's, else its epic's). Absent: the repo's default branch. An
+   * existing worktree is never moved.
+   */
+  baseBranch?: string | null;
 }
 
 /** The reviewer prompt pieces, built on the Hub. */
@@ -2347,6 +2353,9 @@ function hubFrame(o: Obj): HubToRunnerFrame {
           : {}),
         ...(o.sitePolicy === true ? { sitePolicy: true } : {}),
         ...(o.flowSecrets === true ? { flowSecrets: true } : {}),
+        ...(typeof o.baseBranch === 'string' && o.baseBranch.trim()
+          ? { baseBranch: branchName(o, 'baseBranch') }
+          : {}),
       };
     case 'review-diff':
       return {

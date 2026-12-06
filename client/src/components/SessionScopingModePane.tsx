@@ -11,6 +11,7 @@ import { ticketsForEpic } from '../utils/epicScopeStats';
 import { useResizablePaneWidth } from '../hooks/useResizablePaneWidth';
 import EpicPlanningToggle from './EpicPlanningToggle';
 import EpicRunTargetSection from './EpicRunTargetSection';
+import EpicTargetBranchSection from './EpicTargetBranchSection';
 import { orchestrateLaunch } from '../utils/orchestrateLaunchSettings';
 import KanbanCardDetailModal from './kanban/KanbanCardDetailModal';
 import { useKanbanCardDetail } from '../hooks/useKanbanCardDetail';
@@ -480,6 +481,17 @@ export default function SessionScopingModePane({
             epic={epic}
             compact
             onChanged={() => void orchestrateLaunch.reload(sessionId).catch(() => {})}
+          />
+        ) : null}
+
+        {epic ? (
+          <EpicTargetBranchSection
+            projectId={projectId}
+            epic={epic}
+            cards={cards}
+            columns={columns}
+            compact
+            onChanged={() => void refreshBoardCards().catch(() => {})}
           />
         ) : null}
 

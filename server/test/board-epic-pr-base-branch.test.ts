@@ -1,5 +1,5 @@
 import type supertest from 'supertest';
-import { getRequest, createProject } from './helpers.js';
+import { getRequest, createProject, createAgent, createSession, createCard } from './helpers.js';
 
 let request: supertest.Agent;
 let projectId: string;
@@ -62,5 +62,40 @@ describe('Epic PR base-branch (integration branch default)', () => {
       })
       .expect(400);
     expect((res.body as { error: string }).error).toMatch(/Invalid pr_base_branch/);
+  });
+
+  it('keeps running workers on the old base when the epic target changes', async () => {
+    const create = await request
+      .post(`/api/projects/${projectId}/board/epics`)
+      .send({ name: 'Epic D', description: '', color: '#6366F1', prBaseBranch: 'feature/old' })
+      .expect(200);
+    const epicId = (create.body as { id: string }).id;
+    const board = await request.get(`/api/projects/${projectId}/board`).expect(200);
+    const columns = (board.body as { columns: Array<{ id: string; name: string }> }).columns;
+    const inProgress = columns.find((c) => c.name === 'In Progress')!.id;
+    const agent = await createAgent({ projectId });
+    const running = await createSession({ agentId: agent.id as string });
+    const later = await createSession({ agentId: agent.id as string });
+    await createCard(projectId, {
+      epicId,
+      sessionId: running.id as string,
+      columnId: inProgress,
+    });
+
+    await request
+      .put(`/api/projects/${projectId}/board/epics/${epicId}`)
+      .send({ prBaseBranch: 'feature/new' })
+      .expect(200);
+
+    const { getDb } = await import('../db.js');
+    const base = (id: unknown) =>
+      (
+        getDb().prepare('SELECT pr_base_branch FROM sessions WHERE id = ?').get(id) as {
+          pr_base_branch: string | null;
+        }
+      ).pr_base_branch;
+    expect(base(running.id)).toBe('feature/old');
+    // A session that is not one of the epic's running workers is untouched.
+    expect(base(later.id)).toBeNull();
   });
 });

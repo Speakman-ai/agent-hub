@@ -2559,6 +2559,7 @@ export interface Stmts {
   setSessionResolvePrHeadBranch: Stmt;
   setSessionWorktreeCheckoutBranch: Stmt;
   setSessionPrBaseBranch: Stmt;
+  pinSessionPrBaseBranch: Stmt;
   clearSessionPendingRetarget: Stmt;
   updateSessionGitWorktreeDetected: Stmt;
   updateSessionAskMode: Stmt;
