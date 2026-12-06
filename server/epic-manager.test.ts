@@ -469,6 +469,30 @@ describe('EpicManager ready offers', () => {
     expect(content).not.toContain(next.id);
   });
 
+  it('drops a queued ready card that left the epic before the wake went out', async () => {
+    const h = setup();
+    await briefed(h);
+    const shipped = h.card('Shipped', 'In Progress');
+    const moved = h.card('Filed here by mistake');
+    h.manager.observeCards(h.epic(), epicCards(h), columnNames(h));
+    h.manager.offerReady({
+      projectId: h.projectId,
+      epic: h.epic(),
+      phase: null,
+      ready: [{ card: moved, agentId: 'dev-1', phaseId: null }],
+      ownerUserId: OWNER,
+    });
+    getDb().prepare('UPDATE kanban_cards SET epic_id = NULL WHERE id = ?').run(moved.id);
+    h.moveCard(shipped.id, 'Done');
+    h.manager.observeCards(h.epic(), epicCards(h), columnNames(h));
+    await h.runTimers();
+
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain(`Done: \`${shipped.id}\``);
+    expect(content).not.toContain('### Ready to start');
+    expect(content).not.toContain(moved.id);
+  });
+
   it('offers the card again after the Auto start window with no worker', async () => {
     const h = setup();
     const manager = await briefed(h);
