@@ -21,6 +21,16 @@ describe('code-server defaults', () => {
     expect(DEFAULTS_VERIFIED_ON).toBe(CODE_SERVER_VERSION);
   });
 
+  it('keeps an explicit experimental layout choice when applying the 35px layout default', () => {
+    expect(managedMachineSettings(null).settings['workbench.experimental.modernUI']).toBe(false);
+    expect(
+      managedMachineSettings('{"workbench.experimental.modernUI": true}').settings,
+    ).not.toHaveProperty('workbench.experimental.modernUI');
+    expect(
+      managedMachineSettings(null, '{"workbench.experimental.modernUI": true}').settings,
+    ).toHaveProperty('workbench.experimental.modernUI', true);
+  });
+
   it('give every entry a reason', () => {
     for (const entry of [...DEFAULT_LAUNCH_FLAGS, ...ENFORCED_SETTINGS, ...DEFAULT_SETTINGS]) {
       expect(entry.hides.length).toBeGreaterThan(0);
@@ -40,6 +50,7 @@ describe('code-server defaults', () => {
   it('enforce the AI switch-off and default the quiet first open, theme and fonts', () => {
     expect(managedMachineSettings(null).settings).toEqual({
       'workbench.startupEditor': 'none',
+      'workbench.experimental.modernUI': false,
       'workbench.welcomePage.walkthroughs.openOnInstall': false,
       'workbench.secondarySideBar.defaultVisibility': 'hidden',
       'extensions.ignoreRecommendations': true,

@@ -46,6 +46,21 @@ function manifestForPin() {
 }
 
 describe('code-server release pins', () => {
+  it('matches the published restyled build manifest for every platform', () => {
+    // Published by workflow 47612720467 at 03110c7bcb102b6a234a4bfe406b29a2a2b734fd.
+    // The fixture omits account-bearing URLs; hashes and sizes are verbatim.
+    const published = JSON.parse(
+      readFileSync(
+        new URL('./test/fixtures/code-server-ah3-manifest.json', import.meta.url),
+        'utf8',
+      ),
+    );
+    expect(CODE_SERVER_VERSION).toBe(published.version);
+    expect(CODE_SERVER_REVISION).toBe(published.revision);
+    expect(CODE_SERVER_ASSETS).toEqual(published.assets);
+    expect(manifestForPin().upstream).toEqual(published.upstream);
+  });
+
   it('is our build: the upstream version plus our revision', () => {
     expect(CODE_SERVER_VERSION).toBe(`${CODE_SERVER_UPSTREAM_VERSION}-ah${CODE_SERVER_REVISION}`);
     expect(CODE_SERVER_VERSION).toMatch(/^\d+\.\d+\.\d+-ah\d+$/);

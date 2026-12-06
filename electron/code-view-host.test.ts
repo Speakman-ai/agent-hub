@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CodeServerInstance } from './code-server-runtime.js';
+import {
+  CodeServerError,
+  type CodeServerInstance,
+  type CodeServerProgressListener,
+  type StartCodeServerOptions,
+} from './code-server-runtime.js';
 import {
   createCodeModeWindows,
   type CodeModeStatus,
@@ -45,7 +50,10 @@ interface FakeWorkbench extends HostedWorkbench {
 
 function setup(
   opts: {
-    start?: (folder: string) => Promise<CodeServerInstance>;
+    start?: (
+      folder: string,
+      onProgress?: CodeServerProgressListener,
+    ) => Promise<CodeServerInstance>;
     unsaved?: Set<string>;
     keep?: boolean;
     window?: boolean;
@@ -77,8 +85,8 @@ function setup(
   const windows: CodeModeWindowHandle[] = [];
   const registry = createCodeModeWindows({
     runtime: {
-      startCodeServer: vi.fn(async ({ folder }: { folder: string }) =>
-        opts.start ? opts.start(folder) : instance(folder),
+      startCodeServer: vi.fn(async ({ folder, onProgress }: StartCodeServerOptions) =>
+        opts.start ? opts.start(folder, onProgress) : instance(folder),
       ),
       stopCodeServer: vi.fn(async (folder: string) => {
         stopped.push(folder);
@@ -282,6 +290,49 @@ function hostedLikeWindow(): CodeModeWindowHandle {
     },
   };
 }
+
+describe('hosted editor upgrade', () => {
+  it('reports a failed download to the page and relays upgrade progress on Retry', async () => {
+    let attempts = 0;
+    const h = setup({
+      start: async (folder, onProgress) => {
+        onProgress?.({ phase: 'download', receivedBytes: 0, totalBytes: 100 });
+        if (attempts++ === 0)
+          throw new CodeServerError('download', 'Editor download failed: offline');
+        onProgress?.({ phase: 'download', receivedBytes: 100, totalBytes: 100 });
+        onProgress?.({ phase: 'verify' });
+        onProgress?.({ phase: 'extract' });
+        onProgress?.({ phase: 'start' });
+        return instance(folder);
+      },
+    });
+    await expect(h.show('s1')).resolves.toEqual({
+      ok: false,
+      error: 'Editor download failed: offline',
+    });
+    expect(h.wbOf('s1').statuses).toContainEqual({
+      state: 'error',
+      message: 'Editor download failed: offline',
+    });
+    expect(h.wbOf('s1').disposed).toBe(true);
+    // The client's fallback Retry calls show again on the same session.
+    await expect(h.show('s1')).resolves.toEqual({ ok: true });
+    expect(h.wbOf('s1').statuses).toEqual([
+      { state: 'starting' },
+      { state: 'download', receivedBytes: 0, totalBytes: 100 },
+      { state: 'download', receivedBytes: 100, totalBytes: 100 },
+      { state: 'verify' },
+      { state: 'extract' },
+      { state: 'starting' },
+      { state: 'ready' },
+    ]);
+    expect(h.lastState().loaded[0].status).toEqual({ state: 'ready' });
+    expect(h.windows).toHaveLength(0);
+    expect(attempts).toBe(2);
+    await h.show('s1');
+    expect(attempts).toBe(2);
+  });
+});
 
 describe('Code view bounds', () => {
   it('turns the page rectangle in CSS pixels into window coordinates by the zoom', () => {

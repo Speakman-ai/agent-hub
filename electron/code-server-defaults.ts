@@ -47,8 +47,8 @@ import { parse, type ParseError } from 'jsonc-parser';
 import { fonts } from '../shared/designTokens.js';
 import { EDITOR_THEME_ID } from './editor-theme.js';
 
-/** The code-server build the tables below were checked against. */
-export const DEFAULTS_VERIFIED_ON = '4.146.0-ah2';
+/** Checked against the published build; see test/fixtures/code-server-ah3-verification.md. */
+export const DEFAULTS_VERIFIED_ON = '4.146.0-ah3';
 
 export interface LaunchFlagDefault {
   /** Argv entries, flag first. */
@@ -99,6 +99,12 @@ export const ENFORCED_SETTINGS: readonly SettingDefault[] = [
 
 /** Applied unless the user's settings.json sets the key. */
 export const DEFAULT_SETTINGS: readonly SettingDefault[] = [
+  {
+    key: 'workbench.experimental.modernUI',
+    value: false,
+    hides: 'upstream floating panels and connected tabs with a shorter tab strip',
+    why: 'The ah3 build enables the experimental UI by default. Keep the 35px tab layout that the Agent Hub style patch and shared tabStrip token target. A user can still opt into the experimental layout.',
+  },
   {
     key: 'workbench.startupEditor',
     value: 'none',
