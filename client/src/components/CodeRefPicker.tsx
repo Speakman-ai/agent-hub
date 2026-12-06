@@ -188,11 +188,15 @@ export function useCodeRefPicker({
   notify,
 }: CodeRefPickerOptions): CodeRefPicker {
   const [query, setQuery] = useState<MentionQuery | null>(null);
-  const [results, setResults] = useState<{ key: string; result: RefSearchResult } | null>(null);
+  const [results, setResults] = useState<{
+    key: string;
+    api: CodeModeRefSearchApi;
+    result: RefSearchResult;
+  } | null>(null);
   const [index, setIndex] = useState(0);
   const requestRef = useRef(0);
-  const latest = useRef({ value, codeRefs, onChange });
-  latest.current = { value, codeRefs, onChange };
+  const latest = useRef({ value, codeRefs, onChange, api });
+  latest.current = { value, codeRefs, onChange, api };
 
   const refresh = (text: string, caret: number | null) => {
     if (!api) return;
@@ -219,16 +223,19 @@ export function useCodeRefPicker({
           if ('reason' in res && res.reason === 'superseded') return;
           const result: RefSearchResult =
             'error' in res ? { items: [], active: null, symbols: false } : res;
-          setResults({ key, result });
+          setResults({ key, api, result });
           setIndex(0);
         })
         .catch(() => {
           if (requestRef.current === id) {
-            setResults({ key, result: { items: [], active: null, symbols: false } });
+            setResults({ key, api, result: { items: [], active: null, symbols: false } });
           }
         });
     }, SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      requestRef.current += 1;
+    };
     // `currentKey` identifies `query`; the object itself is replaced on every match.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentKey, api]);
@@ -239,7 +246,8 @@ export function useCodeRefPicker({
     setResults(null);
   };
 
-  const fresh = results && results.key === currentKey ? results.result : null;
+  const fresh =
+    results && results.api === api && results.key === currentKey ? results.result : null;
   // Agents need no search, so they show while the editor answers.
   const options = query ? buildCodeRefOptions(query.query, fresh, agents) : [];
 
@@ -286,6 +294,7 @@ export function useCodeRefPicker({
     void api
       ?.activeEditorRef()
       .then((res) => {
+        if (latest.current.api !== api) return;
         const active = 'error' in res ? null : res.active;
         if (!active || (which === 'selection' && !active.selection)) {
           notify?.(
@@ -304,7 +313,9 @@ export function useCodeRefPicker({
             : { path: active.path },
         );
       })
-      .catch(() => close());
+      .catch(() => {
+        if (latest.current.api === api) close();
+      });
   };
 
   const open = !!api && options.length > 0;

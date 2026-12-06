@@ -309,6 +309,19 @@ function codeViewApi() {
      * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
      */
     openFile: (payload) => ipcRenderer.invoke('code-view:open-file', payload),
+    /**
+     * Search a loaded session's worktree files and symbols through its editor,
+     * for the composer's `@` picker. Paths are worktree-relative.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string, query: string, kind?: 'all' | 'file' | 'symbol', limit?: number }} payload
+     * @returns {Promise<{ items: object[], active: object | null, symbols: boolean, reason?: string } | { error: string }>}
+     */
+    searchRefs: (payload) => ipcRenderer.invoke('code-view:search-refs', payload),
+    /**
+     * A loaded session's active editor file and selected lines, read now.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string }} payload
+     * @returns {Promise<{ items: [], active: { path: string, selection: { startLine: number, endLine: number } | null } | null, symbols: boolean, reason?: string } | { error: string }>}
+     */
+    activeEditorRef: (payload) => ipcRenderer.invoke('code-view:active-ref', payload),
     /** The current state: { shown, visible, loaded }. */
     getState: () => ipcRenderer.invoke('code-view:state'),
     /** callback({ shown, visible, loaded }) on every change. Returns an unsubscribe function. */
