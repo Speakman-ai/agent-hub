@@ -235,10 +235,10 @@ describe('activate', () => {
     expect(mockState.commands.size).toBe(0);
   });
 
-  it('shows the card and branch once the context arrives; clicking focuses chat', async () => {
+  it('keeps branch/card commands without duplicating the app status bar', async () => {
     const { item, watch } = harness();
     expect(watch).toHaveBeenCalledWith('/work/session-1', expect.any(Function));
-    expect(item.visible).toBe(true);
+    expect(item.visible).toBe(false);
     expect(item.command).toBe(COMMANDS.focusChat);
     expect(item.text).toBe('$(git-branch) main');
     await flush();
@@ -467,7 +467,7 @@ describe('send selection', () => {
 });
 
 describe('automated turn status item', () => {
-  it('shows while an automated turn runs and stops it on click', async () => {
+  it('keeps Stop automation available without duplicating the app indicator', async () => {
     const h = harness();
     const automated = mockState.statusItems.find((i) => i.id === 'agentHub.automatedTurn')!;
     expect(automated.visible).toBe(false);
@@ -478,7 +478,7 @@ describe('automated turn status item', () => {
       id: 'ev1',
       state: { source: 'Poller', startedAt: Date.now(), stopping: false },
     });
-    expect(automated.visible).toBe(true);
+    expect(automated.visible).toBe(false);
     expect(automated.text).toBe('$(robot) Poller running');
 
     await mockState.commands.get(COMMANDS.stopAutomatedTurn)!();

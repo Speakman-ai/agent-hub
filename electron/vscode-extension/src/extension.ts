@@ -1,3 +1,4 @@
+import type { CodeEditorState } from '../../../shared/codeViewFiles.js';
 import { watchEditorState } from './editor-state.js';
 /**
  * Agent Hub extension for the Code mode editor. Shows the session's linked
@@ -175,7 +176,7 @@ export function activate(
     }
     automatedItem.text = status.text;
     automatedItem.tooltip = status.tooltip;
-    automatedItem.show();
+    // Displayed by the app status bar; keep the Stop command available.
   };
 
   async function stopAutomatedTurn(): Promise<void> {
@@ -247,7 +248,7 @@ export function activate(
   }
 
   render();
-  item.show();
+  // Branch/card are displayed by the app status bar.
 
   const changes = registerAgentChanges(context, send, folder);
   registerHunkReview(context, { send, folder, changes });
@@ -274,7 +275,17 @@ export function activate(
   const failures = registerCiFailures(context, { send, folder, store: shipState });
   const review = registerReviewFindings(context, { send, folder, store: shipState, failures });
   registerReviewChanges(context, { send, shipState });
-  registerCompletions(context, { send, stream: aiStream, guard: aiGuard });
+  let completionStatus: CodeEditorState['tabCompletion'] = null;
+  let editorState: ReturnType<typeof watchEditorState> | null = null;
+  registerCompletions(context, {
+    send,
+    stream: aiStream,
+    guard: aiGuard,
+    onStatus: (state) => {
+      completionStatus = state;
+      editorState?.publish();
+    },
+  });
   async function refreshShipState(): Promise<void> {
     if (!send) return;
     const reply = await send({ type: 'shipState' });
@@ -287,7 +298,7 @@ export function activate(
       : config
         ? (onEvent: (event: EditorBridgeEvent) => void) => connectEvents(config, onEvent)
         : null;
-  const editorState = send ? watchEditorState(send) : null;
+  editorState = send ? watchEditorState(send, () => completionStatus) : null;
   context.subscriptions.push({ dispose: () => editorState?.dispose() });
   const events = connect?.((event) => {
     // Ack on receipt so main stops resending; an open that then fails says so here.

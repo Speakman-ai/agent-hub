@@ -455,6 +455,7 @@ describe('checkWorktreeChanges', () => {
     const result = await checkWorktreeChanges(new HostWorktreeIo('/tmp/test'));
     expect(result.hasUncommitted).toBe(false);
     expect(result.hasUnpushed).toBe(true);
+    expect(result.commitsAhead).toBe(1);
   });
 
   it('returns no changes when clean', async () => {

@@ -94,14 +94,14 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => resetVscodeMock());
 
 describe('Finalize status bar item', () => {
-  it('has its own slot beside the card and branch item, and starts Finalize when idle', () => {
+  it('keeps the Finalize command without a duplicate editor status item', () => {
     const { item } = harness();
     expect(item).toMatchObject({
       alignment: 1,
       priority: 99,
       text: '$(rocket) Finalize',
       command: FINALIZE_COMMAND,
-      visible: true,
+      visible: false,
       backgroundColor: undefined,
     });
   });

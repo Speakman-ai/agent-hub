@@ -191,7 +191,7 @@ export function registerReviewChanges(
     item.tooltip = `On-demand review of the current changes${
       review.baseBranch ? ` against ${review.baseBranch}` : ''
     }${review.ranOn ? ` on ${review.ranOn}` : ''}. Nothing is committed or pushed. Click to cancel.`;
-    item.show();
+    // Review progress appears in the app status bar; commands remain registered.
   }
 
   async function notify(review: ShipOnDemandReview): Promise<void> {

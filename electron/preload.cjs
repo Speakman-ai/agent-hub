@@ -315,6 +315,7 @@ function codeViewApi() {
       ipcRenderer.on('code-view:pane-focus', handler);
       return () => ipcRenderer.removeListener('code-view:pane-focus', handler);
     },
+    automation: (payload) => ipcRenderer.invoke('code-view:automation', payload),
     files: (payload) => ipcRenderer.invoke('code-view:files', payload),
     onFilesChanged: (callback) => {
       const handler = (_event, data) => callback(data);

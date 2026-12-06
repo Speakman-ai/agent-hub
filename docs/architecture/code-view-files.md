@@ -113,3 +113,8 @@ Native API references: [Node rename semantics](https://nodejs.org/api/fs.html#fs
 [Linux rename flags](https://github.com/torvalds/linux/blob/master/include/uapi/linux/fs.h),
 [Apple rename declarations](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/stdio.h),
 [Windows MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
+
+The desktop status bar extends this same state stream with focus, selection size,
+indentation and Tab completion status, without changing Files active-tab state.
+See [Desktop session status bar](code-view-status-bar.md) for the fields and
+allowlisted status actions.

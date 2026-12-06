@@ -41,14 +41,16 @@ function setup(
   });
   const send = opts.send ?? vi.fn<BridgeSend>(async () => ({ ok: true }));
   const context = { subscriptions: [] as Array<{ dispose(): unknown }> };
+  const onStatus = vi.fn();
   const registered = registerCompletions(context as unknown as vscode.ExtensionContext, {
     send,
     stream: opts.stream === undefined ? stream : opts.stream,
     now: () => 0,
+    onStatus,
   });
   const provider = mockState.inlineProviders[0];
   const item = mockState.statusItems.find((i) => i.id === 'agentHub.completions')!;
-  return { registered, provider, item, requests, send, stream, context };
+  return { registered, provider, item, requests, send, stream, context, onStatus };
 }
 
 function doc(path: string, text: string, languageId = 'typescript') {
@@ -340,4 +342,18 @@ describe('Tab completions status item', () => {
     await provide(h, d as never, new Position(0, 8));
     expect(h.requests[0].system).toContain('File: Untitled-1');
   });
+});
+
+it('publishes completion state to the app while keeping editor commands and hiding the duplicate item', async () => {
+  const h = setup();
+  expect(h.item.visible).toBe(false);
+  expect(h.onStatus).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: true, text: 'Tab: on' }),
+  );
+  await mockState.commands.get(COMPLETION_COMMANDS.completionsToggle)!();
+  fireConfigurationChange('agentHub.completions');
+  expect(h.onStatus).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: false, text: 'Tab: off' }),
+  );
+  for (const sub of h.context.subscriptions) sub.dispose();
 });

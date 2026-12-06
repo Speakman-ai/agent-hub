@@ -280,7 +280,7 @@ export function registerFinalize(context: vscode.ExtensionContext, deps: Finaliz
   });
 
   render();
-  if (send) item.show();
+  // The app bar displays Finalize. Its command, notifications and pickers remain available.
 
   context.subscriptions.push(
     item,

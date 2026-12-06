@@ -1442,3 +1442,39 @@ features:
       - client/src/components/LoginScreen.tsx
       - server/auth.ts
       - server/routes/auth.ts
+
+
+  - id: code-view-status-bar
+    name: One desktop status bar
+    aliases: [status bar, cursor status, Tab completion status, ship details]
+    description: >-
+      The desktop app draws one 24px bar across the bottom of the window. It shows
+      the selected session branch, commits ahead, linked card, review and Finalize
+      state, automation running on this machine, engine and mode in every view.
+      Code adds cursor position, selection size, language, indentation, Problems
+      and Tab completion state while a text editor has focus. Language, indentation,
+      Problems and Tab controls use the existing editor bridge. Ship details opens
+      the existing checks and review UI in a registered overlay. Editor Agent Hub
+      status items are hidden, while their commands remain available. Browser and
+      mobile layouts are unchanged.
+    route: /#/chat
+    steps:
+      - Open a local desktop session and switch through Chat, Code, Board and Wiki
+      - In Code, select text, change language and indentation, and open Problems from the bar
+      - Toggle Tab, open its options, then focus chat, the browser, the terminal and the file
+      - Open ship details during review or checks, and run then stop an automated poller turn
+      - Switch sessions and Hubs, resize the window, and restore the editor status bar in Settings
+    proof:
+      - One 24px bar spans the window; the editor rectangle ends above it
+      - Editor values follow the cursor and disappear when text editor focus leaves, while Files retains its active tab
+      - Every action targets the selected session, and late replies cannot populate another session
+      - Ship details appears over native views, and review, Finalize and completion commands still work
+      - Restoring editor chrome does not duplicate Agent Hub status items
+    paths:
+      - client/src/components/codeview/StatusBar.tsx
+      - client/src/components/codeview/useStatusEditor.ts
+      - client/src/components/codeview/useStatusInteraction.ts
+      - shared/codeViewFiles.ts
+      - electron/code-view-editor-preload.cjs
+      - electron/code-view-automation.ts
+      - electron/vscode-extension/src/editor-state.ts

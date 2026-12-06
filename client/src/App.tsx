@@ -1,3 +1,5 @@
+import { currentHubUrl } from './components/LocalSessionAction';
+import StatusBar from './components/codeview/StatusBar';
 import { workbenchOverlay } from './components/codeview/workbenchOverlay';
 import {
   applyNeedsInputEvent,
@@ -10637,6 +10639,28 @@ export default function App({ initialView }: any = {}) {
         )}
       </div>
       {/* close flex row wrapper */}
+      <StatusBar
+        desktop={isElectron && !panelMode}
+        api={codeView.api}
+        sessionRef={
+          activeSessionId && activeChatProject?.id
+            ? {
+                hubUrl: currentHubUrl(),
+                projectId: activeChatProject.id,
+                sessionId: activeSessionId,
+              }
+            : null
+        }
+        session={activeSession}
+        project={activeChatProject}
+        codeActive={codeView.onScreen}
+        engine={sessionEngine}
+        finalizeAction={sessionFinalizeAction}
+        onOpenCard={(cardId) =>
+          codeView.openMainView({ view: `kanban:${activeChatProject.id}`, focusCardId: cardId })
+        }
+        onError={(message) => showToast(message, 'error', 8000)}
+      />
     </div>
   );
 }

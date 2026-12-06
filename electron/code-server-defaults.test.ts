@@ -49,6 +49,7 @@ describe('code-server defaults', () => {
 
   it('enforce the AI switch-off and default the quiet first open, theme and fonts', () => {
     expect(managedMachineSettings(null).settings).toEqual({
+      'workbench.statusBar.visible': false,
       'workbench.startupEditor': 'none',
       'workbench.experimental.modernUI': false,
       'workbench.welcomePage.walkthroughs.openOnInstall': false,
@@ -142,4 +143,15 @@ describe('code-server defaults', () => {
     expect(enforcedImportReason('workbench.startupEditor')).toBeNull();
     expect(enforcedImportReason('editor.inlineSuggest.enabled')).toBeNull();
   });
+});
+
+it('lets the user restore the editor status bar and preserves that choice on restart', () => {
+  expect(
+    managedMachineSettings('{"workbench.statusBar.visible":true}').settings,
+  ).not.toHaveProperty('workbench.statusBar.visible');
+  expect(
+    managedMachineSettings(null, '{"workbench.statusBar.visible":true}').settings[
+      'workbench.statusBar.visible'
+    ],
+  ).toBe(true);
 });

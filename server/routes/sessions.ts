@@ -1427,6 +1427,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     if (!session.worktree_path) {
       return res.json({
         branch: session.worktree_branch ?? null,
+        commitsAhead: null,
         hasUncommitted: false,
         hasUnpushed: false,
         committable: false,
@@ -1471,6 +1472,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
       res.json({
         branch: changes.branch,
+        commitsAhead: changes.commitsAhead ?? null,
         hasUncommitted: changes.hasUncommitted,
         hasUnpushed: changes.hasUnpushed,
         committable,

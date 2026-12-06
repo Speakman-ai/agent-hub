@@ -70,3 +70,47 @@ it('does not turn Files IPC into a general editor command runner', async () => {
   ).toMatchObject({ ok: false });
   expect(runCommand).not.toHaveBeenCalled();
 });
+it('routes only known status actions for the selected loaded session', async () => {
+  const { controller, host, runCommand } = setup();
+  for (const [action, command] of Object.entries({
+    language: 'workbench.action.editor.changeLanguageMode',
+    indentation: 'editor.action.indentation',
+    problems: 'workbench.actions.view.problems',
+    toggleTab: 'agentHub.completions.toggle',
+    tabOptions: 'agentHub.completions.menu',
+  })) {
+    expect(await controller.request(ref, { op: 'statusAction', action })).toEqual({ ok: true });
+    expect(runCommand).toHaveBeenLastCalledWith(ref.sessionId, command);
+  }
+  runCommand.mockClear();
+  for (const action of ['constructor', 'toString', 'arbitrary', 'workbench.action.openSettings'])
+    expect(await controller.request(ref, { op: 'statusAction', action })).toMatchObject({
+      ok: false,
+    });
+  host.shown = null;
+  expect(await controller.request(ref, { op: 'statusAction', action: 'language' })).toMatchObject({
+    ok: false,
+  });
+  expect(runCommand).not.toHaveBeenCalled();
+});
+it('separates text focus from the retained tab, including heartbeats and snapshot reads', async () => {
+  const { controller, send } = setup();
+  controller.editorState(ref, { ...state, focused: true });
+  controller.editorFocus(ref, false);
+  expect(send).toHaveBeenLastCalledWith('code-view:editor-state', {
+    ...ref,
+    state: { ...state, focused: false },
+  });
+  controller.editorState(ref, { ...state, focused: true, line: 5 });
+  expect(await controller.request(ref, { op: 'state' })).toMatchObject({
+    state: { path: state.path, focused: false, line: 5 },
+  });
+  controller.editorFocus({ ...ref, projectId: 'other' }, true);
+  expect(await controller.request(ref, { op: 'state' })).toMatchObject({
+    state: { focused: false },
+  });
+  controller.editorFocus(ref, true);
+  expect(await controller.request(ref, { op: 'state' })).toMatchObject({
+    state: { focused: true },
+  });
+});

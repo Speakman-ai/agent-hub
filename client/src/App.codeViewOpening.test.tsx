@@ -380,3 +380,11 @@ it.each(['folder', 'forward'] as const)(
     expect(ctl.createSession).not.toHaveBeenCalled();
   },
 );
+it('mounts one whole-window status bar beneath the desktop workspace', async () => {
+  await start();
+  expect(screen.getAllByLabelText('Session status')).toHaveLength(1);
+  const bar = screen.getByLabelText('Session status');
+  expect(bar.parentElement).toHaveAttribute('data-shell-mode');
+  expect(bar).toHaveTextContent('Claude');
+  expect(bar).toHaveStyle({ height: '24px' });
+});
