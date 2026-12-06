@@ -184,7 +184,8 @@ describe('debug browser inspector: routing and errors', () => {
       code: 'no_window',
       error: NO_BROWSER_MESSAGE,
     });
-    expect(NO_BROWSER_MESSAGE).toContain('Browser view');
+    expect(NO_BROWSER_MESSAGE).toContain('switch to Code');
+    expect(NO_BROWSER_MESSAGE).toContain('Browser pane');
   });
 
   it('reports a missing tab, a tab that changed site, and a paused recorder', async () => {

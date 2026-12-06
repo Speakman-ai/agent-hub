@@ -163,3 +163,17 @@ it('carries shortcut blocking, pane focus and session view requests through prel
   expect(pane).toHaveBeenCalledTimes(1);
   expect(view).toHaveBeenCalledTimes(1);
 });
+
+it('subscribes before advertising hosted open support and withdraws it on cleanup', () => {
+  const { api, emit, send } = run(true);
+  const receive = vi.fn();
+  const off = api.onOpenCodeViewRequest(receive);
+  expect(send).toHaveBeenCalledWith('code-view:open-ready', true);
+  const target = { hubUrl: 'https://hub.test', projectId: 'p', sessionId: 's' };
+  emit('code-view:open-request', target);
+  expect(receive).toHaveBeenCalledWith(target);
+  off();
+  expect(send).toHaveBeenLastCalledWith('code-view:open-ready', false);
+  emit('code-view:open-request', target);
+  expect(receive).toHaveBeenCalledOnce();
+});

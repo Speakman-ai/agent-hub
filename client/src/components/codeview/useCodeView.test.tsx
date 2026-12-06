@@ -5,7 +5,10 @@ import type { CodeViewApi, CodeViewState } from './codeViewModel';
 
 vi.mock('../../utils/codeMode', () => ({ codeModeAvailable: () => true }));
 vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => 'https://hub.test' }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 const ref = { hubUrl: 'https://hub.test', projectId: 'p', sessionId: 's1' };
 const empty: CodeViewState = { shown: null, visible: false, loaded: [] };
@@ -102,3 +105,68 @@ it('does not overwrite a newer close event with an initial state response', asyn
   await act(async () => finish(loaded));
   expect(result.current.refSearchApi).toBeNull();
 });
+
+describe('machine-local session view restoration', () => {
+  it.each(['chat', 'code', 'board', 'wiki'] as const)(
+    'restores %s after a restart',
+    async (view) => {
+      const t = setup();
+      const first = renderHook(() => useCodeView(t.params));
+      act(() => first.result.current.setView(view));
+      first.unmount();
+      t.params.openView = vi.fn();
+      const second = renderHook(() => useCodeView(t.params));
+      await act(async () => {});
+      if (view === 'board' || view === 'wiki') {
+        expect(t.params.openView).toHaveBeenCalledWith(
+          view === 'board'
+            ? { view: 'kanban:p' }
+            : { view: 'wiki', wikiProjectId: 'p', wikiSlug: null },
+        );
+      } else expect(second.result.current.view).toBe(view);
+    },
+  );
+
+  it('isolates the same session id by Hub and project and ignores background row updates', async () => {
+    const t = setup();
+    const h = renderHook((params) => useCodeView(params), { initialProps: t.params });
+    act(() => h.result.current.setView('code'));
+    h.rerender({ ...t.params, session: { id: 's1', worktree_path: '/now-ready' } });
+    expect(h.result.current.view).toBe('code');
+    h.rerender({ ...t.params, hubUrl: 'https://elsewhere.test' });
+    expect(h.result.current.view).toBe('chat');
+    h.rerender({ ...t.params, projectId: 'other' });
+    expect(h.result.current.view).toBe('chat');
+    h.rerender(t.params);
+    expect(h.result.current.view).toBe('code');
+    await act(async () => {});
+  });
+});
+
+it.each(['board', 'wiki'] as const)(
+  'restores ownership on the saved %s route after session data loads',
+  async (view) => {
+    const t = setup();
+    const first = renderHook(() => useCodeView(t.params));
+    act(() => first.result.current.setView(view));
+    first.unmount();
+    const route = {
+      ...t.params,
+      onSessionPage: false,
+      currentView: view === 'board' ? 'kanban:p' : 'wiki',
+      wikiProjectId: 'p',
+    };
+    const second = renderHook((params) => useCodeView(params), {
+      initialProps: { ...route, session: null } as UseCodeViewParams,
+    });
+    second.rerender(route);
+    await act(async () => {});
+    expect(second.result.current.sessionViewActive).toBe(true);
+    expect(second.result.current.view).toBe(view);
+    second.rerender({ ...route, currentView: 'settings' });
+    second.unmount();
+    const independent = renderHook(() => useCodeView(route));
+    await act(async () => {});
+    expect(independent.result.current.sessionViewActive).toBe(false);
+  },
+);

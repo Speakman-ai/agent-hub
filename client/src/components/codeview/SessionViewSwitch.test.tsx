@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CodeViewToggle } from './CodeViewFrame';
+import { useCodeView } from './useCodeView';
+import { sessionViewKey, writeSessionView } from './sessionViewStorage';
 import { sessionCodeViewChoice } from './sessionViews';
 import { codeViewOffered, type CodeViewApi } from './codeViewModel';
 
@@ -8,6 +10,7 @@ vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => window.location.o
 const original = window.electronAPI;
 afterEach(() => {
   window.electronAPI = original;
+  localStorage.clear();
 });
 
 const desktop = {
@@ -87,3 +90,37 @@ describe('session view choices', () => {
     expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
   });
 });
+
+it.each(['elsewhere', 'cloud', 'web'] as const)(
+  'restores Code as Chat when the session is %s',
+  async (place) => {
+    window.electronAPI =
+      place === 'web'
+        ? undefined
+        : {
+            openCodeMode: vi.fn(),
+            desktopRunnerMachineId: 'this-machine',
+          };
+    writeSessionView(sessionViewKey(window.location.origin, 'p', 's'), 'code');
+    const { result } = renderHook(() =>
+      useCodeView({
+        api: place === 'web' ? null : api,
+        enabled: true,
+        session:
+          place === 'cloud'
+            ? { id: 's', runner_kind: null }
+            : { ...desktop, runner_machine_id: 'elsewhere' },
+        projectId: 'p',
+        onSessionPage: true,
+        insertIntoComposer: () => false,
+        sendToAgent: vi.fn(),
+        notify: vi.fn(),
+        openView: vi.fn(),
+        openLog: vi.fn(),
+      }),
+    );
+    await act(async () => {});
+    expect(result.current.view).toBe('chat');
+    expect(result.current.onScreen).toBe(false);
+  },
+);

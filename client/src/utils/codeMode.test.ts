@@ -167,7 +167,7 @@ describe('openPressedLocalForward', () => {
   };
 
   it('opens the forwarded session through the New local session path', async () => {
-    (window as any).electronAPI = { openCodeMode: vi.fn() };
+    (window as any).electronAPI = { openCodeMode: vi.fn(), desktopRunnerMachineId: 'mac-1' };
     const d = deps();
     const result = openPressedLocalForward(STARTED, (_agentId, session) =>
       routeNewLocalSession(session, d),
@@ -179,7 +179,7 @@ describe('openPressedLocalForward', () => {
   });
 
   it('falls back to the chat view with the reason when the editor cannot start', async () => {
-    (window as any).electronAPI = { openCodeMode: vi.fn() };
+    (window as any).electronAPI = { openCodeMode: vi.fn(), desktopRunnerMachineId: 'mac-1' };
     const d = deps({ openCodeMode: vi.fn(async () => 'Could not download the code editor') });
     const openLocal = vi.fn((_agentId: string, session: any) => routeNewLocalSession(session, d));
     await expect(openPressedLocalForward(STARTED, openLocal)).resolves.toBe('chat');

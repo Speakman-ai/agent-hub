@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { sessionViewKey } from './sessionViewStorage';
 import type {
   CodeViewApi,
   CodeViewSessionRef,
@@ -15,7 +16,13 @@ export function useCodeViewSession(params: {
   api: CodeViewApi | null;
   session: CodeViewSessionRef | null;
   active: boolean;
-}): { status: CodeViewStatus | null; error: string | null; retry: () => void } {
+  onFailure?: (error: string) => void;
+}): {
+  status: CodeViewStatus | null;
+  error: string | null;
+  retry: () => void;
+  dismiss: () => void;
+} {
   const { api, session, active } = params;
   const [state, setState] = useState<CodeViewState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -24,6 +31,11 @@ export function useCodeViewSession(params: {
   const sessionId = session?.sessionId ?? null;
   // Results of an earlier show that arrive after the session changed are dropped.
   const generation = useRef(0);
+  const onFailure = useRef(params.onFailure);
+  onFailure.current = params.onFailure;
+  useEffect(() => {
+    setError(null);
+  }, [hubUrl, projectId, sessionId]);
 
   useEffect(() => {
     if (!api) return undefined;
@@ -45,15 +57,18 @@ export function useCodeViewSession(params: {
     if (!api || !hubUrl || !projectId || !sessionId) return;
     const mine = ++generation.current;
     setError(null);
+    const fail = (message: string) => {
+      if (generation.current !== mine) return;
+      setError(message);
+      onFailure.current?.(message);
+    };
     api
       .show({ hubUrl, projectId, sessionId })
       .then((result) => {
-        if (generation.current === mine && !result.ok) setError(result.error);
+        if (!result.ok) fail(result.error);
       })
       .catch((err: unknown) => {
-        if (generation.current === mine) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        fail(err instanceof Error ? err.message : String(err));
       });
   }, [api, hubUrl, projectId, sessionId]);
 
@@ -63,13 +78,26 @@ export function useCodeViewSession(params: {
       return;
     }
     show();
+    return () => {
+      generation.current += 1;
+    };
   }, [active, show]);
 
   const shown = state?.shown;
-  const status = shown && sessionId && shown.sessionId === sessionId ? shown.status : null;
+  const status =
+    shown &&
+    sessionId &&
+    shown.sessionId === sessionId &&
+    !!hubUrl &&
+    sessionViewKey(shown.hubUrl, shown.projectId, shown.sessionId) ===
+      sessionViewKey(hubUrl, projectId ?? '', sessionId) &&
+    shown.projectId === projectId
+      ? shown.status
+      : null;
   return {
     status: error ? { state: 'error', message: error } : status,
     error,
     retry: show,
+    dismiss: () => setError(null),
   };
 }

@@ -45,6 +45,7 @@ interface FakeWorkbench extends HostedWorkbench {
 
 function setup(
   opts: {
+    start?: (folder: string) => Promise<CodeServerInstance>;
     unsaved?: Set<string>;
     keep?: boolean;
     window?: boolean;
@@ -76,7 +77,9 @@ function setup(
   const windows: CodeModeWindowHandle[] = [];
   const registry = createCodeModeWindows({
     runtime: {
-      startCodeServer: vi.fn(async ({ folder }: { folder: string }) => instance(folder)),
+      startCodeServer: vi.fn(async ({ folder }: { folder: string }) =>
+        opts.start ? opts.start(folder) : instance(folder),
+      ),
       stopCodeServer: vi.fn(async (folder: string) => {
         stopped.push(folder);
       }),
@@ -1296,4 +1299,41 @@ it('owns the main menu while Code is opening, before there is an editor to focus
   expect(t.host.activeSession()).toBeNull();
   release();
   await opening;
+});
+
+it.each(['Download failed', 'Checksum mismatch'])(
+  'returns %s to the page, releases the failed editor and retries',
+  async (message) => {
+    const start = vi
+      .fn()
+      .mockRejectedValueOnce(new Error(message))
+      .mockImplementation(async (folder: string) => instance(folder));
+    const t = setup({ start });
+    expect(await t.show('a')).toEqual({ ok: false, error: expect.stringContaining(message) });
+    expect(t.wbOf('a').disposed).toBe(true);
+    expect(t.windows).toHaveLength(0);
+    expect(await t.show('a')).toEqual({ ok: true });
+    expect(t.wbOf('a').disposed).toBe(false);
+    expect(start).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('joins the editor startup even after its hosted handle exists', async () => {
+  let ready!: (value: CodeServerInstance) => void;
+  const t = setup({
+    start: () =>
+      new Promise((resolve) => {
+        ready = resolve;
+      }),
+  });
+  const first = t.show('a');
+  await t.settle();
+  const finished = vi.fn();
+  const second = t.show('a').then(finished);
+  await t.settle();
+  expect(finished).not.toHaveBeenCalled();
+  ready(instance('/work/a'));
+  await first;
+  await second;
+  expect(finished).toHaveBeenCalledWith({ ok: true });
 });

@@ -207,6 +207,10 @@ import {
   routeCodeModeMenu,
   type CodeModeOpenResult,
 } from './code-mode-bridge.js';
+import {
+  routeOpenToCodeView as routeCodeViewOpen,
+  CODE_VIEW_OPEN_READY,
+} from './code-view-open.js';
 import { createCodeModeWindows } from './code-mode-windows.js';
 import {
   CODE_VIEW_ALLOWED_CHANNEL,
@@ -991,7 +995,15 @@ function runAutomationAction(action: AutomationAction) {
     case 'open': {
       const turn = desktopRunner.automatedTurn(action.hubUrl, action.turnId);
       if (!turn) return;
-      // Local sessions open in Code mode; the Hub's chat page is the fallback.
+      if (
+        routeOpenToCodeView({
+          hubUrl: turn.hubUrl,
+          projectId: turn.remoteProjectId,
+          sessionId: turn.sessionId,
+        })
+      )
+        return;
+      // Older pages retain the separate Code mode window.
       void codeModeWindows
         .open({
           sessionId: turn.sessionId,
@@ -1514,7 +1526,10 @@ function createWindow() {
   win.on('resize', refreshCodeView);
   // The zoom applies after the event; place the workbench once it has.
   win.webContents.on('zoom-changed', () => setImmediate(refreshCodeView));
-  win.webContents.on('did-navigate', () => codeViewHost.pageNavigated());
+  win.webContents.on('did-navigate', () => {
+    codeViewOpenReady = false;
+    codeViewHost.pageNavigated();
+  });
   win.webContents.on('before-input-event', (event, input) => {
     const hosted = codeViewHost.activeSession();
     // A popup owns its keystrokes, even though its workbench remains loaded.
@@ -1910,6 +1925,34 @@ function configuredRemoteBases(): string[] {
 }
 
 let localSessionInFlight = false;
+let codeViewOpenReady = false;
+ipcMain.on(CODE_VIEW_OPEN_READY, (event, ready: unknown) => {
+  if (senderMayUseCodeView(event)) codeViewOpenReady = ready === true;
+});
+
+/** Select first; the page owns show, progress, failure-to-Chat and Retry. */
+function routeOpenToCodeView(target: {
+  hubUrl: string;
+  projectId: string;
+  sessionId: string;
+}): boolean {
+  const win = liveMainWindow();
+  return routeCodeViewOpen(
+    target,
+    codeViewOpenReady,
+    win
+      ? {
+          url: win.webContents.getURL(),
+          focus: () => {
+            if (win.isMinimized()) win.restore();
+            win.show();
+            win.focus();
+          },
+          send: (channel, payload) => win.webContents.send(channel, payload),
+        }
+      : null,
+  );
+}
 
 // Code mode: a Hub page asks to open the editor for one of its desktop-run
 // sessions (same origin gate as starting a local session; the local server
@@ -1923,6 +1966,7 @@ ipcMain.handle(CODE_MODE_OPEN_CHANNEL, async (event, payload): Promise<CodeModeO
       localOrigins: localUiOrigins(),
     });
     if (!parsed.ok) return { ok: false, error: parsed.error };
+    if (routeOpenToCodeView(parsed.value)) return { ok: true };
     return await codeModeWindows.open(parsed.value);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

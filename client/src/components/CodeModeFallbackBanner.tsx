@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { CodeXml, Loader2, X } from 'lucide-react';
 
 /**
- * Shown on a new local session's chat when its Code mode window could not
+ * Shown on a session's chat when its Code view could not
  * start: the reason, a Retry that tries Code mode again, and a dismiss.
  */
 export default function CodeModeFallbackBanner({

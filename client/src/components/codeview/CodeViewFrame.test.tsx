@@ -404,9 +404,10 @@ describe('CodeViewFrame', () => {
     api.show.mockResolvedValueOnce({ ok: false, error: 'No room' } as never);
     render(<Harness api={api} />);
     await flush();
-    expect(screen.getByTestId('code-view-status').textContent).toContain('No room');
+    expect(screen.queryByTestId('code-view')).toBeNull();
+    expect(screen.getByTestId('code-mode-fallback').textContent).toContain('No room');
     expect(screen.getByTestId('chat')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('code-view-retry'));
+    fireEvent.click(screen.getByTestId('code-mode-fallback-retry'));
     await flush();
     expect(api.show).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('code-view-status').textContent).toContain('Opening the editor');

@@ -357,9 +357,11 @@ import {
 } from './utils/orgs';
 import { getApiBase, getAuthHeaders, reloadForOrgSwitch } from './utils/connection';
 import { clientMachineId } from './utils/clientMachine';
+import { useCodeViewOpenRequests } from './hooks/useCodeViewOpenRequests';
 import { useCodeModeMenu } from './hooks/useCodeModeMenu';
 import {
   isDesktopLocalUi,
+  codeModeAvailable,
   openLocalSessionInCodeMode,
   opensLocalSessionsInCodeMode,
   localSessionWorktreePending,
@@ -5640,6 +5642,28 @@ export default function App({ initialView }: any = {}) {
     active: !!codeView.api && codeView.sessionViewActive,
     setView: codeView.setView,
   });
+  // Explicit opens can arrive before session_created or a list refresh. Keep
+  // both caches ready before selecting the id, including same-agent opens
+  // which do not trigger the agent-change loader. Forward cards supply only
+  // routing fields, so preserve any session details already in the index.
+  const cacheSessionForOpen = (agentId: string, session: any) => {
+    const row = { ...sessionsByIdRef.current.get(session.id), ...session, agent_id: agentId };
+    sessionsByIdRef.current.set(row.id, row);
+    bumpSessionsIndex();
+    insertCreatedSession(agentId, row);
+  };
+  useCodeViewOpenRequests({
+    enabled: !!codeView.api && !panelMode && shellMode !== 'simple',
+    navigationKey: `${activeSessionId}:${currentView}:${codeView.view}`,
+    navigationVersion: () => navGenerationRef.current,
+    getSession: (id) => sessionsByIdRef.current.get(id) ?? api.getSession(id),
+    open: (session, projectId) => {
+      cacheSessionForOpen(session.agent_id!, session);
+      codeView.rememberView(session.id!, projectId, codeModeAvailable(session) ? 'code' : 'chat');
+      focusAgentSession(session.agent_id, session.id);
+    },
+    onError: (message) => showToast(message, 'error'),
+  });
   const terminalExplicitChoice: boolean | undefined = activeSessionId
     ? terminalPaneOpenBySession[activeSessionId]
     : undefined;
@@ -5862,19 +5886,13 @@ export default function App({ initialView }: any = {}) {
     return session;
   };
 
-  // A new local session in the desktop app opens in its Code mode window. When
-  // the editor cannot start, the session opens here in chat with the reason.
+  // Fallback for older desktop apps without the hosted Code view API.
   const [codeModeFallback, setCodeModeFallback] = useState<{
     session: any;
     projectId: string | null;
     error: string;
   } | null>(null);
-  // Opens a local session (a desktop-run session, a new local-UI session, an
-  // Open Folder or Open Recent pick) in its Code mode window with the panel on
-  // Chat, keeping the main window on the project with the session selected in
-  // the sidebar. When the editor cannot start, the session opens in the chat
-  // view with the reason and a Retry. `created: false` is an existing session,
-  // whose messages the chat view must load instead of starting empty.
+  // Composer, pressed forward cards and Open Folder share this explicit open.
   const agentIsInWorkflowProject = (agentId: string) => {
     const projectId = agents.find((a: any) => a.id === agentId)?.projectId;
     return isWorkflowProject(projects.find((p: any) => p.id === projectId));
@@ -5892,8 +5910,22 @@ export default function App({ initialView }: any = {}) {
     session: any,
     opts: { created: boolean },
   ): Promise<'code-mode' | 'chat'> => {
+    cacheSessionForOpen(agentId, session);
     const projectId =
       session.project_id ?? agents.find((a: any) => a.id === agentId)?.projectId ?? null;
+    if (codeView.api && !panelMode && projectId) {
+      const useCode = opensLocalSessionsInCodeMode(session, {
+        workflowProject: agentIsInWorkflowProject(agentId),
+      });
+      codeView.rememberView(session.id, projectId, useCode ? 'code' : 'chat');
+      if (shellModeRef.current === 'simple') {
+        writeShellMode('hub');
+        setShellMode('hub');
+      }
+      if (opts.created) showCreatedSessionInChat(agentId, session);
+      else focusAgentSession(agentId, session.id);
+      return Promise.resolve(useCode ? 'code-mode' : 'chat');
+    }
     return routeNewLocalSession(session, {
       codeMode: opensLocalSessionsInCodeMode(session, {
         workflowProject: agentIsInWorkflowProject(agentId),
@@ -5933,8 +5965,7 @@ export default function App({ initialView }: any = {}) {
       openInChat: false,
     });
     if (!session?.id) return;
-    // Not awaited: the first start can download the editor, and the Code mode
-    // window shows that progress itself.
+    // The selected session's Code view shows download/start progress.
     void openLocalSessionHere(agentId, session, { created: true });
   };
   const retryCodeModeFallback = async () => {
@@ -5953,11 +5984,11 @@ export default function App({ initialView }: any = {}) {
   const openFolder = useOpenFolder({
     refreshAgents,
     startSession: (agentId) => handleNewSession(agentId, { openInChat: false }),
-    openSession: (session, _project, { created }) => {
+    openSession: (session, project, { created }) => {
       const agentId = session.agent_id;
       if (!agentId) return;
-      // Not awaited: the Code mode window shows the editor's start itself.
-      void openLocalSessionHere(agentId, session, { created });
+      // The selected session's Code view shows the editor's start.
+      void openLocalSessionHere(agentId, { ...session, project_id: project.id }, { created });
     },
     lastSession: (project) => lastOpenFolderSession(project, (agentId) => api.getSessions(agentId)),
     defaultEngine: readSetupEngine,
@@ -6659,6 +6690,14 @@ export default function App({ initialView }: any = {}) {
           setSessions((prev: any) => prependSessionDeduped(prev, s));
           setActiveSessionId(s.id);
           activeSessionIdRef.current = s.id;
+          if (
+            isDesktopLocalUi() &&
+            opensLocalSessionsInCodeMode(s, {
+              workflowProject: agentIsInWorkflowProject(targetAgentId),
+            })
+          ) {
+            void openLocalSessionHere(targetAgentId, s, { created: true });
+          }
           return s;
         }),
       );
