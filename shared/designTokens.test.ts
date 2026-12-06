@@ -18,7 +18,7 @@ describe('designTokens', () => {
   });
 
   it('keeps the bar heights of the approved layout', () => {
-    expect(layout).toMatchObject({ titleBar: 40, tabStrip: 36, statusBar: 24 });
+    expect(layout).toMatchObject({ titleBar: 40, tabStrip: 35, statusBar: 24 });
   });
 
   it('withAlpha turns #rrggbb into rgba()', () => {
@@ -34,7 +34,7 @@ describe('designTokens', () => {
     expect(vars.get('--ah-font-size-ui')).toBe('13px');
     expect(vars.get('--ah-space-0_5')).toBe('2px');
     expect(vars.get('--ah-title-bar-height')).toBe('40px');
-    expect(vars.get('--ah-tab-strip-height')).toBe('36px');
+    expect(vars.get('--ah-tab-strip-height')).toBe('35px');
     expect(vars.get('--ah-status-bar-height')).toBe('24px');
     expect(vars.get('--ah-divider-width')).toBe('1px');
   });

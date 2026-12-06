@@ -10,6 +10,7 @@ re-apply.
 
 ```
 upstream.json        upstream repository, tag, commit SHA, our build revision
+editor-layout.json   editor heights fixed in VS Code's TypeScript that Agent Hub's bars match
 patches/series       our quilt series, applied after upstream's
 patches/*.diff       our patches
 scripts/             fetch, apply, package, publish, manifest (run locally on Linux or macOS)
@@ -109,6 +110,16 @@ What CSS cannot do, so the stylesheet leaves it: heights VS Code computes in
 TypeScript. The editor tab strip and the part titles stay 35px (not 36px),
 view section headers 22px, list rows at each list's row height, and scrollbar
 hit areas at their configured size (only the drawn slider is thinner).
+
+Agent Hub follows the editor instead: every tab strip in the app is
+`layout.tabStrip` (35px) in `shared/designTokens.ts`. `editor-layout.json`
+records the two upstream constants it matches,
+`EditorTabsControl.EDITOR_TAB_HEIGHT.normal` and `PartLayout.TITLE_HEIGHT`.
+`check-source` fails when the pinned sources no longer hold those values, so a
+bump that changes them fails in `bump` and the Finalize apply check; update the
+record and the token together. `server/test/editor-build-layout.test.mjs` fails
+when the token and the record differ. Changing the record needs no new
+revision: it is not a build input.
 
 ### Keeping removed UI removed
 

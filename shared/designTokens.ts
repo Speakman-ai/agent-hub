@@ -187,7 +187,12 @@ export const spacing = {
 /** Bar heights in px of the approved Code mode layout. */
 export const layout = {
   titleBar: 40,
-  tabStrip: 36,
+  /**
+   * The editor's tab strip and part titles are 35px, fixed in VS Code's
+   * TypeScript, so every tab strip in the app matches them.
+   * editor-build/editor-layout.json records the upstream value.
+   */
+  tabStrip: 35,
   statusBar: 24,
   /** Width of the hairline dividers between regions. */
   divider: 1,
