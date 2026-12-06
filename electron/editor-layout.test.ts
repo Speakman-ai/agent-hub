@@ -838,6 +838,170 @@ describe('named profile definitions and selection across origins', () => {
     expect(next.log).toHaveBeenCalledWith(expect.stringContaining('no longer defined'));
   });
 
+  describe('a profile created in a running editor', () => {
+    const GAMMA = '-3f1a2b4c';
+    const withGamma = JSON.stringify([def(ALPHA, 'Alpha'), def(GAMMA, 'Gamma')]);
+    const upstream = JSON.stringify(
+      [
+        'workbench.panel.markers',
+        'workbench.panel.output',
+        'workbench.panel.repl',
+        'terminal',
+        '~remote.forwardedPortsContainer',
+        'workbench.view.extension.agentHubCI',
+      ].map((id, order) => ({ id, pinned: true, visible: true, order })),
+    );
+    const pinned = (text: unknown) =>
+      (JSON.parse(text as string) as Array<{ id: string; pinned: boolean }>)
+        .filter((p) => p.pinned)
+        .map((p) => p.id);
+    const exists = async (name: string, factory = db) =>
+      (await factory.databases()).some((d) => d.name === name);
+    /** What ah3 writes to localStorage when the user creates a profile. */
+    const editorCreates = (list: string, factory = db) => storage(factory).set(LIST, list);
+
+    it('gets the Agent Hub panel defaults before its first use and keeps later choices', async () => {
+      const file = path.join(tmp, 'layout.json');
+      const identity = { profile: 'p', workspace: 'w' };
+      const first = await open(file, identity, URL_A);
+      editorCreates(withGamma);
+      expect(await exists(`${GLOBAL}-${GAMMA}`)).toBe(false);
+      await first.layout.prepareClose();
+      const values = await contents(`${GLOBAL}-${GAMMA}`);
+      expect(pinned(values[PINS])).toEqual([
+        'terminal',
+        'workbench.panel.markers',
+        'workbench.view.extension.agentHubCI',
+      ]);
+      expect(values[MARKER]).toBe('1');
+      expect(values['agentHub.layout.owner.v1']).toMatch(/^[a-f0-9]{64}$/);
+      expect(JSON.parse(values.__$__targetStorageMarker as string)).toMatchObject({
+        [PINS]: 0,
+        [MARKER]: 1,
+      });
+      first.layout.dispose();
+
+      // The user restores Output in Gamma; switching and restarting keep it.
+      const second = await open(file, identity, URL_A);
+      const restored = JSON.parse(values[PINS] as string);
+      restored.find((p: { id: string }) => p.id === 'workbench.panel.output').pinned = true;
+      await contents(`${GLOBAL}-${GAMMA}`, { [PINS]: JSON.stringify(restored) });
+      await editorSelects(URL_A, GAMMA);
+      storage().set(LIST, withGamma);
+      await second.layout.prepareClose();
+      second.layout.dispose();
+      const fresh = new IDBFactory();
+      await open(file, identity, URL_B, fresh);
+      expect(pinned((await contents(`${GLOBAL}-${GAMMA}`, undefined, fresh))[PINS])).toContain(
+        'workbench.panel.output',
+      );
+    });
+
+    it.each([
+      ['a copied profile', pinsOf('workbench.panel.output')],
+      ['the list ah3 writes on first use', upstream],
+    ])(
+      'leaves %s untouched when the editor created its database first',
+      async (_label, existing) => {
+        const file = path.join(tmp, 'layout.json');
+        const first = await open(file, { profile: 'p', workspace: 'w' }, URL_A);
+        editorCreates(withGamma);
+        await contents(`${GLOBAL}-${GAMMA}`, { [PINS]: existing, copied: 'keep' });
+        await first.layout.prepareClose();
+        const values = await contents(`${GLOBAL}-${GAMMA}`);
+        expect(values[PINS]).toBe(existing);
+        expect(values.copied).toBe('keep');
+        expect(values[MARKER]).toBeUndefined();
+        expect(await savedPins(file, GAMMA)).toBe(existing);
+      },
+    );
+
+    it('does not create databases for a profile list this identity does not own', async () => {
+      storage().set(LIST, withGamma);
+      const file = path.join(tmp, 'layout.json');
+      const first = await open(file, { profile: 'p', workspace: 'w' }, URL_A);
+      await first.layout.prepareClose();
+      expect(await exists(`${GLOBAL}-${GAMMA}`)).toBe(false);
+    });
+
+    it('is seeded by a sibling bootstrap when its database is still absent', async () => {
+      const file = path.join(tmp, 'layout.json');
+      const store = createEditorLayouts(file, vi.fn());
+      await open(file, { profile: 'p', workspace: 'a' }, URL_A, db, vi.fn(), store);
+      editorCreates(withGamma);
+      const sibling = await open(file, { profile: 'p', workspace: 'b' }, URL_B, db, vi.fn(), store);
+      expect(sibling.p.executeJavaScript.mock.calls[0][0]).toContain('"profileWritable":false');
+      expect(pinned((await contents(`${GLOBAL}-${GAMMA}`))[PINS])).toEqual([
+        'terminal',
+        'workbench.panel.markers',
+        'workbench.view.extension.agentHubCI',
+      ]);
+    });
+
+    it('restores the checkpoint instead of defaults for a known profile', async () => {
+      storage().set(OWNER, 'profile');
+      storage().set(LIST, withGamma);
+      const custom = pinsOf('workbench.panel.output');
+      const result = await vm.runInContext(
+        `(${editorLayoutPage.toString()})(${JSON.stringify({
+          op: 'read',
+          url: URL_A,
+          profileOwner: 'profile',
+          workspaceOwner: 'workspace',
+          saved: { [`global-${GAMMA}`]: { [PINS]: custom, [MARKER]: '1' } },
+        })})`,
+        context(),
+      );
+      expect((await contents(`${GLOBAL}-${GAMMA}`))[PINS]).toBe(custom);
+      expect(result.records[`global-${GAMMA}`][PINS]).toBe(custom);
+      // Alpha has no checkpoint, so it gets the defaults.
+      expect(pinned((await contents(`${GLOBAL}-${ALPHA}`))[PINS])).toEqual([
+        'terminal',
+        'workbench.panel.markers',
+        'workbench.view.extension.agentHubCI',
+      ]);
+    });
+
+    it('is seeded as soon as the editor announces it, before the next sample', async () => {
+      storage().set(OWNER, 'profile');
+      storage().set(LIST, JSON.stringify([def(ALPHA, 'Alpha')]));
+      await contents(`${GLOBAL}-${ALPHA}`, { [PINS]: pinsOf('terminal') });
+      // One editor document: a channel of the same name receives the editor's post.
+      const channels: Array<{ name: string; onmessage?: (e: { data: unknown }) => void }> = [];
+      const editorDocument = vm.createContext({
+        BroadcastChannel: class {
+          onmessage?: (e: { data: unknown }) => void;
+          constructor(readonly name: string) {
+            channels.push(this);
+          }
+          postMessage() {}
+          close() {}
+        },
+        localStorage: localStorageOf(),
+        indexedDB: db,
+        location: { origin: new URL(URL_A).origin },
+        URL,
+        setTimeout,
+        clearTimeout,
+      });
+      const read = () =>
+        vm.runInContext(
+          `(${editorLayoutPage.toString()})(${JSON.stringify({ op: 'read', url: URL_A, profileOwner: 'profile', workspaceOwner: 'workspace', bootstrapDbs: [] })})`,
+          editorDocument,
+        );
+      await read();
+      await read();
+      expect(channels.map((c) => c.name)).toEqual(['userDataProfiles.changes']);
+      editorCreates(withGamma);
+      channels[0].onmessage!({ data: { added: [def(GAMMA, 'Gamma')], removed: [], updated: [] } });
+      await vi.waitFor(async () => expect(await exists(`${GLOBAL}-${GAMMA}`)).toBe(true));
+      await vi.waitFor(async () =>
+        expect((await contents(`${GLOBAL}-${GAMMA}`))[MARKER]).toBe('1'),
+      );
+      expect((await contents(`${GLOBAL}-${ALPHA}`))[PINS]).toBe(pinsOf('terminal'));
+    });
+  });
+
   it('reads a version 1 checkpoint and writes version 2 with profile state', async () => {
     const file = path.join(tmp, 'layout.json');
     await writeFile(file, JSON.stringify({ version: 1, profiles: {}, workspaces: {} }));

@@ -24,6 +24,45 @@ async function editorLayoutPage(input) {
     ['workbench.panel.repl', false],
     ['~remote.forwardedPortsContainer', false],
   ].map(([id, pinned], order) => ({ id, pinned, visible: true, order }));
+  /** Throws on any layout record this adapter does not recognize. */
+  const valid = (state, allowed) => {
+    for (const [k, v] of Object.entries(state)) {
+      if (!allowed.includes(k) || typeof v !== 'string') throw new Error('unknown layout record');
+      if (k === marker && v !== '1') throw new Error('unknown initializer version');
+      if (k === sidebar && v !== 'true' && v !== 'false') throw new Error('invalid sidebar state');
+      if (k === disabled) {
+        const list = JSON.parse(v);
+        if (
+          !Array.isArray(list) ||
+          list.some(
+            (e) =>
+              !e ||
+              typeof e !== 'object' ||
+              typeof e.id !== 'string' ||
+              Object.keys(e).some((x) => x !== 'id' && x !== 'uuid') ||
+              (e.uuid !== undefined && typeof e.uuid !== 'string'),
+          )
+        )
+          throw new Error('invalid extension enablement state');
+      }
+      if (k === pins) {
+        const list = JSON.parse(v);
+        if (
+          !Array.isArray(list) ||
+          list.some(
+            (p) =>
+              !p ||
+              typeof p.id !== 'string' ||
+              typeof p.pinned !== 'boolean' ||
+              typeof p.visible !== 'boolean' ||
+              (p.order !== undefined && !Number.isFinite(p.order)),
+          ) ||
+          new Set(list.map((p) => p.id)).size !== list.length
+        )
+          throw new Error('invalid panel state');
+      }
+    }
+  };
   const hash = (s) => {
     let h = 149417;
     for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
@@ -237,11 +276,53 @@ async function editorLayoutPage(input) {
       result.selection = { profile: selected };
     return { ids: known, owned: true, selectionSkipped };
   }
+  /**
+   * Layout for a named profile's database that does not exist yet. Only an
+   * open that creates the database applies it, inside the upgrade transaction:
+   * no editor has used the profile on this origin then, and none can read or
+   * write it until that transaction commits. A profile created empty in a
+   * running editor gets its database on first use, so this runs when the
+   * editor announces the new profile (see below) and on each sample. A copied
+   * profile gets its database, with the copied state, from the editor; that
+   * database is never seeded. A writable bootstrap initializes every profile
+   * database itself before the editor loads.
+   */
+  const seedFor = (name, key) => {
+    const id = name.slice((prefix + 'global-').length);
+    if (
+      named?.owned !== true ||
+      (input.op === 'initialize' && input.profileWritable) ||
+      !name.startsWith(prefix + 'global-') ||
+      !named.ids.includes(id)
+    )
+      return null;
+    const saved = input.saved?.[key];
+    try {
+      if (saved) valid(saved, profileKeys);
+    } catch (err) {
+      diagnostics.push(
+        `${key}: saved layout ${err.message}; the profile keeps the editor's defaults. Close Code views, repair editor-layout.json and retry.`,
+      );
+      return null;
+    }
+    const values = {};
+    for (const [k, v] of Object.entries(saved ?? {}))
+      if (!(k === disabled && v === '[]')) values[k] = v;
+    values[pins] ??= JSON.stringify(defaults);
+    values[marker] = '1';
+    values[ownerKey] = input.profileOwner;
+    values[targets] = JSON.stringify(
+      Object.fromEntries(Object.keys(values).map((k) => [k, k === pins ? 0 : 1])),
+    );
+    return values;
+  };
   for (const name of [...new Set([...profiles, workspaceDb])]) {
     const isWorkspace = name === workspaceDb;
     const key = isWorkspace ? 'workspace' : name.slice(prefix.length);
     const allowed = isWorkspace ? workspaceKeys : profileKeys;
-    if (input.op === 'read' && !databases.some((d) => d.name === name)) continue;
+    const exists = databases.some((d) => d.name === name);
+    const seed = isWorkspace || exists ? null : seedFor(name, key);
+    if (input.op === 'read' && !exists && !seed) continue;
     const db = await new Promise((resolve, reject) => {
       let cancelled = false;
       const fail = (error) => {
@@ -255,8 +336,9 @@ async function editorLayoutPage(input) {
       );
       const req = indexedDB.open(name);
       req.onupgradeneeded = () => {
-        if (cancelled) req.transaction.abort();
-        else req.result.createObjectStore('ItemTable');
+        if (cancelled) return req.transaction.abort();
+        const store = req.result.createObjectStore('ItemTable');
+        if (seed) for (const [k, v] of Object.entries(seed)) store.put(v, k);
       };
       req.onsuccess = () => {
         clearTimeout(timeout);
@@ -340,50 +422,10 @@ async function editorLayoutPage(input) {
           }
           if (!writable) return;
           try {
-            const valid = (state) => {
-              for (const [k, v] of Object.entries(state)) {
-                if (!allowed.includes(k) || typeof v !== 'string')
-                  throw new Error('unknown layout record');
-                if (k === marker && v !== '1') throw new Error('unknown initializer version');
-                if (k === sidebar && v !== 'true' && v !== 'false')
-                  throw new Error('invalid sidebar state');
-                if (k === disabled) {
-                  const list = JSON.parse(v);
-                  if (
-                    !Array.isArray(list) ||
-                    list.some(
-                      (e) =>
-                        !e ||
-                        typeof e !== 'object' ||
-                        typeof e.id !== 'string' ||
-                        Object.keys(e).some((x) => x !== 'id' && x !== 'uuid') ||
-                        (e.uuid !== undefined && typeof e.uuid !== 'string'),
-                    )
-                  )
-                    throw new Error('invalid extension enablement state');
-                }
-                if (k === pins) {
-                  const list = JSON.parse(v);
-                  if (
-                    !Array.isArray(list) ||
-                    list.some(
-                      (p) =>
-                        !p ||
-                        typeof p.id !== 'string' ||
-                        typeof p.pinned !== 'boolean' ||
-                        typeof p.visible !== 'boolean' ||
-                        (p.order !== undefined && !Number.isFinite(p.order)),
-                    ) ||
-                    new Set(list.map((p) => p.id)).size !== list.length
-                  )
-                    throw new Error('invalid panel state');
-                }
-              }
-            };
-            valid(selected);
+            valid(selected, allowed);
             if (selected[marker]) return;
             const saved = input.saved?.[key];
-            if (saved) valid(saved);
+            if (saved) valid(saved, allowed);
             // Existing state always wins. A saved false / default-looking pin list
             // has no provenance: it might be an explicit choice. Do not guess.
             const changes = {};
@@ -435,6 +477,23 @@ async function editorLayoutPage(input) {
       if (result[key] === null) delete result[key];
     } finally {
       db.close();
+    }
+  }
+  // ah3 announces a created profile on this channel, which every BroadcastChannel
+  // of that name in the origin receives, including one in the editor's own
+  // document. Listening there seeds the new profile's database before the
+  // user can switch to it, instead of up to one sample later. The listener only
+  // runs this read; the next sample checkpoints what it seeded.
+  if (input.op === 'read' && named?.owned === true && typeof BroadcastChannel === 'function') {
+    const slot = Symbol.for('agentHub.layout.profileSeeder');
+    const seeder = (globalThis[slot] ??= { pending: Promise.resolve() });
+    seeder.input = input;
+    if (!seeder.channel) {
+      seeder.channel = new BroadcastChannel('userDataProfiles.changes');
+      seeder.channel.onmessage = (event) => {
+        if (!Array.isArray(event.data?.added) || event.data.added.length === 0) return;
+        seeder.pending = seeder.pending.then(() => editorLayoutPage(seeder.input)).catch(() => {});
+      };
     }
   }
   const present = (await indexedDB.databases()).map((d) => d.name);

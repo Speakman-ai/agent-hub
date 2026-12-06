@@ -186,7 +186,9 @@ async function switchProfile(p, name) {
     await p.waitForTimeout(3000);
   }
   const { profiles, associations } = await storageOf(p);
-  const id = profiles.find((d) => d.name === name)?.id;
+  // ah3 records a switch to Default explicitly under this id.
+  const id =
+    name === 'Default' ? '__default__profile__' : profiles.find((d) => d.name === name)?.id;
   const u = new URL(p.url());
   const uri = `vscode-remote://${u.host}${u.searchParams.get('workspace')}`;
   if (!(id && associations[uri] === id)) {
@@ -231,6 +233,33 @@ async function setPinned(p, label, pinned) {
   }
   assert.equal((await tabs(p)).includes(label), pinned, label);
 }
+const defaultTabs = ['Terminal', 'Problems', 'Agent Hub CI'];
+/** The layout records of a profile's own pin database, or null when it does not exist. */
+const profileDb = (p, id) => databaseRecords(p, `vscode-web-state-db-global-${id}`);
+const defaultProfileDb = (p) => databaseRecords(p, 'vscode-web-state-db-global');
+const databaseRecords = (p, database) =>
+  p.evaluate(async (name) => {
+    if (!(await indexedDB.databases()).some((d) => d.name === name)) return null;
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open(name);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const store = db.transaction('ItemTable').objectStore('ItemTable');
+      const get = (k) =>
+        new Promise((res) => {
+          const r = store.get(k);
+          r.onsuccess = () => res(r.result ?? null);
+        });
+      return {
+        pins: await get('workbench.panel.pinnedPanels'),
+        marker: await get('agentHub.layout.v1'),
+      };
+    } finally {
+      db.close();
+    }
+  }, database);
 const editorBackground = (p) =>
   p
     .locator('.monaco-workbench')
@@ -461,6 +490,75 @@ try {
     'named profiles: two profiles with distinct settings/pins, switching, two workspaces, reload, code-server and app restart, both sessions reopening together on their own profiles',
   );
 
+  // Panel defaults in a profile created empty while the editor runs: seeded
+  // before its first use, a restored tab survives switching away and back,
+  // and an app restart keeps that choice instead of resetting the layout.
+  await runtime.stopAll();
+  runtime = newRuntime();
+  const freshFile = path.join(root, 'fresh-profile-layout.json');
+  layouts = createEditorLayouts(freshFile, console.log);
+  const freshFolder = path.join(root, 'fresh-profile');
+  fs.mkdirSync(freshFolder);
+  const F = 'fresh-profile-folder';
+  const fp = await open('fp-ws', undefined, freshFolder, F);
+  await showPanel(fp.page);
+  assert.deepEqual(await tabs(fp.page), defaultTabs, 'Default profile defaults');
+  await createProfile(fp.page, 'Delta');
+  const deltaId = (await storageOf(fp.page)).profiles.find((d) => d.name === 'Delta').id;
+  const seeded = await profileDb(fp.page, deltaId);
+  console.log('Delta database right after creation', seeded);
+  assert.equal(seeded?.marker, '1', 'seeded before first use');
+  await switchProfile(fp.page, 'Delta');
+  await showPanel(fp.page);
+  assert.deepEqual(await tabs(fp.page), defaultTabs, 'panel defaults in Delta on first use');
+  await fp.page.screenshot({ path: `${root}/fresh-profile-defaults.png` });
+  await setPinned(fp.page, 'Output', true);
+  const deltaTabs = [...defaultTabs, 'Output'].sort();
+  assert.deepEqual((await tabs(fp.page)).sort(), deltaTabs);
+  await switchProfile(fp.page, 'Default');
+  await showPanel(fp.page);
+  // Restoring a tab opens it, and the workbench always shows the active panel's
+  // tab, pinned or not (the active panel is workspace state, not profile).
+  // Default's own pins are unchanged; with Problems active (not the terminal, which would take keyboard focus) its strip is
+  // exactly the defaults.
+  const outputPin = (text) =>
+    JSON.parse(text).find((x) => x.id === 'workbench.panel.output')?.pinned;
+  assert.equal(outputPin((await defaultProfileDb(fp.page)).pins), false, 'Default pins kept');
+  assert.equal(outputPin((await profileDb(fp.page, deltaId)).pins), true, 'Delta pins kept');
+  await fp.page
+    .locator('.part.panel .composite-bar .action-item .action-label')
+    .filter({ hasText: /^Problems$/ })
+    .click();
+  await fp.page.waitForTimeout(800);
+  assert.deepEqual(await tabs(fp.page), defaultTabs, 'Default unaffected by Delta');
+  await switchProfile(fp.page, 'Delta');
+  await showPanel(fp.page);
+  assert.deepEqual(
+    (await tabs(fp.page)).sort(),
+    deltaTabs,
+    'Delta keeps restored Output after a switch',
+  );
+  await fp.close();
+  await runtime.stopAll();
+  runtime = newRuntime();
+  layouts = createEditorLayouts(freshFile, console.log);
+  const fp2 = await open('fp-ws', undefined, freshFolder, F);
+  assert.ok(
+    Object.values((await storageOf(fp2.page)).associations).includes(deltaId),
+    'Delta restored after app restart',
+  );
+  await showPanel(fp2.page);
+  assert.deepEqual(
+    (await tabs(fp2.page)).sort(),
+    deltaTabs,
+    'restored Output survives app restart',
+  );
+  await fp2.page.screenshot({ path: `${root}/fresh-profile-restart.png` });
+  await fp2.close();
+  report.push(
+    'new empty profile: panel defaults seeded right after creation, restored Output kept across a profile switch and an app restart, Default unaffected',
+  );
+
   // The bundled extension in named profiles: a profile created with empty
   // contents has it (CI tab, Agent Hub theme), it cannot be uninstalled, and
   // disabling it in that profile survives an app restart while Default keeps it.
@@ -484,7 +582,7 @@ try {
   );
   await showPanel(g.page);
   console.log('new empty profile', await tabs(g.page));
-  assert.ok((await tabs(g.page)).includes('Agent Hub CI'), 'CI tab in a new empty profile');
+  assert.deepEqual(await tabs(g.page), defaultTabs, 'panel defaults in a new empty profile');
   assert.equal((await editorBackground(g.page)).toLowerCase(), themeBackground, 'Agent Hub theme');
   await g.page.screenshot({ path: `${root}/new-profile-extension.png` });
   const menu = await agentHubExtensionMenu(g.page);

@@ -276,7 +276,11 @@ export function createEditorLayouts(file: string, log: (message: string) => void
       if (sampling) return sampling;
       sampling = (async () => {
         // In the queue, so a read never interleaves with a sibling's bootstrap.
-        const result = await serial(() => run('read'));
+        // The checkpoint lets a profile database seeded here restore saved
+        // choices instead of defaults.
+        const result = await serial(async () =>
+          run('read', { ...(await read()).profiles[profileKey] }),
+        );
         await save(result.records);
       })()
         .catch((err: unknown) =>
