@@ -399,6 +399,9 @@ import {
 import { HubPanelFrame, HubPanelNoEpic } from './components/HubPanelShell';
 import { codeModePanelApi } from './utils/fileRef';
 import { useCodeModePanelBridge } from './hooks/useCodeModePanelBridge';
+import CodeViewFrame, { CodeViewToggle } from './components/codeview/CodeViewFrame';
+import { useCodeView } from './components/codeview/useCodeView';
+import { withoutSidePanes, type MainViewTarget } from './components/codeview/codeViewModel';
 import { ON_DEMAND_REVIEW_WINDOW_EVENT } from './hooks/useOnDemandReview';
 import OnDemandReviewButton from './components/OnDemandReviewButton';
 import { ON_DEMAND_REVIEW_EVENT } from '@shared/utils/onDemandReview';
@@ -5610,6 +5613,24 @@ export default function App({ initialView }: any = {}) {
         ),
       }
     : null;
+  // Desktop app: the session's editor beside its chat in this window.
+  const openMainView = (target: MainViewTarget) => {
+    if (target.focusCardId) setKanbanFocusCardId(target.focusCardId);
+    if (target.wikiProjectId) setWikiProjectId(target.wikiProjectId);
+    if (target.wikiSlug !== undefined) setWikiFocusSlug(target.wikiSlug ?? null);
+    setCurrentView(target.view);
+  };
+  const codeView = useCodeView({
+    enabled: !panelMode && shellMode !== 'simple',
+    session: activeSession ?? null,
+    projectId: activeChatProject?.id ?? null,
+    onSessionPage: currentView === 'chat' && !!activeSessionId,
+    insertIntoComposer: (text) => messageInputRef.current?.insertBlock?.(text) === true,
+    sendToAgent: (text) => void handleSend(text),
+    notify: (message) => showToast(message, 'warning', 6000),
+    openView: openMainView,
+    openLog: setPanelLog,
+  });
   const terminalExplicitChoice: boolean | undefined = activeSessionId
     ? terminalPaneOpenBySession[activeSessionId]
     : undefined;
@@ -5640,17 +5661,21 @@ export default function App({ initialView }: any = {}) {
     showSessionBrowserPane,
     terminalOpen,
     footerTab: previewFooterTab,
-  } = resolveSessionRightPaneFlags({
-    previewEligible,
-    previewKind: activePreviewEvent?.kind,
-    terminalRequested,
-    terminalDefaultOpen,
-    diffRequested: !!activeSessionId && diffPaneOpenBySession[activeSessionId] === true,
-    artifactsRequested: !!activeSessionId && artifactsPaneOpenBySession[activeSessionId] === true,
-    browserRequested,
-  });
+  } = withoutSidePanes(
+    resolveSessionRightPaneFlags({
+      previewEligible,
+      previewKind: activePreviewEvent?.kind,
+      terminalRequested,
+      terminalDefaultOpen,
+      diffRequested: !!activeSessionId && diffPaneOpenBySession[activeSessionId] === true,
+      artifactsRequested: !!activeSessionId && artifactsPaneOpenBySession[activeSessionId] === true,
+      browserRequested,
+    }),
+    codeView.onScreen,
+  );
   const showSessionTimeline =
     !!activeSessionId &&
+    !codeView.onScreen &&
     (timelinePaneOpenBySession[activeSessionId] ?? readTimelinePaneOpen(activeSessionId)) === true;
   const timelineMarkerCount = useMemo(
     () => deriveSessionTimelineMarkers({ messages }).length,
@@ -8264,6 +8289,11 @@ export default function App({ initialView }: any = {}) {
                       }
                       desktopRunSession={activeSession ?? null}
                       showOnDemandReview={!panelRoute}
+                      viewToggle={
+                        codeView.offered ? (
+                          <CodeViewToggle view={codeView.view} onChange={codeView.setView} />
+                        ) : null
+                      }
                       showToast={showToast}
                       onOpenForward={() => setShowForward(true)}
                       canForward={
@@ -9070,7 +9100,22 @@ export default function App({ initialView }: any = {}) {
                   }}
                 />
               ) : (
-                <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden">
+                <CodeViewFrame
+                  controller={codeView}
+                  onOpenView={openMainView}
+                  epic={{
+                    project: activeChatProject,
+                    agents,
+                    refreshKey: kanbanRefreshKey,
+                    activeTasks,
+                    onNavigateToSession: focusAgentSession,
+                    onOpenPull: handleOpenPrDetail,
+                    onOpenQaPlan: (projectId, planId) => {
+                      setQaFocusPlanId(planId);
+                      setCurrentView(`qa:${projectId}`);
+                    },
+                  }}
+                >
                   {activeSessionId && (
                     <EpicSessionBackLink
                       session={activeSession}
@@ -10313,15 +10358,15 @@ export default function App({ initialView }: any = {}) {
                       </ActiveTaskSessionsProvider>
                     )}
                   </div>
-                </div>
+                </CodeViewFrame>
               )}
             </>
           )}
         </HubPanelFrame>
-        {panelRoute && panelLog && (
+        {(panelRoute?.projectId || codeView.session?.projectId) && panelLog && (
           <FinalizeStepLogModal
             open
-            projectId={panelRoute.projectId}
+            projectId={(panelRoute?.projectId || codeView.session?.projectId) as string}
             runId={panelLog.runId}
             stepIndex={panelLog.stepIndex}
             stepName={panelLog.name}

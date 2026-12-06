@@ -203,6 +203,7 @@ import { createCodeModeWindows } from './code-mode-windows.js';
 import {
   CODE_VIEW_ALLOWED_CHANNEL,
   CODE_VIEW_CLOSE_CHANNEL,
+  CODE_VIEW_OPEN_FILE_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
   CODE_VIEW_SHOW_CHANNEL,
   CODE_VIEW_SNAPSHOT_CHANNEL,
@@ -1948,6 +1949,26 @@ ipcMain.handle(CODE_VIEW_CLOSE_CHANNEL, async (event, payload): Promise<CodeMode
     return (await codeViewHost.close(parsed.value))
       ? { ok: true }
       : { ok: false, error: 'The session has unsaved files and was kept open.' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// The page's chat to the editor beside it. Only a session loaded in this
+// window's Code view; main resolves the path inside its worktree.
+ipcMain.handle(CODE_VIEW_OPEN_FILE_CHANNEL, async (event, payload): Promise<CodeModeOpenResult> => {
+  try {
+    if (!senderMayUseCodeView(event))
+      return { ok: false, error: 'The Code view is not available here.' };
+    const parsed = authorizeCodeView(event, payload);
+    if (!parsed.ok) return parsed;
+    const file = parseFileOpenRequest(payload);
+    if (!file.ok) return file;
+    const { sessionId } = parsed.value;
+    if (!codeViewHost.state().loaded.some((s) => s.sessionId === sessionId)) {
+      return { ok: false, error: 'The editor for this session is not open.' };
+    }
+    return await codeModeWindows.openFile(sessionId, file.value);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

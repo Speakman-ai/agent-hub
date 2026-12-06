@@ -1,0 +1,343 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { useRef } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../utils/codeMode', () => ({ codeModeAvailable: () => true }));
+vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => 'https://hub.example.com' }));
+vi.mock('../EpicView', () => ({
+  default: ({ epicId }: { epicId: string }) => <div data-testid="epic-view">{epicId}</div>,
+}));
+const getSessionSummary = vi.fn();
+const getBoardCards = vi.fn();
+vi.mock('../../utils/api', () => ({
+  api: {
+    getSessionSummary: (...a: unknown[]) => getSessionSummary(...a),
+    getBoardCards: (...a: unknown[]) => getBoardCards(...a),
+  },
+}));
+
+import CodeViewFrame, { CodeViewToggle } from './CodeViewFrame';
+import { useCodeView, type UseCodeViewParams } from './useCodeView';
+import { CODE_VIEW_LAYOUT_KEY, type CodeViewApi } from './codeViewModel';
+
+type Listener = (event: any) => void;
+
+function fakeCodeView() {
+  const listeners: Record<string, Set<Listener>> = {
+    state: new Set(),
+    insertIntoComposer: new Set(),
+    focusPanelTab: new Set(),
+    toggleChat: new Set(),
+  };
+  const sub = (name: string) => (cb: Listener) => {
+    listeners[name].add(cb);
+    return () => listeners[name].delete(cb);
+  };
+  const api = {
+    show: vi.fn(async () => ({ ok: true as const })),
+    setRect: vi.fn(),
+    close: vi.fn(async () => ({ ok: true as const })),
+    getState: vi.fn(async () => ({ shown: null, visible: false, loaded: [] })),
+    onState: vi.fn(sub('state')),
+    snapshot: vi.fn(async () => [
+      { x: 10, y: 20, width: 600, height: 400, dataUrl: 'data:image/png;base64,AA==' },
+    ]),
+    openFile: vi.fn(async () => ({ ok: true as const })),
+    onInsertIntoComposer: vi.fn(sub('insertIntoComposer')),
+    onFocusPanelTab: vi.fn(sub('focusPanelTab')),
+    onToggleChat: vi.fn(sub('toggleChat')),
+  };
+  const emit = (name: string, event: unknown) => {
+    for (const l of [...listeners[name]]) l(event);
+  };
+  return { api: api as unknown as CodeViewApi & typeof api, emit };
+}
+
+const REF = { hubUrl: 'https://hub.example.com', projectId: 'p', sessionId: 's1' };
+
+function Harness(props: Partial<UseCodeViewParams> & { api: CodeViewApi; startInCode?: boolean }) {
+  const { api, startInCode = true, ...rest } = props;
+  const params: UseCodeViewParams = {
+    enabled: true,
+    session: { id: 's1', project_id: 'p', linked_epic_id: 'e1' },
+    projectId: 'p',
+    onSessionPage: true,
+    insertIntoComposer: () => true,
+    sendToAgent: () => undefined,
+    notify: () => undefined,
+    openView: () => undefined,
+    openLog: () => undefined,
+    api,
+    hubUrl: REF.hubUrl,
+    ...rest,
+  };
+  const controller = useCodeView(params);
+  const started = useRef(false);
+  if (startInCode && !started.current && controller.offered) {
+    started.current = true;
+    queueMicrotask(() => controller.setView('code'));
+  }
+  return (
+    <>
+      {controller.offered ? (
+        <CodeViewToggle view={controller.view} onChange={controller.setView} />
+      ) : null}
+      <CodeViewFrame controller={controller} epic={{}} onOpenView={params.openView}>
+        <div data-testid="chat">
+          chat <code data-file-ref="">src/app.ts:42</code>
+          <a href="/projects/p/board?card=c9">card link</a>
+        </div>
+      </CodeViewFrame>
+    </>
+  );
+}
+
+let rects: Map<string, DOMRect>;
+const rectOf = (x: number, y: number, width: number, height: number) =>
+  ({ x, y, left: x, top: y, width, height, right: x + width, bottom: y + height }) as DOMRect;
+
+beforeEach(() => {
+  localStorage.clear();
+  rects = new Map([
+    ['code-view-workbench', rectOf(220, 40, 800, 600)],
+    ['code-view', rectOf(220, 40, 1200, 600)],
+  ]);
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const id = this.getAttribute('data-testid') ?? '';
+    return rects.get(id) ?? rectOf(0, 0, 0, 0);
+  });
+  getSessionSummary.mockResolvedValue({ linkedCard: { id: 'c1', columnName: 'In Progress' } });
+  getBoardCards.mockResolvedValue([
+    { id: 'c1', title: 'Session card', description: 'Do it' },
+    { id: 'c9', title: 'Other card', description: '' },
+  ]);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('CodeViewFrame', () => {
+  it('shows the session and reports the workbench rectangle, then null when the Code view leaves', async () => {
+    const { api } = fakeCodeView();
+    const view = render(<Harness api={api} />);
+    await flush();
+    expect(screen.getByTestId('code-view')).toBeTruthy();
+    expect(api.show).toHaveBeenCalledWith(REF);
+    expect(api.setRect).toHaveBeenLastCalledWith({ x: 220, y: 40, width: 800, height: 600 });
+
+    // A window resize (or zoom, which resizes the viewport) moves it.
+    rects.set('code-view-workbench', rectOf(60, 40, 960, 600));
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(api.setRect).toHaveBeenLastCalledWith({ x: 60, y: 40, width: 960, height: 600 });
+
+    // Another view of the main window: hidden, and the chat is still there.
+    view.rerender(<Harness api={api} onSessionPage={false} />);
+    await flush();
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    expect(screen.queryByTestId('code-view')).toBeNull();
+    expect(screen.getByTestId('chat')).toBeTruthy();
+
+    view.rerender(<Harness api={api} />);
+    await flush();
+    expect(api.setRect).toHaveBeenLastCalledWith({ x: 60, y: 40, width: 960, height: 600 });
+
+    view.unmount();
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
+  });
+
+  it('reports null when switching to the Chat view with the toggle', async () => {
+    const { api } = fakeCodeView();
+    render(<Harness api={api} />);
+    await flush();
+    fireEvent.click(screen.getByTestId('code-view-toggle-chat'));
+    await flush();
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    expect(screen.getByTestId('chat')).toBeTruthy();
+  });
+
+  it('offers no Code view without the API or for a session that cannot open here', async () => {
+    render(<Harness api={null as unknown as CodeViewApi} />);
+    await flush();
+    expect(screen.queryByTestId('code-view-toggle')).toBeNull();
+    expect(screen.queryByTestId('code-view')).toBeNull();
+    expect(screen.getByTestId('chat')).toBeTruthy();
+  });
+
+  it('hides the workbench behind a snapshot while the divider is dragged, then saves the width', async () => {
+    const { api } = fakeCodeView();
+    render(<Harness api={api} />);
+    await flush();
+    const divider = screen.getByTestId('code-view-divider');
+    fireEvent.pointerDown(divider, { button: 0, pointerId: 1, clientX: 1040 });
+    await flush();
+    expect(api.snapshot).toHaveBeenCalled();
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    expect(document.querySelector('[data-testid="code-view-workbench"] img')).toBeTruthy();
+
+    // Row is 220..1420; chat on the right, so the pointer at 920 makes it 500 wide.
+    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 920 });
+    fireEvent.pointerUp(divider, { pointerId: 1, clientX: 920 });
+    await flush();
+    expect(JSON.parse(localStorage.getItem(CODE_VIEW_LAYOUT_KEY) ?? '{}')).toMatchObject({
+      width: 500,
+    });
+    expect(screen.getByTestId('code-view-chat-column').style.width).toBe('500px');
+    expect(api.setRect).toHaveBeenLastCalledWith({ x: 220, y: 40, width: 800, height: 600 });
+  });
+
+  it('hides the workbench while a modal dialog is open and restores it when it closes', async () => {
+    const { api } = fakeCodeView();
+    render(<Harness api={api} />);
+    await flush();
+    expect(api.setRect).toHaveBeenLastCalledWith({ x: 220, y: 40, width: 800, height: 600 });
+
+    // A step log or any other modal dialog, drawn over the whole window.
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.appendChild(dialog);
+    await flush();
+    await flush();
+    expect(api.snapshot).toHaveBeenCalled();
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
+
+    dialog.remove();
+    await flush();
+    await flush();
+    expect(api.setRect).toHaveBeenLastCalledWith({ x: 220, y: 40, width: 800, height: 600 });
+  });
+
+  it('leaves the workbench alone for dialogs when the Code view is not on screen', async () => {
+    const { api } = fakeCodeView();
+    render(<Harness api={api} startInCode={false} />);
+    await flush();
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.appendChild(dialog);
+    await flush();
+    expect(api.snapshot).not.toHaveBeenCalled();
+    expect(api.setRect).not.toHaveBeenCalled();
+    dialog.remove();
+  });
+
+  it('moves the chat to the left and collapses it, saved on the machine', async () => {
+    const { api, emit } = fakeCodeView();
+    const view = render(<Harness api={api} />);
+    await flush();
+    fireEvent.click(screen.getByTestId('code-view-chat-menu'));
+    await flush();
+    fireEvent.click(screen.getByTestId('code-view-move-chat'));
+    await flush();
+    expect(screen.getByTestId('code-view-chat-column').style.order).toBe('0');
+    expect(JSON.parse(localStorage.getItem(CODE_VIEW_LAYOUT_KEY) ?? '{}')).toMatchObject({
+      side: 'left',
+    });
+
+    act(() => emit('toggleChat', { ...REF, type: 'toggleChat' }));
+    expect(screen.getByTestId('code-view-show-chat')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(CODE_VIEW_LAYOUT_KEY) ?? '{}')).toMatchObject({
+      collapsed: true,
+    });
+
+    // Survives a restart: a fresh mount reads the saved layout.
+    view.unmount();
+    render(<Harness api={api} />);
+    await flush();
+    expect(screen.getByTestId('code-view-show-chat')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('code-view-show-chat'));
+    expect(screen.getByTestId('code-view-chat-column').style.order).toBe('0');
+  });
+
+  it('puts editor inserts into the composer on the Chat tab', async () => {
+    const { api, emit } = fakeCodeView();
+    const insertIntoComposer = vi.fn(() => true);
+    render(<Harness api={api} insertIntoComposer={insertIntoComposer} />);
+    await flush();
+    fireEvent.click(screen.getByTestId('code-view-tab-card'));
+    const insert = { path: 'a.ts', startLine: 1, endLine: 2, languageId: 'ts', text: 'x' };
+    act(() => emit('insertIntoComposer', { ...REF, type: 'insertIntoComposer', insert }));
+    expect(insertIntoComposer).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('code-view-tab-chat').getAttribute('aria-selected')).toBe('true');
+
+    // Another session's editor does not write into this composer.
+    act(() =>
+      emit('insertIntoComposer', {
+        ...REF,
+        sessionId: 'other',
+        type: 'insertIntoComposer',
+        insert,
+      }),
+    );
+    expect(insertIntoComposer).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes the editor tab requests to the column or the main view', async () => {
+    const { api, emit } = fakeCodeView();
+    const openView = vi.fn();
+    const openLog = vi.fn();
+    render(<Harness api={api} openView={openView} openLog={openLog} />);
+    await flush();
+
+    act(() =>
+      emit('focusPanelTab', {
+        ...REF,
+        type: 'focusPanelTab',
+        tab: 'board',
+        target: { cardId: 'c9' },
+      }),
+    );
+    await flush();
+    expect(screen.getByTestId('code-view-tab-card').getAttribute('aria-selected')).toBe('true');
+    expect((await screen.findByTestId('code-view-card-title')).textContent).toBe('Other card');
+
+    act(() => emit('focusPanelTab', { ...REF, type: 'focusPanelTab', tab: 'epic' }));
+    expect(screen.getByTestId('epic-view').textContent).toBe('e1');
+
+    const log = { runId: 'r1', stepIndex: 3, name: 'test' };
+    act(() =>
+      emit('focusPanelTab', { ...REF, type: 'focusPanelTab', tab: 'chat', target: { log } }),
+    );
+    expect(openLog).toHaveBeenCalledWith(log);
+    expect(screen.getByTestId('code-view-tab-chat').getAttribute('aria-selected')).toBe('true');
+
+    act(() => emit('focusPanelTab', { ...REF, type: 'focusPanelTab', tab: 'wiki' }));
+    expect(openView).toHaveBeenLastCalledWith({ view: 'wiki', wikiProjectId: 'p' });
+    act(() => emit('focusPanelTab', { ...REF, type: 'focusPanelTab', tab: 'board' }));
+    expect(openView).toHaveBeenLastCalledWith({ view: 'kanban:p' });
+  });
+
+  it('opens file references in the editor and card links in the column', async () => {
+    const { api } = fakeCodeView();
+    render(<Harness api={api} />);
+    await flush();
+    fireEvent.click(screen.getByText('src/app.ts:42'));
+    expect(api.openFile).toHaveBeenCalledWith({ ...REF, path: 'src/app.ts', line: 42 });
+
+    fireEvent.click(screen.getByText('card link'));
+    await flush();
+    expect(screen.getByTestId('code-view-tab-card').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('shows a failed start with Retry while the chat stays usable', async () => {
+    const { api } = fakeCodeView();
+    api.show.mockResolvedValueOnce({ ok: false, error: 'No room' } as never);
+    render(<Harness api={api} />);
+    await flush();
+    expect(screen.getByTestId('code-view-status').textContent).toContain('No room');
+    expect(screen.getByTestId('chat')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('code-view-retry'));
+    await flush();
+    expect(api.show).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('code-view-status').textContent).toContain('Opening the editor');
+  });
+});

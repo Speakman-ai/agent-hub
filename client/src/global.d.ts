@@ -132,6 +132,10 @@ interface CodeViewApi {
   setRect(rect: CodeViewRect | null): void;
   /** Close a session's workbench after the unsaved files check; ok false when the person kept it. */
   close(payload: CodeViewSessionRef): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Open a worktree file in a loaded session's editor. Absent in older desktop apps. */
+  openFile?(
+    payload: CodeViewSessionRef & import('./utils/fileRef').FileRef,
+  ): Promise<{ ok: true } | { ok: false; error: string }>;
   getState(): Promise<CodeViewState | null>;
   onState(callback: (state: CodeViewState) => void): () => void;
   /** Still images of the shown workbench in CSS pixels, to draw under a menu while it is hidden. */

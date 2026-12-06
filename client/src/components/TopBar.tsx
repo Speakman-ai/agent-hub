@@ -158,6 +158,8 @@ export default function TopBar({
   desktopRunSession = null,
   /** False in the Code mode panel, whose header carries its own Review action. */
   showOnDemandReview = true,
+  /** Desktop app: the Chat / Code switch, shown in place of the Code mode window action. */
+  viewToggle = null,
   showToast,
   onOpenForward,
   canForward,
@@ -334,7 +336,8 @@ export default function TopBar({
                     <span className="truncate">{runnerWorkspaceLabel(desktopRunSession)}</span>
                   </span>
                 )}
-                {!simple && codeModeAvailable(desktopRunSession) && (
+                {!simple && viewToggle}
+                {!simple && !viewToggle && codeModeAvailable(desktopRunSession) && (
                   <button
                     type="button"
                     onClick={async () => {
@@ -405,7 +408,10 @@ export default function TopBar({
                 </svg>
               </button>
               {engineOpen && (
-                <div className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1">
+                <div
+                  data-code-view-hold=""
+                  className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1"
+                >
                   {engineOptions.map((e: any) => (
                     <button
                       key={e.id}
@@ -459,7 +465,10 @@ export default function TopBar({
                 </svg>
               </button>
               {modelOpen && (
-                <div className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1">
+                <div
+                  data-code-view-hold=""
+                  className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1"
+                >
                   {engineModels.map((m: any) => (
                     <button
                       key={m.id}
@@ -507,7 +516,10 @@ export default function TopBar({
                 </svg>
               </button>
               {reasoningOpen && (
-                <div className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[200px] py-1">
+                <div
+                  data-code-view-hold=""
+                  className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[200px] py-1"
+                >
                   {REASONING_OPTIONS.map((o: any) => (
                     <button
                       key={o.id}
@@ -600,7 +612,10 @@ export default function TopBar({
             {mobileMenuOpen && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setMobileMenuOpen(false)} />
-                <div className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[200px] py-1">
+                <div
+                  data-code-view-hold=""
+                  className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[200px] py-1"
+                >
                   <div className="px-3 py-1.5 text-xs text-gray-500 font-semibold uppercase">
                     Engine
                   </div>
@@ -771,7 +786,10 @@ export default function TopBar({
               )}
             </button>
             {exportOpen && (
-              <div className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1">
+              <div
+                data-code-view-hold=""
+                className="absolute right-0 top-full mt-1 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 min-w-[180px] py-1"
+              >
                 <button
                   onClick={async () => {
                     const text = formatSessionExport({ agent, messages, sessionEngine });

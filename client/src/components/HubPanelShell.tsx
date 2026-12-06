@@ -54,32 +54,8 @@ export default function HubPanelShell({
   headerAction,
   children,
 }: Props) {
-  const handleClickCapture = (event: MouseEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.button !== 0) return;
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (onOpenFile) {
-      const ref = fileRefFromElement(event.target as Element | null);
-      // A drag that selected text is not a click on the path.
-      const selecting = !!window.getSelection?.()?.toString();
-      if (ref && !selecting) {
-        event.preventDefault();
-        event.stopPropagation();
-        onOpenFile(ref);
-        return;
-      }
-    }
-    const anchor = (event.target as Element | null)?.closest?.('a[href]');
-    if (!anchor) return;
-    const target = resolvePanelLink(
-      anchor.getAttribute('href'),
-      origin ?? window.location.origin,
-      projectId,
-    );
-    if (!target) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onOpenLink(target);
-  };
+  const handleClickCapture = (event: MouseEvent<HTMLDivElement>) =>
+    panelClickCapture(event, { projectId, origin, onOpenFile, onOpenLink });
 
   return (
     <div
@@ -127,6 +103,46 @@ export default function HubPanelShell({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
     </div>
   );
+}
+
+/**
+ * Click handling for a compact session column: a file reference opens in the
+ * editor, and a card, epic or wiki link on this Hub goes to `onOpenLink`
+ * instead of navigating. Anything else keeps its normal behavior.
+ */
+export function panelClickCapture(
+  event: MouseEvent<HTMLElement>,
+  opts: {
+    projectId: string;
+    origin?: string;
+    onOpenFile?: ((ref: FileRef) => void) | null;
+    onOpenLink: (target: PanelLinkTarget) => void;
+  },
+): void {
+  if (event.defaultPrevented || event.button !== 0) return;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (opts.onOpenFile) {
+    const ref = fileRefFromElement(event.target as Element | null);
+    // A drag that selected text is not a click on the path.
+    const selecting = !!window.getSelection?.()?.toString();
+    if (ref && !selecting) {
+      event.preventDefault();
+      event.stopPropagation();
+      opts.onOpenFile(ref);
+      return;
+    }
+  }
+  const anchor = (event.target as Element | null)?.closest?.('a[href]');
+  if (!anchor) return;
+  const target = resolvePanelLink(
+    anchor.getAttribute('href'),
+    opts.origin ?? window.location.origin,
+    opts.projectId,
+  );
+  if (!target) return;
+  event.preventDefault();
+  event.stopPropagation();
+  opts.onOpenLink(target);
 }
 
 export function HubPanelNoEpic({ loading }: { loading: boolean }) {
